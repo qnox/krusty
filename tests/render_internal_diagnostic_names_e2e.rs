@@ -519,6 +519,72 @@ fun use() { make() }
                 "Infer.kt:2:13: error: [CANNOT_INFER_PARAMETER_TYPE] Cannot infer type for type parameter 'T'. Specify it explicitly.",
             ],
         },
+        Case {
+            file: "FixedResult.kt",
+            source: r#"fun <T> fixed(block: () -> Unit): String = "value"
+fun <T> distinct(block: () -> Unit): Double = 1.0
+fun keep(value: String) = value
+fun probe() {
+    fixed { }
+    val local = fixed { }
+    val typed: String = fixed { }
+    keep(fixed { })
+    fixed<String> { }
+    val branch = if (true) fixed { } else ""
+    val bounded = distinct { }
+}
+fun <T> declaration() = fixed<T> { }
+"#,
+            arguments: &[],
+            diagnostics: &[
+                "FixedResult.kt:5:5: error: [CANNOT_INFER_PARAMETER_TYPE] Cannot infer type for type parameter 'T'. Specify it explicitly.",
+                "FixedResult.kt:6:17: error: [CANNOT_INFER_PARAMETER_TYPE] Cannot infer type for type parameter 'T'. Specify it explicitly.",
+                "FixedResult.kt:7:25: error: [CANNOT_INFER_PARAMETER_TYPE] Cannot infer type for type parameter 'T'. Specify it explicitly.",
+                "FixedResult.kt:8:10: error: [CANNOT_INFER_PARAMETER_TYPE] Cannot infer type for type parameter 'T'. Specify it explicitly.",
+                "FixedResult.kt:10:28: error: [CANNOT_INFER_PARAMETER_TYPE] Cannot infer type for type parameter 'T'. Specify it explicitly.",
+                "FixedResult.kt:11:19: error: [CANNOT_INFER_PARAMETER_TYPE] Cannot infer type for type parameter 'T'. Specify it explicitly.",
+            ],
+        },
+        Case {
+            file: "OrderedOpenFormals.kt",
+            source: r#"fun <T, U> produce(): T = TODO()
+
+fun probe(flag: Boolean) {
+    val result = produce()
+    val branch = if (flag) produce() else produce()
+}
+"#,
+            arguments: &[],
+            diagnostics: &[
+                "OrderedOpenFormals.kt:4:18: error: [CANNOT_INFER_PARAMETER_TYPE] Cannot infer type for type parameter 'T'. Specify it explicitly.",
+                "OrderedOpenFormals.kt:4:18: error: [CANNOT_INFER_PARAMETER_TYPE] Cannot infer type for type parameter 'U'. Specify it explicitly.",
+                "OrderedOpenFormals.kt:5:28: error: [CANNOT_INFER_PARAMETER_TYPE] Cannot infer type for type parameter 'T'. Specify it explicitly.",
+                "OrderedOpenFormals.kt:5:28: error: [CANNOT_INFER_PARAMETER_TYPE] Cannot infer type for type parameter 'U'. Specify it explicitly.",
+                "OrderedOpenFormals.kt:5:43: error: [CANNOT_INFER_PARAMETER_TYPE] Cannot infer type for type parameter 'T'. Specify it explicitly.",
+                "OrderedOpenFormals.kt:5:43: error: [CANNOT_INFER_PARAMETER_TYPE] Cannot infer type for type parameter 'U'. Specify it explicitly.",
+            ],
+        },
+        Case {
+            file: "ClassifierWithoutValue.kt",
+            source: r#"open class Parent
+interface Marker
+class Child : Parent(), Marker
+interface ChildInterface : Marker
+enum class Choice { One }
+
+fun probe() {
+    Child
+    ChildInterface
+    Choice
+}
+"#,
+            arguments: &[],
+            diagnostics: &[
+                "ClassifierWithoutValue.kt:8:5: error: [NO_COMPANION_OBJECT] Classifier 'class Child : Parent, Marker' does not have a companion object, so it cannot be used as an expression.",
+                "ClassifierWithoutValue.kt:9:5: error: [NO_COMPANION_OBJECT] Classifier 'interface ChildInterface : Marker' does not have a companion object, so it cannot be used as an expression.",
+                "ClassifierWithoutValue.kt:10:5: error: [NO_COMPANION_OBJECT] Classifier 'enum class Choice : Enum<Choice>' does not have a companion object, so it cannot be used as an expression.",
+            ],
+        },
         // Equally specific top-level, member and `invoke` candidates, listed in declaration order.
         Case {
             file: "Amb.kt",
@@ -539,6 +605,28 @@ fun use(c: C) { tie(1); c.m(1); c(1) }
                 "Amb.kt:4:33: error: [OVERLOAD_RESOLUTION_AMBIGUITY] Overload resolution ambiguity between candidates:",
                 "fun invoke(a: Long): Unit",
                 "fun invoke(a: Byte): Unit",
+            ],
+        },
+        Case {
+            file: "Equality.kt",
+            source: r#"enum class A { ONE }
+enum class B { ONE }
+@JvmInline value class V(val value: Int)
+@JvmInline value class W(val value: Int)
+fun compareEnums(a: A, b: B): Boolean = a == b
+fun compareValues(a: V, b: W): Boolean = a != b
+fun compareEnumToInt(a: A): Boolean = a == 1
+fun compareIntToValue(v: V): Boolean = 1 != v
+fun compareNarrowedEnumToInt(a: A?): Boolean = a != null && a == 1
+fun compareSmartCast(a: Any): Boolean = a is A && a == 1
+"#,
+            arguments: &[],
+            diagnostics: &[
+                "Equality.kt:5:41: error: [INCOMPATIBLE_ENUM_COMPARISON_ERROR] Comparison of incompatible enums 'A' and 'B' is always unsuccessful.",
+                "Equality.kt:6:42: error: [EQUALITY_NOT_APPLICABLE] Operator '!=' cannot be applied to 'V' and 'W'.",
+                "Equality.kt:7:39: error: [EQUALITY_NOT_APPLICABLE] Operator '==' cannot be applied to 'A' and 'Int'.",
+                "Equality.kt:8:40: error: [EQUALITY_NOT_APPLICABLE] Operator '!=' cannot be applied to 'Int' and 'V'.",
+                "Equality.kt:9:61: error: [EQUALITY_NOT_APPLICABLE] Operator '==' cannot be applied to 'A' and 'Int'.",
             ],
         },
         // Declarations sharing one identity: each lists the others with their resolved results.

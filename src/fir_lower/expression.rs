@@ -367,6 +367,16 @@ impl BodyLowering<'_> {
             }
             FirExprKind::AnonymousObject(object) => self.anonymous_object(object)?,
             FirExprKind::ComparisonCall { operation, call } => {
+                let direct_relational = matches!(
+                    call.target,
+                    crate::fir::FirCallTarget::Intrinsic {
+                        operation: crate::fir::FirIntrinsic::PrimitiveCompare {
+                            direct_relational: true,
+                            ..
+                        },
+                        ..
+                    }
+                );
                 let call = self
                     .checked_call(call, self.body.expression_debug_lines(expression_id).source)?;
                 // `ComparisonCall` is the checker's selected `compareTo` convention call. Its
@@ -387,7 +397,7 @@ impl BodyLowering<'_> {
                                     ..
                                 },
                             ..
-                        } => *relational_operator = true,
+                        } => *relational_operator = direct_relational,
                         Callee::External { operator, .. } => {
                             *operator = Some(crate::ir::IrCallOperator::Relational);
                         }
@@ -1785,11 +1795,10 @@ impl BodyLowering<'_> {
         }
         let converted = match conversion.kind {
             FirConversionKind::NumericWidening { to }
-            | FirConversionKind::NumericConversion { to } => self.ir.add_expr(IrExpr::type_op(
-                IrTypeOp::ImplicitCoercion,
-                expression,
-                to.get(),
-            )),
+            | FirConversionKind::NumericConversion { to }
+            | FirConversionKind::NumericClassConversion { to } => self.ir.add_expr(
+                IrExpr::type_op(IrTypeOp::ImplicitCoercion, expression, to.get()),
+            ),
             FirConversionKind::NullabilityWidening { .. }
                 if source_type == crate::types::Ty::Unit
                     && !matches!(
