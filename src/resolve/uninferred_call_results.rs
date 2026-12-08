@@ -205,9 +205,41 @@ impl Checker<'_> {
         call: ExprId,
     ) -> bool {
         let failed_to_apply = self.callee_failed_to_apply(call);
+        let independent = !self.joined_branch_values.contains(&call)
+            && self.report_unbound_non_result_type_parameters(call);
         let reported = self.report_call_open_formals(scope, call);
         let nested = !failed_to_apply && self.report_argument_open_formals(scope, call);
-        reported || nested
+        independent || reported || nested
+    }
+
+    /// The enclosing result cannot constrain a formal absent from the result type. Report the
+    /// missing substitutions recorded for these formals at the call's completion boundary.
+    pub(super) fn report_unbound_non_result_type_parameters(&mut self, call: ExprId) -> bool {
+        let Some(signature) = self.selected_generic_call_signature(call) else {
+            return false;
+        };
+        let Some(arguments) = self.selected_call_type_arguments(call) else {
+            return false;
+        };
+        let actual = self.expr_types[call.0 as usize];
+        let open = signature
+            .formals
+            .iter()
+            .zip(arguments)
+            .enumerate()
+            .filter_map(|(index, (formal, argument))| {
+                let identity = std::slice::from_ref(formal);
+                (argument.is_none()
+                    && !ty_mentions_param(signature.ret, identity)
+                    && !ty_mentions_param(actual, identity))
+                .then_some((index, *formal))
+            })
+            .collect::<Vec<_>>();
+        let reported = !open.is_empty();
+        for (index, formal) in open {
+            self.report_uninferred_call_formal(call, index, formal);
+        }
+        reported
     }
 
     /// Report the open formals of an initializer's call, including those an expected type leaves
