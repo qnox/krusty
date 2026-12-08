@@ -105,12 +105,13 @@ impl Checker<'_> {
     /// its smart-cast type. Any other `==` takes its operands as the `Any?` arguments of `equals`,
     /// at the types they had before smart casts: `n == 8` after `n is Int` with `n: Any?` compares
     /// `Any?` with `Int`, and after `n != null` with `n: Int?` it compares `Int?` with `Int`.
-    pub(super) fn record_unnarrowed_equality_operands(
+    pub(super) fn check_equality_expression(
         &mut self,
         scope: &CheckerScope<'_>,
         equality: ExprId,
+        operator: crate::ast::BinOp,
         operands: [(ExprId, Ty); 2],
-    ) {
+    ) -> Ty {
         self.equality_operand_types.remove(&equality);
         let any = Ty::nullable(Ty::obj("kotlin/Any"));
         let declared = operands.map(|(operand, actual)| {
@@ -124,9 +125,6 @@ impl Checker<'_> {
             self.receiver_intersection_view(scope, operand)
                 .unwrap_or(actual)
         });
-        if !self.check_equality_operand_compatibility(scope, equality, original, narrowed) {
-            self.check_equality_bound_comparison(scope, equality, original, narrowed);
-        }
         let numeric = |ty: Ty| {
             let ty = ty.canonical_semantic();
             ty.nullable_primitive().unwrap_or(ty)
@@ -154,6 +152,7 @@ impl Checker<'_> {
         if classified != actual {
             self.equality_operand_types.insert(equality, classified);
         }
+        self.check_equality_operands(scope, equality, operator, actual, original, narrowed)
     }
 
     /// Records the declared type of a smart-cast stable value read as `argument`, when the
