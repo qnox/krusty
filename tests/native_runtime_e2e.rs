@@ -24,6 +24,10 @@
 //! The drivers need a C compiler for the host. CI has one and must run them; a local build without
 //! clang is told why they did not run rather than failing on a missing tool.
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[path = "native_runtime/platform_thread_driver.rs"]
+mod platform_thread_driver;
+
 use super::common;
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
@@ -304,6 +308,10 @@ fn assert_ok(driver: &str, output: &Output) {
 /// drivers at all.
 fn run_payload_driver(driver: &str) -> Option<Vec<u8>> {
     let output = build_and_run(driver)?;
+    Some(driver_payload(driver, &output))
+}
+
+fn driver_payload(driver: &str, output: &Output) -> Vec<u8> {
     let stdout = &output.stdout;
     assert!(
         output.status.success() && stdout.ends_with(b"OK\n") && output.stderr.is_empty(),
@@ -313,7 +321,7 @@ fn run_payload_driver(driver: &str) -> Option<Vec<u8>> {
         String::from_utf8_lossy(&stdout[stdout.len().saturating_sub(200)..]),
         String::from_utf8_lossy(&output.stderr)
     );
-    Some(stdout[..stdout.len() - b"OK\n".len()].to_vec())
+    stdout[..stdout.len() - b"OK\n".len()].to_vec()
 }
 
 /// Run `driver` against Kotlin: the program `tests/native_runtime/<driver>.kt` answers, in its
@@ -519,6 +527,10 @@ fn run_driver_against_kotlin_with(driver: &str, divergences: &[Divergence]) {
     let Some(native) = run_payload_driver(driver) else {
         return;
     };
+    compare_driver_transcript(driver, native, divergences);
+}
+
+fn compare_driver_transcript(driver: &str, native: Vec<u8>, divergences: &[Divergence]) {
     let program = driver_dir().join(format!("{driver}.kt"));
     let source = fs::read_to_string(&program)
         .unwrap_or_else(|error| panic!("{driver}: read {}: {error}", program.display()));
