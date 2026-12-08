@@ -73,7 +73,7 @@ impl Checker<'_> {
         cond: ExprId,
         truth: bool,
         out: &mut Vec<(NarrowPath, Ty)>,
-        declined: &mut Vec<(String, Ty)>,
+        declined: &mut Vec<DeclinedFlowNarrowing>,
     ) {
         // `!cond` flips the branch facts: the narrowings of `cond`-false hold when `!cond` is true
         // (and vice versa). Recursing with a flipped `truth` also yields De Morgan for `!(a && b)` /

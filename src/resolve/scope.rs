@@ -281,6 +281,12 @@ impl ValueImplications {
     }
 }
 
+#[derive(Clone, Debug)]
+pub(super) enum DeclinedFlowNarrowing {
+    CapturedLocal { name: String, target: Ty },
+    Property { path: NarrowPath, target: Ty },
+}
+
 /// Flow facts proven within one scope. Both kinds live HERE rather than on the binding they talk
 /// about, which is what makes them die with the scope that proved them — in both directions, with
 /// no reset step. A fact about a binding declared further out is still the inner scope's fact.
@@ -307,7 +313,7 @@ pub(crate) struct Flow {
     /// later nullable-receiver use reports kotlinc's SMARTCAST_IMPOSSIBLE instead of the plain
     /// unsafe-call error.
     declined: Vec<(String, Ty)>,
-    /// A selector proved a read non-null, but the same property may yield a different value.
+    /// A condition proved a property's type, but the next read may yield a different value.
     declined_property_paths: HashMap<NarrowPath, Ty>,
     /// Implications of stable values bound in this frame, by the value's access path. They live
     /// as long as the binding and lose a fact when the value it talks about is written.
@@ -548,6 +554,9 @@ impl<'p, B> Scope<'p, B> {
                     .locals
                     .retain(|name, ty| other.locals.get(name) == Some(ty));
                 frame.declined.retain(|fact| other.declined.contains(fact));
+                frame
+                    .declined_property_paths
+                    .retain(|path, target| other.declined_property_paths.get(path) == Some(target));
                 frame.value_implications.retain(|path, implications| {
                     other.value_implications.get(path) == Some(implications)
                 });
@@ -620,6 +629,11 @@ impl<'p, B> Scope<'p, B> {
             );
             apply_map_delta(&mut target.exclusions, &entry.exclusions, &exit.exclusions);
             apply_map_delta(&mut target.locals, &entry.locals, &exit.locals);
+            apply_map_delta(
+                &mut target.declined_property_paths,
+                &entry.declined_property_paths,
+                &exit.declined_property_paths,
+            );
             apply_map_delta(
                 &mut target.value_implications,
                 &entry.value_implications,
@@ -1034,6 +1048,19 @@ impl<'p, B> Scope<'p, B> {
             .iter()
             .map(|(name, ty)| (name.clone(), *ty))
             .collect()
+    }
+
+    pub(super) fn decline_casts(&self, declined: &[DeclinedFlowNarrowing]) {
+        for proof in declined {
+            match proof {
+                DeclinedFlowNarrowing::CapturedLocal { name, target } => {
+                    self.decline_cast(name, *target);
+                }
+                DeclinedFlowNarrowing::Property { path, target } => {
+                    self.decline_property_cast(path.clone(), *target);
+                }
+            }
+        }
     }
 
     pub(super) fn decline_property_cast(&self, path: NarrowPath, target: Ty) {
