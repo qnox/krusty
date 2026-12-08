@@ -69,6 +69,12 @@ pub enum Outcome {
     Failed(String),
 }
 
+impl Outcome {
+    pub(super) fn is_not_applicable(&self) -> bool {
+        matches!(self, Self::NotApplicable(_) | Self::SourceExcluded(_))
+    }
+}
+
 /// The box lanes may compile sources that legitimately emit warnings. Only an error means the
 /// frontend rejected a case; retaining this distinction lets warning-bearing programs continue to
 /// target emission and execution just as an ordinary compiler invocation does.
@@ -1270,24 +1276,14 @@ fn within_lane(outcomes: Vec<(&PathBuf, Outcome)>) -> (Vec<(&PathBuf, Outcome)>,
 fn applicable_cases(scanned: &[(&PathBuf, Outcome)]) -> usize {
     scanned
         .iter()
-        .filter(|(_, result)| {
-            !matches!(
-                result,
-                Outcome::NotApplicable(_) | Outcome::SourceExcluded(_)
-            )
-        })
+        .filter(|(_, result)| !result.is_not_applicable())
         .count()
 }
 
 fn checked_outcome(file: &Path, result: &Outcome) -> Result<box_ratchet::Outcome, String> {
     if super::box_inventory::owned(file)
-        && matches!(
-            result,
-            Outcome::Harness(_)
-                | Outcome::CompilerPanic(_)
-                | Outcome::NotApplicable(_)
-                | Outcome::SourceExcluded(_)
-        )
+        && (result.is_not_applicable()
+            || matches!(result, Outcome::Harness(_) | Outcome::CompilerPanic(_)))
     {
         return Err(format!(
             "owned box case {} has fatal outcome: {result:?}",

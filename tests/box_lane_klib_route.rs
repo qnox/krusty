@@ -127,7 +127,7 @@ fn parity_report(
     let mut klib_time = Duration::ZERO;
     let mut compared = 0usize;
     for case in cases {
-        if matches!(case.source, Outcome::NotApplicable(_)) {
+        if case.source.is_not_applicable() {
             continue;
         }
         compared += 1;
