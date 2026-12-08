@@ -545,6 +545,25 @@ fun <T> declaration() = fixed<T> { }
                 "FixedResult.kt:11:19: error: [CANNOT_INFER_PARAMETER_TYPE] Cannot infer type for type parameter 'T'. Specify it explicitly.",
             ],
         },
+        Case {
+            file: "OrderedOpenFormals.kt",
+            source: r#"fun <T, U> produce(): T = TODO()
+
+fun probe(flag: Boolean) {
+    val result = produce()
+    val branch = if (flag) produce() else produce()
+}
+"#,
+            arguments: &[],
+            diagnostics: &[
+                "OrderedOpenFormals.kt:4:18: error: [CANNOT_INFER_PARAMETER_TYPE] Cannot infer type for type parameter 'T'. Specify it explicitly.",
+                "OrderedOpenFormals.kt:4:18: error: [CANNOT_INFER_PARAMETER_TYPE] Cannot infer type for type parameter 'U'. Specify it explicitly.",
+                "OrderedOpenFormals.kt:5:28: error: [CANNOT_INFER_PARAMETER_TYPE] Cannot infer type for type parameter 'T'. Specify it explicitly.",
+                "OrderedOpenFormals.kt:5:28: error: [CANNOT_INFER_PARAMETER_TYPE] Cannot infer type for type parameter 'U'. Specify it explicitly.",
+                "OrderedOpenFormals.kt:5:43: error: [CANNOT_INFER_PARAMETER_TYPE] Cannot infer type for type parameter 'T'. Specify it explicitly.",
+                "OrderedOpenFormals.kt:5:43: error: [CANNOT_INFER_PARAMETER_TYPE] Cannot infer type for type parameter 'U'. Specify it explicitly.",
+            ],
+        },
         // Equally specific top-level, member and `invoke` candidates, listed in declaration order.
         Case {
             file: "Amb.kt",
