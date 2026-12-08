@@ -507,7 +507,7 @@ fn an_inherited_equality_contract_uses_the_declaration_owner() {
         krusty::compilation_target::CompilationTarget::Jvm,
         source,
         &[common::stdlib_jar()],
-        None,
+        Some(common::jdk_modules().as_path()),
         &features,
     );
     let declaration_span = |declaration: &str| {
