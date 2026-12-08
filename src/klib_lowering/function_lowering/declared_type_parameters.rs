@@ -289,13 +289,6 @@ pub(in super::super) fn file_private_formals(
             .map(|bound| semantic_type(arena, &types, *bound))
             .collect::<Result<Vec<_>, _>>()?;
         let declared = normalized_bounds(&declared);
-        // The formal carries its erasure as its bound; only the implicit `Any?` is known before
-        // the bounds that may name the formals themselves are read.
-        if declared != normalized_bounds(&[]) {
-            return Err(KlibBodyDeclineReason::UnsupportedDeclaration(
-                "a bounded type parameter of a file-private declaration",
-            ));
-        }
         if !types.record_bounds(
             Ty::ty_param(name, Ty::nullable(Ty::obj("kotlin/Any"))),
             declared.clone(),

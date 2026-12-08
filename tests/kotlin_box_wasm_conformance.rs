@@ -1134,6 +1134,24 @@ fn expect_wasm_box(src: &str, stem: &str) {
     }
 }
 
+/// `Array<out T>.sorted()` called on an `Array<String>`: the receiver's projection is captured once.
+#[test]
+fn wasm_an_array_receiver_projection_is_captured_for_sorted() {
+    expect_wasm_box(
+        include_str!("box_regressions/arraySortedProjectedReceiver.kt"),
+        "arraySortedProjectedReceiver",
+    );
+}
+
+/// `Array<out T>.reduce` has `T : S`: the capture's bound names a peer read at its serialized argument.
+#[test]
+fn wasm_an_array_receiver_projection_is_captured_for_a_peer_dependent_bound() {
+    expect_wasm_box(
+        include_str!("box_regressions/arrayReduceProjectedReceiver.kt"),
+        "arrayReduceProjectedReceiver",
+    );
+}
+
 // PLATFORM-SPECIFIC: exercise the shared box representation at Wasm's dependency call boundary.
 #[test]
 fn wasm_nested_source_and_dependency_arguments_share_boxing() {
