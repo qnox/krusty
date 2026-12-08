@@ -697,10 +697,26 @@ impl Body<'_> {
                 LambdaEntry::Body(_) => {
                     return Err("a functional interface member whose body is no function".into())
                 }
-                LambdaEntry::ModuleAccessor { .. } => {
-                    return Err(
-                        "a functional interface property default declared in another file".into(),
-                    )
+                LambdaEntry::ModuleAccessor { property, setter } => {
+                    let key = if setter {
+                        PlanKey::Setter(property)
+                    } else {
+                        PlanKey::Getter(property)
+                    };
+                    let (operands, value) = self
+                        .numbers
+                        .property_carriers(key)
+                        .ok_or("an interface property default of another file with no carriers")?;
+                    let (params, result) = super::super::interface_members::operand_accessor_types(
+                        operands.iter().copied(),
+                        value,
+                        setter,
+                    );
+                    let body = self
+                        .calls
+                        .module_accessor(property, setter)
+                        .ok_or("an interface property default with no emitted body")?;
+                    (self.sam_numbered_member(number, params, result)?, body)
                 }
                 LambdaEntry::ModuleFunction(callable) => {
                     let (params, result) = self
