@@ -1853,3 +1853,19 @@ fn native_links_a_library_function_that_reads_an_object_from_its_klib() {
         "nativeLibraryObjectRead",
     );
 }
+
+#[test]
+fn shared_strict_equality_library_bound_runs_with_the_pinned_native_stdlib() {
+    let source = include_str!("box_regressions/multimodule/strictEqualsLibraryBound.kt");
+    let stem = "strictEqualsLibraryBound";
+    let modules = krusty::conformance::split_modules(source).expect("valid equality-bound fixture");
+    let units = krusty::conformance::module_units(&modules);
+    let target = host().expect("the equality-bound regression requires a Native target");
+    let lane = NativeLane {
+        target: Some(target),
+    };
+    assert_eq!(
+        lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
+        Outcome::Pass,
+    );
+}
