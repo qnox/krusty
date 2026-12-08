@@ -71,7 +71,9 @@ impl Defect {
     fn outcome_after_fix(&self, has: impl Fn(Quirk) -> bool) -> Outcome {
         for &(quirk, answer) in self.otherwise {
             if has(quirk) {
-                return answer.map_or(Outcome::Rejected, |answer| Outcome::Answer(answer.to_owned()));
+                return answer.map_or(Outcome::Rejected, |answer| {
+                    Outcome::Answer(answer.to_owned())
+                });
             }
         }
         self.fixed.clone()
