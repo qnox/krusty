@@ -185,8 +185,9 @@ impl ClassWriter {
         let mapped = class.copied_lines(map, &written, &queries);
         let mut entries = entries.into_owned();
         for ((index, _), line) in calls.into_iter().zip(mapped) {
-            entries[index].3 =
-                inline_scopes::with_call_site_line(&entries[index].3, |_| i32::from(line));
+            entries[index].3 = inline_scopes::with_call_site_line(&entries[index].3, |_| {
+                i32::try_from(line).expect("SMAP outputs are bounded by i32::MAX")
+            });
         }
         Cow::Owned(entries)
     }
