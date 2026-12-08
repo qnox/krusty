@@ -1430,7 +1430,7 @@ fn data_class_functions(
     // A `data object` is a SINGLETON: kotlinc gives it `equals`/`hashCode`/`toString` ONLY —
     // there is nothing to copy from and no primary-constructor property to destructure.
     if c.is_data && !c.is_singleton() {
-        ir.data_class_member(owner, IrDataClassMemberRole::Copy)?;
+        let copy = ir.data_class_member(owner, IrDataClassMemberRole::Copy)?;
         // The class signature declares only this classifier's own parameters. Its checked self
         // application also retains lexical captures, which the metadata encoder validates before
         // applying the carrier's declaration policy. A class built without that fact has no
@@ -1446,6 +1446,12 @@ fn data_class_functions(
         );
         record.flags = data_copy_flags(ir, c);
         record.params_have_defaults = true;
+        record.param_annotations = ir
+            .declared_parameters(copy)
+            .annotations
+            .iter()
+            .map(MetadataAnnotations::of)
+            .collect();
         record.spellings.params = components
             .iter()
             .map(|property| {
