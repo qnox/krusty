@@ -12635,7 +12635,7 @@ impl<'a> Checker<'a> {
                     _ => None,
                 });
                 if let Some(candidates) = ambiguous {
-                    if !error_argument {
+                    if !error_argument && !self.report_open_argument_formals(scope, args) {
                         let message = Self::ambiguous_candidates_message(&fname, &candidates);
                         self.diags
                             .report_error(self.call_callee_name_span(call), message);

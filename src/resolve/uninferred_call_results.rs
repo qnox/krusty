@@ -210,6 +210,26 @@ impl Checker<'_> {
         reported || nested
     }
 
+    /// Report the formals that generic calls passed in `args` leave open, for a call whose
+    /// candidates tie. kotlinc completes the arguments of an ambiguous call on their own, so a
+    /// variable nothing constrains fails there and the tie itself goes unreported. The answer is
+    /// whether any argument reported.
+    pub(super) fn report_open_argument_formals(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        args: &[ExprId],
+    ) -> bool {
+        let mut reported = false;
+        for &argument in args {
+            if !matches!(self.file.expr(argument), Expr::Lambda { .. })
+                && self.unbound_call_result_signature(argument).is_some()
+            {
+                reported |= self.report_unbound_call_result_type_parameter(scope, argument);
+            }
+        }
+        reported
+    }
+
     /// Report the open formals of an initializer's call, including those an expected type leaves
     /// open (`val s: Set<*> = mutableSetOf()`: a star states only the formal's own bound). A
     /// declared type reports its mismatch first, and the variables a mismatching call leaves open
