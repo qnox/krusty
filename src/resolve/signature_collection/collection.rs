@@ -3976,7 +3976,9 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                             visibility: property_visibility,
                             setter_visibility: property_header.setter_visibility,
                             setter_parameter_name: property_header.setter_parameter_name.clone(),
-                            read_stability: if property_header.mutable
+                            read_stability: if is_lateinit {
+                                crate::libraries::PropertyReadStability::Mutable
+                            } else if property_header.mutable
                                 || has_custom_getter
                                 || is_delegated
                                 || is_external
