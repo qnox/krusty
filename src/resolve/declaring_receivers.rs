@@ -21,8 +21,8 @@ impl Checker<'_> {
             let source = self.fed_source();
             let selected = calls
                 .values_mut()
-                .chain(operators.values_mut())
-                .chain(statements.values_mut());
+                .chain(operators.values_mut().map(|target| target.call.as_mut()))
+                .chain(statements.values_mut().map(|target| target.call.as_mut()));
             for call in selected {
                 if let ResolvedCall::Member(selected) = call {
                     selected.declaring_receiver = declaring_receiver(&source, selected);

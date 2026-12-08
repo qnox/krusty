@@ -539,6 +539,12 @@ fn bind_parameters_and_check_defaults(
     Ok(())
 }
 
+struct CheckedOperatorSelection {
+    expression: ExprId,
+    generic: Option<Box<crate::resolve::SelectedGenericCall>>,
+    arguments: Option<Box<crate::resolve::SelectedArgumentCommitment>>,
+}
+
 struct BodyFirChecker<'a> {
     file: &'a File,
     info: &'a TypeInfo,
@@ -597,10 +603,7 @@ struct BodyFirChecker<'a> {
     /// Whether an anonymous-super argument is being evaluated in its enclosing scope.
     hoist_anonymous_super_argument: bool,
     construction_site_receiver_frames: Vec<crate::ast::DeclId>,
-    /// The `in` expression whose range builder is being constructed. Its published type-argument
-    /// record belongs to the `contains` call that shares the expression key, so the range call
-    /// must not read it.
-    range_builder_expression: Option<ExprId>,
+    operator_selection: Option<CheckedOperatorSelection>,
 }
 
 impl BodyFirChecker<'_> {
@@ -977,7 +980,7 @@ impl BodyFirChecker<'_> {
             constructor_prefix_capture_access: false,
             hoist_anonymous_super_argument: false,
             construction_site_receiver_frames: Vec::new(),
-            range_builder_expression: None,
+            operator_selection: None,
         }
     }
 
@@ -1671,7 +1674,7 @@ impl BodyFirChecker<'_> {
                                 declaration: self.selected_range_declaration(expression, operator),
                             }
                         } else {
-                            self.source_range_operator_call(expression, operator, *start, &[*end])?
+                            self.source_member_operator_call(expression, operator, *start, &[*end])?
                         };
                         let range_ty = self
                             .info

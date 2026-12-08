@@ -150,10 +150,13 @@ impl BodyFirChecker<'_> {
         })?;
         let mut substitutions = HashMap::default();
         let mut approximations = HashMap::default();
-        for (ordinal, value) in self.materialized_call_type_arguments(expression) {
-            let approximation = self
-                .info
-                .published_call_type_argument_approximation(expression, ordinal);
+        for super::calls::substitutions::CheckedTypeArgument {
+            ordinal,
+            value,
+            approximation,
+            ..
+        } in self.checked_type_arguments(expression)
+        {
             let ordinal = u32::try_from(ordinal).map_err(|_| {
                 self.failure(
                     self.file.expr_span(expression),
@@ -227,6 +230,35 @@ impl BodyFirChecker<'_> {
         self.call_arguments_from(expression, arguments, parameters, 0, None)
     }
 
+    pub(super) fn with_operator_selection<T>(
+        &mut self,
+        expression: ExprId,
+        selection: Option<&crate::resolve::ResolvedOperatorCall>,
+        check: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let Some(selection) = selection else {
+            return check(self);
+        };
+        let prior = self.operator_selection.replace(CheckedOperatorSelection {
+            expression,
+            generic: selection.generic.clone(),
+            arguments: selection.arguments.clone(),
+        });
+        let result = check(self);
+        self.operator_selection = prior;
+        result
+    }
+
+    fn selected_argument_commitment(
+        &self,
+        expression: ExprId,
+    ) -> Option<&crate::resolve::SelectedArgumentCommitment> {
+        match &self.operator_selection {
+            Some(selection) if selection.expression == expression => selection.arguments.as_deref(),
+            _ => self.info.resolved_call_arg_slots.get(&expression),
+        }
+    }
+
     pub(super) fn call_arguments_from(
         &mut self,
         expression: ExprId,
@@ -237,7 +269,7 @@ impl BodyFirChecker<'_> {
     ) -> Result<Box<[FirCallArgument]>, BodyCheckFailure> {
         let vararg_index = vararg.map(ArgumentVararg::index);
         let cause = self.expression_origin(expression)?;
-        let Some(slots) = self.info.resolved_call_arg_slots.get(&expression).cloned() else {
+        let Some(slots) = self.selected_argument_commitment(expression).cloned() else {
             return arguments
                 .iter()
                 .enumerate()
@@ -1401,9 +1433,7 @@ impl BodyFirChecker<'_> {
         parameter: usize,
     ) -> Result<bool, BodyCheckFailure> {
         let commitment = self
-            .info
-            .resolved_call_arg_slots
-            .get(&expression)
+            .selected_argument_commitment(expression)
             .ok_or_else(|| {
                 self.failure(
                     self.file.expr_span(expression),
@@ -1490,9 +1520,7 @@ impl BodyFirChecker<'_> {
             return Ok(checked.into_boxed_slice());
         }
         let slots = self
-            .info
-            .resolved_call_arg_slots
-            .get(&expression)
+            .selected_argument_commitment(expression)
             .cloned()
             .ok_or_else(|| {
                 self.failure(

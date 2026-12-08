@@ -5,7 +5,29 @@ use crate::types::TyKind;
 pub(super) enum MemberExtensionSelection {
     All,
     Operators,
+    IndexedSet,
     DelegateConventions,
+}
+
+impl MemberExtensionSelection {
+    fn admits_only_operators(self) -> bool {
+        matches!(self, Self::Operators | Self::IndexedSet)
+    }
+}
+
+/// Indexed stores supply the final value slot independently of the index arguments. Expose that
+/// declaration-owned slot to the ordinary applicability mapper as a named final operand.
+pub(super) fn indexed_set_argument_names(
+    signature: &CallSig,
+    argument_count: usize,
+) -> Option<Vec<Option<String>>> {
+    let value = signature.param_names.last()?.clone();
+    if value.is_empty() || argument_count == 0 {
+        return None;
+    }
+    let mut names = vec![None; argument_count];
+    names[argument_count - 1] = Some(value);
+    Some(names)
 }
 
 /// Where a member-extension call is searched, and what happens when every candidate there rejects
@@ -133,7 +155,7 @@ pub(super) fn retain_selected(
     candidates: &mut Vec<MemberExtensionFunctionCandidate>,
     selection: MemberExtensionSelection,
 ) {
-    if selection == MemberExtensionSelection::Operators {
+    if selection.admits_only_operators() {
         candidates.retain(|candidate| candidate.is_operator);
     }
 }
@@ -163,7 +185,7 @@ pub(super) fn mapped_rejected_candidate(
     crate::libraries::FunctionInfo,
     bool,
 )> {
-    if selection == MemberExtensionSelection::Operators && !shape.is_operator {
+    if selection.admits_only_operators() && !shape.is_operator {
         return None;
     }
     let candidate = shape.diagnostic_candidate.clone();
@@ -541,7 +563,11 @@ impl Checker<'_> {
         let mut candidate = match self.member_extension_function(
             scope,
             request,
-            MemberExtensionSelection::Operators,
+            if name == "set" {
+                MemberExtensionSelection::IndexedSet
+            } else {
+                MemberExtensionSelection::Operators
+            },
         ) {
             MemberExtensionFunctionSelection::Selected(candidate) => *candidate,
             MemberExtensionFunctionSelection::None(_) => return Ok(None),
@@ -568,7 +594,28 @@ impl Checker<'_> {
                 *element = Ty::array(*element);
             }
         }
-        if !self.expect_selected_call_args(
+        if name == "set" {
+            let vararg = candidate.call_sig.vararg_index;
+            if !self.expect_indexed_operator_params(
+                scope,
+                &validation_params,
+                vararg,
+                true,
+                args,
+                arg_tys,
+            ) {
+                return Err(());
+            }
+            if !self.commit_indexed_write_arguments(
+                scope,
+                call,
+                &validation_params,
+                vararg,
+                &candidate.call_sig.param_defaults,
+            ) {
+                return Err(());
+            }
+        } else if !self.expect_selected_call_args(
             scope,
             CallArgs {
                 call: expression,

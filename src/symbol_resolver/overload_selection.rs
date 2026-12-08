@@ -1393,6 +1393,16 @@ pub(super) fn logical_call_params(
     arguments: &[CallArgKind],
     type_arguments: &[Ty],
 ) -> Vec<Ty> {
+    logical_call_parameters_and_bindings(source, overload, receiver, arguments, type_arguments).0
+}
+
+pub(super) fn logical_call_parameters_and_bindings(
+    source: &dyn SymbolSource,
+    overload: &FunctionInfo,
+    receiver: Ty,
+    arguments: &[CallArgKind],
+    type_arguments: &[Ty],
+) -> (Vec<Ty>, GSigBinds) {
     let signature = overload.semantic_signature();
     let mut bindings = seeded_gsig_binds(&signature, type_arguments);
     if let Some(declared_receiver) = signature.receiver {
@@ -1457,7 +1467,10 @@ pub(super) fn logical_call_params(
             )
         })
         .collect::<Vec<_>>();
-    parameters[overload.context_count.min(parameters.len())..].to_vec()
+    (
+        parameters[overload.context_count.min(parameters.len())..].to_vec(),
+        bindings,
+    )
 }
 
 /// Specialize a declaration for Kotlin's indexed-set operand convention. The final written operand

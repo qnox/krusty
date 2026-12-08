@@ -462,8 +462,21 @@ impl BodyFirChecker<'_> {
             }
         };
         let updated_kind = if self.selected_operator(expression, convention) {
-            match self.source_member_operator_call_on_value(expression, convention, old_read, &[]) {
-                Ok(call) => FirExprKind::Call(call),
+            let kind = match self.info.resolved_operator_call(expression, convention) {
+                Some(crate::resolve::ResolvedCall::LocalFunction(selected)) => self
+                    .local_operator_call_on_value(
+                        self.file.expr_span(expression),
+                        origin,
+                        selected,
+                        old_read,
+                        &[],
+                    ),
+                _ => self
+                    .source_member_operator_call_on_value(expression, convention, old_read, &[])
+                    .map(FirExprKind::Call),
+            };
+            match kind {
+                Ok(kind) => kind,
                 Err(err) => {
                     self.restore_bound(&bound);
                     return Err(err);

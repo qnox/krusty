@@ -539,6 +539,43 @@ impl Checker<'_> {
         true
     }
 
+    /// Publish every operand of a checked indexed write, including repeated vararg indices and
+    /// the trailing value. FIR can consume the winning declaration's mapping directly.
+    pub(super) fn commit_indexed_write_arguments(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        call: CallArgs<'_>,
+        params: &[Ty],
+        vararg: Option<usize>,
+        defaults: &[bool],
+    ) -> bool {
+        let Some(parameters) =
+            indexed_operator_argument_parameters(params, vararg, call.args.len(), true)
+        else {
+            return false;
+        };
+        let mut slots = vec![None; params.len()];
+        for (&argument, &parameter) in call.args.iter().zip(&parameters) {
+            slots[parameter].get_or_insert(argument);
+        }
+        let bindings = self.capture_prechecked_argument_bindings(
+            scope,
+            call.args,
+            call.arg_tys,
+            &parameters,
+            vararg,
+            None,
+        );
+        if !self.commit_selected_argument_slots(call.call, slots, defaults) {
+            return false;
+        }
+        self.resolved_call_arg_slots
+            .get_mut(&call.call)
+            .expect("indexed argument slots were committed")
+            .argument_bindings = bindings;
+        true
+    }
+
     /// Commit a selected subscript operator: its value-parameter slots and, for a generic
     /// operator, the type arguments its selection solved (as every other generic call publishes
     /// them). The selected signature's default flags are its full table; the flags used are its

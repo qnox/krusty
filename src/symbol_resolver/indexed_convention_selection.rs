@@ -123,7 +123,7 @@ impl SymbolResolver<'_> {
         args: &[CallArgKind],
         type_args: &[Ty],
         callables: &Callables,
-    ) -> CandidateSelection<(FunctionInfo, Vec<Ty>, Ty)> {
+    ) -> CandidateSelection<(FunctionInfo, Vec<Ty>, Ty, GSigBinds)> {
         let selected = match self
             .select_receiver_indexed_set_function(receiver, name, args, type_args, callables)
         {
@@ -139,8 +139,14 @@ impl SymbolResolver<'_> {
             })
             .unwrap_or(receiver);
         if selected.call_sig.vararg_index.is_none() {
-            let params =
-                logical_call_params(&self.src, &selected, binding_receiver, args, type_args);
+            let (params, bindings) =
+                super::overload_selection::logical_call_parameters_and_bindings(
+                    &self.src,
+                    &selected,
+                    binding_receiver,
+                    args,
+                    type_args,
+                );
             let arg_tys = args.iter().map(CallArgKind::ty).collect::<Vec<_>>();
             let inferred_ret = selected
                 .generic_sig
@@ -160,9 +166,9 @@ impl SymbolResolver<'_> {
                     }
                 });
             let ret = selected.ret.apply(inferred_ret);
-            return CandidateSelection::Selected((selected, params, ret));
+            return CandidateSelection::Selected((selected, params, ret, bindings));
         }
-        let Some((params, ret, _)) = indexed_call_shape(
+        let Some((params, ret, bindings)) = indexed_call_shape(
             self.lib,
             &self.src,
             &selected,
@@ -173,6 +179,6 @@ impl SymbolResolver<'_> {
         ) else {
             return CandidateSelection::None;
         };
-        CandidateSelection::Selected((selected, params, ret))
+        CandidateSelection::Selected((selected, params, ret, bindings))
     }
 }

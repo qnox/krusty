@@ -280,7 +280,7 @@ impl Checker<'_> {
         argument_tys.push(resolution.updated_ty);
         let mut arguments = indices;
         arguments.push(updated);
-        let Some((_, call)) = self.operator_call_ret(super::operator_calls::OperatorCall {
+        let Some((_, call)) = self.resolve_operator_call(super::operator_calls::OperatorCall {
             scope: &selector_scope,
             site: access,
             receiver: member_ty,
@@ -465,7 +465,7 @@ impl Checker<'_> {
         // Resolve `set` as a member, same-module extension, or library member. A single-index Map
         // store may resolve to `put`. Record the selected target so lowering does not choose again.
         let set_selected = self
-            .operator_call_ret(super::operator_calls::OperatorCall {
+            .resolve_operator_call(super::operator_calls::OperatorCall {
                 scope,
                 site: array,
                 receiver: at,
@@ -482,7 +482,7 @@ impl Checker<'_> {
         let selected = set_selected.or_else(|| {
             single_index
                 .then(|| {
-                    self.operator_call_ret(super::operator_calls::OperatorCall {
+                    self.resolve_operator_call(super::operator_calls::OperatorCall {
                         scope,
                         site: array,
                         receiver: at,
@@ -497,12 +497,12 @@ impl Checker<'_> {
                 .map(|(_, call)| (SyntheticOperatorCall::Put, call))
         });
         let ok = if let Some((op, call)) = selected {
-            if single_index && matches!(&call, ResolvedCall::Member(_)) {
+            if single_index && matches!(call.call.as_ref(), ResolvedCall::Member(_)) {
                 if let Some(get) = self.select_instance_member(at, "get", &[its[0]]) {
                     self.resolved_index_store_get_returns.insert(s, get.ret);
                 }
             }
-            let selected_shape = match &call {
+            let selected_shape = match call.call.as_ref() {
                 ResolvedCall::Member(member) => Some((
                     member.member.params.as_slice(),
                     member.member.call_sig.vararg_index,
@@ -512,7 +512,7 @@ impl Checker<'_> {
                 }
                 _ => None,
             };
-            if let Some((params, vararg)) = selected_shape {
+            if let Some((params, vararg)) = selected_shape.filter(|_| call.arguments.is_none()) {
                 if let Some(slots) = indexed_operator_argument_slots(
                     params,
                     vararg,

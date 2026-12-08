@@ -105,7 +105,8 @@ pub(crate) struct CheckedConstantExpression<'a> {
     pub expression_types: &'a [Ty],
     pub resolved_constants: &'a HashMap<ExprId, LibraryConst>,
     pub resolved_calls: &'a HashMap<ExprId, ResolvedCall>,
-    pub resolved_operator_calls: &'a HashMap<(ExprId, SyntheticOperatorCall), ResolvedCall>,
+    pub resolved_operator_calls:
+        &'a HashMap<(ExprId, SyntheticOperatorCall), super::ResolvedOperatorCall>,
     pub resolved_enum_entries: &'a HashMap<ExprId, ResolvedEnumEntry>,
     pub expr_lowers: &'a HashMap<ExprId, ExprLowering>,
 }
@@ -249,7 +250,7 @@ impl<'a> Evaluator<'a> {
         self.context
             .resolved_operator_calls
             .get(&(expression, operator))
-            .map(ResolvedCall::compiler_intrinsic)
+            .map(|target| target.compiler_intrinsic())
     }
 
     /// The value of `expression`, as kotlinc's FIR evaluator turns each evaluated node into a

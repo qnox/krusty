@@ -172,8 +172,11 @@ impl BodyFirChecker<'_> {
         source: StmtId,
         position: usize,
     ) -> Option<FirIndexedValueComponent> {
-        let ResolvedCall::Member(selected) =
-            &**self.info.resolved_destructure_component(source, position)?
+        let ResolvedCall::Member(selected) = self
+            .info
+            .resolved_destructure_component(source, position)?
+            .call
+            .as_ref()
         else {
             return None;
         };

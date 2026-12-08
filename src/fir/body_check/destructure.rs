@@ -109,7 +109,7 @@ impl BodyFirChecker<'_> {
         statement: StmtId,
         receiver_source: ExprId,
         receiver: FirExprId,
-        selected: ResolvedCall,
+        selected: crate::resolve::ResolvedOperatorCall,
         origin: OriginId,
     ) -> Result<FirExprKind, BodyCheckFailure> {
         let span = self.file.stmt_spans.get(statement.0 as usize).copied();
@@ -123,7 +123,7 @@ impl BodyFirChecker<'_> {
             "fir",
             "checked destructure component statement={statement:?} selected={selected:?}",
         );
-        let (target, dispatch_receiver, extension_receiver) = match selected {
+        let (target, dispatch_receiver, extension_receiver) = match (*selected.call).clone() {
             ResolvedCall::Member(member) => {
                 let target = if let Some(declaration) = member.member.stable_declaration {
                     if let Some(property) = self.index.property_for_declaration(declaration) {
@@ -400,13 +400,14 @@ impl BodyFirChecker<'_> {
                 return Err(self.failure(span, BodyCheckFailureKind::UnsupportedCallShape));
             }
         };
+        let substitutions = self.operator_substitutions(span, &target, &selected)?;
         Ok(FirExprKind::Call(FirCall {
             target,
             dispatch_receiver,
             extension_receiver,
             parameter_types: Box::new([]),
             arguments: Box::new([]),
-            substitutions: Box::new([]),
+            substitutions,
         }))
     }
 

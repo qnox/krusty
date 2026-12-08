@@ -414,6 +414,7 @@ impl<'a> Checker<'a> {
     ) -> bool {
         self.resolved_operator_calls
             .get(&(expression, operator))
+            .map(|target| target.call.as_ref())
             .or_else(|| self.resolved_calls.get(&expression))
             .is_none_or(|call| call.compiler_intrinsic().is_some())
     }

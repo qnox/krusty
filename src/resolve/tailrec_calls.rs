@@ -493,7 +493,10 @@ impl Walk<'_, '_> {
                 UnOp::Plus => SyntheticOperatorCall::UnaryPlus,
                 UnOp::Not => SyntheticOperatorCall::Not,
             };
-            return checker.resolved_operator_calls.get(&(call, key));
+            return checker
+                .resolved_operator_calls
+                .get(&(call, key))
+                .map(|target| target.call.as_ref());
         }
         let Expr::Binary { op, .. } = checker.file.expr(call) else {
             return checker.resolved_calls.get(&call);
@@ -503,7 +506,10 @@ impl Walk<'_, '_> {
             _ => None,
         })?;
         let key = SyntheticOperatorCall::from_name(name)?;
-        checker.resolved_operator_calls.get(&(call, key))
+        checker
+            .resolved_operator_calls
+            .get(&(call, key))
+            .map(|target| target.call.as_ref())
     }
 
     /// Where kotlinc reports a call: the written name of a dotted or plain call, and for a call
