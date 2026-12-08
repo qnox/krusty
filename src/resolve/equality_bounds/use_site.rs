@@ -3,7 +3,7 @@
 use super::super::{NarrowPath, ResolvedCall};
 use super::{Checker, CheckerScope, ExprId, Span, Ty};
 use crate::assignable::{is_subtype, TyCtx};
-use crate::ast::Expr;
+use crate::ast::{BinOp, Expr};
 use crate::diag::names;
 use crate::fx_hash::HashSet;
 use crate::symbol_source::SymbolSource;
@@ -26,15 +26,35 @@ struct EqualityOperandClass {
 }
 
 impl Checker<'_> {
-    /// Check the built-in enum and value-class rules and the optional structural-class rule
-    /// before comparing user-declared equality bounds.
-    pub(in crate::resolve) fn check_equality_operand_compatibility(
+    /// Decide structural equality once, using the checked operand types for diagnostic text and
+    /// the pre-flow and refined views to distinguish errors from smart-cast warnings.
+    pub(in crate::resolve) fn check_equality_operands(
         &mut self,
         scope: &CheckerScope<'_>,
         expression: ExprId,
+        operator: BinOp,
+        actual: [Ty; 2],
         original: [Ty; 2],
         narrowed: [Ty; 2],
-    ) -> bool {
+    ) -> Ty {
+        use crate::resolve::{binary_result_with, equality_types_compatible, BinaryRefusal};
+
+        let [left, right] = actual.map(|ty| self.builtin_operator_operand(scope, ty));
+        let result = binary_result_with(
+            &|_| false,
+            &|left, right| equality_types_compatible(self, left, right),
+            operator,
+            left,
+            right,
+        );
+        let ty = match result {
+            Ok(ty) => ty,
+            Err(BinaryRefusal::Mismatch) if left.mentions_pending() || right.mentions_pending() => {
+                return Ty::Pending;
+            }
+            Err(BinaryRefusal::Mismatch) => Ty::Error,
+            Err(_) => return Ty::Error,
+        };
         let structural_diagnostic = names::INCOMPATIBLE_STRUCTURAL_CLASS_COMPARISON;
         let structural_rule = self.file.language.strict_equality_for_structural_classes
             && structural_diagnostic
@@ -110,26 +130,25 @@ impl Checker<'_> {
             }
             Some(structural_diagnostic)
         };
-        let Some(diagnostic) = incompatible(original, false).or_else(|| {
-            (original != narrowed)
-                .then(|| incompatible(narrowed, true))
-                .flatten()
-        }) else {
-            return false;
+        let diagnostic = incompatible(original, false)
+            .or_else(|| {
+                (original != narrowed)
+                    .then(|| incompatible(narrowed, true))
+                    .flatten()
+            })
+            .or_else(|| (ty == Ty::Error).then_some(names::EQUALITY_NOT_APPLICABLE));
+        let Some(diagnostic) = diagnostic else {
+            self.check_equality_bound_comparison(scope, expression, original, narrowed);
+            return ty;
         };
-        if !self.suppresses_diagnostic(diagnostic.as_str()) {
-            let [left, right] = narrowed.map(|ty| self.diagnostic_type_name(ty, &narrowed));
-            let op = if matches!(
-                self.file.expr(expression),
-                Expr::Binary {
-                    op: crate::ast::BinOp::Ne,
-                    ..
-                }
-            ) {
-                "!="
-            } else {
-                "=="
-            };
+        let is_error = matches!(
+            diagnostic,
+            names::INCOMPATIBLE_ENUM_COMPARISON_ERROR | names::EQUALITY_NOT_APPLICABLE
+        );
+        let suppressed = self.suppresses_diagnostic(diagnostic.as_str());
+        if !suppressed {
+            let [left, right] = actual.map(|ty| self.diagnostic_type_name(ty, &actual));
+            let op = if operator == BinOp::Ne { "!=" } else { "==" };
             let message = match diagnostic {
                 names::INCOMPATIBLE_ENUM_COMPARISON | names::INCOMPATIBLE_ENUM_COMPARISON_ERROR => {
                     format!(
@@ -149,19 +168,20 @@ impl Checker<'_> {
                 ),
             };
             let span = self.span(expression);
-            if matches!(
-                diagnostic,
-                names::INCOMPATIBLE_ENUM_COMPARISON_ERROR | names::EQUALITY_NOT_APPLICABLE
-            ) {
+            if is_error {
                 self.diags.error_named(span, diagnostic, message);
             } else {
                 self.diags.warning_named(span, diagnostic, message);
             }
         }
-        true
+        if is_error && !suppressed {
+            ty
+        } else {
+            Ty::Boolean
+        }
     }
 
-    pub(in crate::resolve) fn check_equality_bound_comparison(
+    fn check_equality_bound_comparison(
         &mut self,
         scope: &CheckerScope<'_>,
         expression: ExprId,
