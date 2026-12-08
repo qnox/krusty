@@ -104,6 +104,9 @@ mod tests {
             let names: Vec<&str> = objects.iter().map(|(name, _)| *name).collect();
             let expected: Vec<String> = SOURCES
                 .iter()
+                .filter(|source| {
+                    target.os == crate::Os::Linux || !source.starts_with("krusty_posix_")
+                })
                 .map(|source| {
                     std::path::Path::new(source)
                         .with_extension("o")
@@ -112,6 +115,13 @@ mod tests {
                 })
                 .collect();
             assert_eq!(names, expected, "{target}: one object per runtime source");
+            if target.os != crate::Os::Linux {
+                let names = crate::runtime_symbols(*target).expect("embedded runtime symbols");
+                assert!(names.contains("kt_process_start"));
+                assert!(names.contains("kt_thread_start"));
+                assert!(names.contains("kt_gc_allocate"));
+                continue;
+            }
             let mut defined = HashSet::default();
             let mut undefined = Vec::new();
             for (name, bytes) in objects.iter() {

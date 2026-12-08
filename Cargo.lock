@@ -919,6 +919,7 @@ dependencies = [
  "cranelift-object",
  "krusty",
  "object 0.41.0",
+ "sha2",
  "target-lexicon",
 ]
 

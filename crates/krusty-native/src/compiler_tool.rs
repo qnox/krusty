@@ -34,7 +34,7 @@ pub struct NativeCompileOptions {
     pub sources: Vec<NativeSource>,
     /// `-library`/`-l`: the KLIBs the sources compile against, besides the stdlib.
     pub libraries: Vec<PathBuf>,
-    /// `-output`/`-o`: the program to write; `.kexe` is appended unless it is already there.
+    /// `-output`/`-o`: the program or library to write, with the appropriate suffix.
     pub output: Option<PathBuf>,
     /// `-target`.
     pub target: NativeTarget,
@@ -57,7 +57,7 @@ pub struct NativeCompileOptions {
 /// What a Kotlin/Native compilation writes (`-produce`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NativeProduct {
-    /// A static executable, `<output>.kexe`.
+    /// An executable, `<output>.exe` on Windows and `<output>.kexe` elsewhere.
     Program,
     /// A KLIB other compilations read: `<output>.klib`, or with `-nopack` the directory `<output>`.
     Library { packed: bool },
@@ -102,9 +102,12 @@ impl NativeCompileOptions {
     }
 
     /// Where the result goes: the output named, else kotlinc-native's `program` or `library`, with
-    /// the suffix its kind takes (`.kexe`, `.klib`; none for an unpacked library).
+    /// the suffix for the product and target (`.kexe`, `.exe`, or `.klib`; none for an unpacked library).
     pub fn output_path(&self) -> PathBuf {
         let (default, suffix) = match self.produce {
+            NativeProduct::Program if self.target.os == crate::Os::Windows => {
+                ("program", Some("exe"))
+            }
             NativeProduct::Program => ("program", Some("kexe")),
             NativeProduct::Library { packed: true } => ("library", Some("klib")),
             NativeProduct::Library { packed: false } => ("library", None),

@@ -1,17 +1,10 @@
-//! krusty's own static linker: relocatable ELF objects in, a static ELF executable out.
+//! Links native program objects with the embedded runtime into executable images.
 //!
-//! Zero-toolchain cross-compilation — the property the whole native track is built on — needs the
-//! final link done by krusty. Go has its own linker for exactly this reason. What is needed here is
-//! bounded, and deliberately much less than a general linker: a *static* executable at a fixed
-//! address, from a handful of objects (the program's, plus the runtime prebuilt with krusty), with
-//! no shared libraries, no PIC, no TLS, no GOT or PLT. Symbols are resolved, sections are laid into
-//! two loadable segments, relocations are applied, and an ELF header is written by hand.
-//!
-//! Inputs are parsed with the `object` crate; the executable is written directly, because an ELF64
-//! header and two program headers are 176 bytes whose layout is fixed by the ABI, and owning that is
-//! simpler than driving a general writer.
+//! Linux links ELF objects directly. Windows links COFF objects into a PE32+ image, with
+//! loader-managed imports for the OS APIs the runtime uses.
 
 mod abi;
+mod coff_input;
 mod dynamic;
 mod elf;
 #[cfg(test)]
@@ -20,14 +13,24 @@ mod interface_records;
 mod interface_stubs;
 mod interface_tables;
 mod libraries;
+mod macho_fixups;
+mod macho_image;
+mod macho_input;
+mod macho_link;
+mod macho_relocation;
+mod macho_signature;
+mod pe_image;
+mod pe_imports;
+mod pe_link;
+mod pe_relocation;
+mod portable_interface_records;
 mod reachability;
 mod relocate;
 
-pub use elf::runtime_symbols;
 pub use libraries::{Export, ExportKind, ImportLibrary};
 
 use super::prebuilt;
-use crate::{Arch, NativeTarget};
+use crate::{Arch, NativeTarget, Os};
 
 /// Why a link failed. Each names what a user (or the emitter's author) needs to act on.
 #[derive(Debug, PartialEq, Eq)]
@@ -314,7 +317,7 @@ impl std::error::Error for ProgramLinkError {}
 
 /// Link a program's objects with the prebuilt runtime for `target` into a static executable.
 ///
-/// The returned bytes are a complete ELF file; the caller decides where to write it.
+/// The returned bytes are an executable for the selected target.
 pub fn link_program(
     program_objects: &[&[u8]],
     target: NativeTarget,
@@ -336,7 +339,58 @@ pub fn link_program_with_libraries(
     let runtime = prebuilt::runtime_objects(target).ok_or(ProgramLinkError::NoRuntime(target))?;
     let mut inputs: Vec<&[u8]> = program_objects.to_vec();
     inputs.extend(runtime.iter().map(|(_, bytes)| *bytes));
-    elf::link(&inputs, libraries, target)
+    match target.os {
+        Os::Linux => elf::link(&inputs, libraries, target),
+        Os::Windows if libraries.is_empty() => {
+            pe_link::link(&inputs, "kt_process_start").map_err(|error| match error {
+                pe_link::LinkError::UndefinedSymbol(name) => {
+                    ProgramLinkError::UndefinedSymbol(name.to_string())
+                }
+                pe_link::LinkError::Interface(error) => error,
+                error => ProgramLinkError::Unsupported(format!("Windows link: {error}")),
+            })
+        }
+        Os::MacOs if libraries.is_empty() => {
+            macho_link::link(&inputs).map_err(|error| match error {
+                macho_link::LinkError::UndefinedSymbol(name) => ProgramLinkError::UndefinedSymbol(
+                    name.strip_prefix('_').unwrap_or(name).to_string(),
+                ),
+                macho_link::LinkError::Interface(error) => error,
+                error => ProgramLinkError::Unsupported(format!("macOS link: {error}")),
+            })
+        }
+        Os::MacOs => Err(ProgramLinkError::Unsupported(
+            "macOS linking with user-provided libraries is not supported".to_string(),
+        )),
+        Os::Windows => Err(ProgramLinkError::Unsupported(
+            "Windows linking with user-provided libraries is not supported".to_string(),
+        )),
+    }
+}
+
+/// The embedded names used to identify runtime calls during object generation.
+pub fn runtime_symbols(
+    target: NativeTarget,
+) -> Result<krusty::fx_hash::HashSet<String>, ProgramLinkError> {
+    if target.os == Os::Linux {
+        return elf::runtime_symbols(target);
+    }
+    let mut names = krusty::fx_hash::HashSet::default();
+    for (name, bytes) in prebuilt::runtime_objects(target).unwrap_or_default() {
+        let mut collect = |symbol: &str| {
+            names.insert(symbol.to_owned());
+        };
+        let result = match target.os {
+            Os::MacOs => macho_input::visit_runtime_symbols(bytes, &mut collect)
+                .map_err(|error| format!("{error:?}")),
+            Os::Windows => coff_input::visit_runtime_symbols(bytes, &mut collect)
+                .map_err(|error| error.to_string()),
+            Os::Linux => unreachable!("ELF runtime symbols are read above"),
+        };
+        result
+            .map_err(|error| ProgramLinkError::Parse(format!("runtime object {name}: {error}")))?;
+    }
+    Ok(names)
 }
 
 /// Whether this build of krusty can link native programs for `target` at all.
@@ -385,7 +439,11 @@ mod tests {
     /// and names the one symbol a program is expected to supply.
     #[test]
     fn the_runtime_alone_is_missing_only_the_program_entry() {
-        for target in NativeTarget::ALL.iter().copied() {
+        for target in NativeTarget::ALL
+            .iter()
+            .copied()
+            .filter(|target| target.os == crate::Os::Linux)
+        {
             if !runtime_for(target) {
                 continue;
             }
@@ -405,7 +463,11 @@ mod tests {
     /// code and whose `e_flags` are what its objects merge to.
     #[test]
     fn a_program_links_against_the_runtime_on_every_target() {
-        for target in NativeTarget::ALL.iter().copied() {
+        for target in NativeTarget::ALL
+            .iter()
+            .copied()
+            .filter(|target| target.os == crate::Os::Linux)
+        {
             if !runtime_for(target) {
                 continue;
             }
@@ -559,7 +621,11 @@ mod tests {
     /// cannot run is still linked, so a link failure shows on every host.
     #[test]
     fn a_program_linked_against_the_runtime_runs_where_this_host_can_run_it() {
-        for target in NativeTarget::ALL.iter().copied() {
+        for target in NativeTarget::ALL
+            .iter()
+            .copied()
+            .filter(|target| target.os == crate::Os::Linux)
+        {
             if !runtime_for(target) {
                 continue;
             }
@@ -747,7 +813,11 @@ mod tests {
     /// among them, and the symbol a PROGRAM supplies is not.
     #[test]
     fn the_runtime_symbols_are_what_the_runtime_defines() {
-        for target in NativeTarget::ALL.iter().copied() {
+        for target in NativeTarget::ALL
+            .iter()
+            .copied()
+            .filter(|target| target.os == crate::Os::Linux)
+        {
             if !runtime_for(target) {
                 assert!(runtime_symbols(target).expect("no runtime").is_empty());
                 continue;

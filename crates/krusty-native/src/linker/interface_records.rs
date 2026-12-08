@@ -36,23 +36,54 @@ pub(super) struct Records {
     pub(super) aliases_by_stub: HashMap<String, Vec<String>>,
 }
 
-/// Read every implementation the objects `files` record.
+pub(super) struct RecordSection<'data> {
+    pub(super) input: usize,
+    pub(super) name: std::borrow::Cow<'data, str>,
+    pub(super) data: &'data [u8],
+    pub(super) fields: HashMap<u64, Target>,
+}
+
+/// Read ELF section records into the shared interface implementation inventory.
 pub(super) fn read(files: &[Elf]) -> Result<Records, ProgramLinkError> {
+    read_sections(files.iter().enumerate().flat_map(|(input, file)| {
+        file.sections().filter_map(move |section| {
+            let name = section.name().ok()?;
+            let numbered = recorded_stub(name, 0).is_some();
+            let dependency = name == DEPENDENCY_IMPLEMENTATIONS_SECTION;
+            if !numbered && !dependency && identified_stub(name, 0).is_none() {
+                return None;
+            }
+            Some((|| {
+                Ok(RecordSection {
+                    input,
+                    name: name.into(),
+                    data: section_data(&section)?,
+                    fields: if numbered || dependency {
+                        relocated_words(input, file, &section)?
+                    } else {
+                        HashMap::default()
+                    },
+                })
+            })())
+        })
+    }))
+}
+
+/// Join declaration identities and implementation records after decoding their object format.
+pub(super) fn read_sections<'data>(
+    sections: impl IntoIterator<Item = Result<RecordSection<'data>, ProgramLinkError>>,
+) -> Result<Records, ProgramLinkError> {
     let mut implementations = Implementations::default();
     let mut aliases: HashMap<Vec<u8>, Vec<String>> = HashMap::default();
     let mut by_identity: Vec<(Vec<u8>, Target, Target)> = Vec::new();
-    for (file_index, file) in files.iter().enumerate() {
-        for section in file.sections() {
-            let Some(name) = section.name().ok() else {
-                continue;
-            };
-            if recorded_stub(name, 0).is_some() {
-                read_numbered(file_index, file, &section, name, &mut implementations)?;
-            } else if identified_stub(name, 0).is_some() {
-                read_identities(file_index, &section, name, &mut aliases)?;
-            } else if name == DEPENDENCY_IMPLEMENTATIONS_SECTION {
-                read_by_identity(file_index, file, &section, &mut by_identity)?;
-            }
+    for section in sections {
+        let section = section?;
+        if recorded_stub(&section.name, 0).is_some() {
+            read_numbered(&section, &mut implementations)?;
+        } else if identified_stub(&section.name, 0).is_some() {
+            read_identities(&section, &mut aliases)?;
+        } else if section.name == DEPENDENCY_IMPLEMENTATIONS_SECTION {
+            read_by_identity(&section, &mut by_identity)?;
         }
     }
     let mut identity_records: HashMap<Vec<u8>, Vec<(Target, Target)>> = HashMap::default();
@@ -173,21 +204,19 @@ fn word(data: &[u8], at: u64) -> Option<u64> {
 
 /// Records of a module's own types, by member number.
 fn read_numbered(
-    file_index: usize,
-    file: &Elf,
-    section: &object::read::elf::ElfSection64<'_, '_, object::LittleEndian>,
-    name: &str,
+    section: &RecordSection<'_>,
     implementations: &mut Implementations,
 ) -> Result<(), ProgramLinkError> {
-    let size = section.size();
-    if size % RECORD_SIZE != 0 {
+    let file_index = section.input;
+    let size = section.data.len() as u64;
+    if !size.is_multiple_of(RECORD_SIZE) {
         return Err(ProgramLinkError::Parse(format!(
             "input {file_index} has an interface implementation record section of {size} bytes, \
              which is not a whole number of records"
         )));
     }
-    let data = section_data(section)?;
-    let fields = relocated_words(file_index, file, section)?;
+    let data = section.data;
+    let fields = &section.fields;
     if let Some(&offset) = fields.keys().find(|offset| *offset % RECORD_SIZE == 0) {
         return Err(record_error(file_index, offset, "is not a whole field"));
     }
@@ -201,7 +230,7 @@ fn read_numbered(
         };
         let stub = word(data, at)
             .and_then(|number| u32::try_from(number).ok())
-            .and_then(|number| recorded_stub(name, number))
+            .and_then(|number| recorded_stub(&section.name, number))
             .ok_or_else(|| record_error(file_index, at, "names no member number"))?;
         implementations
             .entry(stub)
@@ -213,12 +242,11 @@ fn read_numbered(
 
 /// The identity each member number of a module's interfaces stands for.
 fn read_identities(
-    file_index: usize,
-    section: &object::read::elf::ElfSection64<'_, '_, object::LittleEndian>,
-    name: &str,
+    section: &RecordSection<'_>,
     aliases: &mut HashMap<Vec<u8>, Vec<String>>,
 ) -> Result<(), ProgramLinkError> {
-    let data = section_data(section)?;
+    let file_index = section.input;
+    let data = section.data;
     let mut at = 0;
     while at < data.len() as u64 {
         let malformed = || record_error(file_index, at, "is not a whole member identity");
@@ -232,7 +260,7 @@ fn read_identities(
             .ok_or_else(malformed)?;
         let stub = u32::try_from(number)
             .ok()
-            .and_then(|number| identified_stub(name, number))
+            .and_then(|number| identified_stub(&section.name, number))
             .ok_or_else(malformed)?;
         let names = aliases.entry(identity.to_vec()).or_default();
         if !names.contains(&stub) {
@@ -245,13 +273,12 @@ fn read_identities(
 
 /// Implementations a dependent module's types supply for a dependency's members, by identity.
 fn read_by_identity(
-    file_index: usize,
-    file: &Elf,
-    section: &object::read::elf::ElfSection64<'_, '_, object::LittleEndian>,
+    section: &RecordSection<'_>,
     by_identity: &mut Vec<(Vec<u8>, Target, Target)>,
 ) -> Result<(), ProgramLinkError> {
-    let data = section_data(section)?;
-    let fields = relocated_words(file_index, file, section)?;
+    let file_index = section.input;
+    let data = section.data;
+    let fields = &section.fields;
     let mut at = 0;
     while at < data.len() as u64 {
         let malformed = || {
