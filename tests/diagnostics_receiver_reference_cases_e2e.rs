@@ -37,6 +37,44 @@ fn receiver_operator_and_callable_reference_errors_match_kotlinc_exactly() {
 }
 
 #[test]
+fn projected_receivers_reject_inapplicable_extension_properties() {
+    use super::{common, diagnostics_parity_support::complete_errors};
+
+    let source = r#"package p
+
+class Box<T>
+class Other
+
+val Box<String>.only: Int get() = 0
+val Box<String>.shared: Int get() = 0
+val Other.shared: Int get() = 0
+var Box<String>.mutable: Int
+    get() = 0
+    set(value) {}
+
+fun probe(box: Box<*>) {
+    box.only
+    box.shared
+    box.mutable
+    box.missing
+}
+"#;
+    let diagnostics =
+        common::compiler_diagnostics(&[("ProjectedErrors.kt", source)], &[common::stdlib_jar()]);
+    assert_ne!(
+        diagnostics.reference_code, 0,
+        "projected accesses must be rejected"
+    );
+    assert_eq!(diagnostics.krusty_code, diagnostics.reference_code);
+    let reference = complete_errors(&diagnostics.reference_stderr, true);
+    assert_eq!(reference.len(), 4, "{reference:#?}");
+    assert_eq!(
+        complete_errors(&diagnostics.krusty_stderr, false),
+        reference
+    );
+}
+
+#[test]
 fn an_empty_upper_bound_intersection_keeps_the_callable_reference_adapter() {
     use super::common;
     use krusty::kotlin_version::{environment_release, KotlinVersion};

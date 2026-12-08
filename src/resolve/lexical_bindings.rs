@@ -413,7 +413,8 @@ impl Checker<'_> {
             // value so the refined read type survives child blocks and short-circuit RHS scopes;
             // `declare_narrowing_shadow` retains the original declared/storage type for writes and
             // checked-FIR smart-cast materialization.
-            self.declare_narrowing_shadow(scope, &parameter.name, bound);
+            let read_type = self.equality_bound_type(bound);
+            self.declare_narrowing_shadow(scope, &parameter.name, read_type);
             self.equality_bound_parameters
                 .insert((parameter.ty.span.lo, parameter.ty.span.hi), bound);
         }
