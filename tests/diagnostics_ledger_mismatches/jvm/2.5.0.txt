@@ -3435,15 +3435,12 @@ compiler/testData/diagnostics/tests/modifiers/OpenInterface2.kt
 compiler/testData/diagnostics/tests/modifiers/annotations.kt
 compiler/testData/diagnostics/tests/modifiers/anonymousFunctionWithModifiersInStatementPosition.kt
 compiler/testData/diagnostics/tests/modifiers/const/applicability.kt
-compiler/testData/diagnostics/tests/modifiers/const/binaryLogic.kt
 compiler/testData/diagnostics/tests/modifiers/const/compareArrayLiteralInAnnotation.kt
 compiler/testData/diagnostics/tests/modifiers/const/compareEnums.kt
-compiler/testData/diagnostics/tests/modifiers/const/complexBooleanInStringConcat.kt
 compiler/testData/diagnostics/tests/modifiers/const/constInteraction.kt
 compiler/testData/diagnostics/tests/modifiers/const/constValGetWrongConstVal.kt
 compiler/testData/diagnostics/tests/modifiers/const/enumJavaName_after.kt
 compiler/testData/diagnostics/tests/modifiers/const/equals.kt
-compiler/testData/diagnostics/tests/modifiers/const/fromJavaWithNonConstInitializer.kt
 compiler/testData/diagnostics/tests/modifiers/const/incAndDecOperations.kt
 compiler/testData/diagnostics/tests/modifiers/const/kCallable.kt
 compiler/testData/diagnostics/tests/modifiers/const/kClassInEquals.kt
