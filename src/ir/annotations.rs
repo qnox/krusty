@@ -14,8 +14,13 @@ pub type AnnoRetention = crate::types::AnnotationRetention;
 pub enum AnnoValue {
     /// A primitive/`String` constant (encoded by tag `B`/`C`/`D`/`F`/`I`/`J`/`S`/`Z`/`s`).
     Const(IrConst),
-    /// An enum constant `(enum_type_internal, const_name)` — tag `e`.
-    Enum(TypeName, String),
+    /// An enum constant — tag `e`.
+    Enum {
+        classifier: TypeName,
+        name: String,
+        /// The expect enum bound in source when the target realizes a different classifier.
+        metadata_classifier: Option<TypeName>,
+    },
     /// A class literal `T::class` — tag `c` (its exact type descriptor). The semantic type keeps
     /// array dimensions and component identity until the backend encoding boundary.
     Class(Ty),
@@ -23,6 +28,16 @@ pub enum AnnoValue {
     Annotation(AppliedAnnotation),
     /// An array `[…]` — tag `[`.
     Array(Vec<AnnoValue>),
+}
+
+impl AnnoValue {
+    pub fn enum_entry(classifier: TypeName, name: String) -> Self {
+        Self::Enum {
+            classifier,
+            name,
+            metadata_classifier: None,
+        }
+    }
 }
 
 /// User annotations on one field. Retention remains a semantic fact on each annotation; the backend
@@ -302,7 +317,7 @@ impl From<&crate::types::AnnotationValue> for AnnoValue {
             AnnotationValue::Char(value) => AnnoValue::Const(IrConst::Char(*value)),
             AnnotationValue::String(value) => AnnoValue::Const(IrConst::String(value.clone())),
             AnnotationValue::Enum(internal, constant) => {
-                AnnoValue::Enum(*internal, constant.clone())
+                AnnoValue::enum_entry(*internal, constant.clone())
             }
             AnnotationValue::Class(ty) => AnnoValue::Class(*ty),
             AnnotationValue::Annotation {
