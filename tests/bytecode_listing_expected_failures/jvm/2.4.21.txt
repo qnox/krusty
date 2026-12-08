@@ -18,7 +18,6 @@ annotations/repeatable/kotlinSpecificTargets.kt
 annotations/repeatable/multipleRepeatableOrder.kt
 annotations/repeatable/propertyGetterUseSiteTarget.kt
 annotations/repeatable/retentionAndTarget.kt
-callableNameIntrinsic.kt
 callableReference/adaptedReference.kt
 callableReferenceArrayConstructorArguments.kt
 cloneable.kt
@@ -122,8 +121,6 @@ sam/reusedSamWrapperClasses.kt
 sam/samWithContravariantProjection.kt
 sam/severalProxyFunsInInit.kt
 sam/wrapperInlinedFromAnotherClass.kt
-sealed/annotationsOnSealedConstructor.kt
-sealed/permittedSubclasses_1_7.kt
 specialBridges/abstractIterables.kt
 specialBridges/abstractMutableCollectionOfPrimitive.kt
 specialBridges/abstractMutableListOfPrimitive.kt

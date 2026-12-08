@@ -39,6 +39,67 @@ fun box(): String {
 }
 ";
 
+#[test]
+fn a_generic_equals_receiver_narrows_by_its_upper_bounds() {
+    assert_ok(
+        "GenericEqualityBounds",
+        include_str!("box_regressions/StrictEqualsGenericReceiverBounds.kt"),
+    );
+}
+
+#[test]
+fn an_equals_overload_does_not_prove_the_any_equals_bound() {
+    let source = r#"
+// LANGUAGE: +StrictEquals
+interface Marker
+class A(val payload: Int) : Marker {
+    override fun equals(@EqualityBound(A::class) other: Any?): Boolean =
+        other is A && payload == other.payload
+    override fun hashCode(): Int = payload
+    fun equals(other: Marker?): Boolean = other == null
+}
+fun cannotNarrowOverloadedEquals(receiver: A, value: Marker?) {
+    if (receiver.equals(value)) value.payload
+}
+"#;
+    let mut features = krusty::features::LangFeatures::from_environment();
+    features.apply_directive("+StrictEquals");
+    let diagnostics = common::front_end_diagnostic_records_with_features_for(
+        krusty::compilation_target::CompilationTarget::Jvm,
+        source,
+        &[common::stdlib_jar()],
+        None,
+        &features,
+    );
+    let actual: Vec<_> = diagnostics
+        .iter()
+        .map(|diagnostic| {
+            (
+                diagnostic.severity,
+                diagnostic.name,
+                diagnostic.span,
+                diagnostic.msg.as_str(),
+            )
+        })
+        .collect();
+    let payload = (source.find("value.payload").unwrap() + "value.".len()) as u32;
+    assert_eq!(
+        actual,
+        [(
+            krusty::diag::Severity::Error,
+            Some(krusty::diag::names::UNRESOLVED_REFERENCE),
+            krusty::diag::Span::new(payload, payload + "payload".len() as u32),
+            "Unresolved reference 'payload' on receiver of type 'Marker?'.",
+        )],
+        "{diagnostics:?}"
+    );
+    if kotlinc_admits_equality_bound() {
+        let mut args = common::language_directives::kotlinc_args(source);
+        args.push("-Xrender-internal-diagnostic-names".into());
+        common::assert_error_blocks_match_kotlinc(&[("OverloadedEquals.kt", source)], &args);
+    }
+}
+
 /// An override without the annotation inherits the bound, and with it the guards.
 const INHERITED_BOUND: &str = "\
 // LANGUAGE: +StrictEquals
@@ -155,6 +216,32 @@ fn kotlinc_admits_equality_bound() -> bool {
     ])
 }
 
+#[test]
+fn equality_bound_annotations_require_the_strict_equals_feature() {
+    if !kotlinc_admits_equality_bound() {
+        return;
+    }
+    let source = r#"import kotlin.EqualityBound as Bound
+import kotlin.reflect.KClass
+
+annotation class EqualityBound(val type: KClass<*>)
+
+interface Abstract {
+    override fun equals(@Bound(Abstract::class) other: Any?): Boolean
+}
+
+class Concrete {
+    override fun equals(@Bound(Concrete::class) other: Any?): Boolean = true
+}
+
+class OwnAnnotation {
+    override fun equals(@EqualityBound(OwnAnnotation::class) other: Any?): Boolean = true
+}
+"#;
+    let args = ["-Xrender-internal-diagnostic-names".into()];
+    common::assert_error_blocks_match_kotlinc(&[("DisabledStrictEquals.kt", source)], &args);
+}
+
 /// From 2.5.0-RC kotlinc binds the generated `equals` of a data class, data object and value class
 /// to its own class under `StrictEquals`; 2.4 leaves it unbound.
 fn generated_equals_is_bound() -> bool {
@@ -246,6 +333,7 @@ const LIBRARY_DATA_CLASS_CONSUMER: &str = "\
 // LANGUAGE: +StrictEquals
 import lib.Point
 fun point(a: Any): Int { if (Point(1) != a) return 0; return a.x }
+fun direct(a: Any): Int { if (!Point(1).equals(a)) return 0; return a.x }
 ";
 
 #[test]
@@ -377,5 +465,208 @@ class Outer<T : CharSequence>(private val value: T) {
 }
 "#;
     let args = common::language_directives::kotlinc_args(source);
-    common::assert_errors_match_kotlinc(&[("InnerEqualityBound.kt", source)], &args);
+    common::assert_sources_accepted_like_kotlinc(&[("InnerEqualityBound.kt", source)], &args);
+}
+
+#[test]
+fn equality_bounds_reject_fixed_type_arguments_of_resolved_aliases() {
+    if !kotlinc_admits_equality_bound() {
+        return;
+    }
+    let source = r#"// LANGUAGE: +StrictEquals
+package api
+
+open class Parent<T>
+open class Pairing<A, B>
+typealias Star = Parent<*>
+typealias Forward<T> = Parent<T>
+typealias Fixed = Parent<String>
+typealias Projected = Parent<out CharSequence>
+typealias Partial<T> = Pairing<T, String>
+
+class StarUse : Parent<Int>() {
+    override fun equals(@EqualityBound(Star::class) other: Any?): Boolean = true
+}
+class ForwardUse : Parent<Int>() {
+    override fun equals(@EqualityBound(Forward::class) other: Any?): Boolean = true
+}
+class QualifiedUse : Parent<Int>() {
+    override fun equals(@EqualityBound(api.Fixed::class) other: Any?): Boolean = true
+}
+class FixedUse : Parent<Int>() {
+    override fun equals(@EqualityBound(Fixed::class) other: Any?): Boolean = true
+}
+class ProjectedUse : Parent<Int>() {
+    override fun equals(@EqualityBound(Projected::class) other: Any?): Boolean = true
+}
+class PartialUse : Pairing<Int, String>() {
+    override fun equals(@EqualityBound(Partial::class) other: Any?): Boolean = true
+}
+class NestedUse : Parent<Int>() {
+    typealias Self = Parent<String>
+    override fun equals(@EqualityBound(Self::class) other: Any?): Boolean = true
+}
+"#;
+    let mut args = common::language_directives::kotlinc_args(source);
+    args.push("-Xrender-internal-diagnostic-names".into());
+    common::assert_error_blocks_match_kotlinc(&[("AliasBounds.kt", source)], &args);
+}
+
+#[test]
+fn a_typealias_does_not_make_an_equality_bound_argument_resolvable() {
+    if !kotlinc_admits_equality_bound() {
+        return;
+    }
+    let source = r#"// LANGUAGE: +StrictEquals
+
+typealias AliasBound = EqualityBound
+
+class ViaAlias {
+    override fun equals(@AliasBound(ViaAlias::class) other: Any?): Boolean = true
+}
+"#;
+    let imported = r#"// LANGUAGE: +StrictEquals
+
+import kotlin.EqualityBound as ImportedBound
+
+class ViaImport {
+    override fun equals(@ImportedBound(ViaImport::class) other: Any?): Boolean = true
+}
+"#;
+    let mut args = common::language_directives::kotlinc_args(source);
+    args.push("-Xrender-internal-diagnostic-names".into());
+    common::assert_error_blocks_match_kotlinc(
+        &[("ViaAlias.kt", source), ("ViaImport.kt", imported)],
+        &args,
+    );
+}
+
+#[test]
+fn equality_use_sites_preserve_smartcast_intersections() {
+    if !kotlinc_admits_equality_bound() {
+        return;
+    }
+    let source = r#"// LANGUAGE: +StrictEquals
+
+interface A {
+    override fun equals(@EqualityBound(A::class) other: Any?): Boolean
+}
+
+open class B
+open class C {
+    override fun equals(@EqualityBound(C::class) other: Any?): Boolean = true
+}
+class Unrelated
+
+fun suspicious(x: Any, y: Any): Boolean {
+    if (x !is A || x !is B || y !is C) return false
+    return x == y
+}
+
+fun incompatible(x: Any, y: Any): Boolean {
+    if (x !is A || x !is B || y !is Unrelated) return false
+    return x == y
+}
+
+fun compatible(x: Any, y: Any): Boolean {
+    if (x !is A || x !is C || y !is B) return false
+    return x == y
+}
+
+@Suppress("EQUALITY_SUSPICIOUS_BY_EQUALITY_BOUNDS")
+fun suppressed(x: Any, y: Any): Boolean {
+    if (x !is A || x !is B || y !is C) return false
+    return x == y
+}
+"#;
+    let args = common::language_directives::kotlinc_args(source);
+    let diagnostics = common::compiler_diagnostics_with_reference_args(
+        &[("IntersectionEqualityBounds.kt", source)],
+        &[common::stdlib_jar()],
+        &args,
+    );
+    assert_eq!(
+        diagnostics.reference_code, 0,
+        "{}",
+        diagnostics.reference_stderr
+    );
+    assert_eq!(diagnostics.krusty_code, 0, "{}", diagnostics.krusty_stderr);
+    let expected = common::compiler_warnings(&diagnostics.reference_stderr);
+    assert_eq!(expected.len(), 2, "{expected:#?}");
+    assert_eq!(
+        common::compiler_warnings(&diagnostics.krusty_stderr),
+        expected
+    );
+}
+
+#[test]
+fn an_equals_override_reports_an_intersection_of_unrelated_inherited_bounds() {
+    if !kotlinc_admits_equality_bound() {
+        return;
+    }
+    let source = include_str!("fixtures/InheritedEqualityIntersection.kt");
+    let mut args = common::language_directives::kotlinc_args(source);
+    args.push("-Xrender-internal-diagnostic-names".into());
+    common::assert_error_blocks_match_kotlinc(
+        &[("InheritedEqualityIntersection.kt", source)],
+        &args,
+    );
+}
+
+#[test]
+fn structural_equality_diagnostics_match_for_source_and_dependency_classes() {
+    if !generated_equals_is_bound() {
+        return;
+    }
+    let library = common::compile_libs_build(
+        "StructuralEqualityDependency",
+        &[(
+            "Dependency.kt",
+            "package lib\ndata class Remote(val value: Int)\nannotation class Tag",
+        )],
+    )
+    .expect("compile the structural equality dependency");
+
+    let comparisons = r#"import lib.Remote
+import lib.Tag
+
+data class Local(val value: Int)
+open class Other
+
+fun crossesDependency(local: Local, remote: Remote) = local == remote
+fun checksAnAnnotation(tag: Tag, other: Other) = tag != other
+fun usesSmartCast(value: Any, remote: Remote): Boolean {
+    if (value !is Local) return false
+    return value == remote
+}
+fun permitsOverlap(local: Local, unknown: Any) = local == unknown
+"#;
+    for (feature, warning_count) in [
+        ("+StrictEqualsForStructuralClasses", 3),
+        ("-StrictEqualsForStructuralClasses", 0),
+    ] {
+        let source = format!("// LANGUAGE: -StrictEquals {feature}\n{comparisons}");
+        let args = common::language_directives::kotlinc_args(&source);
+        let diagnostics = common::compiler_diagnostics_with_reference_args(
+            &[("StructuralComparisons.kt", &source)],
+            &[library.krusty_out().to_path_buf(), common::stdlib_jar()],
+            &args,
+        );
+        assert_eq!(
+            diagnostics.reference_code, 0,
+            "{}",
+            diagnostics.reference_stderr
+        );
+        assert_eq!(diagnostics.krusty_code, 0, "{}", diagnostics.krusty_stderr);
+        assert_eq!(
+            common::render_errors(&diagnostics.krusty_stderr),
+            common::render_errors(&diagnostics.reference_stderr),
+        );
+        let expected = common::compiler_warnings(&diagnostics.reference_stderr);
+        assert_eq!(expected.len(), warning_count, "{expected:#?}");
+        assert_eq!(
+            common::compiler_warnings(&diagnostics.krusty_stderr),
+            expected,
+        );
+    }
 }

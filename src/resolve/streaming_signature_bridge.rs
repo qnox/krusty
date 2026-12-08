@@ -10,6 +10,7 @@ use crate::ast::{ClassDecl, Decl, DeclId, File, FunBody, FunDecl, PropDecl, Type
 use crate::diag::Span;
 use crate::types::{Ty, TyKind, TypeName};
 
+use super::type_spellings::SelectedTypeSite;
 use super::{ClassSig, Signature, SymbolTable};
 
 mod bound_local_alias_templates;
@@ -91,7 +92,6 @@ pub(crate) use local_signatures::{
 };
 use postponed_argument_mapping::MappedTopLevelSelection;
 pub(crate) use source_contracts::{extract_source_contract_candidates, SourceContractCandidate};
-use type_resolution::SelectedTypeSite;
 
 pub(super) struct ProductionSignatureSemantics<'a> {
     pub(super) headers: &'a crate::fir::StreamedHeaderModule,
@@ -4616,9 +4616,8 @@ pub(crate) fn finalized_streamed_signature_index(
         // absent sidecar, which would incorrectly transfer a complete Pass-1 accessor to Pass 2.
         index.publish_declaration_spellings(stub.id, crate::spelling::DeclaredSpellings::default());
     }
-    // The forwarding surface is a classifier-header fact, but its selected module targets are the
-    // stable callable/property identities published above. Close it only now; lowering will consume
-    // the finished plan without reopening this symbol source.
+    // Close the forwarding surface now that its callable targets exist. Lowering consumes the
+    // finished plan without reopening this symbol source.
     for (declaration, source_file, classifier, delegations) in deferred_interface_delegations {
         if let Err(reason) = super::interface_delegation::publish_forwarding_surface(
             table,
@@ -4630,7 +4629,8 @@ pub(crate) fn finalized_streamed_signature_index(
                 "fir",
                 "signature finalization declined {declaration:?}: {reason}",
             );
-            stop_with_failure!(declaration);
+            failed.push(declaration);
+            emit_publication_diagnostics!(declaration);
         }
     }
     emit_publication_diagnostics!();
@@ -4638,12 +4638,7 @@ pub(crate) fn finalized_streamed_signature_index(
         Ok(contracts) => contracts,
         Err(mut declarations) => {
             failed.append(&mut declarations);
-            failed.sort_by_key(|declaration| declaration.raw());
-            failed.dedup();
-            return StreamedSignatureIndex {
-                index,
-                failures: failed,
-            };
+            Vec::new()
         }
     };
     for (declaration, contract) in resolved_contracts {

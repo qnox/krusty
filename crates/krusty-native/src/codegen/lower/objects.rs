@@ -117,7 +117,7 @@ pub(super) fn any_member(symbol: &str) -> Option<(Vec<Ty>, Ty)> {
         // A callable reference's own `equals`/`hashCode`: same shapes as `kotlin.Any`'s, different
         // answers. See the note beside them in `krusty_rt.h`.
         "kt_reference_equals" => (vec![any(), any()], Ty::Boolean),
-        "kt_reference_hash_code" => (vec![any()], Ty::Int),
+        "kt_reference_hash_code" | "kt_reference_declaration_hash_code" => (vec![any()], Ty::Int),
         // `Throwable.toString()`, which every class declared under one of the runtime's exception
         // types inherits — the qualified name, and `: message` after it when there is one.
         "kt_throwable_to_string" => (vec![any()], any()),
@@ -800,6 +800,9 @@ impl<'a> FileLowering<'a> {
                 },
                 Slot::Abstract => self.import("kt_abstract_method_called", &[], Ty::Unit)?,
                 Slot::ModuleFunction(callable) => self.interface_default_import(*callable)?,
+                Slot::ModuleAccessor { property, setter } => {
+                    self.interface_accessor_import(*property, *setter)?
+                }
                 Slot::Inherited { slot } => self.inherited_entry(laid_out, Some(*slot), None)?,
                 Slot::InheritedInterface { number } => {
                     self.inherited_entry(laid_out, None, Some(*number))?
@@ -835,6 +838,40 @@ impl<'a> FileLowering<'a> {
         params.extend_from_slice(parameters);
         let symbol =
             super::super::super::symbols::module_function_symbol(self.module_name, callable);
+        self.import(&symbol, &params, result)
+    }
+
+    /// The body of an interface property accessor another file of the module declares, under the
+    /// accessor's module symbol, which that file exports: it takes the receiver as an object and
+    /// the member's accessor operands, then (for a setter) the value.
+    fn interface_accessor_import(
+        &mut self,
+        property: krusty::fir::PropertyId,
+        setter: bool,
+    ) -> Result<FuncId, Unsupported> {
+        use krusty::backend::class_tables::module_slots::PlanKey;
+        let (operands, value) = self
+            .slot_plan
+            .interfaces()
+            .property_carriers(if setter {
+                PlanKey::Setter(property)
+            } else {
+                PlanKey::Getter(property)
+            })
+            .ok_or("an interface property default with no module-wide carriers")?;
+        let mut params = vec![any()];
+        params.extend_from_slice(operands);
+        let result = if setter {
+            params.push(value);
+            Ty::Unit
+        } else {
+            value
+        };
+        let symbol = super::super::super::symbols::module_property_accessor_symbol(
+            self.module_name,
+            property,
+            setter,
+        );
         self.import(&symbol, &params, result)
     }
 
@@ -1059,7 +1096,7 @@ impl<'a> FileLowering<'a> {
         let mut prefix_operands = 0usize;
         // Whether the `super(…)` this constructor writes reaches a `Throwable` the RUNTIME owns.
         // There is no constructor to call then, so the two fields are written here instead.
-        let mut throwable_base = false;
+        let mut throwable_base = None;
         // Whether this constructor writes its own prefix into the fields those parameters back.
         let mut stores_its_prefix = false;
         let (target, target_params): (Option<FuncId>, Vec<Ty>) = match &secondary.delegate {
@@ -1175,7 +1212,7 @@ impl<'a> FileLowering<'a> {
                     // The operands are read from the delegation's own arguments, so all four of
                     // Kotlin's forms reach the same two fields.
                     None if model::external_base(*owner).is_some() => {
-                        throwable_base = true;
+                        throwable_base = Some(*owner);
                         (None, target_params.clone())
                     }
                     // A superclass an earlier file laid out, through the entry its file exports
@@ -1316,27 +1353,27 @@ impl<'a> FileLowering<'a> {
                     .ins()
                     .store(trusted(), params[slot], this, offset);
             }
-            let mut operands = vec![this];
-            // The prefix this constructor was handed, passed on unchanged: a sibling of an inner
-            // class's constructor takes the same outer instance.
-            for index in 0..prefix_operands {
-                operands.push(params[index + 1]);
-            }
-            for (&argument, ty) in arguments.iter().zip(&target_params) {
-                let Some(value) = body.coerce(argument, *ty)? else {
-                    return Err("a `Unit` constructor delegation argument".into());
-                };
-                operands.push(value);
-            }
             if let Some(target) = target {
+                let mut operands = vec![this];
+                // The prefix this constructor was handed, passed on unchanged: a sibling of an inner
+                // class's constructor takes the same outer instance.
+                for index in 0..prefix_operands {
+                    operands.push(params[index + 1]);
+                }
+                for (&argument, ty) in arguments.iter().zip(&target_params) {
+                    let Some(value) = body.coerce(argument, *ty)? else {
+                        return Err("a `Unit` constructor delegation argument".into());
+                    };
+                    operands.push(value);
+                }
                 let func_ref = body.func_ref(target);
                 body.emit_call(func_ref, &operands)?;
-            } else if throwable_base {
+            } else if let Some(owner) = throwable_base {
                 // The base's storage, written in the place and order its constructor would have
                 // run. The operands are the delegation's own arguments, read the same way a direct
                 // `Exception(…)` reads them, so all four of Kotlin's forms land here.
                 let Some(written) =
-                    body.throwable_operands(&name, &arguments, Some(&target_params))?
+                    body.throwable_operands(owner, &name, &arguments, Some(&target_params))?
                 else {
                     return Ok(());
                 };
@@ -1350,7 +1387,7 @@ impl<'a> FileLowering<'a> {
                     ThrowableOperands::MessageAndCause { message, cause } => (message, cause),
                     ThrowableOperands::Cause(cause) => {
                         let rendered = body.runtime_call(
-                            "kt_throwable_message_of_cause",
+                            "kt_throwable_render_message",
                             &[any()],
                             any(),
                             &[cause],
@@ -1705,6 +1742,7 @@ impl<'a> FileLowering<'a> {
             // Kotlin's `null` message and a `null` cause.
             if parent.is_none() && model::external_base(declaration.superclass).is_some() {
                 let Some(operands) = body.throwable_operands(
+                    declaration.superclass,
                     &declaration.fq_name(),
                     &declaration.super_args,
                     Some(&declaration.super_ctor_params),
@@ -1726,7 +1764,7 @@ impl<'a> FileLowering<'a> {
                     ThrowableOperands::MessageAndCause { message, cause } => (message, cause),
                     ThrowableOperands::Cause(cause) => {
                         let rendered = body.runtime_call(
-                            "kt_throwable_message_of_cause",
+                            "kt_throwable_render_message",
                             &[any()],
                             any(),
                             &[cause],
@@ -1793,7 +1831,9 @@ impl<'a> FileLowering<'a> {
     /// anything the constructor allocates.
     fn define_singleton_getter(&mut self, class: ClassId) -> Result<(), Unsupported> {
         // The activation byte follows the reference in both a global and kt_thread_object_slot.
-        const ACTIVATING: i32 = 8;
+        const ACTIVITY_BYTE: i32 = 8;
+        const ACTIVATING: i64 = 1;
+        const FAILED: i64 = 2;
         let (slot, getter) = self.classes[class as usize]
             .singleton
             .expect("declared as an object");
@@ -1806,7 +1846,7 @@ impl<'a> FileLowering<'a> {
         })?;
         let size = self.model.layout(class).instance_size;
         let mut description = DataDescription::new();
-        description.define_zeroinit(ACTIVATING as usize + 1);
+        description.define_zeroinit(ACTIVITY_BYTE as usize + 1);
         description.set_align(8);
         self.module
             .define_data(slot, &description)
@@ -1840,6 +1880,9 @@ impl<'a> FileLowering<'a> {
         let name = format!("{}.INSTANCE", self.ir.classes[class as usize].fq_name());
         let signature = self.signature_of(&[], any())?;
         self.emit_function(getter, signature, any(), &name, &mut |body, _| {
+            if let Some(owner) = owner {
+                body.check_failed_class_initialization(owner)?;
+            }
             if let Some(initializer) = enclosing_enum {
                 let func_ref = body.func_ref(initializer);
                 body.emit_call(func_ref, &[])?;
@@ -1851,18 +1894,25 @@ impl<'a> FileLowering<'a> {
             } else {
                 slot_address
             };
+            let own_failure_state =
+                owner.is_none_or(|class| body.class_initialization_failure_flag(class).is_none());
+            let state = body
+                .builder
+                .ins()
+                .load(types::I8, trusted(), slot_address, ACTIVITY_BYTE);
+            if own_failure_state {
+                body.check_failed_initializer(owner.unwrap_or(class), state, FAILED)?;
+            }
             let current = body
                 .builder
                 .ins()
                 .load(types::I64, trusted(), slot_address, 0);
             let mut can_construct = body.is_null(current);
             if activate_owner.is_some() {
-                let activating =
-                    body.builder
-                        .ins()
-                        .load(types::I8, trusted(), slot_address, ACTIVATING);
-                let zero = body.builder.ins().iconst(types::I8, 0);
-                let idle = body.builder.ins().icmp(IntCC::Equal, activating, zero);
+                let idle = body
+                    .builder
+                    .ins()
+                    .icmp_imm_s(IntCC::NotEqual, state, ACTIVATING);
                 can_construct = body.builder.ins().band(can_construct, idle);
             }
             if let Some(ready) = owner.and_then(|owner| body.companion_statics_idle(owner)) {
@@ -1878,20 +1928,23 @@ impl<'a> FileLowering<'a> {
             // An owner initializer can reach this getter before the slot is published.
             // Its recursive read sees the same slot while the outer activation proceeds.
             if let Some(owner) = activate_owner {
-                let one = body.builder.ins().iconst(types::I8, 1);
+                let activating = body.builder.ins().iconst(types::I8, ACTIVATING);
                 body.builder
                     .ins()
-                    .store(trusted(), one, slot_address, ACTIVATING);
-                let mut clear = |body: &mut BodyLowering<'_, '_, '_>| {
+                    .store(trusted(), activating, slot_address, ACTIVITY_BYTE);
+                let clear = |body: &mut BodyLowering<'_, '_, '_>| -> Result<(), Unsupported> {
                     let zero = body.builder.ins().iconst(types::I8, 0);
                     body.builder
                         .ins()
-                        .store(trusted(), zero, slot_address, ACTIVATING);
+                        .store(trusted(), zero, slot_address, ACTIVITY_BYTE);
                     Ok(())
                 };
                 body.undone_on_failure(
                     &mut |body| body.activate_class(owner, |triggers| &triggers.before_companion),
-                    &mut clear,
+                    &mut |body| {
+                        clear(body)?;
+                        body.record_class_initialization_failure(owner)
+                    },
                 )?;
                 clear(body)?;
             }
@@ -1905,10 +1958,18 @@ impl<'a> FileLowering<'a> {
             let func_ref = body.func_ref(constructor);
             body.undone_on_failure(
                 &mut |body| body.emit_call(func_ref, &[instance]).map(drop),
-                // The next access constructs it again, and throws again, where Kotlin throws.
                 &mut |body| {
                     let null = body.builder.ins().iconst(types::I64, 0);
                     body.builder.ins().store(trusted(), null, slot_address, 0);
+                    if own_failure_state {
+                        let failed = body.builder.ins().iconst(types::I8, FAILED);
+                        body.builder
+                            .ins()
+                            .store(trusted(), failed, slot_address, ACTIVITY_BYTE);
+                        body.wrap_pending_class_initialization_failure()?;
+                    } else if let Some(owner) = owner {
+                        body.record_class_initialization_failure(owner)?;
+                    }
                     Ok(())
                 },
             )?;

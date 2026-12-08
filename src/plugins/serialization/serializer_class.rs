@@ -644,8 +644,7 @@ fn complete_class_members(
         ir.open_methods.insert(marker);
         ir.synthetic_methods.insert(marker);
         ir.deprecated_methods.insert(marker);
-        ir.fn_params
-            .insert(marker, crate::ir::FnParamInfo::identities(identities));
+        ir.facts_mut(marker).params = Some(crate::ir::FnParamInfo::identities(identities));
         ir.classes[class_id as usize].methods.push(marker);
         ir.property_annotation_markers
             .insert((class_identity, source_order), marker);
@@ -826,6 +825,7 @@ fn declare_type_serializer_constructor(
             decl_line: start_line,
             delegation_line: start_line,
             decl_end_line: end_line,
+            signature_span: None,
         },
         annotations: crate::ir::DeclarationAnnotations::default(),
         source_order: u32::MAX,

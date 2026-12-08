@@ -65,8 +65,6 @@ impl LoweringCheckpoint {
         ir.restore_declared_class_self_type_owners(&self.class_self_types);
         ir.class_method_owners
             .retain(|function, _| *function < first);
-        ir.fn_source_names.retain(|function, _| *function < first);
-        ir.fn_params.retain(|function, _| *function < first);
         ir.lambda_own_params_from
             .retain(|function, _| *function < first);
         ir.method_visibilities
@@ -78,6 +76,7 @@ impl LoweringCheckpoint {
         ir.inline_only_fns.retain(|function| *function < first);
         ir.suspend_funs.retain(|function| *function < first);
         ir.truncate_declared_parameters(first);
+        ir.function_facts.truncate(first);
         ir.singleton_extension_unread_receivers
             .retain(|function, _| *function < first);
         first

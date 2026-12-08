@@ -258,17 +258,24 @@ pub fn kotlin_stdlib_klib_for_release(
     )
 }
 
+/// The Kotlin/Native distribution whose common stdlib KLIB serves a host. JetBrains ships no
+/// distribution for linux-riscv64, but the common stdlib KLIB is host independent, so that host
+/// reads it from the linux-x86_64 archive.
+fn kotlin_native_distribution_host(os: &str, arch: &str) -> Option<&'static str> {
+    match (os, arch) {
+        ("linux", "x86_64" | "riscv64") => Some("linux-x86_64"),
+        ("linux", "aarch64") => Some("linux-aarch64"),
+        ("macos", "x86_64") => Some("macos-x86_64"),
+        ("macos", "aarch64") => Some("macos-aarch64"),
+        _ => None,
+    }
+}
+
 /// The common stdlib KLIB of the reference Kotlin/Native distribution. `KRUSTY_KOTLIN_NATIVE`
 /// names a distribution root; otherwise `just kotlin-native` provisions this host's distribution
 /// under `target/cache/kotlin-native/<version>/`.
 fn kotlin_native_stdlib_klib(version: &str, use_environment: bool) -> Option<PathBuf> {
-    let host = match (std::env::consts::OS, std::env::consts::ARCH) {
-        ("linux", "x86_64") => "linux-x86_64",
-        ("linux", "aarch64") => "linux-aarch64",
-        ("macos", "x86_64") => "macos-x86_64",
-        ("macos", "aarch64") => "macos-aarch64",
-        _ => return None,
-    };
+    let host = kotlin_native_distribution_host(std::env::consts::OS, std::env::consts::ARCH)?;
     let suffix = format!("kotlin-native-prebuilt-{host}-{version}");
     let configured = use_environment
         .then(|| nonempty_path(std::env::var_os("KRUSTY_KOTLIN_NATIVE")))
@@ -1372,5 +1379,22 @@ mod tests {
             "a source set the jar lacks is not an empty library"
         );
         std::fs::remove_dir_all(directory).expect("remove scratch directory");
+    }
+
+    #[test]
+    fn riscv64_reads_the_host_independent_stdlib_of_the_x86_64_distribution() {
+        assert_eq!(
+            kotlin_native_distribution_host("linux", "riscv64"),
+            Some("linux-x86_64")
+        );
+        assert_eq!(
+            kotlin_native_distribution_host("linux", "x86_64"),
+            Some("linux-x86_64")
+        );
+        assert_eq!(
+            kotlin_native_distribution_host("macos", "aarch64"),
+            Some("macos-aarch64")
+        );
+        assert_eq!(kotlin_native_distribution_host("windows", "x86_64"), None);
     }
 }

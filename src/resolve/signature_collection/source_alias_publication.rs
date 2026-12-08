@@ -17,6 +17,7 @@ pub(in crate::resolve) struct SourceAlias<'a> {
     pub(in crate::resolve) nested_in: Option<(TypeName, &'a str)>,
     pub(in crate::resolve) formals: &'a [String],
     pub(in crate::resolve) target: &'a TypeRef,
+    pub(in crate::resolve) declaration_annotations: Vec<TypeName>,
 }
 
 /// What the alias's right-hand side is resolved against: the aliases and classifiers visible at
@@ -27,12 +28,101 @@ pub(in crate::resolve) struct SourceAliasScope<'a> {
     pub(in crate::resolve) annotations: &'a crate::spelling::RecordedTypeAnnotations,
 }
 
+/// Source declaration identities for ordinary compilation, or parser declarations for the
+/// non-streamed path. Compact source indices never index the parsed source slice.
+pub(in crate::resolve) enum TopLevelSourceAliases<'a> {
+    Compact {
+        headers: &'a crate::fir::StreamedHeaderModule,
+        source: crate::fir::SourceFileId,
+        positions: &'a [usize],
+    },
+    Parsed(&'a File),
+}
+
+/// Publish a file's top-level aliases with the annotations bound to each source declaration.
+pub(in crate::resolve) fn publish_top_level_source_aliases(
+    table: &mut SymbolTable,
+    package: TypeName,
+    inventory: TopLevelSourceAliases<'_>,
+    visible_aliases: &[(String, Vec<String>, TypeRef)],
+    names: &ClassNames,
+    diags: &mut DiagSink,
+) {
+    let annotations = match &inventory {
+        TopLevelSourceAliases::Compact {
+            headers, source, ..
+        } => compact_source_type_annotations(table, headers, *source),
+        TopLevelSourceAliases::Parsed(_) => crate::spelling::RecordedTypeAnnotations::default(),
+    };
+    let scope = SourceAliasScope {
+        visible_aliases,
+        names,
+        annotations: &annotations,
+    };
+    let mut publish = |table: &mut SymbolTable,
+                       name: &str,
+                       formals: &[String],
+                       target: &TypeRef,
+                       declaration_annotations: Vec<TypeName>| {
+        let alias = SourceAlias {
+            identity: crate::types::type_name_child(package, name),
+            declaration_name: crate::types::ClassifierDeclarationName::TopLevel {
+                package,
+                name: name.into(),
+            },
+            nested_in: None,
+            formals,
+            target,
+            declaration_annotations,
+        };
+        publish_source_alias(table, alias, &scope, diags);
+    };
+    match inventory {
+        TopLevelSourceAliases::Compact {
+            headers,
+            source,
+            positions,
+        } => {
+            if !headers.has_headers(source) {
+                return;
+            }
+            for declaration in compact_top_level_alias_ids(
+                headers,
+                positions.iter().map(|&position| &headers.stubs[position]),
+            ) {
+                let (name, formals, target) =
+                    streamed_type_alias_header_by_declaration(headers, declaration)
+                        .expect("an inventoried top-level alias has a compact declaration header");
+                let annotation_identities = compact_declaration_annotation_identities(
+                    headers,
+                    Some(declaration),
+                    &table.resolved_annotations,
+                );
+                publish(table, &name, &formals, &target, annotation_identities);
+            }
+        }
+        TopLevelSourceAliases::Parsed(file) => {
+            for alias in &file.type_alias_decls {
+                let annotation_identities =
+                    resolved_annotation_identities(&alias.annotations, names);
+                publish(
+                    table,
+                    &alias.name,
+                    &alias.type_params,
+                    &alias.target,
+                    annotation_identities,
+                );
+            }
+        }
+    }
+}
+
 /// Resolve `alias` and publish its expansion, its target classifier, and its spelling template.
 /// An alias whose right-hand side does not resolve publishes nothing; its diagnostic is reported.
 pub(in crate::resolve) fn publish_source_alias(
     table: &mut SymbolTable,
     alias: SourceAlias<'_>,
-    scope: SourceAliasScope<'_>,
+    scope: &SourceAliasScope<'_>,
     diags: &mut DiagSink,
 ) {
     let symbolic = TParams::symbolic_from_decl_with(alias.formals, &[], &|candidate| {
@@ -76,6 +166,11 @@ pub(in crate::resolve) fn publish_source_alias(
             expansion,
         },
     );
+    if !alias.declaration_annotations.is_empty() {
+        table
+            .source_alias_annotations
+            .insert(alias.identity, alias.declaration_annotations);
+    }
     // Recorded unconditionally: even a right-hand side that spells no alias carries the formals and
     // expansion a use site needs to place ITS spellings into the parameter positions (`typealias
     // Boxed<T> = PBox<T, T>` spells nothing, yet `Boxed<Cargo>` abbreviates both expanded arguments).

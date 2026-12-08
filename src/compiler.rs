@@ -206,6 +206,24 @@ fn emit_analyzed_into<B: Backend>(
         return None;
     }
     let (mut index, mut inline_bodies, mut default_arguments, mut source_map) = module.into_parts();
+    let common_expect_aliases = index
+        .source_fragments()
+        .actual_declarations()
+        .filter_map(|actual| index.type_alias_header(actual).map(|alias| alias.identity))
+        .collect();
+    let source_annotation_defaults = (target == crate::compilation_target::CompilationTarget::Jvm)
+        .then(|| {
+            backend_handoff::SourceAnnotationDefaults::collect(
+                &index,
+                &default_arguments,
+                source_map.origins(),
+                |id| {
+                    reparse_sources
+                        .get(id.raw() as usize)
+                        .map(|source| source.text())
+                },
+            )
+        });
     let dispatched_classes = backend.dispatched_dependency_classes();
     let backend_module_facts = match crate::backend::BackendModuleFacts::from_resolved_index(&index)
     {
@@ -242,8 +260,14 @@ fn emit_analyzed_into<B: Backend>(
         sources: &observed_sources,
     });
     let dependency_platform = symbols.shared_semantic_platform();
+    let dependency_plugins = symbols.native_plugins().host(&module_name);
     let prepare_dependency_bodies = |file: &crate::ir::IrFile, roots: &[crate::ir::ExprId]| {
-        dependency_inline_serialization::for_roots(file, roots, dependency_platform.as_ref())
+        dependency_inline_serialization::for_roots(
+            file,
+            roots,
+            dependency_platform.as_ref(),
+            &dependency_plugins,
+        )
     };
     let mut retained = target_emission::RetainedFiles::default();
     for (raw_source, source) in reparse_sources.iter().enumerate() {
@@ -302,12 +326,11 @@ fn emit_analyzed_into<B: Backend>(
             &index,
             sink.ir_mut(),
         );
-        if backend.same_module_inlining() == crate::ir::SameModuleInlining::ExpandInIr
-            && backend.expands_dependency_inline_calls()
-        {
+        if backend.same_module_inlining() == crate::ir::SameModuleInlining::ExpandInIr {
             if let Some(templates) = dependency_inline_templates::KlibInlineTemplates::of(
                 symbols.shared_semantic_platform(),
                 symbols.native_plugins().host(&module_name),
+                backend.expands_dependency_inline_calls(),
             ) {
                 sink.provide_dependency_templates(std::rc::Rc::new(templates));
             } else {
@@ -507,6 +530,8 @@ fn emit_analyzed_into<B: Backend>(
                 text: source.text(),
                 stems,
                 origins: source_map.origins(),
+                source_annotation_defaults: source_annotation_defaults.as_ref(),
+                common_expect_aliases: source.is_common().then_some(&common_expect_aliases),
                 common_ir_coroutines: common_ir_preparation.is_some(),
                 dispatched_classes: &dispatched_classes,
                 appends_char_sequences_by_index: backend.appends_char_sequences_by_index(),

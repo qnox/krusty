@@ -153,6 +153,13 @@ pub trait SymbolSource {
             .flatten()
     }
 
+    /// The declaration at an already-resolved hierarchy identity. A platform superclass
+    /// can implement a common expect member without being in the common source-name scope.
+    /// This operation is only for walking those checked supertype edges.
+    fn classifier_for_hierarchy(&self, internal: TypeName) -> Option<std::sync::Arc<LibraryType>> {
+        self.classifier(internal)
+    }
+
     /// The classifier an `expect` classifier `internal` stands for in the source this provider
     /// resolves for: the target of the `actual typealias` actualizing it, where that source sees
     /// the alias. A common source sees no alias and types the `expect` classifier as its own.
@@ -329,6 +336,9 @@ pub trait SymbolSource {
     }
 }
 
+mod actualization;
+pub(crate) use actualization::realized_classifier;
+
 #[cfg(test)]
 mod declaration_names_tests;
 
@@ -386,6 +396,13 @@ impl SymbolSource for CompositeSource<'_> {
         self.children
             .iter()
             .find_map(|child| child.actualized_expect(internal))
+    }
+
+    fn classifier_for_hierarchy(&self, internal: TypeName) -> Option<std::sync::Arc<LibraryType>> {
+        let internal = self.actualized_expect(internal).unwrap_or(internal);
+        self.children
+            .iter()
+            .find_map(|child| child.classifier_for_hierarchy(internal))
     }
 
     fn sees_function(&self, function: &crate::libraries::FunctionInfo) -> bool {
@@ -654,6 +671,10 @@ impl SymbolSource for CachedCompositeSource<'_> {
         self.source.actualized_expect(internal)
     }
 
+    fn classifier_for_hierarchy(&self, internal: TypeName) -> Option<std::sync::Arc<LibraryType>> {
+        self.source.classifier_for_hierarchy(internal)
+    }
+
     fn sees_function(&self, function: &crate::libraries::FunctionInfo) -> bool {
         self.source.sees_function(function)
     }
@@ -898,6 +919,7 @@ mod tests {
                     declaration_name: None,
                     is_kotlin: true,
                     is_data: false,
+                    is_full_value: false,
                     access: crate::libraries::ClassifierAccess::Public,
                     source_file: None,
                     stable_declaration: None,

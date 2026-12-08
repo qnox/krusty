@@ -14,7 +14,7 @@ use krusty::backend::{
     DependencyFunctionSignature, DependencyMemberReceiver, KlibDependencyCallable,
     SingletonExtensionUnreadReceiver, SingletonMemberReceiver,
 };
-use krusty::fir::{CallableId, ExternalCallableId, ResolvedFunctionOverrideTarget};
+use krusty::fir::{CallableId, ExternalCallableId, PropertyId, ResolvedFunctionOverrideTarget};
 use krusty::ir::{Callee, ExprId, IrExpr, IrFile, IrSuperCallKind};
 
 use super::super::encode::Module;
@@ -37,6 +37,9 @@ pub(super) fn authenticated_singleton_member_call(
 pub(super) struct CallableRegistry {
     source_module: Option<String>,
     module: HashMap<CallableId, u32>,
+    /// The body of each interface property accessor of the module, by property and whether it is
+    /// the setter.
+    module_accessors: HashMap<(PropertyId, bool), u32>,
     module_defaults: HashMap<CallableId, u32>,
     dependencies: HashMap<KlibDependencyCallable, u32>,
     /// The default entry of each published declaration that declares a default.
@@ -82,6 +85,7 @@ impl CallableRegistry {
         if self.source_module.as_deref() != Some(module_name) {
             self.source_module = Some(module_name.to_owned());
             self.module.clear();
+            self.module_accessors.clear();
             self.module_defaults.clear();
         }
     }
@@ -151,6 +155,12 @@ impl CallableRegistry {
             };
             targets.push(callable);
         }
+        let mut accessor_identities = vec![None; ir.functions.len()];
+        for (function, property, setter) in
+            krusty::backend::class_tables::planned_itable::interface_accessor_bodies(ir)
+        {
+            accessor_identities[function as usize] = Some((property, setter));
+        }
         let mut default_identities = vec![Vec::new(); ir.functions.len()];
         for (&declaration, &entry) in &ir.default_entries {
             let Some(targets) = default_identities.get_mut(entry as usize) else {
@@ -163,8 +173,9 @@ impl CallableRegistry {
         identities
             .into_iter()
             .zip(default_identities)
+            .zip(accessor_identities)
             .enumerate()
-            .map(|(function, (targets, default_targets))| {
+            .map(|(function, ((targets, default_targets), accessor))| {
                 if ir
                     .inline_only_fns
                     .contains(&(function as krusty::ir::FunId))
@@ -214,7 +225,8 @@ impl CallableRegistry {
                         default_targets
                             .iter()
                             .filter_map(|target| self.module_defaults.get(target).copied()),
-                    );
+                    )
+                    .chain(accessor.and_then(|key| self.module_accessors.get(&key).copied()));
                 let index = reserved.next().unwrap_or_else(|| wasm.declare());
                 if reserved.any(|other| other != index) {
                     return Err(
@@ -230,6 +242,9 @@ impl CallableRegistry {
                 }
                 for target in default_targets {
                     self.module_defaults.insert(target, index);
+                }
+                if let Some(key) = accessor {
+                    self.module_accessors.insert(key, index);
                 }
                 Ok(Some(index))
             })
@@ -367,6 +382,7 @@ impl CallableRegistry {
                             access.callable,
                             role,
                             || access.callee().map_err(str::to_owned),
+                            (ir, expression),
                             classifiers,
                             classes,
                             wasm,
@@ -480,14 +496,18 @@ impl CallableRegistry {
                         // realized through the receiver's own representation.
                         continue;
                     }
-                    if dispatch_receiver.is_some()
-                        && extension_receiver_parameter.is_none()
+                    let has_member_receiver = dispatch_receiver.is_some()
                         && defaults.is_empty()
-                    {
+                        && super::lower::library_members::has_library_member_receiver(
+                            callable,
+                            *extension_receiver_parameter,
+                        );
+                    if has_member_receiver {
                         if let Some(member) = super::lower::library_members::published_class::select(
                             callable,
                             super::lower::library_members::MemberRole::Function,
                             || Ok(callee.clone()),
+                            (ir, expression),
                             classifiers,
                             classes,
                             wasm,
@@ -503,9 +523,7 @@ impl CallableRegistry {
                         .dependency_callable
                         .as_ref()
                         .is_some_and(|identity| self.dependencies.contains_key(identity));
-                    if dispatch_receiver.is_some()
-                        && extension_receiver_parameter.is_none()
-                        && defaults.is_empty()
+                    if has_member_receiver
                         && super::lower::library_members::dispatches_through_library_member(
                             ir, callables, expression, callable, published,
                         )
@@ -792,6 +810,21 @@ impl CallableRegistry {
         Ok(())
     }
 
+    /// The body of the interface property accessor `property` (its setter when `setter`) of this
+    /// source module, reserving its index when the file that declares it has not been lowered
+    /// yet.
+    pub(super) fn module_accessor_index(
+        &mut self,
+        property: PropertyId,
+        setter: bool,
+        wasm: &mut Module,
+    ) -> u32 {
+        *self
+            .module_accessors
+            .entry((property, setter))
+            .or_insert_with(|| wasm.declare())
+    }
+
     /// The function `target` of this source module is, reserving its index when the file that
     /// declares it has not been lowered yet.
     pub(super) fn module_index(&mut self, target: CallableId, wasm: &mut Module) -> u32 {
@@ -1036,6 +1069,7 @@ mod tests {
             declares_parameter_defaults: false,
             default_parameters: Default::default(),
             composable_parameters: Default::default(),
+            target_scheme: None,
             annotations: Box::new([]),
             signature_polymorphic: false,
         }
@@ -1448,7 +1482,7 @@ mod tests {
         parameters.inherited_default_provider = Some(
             krusty::fir::ResolvedFunctionOverrideTarget::Module(provider),
         );
-        declaration.fn_params.insert(function, parameters);
+        declaration.facts_mut(function).params = Some(parameters);
 
         krusty::backend::default_arguments::realize(
             &mut declaration,
@@ -1602,7 +1636,7 @@ mod tests {
             .insert(provider, function);
         let parameters =
             krusty::ir::FnParamInfo::source_defaults(vec!["value".to_owned()], vec![Some(default)]);
-        declaration.fn_params.insert(function, parameters);
+        declaration.facts_mut(function).params = Some(parameters);
 
         krusty::backend::default_arguments::realize(
             &mut declaration,

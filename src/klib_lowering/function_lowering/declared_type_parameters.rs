@@ -1,7 +1,9 @@
 //! Declaration-owned formals of ordinary (not prepared-inline) serialized function bodies.
 
 use super::super::klib_types::{semantic_type, semantic_type_in, KlibTypeParameters};
-use super::{mismatch, KlibBodyCallable, KlibBodyDeclineReason, KlibIrArena, KlibIrFunction};
+use super::{
+    mismatch, HeaderPurpose, KlibBodyCallable, KlibBodyDeclineReason, KlibIrArena, KlibIrFunction,
+};
 use crate::fx_hash::HashSet;
 use crate::metadata::klib_ir::tree::KlibIrVariance;
 use crate::metadata::klib_ir::KlibIrSignature;
@@ -10,6 +12,7 @@ use crate::types::{Ty, TyKind, TypeName};
 
 pub(super) fn bind(
     selected: Option<KlibBodyCallable<'_>>,
+    purpose: HeaderPurpose,
     arena: &KlibIrArena,
     function: &KlibIrFunction,
     mut types: KlibTypeParameters,
@@ -142,10 +145,26 @@ pub(super) fn bind(
             ));
         }
     }
-    if !reified.is_empty() {
+    // A Native C conversion has a reified result parameter in its serialized header.
+    // Its conversion is emitted at the call site, so the declared body does not need preparation.
+    let compiler_implements_call = matches!(purpose, HeaderPurpose::External)
+        && selected
+            .declared_signature()
+            .and_then(crate::libraries::DependencyCallableSignature::native_c_integer_conversion)
+            .is_some();
+    // An inline body is expanded at each call, which binds its reified parameters to the call's
+    // type arguments; it is never emitted as an ordinary generic function.
+    let expanded = matches!(purpose, HeaderPurpose::Body(_))
+        && function.base.flags & crate::metadata::function_flags::IS_INLINE != 0;
+    if !reified.is_empty() && !compiler_implements_call && !expanded {
         return Err(KlibBodyDeclineReason::UnsupportedDeclaration(
             "reified type parameters",
         ));
+    }
+    if expanded {
+        for &index in &reified {
+            types.mark_reified(selected.type_parameters()[index]);
+        }
     }
     Ok(types)
 }
@@ -187,11 +206,12 @@ pub(in super::super) fn own(
     }
     // Bounds may name any formal, so all are bound before any is read.
     for (parameter, formal) in function.type_parameters.iter().zip(formals) {
-        let bounds = parameter
-            .supertypes
-            .iter()
-            .map(|bound| semantic_type_in(arena, &types, *bound, local_class))
-            .collect::<Result<Vec<_>, _>>()?;
+        let mut bounds = Vec::with_capacity(parameter.supertypes.len());
+        for &id in &parameter.supertypes {
+            let bound = semantic_type_in(arena, &types, id, local_class)?;
+            types.record_bound_classifier(arena, id, bound);
+            bounds.push(bound);
+        }
         if !types.record_bounds(formal, bounds) {
             return Err(mismatch(
                 "an unrecorded declaration's type parameter repeats an enclosing formal".to_owned(),

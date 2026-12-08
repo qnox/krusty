@@ -165,6 +165,13 @@ macro_rules! quirks {
 }
 
 quirks! {
+    /// Context-sensitive resolution accepts an extension on an unrelated receiver (KT-82461).
+    ContextSensitiveResolutionAcceptsUnrelatedExtensionReceiver {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Defect,
+        platforms: [Jvm, Native, WasmJs, WasmWasi],
+    }
     /// Atomicfu accepts value parameters whose declared classifier is atomic through Kotlin 2.4.
     AtomicfuAllowsAtomicValueParameters {
         since: None,
@@ -219,6 +226,22 @@ quirks! {
         fixed_in: Some(KotlinVersion::V2_5_0),
         kind: Output,
         platforms: [],
+    }
+    /// KLIB initializers use the old platform failure protocol before the libraries provide
+    /// the authenticated `ExceptionInInitializerError` and `NoClassDefFoundError` classes.
+    KlibInitializersUseLegacyFailureProtocol {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [Native, WasmJs, WasmWasi],
+    }
+    /// Kotlin/Native and Kotlin/Wasm leave the message of `AssertionError(null as Any?)`
+    /// absent. The JVM's Java constructor renders that operand as the string `"null"`.
+    NullAssertionErrorObjectMessageIsAbsent {
+        since: None,
+        fixed_in: None,
+        kind: PlatformBehavior,
+        platforms: [Native, WasmJs, WasmWasi],
     }
     /// Kotlin/Native throws its integer divide-by-zero exception without a message.
     NativeIntegerDivisionByZeroHasNoMessage {
@@ -709,6 +732,14 @@ quirks! {
         kind: PlatformBehavior,
         platforms: [WasmJs, WasmWasi],
     }
+    /// Kotlin/Native and Kotlin/Wasm call hashCode on bound values and include the results in a
+    /// callable reference's hash. JVM callable references hash the declaration alone.
+    KlibBoundReferenceHashIncludesBoundValues {
+        since: None,
+        fixed_in: None,
+        kind: Defect,
+        platforms: [Native, WasmJs, WasmWasi],
+    }
     /// Kotlin/Wasm 2.4 can construct the same singleton twice when its superclass initializer
     /// reads the singleton before publication. From 2.5 the recursive read sees null.
     WasmReentersSingletonConstruction {
@@ -726,6 +757,14 @@ quirks! {
         fixed_in: None,
         kind: Defect,
         platforms: [WasmJs, WasmWasi],
+    }
+    /// Kotlin/Native and Kotlin/Wasm use a new identity closure for a conversion to a suspend
+    /// function. The JVM retains a callable reference that compares its bound function.
+    KlibSuspendConversionProducesIdentityClosure {
+        since: None,
+        fixed_in: None,
+        kind: Defect,
+        platforms: [Native, WasmJs, WasmWasi],
     }
     /// A Kotlin subclass of a Java class that realizes a builtin under another JVM name and also
     /// declares a method under the builtin's Kotlin name (`charAt(int)` beside its own
@@ -805,6 +844,14 @@ quirks! {
         kind: Defect,
         platforms: [WasmJs, WasmWasi],
     }
+    /// Native reflection throws when a KType uses a parameter with recursive bounds. The JVM
+    /// exposes the parameter and its bounds, including the reference back to the same parameter.
+    NativeReflectionRejectsRecursiveTypeParameterBounds {
+        since: None,
+        fixed_in: None,
+        kind: Defect,
+        platforms: [Native],
+    }
     /// kotlinc-native's atomicfu plugin lowers `addAndGet(delta)` as `getAndAdd(delta) + delta`
     /// with a copy of the argument, so the delta expression is evaluated a second time after the
     /// atomic update. The JVM and Wasm plugins evaluate it once.
@@ -878,6 +925,16 @@ quirks! {
         kind: PlatformBehavior,
         platforms: [WasmJs, WasmWasi],
     }
+    /// Kotlin/Wasm unboxes a null value whose type is already the nullable primitive
+    /// (`arrayOfNulls<Int>(1)[0] as Int`) by reading through the null, so the program traps,
+    /// where the JVM throws a catchable `NullPointerException`. A cast from a wider reference
+    /// (`null as Int`) still checks the box. Only the Wasm backend tests it.
+    NullablePrimitiveUnboxTraps {
+        since: None,
+        fixed_in: None,
+        kind: Defect,
+        platforms: [WasmJs, WasmWasi],
+    }
     /// Kotlin/Native's function reference `equals` compares the referenced declaration and then
     /// asks the bound receiver, even for the reference itself: a receiver whose `equals` answers
     /// `false` makes `r == r` false. The JVM's answers identity first. A library quirk, which only
@@ -912,6 +969,22 @@ quirks! {
         since: None,
         fixed_in: None,
         kind: Defect,
+        platforms: [Jvm, Native, WasmJs, WasmWasi],
+    }
+    /// Before Kotlin 2.5, protected companion-block members are only accessible from the owning
+    /// classifier's lexical scope. Later releases also admit subclasses.
+    ProtectedCompanionBlockAccessIsOwnerOnly {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [Jvm, Native, WasmJs, WasmWasi],
+    }
+    /// Earlier implementations of companion blocks reject internal callables inside an interface's
+    /// block. Kotlin 2.5 accepts them while still rejecting internal ordinary interface members.
+    InternalInterfaceCompanionBlockMemberIsRejected {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
         platforms: [Jvm, Native, WasmJs, WasmWasi],
     }
     /// A stored property of an interface's `companion { … }` block keeps its field in the

@@ -586,7 +586,8 @@ impl BodyLowering<'_> {
                                 operand,
                                 target.get(),
                             )
-                            .with_erased(plan.erased),
+                            .with_erased(plan.erased)
+                            .with_same_erased_upper_bound(plan.same_erased_upper_bound),
                         );
                         self.ir.written_casts.insert(cast);
                         cast
@@ -599,23 +600,10 @@ impl BodyLowering<'_> {
             FirExprKind::Unary { operation, operand } => {
                 let operand = self.expression(*operand)?;
                 match operation {
-                    FirUnaryOperation::Negate => {
-                        if let IrExpr::Const(constant) = self.ir.expr(operand) {
-                            if let Some(constant) = super::constant_folding::negate(constant) {
-                                self.ir.add_expr(IrExpr::Const(constant))
-                            } else {
-                                self.ir.add_expr(IrExpr::PrimitiveNeg {
-                                    operand,
-                                    ty: expression.ty.get(),
-                                })
-                            }
-                        } else {
-                            self.ir.add_expr(IrExpr::PrimitiveNeg {
-                                operand,
-                                ty: expression.ty.get(),
-                            })
-                        }
-                    }
+                    FirUnaryOperation::Negate => self.ir.add_expr(IrExpr::PrimitiveNeg {
+                        operand,
+                        ty: expression.ty.get(),
+                    }),
                     FirUnaryOperation::Identity => operand,
                     FirUnaryOperation::BooleanNot => self.ir.add_negation(operand),
                     FirUnaryOperation::Increment | FirUnaryOperation::Decrement => {
@@ -1656,11 +1644,38 @@ impl BodyLowering<'_> {
                 self.ir.set_source_line_if_absent(selected, source_line);
             }
         }
+        self.record_declared_property_read(call, declared);
         let coercion = self
             .ir
             .add_expr(IrExpr::type_op(IrTypeOp::ImplicitCoercion, call, result));
         self.ir.declaration_result_coercions.insert(coercion);
         coercion
+    }
+
+    /// A property read has no call to carry the declaration's result type, so the read carries
+    /// it: the conversion beneath it depends on whether the declaration returns a type parameter,
+    /// which the storage type a target gives the read cannot say.
+    fn record_declared_property_read(&mut self, mut read: ExprId, declared: Option<Ty>) {
+        let Some(declared) = declared else { return };
+        while let IrExpr::Block {
+            value: Some(value), ..
+        } = self.ir.expr(read)
+        {
+            read = *value;
+        }
+        let is_read = match self.ir.expr(read) {
+            IrExpr::GetField { .. } | IrExpr::PropertyRead { .. } => true,
+            IrExpr::Checked(operation) => {
+                matches!(
+                    **operation,
+                    crate::ir::IrCheckedOperation::PropertyRead { .. }
+                )
+            }
+            _ => false,
+        };
+        if is_read {
+            self.ir.call_declared_ret.insert(read, declared);
+        }
     }
 
     pub(super) fn expression_with_conversion(
@@ -1798,15 +1813,21 @@ impl BodyLowering<'_> {
             // The bound a member was selected through names the call's dispatch class; the value
             // itself is not converted.
             FirConversionKind::BoundView { .. } => expression,
-            FirConversionKind::SmartCast { to } => self.ir.add_expr(IrExpr::type_op(
-                if to.get().is_reference() {
-                    IrTypeOp::Cast
-                } else {
-                    IrTypeOp::ImplicitCoercion
-                },
-                expression,
-                to.get(),
-            )),
+            FirConversionKind::SmartCast {
+                to,
+                same_erased_upper_bound,
+            } => self.ir.add_expr(
+                IrExpr::type_op(
+                    if to.get().is_reference() {
+                        IrTypeOp::Cast
+                    } else {
+                        IrTypeOp::ImplicitCoercion
+                    },
+                    expression,
+                    to.get(),
+                )
+                .with_same_erased_upper_bound(same_erased_upper_bound),
+            ),
             FirConversionKind::PlatformNarrowing { narrowing, to } => {
                 let check = self
                     .body

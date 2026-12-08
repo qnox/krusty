@@ -111,6 +111,28 @@ pub(crate) struct CheckedConstantExpression<'a> {
 }
 
 impl super::Checker<'_> {
+    pub(super) fn evaluate_property_constant(
+        &mut self,
+        initializer: ExprId,
+        ty: Ty,
+    ) -> Option<LibraryConst> {
+        match evaluate_checked(self.checked_constant_context(), initializer, ty) {
+            Ok(value) => value,
+            Err(expression) => {
+                if self.file.language.reference.release()
+                    >= crate::kotlin_version::KotlinVersion::V2_5_0
+                {
+                    self.diags.error_named(
+                        self.span(expression),
+                        crate::diag::names::CONST_VAL_WITH_NON_CONST_INITIALIZER,
+                        "Const 'val' initializer must be a constant value.".to_owned(),
+                    );
+                }
+                None
+            }
+        }
+    }
+
     /// The checked facts this checker has recorded so far, for evaluating a constant expression.
     pub(super) fn checked_constant_context(&self) -> CheckedConstantExpression<'_> {
         CheckedConstantExpression {
@@ -135,11 +157,27 @@ pub(crate) fn checked_constant_expression(
     expression: ExprId,
     declared_ty: Ty,
 ) -> Option<LibraryConst> {
-    Evaluator {
+    evaluate_checked(context, expression, declared_ty)
+        .ok()
+        .flatten()
+}
+
+/// The error identifies an expression whose selected operation is known to throw.
+fn evaluate_checked(
+    context: CheckedConstantExpression<'_>,
+    expression: ExprId,
+    declared_ty: Ty,
+) -> Result<Option<LibraryConst>, ExprId> {
+    let evaluator = Evaluator {
         context,
         depth: Cell::new(0),
+        thrown_by: Cell::new(None),
+    };
+    let value = evaluator.evaluate(expression, Some(declared_ty));
+    match evaluator.thrown_by.get() {
+        Some(operation) => Err(operation),
+        None => Ok(value),
     }
-    .evaluate(expression, Some(declared_ty))
 }
 
 /// How many evaluation levels run between stack-headroom checks, on the schedule the checked-FIR
@@ -152,6 +190,7 @@ struct Evaluator<'a> {
     /// source nesting at `MAX_SEMANTIC_EXPR_DEPTH`, and the recursion grows the stack as it
     /// descends so that bound is survivable on any thread.
     depth: Cell<u32>,
+    thrown_by: Cell<Option<ExprId>>,
 }
 
 impl<'a> Evaluator<'a> {
@@ -308,20 +347,62 @@ impl<'a> Evaluator<'a> {
                     _ => None,
                 }
             }
-            Expr::Call { callee, args } if args.len() == 1 => {
-                let intrinsic = self
+            Expr::Index { array, indices }
+                if self
                     .context
                     .resolved_calls
                     .get(&expression)
-                    .and_then(ResolvedCall::compiler_intrinsic)?;
+                    .is_some_and(is_string_get) =>
+            {
+                let [index] = indices.as_slice() else {
+                    return None;
+                };
+                let receiver = self.evaluate(*array, None)?;
+                let index = self.evaluate(*index, None)?;
+                self.string_index(expression, receiver, index, ty)
+            }
+            Expr::Call { callee, args } if args.len() == 1 => {
+                let selected = self.context.resolved_calls.get(&expression)?;
+                let intrinsic = if is_string_get(selected) {
+                    None
+                } else {
+                    Some(selected.compiler_intrinsic()?)
+                };
                 let Expr::Member { receiver, .. } = self.context.file.expr(*callee) else {
                     return None;
                 };
                 let receiver = self.evaluate(*receiver, None)?;
                 let argument = self.evaluate(args[0], None)?;
-                evaluate_primitive_intrinsic(intrinsic, receiver, argument, ty)
+                match intrinsic {
+                    Some(intrinsic) => {
+                        evaluate_primitive_intrinsic(intrinsic, receiver, argument, ty)
+                    }
+                    None => self.string_index(expression, receiver, argument, ty),
+                }
             }
             _ => None,
+        }
+    }
+
+    fn string_index(
+        &self,
+        expression: ExprId,
+        receiver: LibraryConst,
+        index: LibraryConst,
+        ty: Ty,
+    ) -> Option<LibraryConst> {
+        let LibConst::Str(text) = receiver.value else {
+            return None;
+        };
+        match text.unit_at(i64::from(constant_i32(&index)?)) {
+            Some(unit) => Some(LibraryConst {
+                ty,
+                value: LibConst::Int(i32::from(unit)),
+            }),
+            None => {
+                self.thrown_by.set(Some(expression));
+                None
+            }
         }
     }
 
@@ -453,6 +534,16 @@ pub(super) fn intrinsic_const_enum_entry<'a>(
         .intrinsic_const_evaluation
         .then(|| context.resolved_enum_entries.get(&receiver))
         .flatten()
+}
+
+/// Match the selected declaration; an extension named `get` is a different callable.
+fn is_string_get(selected: &ResolvedCall) -> bool {
+    matches!(selected, ResolvedCall::Member(call)
+        if call.member.declaration_owner
+            == Some(crate::types::SemanticCallableOwner::Classifier(crate::types::wk::string()))
+            && call.member.name == "get"
+            && call.member.params.as_slice() == [Ty::Int]
+            && call.member.ret == Ty::Char)
 }
 
 /// The value of a `String` extension kotlinc's evaluator folds, over a constant receiver and the

@@ -70,6 +70,10 @@ pub struct TemplateCallees<'a> {
     /// Checker-frozen hierarchy for the selected inline body and its reachable callees. Required
     /// so template type checks cannot fall back to provider queries.
     pub(crate) dependency_facts: &'a crate::ir::CheckedKlibDependencyFacts,
+    /// Whether the compiler, not its body, gives a dependency callable its meaning: an intrinsic,
+    /// or a declaration a compiler plugin replaces. A template keeps such a call as a call, even
+    /// of an inline callable, as a source call keeps it.
+    pub compiler_implemented: &'a dyn Fn(crate::fir::ExternalCallableId) -> bool,
 }
 
 impl TemplateCallees<'_> {
@@ -302,8 +306,9 @@ fn lower<'a>(
         declared.dispatch_receiver = Some(classifier);
     }
     let info = ir
-        .fn_params
-        .get_mut(&template)
+        .facts_mut(template)
+        .params
+        .as_mut()
         .expect("a declared function publishes its parameters");
     info.inline_modifiers = modifiers_with_receiver(
         declaration.inline_modifiers,
@@ -408,8 +413,9 @@ fn lower_constructor(
 pub(super) fn declare_constructor_template(ir: &mut IrFile, header: &FunctionHeader) -> FunId {
     let template = declare_function(ir, header);
     let info = ir
-        .fn_params
-        .get_mut(&template)
+        .facts_mut(template)
+        .params
+        .as_mut()
         .expect("a declared function publishes its parameters");
     info.inline_modifiers = vec![InlineParameterModifier::None; header.params().len()];
     // A constructor's parameters are all values: its lambda arguments are passed, never spliced.
@@ -929,6 +935,10 @@ impl CallLinker for TemplateCalls<'_, '_> {
         }
     }
 
+    fn same_erased_upper_bound(&self, operand: Ty, target: Ty) -> bool {
+        crate::erased_upper_bound::same_erased_upper_bound(self.callees.source, operand, target)
+    }
+
     fn constructor_bound(&self, parameters: &KlibTypeParameters, argument: Ty, bound: Ty) -> bool {
         self.callees.constructor_bound(parameters, argument, bound)
     }
@@ -966,7 +976,8 @@ impl CallLinker for TemplateCalls<'_, '_> {
                 "the serialized accessor is selected as no property's accessor".to_owned(),
             )));
         };
-        if realization.callable.inline.can_inline() {
+        if realization.callable.inline.can_inline() && !(self.callees.compiler_implemented)(target)
+        {
             return Err(KlibBodyDeclineReason::UnsupportedOperation(
                 "an access of an inline dependency property from an inline template",
             ));
@@ -1133,8 +1144,9 @@ impl TemplateCalls<'_, '_> {
             .callable
             .compiler_intrinsic
             .and_then(crate::ir::IrBinOp::of_primitive_operator);
-        let needs_template =
-            realization.callable.inline.can_inline() && primitive_operator.is_none();
+        let needs_template = realization.callable.inline.can_inline()
+            && primitive_operator.is_none()
+            && !(self.callees.compiler_implemented)(target);
         if needs_template && (!expand || self.dependencies.is_none()) {
             return Err(KlibBodyDeclineReason::UnsupportedOperation(
                 "a call of an inline dependency function from an inline template",

@@ -252,6 +252,8 @@ pub enum Expr {
     When {
         subject: Option<ExprId>,
         arms: Vec<WhenArm>,
+        /// Span of the `when` token, independent of the expression range.
+        keyword_span: Span,
     },
     /// `receiver::name` or `::name` (top-level) — a callable reference or class literal.
     /// krusty parses these to avoid cascade errors but does not implement them at runtime.
@@ -477,6 +479,8 @@ pub struct DestructureEntry {
 #[derive(Clone, Debug)]
 pub struct TypeAliasDecl {
     pub name: String,
+    pub annotations: Vec<AnnotationRef>,
+    pub annotation_args: Vec<Vec<ExprId>>,
     pub type_params: Vec<String>,
     /// The span of each upper bound written on a type parameter, which a type alias may not have.
     pub type_param_bound_spans: Vec<Span>,
@@ -486,6 +490,8 @@ pub struct TypeAliasDecl {
     pub name_span: Span,
     /// The whole declaration, from its first annotation or modifier through its target.
     pub declaration_span: Span,
+    /// Declared visibility. A nested alias records it in `@Metadata`; a local alias does not.
+    pub visibility: Visibility,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -713,6 +719,8 @@ pub struct FunDecl {
     pub body: FunBody,
     /// Generic type-parameter names (`fun <T, U> …`), erased to `Any`/`Object`.
     pub type_params: Vec<String>,
+    /// The complete written `<...>` type-parameter list, including its delimiters.
+    pub type_parameter_list_span: Option<Span>,
     /// Declared non-`Any` upper bounds (`fun <T: Int> …` → `("T", Int)`). A PRIMITIVE bound makes the
     /// parameter specialized to that primitive (kotlinc emits `(I)I`, not `(Object)Object`), like a
     /// value class's underlying type — see `ClassDecl::type_param_bounds`.
@@ -1360,6 +1368,8 @@ pub struct PropDecl {
     pub init: Option<ExprId>,
     /// `true` if declared `lateinit`.
     pub is_lateinit: bool,
+    /// The written `lateinit` modifier, when this property came from source.
+    pub lateinit_span: Option<Span>,
     /// `true` if the source declaration carried the `external` modifier.
     pub is_external: bool,
     /// `true` if the source declaration carried the `expect` modifier.
@@ -1419,6 +1429,15 @@ pub struct PropDecl {
 }
 
 impl PropDecl {
+    /// The setter parameter a signature can publish. Invalid written setters remain in the
+    /// syntax tree so declaration checking can diagnose them at their source ranges.
+    pub(crate) fn legal_setter_parameter(&self) -> Option<&str> {
+        self.setter
+            .as_ref()
+            .filter(|_| self.is_var)
+            .and_then(|setter| setter.param.as_deref())
+    }
+
     /// Named context values are a prefix in the callable ABI; legacy context receivers use the
     /// parser-only `_` spelling and are materialized from receiver slots instead.
     pub(crate) fn context_value_count(&self) -> usize {
@@ -1446,6 +1465,10 @@ pub struct PropAccessor {
     /// Byte offset of the first annotation, modifier, or keyword in this accessor declaration.
     /// [`Self::span`] deliberately remains the keyword-based diagnostic span.
     pub declaration_start: u32,
+    /// The entire accessor, including its body, when it has one.
+    pub declaration_span: Span,
+    /// Exact token of the written visibility, when present.
+    pub visibility_span: Option<Span>,
     /// `None` = default accessor body (just a visibility change); `Some` = explicit body.
     pub body: Option<FunBody>,
     /// The visibility modifier written on the accessor (`private set`, `protected set`); `None`
@@ -2290,7 +2313,7 @@ impl File {
                 catches,
                 finally,
             } => fe(*body) || catches.iter().any(|c| fe(c.body)) || finally.is_some_and(&mut *fe),
-            Expr::When { subject, arms } => {
+            Expr::When { subject, arms, .. } => {
                 subject.is_some_and(&mut *fe)
                     || arms.iter().any(|a| {
                         a.conditions.iter().any(|c| fe(c.expression()))
@@ -2837,7 +2860,7 @@ impl File {
                 }
                 out.push(')');
             }
-            Expr::When { subject, arms } => {
+            Expr::When { subject, arms, .. } => {
                 out.push_str("(when");
                 if let Some(s) = subject {
                     out.push(' ');

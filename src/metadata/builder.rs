@@ -1123,18 +1123,11 @@ fn property_pb(
         .unwrap_or_else(|error| panic!("invalid emitted property type parameter: {error}"));
         p.repeated_message(4, &tp); // Property.type_parameter = 4
     }
-    if let Some(recv) = m.receiver {
-        let rt = type_pb_declared(st, recv, &m.spellings.receiver, &tps);
-        let (field, id) = if companion_receiver {
-            (18, 19)
-        } else {
-            (5, 10)
-        };
-        st.put_type(&mut p, field, id, &rt);
-    }
-    if let Some(parameter) = &setter_parameter {
-        p.field_message(6, parameter); // Property.setter_value_parameter = 6
-    }
+    // kotlinc interns the context parameters' strings before the extension receiver's. The
+    // receiver field still precedes the context fields, so the two parts are assembled in field
+    // order after the parameters have been interned.
+    let mut receiver_pb = Pb::new();
+    let mut context_pb = Pb::new();
     let mut context_receiver_ids = Vec::new();
     for (index, (name, kind, ty)) in m.context_params.iter().enumerate() {
         // Kotlin keeps the type-only compatibility list for every context entry, including a
@@ -1142,7 +1135,7 @@ fn property_pb(
         let ty = type_pb_declared(st, *ty, m.spellings.param(index), &tps);
         match st.type_id(&ty) {
             Some(id) => context_receiver_ids.push(u64::from(id)),
-            None => p.repeated_message(12, &ty), // Property.context_receiver_type = 12
+            None => context_pb.repeated_message(12, &ty), // Property.context_receiver_type = 12
         }
         if *kind == crate::types::ContextParameterKind::LegacyReceiver {
             continue;
@@ -1155,8 +1148,22 @@ fn property_pb(
         let mut parameter = Pb::new();
         parameter.field_varint(2, st.local(name) as u64); // ValueParameter.name = 2
         st.put_type(&mut parameter, 3, 5, &ty); // ValueParameter.type(_id) = 3 / 5
-        p.repeated_message(17, &parameter); // Property.context_parameter = 17
+        context_pb.repeated_message(17, &parameter); // Property.context_parameter = 17
     }
+    if let Some(recv) = m.receiver {
+        let rt = type_pb_declared(st, recv, &m.spellings.receiver, &tps);
+        let (field, id) = if companion_receiver {
+            (18, 19)
+        } else {
+            (5, 10)
+        };
+        st.put_type(&mut receiver_pb, field, id, &rt);
+    }
+    p.append(&receiver_pb);
+    if let Some(parameter) = &setter_parameter {
+        p.field_message(6, parameter); // Property.setter_value_parameter = 6
+    }
+    p.append(&context_pb);
     // Property.context_receiver_type_id = 13, packed.
     p.field_packed_varints(13, &context_receiver_ids);
     let vis = visibility_bits(m.visibility);

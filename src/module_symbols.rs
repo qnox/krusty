@@ -49,6 +49,20 @@ impl<'a> ModuleSymbols<'a> {
         }
     }
 
+    /// The `actual typealias` of the `expect` classifier `internal`, whichever source sees the
+    /// alias: a common source types the `expect` classifier as its own, yet every target realizes
+    /// what the alias names.
+    pub(crate) fn expect_actual_alias(
+        &self,
+        internal: TypeName,
+    ) -> Option<crate::libraries::AliasExpansion> {
+        self.syms
+            .source_fragments
+            .is_aliased_expect(internal)
+            .then(|| self.type_alias_binding(internal))
+            .flatten()
+    }
+
     pub(crate) fn type_alias_binding(
         &self,
         identity: TypeName,
@@ -450,6 +464,7 @@ impl<'a> ModuleSymbols<'a> {
             // A current-module classifier is by definition a Kotlin declaration.
             is_kotlin: true,
             is_data: c.is_data(),
+            is_full_value: c.full_value,
             access: c.visibility.into(),
             source_file: Some(c.source_file),
             stable_declaration: c.stable_declaration,
@@ -1343,6 +1358,10 @@ impl SymbolSource for ModuleSymbols<'_> {
             .then(|| self.type_alias_binding(internal))
             .flatten()
             .map(|alias| alias.target)
+    }
+
+    fn classifier_for_hierarchy(&self, internal: TypeName) -> Option<std::sync::Arc<LibraryType>> {
+        self.classifier_record(internal)
     }
 
     fn sees_function(&self, function: &FunctionInfo) -> bool {

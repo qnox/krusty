@@ -644,6 +644,7 @@ impl BodyLowering<'_> {
                     adaptation: adaptation.cloned().map(Box::new),
                     adapter_input_types: adapter_input_types.into_boxed_slice(),
                     reflection_owner,
+                    reflective_classifiers: None,
                 },
             ))),
         ))
@@ -655,6 +656,12 @@ impl BodyLowering<'_> {
         receivers: CheckedPropertyReceivers<'_>,
         reflective: bool,
     ) -> Result<ExprId, FirLoweringFailure> {
+        let realized =
+            super::expect_realization::realized_property_reference(self.index, reference.target);
+        let reference = super::property_references::CheckedPropertyReference {
+            target: realized.as_ref().unwrap_or(reference.target),
+            ..reference
+        };
         match reference.target {
             FirPropertyReferenceTarget::Module(target) => {
                 self.index
@@ -855,6 +862,16 @@ impl BodyLowering<'_> {
                     dispatch_receiver.ok_or(FirLoweringFailure::UnsupportedCallableReference(
                         crate::fir::CallableId::from_raw(0),
                     ))?;
+                // A call selected in a common fragment enters the actual declaration the
+                // backend publishes for the module.
+                let realized_declaration = declaration.map(|target| match target {
+                    crate::fir::ResolvedFunctionOverrideTarget::Module(callable) => {
+                        crate::fir::ResolvedFunctionOverrideTarget::Module(
+                            super::expect_realization::realized_callable(self.index, callable),
+                        )
+                    }
+                    external => external,
+                });
                 // The semantic super target stays explicit through common lowering. A provider may
                 // already have fixed its physical descriptor; source declarations leave it empty.
                 let callee = crate::ir::Callee::Super {
@@ -879,7 +896,7 @@ impl BodyLowering<'_> {
                     interface: *interface,
                     realization: *realization,
                     descriptor: descriptor.clone(),
-                    declaration: *declaration,
+                    declaration: realized_declaration,
                     defaults,
                     source_member: *source_member,
                 };
@@ -1589,20 +1606,7 @@ impl BodyLowering<'_> {
 }
 
 pub(super) fn lower_substitutions(values: &[FirTypeSubstitution]) -> Vec<IrCheckedSubstitution> {
-    values
-        .iter()
-        .map(|substitution| IrCheckedSubstitution {
-            parameter: substitution.parameter,
-            reified: substitution.reified,
-            value: substitution.value.get(),
-            reified_runtime: substitution.reified_runtime.get(),
-            additional_bounds: substitution
-                .additional_bounds
-                .iter()
-                .map(|bound| bound.get())
-                .collect(),
-        })
-        .collect()
+    IrCheckedSubstitution::lower(values)
 }
 
 pub(super) fn lower_fir_intrinsic(operation: &crate::fir::FirIntrinsic) -> crate::ir::IrIntrinsic {

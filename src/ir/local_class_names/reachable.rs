@@ -395,7 +395,7 @@ fn remap_owned_function(ir: &mut IrFile, function: FunId, names: &IdentityRemap<
     if let Some(signature) = ir.signatures.get_mut(&function) {
         generic_signature(signature, names);
     }
-    if let Some(spellings) = ir.fn_declared_spellings.get_mut(&function) {
+    if let Some(spellings) = ir.facts_mut(function).declared_spellings.as_mut() {
         declared_spellings(spellings, names);
     }
     if let Some(parameters) = ir.callable_bound_type_parameters.get_mut(&function) {

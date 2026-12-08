@@ -73,7 +73,7 @@ pub use call_realization::{
 };
 pub use call_sig::{map_call_sig_args, required_arity};
 pub use callable_scope_rung::CallableScopeRung;
-pub use class_identity::KlibClassIdentity;
+pub use class_identity::{KlibClassIdentity, KlibEnumMemberSignatures};
 pub(crate) use classifier_application::{
     application_arguments_with_star_bounds, classifier_bindings, classifier_type_parameter_bounds,
     has_placeholder_star,
@@ -118,7 +118,9 @@ pub use property_accessor_role::{PropertyAccessorCandidate, PropertyAccessorRole
 pub use property_producer::PropertyProducer;
 pub use provider_override::ProviderOverrideSlot;
 pub use result_nullability::{ResultEnhancement, ReturnInfo};
-pub use runtime_exception::{RuntimeExceptionKind, RuntimeExceptionLayout};
+pub use runtime_exception::{
+    null_assertion_message_is_absent, RuntimeExceptionKind, RuntimeExceptionLayout,
+};
 pub(crate) use sam_application::{sam_application_bindings, sam_substitute};
 pub use singleton_dispatch::SingletonDispatch;
 pub(crate) use source_inputs::{ReceiverInputBounds, SourceInputDeclaration};
@@ -2075,6 +2077,8 @@ pub struct LibraryType {
     pub is_kotlin: bool,
     /// A Kotlin `data class`, from its declaration or its metadata `IS_DATA` flag.
     pub is_data: bool,
+    /// A boxed Kotlin value class, including boxed value objects.
+    pub is_full_value: bool,
     /// Source file that declares this classifier in the current compilation module. Dependency and
     /// platform classifiers leave it unset. Core accessibility uses this for top-level `private`.
     pub source_file: Option<u32>,
@@ -2299,6 +2303,7 @@ impl LibraryType {
             // declaration facts, this one included.
             is_kotlin: false,
             is_data: false,
+            is_full_value: false,
             access: ClassifierAccess::Public,
             source_file: None,
             stable_declaration: None,
@@ -2656,6 +2661,7 @@ mod tests {
             declaration_name: None,
             is_kotlin: true,
             is_data: false,
+            is_full_value: false,
             access: super::ClassifierAccess::Public,
             source_file: None,
             stable_declaration: None,

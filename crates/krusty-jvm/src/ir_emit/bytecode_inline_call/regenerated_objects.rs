@@ -132,7 +132,7 @@ impl<'a> RegenerationSite<'a> {
         // spelling of its name, says it is one. A lambda's body is written in a function but is
         // not that function.
         let declared = (ir.function_position(function).decl_line.is_some()
-            && ir.fn_source_names.contains_key(&function)
+            && ir.facts(function).source_name.is_some()
             && !ir.lambda_origins.contains_key(&function)
             && !ir.local_function_spans.contains_key(&function))
             || ir.foreign_inline_templates.contains(&function);
@@ -162,7 +162,7 @@ impl<'a> RegenerationSite<'a> {
                 ir,
                 function,
                 &facade,
-                env.lambda_modes,
+                super::super::LambdaClassLookup::Finalized(env.class_lambda_methods),
             )
         {
             // A lambda realized as a class of its own: kotlinc writes the body in that class's
@@ -189,7 +189,11 @@ impl<'a> RegenerationSite<'a> {
         let numbered_under = if owner.is_some() {
             method.clone()
         } else if declared && !suspend_lambda_body && !class_lambda_body {
-            ir.fn_source_names.get(&function).unwrap_or(name).clone()
+            ir.facts(function)
+                .source_name
+                .as_ref()
+                .unwrap_or(name)
+                .clone()
         } else {
             name.clone()
         };

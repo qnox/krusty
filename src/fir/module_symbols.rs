@@ -162,6 +162,29 @@ impl<'a> StreamedModuleSymbols<'a> {
         })
     }
 
+    /// The `actual typealias` of the `expect` classifier `internal`, whichever source sees the
+    /// alias: a common source types the `expect` classifier as its own, yet every target realizes
+    /// what the alias names.
+    pub(crate) fn expect_actual_alias(
+        &self,
+        internal: TypeName,
+    ) -> Option<crate::libraries::AliasExpansion> {
+        self.index
+            .source_fragments()
+            .is_aliased_expect(internal)
+            .then(|| self.type_alias_binding(internal))
+            .flatten()
+    }
+
+    pub(crate) fn actualized_alias_callable(
+        &self,
+        declaration: DeclarationId,
+    ) -> Option<crate::source::ActualizedAliasCallable> {
+        self.index
+            .source_fragments()
+            .actualized_alias_callable(declaration)
+    }
+
     /// The type-alias declaration occupying one provider key. Top-level aliases use the package's
     /// ordinary semantic child identity; nested aliases are declarations in their owner's Kotlin
     /// type namespace and deliberately do not use the backend `$` nested-class identity.
@@ -383,6 +406,7 @@ impl<'a> StreamedModuleSymbols<'a> {
             !flags.has(DeclarationFlags::INTERFACE) && !flags.has(DeclarationFlags::FINAL);
         projected.sam_eligible = flags.has(DeclarationFlags::FUN_INTERFACE);
         projected.is_data = flags.has(DeclarationFlags::DATA);
+        projected.is_full_value = flags.has(DeclarationFlags::FULL_VALUE);
         projected.annotations = self
             .index
             .declaration_annotations(owner)
@@ -823,12 +847,7 @@ impl<'a> StreamedModuleSymbols<'a> {
         let mutable = header.flags.has(DeclarationFlags::MUTABLE);
         let mut parameters = vec![Ty::Error; context_count];
         if receiver.is_some() {
-            let receiver_index = if matches!(kind, PropKind::MemberExtension) {
-                context_count
-            } else {
-                0
-            };
-            parameters.insert(receiver_index, Ty::Error);
+            parameters.insert(context_count, Ty::Error);
         }
         let mut getter = Self::semantic_callable(
             &projected_getter_name(name, owner_is_annotation),
@@ -1826,8 +1845,10 @@ impl<'a> StreamedModuleSymbols<'a> {
             // providers publish. Selection carries this spelling with the stable PropertyId; a
             // backend may realize target-specific mangling, but must not rebuild `get`/`set` from
             // the property spelling after selection.
-            let mut getter_parameters = receiver.into_iter().collect::<Vec<_>>();
-            getter_parameters.extend(context_parameters.iter().copied());
+            let mut getter_parameters = context_parameters.clone();
+            if let Some(receiver) = receiver {
+                getter_parameters.insert(context_count, receiver);
+            }
             let getter_name = crate::names::property_getter_name(name);
             let mut getter = Self::semantic_callable(
                 &getter_name,
@@ -1942,6 +1963,13 @@ impl SymbolSource for StreamedModuleSymbols<'_> {
             .then(|| self.index.type_alias_by_identity(internal))
             .flatten()
             .map(|alias| alias.target)
+    }
+
+    fn classifier_for_hierarchy(
+        &self,
+        internal: TypeName,
+    ) -> Option<std::sync::Arc<crate::libraries::LibraryType>> {
+        self.stable_classifier(internal)
     }
 
     fn sees_function(&self, function: &FunctionInfo) -> bool {

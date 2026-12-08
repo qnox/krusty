@@ -14,6 +14,42 @@ fn assert_matches_kotlinc(name: &str, src: &str) {
 }
 
 #[test]
+fn out_of_bounds_constant_string_reads_follow_the_reference_release() {
+    use krusty::kotlin_version::{environment_release, KotlinVersion};
+
+    let source = r#"
+const val text = "a🙂"
+const val highSurrogate = text[1]
+const val lowSurrogate = text.get(2)
+const val pastEnd = text[3]
+const val negative = text.get(-1)
+object Holder {
+    const val nested = "bad ${text[4]}"
+}
+fun runtime(index: Int) = text[index]
+"#;
+    let result = common::compiler_diagnostics_with_shared_args(
+        &[("ConstantStringIndex.kt", source)],
+        &[common::stdlib_jar()],
+        &["-Xrender-internal-diagnostic-names".to_owned()],
+    );
+    let reference = common::compiler_errors(&result.reference_stderr);
+    let actual = format!("{}{}", result.krusty_stderr, result.krusty_stdout);
+    let expected_count = if environment_release() >= KotlinVersion::V2_5_0 {
+        3
+    } else {
+        0
+    };
+    assert_eq!(
+        reference.len(),
+        expected_count,
+        "{}",
+        result.reference_stderr
+    );
+    assert_eq!(common::compiler_errors(&actual), reference);
+}
+
+#[test]
 fn a_string_literal_length_and_a_const_initializer_follow_the_reference_release() {
     let class = "ConstantStringLengthKt";
     let source = STRING_LENGTH_PROGRAM;

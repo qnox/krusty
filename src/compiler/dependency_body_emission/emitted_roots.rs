@@ -46,6 +46,22 @@ pub(super) fn emitted_dependency_targets(
                         targets.push((expression, callable, false));
                     }
                 }
+                IrCheckedOperation::PropertyReference {
+                    target: crate::fir::FirPropertyReferenceTarget::External { getter, setter, .. },
+                    ..
+                } => {
+                    let accessors = std::iter::once((getter, false))
+                        .chain(setter.iter().map(|setter| (setter, true)));
+                    for (accessor, write) in accessors {
+                        let crate::fir::FirPropertyTarget::External { property, .. } = &**accessor
+                        else {
+                            continue;
+                        };
+                        if let Some(callable) = property_accessor(*property, write)? {
+                            targets.push((expression, callable, false));
+                        }
+                    }
+                }
                 _ => {}
             },
             _ => {}
@@ -55,7 +71,7 @@ pub(super) fn emitted_dependency_targets(
 }
 
 /// The exact external callables `source` emits a use of, its property reads and writes through
-/// their selected accessors.
+/// their selected accessors, and its property references through the accessors they call.
 fn emitted_file_targets(
     source: &CheckedIrFile<'_>,
 ) -> Result<Vec<(crate::ir::ExprId, crate::fir::ExternalCallableId, bool)>, String> {
@@ -1281,25 +1297,7 @@ fn implicit_enum_member_class(
     platform: &dyn SemanticPlatform,
     selected: KlibBodyCallable<'_>,
 ) -> Option<crate::libraries::KlibBodyClassContract> {
-    use crate::types::SemanticCallRole;
-    if !matches!(
-        selected.semantic_role(),
-        Some(
-            SemanticCallRole::KotlinEnumValues
-                | SemanticCallRole::KotlinEnumValueOf
-                | SemanticCallRole::KotlinEnumEntries
-        )
-    ) {
-        return None;
-    }
-    let Some(crate::types::SemanticCallableOwner::Classifier(classifier)) =
-        selected.declaration_owner()
-    else {
-        return None;
-    };
-    platform
-        .klib_body_class_contract(classifier)
-        .filter(|class| class.kind == crate::libraries::TypeKind::Enum)
+    selected.implicit_enum_instance_class(platform)
 }
 
 /// The object declaring the member `identity`, when a support unit materializes it.

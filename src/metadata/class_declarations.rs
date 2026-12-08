@@ -623,7 +623,13 @@ fn declared_functions(ir: &IrFile, c: &IrClass) -> Vec<u32> {
             !ir.is_data_class_member(c.fq_name_id(), fid)
         })
         .collect();
-    declared_fids.sort_by_key(|fid| ir.fn_source_order.get(fid).copied().unwrap_or(u32::MAX));
+    declared_fids.sort_by_key(|fid| {
+        ir.facts(*fid)
+            .source_order
+            .as_ref()
+            .copied()
+            .unwrap_or(u32::MAX)
+    });
     declared_fids
 }
 
@@ -874,8 +880,9 @@ pub(crate) fn build(ir: &IrFile, c: &IrClass) -> Option<ClassDeclarationRecord> 
         props.push(record);
         prop_origins.push(PropertyOrigin::MemberExtension(index));
         prop_source_orders.push(
-            ir.fn_source_order
-                .get(&ext.getter)
+            ir.facts(ext.getter)
+                .source_order
+                .as_ref()
                 .copied()
                 .unwrap_or(u32::MAX),
         );
@@ -1222,9 +1229,9 @@ fn describe_function(ir: &IrFile, fid: u32) -> Option<FnMeta> {
     let (params, ret) = (f.params.as_slice(), f.ret);
     let suspend = ir.suspend_funs.contains(&fid);
     let name = ir
-        .fn_source_names
-        .get(&fid)
-        .map(String::as_str)
+        .facts(fid)
+        .source_name
+        .as_deref()
         .expect("a source metadata function retains its declaration name");
     let semantic_signature = ir.signatures.get(&fid);
     // A member mentioning an ENCLOSING-CLASS type parameter records its semantic shape separately
@@ -1339,10 +1346,11 @@ fn describe_function(ir: &IrFile, fid: u32) -> Option<FnMeta> {
         .map(|vararg| vararg.index);
     Some(FnMeta {
         // How SOURCE spelled this member's declared types — carried on the IR because class
-        // metadata is built without the AST (see `IrFile::fn_declared_spellings`).
+        // metadata is built without the AST (see `FunctionFacts::declared_spellings`).
         spellings: ir
-            .fn_declared_spellings
-            .get(&fid)
+            .facts(fid)
+            .declared_spellings
+            .as_ref()
             .cloned()
             .unwrap_or_default(),
         name: name.to_string(),
@@ -1378,7 +1386,11 @@ fn describe_function(ir: &IrFile, fid: u32) -> Option<FnMeta> {
             .iter()
             .map(|&metadata_index| declared.is_no_infer(metadata_index))
             .collect(),
-        contract: ir.fn_contracts.get(&fid).map(|contract| contract.to_arc()),
+        contract: ir
+            .facts(fid)
+            .contract
+            .as_ref()
+            .map(|contract| contract.to_arc()),
         has_source: true,
     })
 }
@@ -1630,8 +1642,9 @@ fn generated_function_flags(ir: &IrFile, function: u32, visibility: Visibility) 
     };
     // A generated override inherits the return-value status of the declaration it overrides.
     let return_value_status = ir
-        .fn_return_value_statuses
-        .get(&function)
+        .facts(function)
+        .return_value_status
+        .as_ref()
         .map_or(0, |status| {
             status.metadata_value() << crate::metadata::function_flags::RETURN_VALUE_STATUS_SHIFT
         });

@@ -13,6 +13,7 @@ use super::body_tree::{
     function_body, property_accessor, supported_type, BodyExprId, BodyScope, CallTarget,
     FunctionBody, ModuleFunctions,
 };
+use super::enum_special_members::PreparedEnumMembers;
 use super::inline_ir::{
     prepared_function, BodyFacts, Component, DeclarationSignatures, FileWriter, ParameterDefault,
     PreparedFunction, PreparedTypeParameter,
@@ -22,8 +23,8 @@ use super::ir_tables::{
     RECEIVER_PARAMETER_SYMBOL, TYPE_PARAMETER_SYMBOL, VALUE_PARAMETER_SYMBOL,
 };
 use super::property_ir::{
-    default_property, write_property, ClassInitializerScope, DefaultAccessors, FieldInitializer,
-    PreparedProperty,
+    default_property, getter_only_property, write_property, ClassInitializerScope,
+    DefaultAccessors, FieldInitializer, PreparedProperty,
 };
 use crate::fir::ResolvedPropertyOverrideTarget;
 use crate::ir::{CtorDelegateTarget, IrClass, IrExpr, IrFile, IrLocalPropertyLayout, IrProperty};
@@ -58,6 +59,8 @@ enum PreparedMember {
     Class(Box<PreparedClass>),
     /// A constant of an enum class.
     EnumEntry(PreparedEnumEntry),
+    /// The members the compiler gives an enum class: `values`, `valueOf` and `entries`.
+    EnumMembers(PreparedEnumMembers),
 }
 
 /// A constant of an enum class: its name and its call of the enum's constructor.
@@ -344,7 +347,18 @@ fn prepared_class(
             PreparedMember::Class(Box::new(prepared)),
         ));
     }
-    for &function in &class.methods {
+    // The getter of a property without storage is written with its property.
+    let property_accessors: Vec<_> = class
+        .properties
+        .iter()
+        .filter(|property| property.backing_field.is_none())
+        .flat_map(|property| property.getter.into_iter().chain(property.setter))
+        .collect();
+    for &function in class
+        .methods
+        .iter()
+        .filter(|function| !property_accessors.contains(function))
+    {
         let prepared = prepared_function(
             ir,
             file_name,
@@ -355,7 +369,7 @@ fn prepared_class(
             class_parameters,
         )?;
         body_members.push((
-            Some(*ir.fn_source_order.get(&function)?),
+            Some(*ir.facts(function).source_order.as_ref()?),
             None,
             PreparedMember::Function(prepared),
         ));
@@ -363,6 +377,12 @@ fn prepared_class(
     // Constructor-declared properties keep their parameter order ahead of the body's members.
     body_members.sort_by_key(|(order, parameter, _)| (order.is_some(), *parameter, *order));
     members.extend(body_members.into_iter().map(|(_, _, member)| member));
+    if class.is_enum {
+        members.push(PreparedMember::EnumMembers(PreparedEnumMembers::new(
+            self_type,
+            facts.exports.enum_members(class_id)?,
+        )));
+    }
     Some(PreparedClass {
         signature,
         source_order: ir.class_source_order(class_id)?,
@@ -460,7 +480,13 @@ fn ordinary_class(class: &IrClass) -> bool {
             .ctor_args
             .iter()
             .all(|argument| argument.is_field && !argument.is_vararg && argument.capture.is_none())
-        && class.fields.len() == class.properties.len()
+        // Every field backs a property: a property that stores nothing has none.
+        && class.fields.len()
+            == class
+                .properties
+                .iter()
+                .filter(|property| property.backing_field.is_some())
+                .count()
 }
 
 /// The `init { … }` blocks of `class` with their source order, once each statement of its
@@ -659,8 +685,7 @@ fn public(target: CallTarget) -> Option<KlibPublicIdSignature> {
     }
 }
 
-/// A property a primary-constructor parameter declares, with its backing field and default
-/// accessors.
+/// Prepare a stored class property with default accessors or a getter-only class property.
 fn prepared_property(
     ir: &IrFile,
     file_name: &str,
@@ -671,6 +696,9 @@ fn prepared_property(
     facts: &BodyFacts<'_>,
 ) -> Option<PreparedProperty> {
     let modifiers = &property.modifiers;
+    if property.backing_field.is_none() {
+        return prepared_getter_only_property(ir, file_name, class, index, property, scope, facts);
+    }
     if modifiers.declared_getter
         || modifiers.declared_setter
         || modifiers.delegated
@@ -772,6 +800,136 @@ fn prepared_property(
     ))
 }
 
+/// A member `val` that stores nothing: one a getter body computes, or an abstract one (an
+/// interface's, or an abstract class's) a subclass implements.
+fn prepared_getter_only_property(
+    ir: &IrFile,
+    file_name: &str,
+    class: &IrClass,
+    index: usize,
+    property: &IrProperty,
+    scope: &BodyScope<'_>,
+    facts: &BodyFacts<'_>,
+) -> Option<PreparedProperty> {
+    let modifiers = &property.modifiers;
+    if modifiers.declared_setter
+        || modifiers.delegated
+        || modifiers.lateinit
+        || modifiers.getter_inline
+        || property.is_var
+        || property.setter.is_some()
+        || property.storage_ty.is_some()
+        || property.delegate_field.is_some()
+        || property.has_constant_initializer
+        || property.initializer.is_some()
+        || !property.context_params.is_empty()
+        || !property.type_params.is_empty()
+        || !property.annotations.is_empty()
+        || property.getter.is_some_and(|getter| {
+            ir.function_annotations
+                .get(&getter)
+                .is_some_and(|annotations| annotations.declares_metadata_annotations())
+        })
+        || property.needs_access_bridge
+        || property.visibility != Visibility::Public
+        || property.setter_visibility != property.visibility
+        || !matches!(property.origin, crate::ir::IrPropertyOrigin::Declaration)
+    {
+        return None;
+    }
+    let modality = match modifiers.modality {
+        crate::ir::IrPropertyModality::Final => 0,
+        crate::ir::IrPropertyModality::Open => 1,
+        crate::ir::IrPropertyModality::Abstract => 2,
+    };
+    let id = ir
+        .local_property_layouts
+        .iter()
+        .find_map(|(id, layout)| match layout {
+            IrLocalPropertyLayout::Member {
+                owner,
+                property: at,
+                ..
+            } if *owner == class.fq_name && *at as usize == index => Some(*id),
+            _ => None,
+        })?;
+    // A bodyless getter can have a retained use-site annotation without a realized function.
+    if ir
+        .accessor_annotations
+        .get(&id)
+        .is_some_and(|annotations| annotations.getter.declares_metadata_annotations())
+    {
+        return None;
+    }
+    let ty = property.ty;
+    if !supported_type(ty, scope.type_parameters) {
+        return None;
+    }
+    let self_type = scope.parameters.first().copied()?;
+    let exports = facts.exports;
+    // A written getter is exported as the function its body was checked as; an abstract one has
+    // no function, and its identity is the property's own.
+    let written = property.getter.filter(|getter| {
+        ir.functions
+            .get(*getter as usize)
+            .is_some_and(|f| f.body.is_some())
+    });
+    let signature = match written {
+        Some(_) => super::body_tree::property_accessor(ir, exports, scope.declarations, id, false)?,
+        None => match &exports.property_declaration(id)?.declaration {
+            KlibDeclarationSignature::Accessor(signature) => {
+                CallTarget::Accessor(signature.clone())
+            }
+            _ => return None,
+        },
+    };
+    let CallTarget::Accessor(getter_signature) = &signature else {
+        return None;
+    };
+    let property_signature = getter_signature.property().clone();
+    let body = match written {
+        Some(getter) => {
+            let slots = [self_type];
+            let scope = body_scope(ir, scope.declarations, facts, &slots, scope.type_parameters);
+            Some(super::body_tree::function_body(
+                &scope,
+                ir.functions.get(getter as usize)?.body?,
+            )?)
+        }
+        None => None,
+    };
+    let (overridden_getters, _) = overridden_accessors(ir, class, id, scope.declarations, facts)?;
+    let visibility =
+        crate::metadata::declaration_flags::declaration_visibility_bits(property.visibility) << 1;
+    let getter = PreparedFunction {
+        signature,
+        name: format!("<get-{}>", property.name),
+        origin: "DEFINED",
+        file_name: file_name.to_owned(),
+        flags: visibility | (modality << 4),
+        inline_only: false,
+        prepared: None,
+        dispatch_receiver: Some(self_type),
+        parameters: Vec::new(),
+        context_count: 0,
+        extension_parameter: None,
+        result: ty,
+        type_parameters: Vec::new(),
+        overridden: overridden_getters,
+        source_order: None,
+        body,
+    };
+    Some(getter_only_property(
+        property_signature,
+        &property.name,
+        property.visibility,
+        modality,
+        ty,
+        getter,
+        property.source_order,
+    ))
+}
+
 /// The accessors of the direct supertypes' properties that the getter and the setter of `property`
 /// override, as kotlinc names them. A setter overrides only a `var`'s setter. `None` when an
 /// overridden accessor has no identity this writer can name.
@@ -861,6 +1019,7 @@ impl PreparedClass {
             PreparedMember::Initializer(body) => body.links(module),
             PreparedMember::Class(nested) => nested.links(module),
             PreparedMember::EnumEntry(entry) => entry.initializer.links(module),
+            PreparedMember::EnumMembers(_) => true,
         })
     }
 }
@@ -935,6 +1094,12 @@ impl<'w> ClassWriter<'w> {
                     self.initializer(body, this_symbol, &primary_parameters)
                 }
                 PreparedMember::EnumEntry(entry) => self.enum_entry(entry),
+                PreparedMember::EnumMembers(members) => {
+                    for declaration in members.declarations(self.writer) {
+                        encoded.field_bytes(5, &declaration);
+                    }
+                    continue;
+                }
                 PreparedMember::Class(nested) => {
                     // The nested class sets its own member scope and clears it; this class's
                     // resumes for the members after it.

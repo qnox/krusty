@@ -32,6 +32,8 @@ pub enum ResolvedInterfaceDelegateSource {
 pub struct ResolvedInterfaceDelegation {
     pub interface: ResolvedTy,
     pub source: ResolvedInterfaceDelegateSource,
+    /// The compiled fragment whose actual interface surface generated these forwarders.
+    pub(crate) actual_surface_source: Option<u32>,
     /// Exact forwarding declaration order selected in Pass 1. Function/property interleaving is a
     /// declaration fact and cannot be reconstructed from separate lowering loops.
     pub members: Box<[ResolvedDelegatedMember]>,

@@ -123,9 +123,24 @@ pub(super) fn validate(
         | report_jvm_field_enum_entry_clashes(ir, diags)
         | report_jvm_field_companion_block_const_clashes(ir, diags)
         | report_delegated_property_array_clashes(ir, delegated_arrays, diags);
-    for class in &ir.classes {
+    let mut constructor_clash = false;
+    for (class_id, class) in ir.classes.iter().enumerate() {
+        if let Some(clash) = crate::ir_emit::jvm_overloads::primary_version_clash(ir, class) {
+            let primary = ir
+                .primary_constructor_diagnostic_span(class_id as krusty::ir::ClassId)
+                .or_else(|| class_clash_span(ir, class_id as krusty::ir::ClassId))
+                .unwrap_or_else(|| Span::new(0, 0));
+            let (secondary, message) = primary_version_clash_diagnostic(class, clash);
+            if let Some(secondary) = secondary {
+                report_clash(diags, primary, message.clone());
+                report_clash(diags, secondary, message);
+            } else {
+                report_clash(diags, primary, message);
+            }
+            constructor_clash = true;
+        }
         if let Err(message) = reject_duplicate_constructors(ir, class) {
-            diags.error(Span::new(0, 0), message);
+            report_clash(diags, Span::new(0, 0), message);
             return Err(());
         }
     }
@@ -140,7 +155,7 @@ pub(super) fn validate(
     };
     let package_clash = !package_clashes.is_empty();
     for (span, message) in package_clashes {
-        diags.error(span, message);
+        report_clash(diags, span, message);
     }
     let local_function_clashes = match local_function_diagnostics::report(ir, override_results) {
         Ok(clashes) => clashes,
@@ -153,9 +168,9 @@ pub(super) fn validate(
     };
     let local_function_clash = !local_function_clashes.is_empty();
     for (span, message) in local_function_clashes {
-        diags.error(span, message);
+        report_clash(diags, span, message);
     }
-    if platform_clash || package_clash || local_function_clash {
+    if platform_clash || package_clash || local_function_clash || constructor_clash {
         Err(())
     } else {
         Ok(())
@@ -218,7 +233,7 @@ fn report_delegated_property_array_clashes(
     clashes.sort_by_key(|(offset, _)| *offset);
     let found = !clashes.is_empty();
     for (offset, message) in clashes {
-        diags.error(Span::new(offset, offset), message);
+        report_clash(diags, Span::new(offset, offset), message);
     }
     found
 }
@@ -253,7 +268,7 @@ fn report_jvm_field_companion_alias_clashes(ir: &IrFile, diags: &mut DiagSink) -
             let kind = if property.is_var { "var" } else { "val" };
             let declaration = format!("{kind} {}: {ty} defined in {owner}", property.name);
             let message = format!(
-                "platform declaration clash: The following declarations have the same JVM signature ({name}{descriptor}):\n    {declaration}\n    {declaration}"
+                "Platform declaration clash: The following declarations have the same JVM signature ({name}{descriptor}):\n    {declaration}\n    {declaration}"
             );
             let class_span = class_clash_span(ir, class_id as u32)
                 .expect("a source class with a companion retains its exact diagnostic span");
@@ -266,7 +281,7 @@ fn report_jvm_field_companion_alias_clashes(ir: &IrFile, diags: &mut DiagSink) -
     clashes.sort_by_key(|(offset, _)| *offset);
     let found = !clashes.is_empty();
     for (offset, message) in clashes {
-        diags.error(Span::new(offset, offset), message);
+        report_clash(diags, Span::new(offset, offset), message);
     }
     found
 }
@@ -332,7 +347,7 @@ fn report_jvm_field_enum_entry_clashes(ir: &IrFile, diags: &mut DiagSink) -> boo
     clashes.sort_by_key(|(offset, _)| *offset);
     let found = !clashes.is_empty();
     for (offset, message) in clashes {
-        diags.error(Span::new(offset, offset), message);
+        report_clash(diags, Span::new(offset, offset), message);
     }
     found
 }
@@ -409,7 +424,7 @@ fn report_jvm_field_companion_block_const_clashes(ir: &IrFile, diags: &mut DiagS
     clashes.sort_by_key(|(offset, _)| *offset);
     let found = !clashes.is_empty();
     for (offset, message) in clashes {
-        diags.error(Span::new(offset, offset), message);
+        report_clash(diags, Span::new(offset, offset), message);
     }
     found
 }
@@ -567,7 +582,12 @@ fn report_platform_declaration_clashes(
                 MemberMethodDeclaration::InPlaceDelegate {
                     offset: class_clash_span(ir, class_id as u32).map_or(0, |span| span.lo),
                     function: method,
-                    source_order: ir.fn_source_order.get(&getter).copied().unwrap_or(u32::MAX),
+                    source_order: ir
+                        .facts(getter)
+                        .source_order
+                        .as_ref()
+                        .copied()
+                        .unwrap_or(u32::MAX),
                 }
             } else if member_method_is_inventoried(ir, class_id as u32, class, method) {
                 // A property accessor or annotation marker is inserted below with its semantic
@@ -899,7 +919,7 @@ fn report_platform_declaration_clashes(
                 clash_message(&name, &descriptor, &listed)
             } else {
                 format!(
-                    "platform declaration clash: The following declarations have the same JVM signature ({name}{descriptor}):"
+                    "Platform declaration clash: The following declarations have the same JVM signature ({name}{descriptor}):"
                 )
             };
             for declaration in declarations {
@@ -926,7 +946,7 @@ fn report_platform_declaration_clashes(
     clashes.sort_by_key(|(offset, _)| *offset);
     let found = !clashes.is_empty();
     for (offset, message) in clashes {
-        diags.error(Span::new(offset, offset), message);
+        report_clash(diags, Span::new(offset, offset), message);
     }
     found
 }
@@ -1438,6 +1458,78 @@ fn semantic_function_parameters(ir: &IrFile, function: FunId) -> &[krusty::types
         .unwrap_or(&ir.functions[function as usize].params)
 }
 
+fn primary_version_clash_diagnostic(
+    class: &krusty::ir::IrClass,
+    clash: crate::ir_emit::jvm_overloads::PrimaryVersionClash,
+) -> (Option<Span>, String) {
+    use crate::ir_emit::jvm_overloads::PrimaryVersionClash;
+
+    let owner = class.fq_name().replace('/', ".");
+    let short_name = owner.rsplit(['.', '$']).next().unwrap_or(&owner);
+    let params = &class.ctor_args[class.constructor_prefix_count as usize..];
+    let primary = |kept: &[usize], include_defaults: bool| {
+        let parameters = kept.iter().map(|&index| {
+            let argument = &params[index];
+            (
+                argument.name.as_deref().unwrap_or("_"),
+                argument.declared_ty.unwrap_or(argument.ty),
+                include_defaults && argument.has_default,
+            )
+        });
+        render_constructor(short_name, &owner, parameters)
+    };
+    let (descriptor, versioned, secondary_span, other) = match clash {
+        PrimaryVersionClash::JvmOverload {
+            descriptor,
+            versioned,
+            jvm,
+        } => (descriptor, versioned, None, primary(&jvm, false)),
+        PrimaryVersionClash::Secondary {
+            descriptor,
+            versioned,
+            ordinal,
+            secondary,
+            secondary_has_defaults,
+        } => {
+            let constructor = &class.secondary_ctors[ordinal];
+            let parameters = secondary.iter().map(|&index| {
+                let (name, ty) = &constructor.named_params[index];
+                let default = secondary_has_defaults
+                    && constructor.defaults.get(index).is_some_and(Option::is_some);
+                (name.as_str(), *ty, default)
+            });
+            (
+                descriptor,
+                versioned,
+                constructor.lines.signature_span,
+                render_constructor(short_name, &owner, parameters),
+            )
+        }
+    };
+    (
+        secondary_span,
+        clash_message("<init>", &descriptor, &[primary(&versioned, true), other]),
+    )
+}
+
+fn render_constructor<'a>(
+    name: &str,
+    owner: &str,
+    parameters: impl IntoIterator<Item = (&'a str, krusty::types::Ty, bool)>,
+) -> String {
+    let parameters = parameters
+        .into_iter()
+        .map(|(name, ty, default)| {
+            let name = rendered_callable_name(name);
+            let ty = ty.source_name();
+            let default = if default { " = ..." } else { "" };
+            format!("{name}: {ty}{default}")
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("constructor {name}({parameters}) defined in {owner}")
+}
+
 fn reject_duplicate_constructors(ir: &IrFile, class: &krusty::ir::IrClass) -> Result<(), String> {
     let mut descriptors = krusty::fx_hash::HashSet::default();
     if class.has_primary_ctor {
@@ -1455,7 +1547,7 @@ fn reject_duplicate_constructors(ir: &IrFile, class: &krusty::ir::IrClass) -> Re
             krusty::jvm::names::method_descriptor(&parameters, krusty::types::Ty::Unit);
         if !descriptors.insert(descriptor.clone()) {
             return Err(format!(
-                "platform declaration clash: '{}' contains duplicate JVM constructor <init>{descriptor}",
+                "Platform declaration clash: '{}' contains duplicate JVM constructor <init>{descriptor}",
                 class.fq_name
             ));
         }
@@ -1530,9 +1622,19 @@ fn member_method_is_inventoried(
             .any(|(&(owner, _), &marker)| owner == class.fq_name_id() && marker == function)
 }
 
+/// kotlinc's `CONFLICTING_JVM_DECLARATIONS`: two declarations of one class or file share a JVM
+/// signature. `message` is the platform declaration clash text.
+fn report_clash(diags: &mut DiagSink, span: Span, message: String) {
+    diags.error_named(
+        span,
+        krusty::diag::names::CONFLICTING_JVM_DECLARATIONS,
+        message,
+    );
+}
+
 fn clash_message(name: &str, descriptor: &str, declarations: &[String]) -> String {
     let mut message = format!(
-        "platform declaration clash: The following declarations have the same JVM signature ({name}{descriptor}):"
+        "Platform declaration clash: The following declarations have the same JVM signature ({name}{descriptor}):"
     );
     for declaration in declarations {
         message.push('\n');
@@ -1833,7 +1935,7 @@ mod tests {
             &ir.classes[class_id as usize],
             generated_accessor,
         ));
-        let message = "platform declaration clash: The following declarations have the same JVM signature (getValue()I):";
+        let message = "Platform declaration clash: The following declarations have the same JVM signature (getValue()I):";
         assert_eq!(
             platform_clash_rows(&ir, &crate::override_results::OverrideResults::default(),),
             vec![
@@ -1875,7 +1977,7 @@ mod tests {
             crate::ir_emit::function_descriptor(&ir, &override_results, boxed_override),
             "()Ljava/lang/Integer;"
         );
-        let message = "platform declaration clash: The following declarations have the same JVM signature (getValue()Ljava/lang/Integer;):";
+        let message = "Platform declaration clash: The following declarations have the same JVM signature (getValue()Ljava/lang/Integer;):";
         assert_eq!(
             platform_clash_rows(&ir, &override_results),
             vec![
@@ -1896,13 +1998,12 @@ mod tests {
         let comparable = krusty::types::Ty::obj_args("kotlin/Comparable", &[parameter]);
         delegated.ret = bound;
         let delegated = ir.add_fun(delegated);
-        ir.fn_params.insert(
-            delegated,
-            krusty::ir::FnParamInfo::identities(vec![krusty::ir::IrParameterIdentity::generated(
+        ir.facts_mut(delegated).params = Some(krusty::ir::FnParamInfo::identities(vec![
+            krusty::ir::IrParameterIdentity::generated(
                 krusty::ir::IrGeneratedParameterRole::InterfaceDelegationValue { ordinal: 0 },
                 None,
-            )]),
-        );
+            ),
+        ]));
         ir.signatures.insert(
             delegated,
             krusty::ir::IrGenericSig {
@@ -1964,26 +2065,20 @@ mod tests {
         delegated.ret = erased_result;
         let delegated = ir.add_fun(delegated);
         ir.function_position_mut(source).signature_offset = Some(11);
-        ir.fn_params.insert(
-            source,
-            krusty::ir::FnParamInfo::source_names(vec![
-                "value".to_string(),
-                "continuation".to_string(),
-            ]),
-        );
-        ir.fn_params.insert(
-            delegated,
-            krusty::ir::FnParamInfo::identities(vec![
-                krusty::ir::IrParameterIdentity::generated(
-                    krusty::ir::IrGeneratedParameterRole::InterfaceDelegationValue { ordinal: 0 },
-                    None,
-                ),
-                krusty::ir::IrParameterIdentity::generated(
-                    krusty::ir::IrGeneratedParameterRole::Continuation,
-                    None,
-                ),
-            ]),
-        );
+        ir.facts_mut(source).params = Some(krusty::ir::FnParamInfo::source_names(vec![
+            "value".to_string(),
+            "continuation".to_string(),
+        ]));
+        ir.facts_mut(delegated).params = Some(krusty::ir::FnParamInfo::identities(vec![
+            krusty::ir::IrParameterIdentity::generated(
+                krusty::ir::IrGeneratedParameterRole::InterfaceDelegationValue { ordinal: 0 },
+                None,
+            ),
+            krusty::ir::IrParameterIdentity::generated(
+                krusty::ir::IrGeneratedParameterRole::Continuation,
+                None,
+            ),
+        ]));
         ir.interface_delegation_forwarders.insert(delegated);
 
         let mut class = krusty::ir::IrClass::synthetic(owner);
@@ -1992,7 +2087,7 @@ mod tests {
 
         let descriptor = "(ILkotlin/coroutines/Continuation;)Ljava/lang/Object;";
         let message = format!(
-            "platform declaration clash: The following declarations have the same JVM signature (fetch{descriptor}):"
+            "Platform declaration clash: The following declarations have the same JVM signature (fetch{descriptor}):"
         );
         assert_eq!(
             platform_clash_rows(&ir, &crate::override_results::OverrideResults::default(),),

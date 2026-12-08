@@ -15,7 +15,9 @@ private enum class Ordered(val tag: String) {
 
     companion {
         val before = labelFor(Ordered.Companion)
-        val next = record("B")
+        val next = run {
+            record("B")
+        }
     }
 
     companion object {

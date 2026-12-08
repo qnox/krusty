@@ -433,7 +433,7 @@ impl BodyFirChecker<'_> {
             .or_else(|| {
                 (actual != target).then_some(FirConversion {
                     origin,
-                    kind: FirConversionKind::SmartCast { to: target },
+                    kind: super::arguments::checked_smart_cast(actual, target),
                 })
             });
         Ok(FirReceiver { value, conversion })
