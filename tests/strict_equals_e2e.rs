@@ -356,8 +356,8 @@ class Point(override val text: String) : Label {
 import boundlib.Label
 import boundlib.Point
 
-fun read(label: Label?, candidate: Any): String =
-    if (label?.equals(candidate) == true) candidate.text else "no match"
+fun read(label: Any?, candidate: Any): String =
+    if (label is Label? && label?.equals(candidate) == true) candidate.text else "no match"
 
 fun box(): String {
     if (read(null, Point("OK")) != "no match") return "null receiver"

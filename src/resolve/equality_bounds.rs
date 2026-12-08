@@ -53,6 +53,30 @@ fn inherited_bounds(
     bounds
 }
 
+fn minimal_equality_bounds(
+    source: &dyn SymbolSource,
+    bounds: impl IntoIterator<Item = Ty>,
+) -> Vec<Ty> {
+    let mut projected = Vec::new();
+    for bound in bounds {
+        let bound = Checker::equality_bound_type_in(source, bound);
+        if !projected.contains(&bound) {
+            projected.push(bound);
+        }
+    }
+    projected
+        .iter()
+        .copied()
+        .filter(|&bound| {
+            !projected.iter().copied().any(|other| {
+                bound != other
+                    && crate::symbol_resolver::resolution_subtype(source, other, bound)
+                    && !crate::symbol_resolver::resolution_subtype(source, bound, other)
+            })
+        })
+        .collect()
+}
+
 pub(crate) fn publish_inherited(
     files: &[crate::ast::File],
     index: &mut ResolvedModuleIndex,
@@ -80,18 +104,12 @@ pub(crate) fn publish_inherited(
             if index.written_callable_equality_bound(callable).is_some() {
                 return None;
             }
-            let bounds = inherited_bounds(index, &source, callable);
-            let mut most_specific = bounds.iter().copied().filter(|&bound| {
-                bounds.iter().all(|other| {
-                    bound == *other
-                        || crate::symbol_resolver::resolution_subtype(&source, bound, *other)
-                })
-            });
-            let bound = most_specific.next()?;
-            if most_specific.next().is_some() {
+            let bounds =
+                minimal_equality_bounds(&source, inherited_bounds(index, &source, callable));
+            let [bound] = bounds.as_slice() else {
                 return None;
-            }
-            Some((callable, ResolvedTy::new(bound).ok()?))
+            };
+            Some((callable, ResolvedTy::new(*bound).ok()?))
         })
         .collect::<Vec<_>>();
     for (callable, bound) in inherited {
@@ -255,24 +273,8 @@ impl Checker<'_> {
         {
             return;
         }
-        let mut bounds = Vec::new();
-        for bound in inherited_bounds(index, &self.fed_source(), callable) {
-            let bound = self.equality_bound_type(bound);
-            if !bounds.contains(&bound) {
-                bounds.push(bound);
-            }
-        }
-        let minimal: Vec<_> = bounds
-            .iter()
-            .copied()
-            .filter(|&bound| {
-                !bounds.iter().copied().any(|other| {
-                    bound != other
-                        && self.receiver_is_assignable(other, bound)
-                        && !self.receiver_is_assignable(bound, other)
-                })
-            })
-            .collect();
+        let source = self.fed_source();
+        let minimal = minimal_equality_bounds(&source, inherited_bounds(index, &source, callable));
         if minimal.len() < 2 {
             return;
         }
@@ -290,20 +292,22 @@ impl Checker<'_> {
         );
     }
 
+    pub(super) fn equality_bound_type(&self, bound: Ty) -> Ty {
+        Self::equality_bound_type_in(&self.fed_source(), bound)
+    }
+
     /// The type a value proven to satisfy `bound` has. A bound names its classifier without type
     /// arguments (a class literal or the generated `equals` of a generic data class), and kotlinc
     /// reads such a bound as the classifier with every argument star-projected, so a property of
     /// the type parameter's type reads as that parameter's upper bound.
-    pub(super) fn equality_bound_type(&self, bound: Ty) -> Ty {
+    fn equality_bound_type_in(source: &dyn SymbolSource, bound: Ty) -> Ty {
         let Some(classifier) = bound.non_null().obj_internal() else {
             return bound;
         };
         if !bound.non_null().type_args().is_empty() {
             return bound;
         }
-        let source = self.fed_source();
-        let Some(declaration) = crate::symbol_source::SymbolSource::classifier(&source, classifier)
-        else {
+        let Some(declaration) = source.classifier(classifier) else {
             return bound;
         };
         if declaration.type_param_bounds.is_empty() {
@@ -327,6 +331,7 @@ impl Checker<'_> {
             expanded
         }
     }
+
     /// Kotlin's strict-equality contract keeps the declared `equals(Any?)` ABI while making an
     /// `@EqualityBound(C::class)` parameter read as `C` inside the body. Return only the semantic
     /// class-literal type; the lexical binding remains declared as `Any?`, so checked FIR emits an
