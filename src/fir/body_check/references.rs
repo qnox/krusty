@@ -63,7 +63,7 @@ impl BodyFirChecker<'_> {
         receiver: Option<ExprId>,
     ) -> Result<FirExprKind, BodyCheckFailure> {
         let span = self.file.expr_span(expression);
-        if let Some(ExprLowering::ClassLiteral { unbound }) =
+        if let Some(ExprLowering::ClassLiteral { unbound, .. }) =
             self.info.expr_lowers.get(&expression).cloned()
         {
             return match unbound {

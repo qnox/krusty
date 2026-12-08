@@ -937,6 +937,48 @@ fun marker(): Int = 0
 }
 
 #[test]
+fn annotation_array_class_literals_match_kotlinc_metadata() {
+    require_identical_class(
+        "annotation_array_class_literal_metadata",
+        "Tokens.kt",
+        "probe/Marked",
+        r#"@file:OptIn(kotlin.ExperimentalUnsignedTypes::class)
+
+package probe
+
+import kotlin.reflect.KClass
+
+annotation class Literals(
+    val signed: KClass<*>,
+    val boxed: KClass<*>,
+    val unsigned: KClass<*>,
+    val wrappedUnsigned: KClass<*>,
+    val nestedUnsigned: KClass<*>,
+    val bytes: KClass<*>,
+    val shorts: KClass<*>,
+    val longs: KClass<*>,
+    val nestedSigned: KClass<*>,
+    val bare: KClass<*>,
+)
+
+@Literals(
+    IntArray::class,
+    Array<Int>::class,
+    UIntArray::class,
+    Array<UInt>::class,
+    Array<UIntArray>::class,
+    UByteArray::class,
+    UShortArray::class,
+    ULongArray::class,
+    Array<IntArray>::class,
+    Array::class,
+)
+class Marked
+"#,
+    );
+}
+
+#[test]
 fn argument_bearing_function_annotation_round_trips_through_krusty_metadata() {
     const LIB: &str = "package lib\n\
         import kotlin.jvm.JvmName\n\
