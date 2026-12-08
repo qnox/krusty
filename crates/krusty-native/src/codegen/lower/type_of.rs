@@ -240,8 +240,14 @@ impl FileLowering<'_> {
         let Some(shared) = shared else {
             return self.declare_local_data(local, false);
         };
+        let linkage =
+            if self.module.isa().triple().binary_format == target_lexicon::BinaryFormat::Coff {
+                Linkage::Export
+            } else {
+                Linkage::Preemptible
+            };
         self.module
-            .declare_data(shared, Linkage::Preemptible, false, false)
+            .declare_data(shared, linkage, false, false)
             .map_err(|error| declined!("declaring `{shared}` ({error})"))
     }
 

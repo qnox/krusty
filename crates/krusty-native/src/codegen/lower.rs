@@ -59,6 +59,7 @@ mod references;
 mod reified_templates;
 mod representation;
 mod scope;
+mod shared_data;
 mod statics;
 mod strings;
 mod type_checks;
@@ -456,16 +457,8 @@ pub fn lower_file(
     let comdat_objects = std::mem::take(&mut lowering.comdat_objects);
     let mut product = module.finish();
     for data in comdat_objects {
-        use cranelift_object::object::write::{Comdat, SymbolSection};
         let symbol = product.data_symbol(data);
-        let SymbolSection::Section(section) = product.object.symbol(symbol).section else {
-            return Err("a program-wide static object without its own section".into());
-        };
-        product.object.add_comdat(Comdat {
-            kind: cranelift_object::object::ComdatKind::Any,
-            symbol,
-            sections: vec![section],
-        });
+        shared_data::add_shared_data_comdat(&mut product.object, symbol)?;
     }
     let object = product
         .emit()
