@@ -35,6 +35,110 @@ pub(super) fn expected_nested_classifier(
 }
 
 impl Checker<'_> {
+    /// A classifier may contribute a qualifier without contributing a value. Keep that
+    /// distinction through the remaining value rungs and the expected-type contribution.
+    pub(super) fn classifier_name_value(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        expression: ExprId,
+        name: &str,
+        expected: Option<Ty>,
+        missing_value: &mut Option<TypeName>,
+    ) -> Option<Ty> {
+        let (InheritedNestedClassifier::Found(classifier), _, alias, _) =
+            self.select_classifier_binding(scope, name)
+        else {
+            return None;
+        };
+        if let Some(value) = self.classifier_name_value_of(
+            scope,
+            expression,
+            name,
+            expected,
+            classifier,
+            alias.is_some(),
+        ) {
+            return Some(value);
+        }
+        let stops_at_qualifier = self.file.language.reference.has(
+            crate::kotlin_version::Quirk::ContextSensitiveResolutionStopsAtClassifierWithoutValue,
+        );
+        if stops_at_qualifier {
+            return Some(self.classifier_without_companion(expression, classifier));
+        }
+        *missing_value = Some(classifier);
+        None
+    }
+
+    pub(super) fn classifier_name_value_of(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        expression: ExprId,
+        name: &str,
+        expected: Option<Ty>,
+        classifier: TypeName,
+        through_alias: bool,
+    ) -> Option<Ty> {
+        let try_contextual = expected.is_some()
+            && self
+                .file
+                .language
+                .context_sensitive_resolution_using_expected_type
+            && !self.file.language.reference.has(
+                crate::kotlin_version::Quirk::ContextSensitiveResolutionStopsAtHiddenQualifier,
+            )
+            && self
+                .classifier_singleton_value(classifier)
+                .is_some_and(|singleton| {
+                    [classifier, singleton.classifier].into_iter().any(|owner| {
+                        self.classifier_deprecated_use(owner)
+                            .is_some_and(|use_site| {
+                                use_site.deprecation.level == crate::types::DeprecationLevel::Hidden
+                            })
+                    })
+                });
+        try_contextual
+            .then(|| self.context_sensitive_name_ty(scope, expression, name, expected))
+            .flatten()
+            .or_else(|| self.classifier_value_ty(expression, classifier, through_alias))
+    }
+
+    /// The one representative classifier a declared expected type contributes. Multiple bounds
+    /// do not nominate one receiver.
+    fn context_sensitive_expected_type(&self, scope: &CheckerScope<'_>, ty: Ty) -> Option<Ty> {
+        let mut ty = ty.non_null();
+        let mut visited = crate::fx_hash::HashSet::default();
+        while let Some(bound) = ty.ty_param_bound() {
+            if !visited.insert(ty) || !self.semantic_tparam_extra_bounds(scope, ty).is_empty() {
+                return None;
+            }
+            ty = bound.non_null();
+        }
+        ty.obj_internal()?;
+        Some(ty)
+    }
+
+    pub(super) fn classifier_without_companion(
+        &mut self,
+        expression: ExprId,
+        classifier: TypeName,
+    ) -> Ty {
+        let declaration = self
+            .resolved_index
+            .and_then(|index| {
+                let declaration = index.classifier_declaration(classifier)?;
+                super::symbol_display::source_declaration_display(index, declaration)
+            })
+            .or_else(|| self.classifier_access_display(classifier))
+            .unwrap_or_else(|| self.diagnostic_type_name(Ty::obj_name(classifier), &[]));
+        self.diags.error_named(
+            self.span(expression),
+            crate::diag::names::NO_COMPANION_OBJECT,
+            format!("Classifier '{declaration}' does not have a companion object, so it cannot be used as an expression."),
+        );
+        Ty::Unit
+    }
+
     pub(super) fn context_sensitive_name_ty(
         &mut self,
         scope: &CheckerScope<'_>,
@@ -49,7 +153,7 @@ impl Checker<'_> {
         {
             return None;
         }
-        let expected = expected?.non_null();
+        let expected = self.context_sensitive_expected_type(scope, expected?)?;
         let owner = expected.obj_internal()?;
 
         let is_enum_entry = self.classifier_has_enum_entry(owner, name);
@@ -147,13 +251,28 @@ impl Checker<'_> {
         Some(name)
     }
 
-    pub(super) fn context_sensitive_name_matches(
+    /// A declared single bound can supply a classifier scope even while the call's
+    /// formal is open. The selected value then contributes its type to inference.
+    pub(super) fn context_sensitive_argument_matches(
+        &self,
+        scope: &CheckerScope<'_>,
+        argument: ExprId,
+        expected: Ty,
+    ) -> bool {
+        self.postponed_context_sensitive_name(scope, argument)
+            .is_some_and(|name| self.context_sensitive_name_matches(scope, name, expected))
+    }
+
+    fn context_sensitive_name_matches(
         &self,
         scope: &CheckerScope<'_>,
         name: &str,
         expected: Ty,
     ) -> bool {
-        let Some(owner) = expected.non_null().obj_internal() else {
+        let Some(expected) = self.context_sensitive_expected_type(scope, expected) else {
+            return false;
+        };
+        let Some(owner) = expected.obj_internal() else {
             return false;
         };
         if self.classifier_has_enum_entry(owner, name) {

@@ -349,6 +349,20 @@ pub fn type_descriptor(ty: Ty) -> String {
     descriptor
 }
 
+/// The JVM class token stored in an annotation's class-literal value. An unsigned value
+/// class names its own declaration even when the value itself is stored in a signed carrier.
+pub(crate) fn annotation_class_literal_descriptor(ty: Ty) -> String {
+    let unsigned_class = if ty.is_unsigned() {
+        ty.kotlin_class_internal()
+    } else {
+        boxed_primitive_array_element(ty)
+    };
+    match unsigned_class {
+        Some(class) => format!("L{};", classfile_internal_name_of(class)),
+        None => type_descriptor(crate::types::stored_value_ty(ty)),
+    }
+}
+
 /// Whether `left` and `right` emit the same JVM descriptor.
 ///
 /// `type_descriptor` builds that spelling for the class file. A comparison only needs the shape:

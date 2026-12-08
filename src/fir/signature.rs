@@ -11,6 +11,7 @@ use super::header::{
     OriginId, PropertyId, QualifiedCallCoordinateId, SigExprId, SigNameId, SignatureScopeId,
     SourceFileId, SourceMap, StableDeclarationAnchor, TypeParameterId,
 };
+use super::parameters::CallableEqualityBound;
 use super::{DefaultArgumentStore, InlineBodyStore, ResolvedCallableHeader};
 use super::{ResolvedInterfaceDelegation, ResolvedParameterIdentity};
 use demand_resolution::resolve_signature;
@@ -32,7 +33,7 @@ pub use arena_ranges::{CallArgumentRange, OperandRange, SubstitutionRange};
 pub use call_arguments::*;
 pub use call_result_constraints::SignatureCallResultConstraint;
 pub use classifier_headers::ResolvedClassifierHeader;
-pub(crate) use classifier_headers::{superclass_slot, DeclaredSuperclass};
+pub(crate) use classifier_headers::{written_classifier_parents, DeclaredSuperclass};
 use declaration_type_sites::DeclarationTypeSites;
 pub use declaration_type_sites::{ExplicitClassifierParents, ExplicitSignatureTypes};
 pub use expressions::*;
@@ -1395,6 +1396,7 @@ pub struct ResolvedModuleIndex {
     /// frontend diagnostic rather than becoming an arbitrary declaration selection or an internal
     /// assertion while the recovering signature pass publishes the rest of the module.
     classifier_declarations: HashMap<TypeName, Option<DeclarationId>>,
+    retained_expect_classifiers: HashMap<TypeName, Vec<DeclarationId>>,
     /// Complete applied semantic hierarchy for each source classifier, including the classifier
     /// itself at depth zero. Pass 1 computes this while providers are live; lowering and backends
     /// must consume this closed fact instead of reopening source/module/classpath lookup.
@@ -1453,7 +1455,7 @@ pub struct ResolvedModuleIndex {
     /// payload in every consuming source file.
     pub(super) annotation_constructor_defaults:
         HashMap<CallableId, Box<[Option<crate::libraries::DefaultValue>]>>,
-    pub(super) callable_equality_bounds: HashMap<CallableId, ResolvedTy>,
+    pub(super) callable_equality_bounds: HashMap<CallableId, CallableEqualityBound>,
     pub(super) callable_behaviors: HashMap<CallableId, super::ResolvedCallableBehavior>,
     pub(super) declaration_names: Vec<Box<str>>,
     declaration_name_ids: FxHashMap<Box<str>, DeclarationNameId>,
@@ -2266,45 +2268,6 @@ impl ResolvedModuleIndex {
                     .or_default()
                     .push(declaration);
             }
-        }
-    }
-
-    /// Publish only a classifier's stable semantic identity. Ordinary body-local parent types may
-    /// depend on statement-local aliases and are completed by `publish_classifier_header` after the
-    /// authoritative Pass-2 lexical check; no provisional parent edge is stored here.
-    pub(crate) fn publish_classifier_identity(
-        &mut self,
-        declaration: DeclarationId,
-        classifier: TypeName,
-    ) {
-        if let Some(existing) = self.classifier_identities.insert(declaration, classifier) {
-            assert_eq!(
-                existing, classifier,
-                "a stable classifier declaration cannot change semantic identity"
-            );
-        }
-        match self.classifier_declarations.get(&classifier).copied() {
-            None => {
-                self.classifier_declarations
-                    .insert(classifier, Some(declaration));
-            }
-            Some(Some(existing)) if existing == declaration => {}
-            Some(Some(existing)) => {
-                let is_source_classifier = |declaration| {
-                    self.declaration_headers
-                        .get(declaration)
-                        .is_some_and(|header| {
-                            header.kind == DeclarationKind::Classifier
-                                && !header.flags.has(DeclarationFlags::COMPILER_GENERATED)
-                        })
-                };
-                assert!(
-                    is_source_classifier(existing) && is_source_classifier(declaration),
-                    "distinct generated classifiers cannot share one stable semantic identity"
-                );
-                self.classifier_declarations.insert(classifier, None);
-            }
-            Some(None) => {}
         }
     }
 
