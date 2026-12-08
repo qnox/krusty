@@ -17,6 +17,7 @@ pub(in crate::resolve) struct SourceAlias<'a> {
     pub(in crate::resolve) nested_in: Option<(TypeName, &'a str)>,
     pub(in crate::resolve) formals: &'a [String],
     pub(in crate::resolve) target: &'a TypeRef,
+    pub(in crate::resolve) declaration_annotations: Vec<TypeName>,
 }
 
 /// What the alias's right-hand side is resolved against: the aliases and classifiers visible at
@@ -27,12 +28,80 @@ pub(in crate::resolve) struct SourceAliasScope<'a> {
     pub(in crate::resolve) annotations: &'a crate::spelling::RecordedTypeAnnotations,
 }
 
+/// Publish a file's top-level aliases with the annotations bound to each source declaration.
+pub(in crate::resolve) fn publish_top_level_source_aliases(
+    table: &mut SymbolTable,
+    file: Option<&File>,
+    package: TypeName,
+    aliases: &[(String, Vec<String>, TypeRef)],
+    compact_headers: Option<(&crate::fir::StreamedHeaderModule, &[usize])>,
+    scope: SourceAliasScope<'_>,
+    diags: &mut DiagSink,
+) {
+    for (name, formals, target) in aliases {
+        let declaration_annotations =
+            top_level_alias_annotations(table, file, name, compact_headers, scope.names);
+        let alias = SourceAlias {
+            identity: crate::types::type_name_child(package, name),
+            declaration_name: crate::types::ClassifierDeclarationName::TopLevel {
+                package,
+                name: name.as_str().into(),
+            },
+            nested_in: None,
+            formals,
+            target,
+            declaration_annotations,
+        };
+        publish_source_alias(table, alias, &scope, diags);
+    }
+}
+
+fn top_level_alias_annotations(
+    table: &SymbolTable,
+    file: Option<&File>,
+    alias: &str,
+    compact_headers: Option<(&crate::fir::StreamedHeaderModule, &[usize])>,
+    names: &ClassNames,
+) -> Vec<TypeName> {
+    if let Some((headers, positions)) = compact_headers {
+        if let Some(stub) = positions
+            .iter()
+            .map(|&index| &headers.stubs[index])
+            .find(|stub| {
+                stub.kind == crate::fir::DeclarationKind::TypeAlias
+                    && headers
+                        .declarations
+                        .anchor(stub.id)
+                        .is_some_and(|anchor| anchor.owner.is_none())
+                    && stub
+                        .lookup_name
+                        .and_then(|name| headers.lookup_names.get(name))
+                        == Some(alias)
+            })
+        {
+            return compact_declaration_annotation_identities(
+                headers,
+                Some(stub.id),
+                &table.resolved_annotations,
+            );
+        }
+    }
+
+    file.and_then(|file| {
+        file.type_alias_decls
+            .iter()
+            .find(|written| written.name == alias)
+    })
+    .map(|written| resolved_annotation_identities(&written.annotations, names))
+    .unwrap_or_default()
+}
+
 /// Resolve `alias` and publish its expansion, its target classifier, and its spelling template.
 /// An alias whose right-hand side does not resolve publishes nothing; its diagnostic is reported.
 pub(in crate::resolve) fn publish_source_alias(
     table: &mut SymbolTable,
     alias: SourceAlias<'_>,
-    scope: SourceAliasScope<'_>,
+    scope: &SourceAliasScope<'_>,
     diags: &mut DiagSink,
 ) {
     let symbolic = TParams::symbolic_from_decl_with(alias.formals, &[], &|candidate| {
@@ -76,6 +145,11 @@ pub(in crate::resolve) fn publish_source_alias(
             expansion,
         },
     );
+    if !alias.declaration_annotations.is_empty() {
+        table
+            .source_alias_annotations
+            .insert(alias.identity, alias.declaration_annotations);
+    }
     // Recorded unconditionally: even a right-hand side that spells no alias carries the formals and
     // expansion a use site needs to place ITS spellings into the parameter positions (`typealias
     // Boxed<T> = PBox<T, T>` spells nothing, yet `Boxed<Cargo>` abbreviates both expanded arguments).

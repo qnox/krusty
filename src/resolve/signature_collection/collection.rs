@@ -84,12 +84,7 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
     };
 
     // Pass 2: resolve signatures/properties against the now-complete type universe.
-    let mut table = SymbolTable {
-        source_fragments: crate::source::SourceFragments::new(
-            files.iter().map(|file| file.fragment),
-        ),
-        ..SymbolTable::default()
-    };
+    let mut table = SymbolTable::for_sources(files.iter().map(|file| file.fragment), target);
     table
         .source_fragments
         .publish_replaced_expects(replaced_expects.iter().copied());
@@ -4120,24 +4115,24 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                 compact_source_type_annotations(&table, headers, source)
             })
             .unwrap_or_default();
-        for (alias, formals, target) in &file_type_aliases[file_index] {
-            let alias = SourceAlias {
-                identity: crate::types::type_name_child(package, alias),
-                declaration_name: crate::types::ClassifierDeclarationName::TopLevel {
-                    package,
-                    name: alias.as_str().into(),
-                },
-                nested_in: None,
-                formals,
-                target,
-            };
-            let scope = SourceAliasScope {
+        publish_top_level_source_aliases(
+            &mut table,
+            files.get(file_index),
+            package,
+            &file_type_aliases[file_index],
+            compact_headers.zip(
+                stubs_by_source
+                    .as_ref()
+                    .and_then(|sources| sources.get(file_index))
+                    .map(Vec::as_slice),
+            ),
+            SourceAliasScope {
                 visible_aliases: &visible_aliases,
                 names: &file_class_names[file_index],
                 annotations: &annotations,
-            };
-            publish_source_alias(&mut table, alias, scope, diags);
-        }
+            },
+            diags,
+        );
         // Nested aliases inhabit their declaring classifier's lexical namespace. Their semantic
         // identity follows the slash-separated path recorded by an explicit import; the expansion,
         // not that namespace coordinate, supplies the classifier used by construction and type use.
@@ -4222,13 +4217,17 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                     nested_in: Some((alias_owner, &alias.name)),
                     formals: &alias.type_params,
                     target: &alias.target,
+                    declaration_annotations: resolved_annotation_identities(
+                        &alias.annotations,
+                        &nested_names,
+                    ),
                 };
                 let scope = SourceAliasScope {
                     visible_aliases: &nested_visible,
                     names: &nested_names,
                     annotations: &annotations,
                 };
-                publish_source_alias(&mut table, source_alias, scope, diags);
+                publish_source_alias(&mut table, source_alias, &scope, diags);
             }
         }
     }
