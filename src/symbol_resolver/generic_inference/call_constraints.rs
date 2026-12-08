@@ -537,7 +537,12 @@ impl CallInferenceConstraints {
             && actual.mentions_capture()
             && !actual.non_null().is_captured()
         {
-            actual.approximate_captures()
+            actual.approximate_lower_bound_captures_with(&|classifier, index| {
+                source
+                    .classifier(classifier)
+                    .and_then(|class| class.type_param_variances.get(index).copied())
+                    .unwrap_or_default()
+            })
         } else {
             actual
         };

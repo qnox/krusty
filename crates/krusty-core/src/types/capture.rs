@@ -18,9 +18,24 @@ enum Flow {
     Write,
 }
 
-/// The declared variance of a classifier's formal, where the position being approximated has a
-/// class model to ask.
-type Variance<'a> = Option<&'a dyn Fn(TypeName, usize) -> TypeVariance>;
+type VarianceOracle<'a> = &'a dyn Fn(TypeName, usize) -> TypeVariance;
+
+#[derive(Clone, Copy, Default)]
+struct Variance<'a> {
+    /// Declaration variance used to approximate an ordinary captured argument.
+    result: Option<VarianceOracle<'a>>,
+    /// Declaration variance used to keep a narrowed capture projected in a lower bound.
+    lower_bound: Option<VarianceOracle<'a>>,
+}
+
+impl Variance<'_> {
+    fn through_read(self, reads: bool) -> Self {
+        Self {
+            lower_bound: self.lower_bound.filter(|_| reads),
+            ..self
+        }
+    }
+}
 
 /// Whether a projection of a capture is approximated with the capture inside it.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -50,7 +65,12 @@ impl Ty {
         if !self.mentions_capture() {
             return self;
         }
-        approximate(self, Flow::Read, Projected::Approximate, None)
+        approximate(
+            self,
+            Flow::Read,
+            Projected::Approximate,
+            Variance::default(),
+        )
     }
 
     /// The type of a lambda expression with its own parameters read: a lambda declares its
@@ -62,7 +82,7 @@ impl Ty {
         if !self.mentions_capture() {
             return self;
         }
-        approximate(self, Flow::Read, Projected::Declared, None)
+        approximate(self, Flow::Read, Projected::Declared, Variance::default())
     }
 
     /// [`Self::approximate_captures`] for the result of a call that its consumer may still relate to
@@ -72,7 +92,7 @@ impl Ty {
         if !self.mentions_capture() {
             return self;
         }
-        approximate(self, Flow::Read, Projected::Keep, None)
+        approximate(self, Flow::Read, Projected::Keep, Variance::default())
     }
 
     /// [`Self::approximate_result_captures`] where a capture standing for a covariant formal's
@@ -85,7 +105,29 @@ impl Ty {
         if !self.mentions_capture() {
             return self;
         }
-        approximate(self, Flow::Read, Projected::Keep, Some(variance))
+        approximate(
+            self,
+            Flow::Read,
+            Projected::Keep,
+            Variance {
+                result: Some(variance),
+                ..Variance::default()
+            },
+        )
+    }
+
+    /// Approximate nested captures in a lower constraint without treating a narrowed capture
+    /// as an exact invariant type argument. Only read-facing paths admit the widened projection.
+    pub fn approximate_lower_bound_captures_with(self, variance: VarianceOracle<'_>) -> Ty {
+        approximate(
+            self,
+            Flow::Read,
+            Projected::Approximate,
+            Variance {
+                lower_bound: Some(variance),
+                ..Variance::default()
+            },
+        )
     }
 
     /// What a value must be to fit `self`: a capture with a lower bound (`Cap(in X)`) admits
@@ -189,6 +231,56 @@ impl Ty {
     }
 }
 
+fn non_null_read_capture_upper(argument: Ty) -> Option<Ty> {
+    let TyKind::DefinitelyNotNull(inner) = argument.kind() else {
+        return None;
+    };
+    let TyKind::Captured(_, bounds) = inner.kind() else {
+        return None;
+    };
+    (bounds.lower == Ty::Nothing).then_some(bounds.upper)
+}
+
+fn approximate_lower_bound_argument(
+    argument: Ty,
+    flow: Flow,
+    variance: Variance<'_>,
+    formal_variance: impl FnOnce() -> TypeVariance,
+) -> Ty {
+    if !argument.mentions_capture() {
+        return argument;
+    }
+    if flow == Flow::Write {
+        return approximate(
+            argument,
+            Flow::Read,
+            Projected::Approximate,
+            variance.through_read(false),
+        );
+    }
+    if let Some(upper) = non_null_read_capture_upper(argument) {
+        // Narrowing the upper bound does not make the captured argument exact.
+        let upper = || {
+            approximate(upper, Flow::Read, Projected::Approximate, variance).definitely_non_null()
+        };
+        return match formal_variance() {
+            TypeVariance::Invariant => Ty::out_projection(upper()),
+            TypeVariance::Out => upper(),
+            TypeVariance::In => Ty::Nothing,
+        };
+    }
+
+    // Only a covariant parent lets a nested result projection widen the original type.
+    let reads_result = matches!(argument.kind(), TyKind::OutProjection(_))
+        || formal_variance() == TypeVariance::Out;
+    approximate(
+        argument,
+        Flow::Read,
+        Projected::Approximate,
+        variance.through_read(reads_result),
+    )
+}
+
 fn approximate(ty: Ty, flow: Flow, projected: Projected, variance: Variance<'_>) -> Ty {
     if !ty.mentions_capture() {
         return ty;
@@ -208,7 +300,7 @@ fn approximate(ty: Ty, flow: Flow, projected: Projected, variance: Variance<'_>)
                         if matches!(
                             bounds.projection.kind(),
                             TyKind::StarProjection(_) | TyKind::OutProjection(_)
-                        ) && variance.is_some_and(|variance| {
+                        ) && variance.result.is_some_and(|variance| {
                             variance(classifier, index) == TypeVariance::Out
                         }) =>
                     {
@@ -220,7 +312,7 @@ fn approximate(ty: Ty, flow: Flow, projected: Projected, variance: Variance<'_>)
                         if matches!(
                             bounds.projection.kind(),
                             TyKind::StarProjection(_) | TyKind::OutProjection(_)
-                        ) && variance.is_some_and(|variance| {
+                        ) && variance.result.is_some_and(|variance| {
                             variance(classifier, index) == TypeVariance::In
                         }) =>
                     {
@@ -237,6 +329,15 @@ fn approximate(ty: Ty, flow: Flow, projected: Projected, variance: Variance<'_>)
                         Ty::star_projection(bounds.upper)
                     }
                     TyKind::Captured(_, bounds) => bounds.projection,
+                    _ if variance.lower_bound.is_some() => {
+                        approximate_lower_bound_argument(argument, flow, variance, || {
+                            variance
+                                .lower_bound
+                                .map_or(TypeVariance::Invariant, |variance| {
+                                    variance(classifier, index)
+                                })
+                        })
+                    }
                     _ => approximate(argument, Flow::Read, projected, variance),
                 })
                 .collect::<Vec<_>>(),
@@ -251,7 +352,7 @@ fn approximate(ty: Ty, flow: Flow, projected: Projected, variance: Variance<'_>)
                     } else {
                         flow.flipped()
                     };
-                    approximate(parameter, flow, projected, variance)
+                    approximate(parameter, flow, projected, variance.through_read(false))
                 })
                 .collect(),
             approximate(signature.ret, flow, projected, variance),
@@ -280,7 +381,12 @@ fn approximate(ty: Ty, flow: Flow, projected: Projected, variance: Variance<'_>)
             } else {
                 Flow::Write
             };
-            Ty::in_projection(approximate(inner, flow, projected, variance))
+            Ty::in_projection(approximate(
+                inner,
+                flow,
+                projected,
+                variance.through_read(false),
+            ))
         }
         TyKind::OutProjection(inner) => {
             Ty::out_projection(approximate(inner, Flow::Read, projected, variance))
@@ -359,6 +465,66 @@ mod tests {
         );
         assert!(list.mentions_capture());
         assert!(!list.approximate_captures().mentions_capture());
+    }
+
+    #[test]
+    fn a_non_null_capture_keeps_its_classifier_argument_variance() {
+        let captured = captured_star(1).definitely_non_null();
+        let wrapper = Ty::obj_args("sample/View", &[captured]);
+        let any = Ty::obj("kotlin/Any");
+        for (variance, argument) in [
+            (TypeVariance::Invariant, Ty::out_projection(any)),
+            (TypeVariance::Out, any),
+            (TypeVariance::In, Ty::Nothing),
+        ] {
+            assert_eq!(
+                wrapper.approximate_lower_bound_captures_with(&|_, _| variance),
+                Ty::obj_args("sample/View", &[argument])
+            );
+        }
+    }
+
+    #[test]
+    fn result_projection_does_not_extend_through_a_consumer_input() {
+        let captured = captured_star(1).definitely_non_null();
+        let wrapper = Ty::obj_args("sample/View", &[captured]);
+        let function = Ty::fun_with_shape(vec![wrapper], Ty::Unit, 0, false, false);
+        assert_eq!(
+            function.approximate_lower_bound_captures_with(&|_, _| TypeVariance::Invariant),
+            function.approximate_captures()
+        );
+
+        let parent_name = super::super::type_name("sample/Holder");
+        let parent = Ty::obj_args_name(parent_name, &[wrapper]);
+        for parent_variance in [TypeVariance::In, TypeVariance::Invariant] {
+            assert_eq!(
+                parent.approximate_lower_bound_captures_with(&|classifier, _| {
+                    if classifier == parent_name {
+                        parent_variance
+                    } else {
+                        TypeVariance::Invariant
+                    }
+                }),
+                parent.approximate_captures()
+            );
+        }
+        let covariant = parent.approximate_lower_bound_captures_with(&|classifier, _| {
+            if classifier == parent_name {
+                TypeVariance::Out
+            } else {
+                TypeVariance::Invariant
+            }
+        });
+        assert_eq!(
+            covariant,
+            Ty::obj_args_name(
+                parent_name,
+                &[Ty::obj_args(
+                    "sample/View",
+                    &[Ty::out_projection(Ty::obj("kotlin/Any"))],
+                )],
+            )
+        );
     }
 
     #[test]
