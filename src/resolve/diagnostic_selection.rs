@@ -341,8 +341,8 @@ impl Checker<'_> {
         if actual == Ty::Null {
             return self.span(value);
         }
-        // The form must have a written callable name. Object literals use a synthetic
-        // constructor call in the AST, and class literals use the callable reference shape.
+        // The form must have a written callable name. Object and collection literals use
+        // synthetic calls in the AST, and class literals use the callable reference shape.
         if !self
             .file
             .language
@@ -353,6 +353,7 @@ impl Checker<'_> {
                 .parenthesized_expression_spans
                 .contains_key(&value.0)
             && !self.file.anonymous_object_classes.contains_key(&value)
+            && !self.file.collection_literal_calls.contains(&value.0)
             && !self.file.class_literal_references.contains(&value.0)
         {
             match self.file.expr(value) {

@@ -177,3 +177,49 @@ fun second(receiver: Receiver?) {
         &reference_args,
     );
 }
+
+#[test]
+fn initializer_mismatches_cover_the_written_collection_literal() {
+    let source = r#"// LANGUAGE: +CollectionLiterals
+
+class P
+
+class A<T> {
+    companion object {
+        operator fun of(vararg p: P): A<String> = A<String>()
+        fun of(p: P): A<Char> = A<Char>()
+    }
+}
+
+fun test() {
+    val x: A<String> = []
+    val y: A<String> = [P()]
+
+    val z: A<Char> = []
+    val t: A<Char> = [P()]
+}
+"#;
+    let result = common::compiler_diagnostics_with_reference_args(
+        &[("Initializer.kt", source)],
+        &[common::stdlib_jar()],
+        &[LANGUAGE.to_owned()],
+    );
+    common::expect_identical_rejection(&result, "collection literal initializer");
+    let carets = |report: &str| {
+        report
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && line.bytes().all(|byte| byte == b'^'))
+            .map(str::len)
+            .collect::<Vec<_>>()
+    };
+    let reference = carets(&result.reference_stderr);
+    let release = krusty::kotlin_version::environment_release();
+    let expected = if release < krusty::kotlin_version::KotlinVersion::V2_5_0 {
+        [1, 1]
+    } else {
+        [2, 5]
+    };
+    assert_eq!(reference, expected);
+    assert_eq!(carets(&result.krusty_stderr), reference);
+}
