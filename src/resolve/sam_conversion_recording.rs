@@ -58,7 +58,8 @@ impl Checker<'_> {
         };
         let contextual_target = expected
             .map(Ty::non_null)
-            .filter(|target| target.obj_internal() == Some(internal));
+            .filter(|target| target.obj_internal() == Some(internal))
+            .and_then(sam_constructors::expected_sam_application);
         let explicit_arguments = self.resolved_explicit_type_args(scope, call);
         let explicit_target = (!explicit_arguments.is_empty())
             .then(|| Ty::obj_args_name(internal, &explicit_arguments));

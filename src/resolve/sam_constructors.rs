@@ -30,6 +30,35 @@ pub(super) fn explicit_sam_application(present: bool, target: Ty) -> Option<Fixe
     present.then_some(FixedSamTarget::Explicit(target))
 }
 
+/// The application an enclosing expected type fixes for a SAM constructor call.
+///
+/// A constructor's type arguments are types, never projections. An expected `I<in X>` constrains
+/// the constructor's argument from below by `X`, and kotlinc fixes it to that `X`:
+/// `sortWith(Comparator { a, b -> … })` constructs `Comparator<String>`, whose method the lambda
+/// implements directly, not `Comparator<in String>`. An `out X` or star projection only bounds the
+/// argument from above, so the application is inferred from the operand (`Source { "s" }` under
+/// `Source<out CharSequence>` is a `Source<String>`).
+pub(super) fn expected_sam_application(expected: Ty) -> Option<Ty> {
+    let TyKind::Obj(internal, arguments) = expected.kind() else {
+        return Some(expected);
+    };
+    if !arguments
+        .iter()
+        .any(|argument| argument.projection_inner().is_some())
+    {
+        return Some(expected);
+    }
+    let arguments = arguments
+        .iter()
+        .map(|&argument| match argument.kind() {
+            TyKind::InProjection(bound) => Some(bound),
+            TyKind::OutProjection(_) | TyKind::StarProjection(_) => None,
+            _ => Some(argument),
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some(Ty::obj_args_name(internal, &arguments))
+}
+
 /// Select a SAM construction: validate the operand against `fixed`, or infer the application from
 /// it. An expectation-derived target that does not fit is inferred again from the classifier's own
 /// formals. Written type arguments are not an expected type, so a failed validation stays failed.
