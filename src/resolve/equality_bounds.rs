@@ -5,8 +5,117 @@ mod use_site;
 use super::{Checker, CheckerScope, Ty};
 use crate::ast::{AnnotationRef, Expr, ExprId, Param};
 use crate::diag::{names, Span};
-use crate::fir::{DeclarationId, ResolvedFunctionOverrideTarget, ResolvedParameterIdentity};
+use crate::fir::{
+    CallableId, DeclarationId, ResolvedFunctionOverrideTarget, ResolvedModuleIndex,
+    ResolvedParameterIdentity, ResolvedTy,
+};
 use crate::symbol_source::SymbolSource;
+
+fn inherited_bounds(
+    index: &ResolvedModuleIndex,
+    source: &dyn SymbolSource,
+    callable: CallableId,
+) -> Vec<Ty> {
+    use ResolvedFunctionOverrideTarget::{External, Module};
+    let mut pending = vec![Module(callable)];
+    let mut visited = crate::fx_hash::HashSet::default();
+    let mut bounds = Vec::new();
+    while let Some(target) = pending.pop() {
+        if !visited.insert(target) {
+            continue;
+        }
+        let bound = match target {
+            Module(selected) => match index.callable_equality_bound(selected) {
+                Some(bound) => Some(bound.get()),
+                None => {
+                    if let Some(owner) = index
+                        .callable(selected)
+                        .and_then(|function| index.declaration_header(function.declaration))
+                        .and_then(|header| header.owner)
+                    {
+                        pending.extend(index.function_overrides(owner).iter().rev().filter_map(
+                            |edge| (edge.implementation == target).then_some(edge.overridden),
+                        ));
+                    }
+                    None
+                }
+            },
+            External(selected) => source
+                .external_callable(selected)
+                .and_then(|member| member.callable.equality_bound),
+        };
+        if let Some(bound) = bound {
+            if !bounds.contains(&bound) {
+                bounds.push(bound);
+            }
+        }
+    }
+    bounds
+}
+
+fn minimal_equality_bounds(
+    source: &dyn SymbolSource,
+    bounds: impl IntoIterator<Item = Ty>,
+) -> Vec<Ty> {
+    let mut projected = Vec::new();
+    for bound in bounds {
+        let bound = Checker::equality_bound_type_in(source, bound);
+        if !projected.contains(&bound) {
+            projected.push(bound);
+        }
+    }
+    projected
+        .iter()
+        .copied()
+        .filter(|&bound| {
+            !projected.iter().copied().any(|other| {
+                bound != other
+                    && crate::symbol_resolver::resolution_subtype(source, other, bound)
+                    && !crate::symbol_resolver::resolution_subtype(source, bound, other)
+            })
+        })
+        .collect()
+}
+
+pub(crate) fn publish_inherited(
+    files: &[crate::ast::File],
+    index: &mut ResolvedModuleIndex,
+    symbols: &super::SymbolTable,
+) {
+    if !files.iter().any(|file| file.language.strict_equality) {
+        return;
+    }
+    let module = crate::module_symbols::ModuleSymbols::new(symbols);
+    let source =
+        crate::symbol_source::CompositeSource::new(vec![&module, symbols.libraries.as_ref()]);
+    let inherited = (0..index.declaration_count())
+        .filter_map(|raw| {
+            let declaration = DeclarationId::from_raw(raw as u32);
+            index.operator_equals_override(declaration)?;
+            let anchor = index.declaration_anchor(declaration)?;
+            if !files
+                .get(anchor.source.raw() as usize)?
+                .language
+                .strict_equality
+            {
+                return None;
+            }
+            let callable = index.callable_for_declaration(declaration)?.id;
+            if index.written_callable_equality_bound(callable).is_some() {
+                return None;
+            }
+            let bounds =
+                minimal_equality_bounds(&source, inherited_bounds(index, &source, callable));
+            let [bound] = bounds.as_slice() else {
+                return None;
+            };
+            Some((callable, ResolvedTy::new(*bound).ok()?))
+        })
+        .collect::<Vec<_>>();
+    for (callable, bound) in inherited {
+        index.publish_inherited_callable_equality_bound(callable, bound);
+    }
+}
 
 impl Checker<'_> {
     pub(super) fn check_equality_bound_feature(
@@ -87,7 +196,7 @@ impl Checker<'_> {
         else {
             return;
         };
-        let Some(bound) = index.callable_equality_bound(callable.id) else {
+        let Some(bound) = index.written_callable_equality_bound(callable.id) else {
             self.check_inherited_equality_intersection(index, callable.id, function);
             return;
         };
@@ -164,58 +273,8 @@ impl Checker<'_> {
         {
             return;
         }
-        use ResolvedFunctionOverrideTarget::{External, Module};
         let source = self.fed_source();
-        let mut pending = vec![Module(callable)];
-        let mut visited = crate::fx_hash::HashSet::default();
-        let mut bounds = Vec::new();
-        while let Some(target) = pending.pop() {
-            if !visited.insert(target) {
-                continue;
-            }
-            let bound = match target {
-                Module(selected) => match index.callable_equality_bound(selected) {
-                    Some(bound) => Some(bound.get()),
-                    None => {
-                        if let Some(owner) = index
-                            .callable(selected)
-                            .and_then(|function| index.declaration_header(function.declaration))
-                            .and_then(|header| header.owner)
-                        {
-                            pending.extend(
-                                index
-                                    .function_overrides(owner)
-                                    .iter()
-                                    .rev()
-                                    .filter_map(|edge| {
-                                        (edge.implementation == target).then_some(edge.overridden)
-                                    }),
-                            );
-                        }
-                        None
-                    }
-                },
-                External(selected) => source
-                    .external_callable(selected)
-                    .and_then(|member| member.callable.equality_bound),
-            };
-            if let Some(bound) = bound.map(|bound| self.equality_bound_type(bound)) {
-                if !bounds.contains(&bound) {
-                    bounds.push(bound);
-                }
-            }
-        }
-        let minimal: Vec<_> = bounds
-            .iter()
-            .copied()
-            .filter(|&bound| {
-                !bounds.iter().copied().any(|other| {
-                    bound != other
-                        && self.receiver_is_assignable(other, bound)
-                        && !self.receiver_is_assignable(bound, other)
-                })
-            })
-            .collect();
+        let minimal = minimal_equality_bounds(&source, inherited_bounds(index, &source, callable));
         if minimal.len() < 2 {
             return;
         }
@@ -233,20 +292,22 @@ impl Checker<'_> {
         );
     }
 
+    pub(super) fn equality_bound_type(&self, bound: Ty) -> Ty {
+        Self::equality_bound_type_in(&self.fed_source(), bound)
+    }
+
     /// The type a value proven to satisfy `bound` has. A bound names its classifier without type
     /// arguments (a class literal or the generated `equals` of a generic data class), and kotlinc
     /// reads such a bound as the classifier with every argument star-projected, so a property of
     /// the type parameter's type reads as that parameter's upper bound.
-    pub(super) fn equality_bound_type(&self, bound: Ty) -> Ty {
+    fn equality_bound_type_in(source: &dyn SymbolSource, bound: Ty) -> Ty {
         let Some(classifier) = bound.non_null().obj_internal() else {
             return bound;
         };
         if !bound.non_null().type_args().is_empty() {
             return bound;
         }
-        let source = self.fed_source();
-        let Some(declaration) = crate::symbol_source::SymbolSource::classifier(&source, classifier)
-        else {
+        let Some(declaration) = source.classifier(classifier) else {
             return bound;
         };
         if declaration.type_param_bounds.is_empty() {
@@ -270,6 +331,7 @@ impl Checker<'_> {
             expanded
         }
     }
+
     /// Kotlin's strict-equality contract keeps the declared `equals(Any?)` ABI while making an
     /// `@EqualityBound(C::class)` parameter read as `C` inside the body. Return only the semantic
     /// class-literal type; the lexical binding remains declared as `Any?`, so checked FIR emits an

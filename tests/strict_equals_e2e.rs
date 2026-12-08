@@ -334,7 +334,50 @@ const LIBRARY_DATA_CLASS_CONSUMER: &str = "\
 import lib.Point
 fun point(a: Any): Int { if (Point(1) != a) return 0; return a.x }
 fun direct(a: Any): Int { if (!Point(1).equals(a)) return 0; return a.x }
+fun safe(point: Point?, a: Any): Int { if (point?.equals(a) != true) return 0; return a.x }
 ";
+
+#[test]
+fn a_library_abstract_equality_bound_survives_a_nullable_call() {
+    let library_source = r#"// LANGUAGE: +StrictEquals
+package boundlib
+
+interface Label {
+    val text: String
+    override fun equals(@EqualityBound(Label::class) other: Any?): Boolean
+}
+
+class Point(override val text: String) : Label {
+    override fun equals(other: Any?): Boolean = text == other.text
+    override fun hashCode(): Int = text.hashCode()
+}
+"#;
+    let consumer = r#"// LANGUAGE: +StrictEquals
+import boundlib.Label
+import boundlib.Point
+
+fun read(label: Label, candidate: Any): String =
+    if (label.equals(candidate)) candidate.text else "no match"
+
+fun checkedReceiver(label: Any?, candidate: Any): Boolean? =
+    if (label is Label?) label?.equals(candidate) else false
+
+fun box(): String {
+    val point = Point("OK")
+    if (checkedReceiver(null, point) != null) return "null receiver"
+    if (checkedReceiver(point, Point("OK")) != true) return "checked receiver"
+    return read(point, Point("OK"))
+}
+"#;
+    let library =
+        common::compile_libs_build("AbstractEqualityBound", &[("Label.kt", library_source)])
+            .expect("compile the abstract equality bound into dependency metadata");
+    let classpath = [library.krusty_out().to_path_buf(), common::stdlib_jar()];
+    assert_eq!(
+        common::expect_box_run(consumer, "Main", &classpath, Some(&common::jdk_modules())),
+        "OK",
+    );
+}
 
 #[test]
 fn a_library_generated_equals_bound_narrows_in_the_consumer() {
