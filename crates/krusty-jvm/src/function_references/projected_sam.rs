@@ -148,7 +148,7 @@ fn publish_parameters(ir: &mut IrFile, implementation: FunId, reference: &IrCall
     let captured = ordinary_captures + usize::from(reference.bound_receiver.is_some());
     let captured_identities = match reference.target {
         IrCallableReferenceTarget::Local { function, .. } => {
-            ir.function_parameter_identities(function)
+            super::lifted_capture_identities(ir, function)
         }
         _ => None,
     };
@@ -168,8 +168,9 @@ fn publish_parameters(ir: &mut IrFile, implementation: FunId, reference: &IrCall
         } else if index < ordinary_captures {
             (
                 captured_identities
+                    .as_ref()
                     .and_then(|identities| identities.get(index - bound_contexts))
-                    .cloned()
+                    .map(|&identity| identity.clone())
                     .unwrap_or_else(|| {
                         IrParameterIdentity::generated(
                             IrGeneratedParameterRole::Positional { ordinal },

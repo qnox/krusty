@@ -344,7 +344,6 @@ compiler/testData/diagnostics/tests/diagnostics/valOnAnnotationParameter.kt
 compiler/testData/diagnostics/tests/enum.kt
 compiler/testData/diagnostics/tests/enum/AbstractEnum.kt
 compiler/testData/diagnostics/tests/enum/classObjectInEnumPrivate.kt
-compiler/testData/diagnostics/tests/enum/compareTwoDifferentEnums.kt
 compiler/testData/diagnostics/tests/enum/entries/javaEnumEntriesAmbiguityPrioritized.kt
 compiler/testData/diagnostics/tests/enum/entries/redeclarationOfEnumEntriesNameWithIntrinsicPrioritized.kt
 compiler/testData/diagnostics/tests/enum/enumEntryInAbstractEnum.kt
@@ -438,7 +437,6 @@ compiler/testData/diagnostics/tests/inference/constraints/constraintFromVariantT
 compiler/testData/diagnostics/tests/inference/emptyIntersectionTypes/kt52393.kt
 compiler/testData/diagnostics/tests/inference/emptyIntersectionTypes/kt52431.kt
 compiler/testData/diagnostics/tests/inference/equals.kt
-compiler/testData/diagnostics/tests/inference/errorsOnImplicitInvokeInSimpleCall.kt
 compiler/testData/diagnostics/tests/inference/expectedTypeFromCast.kt
 compiler/testData/diagnostics/tests/inference/flexibleTypeAtRightSideOfElvis.kt
 compiler/testData/diagnostics/tests/inference/genericWithUnmatchedNullabilityDelegate.kt
@@ -579,10 +577,7 @@ compiler/testData/diagnostics/tests/j+k/properties/syntheticPropertyThroughJava.
 compiler/testData/diagnostics/tests/j+k/properties/val.kt
 compiler/testData/diagnostics/tests/j+k/sam/conversionForDerivedGenericClass.kt
 compiler/testData/diagnostics/tests/j+k/throwableInference/basicThrowableComputableFeatureDisabled.kt
-compiler/testData/diagnostics/tests/j+k/throwableInference/kotlinDeclarationNotAffected.kt
-compiler/testData/diagnostics/tests/j+k/throwableInference/multipleThrowableTypeParams.kt
 compiler/testData/diagnostics/tests/j+k/throwableInference/throwableTypeParamUsedInValueParam.kt
-compiler/testData/diagnostics/tests/j+k/throwableInference/throwableTypeVariableOnlyInThrows.kt
 compiler/testData/diagnostics/tests/java8Overrides/abstractBaseClassMemberNotImplemented.kt
 compiler/testData/diagnostics/tests/java8Overrides/abstractFakeOverrideSuperCall.kt
 compiler/testData/diagnostics/tests/java8Overrides/abstractVsAbstract.kt
@@ -672,11 +667,9 @@ compiler/testData/diagnostics/tests/modifiers/NoLocalVisibility.kt
 compiler/testData/diagnostics/tests/modifiers/const/binaryLogic.kt
 compiler/testData/diagnostics/tests/modifiers/const/complexBooleanInStringConcat.kt
 compiler/testData/diagnostics/tests/modifiers/const/constInteraction.kt
-compiler/testData/diagnostics/tests/modifiers/const/constValGetWrongConstVal.kt
 compiler/testData/diagnostics/tests/modifiers/const/enumConstName.kt
 compiler/testData/diagnostics/tests/modifiers/const/enumJavaName_after.kt
 compiler/testData/diagnostics/tests/modifiers/const/fromJavaWithNonConstInitializer.kt
-compiler/testData/diagnostics/tests/modifiers/const/ifConstVal.kt
 compiler/testData/diagnostics/tests/modifiers/const/kotlinJavaCycle.kt
 compiler/testData/diagnostics/tests/modifiers/const/rangeToAndUntil.kt
 compiler/testData/diagnostics/tests/modifiers/const/stringConcatenation.kt
@@ -1050,7 +1043,6 @@ compiler/testData/diagnostics/tests/typealias/localTypeAlias.kt
 compiler/testData/diagnostics/tests/typealias/localTypeAliasConstructor.kt
 compiler/testData/diagnostics/tests/typealias/returnTypeNothingShouldBeSpecifiedExplicitly.kt
 compiler/testData/diagnostics/tests/typealias/typeAliasConstructorForProjection.kt
-compiler/testData/diagnostics/tests/typealias/typeAliasConstructorForProjectionInSupertypes.kt
 compiler/testData/diagnostics/tests/typealias/typeAliasExpansionRepeatedAnnotations.kt
 compiler/testData/diagnostics/tests/typealias/typeAliasForProjectionInSuperInterfaces.kt
 compiler/testData/diagnostics/tests/typealias/typeAliasInvisibleObject.kt
@@ -1160,8 +1152,6 @@ compiler/testData/diagnostics/testsWithStdLib/coroutines/suspendNotImplemented.k
 compiler/testData/diagnostics/testsWithStdLib/coroutines/suspendTest.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/usageOfResultTypeInReturnType.kt
 compiler/testData/diagnostics/testsWithStdLib/delegationTypeMismatchAnonymous.kt
-compiler/testData/diagnostics/testsWithStdLib/equalityCompatibilityOldBehavior_Off.kt
-compiler/testData/diagnostics/testsWithStdLib/equalityCompatibilityOldBehavior_On.kt
 compiler/testData/diagnostics/testsWithStdLib/experimental/diffrentModules.kt
 compiler/testData/diagnostics/testsWithStdLib/experimental/enumEntries.kt
 compiler/testData/diagnostics/testsWithStdLib/experimental/implicitThisReceiver.kt

@@ -19,10 +19,13 @@ use super::runtime::ComposeRuntime;
 use super::singleton_lambdas::SingletonCreation;
 use super::{ComposeOptions, COMPOSABLE};
 
+mod branches;
 mod call_values;
 mod declarations;
 mod inline_library_calls;
 mod property_reads;
+pub(super) use branches::{BranchGroup, BranchGroups};
+use branches::{Branched, GroupPlacement};
 use call_values::{argument_state, capture_kind, CallValues, CaptureKind};
 use declarations::{
     composable_declarations, signature_string, simple_type_name, unsupported_group_annotation,
@@ -99,8 +102,10 @@ pub(super) struct RestartableFunction {
     /// Whether the last tracked parameter is the dispatch receiver of a member, which is the first
     /// value of the function's frame.
     pub(super) dispatch: bool,
-    /// The function's direct composable calls, in source order.
+    /// The function's direct composable calls, in source order, then those of its branches.
     pub(super) calls: Vec<ComposableCallSite>,
+    /// The `if` statements whose branches call composables, each branch a replace group.
+    pub(super) branches: Vec<BranchGroups>,
     /// The lifting sequence the function's recompose lambda is numbered in, and the function's
     /// source order among the file's declarations.
     pub(super) lifting: (crate::ir::IrLiftingSequence, u32),
@@ -571,9 +576,14 @@ refusal: true,
             include_lambda_calls(ir, &lambda_arguments, &calls, &mut direct_calls);
             continue;
         }
-        let mut sites = Vec::with_capacity(direct.len());
-        let mut locations = Vec::with_capacity(direct.len());
-        for &call in &direct {
+        // The branches of an `if` statement keep their calls in groups of their own, whose source
+        // information lists them apart from the function's.
+        let branched = Branched::of(ir, &calls, &body.statements, plain);
+        direct_calls.extend(branched.calls.iter().copied());
+        let mut sites = Vec::with_capacity(direct.len() + branched.calls.len());
+        let mut bucketed = vec![Vec::new(); branched.buckets];
+        for &call in direct.iter().chain(&branched.calls) {
+            let bucket = branched.bucket_of(call);
             if let Some(index) = invoked(call) {
                 let IrExpr::InvokeFunction { args, .. } = &ir.exprs[call as usize] else {
                     unreachable!("an invoked parameter is invoked");
@@ -615,7 +625,7 @@ refusal: true,
                     stability: Vec::new(),
                     marker: None,
                 });
-                locations.push(call_location(&positions, call_span));
+                bucketed[bucket].push(call_location(&positions, call_span));
                 continue;
             }
             if let Some((site, location)) =
@@ -638,7 +648,7 @@ refusal: true,
                 }
                 // A remembered lambda's `rememberComposableLambda` call is a group of its own,
                 // which the function's source information lists before the call it is passed to.
-                locations.extend(
+                bucketed[bucket].extend(
                     lambda_arguments
                         .iter()
                         .filter(|argument| {
@@ -650,7 +660,7 @@ refusal: true,
                         .map(|lambda| call_location(&positions, lambda)),
                 );
                 sites.push(site);
-                locations.push(location);
+                bucketed[bucket].push(location);
             }
         }
         let FunctionNames {
@@ -756,6 +766,14 @@ refusal: true,
             rejections,
             &mut composable_lambdas,
         );
+        let placement = GroupPlacement {
+            source,
+            positions: &positions,
+            function_key: path.key(),
+            function_start: positions.unit(span.lo) as i32,
+            source_information: options.source_information,
+        };
+        let branches = branched.groups(ir, &placement, &bucketed, span, rejections);
         functions.push(RestartableFunction {
             function: declaration.function,
             restartable: !plain,
@@ -766,7 +784,7 @@ refusal: true,
             ),
             source_information: options
                 .source_information
-                .then(|| format!("C({name}){names}{}:{file_reference}", locations.join(","))),
+                .then(|| format!("C({name}){names}{}:{file_reference}", bucketed[0].join(","))),
             trace: options.trace_markers.then(|| {
                 format!(
                     "{qualified} ({}:{})",
@@ -784,6 +802,7 @@ refusal: true,
             receiver: declaration.receiver.is_some(),
             dispatch: declaration.member.is_some(),
             calls: sites,
+            branches,
             lifting: (lifting, declaration.source_order),
         });
     }

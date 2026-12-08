@@ -270,6 +270,7 @@ pub(super) fn bounds(
     ordinal: usize,
     local: Vec<Ty>,
     table: &SymbolTable,
+    source: crate::fir::SourceFileId,
 ) -> Vec<(Ty, bool)> {
     let bounds = stable
         .and_then(|generic| {
@@ -300,14 +301,7 @@ pub(super) fn bounds(
         .map(|bound| {
             let is_interface =
                 crate::fir::ResolvedTypeParameterBound::is_interface_type(bound, |owner| {
-                    table
-                        .classes
-                        .get(&owner)
-                        .is_some_and(|classifier| classifier.is_interface())
-                        || table
-                            .libraries
-                            .classifier(owner)
-                            .is_some_and(|classifier| classifier.is_interface())
+                    table.classifier_interface_in_source(owner, source) == Some(true)
                 });
             (bound, is_interface)
         })
@@ -329,7 +323,7 @@ pub(super) fn flags(
 
 pub(super) fn publish(
     index: &mut crate::fir::ResolvedModuleIndex,
-    declaration: crate::fir::DeclarationId,
+    scope: crate::fir::SignatureScope,
     packed: &[crate::fir::HeaderTypeParameter],
     declared_names: &[String],
     declared_bounds: &[DeclaredBound],
@@ -373,12 +367,12 @@ pub(super) fn publish(
                 source_name.clone(),
                 semantic_name.to_owned(),
                 flags(parameter.flags),
-                bounds(stable, ordinal, local_bounds, table),
+                bounds(stable, ordinal, local_bounds, table, scope.source),
             )
         })
         .collect::<Vec<_>>();
     index
-        .publish_type_parameters_atomically(declaration, parameters)
+        .publish_type_parameters_atomically(scope.owner, parameters)
         .map(drop)
 }
 
@@ -532,7 +526,10 @@ pub(super) fn publish_source_declarations(
         };
         if publish(
             index,
-            stub.id,
+            crate::fir::SignatureScope {
+                owner: stub.id,
+                source: stub.source,
+            },
             packed,
             &declared_names,
             &declared_bounds,

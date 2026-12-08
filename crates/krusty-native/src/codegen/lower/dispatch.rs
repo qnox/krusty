@@ -720,10 +720,10 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             }
             return self.runtime_call(symbol, &params, ret, &arguments);
         }
-        if self.file.ir.class_id_by_name(owner).is_none() {
+        let Some(class) = self.file.ir.class_id_by_name(implementer) else {
             return self.laid_out_direct_call(
                 SuperTarget {
-                    owner,
+                    owner: implementer,
                     name,
                     kind,
                     declaration,
@@ -733,8 +733,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 receiver,
                 args,
             );
-        }
-        let class = self.file.class_of(owner, "a `super` call to a method of")?;
+        };
         match kind {
             krusty::ir::IrSuperCallKind::PropertyGetter(property) => {
                 return self.direct_property(class, property, false, receiver, args);
@@ -916,7 +915,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 );
             }
         }
-        let record = self.file.laid_out.get(owner).ok_or_else(&outside)?;
+        let record = self.file.laid_out.get(owner).ok_or_else(outside)?;
         let (function, params, _) = match declaration {
             Some(krusty::fir::ResolvedFunctionOverrideTarget::Module(callable)) => {
                 record.methods.get(&callable).cloned().ok_or_else(|| {

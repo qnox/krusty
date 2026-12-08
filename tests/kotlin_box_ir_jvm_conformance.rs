@@ -784,7 +784,7 @@ fn jvm_calls_a_constructor_with_actualized_unsigned_parameters() {
     let jdk = common::jdk_modules();
     let mut language = krusty::language_settings::LanguageSettings::from_environment();
     language.features = krusty::features::LangFeatures::from_source_in_environment(source);
-    let classes = super::box_lane::with_two_source_fragments(source, |inputs| {
+    let classes = super::box_lane::with_source_fragments(source, |inputs| {
         let stems = inputs
             .iter()
             .map(|input| {
@@ -943,6 +943,11 @@ fn compose_restartable_functions_are_byte_identical_to_kotlinc() {
 #[test]
 fn compose_hidden_class_annotation_is_byte_identical_to_kotlinc() {
     assert_compose_fixture_matches_kotlinc("hiddenClassAnnotation");
+}
+
+#[test]
+fn compose_if_branches_are_byte_identical_to_kotlinc() {
+    assert_compose_fixture_matches_kotlinc("ifBranches");
 }
 
 #[test]

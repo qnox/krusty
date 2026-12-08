@@ -981,6 +981,13 @@ impl Checker<'_> {
         (receiver, name): (ExprId, &str),
         constraints: CallConstraints<'_>,
     ) {
+        if self.report_declined_property_receiver(receiver, |checker, target| {
+            checker
+                .select_instance_member(target, name, call_args.arg_tys)
+                .is_some()
+        }) {
+            return;
+        }
         let extensions = self.resolver().receiver_mismatched_extensions(name);
         if !extensions.is_empty() {
             let message: crate::diag::Finding = match self.unique_most_specific_rejected(
@@ -1222,6 +1229,7 @@ impl Checker<'_> {
         let receiver_type_mismatch = candidate.is_extension()
             && declared_receiver.is_some_and(|declared| {
                 !self.receiver_is_assignable(constraints.receiver, declared)
+                    && !self.numeric_class_receiver_converts(constraints.receiver, declared)
             });
         let receiver_bound_mismatch = matches!(phase, ReceiverAdmissionPhase::AfterArguments)
             && candidate.is_extension()

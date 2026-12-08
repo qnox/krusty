@@ -945,7 +945,7 @@ fn wasm_calls_a_constructor_with_actualized_unsigned_parameters() {
         let lane = WasmLane { target };
         assert!(focused_wasm_lane_available(&lane, stem));
         let backend = lane.backend(source).expect("valid Wasm compiler options");
-        let program = box_lane::with_two_source_fragments(source, |inputs| {
+        let program = box_lane::with_source_fragments(source, |inputs| {
             box_lane::compile_source_inputs_with_features(
                 inputs,
                 source,
@@ -1093,6 +1093,13 @@ fn wasm_library_suspend_coroutine_runs() {
         include_str!("box_regressions/librarySuspendCoroutine.kt"),
         "wasmLibrarySuspendCoroutine",
     );
+}
+
+#[test]
+fn wasm_suspension_as_library_property_receiver_runs() {
+    let source = include_str!("box_regressions/SuspensionAsLibraryPropertyReceiver.kt");
+    expect_reference_box(source, "wasmSuspensionAsLibraryPropertyReceiver");
+    expect_wasm_box(source, "wasmSuspensionAsLibraryPropertyReceiver");
 }
 
 #[test]
@@ -2532,4 +2539,24 @@ fn wasm_links_a_library_function_that_reads_an_object_from_its_klib() {
         include_str!("box_regressions/multimodule/libraryObjectRead.kt"),
         "wasmLibraryObjectRead",
     );
+}
+
+#[test]
+fn shared_strict_equality_library_bound_runs_with_both_pinned_wasm_stdlibs() {
+    let source = include_str!("box_regressions/multimodule/strictEqualsLibraryBound.kt");
+    let stem = "strictEqualsLibraryBound";
+    super::box_reference_classes::check_box_if_applicable(source, stem)
+        .expect("compatible pinned kotlinc must run the complete equality-bound module graph");
+    let modules = krusty::conformance::split_modules(source).expect("valid equality-bound fixture");
+    let units = krusty::conformance::module_units(&modules);
+    for target in WasmTarget::ALL {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        assert_eq!(
+            lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
+            Outcome::Pass,
+            "{stem} on {}",
+            target.name(),
+        );
+    }
 }

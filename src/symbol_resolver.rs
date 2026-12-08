@@ -105,10 +105,10 @@ pub(crate) use generic_inference::*;
 pub(crate) use hierarchy_projection::{
     applied_hierarchy, apply_subtype_arguments_from_supertype, classifier_bindings,
     classifier_companion_instance, classifier_value_receiver, direct_supertypes,
-    inherited_classifier_shape, member_scope_receiver, supports_member_lookup,
-    ClassifierCompanionInstance, SupertypeProjectionCache,
+    inherited_classifier_shape, member_scope_receiver, projected_supertypes,
+    supports_member_lookup, ClassifierCompanionInstance,
 };
-use hierarchy_projection::{projected_supertypes, receiver_hierarchy, supertype_with_classifier};
+use hierarchy_projection::{receiver_hierarchy, supertype_with_classifier};
 pub use lambda_call_shape::LambdaCallShape;
 pub(crate) use member_hierarchy::{
     apply_inner_alias_outer_in_source, apply_inner_classifier_outer_in_source,
@@ -1898,9 +1898,18 @@ impl<'a> SymbolResolver<'a> {
         type_args: &[Ty],
         o: &FunctionInfo,
         slots: &[Option<Ty>],
+        whole_array_vararg: bool,
     ) -> Option<LibraryCallable> {
         let binding_receiver = self.extension_binding_receiver(receiver, o);
-        if !self.extension_slots_admit_bounds(receiver, type_args, o, slots) {
+        if !generic_bounds_admit_slots(
+            &self.src,
+            o.generic_sig.as_ref(),
+            &o.call_sig,
+            binding_receiver,
+            slots,
+            whole_array_vararg,
+            type_args,
+        ) {
             return None;
         }
         let slot_arguments = slots
@@ -2009,23 +2018,6 @@ impl<'a> SymbolResolver<'a> {
             return Some(callable);
         }
         None
-    }
-
-    pub(crate) fn extension_slots_admit_bounds(
-        &self,
-        receiver: Ty,
-        type_args: &[Ty],
-        overload: &FunctionInfo,
-        slots: &[Option<Ty>],
-    ) -> bool {
-        generic_bounds_admit_slots(
-            &self.src,
-            overload.generic_sig.as_ref(),
-            &overload.call_sig,
-            self.extension_binding_receiver(receiver, overload),
-            slots,
-            type_args,
-        )
     }
 
     fn arg_fits_or_subtype(&self, param: &Ty, arg: &Ty) -> bool {
@@ -3944,6 +3936,7 @@ mod tests {
                 &[],
                 &overload,
                 &[None],
+                false,
             )
             .expect("an omitted vararg is a direct call with an empty packed array");
 

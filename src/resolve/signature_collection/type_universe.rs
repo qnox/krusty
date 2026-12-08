@@ -125,6 +125,7 @@ pub(in crate::resolve) fn source_type_universe(
     libraries: &dyn SemanticPlatform,
     diags: &mut DiagSink,
     compact_headers: Option<&crate::fir::StreamedHeaderModule>,
+    replaced_expects: &[crate::source::ReplacedExpect],
     generated_classifiers: &[GeneratedSourceClassifier],
 ) -> SourceTypeUniverse {
     let file_type_aliases = compact_headers.map_or_else(
@@ -240,6 +241,11 @@ pub(in crate::resolve) fn source_type_universe(
     let mut classifier_aliases: crate::fx_hash::HashSet<TypeName> =
         crate::fx_hash::HashSet::default();
     if let Some(headers) = compact_headers {
+        let actualized = replaced_expects
+            .iter()
+            .map(|pair| (pair.expect, pair.actual))
+            .collect::<HashMap<_, _>>();
+        let mut canonical_declarations = HashMap::default();
         for stub in headers
             .stubs
             .iter()
@@ -248,7 +254,9 @@ pub(in crate::resolve) fn source_type_universe(
             diags.set_file(stub.source.raw());
             let (source_name, internal) = compact_classifier_identity(headers, stub)
                 .expect("a compact classifier must retain its lookup name and source package");
-            if !user_defined.insert(internal) {
+            user_defined.insert(internal);
+            let canonical = actualized.get(&stub.id).copied().unwrap_or(stub.id);
+            if *canonical_declarations.entry(internal).or_insert(canonical) != canonical {
                 diags.error(
                     stub.range,
                     format!("conflicting declarations: {source_name}"),
@@ -746,12 +754,19 @@ struct SourceAliasModule<'a> {
     selected: &'a [HashMap<String, TypeName>],
 }
 
-enum SourceAliasSeed {
+pub(in crate::resolve) enum SourceAliasSeed {
     Ready(crate::libraries::AliasExpansion),
     /// The target names another alias that is not seeded yet.
     Wait,
     /// The target cannot form a semantic alias expansion.
     Skip,
+}
+
+/// The identity a selected alias publishes. Top-level and nested aliases share one expansion; only
+/// the declaring container differs.
+pub(in crate::resolve) struct SourceAliasDeclaration {
+    pub(in crate::resolve) identity: TypeName,
+    pub(in crate::resolve) declaration_name: crate::types::ClassifierDeclarationName,
 }
 
 /// One source alias occurrence, before per-file visibility and identity selection.
@@ -836,12 +851,18 @@ fn seed_source_alias_expansions(
                 let (alias, formals, target) = &file_type_aliases[file_index][alias_index];
                 let waits =
                     module.target_waits_for_alias(file_index, &target.name, &seeded, &skipped);
+                let package = source_package_ids[file_index];
                 match source_alias_expansion(
                     &names,
-                    alias,
                     formals,
                     target,
-                    source_package_ids[file_index],
+                    SourceAliasDeclaration {
+                        identity: crate::types::type_name_child(package, alias),
+                        declaration_name: crate::types::ClassifierDeclarationName::TopLevel {
+                            package,
+                            name: alias.as_str().into(),
+                        },
+                    },
                     waits,
                 ) {
                     SourceAliasSeed::Ready(expansion) => {
@@ -915,12 +936,11 @@ impl SourceAliasModule<'_> {
     }
 }
 
-fn source_alias_expansion(
+pub(in crate::resolve) fn source_alias_expansion(
     names: &ClassNames,
-    alias: &str,
     formals: &[String],
     target: &TypeRef,
-    package: TypeName,
+    declaration: SourceAliasDeclaration,
     target_may_be_pending_alias: bool,
 ) -> SourceAliasSeed {
     let function_syntax = target.name == "<fun>" || !target.fun_params.is_empty();
@@ -947,13 +967,8 @@ fn source_alias_expansion(
         return SourceAliasSeed::Skip;
     };
     SourceAliasSeed::Ready(crate::libraries::AliasExpansion {
-        identity: crate::types::type_name_child(package, alias),
-        declaration_name: Some(std::sync::Arc::new(
-            crate::types::ClassifierDeclarationName::TopLevel {
-                package,
-                name: alias.into(),
-            },
-        )),
+        identity: declaration.identity,
+        declaration_name: Some(std::sync::Arc::new(declaration.declaration_name)),
         target: target_classifier,
         formals: formals.to_vec(),
         expansion,

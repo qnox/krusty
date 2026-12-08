@@ -1,4 +1,4 @@
-//! The type of a collection literal passed for a type variable.
+//! Collection literals checked against callable parameter types.
 //!
 //! kotlinc builds such a literal from the classifier its variable's other bounds name. One
 //! classifier builds it; several leave it ambiguous, and the error lists every candidate
@@ -149,4 +149,83 @@ fn an_ambiguous_literal_in_an_anonymous_object_body_is_reported() {
          }\n",
         1,
     );
+}
+
+#[test]
+fn member_collection_literals_use_the_selected_element_type() {
+    let source = r#"// LANGUAGE: +CollectionLiterals +ContextSensitiveResolutionUsingExpectedType
+
+enum class Entry { FIRST, SECOND }
+
+class Receiver {
+    fun take(entries: List<Entry>) {}
+}
+
+fun first(receiver: Receiver) {
+    receiver.take([FIRST, SECOND])
+    receiver.take([FIRST, MISSING])
+}
+
+fun second(receiver: Receiver?) {
+    receiver?.take([FIRST, SECOND])
+}
+"#;
+    let mut reference_args = common::language_directives::kotlinc_args(source);
+    reference_args.push("-Xrender-internal-diagnostic-names".into());
+    common::assert_error_blocks_match_kotlinc(
+        &[("MemberCollectionLiteral.kt", source)],
+        &reference_args,
+    );
+}
+
+#[test]
+fn value_mismatches_cover_the_written_collection_literal() {
+    let source = r#"// LANGUAGE: +CollectionLiterals
+
+class P
+
+class A<T> {
+    companion object {
+        operator fun of(vararg p: P): A<String> = A<String>()
+        fun of(p: P): A<Char> = A<Char>()
+    }
+}
+
+val top: A<Char> = [P()]
+fun default(p: A<Char> = [P()]) {}
+
+fun test() {
+    val x: A<String> = []
+    val y: A<String> = [P()]
+
+    val z: A<Char> = []
+    val t: A<Char> = [P()]
+    var mutable: A<Char> = A<Char>()
+    mutable = [P()]
+    val wrapped: A<Char> = ([P()])
+}
+"#;
+    let result = common::compiler_diagnostics_with_reference_args(
+        &[("Initializer.kt", source)],
+        &[common::stdlib_jar()],
+        &[LANGUAGE.to_owned()],
+    );
+    common::expect_identical_rejection(&result, "collection literal initializer");
+    let carets = |report: &str| {
+        report
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && line.bytes().all(|byte| byte == b'^'))
+            .map(str::len)
+            .collect::<Vec<_>>()
+    };
+    let reference = carets(&result.reference_stderr);
+    let release = krusty::kotlin_version::environment_release();
+    let expected = if release < krusty::kotlin_version::KotlinVersion::V2_5_0 {
+        [1; 6]
+    } else {
+        [5, 5, 2, 5, 5, 1]
+    };
+    assert_eq!(reference, expected);
+    assert_eq!(carets(&result.krusty_stderr), reference);
 }

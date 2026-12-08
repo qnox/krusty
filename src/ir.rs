@@ -2683,6 +2683,13 @@ impl IrFile {
             .has(crate::kotlin_version::Quirk::NanResultFoldedToConstant)
     }
 
+    /// Whether the IR constant folder folds `Char.code` of a constant, as kotlinc before 2.5 does
+    /// ([`crate::kotlin_version::Quirk::CharCodeOfConstantIsFolded`]).
+    pub fn folds_inlined_conversions(&self) -> bool {
+        self.reference
+            .has(crate::kotlin_version::Quirk::CharCodeOfConstantIsFolded)
+    }
+
     /// Whether unbound callable references can move into parameter order with stable operands.
     pub(crate) fn moves_unbound_callable_references_when_reordering(&self) -> bool {
         self.reference
