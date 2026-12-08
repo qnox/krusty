@@ -100,6 +100,39 @@ fun cannotNarrowOverloadedEquals(receiver: A, value: Marker?) {
     }
 }
 
+#[test]
+fn a_true_safe_equals_call_uses_the_checked_receiver_intersection() {
+    if !kotlinc_admits_equality_bound() {
+        return;
+    }
+    let source = r#"// LANGUAGE: +StrictEquals
+
+interface Left {
+    val left: String
+    override fun equals(@EqualityBound(Left::class) other: Any?): Boolean
+}
+
+interface Right {
+    val right: String
+    override fun equals(@EqualityBound(Right::class) other: Any?): Boolean
+}
+
+fun requiresExecutedSelector(receiver: Any?, value: Any?): String {
+    if (receiver is Left? && receiver is Right? && receiver?.equals(value) == true) {
+        return value.left + value.right
+    }
+    return ""
+}
+
+fun nullDoesNotProveTrue(receiver: Left?, value: Any?) {
+    if (receiver?.equals(value) != false) value.left
+}
+"#;
+    let mut args = common::language_directives::kotlinc_args(source);
+    args.push("-Xrender-internal-diagnostic-names".into());
+    common::assert_error_blocks_match_kotlinc(&[("SafeEqualityResult.kt", source)], &args);
+}
+
 /// An override without the annotation inherits the bound, and with it the guards.
 const INHERITED_BOUND: &str = "\
 // LANGUAGE: +StrictEquals
@@ -155,6 +188,14 @@ fn an_equality_bound_equals_returns_before_its_body_for_itself_and_other_types()
 #[test]
 fn an_inherited_equality_bound_guards_the_overriding_body() {
     assert_ok("InheritedBound", INHERITED_BOUND);
+}
+
+#[test]
+fn a_generic_equality_bound_reads_its_parameter_as_a_star_projection() {
+    assert_ok(
+        "ProjectedEqualityBound",
+        include_str!("fixtures/ProjectedEqualityBound.kt"),
+    );
 }
 
 #[test]

@@ -5,8 +5,99 @@ mod use_site;
 use super::{Checker, CheckerScope, Ty};
 use crate::ast::{AnnotationRef, Expr, ExprId, Param};
 use crate::diag::{names, Span};
-use crate::fir::{DeclarationId, ResolvedFunctionOverrideTarget, ResolvedParameterIdentity};
+use crate::fir::{
+    CallableId, DeclarationId, ResolvedFunctionOverrideTarget, ResolvedModuleIndex,
+    ResolvedParameterIdentity, ResolvedTy,
+};
 use crate::symbol_source::SymbolSource;
+
+fn inherited_bounds(
+    index: &ResolvedModuleIndex,
+    source: &dyn SymbolSource,
+    callable: CallableId,
+) -> Vec<Ty> {
+    use ResolvedFunctionOverrideTarget::{External, Module};
+    let mut pending = vec![Module(callable)];
+    let mut visited = crate::fx_hash::HashSet::default();
+    let mut bounds = Vec::new();
+    while let Some(target) = pending.pop() {
+        if !visited.insert(target) {
+            continue;
+        }
+        let bound = match target {
+            Module(selected) => match index.callable_equality_bound(selected) {
+                Some(bound) => Some(bound.get()),
+                None => {
+                    if let Some(owner) = index
+                        .callable(selected)
+                        .and_then(|function| index.declaration_header(function.declaration))
+                        .and_then(|header| header.owner)
+                    {
+                        pending.extend(index.function_overrides(owner).iter().rev().filter_map(
+                            |edge| (edge.implementation == target).then_some(edge.overridden),
+                        ));
+                    }
+                    None
+                }
+            },
+            External(selected) => source
+                .external_callable(selected)
+                .and_then(|member| member.callable.equality_bound),
+        };
+        if let Some(bound) = bound {
+            if !bounds.contains(&bound) {
+                bounds.push(bound);
+            }
+        }
+    }
+    bounds
+}
+
+pub(crate) fn publish_inherited(
+    files: &[crate::ast::File],
+    index: &mut ResolvedModuleIndex,
+    symbols: &super::SymbolTable,
+) {
+    if !files.iter().any(|file| file.language.strict_equality) {
+        return;
+    }
+    let module = crate::module_symbols::ModuleSymbols::new(symbols);
+    let source =
+        crate::symbol_source::CompositeSource::new(vec![&module, symbols.libraries.as_ref()]);
+    let inherited = (0..index.declaration_count())
+        .filter_map(|raw| {
+            let declaration = DeclarationId::from_raw(raw as u32);
+            index.operator_equals_override(declaration)?;
+            let anchor = index.declaration_anchor(declaration)?;
+            if !files
+                .get(anchor.source.raw() as usize)?
+                .language
+                .strict_equality
+            {
+                return None;
+            }
+            let callable = index.callable_for_declaration(declaration)?.id;
+            if index.written_callable_equality_bound(callable).is_some() {
+                return None;
+            }
+            let bounds = inherited_bounds(index, &source, callable);
+            let mut most_specific = bounds.iter().copied().filter(|&bound| {
+                bounds.iter().all(|other| {
+                    bound == *other
+                        || crate::symbol_resolver::resolution_subtype(&source, bound, *other)
+                })
+            });
+            let bound = most_specific.next()?;
+            if most_specific.next().is_some() {
+                return None;
+            }
+            Some((callable, ResolvedTy::new(bound).ok()?))
+        })
+        .collect::<Vec<_>>();
+    for (callable, bound) in inherited {
+        index.publish_inherited_callable_equality_bound(callable, bound);
+    }
+}
 
 impl Checker<'_> {
     pub(super) fn check_equality_bound_feature(
@@ -87,7 +178,7 @@ impl Checker<'_> {
         else {
             return;
         };
-        let Some(bound) = index.callable_equality_bound(callable.id) else {
+        let Some(bound) = index.written_callable_equality_bound(callable.id) else {
             self.check_inherited_equality_intersection(index, callable.id, function);
             return;
         };
@@ -164,45 +255,11 @@ impl Checker<'_> {
         {
             return;
         }
-        use ResolvedFunctionOverrideTarget::{External, Module};
-        let source = self.fed_source();
-        let mut pending = vec![Module(callable)];
-        let mut visited = crate::fx_hash::HashSet::default();
         let mut bounds = Vec::new();
-        while let Some(target) = pending.pop() {
-            if !visited.insert(target) {
-                continue;
-            }
-            let bound = match target {
-                Module(selected) => match index.callable_equality_bound(selected) {
-                    Some(bound) => Some(bound.get()),
-                    None => {
-                        if let Some(owner) = index
-                            .callable(selected)
-                            .and_then(|function| index.declaration_header(function.declaration))
-                            .and_then(|header| header.owner)
-                        {
-                            pending.extend(
-                                index
-                                    .function_overrides(owner)
-                                    .iter()
-                                    .rev()
-                                    .filter_map(|edge| {
-                                        (edge.implementation == target).then_some(edge.overridden)
-                                    }),
-                            );
-                        }
-                        None
-                    }
-                },
-                External(selected) => source
-                    .external_callable(selected)
-                    .and_then(|member| member.callable.equality_bound),
-            };
-            if let Some(bound) = bound.map(|bound| self.equality_bound_type(bound)) {
-                if !bounds.contains(&bound) {
-                    bounds.push(bound);
-                }
+        for bound in inherited_bounds(index, &self.fed_source(), callable) {
+            let bound = self.equality_bound_type(bound);
+            if !bounds.contains(&bound) {
+                bounds.push(bound);
             }
         }
         let minimal: Vec<_> = bounds

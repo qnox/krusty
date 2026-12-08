@@ -35,6 +35,56 @@ pub(super) fn expected_nested_classifier(
 }
 
 impl Checker<'_> {
+    /// A classifier may contribute a qualifier without contributing a value. Keep that
+    /// distinction through the remaining value rungs and the expected-type contribution.
+    pub(super) fn classifier_name_value(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        expression: ExprId,
+        name: &str,
+        missing_value: &mut Option<TypeName>,
+    ) -> Option<Ty> {
+        let (InheritedNestedClassifier::Found(classifier), _, alias, _) =
+            self.select_classifier_binding(scope, name)
+        else {
+            return None;
+        };
+        if let Some(value) = self.classifier_value_ty(expression, classifier, alias.is_some()) {
+            return Some(value);
+        }
+        let stops_at_qualifier = self.file.language.reference.has(
+            crate::kotlin_version::Quirk::ContextSensitiveResolutionStopsAtClassifierWithoutValue,
+        );
+        if stops_at_qualifier {
+            return Some(self.classifier_without_companion(expression, classifier));
+        }
+        *missing_value = Some(classifier);
+        None
+    }
+
+    pub(super) fn classifier_without_companion(
+        &mut self,
+        expression: ExprId,
+        classifier: TypeName,
+    ) -> Ty {
+        let source = self.fed_source();
+        let kind = if source
+            .classifier(classifier)
+            .is_some_and(|class| class.is_interface())
+        {
+            "interface"
+        } else {
+            "class"
+        };
+        let name = self.diagnostic_type_name(Ty::obj_name(classifier), &[]);
+        self.diags.error_named(
+            self.span(expression),
+            crate::diag::names::NO_COMPANION_OBJECT,
+            format!("Classifier '{kind} {name} : Any' does not have a companion object, so it cannot be used as an expression."),
+        );
+        Ty::Unit
+    }
+
     pub(super) fn context_sensitive_name_ty(
         &mut self,
         scope: &CheckerScope<'_>,

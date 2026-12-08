@@ -1530,6 +1530,13 @@ impl<'a> CommonIrBodySink<'a> {
                         is_last: vararg + 1 == signature.parameters.len(),
                     });
             }
+            if let Some(bound) = index.callable_equality_bound(callable.id) {
+                self.ir.declared_parameters_mut(function).equality_bound =
+                    Some(crate::ir::IrEqualityBoundParameter {
+                        index: callable.shape.context_parameter_count as usize,
+                        bound: bound.get(),
+                    });
+            }
             attach_callable_generic_facts(index, declaration, function, self.ir);
             assert!(
                 self.ir

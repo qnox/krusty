@@ -519,6 +519,32 @@ fun use() { make() }
                 "Infer.kt:2:13: error: [CANNOT_INFER_PARAMETER_TYPE] Cannot infer type for type parameter 'T'. Specify it explicitly.",
             ],
         },
+        Case {
+            file: "FixedResult.kt",
+            source: r#"fun <T> fixed(block: () -> Unit): String = "value"
+fun <T> distinct(block: () -> Unit): Double = 1.0
+fun keep(value: String) = value
+fun probe() {
+    fixed { }
+    val local = fixed { }
+    val typed: String = fixed { }
+    keep(fixed { })
+    fixed<String> { }
+    val branch = if (true) fixed { } else ""
+    val bounded = distinct { }
+}
+fun <T> declaration() = fixed<T> { }
+"#,
+            arguments: &[],
+            diagnostics: &[
+                "FixedResult.kt:5:5: error: [CANNOT_INFER_PARAMETER_TYPE] Cannot infer type for type parameter 'T'. Specify it explicitly.",
+                "FixedResult.kt:6:17: error: [CANNOT_INFER_PARAMETER_TYPE] Cannot infer type for type parameter 'T'. Specify it explicitly.",
+                "FixedResult.kt:7:25: error: [CANNOT_INFER_PARAMETER_TYPE] Cannot infer type for type parameter 'T'. Specify it explicitly.",
+                "FixedResult.kt:8:10: error: [CANNOT_INFER_PARAMETER_TYPE] Cannot infer type for type parameter 'T'. Specify it explicitly.",
+                "FixedResult.kt:10:28: error: [CANNOT_INFER_PARAMETER_TYPE] Cannot infer type for type parameter 'T'. Specify it explicitly.",
+                "FixedResult.kt:11:19: error: [CANNOT_INFER_PARAMETER_TYPE] Cannot infer type for type parameter 'T'. Specify it explicitly.",
+            ],
+        },
         // Equally specific top-level, member and `invoke` candidates, listed in declaration order.
         Case {
             file: "Amb.kt",
@@ -539,6 +565,21 @@ fun use(c: C) { tie(1); c.m(1); c(1) }
                 "Amb.kt:4:33: error: [OVERLOAD_RESOLUTION_AMBIGUITY] Overload resolution ambiguity between candidates:",
                 "fun invoke(a: Long): Unit",
                 "fun invoke(a: Byte): Unit",
+            ],
+        },
+        Case {
+            file: "Equality.kt",
+            source: r#"enum class A { ONE }
+enum class B { ONE }
+@JvmInline value class V(val value: Int)
+@JvmInline value class W(val value: Int)
+fun compareEnums(a: A, b: B): Boolean = a == b
+fun compareValues(a: V, b: W): Boolean = a != b
+"#,
+            arguments: &[],
+            diagnostics: &[
+                "Equality.kt:5:41: error: [INCOMPATIBLE_ENUM_COMPARISON_ERROR] Comparison of incompatible enums 'A' and 'B' is always unsuccessful.",
+                "Equality.kt:6:42: error: [EQUALITY_NOT_APPLICABLE] Operator '!=' cannot be applied to 'V' and 'W'.",
             ],
         },
         // Declarations sharing one identity: each lists the others with their resolved results.
