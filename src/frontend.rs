@@ -421,7 +421,7 @@ struct ActualizedHeaders {
     /// A common source sees the expect signature, and a source that sees the actual binds that
     /// declaration instead.
     common_expects: crate::fx_hash::HashMap<crate::fir::DeclarationId, crate::fir::DeclarationId>,
-    /// [`Self::common_expects`], each with the source of its `actual`.
+    /// Retained expect declarations, each with the source of its replacing declaration.
     replaced_expects: Vec<crate::source::ReplacedExpect>,
     alias_callables:
         crate::fx_hash::HashMap<crate::fir::DeclarationId, crate::source::ActualizedAliasCallable>,
@@ -509,7 +509,9 @@ fn actualize_headers_and_collect_inherited_defaults(
         std::iter::successors(Some(expect), |&declaration| {
             headers.declarations.anchor(declaration)?.owner
         })
-        .any(|declaration| common_expects.contains_key(&declaration))
+        .any(|declaration| {
+            common_expects.contains_key(&declaration) || aliased.contains_key(&declaration)
+        })
     };
     let replaced_expects = pairs
         .iter()
