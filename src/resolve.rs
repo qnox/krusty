@@ -368,6 +368,7 @@ mod parameter_defaults;
 use parameter_defaults::{DeclaredParameter, DefaultParameterChecks, ParameterDefaultFlow};
 mod platform_value_narrowing;
 mod value_classes;
+use platform_value_narrowing::ParameterTypeExpectation;
 pub use platform_value_narrowing::PlatformNarrowing;
 mod plugin_class_checks;
 mod plugin_class_predicate;
@@ -3541,12 +3542,6 @@ struct DispatchPropertyProvenance {
 struct SelectedFormal<'a> {
     signature: &'a CallSig,
     index: usize,
-}
-
-/// The expected type of one call parameter and the type the parameter declares.
-struct ParameterTypeExpectation {
-    expected: Ty,
-    declared: Ty,
 }
 
 /// An extension member named on a receiver.
@@ -29563,7 +29558,7 @@ impl<'a> Checker<'a> {
                 let actual = self.expr_types[argument.0 as usize];
                 self.expect_call_arg_labeled(
                     scope,
-                    ParameterTypeExpectation { expected, declared },
+                    ParameterTypeExpectation::new(expected, declared),
                     argument,
                     actual,
                     has_receiver,
@@ -29593,7 +29588,7 @@ impl<'a> Checker<'a> {
             }
             self.expect_call_arg_labeled(
                 scope,
-                ParameterTypeExpectation { expected, declared },
+                ParameterTypeExpectation::new(expected, declared),
                 argument,
                 self.expr_types[argument.0 as usize],
                 false,
@@ -35508,10 +35503,7 @@ impl<'a> Checker<'a> {
     ) {
         self.expect_call_arg_labeled(
             scope,
-            ParameterTypeExpectation {
-                expected,
-                declared: expected,
-            },
+            ParameterTypeExpectation::new(expected, expected),
             argument,
             actual,
             false,
@@ -35531,7 +35523,9 @@ impl<'a> Checker<'a> {
         lambda_has_receiver: bool,
         implicit_lambda_label: Option<&str>,
     ) {
-        let ParameterTypeExpectation { expected, declared } = parameter;
+        let ParameterTypeExpectation {
+            expected, declared, ..
+        } = parameter;
         let expected = self.written_through_capture(argument, expected);
         self.record_reference_type_variable_inputs(argument, declared);
         // Some selected call paths validate their arguments directly rather than through
@@ -35765,7 +35759,7 @@ impl<'a> Checker<'a> {
         {
             return;
         }
-        if !receiver_capture::parameter_admits_null(declared) {
+        if !parameter.enhanced && !receiver_capture::parameter_admits_null(declared) {
             self.narrow_platform_value(expected, argument, PlatformNarrowing::Argument);
         }
         if self.report_uninferred_call_argument(scope, argument, expected, actual) {
@@ -36404,10 +36398,7 @@ impl<'a> Checker<'a> {
                 .map_or(*expected, |&(shape, _)| shape);
             self.expect_call_arg_labeled(
                 scope,
-                ParameterTypeExpectation {
-                    expected: substituted,
-                    declared,
-                },
+                ParameterTypeExpectation::new(substituted, declared),
                 argument,
                 actual,
                 has_receiver,

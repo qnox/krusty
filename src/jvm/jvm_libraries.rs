@@ -1630,21 +1630,21 @@ impl JvmLibraries {
                         },
                     );
                 }
-                if uses_java_type_semantics {
+                if let Some(java_nullable) = platform_nullable_params {
                     self.publish_java_parameter_names(
                         ci.this_class,
                         &mut member,
                         m,
                         constructor_enclosing_prefix,
                     );
-                }
-                if let Some(java_nullable) = platform_nullable_params {
                     java_nullability::publish_call(
                         &mut member,
                         java_nullable,
                         internal_name,
                         m,
                         nullness,
+                        constructor_enclosing_prefix,
+                        &physical_params,
                     );
                 }
                 let is_constructor = constructor_declaration.is_some()

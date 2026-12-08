@@ -1192,6 +1192,8 @@ pub struct CallSig {
     /// Per logical Java parameter, whether it was flexible and an overridden declaration fixed it
     /// not-null, so it is read as rigid and keeps the enhancement mark a forwarder checks.
     pub enhanced_params: ParamFlags,
+    /// Per logical parameter, whether its Java declaration enhances its head to non-null.
+    pub java_declared_nonnull_params: ParamFlags,
     /// Java signature enhancement of the declared result's nullability.
     pub result_enhancement: ResultEnhancement,
     /// Minimum arguments a caller must supply (params beyond this have defaults). 0 by default.
