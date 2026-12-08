@@ -475,7 +475,7 @@ pub(super) fn annotation_value_pb(st: &mut StringTable<'_>, value: &crate::ir::A
                     .array_elem()
                     .expect("a checked array class literal retains its element type");
                 dimensions += 1;
-                represented = element;
+                represented = element.projection_inner().unwrap_or(element);
             }
             // `Unit::class` names the class `kotlin.Unit`.
             let internal = crate::types::stored_value_ty(represented)

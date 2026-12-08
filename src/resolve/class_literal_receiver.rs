@@ -4,8 +4,20 @@
 //! classifier declares, its own and those it captures from an enclosing `inner` chain, so
 //! `H::class.java` is `Class<H<*>>`. The raw `H` is not a Kotlin type.
 
+use super::ExprLowering;
 use crate::libraries::LibraryType;
-use crate::types::{Ty, TyKind};
+use crate::types::{Ty, TyKind, TypeName};
+
+impl ExprLowering {
+    /// The classifier and represented type of a checked compile-time class literal.
+    pub(super) fn class_literal_constant(&self) -> Option<(TypeName, Ty)> {
+        let Self::ClassLiteral { unbound: Some(ty) } = self else {
+            return None;
+        };
+        let ty = crate::types::stored_value_ty(*ty);
+        Some((ty.kotlin_class_internal()?, ty))
+    }
+}
 
 /// `receiver`, the unbound left-hand side of a class literal, star-projected over the type
 /// parameters `classifier` declares when it was written without type arguments. Each star keeps
