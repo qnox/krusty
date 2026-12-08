@@ -2675,40 +2675,8 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                 .non_null()
                 .obj_internal()
                 .is_none_or(|classifier| !self.classifier_is_singleton(classifier));
-        let candidates =
-            self.with_resolver(scope, |resolver| {
-                let crate::symbol_resolver::Symbol::Member(facets) = resolver.resolve_symbol(
-                    crate::symbol_resolver::SymRecv::Value(receiver.get()),
-                    spelling,
-                    &[],
-                    &[],
-                )?
-                else {
-                    return None;
-                };
-                let property = facets
-                    .property_ref
-                    .clone()
-                    .or_else(|| facets.extension_property_ref());
-                // A callable reference selects from the overload FAMILY under its contextual function
-                // shape. Asking `resolve_symbol(..., [])` for that family prematurely selects a
-                // zero-argument call and drops source members whose return is still demand-driven.
-                let candidates = facets
-                    .overloads
-                    .iter()
-                    .filter(|candidate| {
-                        matches!(
-                            candidate.kind,
-                            crate::libraries::FnKind::Member | crate::libraries::FnKind::Extension
-                        )
-                    })
-                    .cloned()
-                    .collect::<Vec<_>>();
-                let inaccessible = facets.inaccessible_extensions.clone();
-                (property.is_some() || !candidates.is_empty() || !inaccessible.is_empty())
-                    .then_some((property, candidates, inaccessible))
-            });
-        let (property, mut candidates, inaccessible) = match candidates {
+        let candidates = self.value_reference_candidates(scope, receiver, unbound, spelling);
+        let (receiver, unbound, property, mut candidates, inaccessible) = match candidates {
             Ok(candidates) => candidates,
             Err(_failure) if unbound => {
                 if let Some(alias) = self.applied_source_alias_expansion(scope, spelling, &[]) {

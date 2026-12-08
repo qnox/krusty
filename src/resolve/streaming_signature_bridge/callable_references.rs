@@ -12,7 +12,64 @@ use super::super::reference_context_arguments::bound_reference_contexts;
 use super::*;
 use crate::types::TyKind;
 
+pub(super) type ValueReferenceCandidates = (
+    crate::fir::ResolvedTy,
+    bool,
+    Option<crate::symbol_resolver::ResolvedPropertyRef>,
+    Vec<crate::libraries::FunctionInfo>,
+    Vec<crate::libraries::FunctionInfo>,
+);
+
 impl ProductionSignatureSemantics<'_> {
+    /// Read the outer value-member level first. A qualified classifier with no match at that
+    /// level can also name a member of its companion, with the singleton already bound.
+    pub(super) fn value_reference_candidates(
+        &self,
+        scope: crate::fir::SignatureScope,
+        receiver: crate::fir::ResolvedTy,
+        unbound: bool,
+        spelling: &str,
+    ) -> Result<ValueReferenceCandidates, crate::fir::DiagnosticId> {
+        self.with_resolver(scope, |resolver| {
+            let at_receiver = |receiver: crate::fir::ResolvedTy, unbound| {
+                let crate::symbol_resolver::Symbol::Member(facets) = resolver.resolve_symbol(
+                    crate::symbol_resolver::SymRecv::Value(receiver.get()),
+                    spelling,
+                    &[],
+                    &[],
+                )?
+                else {
+                    return None;
+                };
+                let property = facets
+                    .property_ref
+                    .clone()
+                    .or_else(|| facets.extension_property_ref());
+                let candidates = facets
+                    .overloads
+                    .iter()
+                    .filter(|candidate| {
+                        matches!(
+                            candidate.kind,
+                            crate::libraries::FnKind::Member | crate::libraries::FnKind::Extension
+                        )
+                    })
+                    .cloned()
+                    .collect::<Vec<_>>();
+                let inaccessible = facets.inaccessible_extensions.clone();
+                (property.is_some() || !candidates.is_empty() || !inaccessible.is_empty())
+                    .then_some((receiver, unbound, property, candidates, inaccessible))
+            };
+            at_receiver(receiver, unbound).or_else(|| {
+                let classifier = unbound.then(|| receiver.get().non_null().obj_internal())??;
+                let companion = resolver.classifier_value_receiver(classifier)?;
+                let companion = crate::fir::ResolvedTy::new(companion).ok()?;
+                (companion != receiver).then_some(())?;
+                at_receiver(companion, false)
+            })
+        })
+    }
+
     /// Binding contexts does not erase a standalone reference's reflective type. Its published
     /// signature has only the unbound value parameters, the same as the checked expression.
     pub(super) fn inferred_function_reference_type(
