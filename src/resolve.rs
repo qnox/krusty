@@ -30,6 +30,7 @@ use crate::types::{
     existing_type_name, semantic_value_parameter_ty, ty_mentions_param, type_name,
     type_name_nested_child, Ty, TypeName, Visibility,
 };
+use scope::DeclinedFlowNarrowing;
 use scope::{ContextReceiver, ContextReceiverKind, FlowExclusion, NarrowPath, Ns, ScopeKind};
 mod callable_signature;
 mod class_capture_discovery;
@@ -4793,8 +4794,10 @@ impl<'a> Checker<'a> {
                 Expr::Member { receiver, .. } => Some(*receiver),
                 _ => None,
             });
-            let message = self.unresolved_property_read_diagnostic(scope, receiver, name, rt);
-            self.diags.report_error(diagnostic_span, message);
+            if !self.report_declined_member_read(scope, receiver, name) {
+                let message = self.unresolved_property_read_diagnostic(scope, receiver, name, rt);
+                self.diags.report_error(diagnostic_span, message);
+            }
         }
         Ty::Error
     }
@@ -25043,7 +25046,6 @@ struct LambdaCheckMode {
 type InnerOwnerTypeParameter = (String, String, Ty, Vec<Ty>);
 type DemandReject<'a> = &'a dyn Fn(&str, Span) -> bool;
 type FlowNarrowing = (NarrowPath, Ty);
-type DeclinedFlowNarrowing = (String, Ty);
 type OwnedPropertyFacts = (
     TypeName,
     Ty,
@@ -31204,15 +31206,14 @@ impl<'a> Checker<'a> {
 
     /// The flow narrowings a condition establishes for the branch where it holds (`for_else` =
     /// the FALSE branch): `x != null`, `x is T`, and their safe-call/property-path forms. Each
-    /// entry is a stable [`NarrowPath`] and the type it is proven to have. A proof declined only
-    /// because a capturing closure mutates the variable is recorded in `declined` (name + target)
-    /// so the use that needed it can report kotlinc's SMARTCAST_IMPOSSIBLE.
+    /// entry is a stable [`NarrowPath`] and the type it is proven to have. Declined proofs can
+    /// still explain a diagnostic at a use that requires the failed refinement.
     fn smartcast_narrowings(
         &self,
         scope: &CheckerScope<'_>,
         cond: ExprId,
         for_else: bool,
-        declined: &mut Vec<(String, Ty)>,
+        declined: &mut Vec<DeclinedFlowNarrowing>,
     ) -> Vec<(NarrowPath, Ty)> {
         let mut out = Vec::new();
         // `x != null` (then-branch) / `x == null` (else-branch) narrows `T?` to `T`; the opposite
@@ -31306,13 +31307,13 @@ impl<'a> Checker<'a> {
 
     /// Bring the narrowings a condition proves into scope for a guarded region. The single
     /// application point for every site (`if`/`while` branches, `&&`/`||` right operands,
-    /// early-return guards, contract statements). `declined` casts (a capturing closure mutates
-    /// the variable) live in the same frame so a later nullable-receiver use can name them.
+    /// early-return guards, contract statements). Declined casts live in the same frame so
+    /// a later use that needs them can report why the value is unstable.
     fn apply_narrowings(
         &mut self,
         scope: &CheckerScope<'_>,
         casts: &[(NarrowPath, Ty)],
-        declined: &[(String, Ty)],
+        declined: &[DeclinedFlowNarrowing],
         compound: bool,
     ) {
         for (path, ty) in casts {
@@ -31331,9 +31332,7 @@ impl<'a> Checker<'a> {
             scope.narrow_intersection(path.clone(), *ty);
             self.apply_narrowing_unchecked(scope, path, *ty);
         }
-        for (name, ty) in declined {
-            scope.decline_cast(name, *ty);
-        }
+        scope.decline_casts(declined);
     }
 
     /// Record a property-path narrowing in the scope that proved it.

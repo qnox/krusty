@@ -263,7 +263,7 @@ impl<'a> Checker<'a> {
         scope: &CheckerScope<'_>,
         path: &NarrowPath,
         target: Ty,
-        declined: &mut Vec<(String, Ty)>,
+        declined: &mut Vec<DeclinedFlowNarrowing>,
         site: Span,
     ) -> bool {
         if self.stable_path_ty(scope, path, site).is_some() {
@@ -273,7 +273,7 @@ impl<'a> Checker<'a> {
             if self.closure_writes_conform(&name, site, target) {
                 return true;
             }
-            declined.push((name, target));
+            declined.push(DeclinedFlowNarrowing::CapturedLocal { name, target });
         }
         false
     }
@@ -289,7 +289,7 @@ impl<'a> Checker<'a> {
         scope: &CheckerScope<'_>,
         operand: ExprId,
         out: &mut Vec<(NarrowPath, Ty)>,
-        declined: &mut Vec<(String, Ty)>,
+        declined: &mut Vec<DeclinedFlowNarrowing>,
     ) {
         if matches!(self.file.expr(operand), Expr::SafeCall { .. }) {
             return;
