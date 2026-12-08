@@ -77,6 +77,7 @@ impl<'a> CheckedEmitFacts<'a> {
                 crate::member_dispatch::CheckedDispatchClassifiers::new(ir, self.signature_symbols),
             ),
             jvm_default: opts.jvm_default,
+            module_name: opts.module_name.as_deref().unwrap_or("main"),
             lambda_modes: opts.lambda_modes,
             java_parameters: opts.java_parameters,
             string_concat: opts.string_concat,
