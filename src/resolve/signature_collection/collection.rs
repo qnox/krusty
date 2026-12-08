@@ -43,14 +43,8 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
     let compact_local_contexts = pass_one.map(|pass_one| pass_one.local_contexts);
     let replaced_expects = pass_one.map_or(&[][..], |pass_one| pass_one.replaced_expects);
     let stubs_by_source = compact_headers.map(stub_positions_by_source);
-    let (universe, mut generated_classifiers) = plugin_source_type_universe(
-        files,
-        &*libraries,
-        diags,
-        compact_headers,
-        compact_local_contexts,
-        frontend_plugins,
-    );
+    let (universe, mut generated_classifiers) =
+        plugin_source_type_universe(files, &*libraries, diags, pass_one, frontend_plugins);
     let SourceTypeUniverse {
         file_type_aliases,
         source_packages,
