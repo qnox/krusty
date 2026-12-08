@@ -111,6 +111,53 @@ pub(crate) struct CheckedConstantExpression<'a> {
 }
 
 impl super::Checker<'_> {
+    pub(super) fn evaluate_property_constant(
+        &mut self,
+        initializer: ExprId,
+        ty: Ty,
+    ) -> Option<LibraryConst> {
+        match evaluate_checked(self.checked_constant_context(), initializer, ty) {
+            Ok(value) => value,
+            Err(failure) => {
+                self.report_constant_initializer_failure(initializer, ty, failure);
+                None
+            }
+        }
+    }
+
+    fn report_constant_initializer_failure(
+        &mut self,
+        initializer: ExprId,
+        ty: Ty,
+        failure: ConstantFailure,
+    ) {
+        use crate::diag::names;
+        use crate::kotlin_version::KotlinVersion;
+
+        let precise = self.file.language.reference.release() >= KotlinVersion::V2_5_0;
+        if !ty.can_be_used_for_const_val()
+            || (!precise && failure.kind == ConstantFailureKind::StringIndexOutOfBounds)
+        {
+            return;
+        }
+        let at = if precise {
+            failure.expression
+        } else {
+            initializer
+        };
+        let (name, message) = match failure.kind {
+            ConstantFailureKind::ConditionalBranch if precise => (
+                names::CONST_VAL_WITH_CONTROL_FLOW_IN_INITIALIZER,
+                "Control flow in constant expression is not supported.",
+            ),
+            _ => (
+                names::CONST_VAL_WITH_NON_CONST_INITIALIZER,
+                "Const 'val' initializer must be a constant value.",
+            ),
+        };
+        self.diags.error_named(self.span(at), name, message);
+    }
+
     /// The checked facts this checker has recorded so far, for evaluating a constant expression.
     pub(super) fn checked_constant_context(&self) -> CheckedConstantExpression<'_> {
         CheckedConstantExpression {
@@ -135,11 +182,40 @@ pub(crate) fn checked_constant_expression(
     expression: ExprId,
     declared_ty: Ty,
 ) -> Option<LibraryConst> {
-    Evaluator {
+    evaluate_checked(context, expression, declared_ty)
+        .ok()
+        .flatten()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ConstantFailureKind {
+    StringIndexOutOfBounds,
+    ConditionalBranch,
+    NonConstant,
+}
+
+#[derive(Clone, Copy)]
+struct ConstantFailure {
+    expression: ExprId,
+    kind: ConstantFailureKind,
+}
+
+/// The error identifies an operation that constant evaluation explicitly rejects.
+fn evaluate_checked(
+    context: CheckedConstantExpression<'_>,
+    expression: ExprId,
+    declared_ty: Ty,
+) -> Result<Option<LibraryConst>, ConstantFailure> {
+    let evaluator = Evaluator {
         context,
         depth: Cell::new(0),
+        failure: Cell::new(None),
+    };
+    let value = evaluator.evaluate(expression, Some(declared_ty));
+    match evaluator.failure.get() {
+        Some(failure) => Err(failure),
+        None => Ok(value),
     }
-    .evaluate(expression, Some(declared_ty))
 }
 
 /// How many evaluation levels run between stack-headroom checks, on the schedule the checked-FIR
@@ -152,6 +228,7 @@ struct Evaluator<'a> {
     /// source nesting at `MAX_SEMANTIC_EXPR_DEPTH`, and the recursion grows the stack as it
     /// descends so that bound is survivable on any thread.
     depth: Cell<u32>,
+    failure: Cell<Option<ConstantFailure>>,
 }
 
 impl<'a> Evaluator<'a> {
@@ -206,6 +283,19 @@ impl<'a> Evaluator<'a> {
             return Some(literal);
         }
         match self.context.file.expr(expression) {
+            Expr::If { .. } | Expr::When { .. } => {
+                self.reject(expression, ConstantFailureKind::ConditionalBranch)
+            }
+            Expr::Block {
+                trailing: Some(when),
+                ..
+            } if self.context.file.when_subject_variables.contains(&when.0) => {
+                self.reject(*when, ConstantFailureKind::ConditionalBranch)
+            }
+            Expr::Try { .. } => self.reject(expression, ConstantFailureKind::NonConstant),
+            Expr::Call { .. } if self.invokes_function_value(expression) => {
+                self.reject(expression, ConstantFailureKind::NonConstant)
+            }
             Expr::Unary { op, operand } => {
                 let operand = self.evaluate(*operand, None)?;
                 evaluate_unary(*op, operand, ty)
@@ -308,6 +398,21 @@ impl<'a> Evaluator<'a> {
                     _ => None,
                 }
             }
+            Expr::Index { array, indices }
+                if self
+                    .context
+                    .resolved_calls
+                    .get(&expression)
+                    .and_then(ResolvedCall::compiler_intrinsic)
+                    == Some(CompilerIntrinsic::StringGet) =>
+            {
+                let [index] = indices.as_slice() else {
+                    return None;
+                };
+                let receiver = self.evaluate(*array, None)?;
+                let index = self.evaluate(*index, None)?;
+                self.string_index(expression, receiver, index, ty)
+            }
             Expr::Call { callee, args } if args.len() == 1 => {
                 let intrinsic = self
                     .context
@@ -319,10 +424,46 @@ impl<'a> Evaluator<'a> {
                 };
                 let receiver = self.evaluate(*receiver, None)?;
                 let argument = self.evaluate(args[0], None)?;
-                evaluate_primitive_intrinsic(intrinsic, receiver, argument, ty)
+                if intrinsic == CompilerIntrinsic::StringGet {
+                    self.string_index(expression, receiver, argument, ty)
+                } else {
+                    evaluate_primitive_intrinsic(intrinsic, receiver, argument, ty)
+                }
             }
             _ => None,
         }
+    }
+
+    fn string_index(
+        &self,
+        expression: ExprId,
+        receiver: LibraryConst,
+        index: LibraryConst,
+        ty: Ty,
+    ) -> Option<LibraryConst> {
+        let LibConst::Str(text) = receiver.value else {
+            return None;
+        };
+        match text.unit_at(i64::from(constant_i32(&index)?)) {
+            Some(unit) => Some(LibraryConst {
+                ty,
+                value: LibConst::Int(i32::from(unit)),
+            }),
+            None => self.reject(expression, ConstantFailureKind::StringIndexOutOfBounds),
+        }
+    }
+
+    fn reject(&self, expression: ExprId, kind: ConstantFailureKind) -> Option<LibraryConst> {
+        self.failure.set(Some(ConstantFailure { expression, kind }));
+        None
+    }
+
+    fn invokes_function_value(&self, expression: ExprId) -> bool {
+        self.selected_role(expression) == Some(SemanticCallRole::KotlinFunctionInvoke)
+            || matches!(
+                self.context.expr_lowers.get(&expression),
+                Some(ExprLowering::Invoke { .. } | ExprLowering::ReceiverFnInvoke { .. })
+            )
     }
 
     /// The string operation kotlinc's evaluator knows by name that the call at `expression`
