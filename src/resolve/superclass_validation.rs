@@ -3,7 +3,7 @@
 use super::abstract_obligations::UnimplementedDeclaration;
 use super::{class_declaration_label, declaration_rendering, Checker};
 use crate::ast::{ClassDecl, Decl, DeclId};
-use crate::types::{Ty, TypeName};
+use crate::types::TypeName;
 
 impl Checker<'_> {
     /// Report mixed function supertypes from the checked types of the written parent references.
@@ -243,7 +243,7 @@ impl Checker<'_> {
 /// Nominal parents and expanded type aliases contribute through the same hierarchy.
 fn mixes_function_supertypes(
     oracle: &dyn crate::assignable::TypeOracle,
-    parents: impl Iterator<Item = Ty>,
+    parents: impl Iterator<Item = crate::types::Ty>,
 ) -> bool {
     use crate::libraries::function_classifiers::{classifier, supertype_classifier};
 
