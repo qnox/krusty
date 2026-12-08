@@ -30,9 +30,11 @@ fn java_target_mirror(
     let mut elements: Vec<usize> = targets
         .iter()
         .filter_map(|target| match target {
-            krusty::ir::AnnoValue::Enum(owner, name) => {
-                krusty::types::KotlinTarget::of_entry(*owner, name)?.java_element_type()
-            }
+            krusty::ir::AnnoValue::Enum {
+                classifier: owner,
+                name,
+                ..
+            } => krusty::types::KotlinTarget::of_entry(*owner, name)?.java_element_type(),
             _ => None,
         })
         .collect();
@@ -47,7 +49,7 @@ fn java_target_mirror(
                 elements
                     .into_iter()
                     .map(|element| {
-                        krusty::ir::AnnoValue::Enum(
+                        krusty::ir::AnnoValue::enum_entry(
                             krusty::types::type_name("java/lang/annotation/ElementType"),
                             krusty::types::JAVA_ELEMENT_TYPES[element].to_string(),
                         )
@@ -105,7 +107,7 @@ pub(super) fn emit_annotation_class(
             internal: krusty::types::type_name(internal),
             values: vec![(
                 "value".to_string(),
-                krusty::ir::AnnoValue::Enum(
+                krusty::ir::AnnoValue::enum_entry(
                     krusty::types::type_name(enum_ty),
                     constant.to_string(),
                 ),

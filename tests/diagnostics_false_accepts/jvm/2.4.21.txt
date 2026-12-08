@@ -715,7 +715,6 @@ compiler/testData/diagnostics/tests/multiplatform/actualTypealiasCycle.kt
 compiler/testData/diagnostics/tests/multiplatform/actualTypealias_defaultParamsIncompatibility.kt
 compiler/testData/diagnostics/tests/multiplatform/aliasedRepeatedAnnotationInMultiplatform.kt
 compiler/testData/diagnostics/tests/multiplatform/arraySort.kt
-compiler/testData/diagnostics/tests/multiplatform/defaultArguments/annotationsViaActualTypeAliasExpectEnumArg.kt
 compiler/testData/diagnostics/tests/multiplatform/defaultArguments/companionMethodViaActualTypealias.kt
 compiler/testData/diagnostics/tests/multiplatform/defaultArguments/constructorDefaultArgsViaActualTypealias.kt
 compiler/testData/diagnostics/tests/multiplatform/defaultArguments/expectedDeclaresDefaultArguments.kt
@@ -740,7 +739,6 @@ compiler/testData/diagnostics/tests/multiplatform/headerClass/actualMethodInExpe
 compiler/testData/diagnostics/tests/multiplatform/headerClass/baseExpectClassWithoutConstructor.kt
 compiler/testData/diagnostics/tests/multiplatform/headerClass/dontOverrideMethodsFromInterfaceInCommonCode.kt
 compiler/testData/diagnostics/tests/multiplatform/headerClass/equalsOverrideInActualInterface.kt
-compiler/testData/diagnostics/tests/multiplatform/headerClass/expectClassWithoutConstructor.kt
 compiler/testData/diagnostics/tests/multiplatform/headerClass/expectFunInterface.kt
 compiler/testData/diagnostics/tests/multiplatform/headerClass/extendExpectedClassWithoutExplicitOverrideOfMethod.kt
 compiler/testData/diagnostics/tests/multiplatform/headerClass/extraHeaderOnMembers.kt
@@ -783,8 +781,6 @@ compiler/testData/diagnostics/tests/multiplatform/scopes/funInterfaceIsHeirOfTwo
 compiler/testData/diagnostics/tests/multiplatform/scopes/manyImplMemberNotImplemented.kt
 compiler/testData/diagnostics/tests/multiplatform/scopes/manyInterfacesMemberNotImplemented.kt
 compiler/testData/diagnostics/tests/multiplatform/scopes/multipleDefaultsInhereted.kt
-compiler/testData/diagnostics/tests/multiplatform/smartCasts/classNoDefaultConstructor.kt
-compiler/testData/diagnostics/tests/multiplatform/smartCasts/inlineFunction.kt
 compiler/testData/diagnostics/tests/multiplatform/topLevelFun/inlineFun.kt
 compiler/testData/diagnostics/tests/multiplatform/typealias/actualTypealiasToNothing.kt
 compiler/testData/diagnostics/tests/multiplatform/typealias/actualTypealiasToNullableType.kt
@@ -1046,7 +1042,6 @@ compiler/testData/diagnostics/tests/typealias/localTypeAlias.kt
 compiler/testData/diagnostics/tests/typealias/localTypeAliasConstructor.kt
 compiler/testData/diagnostics/tests/typealias/returnTypeNothingShouldBeSpecifiedExplicitly.kt
 compiler/testData/diagnostics/tests/typealias/typeAliasConstructorForProjection.kt
-compiler/testData/diagnostics/tests/typealias/typeAliasConstructorForProjectionInSupertypes.kt
 compiler/testData/diagnostics/tests/typealias/typeAliasExpansionRepeatedAnnotations.kt
 compiler/testData/diagnostics/tests/typealias/typeAliasForProjectionInSuperInterfaces.kt
 compiler/testData/diagnostics/tests/typealias/typeAliasInvisibleObject.kt

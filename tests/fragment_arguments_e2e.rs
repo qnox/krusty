@@ -373,6 +373,38 @@ fn a_refined_common_fragment_compiles_as_kotlinc_does() {
 }
 
 #[test]
+fn jvm_fragments_use_builtin_members_of_the_actual_typealias() {
+    let source = include_str!("box_regressions/multimodule/actualAliasBuiltinCrossWidthMembers.kt");
+    assert_eq!(builtin_alias_fragment_jvm_answer(source), "OK");
+}
+
+pub(super) fn builtin_alias_fragment_jvm_answer(source: &str) -> String {
+    let modules =
+        krusty::conformance::split_modules(source).expect("the fixture declares its fragments");
+    let [common, platform] = modules.as_slice() else {
+        panic!("the fixture has one common and one platform fragment");
+    };
+    let compiled = compile_sources(&common.files[0].1, &platform.files[0].1, |first, second| {
+        let mut arguments = common_and_jvm(first, second);
+        arguments.push("-Xexpect-actual-classes".into());
+        arguments
+    });
+    let (code, stderr, output) = &compiled.kotlinc;
+    assert_eq!((*code, stderr.as_str()), (0, ""));
+    assert_eq!(output.len(), 3);
+    assert_eq!(compiled.krusty, compiled.kotlinc);
+    let reference_classes = output
+        .iter()
+        .filter_map(|(name, bytes)| {
+            name.strip_suffix(".class")
+                .map(|name| (name.to_owned(), bytes.clone()))
+        })
+        .collect::<Vec<_>>();
+    common::run_box(&reference_classes, "SecondKt", &[common::stdlib_jar()])
+        .expect("JVM kotlinc runs the fragment program")
+}
+
+#[test]
 fn an_unmatched_expect_names_its_declaring_fragment_and_compilation_as_kotlinc_does() {
     let compiled = compile_sources(
         "expect fun helper(): Int\n",
@@ -654,6 +686,39 @@ fn a_common_read_of_an_actual_only_property_is_kotlincs_unresolved_reference() {
 }
 
 #[test]
+fn a_no_arg_constructor_calls_the_actualized_superclass_default() {
+    let common = "package p\nannotation class NoArg\nexpect open class DefaultBase(value: String = \"base\") {\n    val value: String\n}\n@NoArg\nclass Child(val child: String) : DefaultBase()\n";
+    let platform = "package p\nactual open class DefaultBase actual constructor(actual val value: String)\nfun box(): String {\n    val child = Child::class.java.getDeclaredConstructor().newInstance()\n    return if (child.value == \"base\") \"OK\" else \"wrong superclass default\"\n}\n";
+    let compiled = compile_sources(common, platform, |first, second| {
+        let mut arguments = common_and_jvm(first, second);
+        arguments.push("-nowarn".to_string());
+        arguments.extend(super::compiler_plugin_fixture::plugin_switches(
+            "noarg-compiler-plugin.jar",
+            "org.jetbrains.kotlin.noarg",
+            &["annotation=p.NoArg"],
+        ));
+        arguments
+    });
+    assert_eq!(compiled.kotlinc.0, 0, "{}", compiled.kotlinc.1);
+    assert_eq!(compiled.krusty.0, 0, "{}", compiled.krusty.1);
+    assert_eq!(compiled.krusty.2, compiled.kotlinc.2);
+    let classes = compiled
+        .krusty
+        .2
+        .into_iter()
+        .filter_map(|(name, bytes)| {
+            name.strip_suffix(".class")
+                .map(|name| (name.to_owned(), bytes))
+        })
+        .collect::<Vec<_>>();
+    let box_class = common::find_box_class(&classes).expect("a class declaring box()");
+    assert_eq!(
+        common::run_box(&classes, &box_class, &[common::stdlib_jar()]).as_deref(),
+        Some("OK")
+    );
+}
+
+#[test]
 fn a_common_call_of_an_actual_only_constructor_is_kotlincs_missing_parameter() {
     rejected_in_common(
         "package p\nexpect class Box()\nfun c() = Box(x = 1)\n",
@@ -810,6 +875,22 @@ fn a_common_call_of_an_alias_actualized_expect_member_binds_the_target_as_kotlin
         (compiled.krusty.0, &compiled.krusty.2),
         (compiled.kotlinc.0, &compiled.kotlinc.2)
     );
+}
+
+#[test]
+fn a_common_constructor_call_reaches_its_source_typealias_target() {
+    let compiled = compile_sources(
+        "package p\nexpect class PublicName(value: String)\nfun create() = PublicName(\"OK\")\n",
+        "package p\nclass Impl(val value: String)\nactual typealias PublicName = Impl\n",
+        common_and_jvm,
+    );
+    assert_eq!(compiled.kotlinc.0, 0, "kotlinc: {}", compiled.kotlinc.1);
+    assert_eq!(
+        compiled.krusty.0, compiled.kotlinc.0,
+        "krusty: {}",
+        compiled.krusty.1
+    );
+    assert_eq!(compiled.krusty.2, compiled.kotlinc.2);
 }
 
 #[test]
@@ -1387,4 +1468,143 @@ fn common_reads_of_alias_actualized_expect_properties_match_kotlinc() {
         (compiled.krusty.0, &compiled.krusty.2),
         (compiled.kotlinc.0, &compiled.kotlinc.2)
     );
+}
+
+fn assert_classifier_diagnostics(compiled: Compiled, expected: &[common::CompilerError]) {
+    let code = i32::from(!expected.is_empty());
+    assert_eq!(compiled.kotlinc.0, code, "{}", compiled.kotlinc.1);
+    assert_eq!(common::compiler_errors(&compiled.kotlinc.1), expected);
+    assert_eq!(compiled.krusty.0, code, "{}", compiled.krusty.1);
+    assert_eq!(compiled.krusty.1, compiled.kotlinc.1);
+}
+
+#[test]
+fn retained_classifier_rejects_mixed_function_supertypes() {
+    let source = r#"interface Plain : () -> Unit
+interface Suspended : suspend (Int) -> Unit
+interface MixedInterface : Plain, Suspended
+
+abstract class PlainBase : Plain
+abstract class MixedSuperclass : PlainBase(), Suspended
+
+typealias PlainAlias = Plain
+interface MixedAlias : PlainAlias, Suspended
+"#;
+    let control = r#"interface PlainFirst : () -> Unit
+interface PlainSecond : (Int) -> Unit
+interface AllPlain : PlainFirst, PlainSecond
+
+interface SuspendFirst : suspend () -> Unit
+interface SuspendSecond : suspend (Int) -> Unit
+interface AllSuspend : SuspendFirst, SuspendSecond
+"#;
+    let arguments = |_: &str, _: &str| vec!["-Xrender-internal-diagnostic-names".to_string()];
+    let expected = [(3, 28), (6, 34), (9, 24)].map(|(line, column)| common::CompilerError {
+        file: "First.kt".to_string(),
+        line,
+        column,
+        message: "[MIXING_SUSPEND_AND_NON_SUSPEND_SUPERTYPES] Mixing suspend and non-suspend supertypes is not allowed.".to_string(),
+    });
+    assert_classifier_diagnostics(compile_sources(source, "", arguments), &expected);
+    assert_classifier_diagnostics(compile_sources(control, "", arguments), &[]);
+}
+
+#[test]
+fn retained_classifier_requires_else_on_common_expect_sealed_subjects() {
+    let declarations = "expect sealed class Token()\nclass Common : Token()\n";
+    let common = format!(
+        "{declarations}\n{}",
+        r#"fun expression(token: Token): String = when (token) {
+    is Common -> "OK"
+}
+
+fun statement(token: Token) {
+    when (token) {
+        is Common -> Unit
+    }
+}
+"#
+    );
+    let platform = r#"actual typealias Token = PlatformToken
+sealed class PlatformToken
+class Platform : PlatformToken()
+
+fun accepted(token: Token): String = when (token) {
+    is Common -> "common"
+    is Platform -> "platform"
+}
+"#;
+    let arguments = |first: &str, second: &str| {
+        let mut args = common_and_jvm(first, second);
+        args.extend([
+            "-Xexpect-actual-classes".to_string(),
+            "-Xrender-internal-diagnostic-names".to_string(),
+        ]);
+        args
+    };
+    let expected = [(4, 40), (9, 5)].map(|(line, column)| common::CompilerError {
+        file: "First.kt".to_string(),
+        line,
+        column,
+        message: "[NO_ELSE_IN_WHEN] 'when' expression must be exhaustive. Add an 'else' branch ('when' with expect sealed subject cannot be exhaustive without else branch).".to_string(),
+    });
+    assert_classifier_diagnostics(compile_sources(&common, platform, arguments), &expected);
+    assert_classifier_diagnostics(compile_sources(declarations, platform, arguments), &[]);
+}
+
+#[test]
+fn retained_classifier_compares_enum_defaults_of_dependency_annotation_aliases() {
+    let java = r#"public class Library {
+    public enum Flag { FIRST, SECOND }
+    public @interface Values {
+        Flag value() default Flag.FIRST;
+        Flag[] flags() default {Flag.FIRST, Flag.SECOND};
+    }
+    public @interface Value {
+        Flag value() default Flag.FIRST;
+    }
+    public @interface ArrayValue {
+        Flag[] flags() default {Flag.FIRST, Flag.SECOND};
+    }
+}"#;
+    let (library, _) =
+        common::javac_compile(&[("Library.java".to_string(), java.to_string())], &[])
+            .expect("javac compiles the annotation dependency");
+    let fragment_args = common_and_jvm_over(library.to_string_lossy().into_owned());
+    let arguments = |first: &str, second: &str| {
+        let mut args = fragment_args(first, second);
+        args.extend([
+            "-Xexpect-actual-classes".to_string(),
+            "-Xrender-internal-diagnostic-names".to_string(),
+        ]);
+        args
+    };
+    let matching = r#"expect enum class Flag { FIRST, SECOND }
+expect annotation class Matching(val value: Flag = Flag.FIRST, val flags: Array<Flag> = [Flag.FIRST, Flag.SECOND])
+"#;
+    let actual_matching = r#"actual typealias Flag = Library.Flag
+actual typealias Matching = Library.Values
+"#;
+    let common = format!(
+        "{matching}{}",
+        r#"expect annotation class WrongValue(val value: Flag = Flag.SECOND)
+expect annotation class WrongArray(val flags: Array<Flag> = [Flag.SECOND, Flag.FIRST])
+"#,
+    );
+    let platform = format!(
+        "{actual_matching}{}",
+        r#"actual typealias WrongValue = Library.Value
+actual typealias WrongArray = Library.ArrayValue
+"#,
+    );
+    let expected = [(3, "value"), (4, "flags")].map(|(line, parameter)| common::CompilerError {
+        file: "Second.kt".to_string(),
+        line,
+        column: 1,
+        message: format!(
+            "[ACTUAL_ANNOTATION_CONFLICTING_DEFAULT_ARGUMENT_VALUE] Parameter '{parameter}' has conflicting values in 'expect' and 'actual' annotations."
+        ),
+    });
+    assert_classifier_diagnostics(compile_sources(&common, &platform, arguments), &expected);
+    assert_classifier_diagnostics(compile_sources(matching, actual_matching, arguments), &[]);
 }
