@@ -904,7 +904,9 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: perf-e2e
-          path: ${{ runner.temp }}/ci-perf/*.folded
+          path: |
+            ${{ runner.temp }}/ci-perf/*.folded
+            ${{ runner.temp }}/ci-perf/perf.log
           if-no-files-found: ignore
       - name: upload failed program evidence
         if: always()
@@ -1416,7 +1418,9 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: perf-conformance-${{ matrix.version }}-${{ matrix.target }}
-          path: ${{ runner.temp }}/ci-perf/*.folded
+          path: |
+            ${{ runner.temp }}/ci-perf/*.folded
+            ${{ runner.temp }}/ci-perf/perf.log
           if-no-files-found: ignore
       - name: upload failed program evidence
         if: always()

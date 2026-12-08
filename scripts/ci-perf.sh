@@ -50,10 +50,16 @@ stop() {
     kill -INT "$pid" 2> /dev/null || true
     wait "$pid" 2> /dev/null || true
     rm -f "$dir/perf.pid"
-    perf script -i "$dir/perf.data" -F comm,ip,sym,dso 2>> "$dir/perf.log" |
-        python3 "$here/oss-corpus/hotspots.py" fold --dso "$krusty_objects" > "$dir/$name.folded"
+    # Sampling never fails the lane: a perf that cannot read its own recording says why and leaves
+    # no folded file.
+    if perf script -i "$dir/perf.data" -F comm,ip,sym,dso 2>> "$dir/perf.log" |
+        python3 "$here/oss-corpus/hotspots.py" fold --dso "$krusty_objects" > "$dir/$name.folded"; then
+        notice "$(awk '{ n += $NF } END { print n + 0 }' "$dir/$name.folded") krusty samples in $name"
+    else
+        notice "perf could not fold the samples of $name: $(tail -n 3 "$dir/perf.log" | tr '\n' ' ')"
+        rm -f "$dir/$name.folded"
+    fi
     rm -f "$dir/perf.data"
-    notice "$(awk '{ n += $NF } END { print n + 0 }' "$dir/$name.folded") krusty samples in $name"
 }
 
 case ${1:-} in
