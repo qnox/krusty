@@ -724,7 +724,6 @@ evaluate/doubleOperations.kt
 evaluate/floatOperations.kt
 evaluate/intOperations.kt
 evaluate/intrinsicConst/bitwiseOperations.kt
-evaluate/intrinsicConst/charConstructor.kt
 evaluate/intrinsicConst/equals_after.kt
 evaluate/intrinsicConst/incDec.kt
 evaluate/intrinsicConst/kCallableNameWithSideEffect.kt
