@@ -2666,10 +2666,7 @@ pub enum ExprLowering {
         target: Ty,
         same_erased_upper_bound: bool,
     },
-    /// Runtime plan of a checked cast `x as T` or `x as? T`. `erased` is the erasure the cast
-    /// checks when `T` is a type parameter. `trusts_smart_cast` is set when the operand's smart
-    /// cast to `T` is a fact only a kotlinc defect publishes (`WhileBreakPublishesFalseEdge`), which
-    /// the defect's kotlinc does not re-check.
+    /// Runtime plan of a checked cast `x as T` or `x as? T`; its fields are those of `FirCastPlan`.
     RuntimeCast {
         erased: Option<Ty>,
         trusts_smart_cast: bool,
