@@ -1238,12 +1238,15 @@ pub(super) fn generic_bounds_admit_slots(
     call_sig: &CallSig,
     receiver: Ty,
     slots: &[Option<Ty>],
+    whole_array_vararg: bool,
     type_args: &[Ty],
 ) -> bool {
     let Some(gsig) = generic_sig else {
         return true;
     };
     let mut binds = seeded_gsig_binds(gsig, type_args);
+    // `whole_array_vararg` says the vararg slot holds a spread or named whole array, which
+    // constrains the array declaration itself rather than its element.
     // The receiver and the value arguments are one constraint set: a lambda parameter declared as a
     // supertype of the receiver (`closeable.use { g: Supertype -> }`) is a contravariant use that
     // bounds `T` from above, not a lower bound that widens `T` past its declared bound.
@@ -1254,7 +1257,7 @@ pub(super) fn generic_bounds_admit_slots(
         slots.iter().enumerate().filter_map(|(index, argument)| {
             call_sig
                 .parameter_contributes_to_inference(index)
-                .then(|| argument.map(|argument| (index, argument, false)))
+                .then(|| argument.map(|argument| (index, argument, whole_array_vararg)))
                 .flatten()
         }),
         call_sig.vararg_index,

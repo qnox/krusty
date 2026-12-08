@@ -2,9 +2,9 @@
 //! (`closeable.use { graph: Graph -> }`) keeps the receiver type for the extension's type
 //! parameter: the lambda parameter bounds it from above and does not widen it past its bound.
 //!
-//! PLATFORM-SPECIFIC: `java.io.Closeable.use` is the JVM stdlib extension whose type parameter is
-//! bounded by `Closeable?` and is both the receiver and the lambda's parameter. Native and Wasm
-//! have no such declaration with this shape, so the program lives with its JVM leaf.
+//! PLATFORM-SPECIFIC: `java.io.Closeable` is a JVM type, so this leaf pins kotlinc's bytes for the
+//! `java.io.Closeable.use` extension. The portable `AutoCloseable.use` form of the same shape runs
+//! on every lane in `tests/box_regressions/inlineLambdaParameterDeclaredAsReceiverSupertype.kt`.
 
 use super::common;
 

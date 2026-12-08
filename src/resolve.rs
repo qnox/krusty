@@ -45993,12 +45993,21 @@ impl<'a> Checker<'a> {
                     })
                 })
                 .collect::<Vec<_>>();
+            let whole_array_vararg = selected
+                .call_sig
+                .vararg_index
+                .and_then(|vararg| slots.get(vararg).copied().flatten())
+                .is_some_and(|argument| {
+                    self.file.is_spread_arg(argument)
+                        || self.resolved_whole_array_vararg_args.contains(&argument)
+                });
             let Some(mut callable) = self.resolver().build_extension_callable_for_slots(
                 name,
                 selected_receiver,
                 type_args,
                 &selected,
                 &slot_tys,
+                whole_array_vararg,
             ) else {
                 // Selection is semantic, while provider realization needs concrete call-site
                 // substitutions. The mandatory finalized recheck records the realization after

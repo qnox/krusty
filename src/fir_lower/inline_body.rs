@@ -1636,7 +1636,7 @@ impl BodyLowering<'_> {
                     .get(implementation as usize)
                     .and_then(|function| function.params.get(parameter as usize))
                     .copied()
-                    .unwrap_or(ty)
+                    .expect("an inlined lambda's implementation declares each parameter it receives")
             };
             let declaration = self.ir.add_expr(IrExpr::Variable {
                 index: slot,
