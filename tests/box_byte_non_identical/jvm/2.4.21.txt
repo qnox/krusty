@@ -225,7 +225,6 @@ classes/kt1157.kt
 classes/kt1247.kt
 classes/kt2224.kt
 classes/kt2390.kt
-classes/kt2417.kt
 classes/kt2477.kt
 classes/kt2566_2.kt
 classes/kt343.kt
@@ -347,7 +346,6 @@ controlStructures/forInCharSequenceWithIndex/forInStringWithIndexWithExplicitlyT
 controlStructures/forInIterableWithIndex/forInListWithIndexWithExplicitlyTypedIndexVariable.kt
 controlStructures/forInSequenceWithIndex/forInSequenceWithIndexWithExplicitlyTypedIndexVariable.kt
 controlStructures/forNullableCharInString.kt
-controlStructures/inRangeConditionsInWhen.kt
 controlStructures/kt2416.kt
 controlStructures/kt2597.kt
 controlStructures/kt3203_2.kt
@@ -892,7 +890,6 @@ inference/pcla/issues/kt48633.kt
 inference/pcla/issues/kt49160a.kt
 inference/pcla/issues/kt49160b.kt
 inference/pcla/issues/kt60291b.kt
-inference/pcla/issues/kt60291c.kt
 inference/pcla/issues/kt63840b.kt
 inference/pcla/issues/kt63840c.kt
 inference/pcla/issues/kt66272.kt
@@ -1336,7 +1333,6 @@ primitiveTypes/equalityWithObject/whenNullableBoxed.kt
 primitiveTypes/equalsHashCodeToString.kt
 primitiveTypes/kt16732.kt
 primitiveTypes/kt2275.kt
-primitiveTypes/kt4097.kt
 primitiveTypes/kt46864_double.kt
 primitiveTypes/kt46864_long.kt
 primitiveTypes/kt756.kt
@@ -1605,7 +1601,6 @@ regressions/anonymousInterfaceDelegateOperands.kt
 regressions/anyMembersOfLibraryDeclarations.kt
 regressions/arrayElementWriteOrder.kt
 regressions/arrayFactoriesAreOrdinaryCalls.kt
-regressions/arrayLengthNPE.kt
 regressions/arrayListIteratorInterfaces.kt
 regressions/arrayListListIteratorInterfaces.kt
 regressions/arrayListRange.kt
@@ -1641,7 +1636,6 @@ regressions/functionLiteralAsLastExpressionInBlock.kt
 regressions/functionTypeMemberInvoke.kt
 regressions/generatedValueClassMembers.kt
 regressions/genericExtensionPropertyLosesToConcrete.kt
-regressions/hashCodeNPE.kt
 regressions/immediateFunctionLiteralOperands.kt
 regressions/immediateLambdaEscapingOperands.kt
 regressions/implicitItContext.kt
@@ -1883,9 +1877,6 @@ unit/kt3634.kt
 unit/kt4265.kt
 unit/kt51036.kt
 unit/kt56723.kt
-unit/nullableUnitInWhen1.kt
-unit/nullableUnitInWhen2.kt
-unit/nullableUnitInWhen3.kt
 unit/sillyThings.kt
 unitConversion/unitConversionWithKotlinSam.kt
 unitConversion/unitConversionWithSamSubtype.kt
