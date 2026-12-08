@@ -2433,7 +2433,6 @@ compiler/testData/diagnostics/tests/inference/completion/basic.kt
 compiler/testData/diagnostics/tests/inference/completion/definitelyNotNullType.kt
 compiler/testData/diagnostics/tests/inference/completion/equalityConstraintUpstairs.kt
 compiler/testData/diagnostics/tests/inference/completion/flexibleType.kt
-compiler/testData/diagnostics/tests/inference/completion/inferLabeledElementTypeForLambdaInReturnInCatch.kt
 compiler/testData/diagnostics/tests/inference/completion/intersectionType.kt
 compiler/testData/diagnostics/tests/inference/completion/kt36233.kt
 compiler/testData/diagnostics/tests/inference/completion/lambdaWithVariableAndNothing.kt
