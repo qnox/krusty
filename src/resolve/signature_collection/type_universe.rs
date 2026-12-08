@@ -125,7 +125,7 @@ pub(in crate::resolve) fn source_type_universe(
     libraries: &dyn SemanticPlatform,
     diags: &mut DiagSink,
     compact_headers: Option<&crate::fir::StreamedHeaderModule>,
-    replaced_expects: &[crate::source::ReplacedExpect],
+    actualized_declarations: &[crate::fir::ActualizedDeclarationPair],
     generated_classifiers: &[GeneratedSourceClassifier],
 ) -> SourceTypeUniverse {
     let file_type_aliases = compact_headers.map_or_else(
@@ -241,7 +241,7 @@ pub(in crate::resolve) fn source_type_universe(
     let mut classifier_aliases: crate::fx_hash::HashSet<TypeName> =
         crate::fx_hash::HashSet::default();
     if let Some(headers) = compact_headers {
-        let actualized = replaced_expects
+        let actualized = actualized_declarations
             .iter()
             .map(|pair| (pair.expect, pair.actual))
             .collect::<HashMap<_, _>>();

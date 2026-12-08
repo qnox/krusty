@@ -1701,6 +1701,7 @@ where
             headers: &pass1_headers,
             local_contexts: &local_class_contexts[..inferred_end],
             replaced_expects: &replaced_expects,
+            actualized_declarations: &actualized_declarations,
         },
         platform,
         native_plugins,

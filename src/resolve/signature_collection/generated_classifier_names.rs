@@ -84,13 +84,13 @@ pub(in crate::resolve) fn plugin_source_type_universe(
 ) -> (SourceTypeUniverse, GeneratedClassifiers) {
     let compact_headers = pass_one.map(|pass| pass.headers);
     let compact_local_contexts = pass_one.map(|pass| pass.local_contexts);
-    let replaced_expects = pass_one.map_or(&[][..], |pass| pass.replaced_expects);
+    let actualized_declarations = pass_one.map_or(&[][..], |pass| pass.actualized_declarations);
     let universe = source_type_universe(
         files,
         libraries,
         diags,
         compact_headers,
-        replaced_expects,
+        actualized_declarations,
         &[],
     );
     let generated = plugin_generated_classifiers(
@@ -110,7 +110,7 @@ pub(in crate::resolve) fn plugin_source_type_universe(
         libraries,
         &mut DiagSink::new(),
         compact_headers,
-        replaced_expects,
+        actualized_declarations,
         &generated.reachable,
     );
     (universe, generated)

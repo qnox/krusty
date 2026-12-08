@@ -172,6 +172,7 @@ pub(crate) fn collect_signatures_with_cp_headers(
                 headers,
                 local_contexts: &local_contexts,
                 replaced_expects: &[],
+                actualized_declarations: &[],
             }),
             CompilationTarget::Jvm,
         )
@@ -186,6 +187,8 @@ pub(crate) struct PassOneHeaders<'a> {
     pub(crate) local_contexts: &'a [PassOneLocalClassContext],
     /// The top-level `expect` declarations an `actual` replaces for the sources that see it.
     pub(crate) replaced_expects: &'a [crate::source::ReplacedExpect],
+    /// All matched declarations, including expect classifiers retained for their common fragments.
+    pub(crate) actualized_declarations: &'a [crate::fir::ActualizedDeclarationPair],
 }
 
 /// Production compact-header entry with body-derived lexical classifier context extracted while
