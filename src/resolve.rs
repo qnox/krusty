@@ -8519,6 +8519,7 @@ impl<'a> Checker<'a> {
                         .map(|member| (member, generic_member.as_ref())),
                 );
                 let CallLambdaShaping {
+                    references: member_reference_shape,
                     module: module_lambda_shape,
                     extension: ext_lambda_shape,
                     provider: provider_member_lambda_pts,
@@ -8580,6 +8581,7 @@ impl<'a> Checker<'a> {
                             .as_ref()
                             .and_then(|module| module.postponed.as_ref())
                             .or(argument_lambda_shape),
+                        member_reference_shape.as_ref(),
                         call_fn_name.as_deref(),
                     );
                 let mut arg_tys: Vec<Ty> = self.with_lambda_mutation(allow_lambda_mutation, |c| {
@@ -8598,6 +8600,17 @@ impl<'a> Checker<'a> {
                                 c.argument_lambda_inlining.insert(a, inlined);
                             }
                             if matches!(c.file.expr(a), Expr::CallableRef { .. }) {
+                                if let Some(checked) = explicit_receiver.check_member_reference(
+                                    c,
+                                    scope,
+                                    (a, i),
+                                    explicit_receiver_postponed::MemberReferenceContext {
+                                        explicit_type_args: &member_extension_type_args,
+                                        expected_result: expected,
+                                    },
+                                ) {
+                                    return checked;
+                                }
                                 let expected = module_lambda_shape
                                     .as_ref()
                                     .and_then(|shape| shape.expected_types.get(i))
@@ -11224,68 +11237,29 @@ impl<'a> Checker<'a> {
                                             .collect::<Vec<_>>()
                                     })
                                     .unwrap_or_default();
-                                let (instantiated_expectation, collect_postponed) =
-                                    PostponedCallConstraints::enter_for_type(
-                                        self.postponed_call_site(call, a),
-                                        &mut self.postponed_call_constraints,
+                                let (checked, semantic_checked) = self
+                                    .check_postponed_reference_argument(
+                                        scope,
+                                        (call, a),
                                         &postponed_formals,
                                         expected_callable,
-                                    );
-                                let diagnostic_mark =
-                                    collect_postponed.then_some(self.diags.diags.len());
-                                let checked =
-                                    self.expr_expected(scope, a, instantiated_expectation);
-                                if let Some(mark) = diagnostic_mark {
-                                    self.postponed_diagnostics
-                                        .capture_since(a, self.diags, mark);
-                                }
-                                let mut semantic_checked = self
-                                    .expression_function_type(scope, a, checked)
-                                    .unwrap_or(checked);
-                                if collect_postponed {
-                                    let frame = self
-                                        .postponed_call_constraints
-                                        .pop()
-                                        .expect("postponed callable-reference binding frame");
-                                    semantic_checked = self.merge_postponed_function_argument(
-                                        a,
-                                        semantic_checked,
                                         &mut postponed_constraints,
-                                        frame,
                                     );
-                                    postponed_constraints.constrain_callable_reference(
-                                        &self.fed_source(),
-                                        a,
-                                        &postponed_formals,
-                                        expected_callable,
-                                        crate::types::ty_declared_at_call(
-                                            semantic_checked,
-                                            call_site,
-                                        ),
-                                    );
-                                }
                                 if let Some(generic) = sig.generic_sig.as_ref() {
                                     if let Some(declared_parameter) =
                                         generic.params.get(pi).copied().map(packed_element)
                                     {
-                                        let argument = CallArgKind::CallableReference {
-                                            nominal: checked,
-                                            function: semantic_checked,
-                                        };
-                                        let inference_actual = argument
-                                            .inference_type(&self.fed_source(), declared_parameter);
-                                        let inferred =
-                                            crate::symbol_resolver::infer_generic_bindings(
-                                                generic,
-                                                std::iter::once((pi, inference_actual)),
-                                            );
-                                        callable_reference_constraints
-                                            .extend(inferred.keys().copied());
-                                        crate::symbol_resolver::merge_generic_bindings(
-                                            generic,
-                                            explicit_type_args.as_slice(),
-                                            &mut known_generic_bindings,
-                                            inferred,
+                                        self.record_reference_argument_bindings(
+                                            (generic, pi, declared_parameter),
+                                            &explicit_type_args,
+                                            CallArgKind::CallableReference {
+                                                nominal: checked,
+                                                function: semantic_checked,
+                                            },
+                                            (
+                                                &mut known_generic_bindings,
+                                                &mut callable_reference_constraints,
+                                            ),
                                         );
                                     }
                                 }

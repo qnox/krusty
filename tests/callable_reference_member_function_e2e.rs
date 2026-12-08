@@ -133,3 +133,39 @@ fn a_java_override_of_a_kotlin_property_getter_is_an_ordinary_property_reference
     );
     assert_eq!(result.krusty_code, 0, "krusty rejected the reference");
 }
+
+#[test]
+fn a_generic_member_call_infers_the_nullable_result_of_its_mapper_reference() {
+    common::expect_box_ok_with_stdlib(
+        include_str!("box_regressions/nullableMapperMemberCall.kt"),
+        "NullableMapperMemberCall",
+    );
+}
+
+#[test]
+fn a_generic_classpath_member_uses_the_same_nullable_reference_inference() {
+    const LIBRARY: &str = r#"
+package helpers
+class Mapper {
+    fun <T> read(convert: (Int) -> T): T? = convert(0)
+}
+"#;
+    const SOURCE: &str = r#"
+import helpers.Mapper
+
+fun convert(value: Int): String? = if (value == 0) null else "value"
+
+fun context(mapper: Mapper): String? = mapper.read(::convert)
+fun inferred(mapper: Mapper) = mapper.read(::convert)
+
+fun box(): String {
+    val mapper = Mapper()
+    return if (context(mapper) == null && inferred(mapper) == null) "OK" else "unexpected value"
+}
+"#;
+    assert_eq!(
+        common::expect_box_run_against("NullableClasspathMapper", LIBRARY, SOURCE)
+            .expect("reference kotlinc is provisioned"),
+        "OK",
+    );
+}
