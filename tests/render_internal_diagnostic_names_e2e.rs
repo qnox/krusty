@@ -754,3 +754,49 @@ fun assign() {
     assert_eq!(common::compiler_errors(&result.krusty_stderr), expected);
     assert!(result.krusty_stdout.is_empty());
 }
+
+#[test]
+fn nothing_to_inline_uses_resolved_parameters_and_the_written_modifier() {
+    let source = r#"typealias Action = (Int) -> Int
+
+inline fun trivial() = 0
+
+private
+inline /* intervening trivia */
+fun modifiers() = 0
+
+inline fun callback(value: Int, action: Action) = action(value)
+inline fun cross(crossinline action: () -> Int) = action()
+inline fun boxed(noinline action: () -> Int) = action()
+inline fun <reified T> reified(x: Any) = x is T
+inline suspend fun suspending() = 0
+inline val property: Int get() = 1
+
+class Container {
+    inline fun member() = 0
+}
+
+@Suppress("NOTHING_TO_INLINE")
+inline fun suppressed() = 0
+"#;
+    let result = common::compiler_diagnostics_with_shared_args(
+        &[("InlineWarnings.kt", source)],
+        &[common::stdlib_jar(), common::jdk_modules()],
+        &["-Xrender-internal-diagnostic-names".to_owned()],
+    );
+    let expected = [(3, 1), (6, 1), (11, 1), (17, 5)].map(|(line, column)| {
+        common::CompilerError {
+            file: "InlineWarnings.kt".to_owned(),
+            line,
+            column,
+            message: "[NOTHING_TO_INLINE] Expected performance impact from inlining is insignificant. Inlining works best for functions with parameters of function types.".to_owned(),
+        }
+    });
+    assert_eq!(result.reference_code, 0, "{}", result.reference_stderr);
+    assert_eq!(result.krusty_code, 0, "{}", result.krusty_stderr);
+    assert_eq!(
+        common::compiler_warnings(&result.reference_stderr),
+        expected
+    );
+    assert_eq!(common::compiler_warnings(&result.krusty_stderr), expected);
+}

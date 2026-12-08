@@ -547,6 +547,7 @@ impl Checker<'_> {
             } else {
                 self.check_fun_body(scope, f, stable_declaration);
             }
+            self.check_nothing_to_inline(scope, f, &parameter_types);
             self.check_inline_parameter_usages(scope, f);
             if let Some(declaration) = stable_declaration {
                 self.check_tailrec_calls(
@@ -1078,6 +1079,7 @@ impl Checker<'_> {
             } else if check_ordinary_body {
                 self.check_fun_body(scope, f, stable_declaration);
             }
+            self.check_nothing_to_inline(scope, f, &parameter_types);
             self.check_inline_parameter_usages(scope, f);
             if let Some(declaration) = stable_declaration {
                 self.check_tailrec_calls(

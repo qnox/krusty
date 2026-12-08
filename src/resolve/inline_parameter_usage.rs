@@ -22,6 +22,61 @@ struct InlinableParameter {
 }
 
 impl Checker<'_> {
+    /// Warn when a named inline function has no value or context parameter it can splice.
+    pub(super) fn check_nothing_to_inline(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        function: &FunDecl,
+        parameter_types: &[Ty],
+    ) {
+        use crate::ast::ModifierKeyword;
+        use crate::diag::names::NOTHING_TO_INLINE;
+
+        if !function.is_inline()
+            || self.signature_defaults_only
+            || function.is_suspend()
+            || !function.reified_type_params.is_empty()
+            || matches!(function.body, FunBody::None)
+            || self.suppresses_diagnostic(NOTHING_TO_INLINE.as_str())
+        {
+            return;
+        }
+        let prefixes = &self.file.declaration_prefixes;
+        let Some(prefix) = prefixes.at(function.span.lo) else {
+            return;
+        };
+        let Some((_, span)) = prefixes
+            .keywords(prefix)
+            .iter()
+            .find(|(modifier, _)| *modifier == ModifierKeyword::Inline)
+        else {
+            return;
+        };
+        if prefix.modifiers.contains(ModifierKeyword::Expect)
+            || function
+                .params
+                .iter()
+                .zip(parameter_types)
+                .any(|(parameter, &ty)| {
+                    !parameter.is_vararg
+                        && lambda_expectation::written_inline_modifier(parameter)
+                            != InlineParameterModifier::Noinline
+                        && self.is_inlinable_parameter_type(ty)
+                })
+            || function.annotations.iter().any(|annotation| {
+                self.annotation_identity_in_scope(scope, annotation)
+                    == Some(crate::types::type_name("kotlin/internal/InlineOnly"))
+            })
+        {
+            return;
+        }
+        self.diags.warning_named(
+            *span,
+            NOTHING_TO_INLINE,
+            "Expected performance impact from inlining is insignificant. Inlining works best for functions with parameters of function types.",
+        );
+    }
+
     /// Report every read of an inlinable parameter of `function` that is not an invocation or an
     /// inlined argument. `scope` is the function's parameter scope.
     pub(super) fn check_inline_parameter_usages(
