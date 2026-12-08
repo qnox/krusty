@@ -131,7 +131,7 @@ fun nullDoesNotProveTrue(receiver: Left?, value: Any?) {
         krusty::compilation_target::CompilationTarget::Jvm,
         source,
         &[common::stdlib_jar()],
-        None,
+        Some(common::jdk_modules().as_path()),
         &features,
     );
     let left = (source.find(" != false) value.left").unwrap() + " != false) value.".len()) as u32;
@@ -184,7 +184,7 @@ fun deliberatelyWidened(value: Left, compared: Any): String {
         krusty::compilation_target::CompilationTarget::Jvm,
         source,
         &[common::stdlib_jar()],
-        None,
+        Some(common::jdk_modules().as_path()),
         &features,
     );
     let left = (source.rfind("compared.left").unwrap() + "compared.".len()) as u32;
