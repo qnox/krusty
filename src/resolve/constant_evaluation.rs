@@ -459,11 +459,10 @@ impl<'a> Evaluator<'a> {
     }
 
     fn invokes_function_value(&self, expression: ExprId) -> bool {
-        self.selected_role(expression) == Some(SemanticCallRole::KotlinFunctionInvoke)
-            || matches!(
-                self.context.expr_lowers.get(&expression),
-                Some(ExprLowering::Invoke { .. } | ExprLowering::ReceiverFnInvoke { .. })
-            )
+        matches!(
+            self.context.expr_lowers.get(&expression),
+            Some(ExprLowering::Invoke { .. } | ExprLowering::ReceiverFnInvoke { .. })
+        )
     }
 
     /// The string operation kotlinc's evaluator knows by name that the call at `expression`
