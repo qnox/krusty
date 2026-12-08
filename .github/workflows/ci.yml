@@ -127,10 +127,10 @@ jobs:
           KRUSTY_UNPIPELINED_CRATES: krusty
         run: |
           set -euo pipefail
-          cargo build --profile gate -p krusty-cli
+          cargo build --profile gate -p krusty-cli --features krusty/trace
           cp target/gate/krusty compiler-bin
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: contextual-bound-cli
+          name: contextual-inline-trace-cli
           path: compiler-bin
           if-no-files-found: error

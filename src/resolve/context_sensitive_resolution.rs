@@ -263,10 +263,21 @@ impl Checker<'_> {
         {
             return None;
         }
-        let expected = self.context_sensitive_expected_type(scope, expected?)?;
+        let input = expected;
+        let expected = expected.and_then(|ty| self.context_sensitive_expected_type(scope, ty));
+        crate::trace_compiler!(
+            "name_type",
+            "contextual expression={expression:?} name={name} input={input:?} expected={expected:?}",
+        );
+        let expected = expected?;
         let owner = expected.obj_internal()?;
 
         let is_enum_entry = self.classifier_has_enum_entry(owner, name);
+        crate::trace_compiler!(
+            "name_type",
+            "contextual member owner={owner:?} name={name} enum_entry={is_enum_entry} classifier={:?}",
+            self.resolver().classifier(owner).as_ref().map(|class| &class.enum_entries),
+        );
         if is_enum_entry {
             self.record_enum_entry(expression, owner, name);
             return Some(Ty::obj_name(owner));
