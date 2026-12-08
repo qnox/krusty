@@ -147,8 +147,10 @@ fn names_in_function_expressions_report_the_reference_diagnostics() {
 }
 
 #[test]
-fn return_from_inferred_expression_body_through_inline_lambda() {
+fn returns_from_inferred_expression_bodies_match_kotlinc() {
     let source = r#"
+fun direct(b: Boolean) = if (b) return 1 else 2
+fun directLabel(b: Boolean) = if (b) return@directLabel 1 else 2
 fun nonLocal(b: Boolean) = run {
     if (b) return 1
     2
@@ -171,12 +173,9 @@ fun declared(b: Boolean): Int = run {
         &[common::stdlib_jar()],
         &["-Xrender-internal-diagnostic-names".into()],
     );
-    let reports = if result.reference_code == 0 {
-        common::compiler_warnings(&result.reference_stderr)
-    } else {
-        common::compiler_errors(&result.reference_stderr)
-    };
-    assert_eq!(reports.len(), 2);
+    let errors = common::compiler_errors(&result.reference_stderr);
+    let warnings = common::compiler_warnings(&result.reference_stderr);
+    assert_eq!(errors.len() + warnings.len(), 4);
     assert_eq!(result.krusty_code, result.reference_code);
-    result.assert_identical_stderr("non-local returns from an inferred expression body");
+    result.assert_identical_stderr("returns from inferred expression bodies");
 }
