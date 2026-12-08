@@ -497,15 +497,14 @@ impl FileLowering<'_> {
                     })?;
                 let key = model::function_key(self.ir, owner, function);
                 // The erased entry checks each argument against the override's own parameter, as
-                // kotlinc's bridge casts it, wherever the two types differ.
+                // kotlinc's bridge casts it, wherever the two erase differently.
                 let checks: Vec<Option<Ty>> = edge
                     .declared_parameters
                     .iter()
                     .zip(&edge.implementation_parameters)
                     .map(|(&declared, &implementation)| {
                         self.ir
-                            .override_entry_test(function, implementation)
-                            .filter(|tested| tested.non_null() != declared.non_null())
+                            .override_bridge_check(function, declared, implementation)
                     })
                     .collect();
                 let carried_alike =
