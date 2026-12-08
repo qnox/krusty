@@ -5178,7 +5178,6 @@ compiler/testData/diagnostics/tests/suspendConversion/implicitInvoke.kt
 compiler/testData/diagnostics/tests/suspendConversion/overloadResolutionBySuspendModifier.kt
 compiler/testData/diagnostics/tests/suspendConversion/suspendAnonymousAsNonSuspend.kt
 compiler/testData/diagnostics/tests/suspendConversion/suspendCallFromAnonymousSuspend.kt
-compiler/testData/diagnostics/tests/suspendConversion/suspendVsNonSuspendGeneric.kt
 compiler/testData/diagnostics/tests/synchronizedOnJavaValueBasedWarning.kt
 compiler/testData/diagnostics/tests/syntax/complicatedLTGT.kt
 compiler/testData/diagnostics/tests/syntax/forInStringWithIndexNameBasedDestructuringFullForm.kt
