@@ -1175,35 +1175,22 @@ impl FileRecorder<'_, '_, '_> {
             });
         // An override whose parameter erases differently from the member's is entered through a
         // bridge that checks the argument, as kotlinc's casts it: a foreign argument throws
-        // `ClassCastException` instead of reaching the narrower body. A collection's special
-        // bridge answers one neutrally instead.
+        // `ClassCastException` instead of reaching the narrower body.
         let checked = edge
             .implementation_function
             .or_else(|| {
                 implementation
                     .and_then(|callable| ir.checked_callable_functions.get(&callable).copied())
             })
-            .filter(|&function| {
-                !special_bridge
-                    && !edge.suspend
-                    && edge
-                        .declared_parameters
-                        .iter()
-                        .zip(&edge.implementation_parameters)
-                        .any(|(&declared, &implementation)| {
-                            ir.override_bridge_check(
-                                self.recording.classifiers,
-                                function,
-                                declared,
-                                implementation,
-                            )
-                            .is_some()
-                        })
-            });
-        if let Some(target) = checked {
+            .map(|function| {
+                let checks = ir.override_bridge_checks(self.recording.classifiers, edge, function);
+                (function, checks)
+            })
+            .filter(|(_, checks)| checks.iter().any(Option::is_some));
+        if let Some((target, checks)) = checked {
             let member = BridgedMember::CheckedDependencyMethod {
                 parameters: declaration.0.into(),
-                implemented: edge.implementation_parameters.as_slice().into(),
+                checks: checks.into(),
                 result: declaration.1,
                 target_slot: slot,
                 target,

@@ -65,25 +65,46 @@ impl IrFile {
         })
     }
 
-    /// The type a bridge entering `function` checks an argument against, where the member the
-    /// bridge implements declares the operand as `declared` and `function` takes it as
-    /// `implementation`: kotlinc's bridge casts there only when the two erase differently. Two
-    /// types of one classifier erase alike whatever their arguments (`Result<T>` and
-    /// `Result<Int>` of `Continuation.resumeWith`).
-    pub fn override_bridge_check(
+    /// The type a bridge entering `function`, which implements the member `edge` overrides,
+    /// checks each argument against, in the member's parameter order. kotlinc's bridge casts an
+    /// argument only where the member declares the operand as a type that erases differently
+    /// from the override's own parameter. Two types of one classifier erase alike whatever their
+    /// arguments (`Result<T>` and `Result<Int>` of `Continuation.resumeWith`). A collection
+    /// member's special bridge tests no argument by a cast: it answers a foreign one with its
+    /// neutral result instead of throwing.
+    pub fn override_bridge_checks(
         &self,
         classifiers: &dyn crate::backend::BackendClassifierSource,
+        edge: &super::IrFunctionOverride,
         function: FunId,
-        declared: Ty,
-        implementation: Ty,
-    ) -> Option<Ty> {
-        self.override_entry_test(classifiers, function, implementation)
-            .filter(
-                |tested| match (tested.nominal_classifier(), declared.nominal_classifier()) {
-                    (Some(tested), Some(declared)) => tested != declared,
-                    _ => tested.non_null() != declared.non_null(),
-                },
-            )
+    ) -> Vec<Option<Ty>> {
+        let special_bridge = edge.collection_barrier.is_some()
+            || classifiers
+                .classifier(edge.overridden_owner)
+                .and_then(|fact| fact.role)
+                .is_some_and(|role| {
+                    matches!(
+                        role,
+                        crate::types::ClassifierRole::MappedCollection(collection)
+                            if collection.has_special_bridge(&edge.name)
+                    )
+                });
+        edge.declared_parameters
+            .iter()
+            .zip(&edge.implementation_parameters)
+            .map(|(&declared, &implementation)| {
+                if special_bridge {
+                    return None;
+                }
+                self.override_entry_test(classifiers, function, implementation)
+                    .filter(|tested| {
+                        match (tested.nominal_classifier(), declared.nominal_classifier()) {
+                            (Some(tested), Some(declared)) => tested != declared,
+                            _ => tested.non_null() != declared.non_null(),
+                        }
+                    })
+            })
+            .collect()
     }
 
     pub fn function_bridge_parameters(&self, adapter: FunId) -> &[Option<Ty>] {

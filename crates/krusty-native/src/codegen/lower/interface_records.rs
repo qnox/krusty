@@ -592,23 +592,9 @@ impl FileLowering<'_> {
                 let key = model::function_key(self.ir, owner, function);
                 // The erased entry checks each argument against the override's own parameter, as
                 // kotlinc's bridge casts it, wherever the two erase differently.
-                let checks: Vec<Option<Ty>> = edge
-                    .declared_parameters
-                    .iter()
-                    .zip(&edge.implementation_parameters)
-                    .map(|(&declared, &implementation)| {
-                        self.ir
-                            .override_bridge_check(
-                                self.classifiers,
-                                function,
-                                declared,
-                                implementation,
-                            )
-                            // A collection's special bridge answers a foreign argument with its
-                            // neutral result instead of throwing.
-                            .filter(|_| edge.collection_barrier.is_none())
-                    })
-                    .collect();
+                let checks = self
+                    .ir
+                    .override_bridge_checks(self.classifiers, edge, function);
                 let carried_alike =
                     representation_alike && checks.iter().all(|check| check.is_none());
                 // A final member a base class emits from its body holds no slot: its function
