@@ -112,8 +112,7 @@ impl ConstantEvaluation {
             ir.folds_nan_results(),
             ir.folds_nan_operands(),
             !ir.string_length_at_run_time,
-            ir.reference
-                .has(crate::kotlin_version::Quirk::CharCodeOfConstantIsFolded),
+            ir.folds_inlined_conversions(),
         )
     }
 
