@@ -50,27 +50,15 @@ impl ProductionSignatureDiagnostic {
         declaration: crate::fir::DeclarationId,
         file: u32,
         span: Span,
-        message: String,
-        identity: crate::diag::DiagnosticIdentity,
+        finding: impl Into<crate::diag::Finding>,
+        identity: Option<crate::diag::DiagnosticIdentity>,
     ) -> Self {
+        let crate::diag::Finding { name, message } = finding.into();
         Self {
-            identity: Some(identity),
+            name,
+            identity,
             unconditional: true,
             ..Self::conditional(declaration, file, span, message)
-        }
-    }
-
-    pub(super) fn required_named(
-        declaration: crate::fir::DeclarationId,
-        file: u32,
-        span: Span,
-        name: crate::diag::DiagnosticName,
-        message: &str,
-    ) -> Self {
-        Self {
-            name: Some(name),
-            unconditional: true,
-            ..Self::conditional(declaration, file, span, message.to_owned())
         }
     }
 

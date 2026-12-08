@@ -266,12 +266,15 @@ pub(super) fn compact_classifier_parents(
     let source = CompositeSource::new(vec![&module, libraries]);
     if let Some(span) = crate::symbol_resolver::mixed_function_supertype_span(&source, written) {
         semantics.diagnostics.borrow_mut().push(
-            super::ProductionSignatureDiagnostic::required_named(
+            super::ProductionSignatureDiagnostic::unconditional(
                 scope.owner,
                 scope.source.raw(),
                 span,
-                crate::diag::names::MIXING_SUSPEND_AND_NON_SUSPEND_SUPERTYPES,
-                "Mixing suspend and non-suspend supertypes is not allowed.",
+                crate::diag::NamedMessage {
+                    name: crate::diag::names::MIXING_SUSPEND_AND_NON_SUSPEND_SUPERTYPES,
+                    message: "Mixing suspend and non-suspend supertypes is not allowed.".into(),
+                },
+                None,
             ),
         );
     }
