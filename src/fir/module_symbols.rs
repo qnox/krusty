@@ -101,7 +101,7 @@ impl StreamedModuleProjectionCacheRef<'_> {
 pub(crate) struct StreamedModuleProjectionCache {
     declaration_count: std::cell::Cell<usize>,
     classifiers: std::cell::RefCell<
-        crate::fx_hash::HashMap<TypeName, std::sync::Arc<crate::libraries::LibraryType>>,
+        crate::fx_hash::HashMap<DeclarationId, std::sync::Arc<crate::libraries::LibraryType>>,
     >,
 }
 
@@ -374,10 +374,12 @@ impl<'a> StreamedModuleSymbols<'a> {
     ) -> Option<std::sync::Arc<crate::libraries::LibraryType>> {
         let cache = self.cache.get();
         cache.prepare(self.index.declaration_count());
-        if let Some(classifier) = cache.classifiers.borrow().get(&internal) {
+        let owner = self
+            .index
+            .classifier_in_source(internal, self.source_file)?;
+        if let Some(classifier) = cache.classifiers.borrow().get(&owner) {
             return Some(classifier.clone());
         }
-        let owner = self.index.classifier_declaration(internal)?;
         let declaration_header = self.index.declaration_header(owner)?;
         // A declaration identity alone is sufficient for lexical binding, but hierarchy and member
         // projection require the complete semantic classifier header. Deferred body-local shapes
@@ -736,7 +738,7 @@ impl<'a> StreamedModuleSymbols<'a> {
         cache
             .classifiers
             .borrow_mut()
-            .insert(internal, projected.clone());
+            .insert(owner, projected.clone());
         Some(projected)
     }
 
@@ -1578,7 +1580,8 @@ impl<'a> StreamedModuleSymbols<'a> {
         owner: TypeName,
         name: &str,
     ) -> (Vec<FunctionInfo>, Vec<PropertyInfo>) {
-        let Some(owner_declaration) = self.index.classifier_declaration(owner) else {
+        let Some(owner_declaration) = self.index.classifier_in_source(owner, self.source_file)
+        else {
             return (Vec::new(), Vec::new());
         };
         let Some((companion_declaration, companion)) = self.companion_classifier(owner_declaration)
@@ -2009,9 +2012,11 @@ impl SymbolSource for StreamedModuleSymbols<'_> {
     }
 
     fn symbols(&self, namespace: SymbolNamespace, name: &str) -> std::rc::Rc<ResolvedSymbols> {
-        let ordinary_classifier = namespace
-            .existing_classifier(name)
-            .filter(|internal| self.index.classifier_declaration(*internal).is_some());
+        let ordinary_classifier = namespace.existing_classifier(name).filter(|internal| {
+            self.index
+                .classifier_in_source(*internal, self.source_file)
+                .is_some()
+        });
         let type_alias = self.type_alias_at(namespace, name);
         let stable_classifier_name = type_alias
             .as_ref()
