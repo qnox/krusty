@@ -400,7 +400,7 @@ impl Emitter<'_> {
         if !body_invokes_lambda {
             return self.inline_value_used_lambda_call(inline_call, code);
         }
-        let reason = match self.lambda_call_route(inline_call) {
+        let (reason, normalized) = match self.lambda_call_route(inline_call) {
             Ok(LambdaCallRoute::MethodInliner(callee, default_lambdas)) => {
                 return match self.inline_classpath_lambda_call(
                     inline_call,
@@ -416,14 +416,50 @@ impl Emitter<'_> {
                     }
                 };
             }
-            Ok(LambdaCallRoute::Splice(reason)) => reason,
+            Ok(LambdaCallRoute::Splice(reason, normalized)) => (reason, normalized),
             Err(reason) => {
                 self.run.set_inline_bail(reason);
                 return InlineCallOutcome::HandledWithError;
             }
         };
         krusty::trace_compiler!("splice", "literal-lambda call spliced: {reason:?}");
-        self.splice_selected_literals(inline_call, &positions, base, code)
+        let Some(node) = normalized else {
+            return self.splice_selected_literals(inline_call, &positions, None, base, code);
+        };
+        let Some(parameters) = parse_descriptor_params(&node.desc) else {
+            self.run
+                .set_inline_bail("a normalized default bridge has an invalid descriptor");
+            return InlineCallOutcome::HandledWithError;
+        };
+        let Some(args) = args.get(..parameters.len()) else {
+            self.run
+                .set_inline_bail("a normalized default bridge has too few arguments");
+            return InlineCallOutcome::HandledWithError;
+        };
+        let omitted: Vec<_> = (0..args.len())
+            .filter(|&index| {
+                self.default_bridge_supply(call_expression, inline_call.args, index)
+                    == Some(Supply::Omitted)
+            })
+            .collect();
+        let mut scratch = ClassWriter::new(&body.defining_class, "java/lang/Object");
+        let Some(body) = scratch.reassemble_inline_method(&node, body, Some(&omitted)) else {
+            self.run
+                .set_inline_bail("cannot assemble a normalized default bridge");
+            return InlineCallOutcome::HandledWithError;
+        };
+        let target = InlineStaticTarget {
+            splice_desc: &node.desc,
+            ..*inline_call.target
+        };
+        let normalized_call = ClasspathInlineCall {
+            target: &target,
+            body: &body,
+            args,
+            defaults: None,
+            ..*inline_call
+        };
+        self.splice_selected_literals(&normalized_call, &positions, Some(&omitted), base, code)
     }
 
     /// A call whose literal lambdas the callee's body uses only as values: each is passed to the
@@ -460,7 +496,7 @@ impl Emitter<'_> {
             Ok(LambdaCallRoute::MethodInliner(..)) => {
                 krusty::trace_compiler!("splice", "value-used lambda bridged: no object");
             }
-            Ok(LambdaCallRoute::Splice(reason)) => {
+            Ok(LambdaCallRoute::Splice(reason, _)) => {
                 krusty::trace_compiler!("splice", "value-used lambda bridged: {reason:?}");
             }
             Err(reason) => {
