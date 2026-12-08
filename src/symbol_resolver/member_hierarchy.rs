@@ -6,6 +6,7 @@ mod bound_inner_constructors;
 mod java_accessor_overrides;
 mod parameter_enhancement;
 mod receiver_parameter_overrides;
+pub(crate) use receiver_parameter_overrides::extension_overrides_receiver_parameter;
 mod result_enhancement;
 
 pub(crate) use bound_inner_aliases::{
@@ -58,6 +59,7 @@ pub(crate) fn override_parameter_types_match(
                 inherited == implementation
                     || resolution_subtype(source, inherited, implementation)
                         && resolution_subtype(source, implementation, inherited)
+                        && crate::assignable::parameter_faces_agree(inherited, implementation)
             })
 }
 
@@ -204,6 +206,13 @@ pub(crate) fn function_override_input_slots_match(
             inherited,
             implementation,
         )
+        || implementation.kind == FnKind::Extension
+            && receiver_parameter_overrides::extension_overrides_receiver_parameter(
+                source,
+                inherited,
+                implementation.callable.owner,
+                function_override_input_shape(implementation, &implementation.semantic_params()),
+            )
 }
 
 /// Whether `implementation` overrides `inherited` through its own override inputs

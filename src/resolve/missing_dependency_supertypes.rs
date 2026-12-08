@@ -160,22 +160,28 @@ impl Checker<'_> {
         let span = if anonymous {
             class.span
         } else {
-            match self.file.declaration_prefixes.at(class.name_span.lo) {
-                // A nameless object (`companion object`) is named by its `object` keyword.
-                Some(prefix) if prefix.classifier_keyword == Some(class.name_span) => {
-                    Span::new(prefix.declaration_start, class.span.hi)
-                }
-                Some(prefix) => Span::new(
-                    prefix
-                        .classifier_keyword
-                        .map_or(class.span.lo, |keyword| keyword.lo),
-                    class.name_span.hi,
-                ),
-                None => Span::new(class.span.lo, class.name_span.hi),
-            }
+            self.classifier_signature_span(class)
         };
         let label = self.declared_classifier_label(declaration, owner, anonymous);
         self.report_missing_supertypes(span, owner, &label, Severity::Error);
+    }
+
+    /// The signature kotlinc reports a declared classifier at: its keyword through its name
+    /// (`class Name`), or a nameless object declaration (`companion object`) whole.
+    pub(super) fn classifier_signature_span(&self, class: &ClassDecl) -> Span {
+        match self.file.declaration_prefixes.at(class.name_span.lo) {
+            // A nameless object (`companion object`) is named by its `object` keyword.
+            Some(prefix) if prefix.classifier_keyword == Some(class.name_span) => {
+                Span::new(prefix.declaration_start, class.span.hi)
+            }
+            Some(prefix) => Span::new(
+                prefix
+                    .classifier_keyword
+                    .map_or(class.span.lo, |keyword| keyword.lo),
+                class.name_span.hi,
+            ),
+            None => Span::new(class.span.lo, class.name_span.hi),
+        }
     }
 
     /// kotlinc's `ClassId.asSingleFqName` of a declared classifier: a local classifier is
