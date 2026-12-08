@@ -1231,7 +1231,12 @@ fn emit_inherited_collection_bridge(
     );
 }
 
-fn adapt_inherited_result(cw: &mut ClassWriter, code: &mut CodeBuilder, source: Ty, target: Ty) {
+pub(super) fn adapt_inherited_result(
+    cw: &mut ClassWriter,
+    code: &mut CodeBuilder,
+    source: Ty,
+    target: Ty,
+) {
     if source == target {
         return;
     }

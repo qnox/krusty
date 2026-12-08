@@ -46,26 +46,33 @@ class C {
 /// Compile `src`, saved as `<stem>.kt`, with kotlinc 2.5.0 and with krusty under that release's
 /// language settings, and assert each of `classes` is byte-identical.
 fn assert_classes_identical_on_2_5(stem: &str, src: &str, classes: &[&str]) {
+    assert_source_set_classes_identical_on_2_5(&[(&format!("{stem}.kt"), src)], classes);
+}
+
+fn assert_source_set_classes_identical_on_2_5(sources: &[(&str, &str)], classes: &[&str]) {
     let release = krusty::kotlin_version::KotlinVersion::V2_5_0;
     let name = release.to_string();
     let work = common::scratch_dir().expect("allocate a scratch directory");
     let reference = work.join("kotlinc");
-    let source = work.join(format!("{stem}.kt"));
-    std::fs::write(&source, src).expect("write the fixture");
+    let mut args = Vec::new();
+    for &(file, source) in sources {
+        let path = work.join(file);
+        std::fs::write(&path, source).expect("write the fixture");
+        args.push(path.to_string_lossy().into_owned());
+    }
     let stdlib = common::kotlinc_server::kotlinc_lib_for_release(&name)
         .unwrap_or_else(|| panic!("kotlinc {name}"))
         .join("kotlin-stdlib.jar");
-    let args = vec![
-        source.to_string_lossy().into_owned(),
+    args.extend([
         "-no-stdlib".to_string(),
         "-cp".to_string(),
         stdlib.to_string_lossy().into_owned(),
         "-d".to_string(),
         reference.to_string_lossy().into_owned(),
-    ];
+    ]);
     let (code, stderr) = common::kotlinc_server::kotlinc_compile_for_release(&name, &args)
         .unwrap_or_else(|| panic!("kotlinc {name}"));
-    assert_eq!(code, 0, "{stem}: kotlinc {name}: {stderr}");
+    assert_eq!(code, 0, "{classes:?}: kotlinc {name}: {stderr}");
     let settings = krusty::language_settings::LanguageSettings::for_release(
         release,
         krusty::language_version::LanguageVersion::default_for(release),
@@ -74,14 +81,14 @@ fn assert_classes_identical_on_2_5(stem: &str, src: &str, classes: &[&str]) {
     )
     .expect("release settings");
     let ours = common::source_set_compile::compile(
-        &[(&format!("{stem}.kt"), src)],
+        sources,
         std::slice::from_ref(&stdlib),
         Some(common::jdk_modules().as_path()),
         None,
         Some(settings.language_version.metadata_version()),
         &settings,
     )
-    .unwrap_or_else(|| panic!("{stem}: krusty compiles under {name}"));
+    .unwrap_or_else(|| panic!("{classes:?}: krusty compiles under {name}"));
     let mut differences = Vec::new();
     for class in classes {
         let expected = std::fs::read(reference.join(format!("{class}.class")))
@@ -113,6 +120,42 @@ fun versioned(@IntroducedAt("1") a: Int = later, @IntroducedAt("2") later: Int =
 "#;
     let args = ["-Xrender-internal-diagnostic-names".into()];
     common::assert_error_blocks_match_kotlinc(&[("DefaultParameterReads.kt", source)], &args);
+}
+
+#[test]
+fn versioned_overrides_forward_to_the_inherited_default_provider() {
+    let parents = r#"package p
+open class Base {
+    open fun render(prefix: String = "O", suffix: String = "K"): String = prefix + suffix
+}
+interface Renderer {
+    fun render(prefix: String = "O", suffix: String = "K"): String
+}
+"#;
+    let overrides = r#"class Child : Base() {
+    override fun render(prefix: String, @IntroducedAt("1") suffix: String): String = prefix + suffix
+}
+class InterfaceChild : Renderer {
+    override fun render(prefix: String, @IntroducedAt("1") suffix: String): String = prefix + suffix
+}
+"#;
+    let opt_in = "@file:OptIn(ExperimentalVersionOverloading::class)\n";
+    let classes = &["p/Child", "p/InterfaceChild"];
+    assert_classes_identical_on_2_5(
+        "InheritedVersionWrappers",
+        &format!("{opt_in}{parents}{overrides}"),
+        classes,
+    );
+    assert_source_set_classes_identical_on_2_5(
+        &[
+            ("ParentDefaults.kt", parents),
+            (
+                "InheritedVersionWrappers.kt",
+                &format!("{opt_in}package p\n{overrides}"),
+            ),
+        ],
+        classes,
+    );
 }
 
 #[test]
