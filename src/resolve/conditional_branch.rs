@@ -583,38 +583,27 @@ impl Checker<'_> {
             return;
         }
         let branch = branch_value_expression(self.file, branch);
-        self.report_unbound_non_result_type_parameters(branch);
-        let Some(signature) = self
+        let result_formal = self
             .unbound_call_result_signature(branch)
-            .map(std::borrow::Cow::into_owned)
-        else {
-            return;
-        };
-        let actual = self.expr_types[branch.0 as usize];
-        let symbolic = !Self::type_is_lexically_fixed(scope, actual);
-        let Some(formal) = signature
-            .formals
-            .iter()
-            .enumerate()
-            .find(|(index, formal)| {
-                let formal = std::slice::from_ref(*formal);
-                if crate::types::ty_mentions_param(actual, formal) {
-                    symbolic
-                } else {
-                    crate::types::ty_mentions_param(signature.ret, formal)
-                        && self.recorded_solution_is_absent(branch, *index, &formal[0])
-                }
-            })
-            .map(|(_, formal)| formal)
-        else {
-            return;
-        };
-        self.diags.report_error(
-            self.call_callee_name_span(branch),
-            crate::diagnostic_wording::cannot_infer_parameter_type(
-                crate::types::type_parameter_source_name(formal),
-            ),
-        );
+            .and_then(|signature| {
+                let actual = self.expr_types[branch.0 as usize];
+                let symbolic = !Self::type_is_lexically_fixed(scope, actual);
+                signature
+                    .formals
+                    .iter()
+                    .copied()
+                    .enumerate()
+                    .find(|(index, formal)| {
+                        let formal = std::slice::from_ref(formal);
+                        if crate::types::ty_mentions_param(actual, formal) {
+                            symbolic
+                        } else {
+                            crate::types::ty_mentions_param(signature.ret, formal)
+                                && self.recorded_solution_is_absent(branch, *index, &formal[0])
+                        }
+                    })
+            });
+        self.report_ordered_open_call_formals(branch, result_formal, true);
     }
 
     /// The outer expectation that fixes each branch's own generic result, so a sibling branch
