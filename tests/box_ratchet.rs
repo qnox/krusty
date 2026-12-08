@@ -44,6 +44,8 @@ pub enum Outcome {
     Pass,
     Fail,
     NotApplicable,
+    /// The pinned corpus explicitly excludes this program from the lane.
+    SourceExcluded,
 }
 
 impl Outcome {
@@ -51,7 +53,7 @@ impl Outcome {
         match self {
             Self::Pass => "pass",
             Self::Fail => "fail",
-            Self::NotApplicable => "not-applicable",
+            Self::NotApplicable | Self::SourceExcluded => "not-applicable",
         }
     }
 }
@@ -235,11 +237,8 @@ pub fn write(
         .filter(|(_, outcome)| **outcome == Outcome::Fail)
         .map(|(path, _)| path.clone())
         .collect();
-    let not_applicable = outcomes
-        .iter()
-        .filter(|(_, outcome)| **outcome == Outcome::NotApplicable)
-        .map(|(path, _)| path.clone())
-        .collect();
+    let existing = load_path(&not_applicable_path(platform, version), false);
+    let not_applicable = recorded_exclusions(&existing, outcomes);
     record(
         FAILURES,
         platform.name(),
@@ -254,6 +253,22 @@ pub fn write(
         &not_applicable,
         &render_not_applicable(platform, version, &not_applicable),
     )
+}
+
+/// Preserve an existing inventory row when the pinned source still excludes that case.
+pub fn recorded_exclusions(
+    existing: &BTreeSet<String>,
+    outcomes: &BTreeMap<String, Outcome>,
+) -> BTreeSet<String> {
+    outcomes
+        .iter()
+        .filter(|(path, outcome)| match outcome {
+            Outcome::NotApplicable => true,
+            Outcome::SourceExcluded => existing.contains(*path),
+            Outcome::Pass | Outcome::Fail => false,
+        })
+        .map(|(path, _)| path.clone())
+        .collect()
 }
 
 pub fn write_not_applicable(
@@ -382,16 +397,20 @@ pub fn compare(
     corpus: &BTreeSet<String>,
 ) -> Mismatches {
     let mut mismatches = Mismatches::default();
-    for (path, actual) in outcomes {
+    for (path, &actual) in outcomes {
         let expected_outcome = if expected.failures.contains(path) {
             Outcome::Fail
-        } else if expected.not_applicable.contains(path) {
+        } else if expected.not_applicable.contains(path) || actual == Outcome::SourceExcluded {
             Outcome::NotApplicable
         } else {
             Outcome::Pass
         };
-        if *actual != expected_outcome {
-            if *actual == Outcome::Fail {
+        let observed = match actual {
+            Outcome::SourceExcluded => Outcome::NotApplicable,
+            other => other,
+        };
+        if observed != expected_outcome {
+            if observed == Outcome::Fail {
                 mismatches.unexpected_failures.insert(path.clone());
             }
             mismatches.outcome_changes.push(format!(
@@ -467,6 +486,34 @@ mod tests {
                 "na-to-pass.kt: expected not-applicable, got pass",
                 "pass-to-fail.kt: expected pass, got fail",
                 "pass-to-na.kt: expected pass, got not-applicable",
+            ]
+        );
+    }
+
+    #[test]
+    fn corpus_source_exclusions_do_not_require_outcome_entries() {
+        let expected = Baseline {
+            failures: set(&["old-failure.kt"]),
+            not_applicable: set(&["old-exclusion.kt", "now-applicable.kt"]),
+        };
+        let outcomes = BTreeMap::from([
+            ("new-target-exclusion.kt".into(), Outcome::SourceExcluded),
+            ("old-exclusion.kt".into(), Outcome::SourceExcluded),
+            ("old-failure.kt".into(), Outcome::SourceExcluded),
+            ("now-applicable.kt".into(), Outcome::Pass),
+            ("harness-exclusion.kt".into(), Outcome::NotApplicable),
+        ]);
+        let corpus = outcomes.keys().cloned().collect();
+        assert_eq!(
+            recorded_exclusions(&expected.not_applicable, &outcomes),
+            set(&["old-exclusion.kt", "harness-exclusion.kt"])
+        );
+        assert_eq!(
+            compare(&expected, &outcomes, &corpus).outcome_changes,
+            [
+                "harness-exclusion.kt: expected pass, got not-applicable",
+                "now-applicable.kt: expected not-applicable, got pass",
+                "old-failure.kt: expected fail, got not-applicable",
             ]
         );
     }
