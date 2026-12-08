@@ -3,6 +3,8 @@
 
 use crate::fir::DeclarationFlags;
 use crate::fx_hash::{HashMap, HashSet};
+use crate::module_symbols::ModuleSymbols;
+use crate::symbol_source::CompositeSource;
 
 use super::{semantic_type_with_classifier_captures, ProductionSignatureSemantics};
 use crate::resolve::ClassSig;
@@ -254,8 +256,25 @@ pub(super) fn compact_classifier_parents(
         .copied()
         .zip(resolved_source_supertypes.iter().copied())
         .chain(base.zip(explicit_base))
-        .filter(|&(_, parent)| retained_parent(parent));
-    check_function_supertype_kinds(semantics, scope, written);
+        .filter(|&(_, parent)| retained_parent(parent))
+        .map(|(syntax, parent)| (headers.syntax.ty(syntax).map(|ty| ty.span), parent));
+    let table = semantics.table;
+    let module = ModuleSymbols::for_file(table, scope.source.raw());
+    let libraries = table
+        .source_fragments
+        .libraries(scope.source.raw(), table.libraries.as_ref());
+    let source = CompositeSource::new(vec![&module, libraries]);
+    if let Some(span) = crate::symbol_resolver::mixed_function_supertype_span(&source, written) {
+        semantics.diagnostics.borrow_mut().push(
+            super::ProductionSignatureDiagnostic::required_named(
+                scope.owner,
+                scope.source.raw(),
+                span,
+                crate::diag::names::MIXING_SUSPEND_AND_NON_SUSPEND_SUPERTYPES,
+                "Mixing suspend and non-suspend supertypes is not allowed.",
+            ),
+        );
+    }
     let superclass = written_superclass.or_else(|| {
         let owner = classifier.super_internal?;
         let implicit = semantic_type_with_classifier_captures(
@@ -305,61 +324,4 @@ pub(super) fn compact_classifier_parents(
         source_supertypes: resolved_source_supertypes,
         declared,
     })
-}
-
-/// A classifier must inherit only one suspension kind, even when it acquires a function type
-/// through a nominal superclass, an interface, or an expanded type alias.
-fn check_function_supertype_kinds(
-    semantics: &ProductionSignatureSemantics<'_>,
-    scope: crate::fir::SignatureScope,
-    parents: impl Iterator<Item = (crate::fir::HeaderTypeId, Ty)>,
-) {
-    use crate::libraries::function_classifiers::{classifier, supertype_classifier};
-    use crate::module_symbols::ModuleSymbols;
-    use crate::symbol_source::{CompositeSource, SymbolSource};
-
-    let table = semantics.table;
-    let module = ModuleSymbols::for_file(table, scope.source.raw());
-    let libraries = table
-        .source_fragments
-        .libraries(scope.source.raw(), table.libraries.as_ref());
-    let source = CompositeSource::new(vec![
-        &module as &dyn SymbolSource,
-        libraries as &dyn SymbolSource,
-    ]);
-    let mut kinds = [false; 2];
-    let mut span: Option<crate::diag::Span> = None;
-    for (syntax, parent) in parents {
-        let mut contributes = false;
-        for (identity, _, _) in crate::symbol_resolver::applied_hierarchy(
-            &source,
-            supertype_classifier(parent.non_null()),
-        ) {
-            if let Some(function) = classifier(identity) {
-                kinds[usize::from(function.is_suspend())] = true;
-                contributes = true;
-            }
-        }
-        if contributes {
-            if let Some(parent) = semantics.headers.syntax.ty(syntax) {
-                span = Some(span.map_or(parent.span, |earlier| {
-                    crate::diag::Span::new(
-                        earlier.lo.min(parent.span.lo),
-                        earlier.hi.max(parent.span.hi),
-                    )
-                }));
-            }
-        }
-    }
-    if let Some(span) = span.filter(|_| kinds == [true, true]) {
-        semantics.diagnostics.borrow_mut().push(
-            super::ProductionSignatureDiagnostic::required_named(
-                scope.owner,
-                scope.source.raw(),
-                span,
-                crate::diag::names::MIXING_SUSPEND_AND_NON_SUSPEND_SUPERTYPES,
-                "Mixing suspend and non-suspend supertypes is not allowed.",
-            ),
-        );
-    }
 }
