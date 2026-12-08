@@ -31282,39 +31282,6 @@ impl<'a> Checker<'a> {
         out
     }
 
-    /// What `lhs == rhs` proves where it holds, shared by an `==` condition and a `when` subject
-    /// compared with an arm's value. `x == v` holds only when `x` equals a value that cannot be
-    /// null, so `x` is non-null where the equality is known; for a safe-call chain (`x?.p == v`)
-    /// that proves every `?.` receiver non-null.
-    pub(super) fn equality_holds_narrowings(
-        &self,
-        scope: &CheckerScope<'_>,
-        lhs: ExprId,
-        rhs: ExprId,
-        out: &mut Vec<(NarrowPath, Ty)>,
-        declined: &mut Vec<(String, Ty)>,
-    ) {
-        let never_null = |expression: ExprId| {
-            self.expr_types
-                .get(expression.0 as usize)
-                .is_some_and(|ty| {
-                    !ty.mentions_error() && !ty.admits_null() && !ty.upper_bound_admits_null()
-                })
-        };
-        if never_null(rhs) {
-            self.null_check_narrowings(scope, lhs, out, declined);
-        }
-        if never_null(lhs) {
-            self.null_check_narrowings(scope, rhs, out, declined);
-        }
-        // When equality is known to hold, the compiler-known bound of the `equals` selected for
-        // the left operand proves the right operand has that classifier. The right operand's own
-        // `equals` is never selected, so it narrows nothing.
-        if let Some(narrowing) = self.equality_bound_narrowing(scope, lhs, rhs, false) {
-            out.push(narrowing);
-        }
-    }
-
     /// Bring the narrowings a condition proves into scope for a guarded region. The single
     /// application point for every site (`if`/`while` branches, `&&`/`||` right operands,
     /// early-return guards, contract statements). `declined` casts (a capturing closure mutates
