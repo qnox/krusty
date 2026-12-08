@@ -43,6 +43,11 @@ impl Emitter<'_> {
                 return;
             }
         }
+        // `invoke`'s erased `Object` slot reads a smart-cast primitive as the box it already is.
+        let args = &args
+            .iter()
+            .map(|&arg| self.smart_cast_box(arg).unwrap_or(arg))
+            .collect::<Vec<_>>();
         let n = args.len();
         let high_arity = is_high_arity_function(n as u8);
         let argument_array_type = Ty::array(Ty::nullable(Ty::obj("kotlin/Any")));

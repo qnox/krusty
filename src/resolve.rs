@@ -41847,6 +41847,7 @@ impl<'a> Checker<'a> {
                 value_required,
             };
             let subj_ty = subject.map(|s| self.expr(scope, s));
+            let platform_subject = self.nullable_platform_when_subject(scope, subject.zip(subj_ty));
             struct ArmResult {
                 body: ExprId,
                 ty: Ty,
@@ -42085,6 +42086,9 @@ impl<'a> Checker<'a> {
             }
             let result_ty = if exhaustive {
                 self.record_exhaustive_when(e, has_else, subject.is_some());
+                if !has_else {
+                    self.warn_platform_when_without_null(e, platform_subject, &arms);
+                }
                 result.unwrap_or(Ty::Unit)
             } else if value_required {
                 let span = self.span(e);
