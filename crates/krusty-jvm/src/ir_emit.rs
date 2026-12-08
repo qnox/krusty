@@ -521,6 +521,7 @@ pub(super) struct EmitEnv<'a> {
     /// on the `$DefaultImpls` holder, not on the interface, so a call that omits a defaulted argument
     /// must target the holder or it links to a method that does not exist.
     jvm_default: JvmDefaultMode,
+    module_name: &'a str,
     /// The independently selected plain-lambda and SAM-conversion strategies.
     lambda_modes: LambdaModes,
     class_lambda_methods: &'a ClassLambdaMethods,
