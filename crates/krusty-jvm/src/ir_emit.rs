@@ -4908,15 +4908,29 @@ impl<'a> Emitter<'a> {
         !self.in_default_argument || self.ir.is_inline_copy(expression)
     }
 
-    fn emit_value_expression(&mut self, e: u32, code: &mut CodeBuilder) {
-        // An expansion whose operands are in place marks its line after them, ahead of their code
-        // (`CodeBuilder::mark_in_place_call_line`); a plain local operand loads with no line.
+    /// Emit `node`; an expansion whose operands are in place marks its line after them, ahead of
+    /// their code (`CodeBuilder::mark_in_place_call_line`), used or discarded.
+    pub(super) fn emit_value_node_after_operand_marks(
+        &mut self,
+        e: u32,
+        node: &IrExpr,
+        code: &mut CodeBuilder,
+    ) {
         let in_place = crate::line_numbers::is_in_place_expansion(self.ir, e);
         let call_anchor = (
             code.line_entry_count(),
             code.bytes.len().min(usize::from(u16::MAX)) as u16,
         );
+        self.emit_value_node(e, node, code);
         if in_place {
+            if let Some(line) = self.expression_start_line(e, code) {
+                code.mark_in_place_call_line(call_anchor.0, call_anchor.1, line);
+            }
+        }
+    }
+
+    fn emit_value_expression(&mut self, e: u32, code: &mut CodeBuilder) {
+        if crate::line_numbers::is_in_place_expansion(self.ir, e) {
             self.mark_suspend_call_line(e, code);
         } else {
             self.mark_value_entry_lines(e, code);
@@ -4925,12 +4939,7 @@ impl<'a> Emitter<'a> {
         let suspension = self.machine_before(e, code);
         self.open_transformed_suspension(e, code);
         let node = self.ir.expr(e).clone();
-        self.emit_value_node(e, &node, code);
-        if in_place {
-            if let Some(line) = self.expression_start_line(e, code) {
-                code.mark_in_place_call_line(call_anchor.0, call_anchor.1, line);
-            }
-        }
+        self.emit_value_node_after_operand_marks(e, &node, code);
         self.mark_after_inlined_call(e, code);
         self.probe_intrinsic_suspension(e, code);
         self.machine_after(suspension, code);

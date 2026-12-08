@@ -21,6 +21,8 @@ fun box(a: UInt, b: UInt, values: Array<UInt>, index: Int): String {
     val compoundEnd = a..values.get(
         index
     )
+    a..b
+    3u..b
     return if (ints.first == 3u && longs.last == 5uL && ordinary.last == 5) \"OK\" else \"FAIL\"
 }
 ";
