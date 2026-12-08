@@ -648,6 +648,22 @@ pub(super) fn attach_checked_declaration_metadata(
         };
         checked.annotations =
             super::declaration_metadata::declaration_annotations(&constructor.annotations, info);
+        let parameter_annotations = constructor
+            .params
+            .iter()
+            .map(|parameter| {
+                super::declaration_metadata::value_parameter_annotations(
+                    &parameter.annotations,
+                    info,
+                )
+            })
+            .collect::<Vec<_>>();
+        if parameter_annotations
+            .iter()
+            .any(crate::ir::DeclarationAnnotations::declares_annotations)
+        {
+            checked.parameter_annotations = parameter_annotations;
+        }
     }
 
     // The superclass's slot among the declared supertypes, as resolution recorded it.
