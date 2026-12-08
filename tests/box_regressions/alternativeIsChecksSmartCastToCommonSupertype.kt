@@ -6,9 +6,6 @@ interface Klass : Member
 
 class Content {
     val members = mutableListOf<Member>()
-    operator fun plusAssign(member: Member) {
-        members.add(member)
-    }
 }
 
 class FunctionDeclaration : Callable
@@ -16,7 +13,7 @@ class AliasDeclaration : Alias
 
 fun collect(declaration: Declaration, content: Content) {
     when (declaration) {
-        is Callable, is Alias -> content += declaration
+        is Callable, is Alias -> content.members += declaration
         else -> {}
     }
 }
@@ -29,7 +26,7 @@ fun viaNegatedAnd(declaration: Declaration, members: MutableList<Member>) {
     if (!(declaration !is Callable && declaration !is Alias)) {
         members.add(declaration)
     } else {
-        members.add(FunctionDeclaration())
+        members.clear()
     }
 }
 
