@@ -616,7 +616,7 @@ pub(crate) enum ConstructorSlotOwner {
 pub(crate) struct ConstructorVersionSlot {
     pub(crate) owner: ConstructorSlotOwner,
     pub(crate) kept: Vec<usize>,
-    pub(crate) renders_defaults: bool,
+    pub(crate) kind: ConstructorSlotKind,
 }
 
 pub(crate) struct ConstructorVersionClash {
@@ -625,7 +625,7 @@ pub(crate) struct ConstructorVersionClash {
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
-enum ConstructorSlotKind {
+pub(crate) enum ConstructorSlotKind {
     Declared,
     JvmOverload,
     Versioned,
@@ -644,7 +644,7 @@ impl ConstructorSlots<'_> {
     fn collect(
         self,
         owner_prefix: &OwnerConstructorPrefix,
-        slots: &mut Vec<(String, ConstructorSlotKind, ConstructorVersionSlot)>,
+        slots: &mut Vec<(String, ConstructorVersionSlot)>,
     ) {
         let mut push = |kind, kept: Vec<usize>| {
             let parameters = owner_prefix
@@ -656,11 +656,10 @@ impl ConstructorSlots<'_> {
                 .collect::<Vec<_>>();
             slots.push((
                 method_descriptor(&parameters, Ty::Unit),
-                kind,
                 ConstructorVersionSlot {
                     owner: self.owner,
                     kept,
-                    renders_defaults: kind != ConstructorSlotKind::JvmOverload,
+                    kind,
                 },
             ));
         };
@@ -743,13 +742,13 @@ pub(crate) fn constructor_version_clashes(
 
     // The version wrappers lead the candidate list in the clash diagnostic, before the
     // declared constructors and JVM overloads that take the same physical slot.
-    slots.sort_by_key(|(_, kind, _)| *kind != ConstructorSlotKind::Versioned);
+    slots.sort_by_key(|(_, slot)| slot.kind != ConstructorSlotKind::Versioned);
     let mut clashes = Vec::<ConstructorVersionClash>::new();
     let mut indices = krusty::fx_hash::HashMap::<String, usize>::default();
-    for (descriptor, kind, slot) in slots {
+    for (descriptor, slot) in slots {
         if let Some(&index) = indices.get(&descriptor) {
             clashes[index].slots.push(slot);
-        } else if kind == ConstructorSlotKind::Versioned {
+        } else if slot.kind == ConstructorSlotKind::Versioned {
             indices.insert(descriptor.clone(), clashes.len());
             clashes.push(ConstructorVersionClash {
                 descriptor,
