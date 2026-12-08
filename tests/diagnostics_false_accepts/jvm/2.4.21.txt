@@ -1053,7 +1053,6 @@ compiler/testData/diagnostics/tests/typealias/localTypeAlias.kt
 compiler/testData/diagnostics/tests/typealias/localTypeAliasConstructor.kt
 compiler/testData/diagnostics/tests/typealias/returnTypeNothingShouldBeSpecifiedExplicitly.kt
 compiler/testData/diagnostics/tests/typealias/typeAliasConstructorForProjection.kt
-compiler/testData/diagnostics/tests/typealias/typeAliasConstructorForProjectionInSupertypes.kt
 compiler/testData/diagnostics/tests/typealias/typeAliasExpansionRepeatedAnnotations.kt
 compiler/testData/diagnostics/tests/typealias/typeAliasForProjectionInSuperInterfaces.kt
 compiler/testData/diagnostics/tests/typealias/typeAliasInvisibleObject.kt

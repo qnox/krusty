@@ -3840,10 +3840,7 @@ pub(crate) fn finalized_streamed_signature_index(
         if stub.kind == DeclarationKind::Classifier
             && (flags.has(F::VALUE_KEYWORD) || flags.has(F::VALUE))
         {
-            let class = table
-                .classes
-                .values()
-                .find(|class| class.stable_declaration == Some(stub.id));
+            let class = semantics.classifier_signature(stub.id);
             // Signature collection decided the representation for the compilation target; an
             // inline value class is the one it gave an underlying field, and a rejected one is
             // neither inline nor full.
@@ -3893,10 +3890,7 @@ pub(crate) fn finalized_streamed_signature_index(
             // The class arguments of those annotations, resolved with them. Grouped by annotation
             // ordinal so the index key matches the string arguments beside it.
             if stub.kind == DeclarationKind::Classifier {
-                let class = table
-                    .classes
-                    .values()
-                    .find(|class| class.stable_declaration == Some(stub.id));
+                let class = semantics.classifier_signature(stub.id);
                 let class_arguments = class
                     .map(|class| class.annotation_class_arguments.clone())
                     .unwrap_or_default();
@@ -4268,10 +4262,7 @@ pub(crate) fn finalized_streamed_signature_index(
         {
             continue;
         }
-        let Some(classifier) = classifier_types
-            .get(&stub.id)
-            .and_then(|classifier| table.class_by_type_name(*classifier))
-        else {
+        let Some(classifier) = semantics.classifier_signature(stub.id) else {
             stop_with_failure!(stub.id);
         };
         let own = (0..classifier.type_parameters.type_params().len())
@@ -4632,10 +4623,9 @@ pub(crate) fn finalized_streamed_signature_index(
             .extend(roles);
     }
     for &declaration in &deferred_local_headers {
-        // An aggregate header may defer after all of its explicit graph roles were selected (for
-        // example, an inferred result remains unavailable). Preserve an empty role set so the
-        // spelling assembler emits Selected semantic+spelling facts for those graph-owned roles
-        // instead of a Complete record that assumes an aggregate signature exists.
+        // An aggregate header can defer even after every explicit graph role was selected, such
+        // as when its inferred result is unavailable. An empty role set preserves those selected
+        // spelling facts until the aggregate signature exists.
         deferred_spelling_roles.entry(declaration).or_default();
     }
     let (
@@ -4646,6 +4636,7 @@ pub(crate) fn finalized_streamed_signature_index(
     ) = finalized_compact_declared_spellings(
         &semantics,
         &index,
+        &classifier_parents,
         &deferred_local_headers,
         &deferred_spelling_roles,
     );
