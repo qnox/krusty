@@ -34,6 +34,7 @@ impl BodyLowering<'_> {
                 declaration,
                 callable,
                 suspend,
+                operator,
                 // Read where it is used, once the borrow of `self.body` has ended: lowering the
                 // nested body needs `&mut self`, so the statement is matched a second time below.
                 tailrec: _,
@@ -45,6 +46,9 @@ impl BodyLowering<'_> {
             let (function, owner) = self.predeclare_local_function(body, *callable)?;
             if *suspend && !self.ir.suspend_funs.contains(&function) {
                 self.ir.suspend_funs.push(function);
+            }
+            if *operator {
+                self.ir.operator_fns.insert(function);
             }
             // Lifted, a local function is signed as a declared one is: its context parameters,
             // then its extension receiver, ahead of everything else.
