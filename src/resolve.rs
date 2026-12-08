@@ -7184,7 +7184,7 @@ impl<'a> Checker<'a> {
             self.postponed_diagnostics.discard(call);
         }
         if self.file.collection_literal_calls.contains(&call.0) {
-            return self.check_collection_literal(scope, call, args, span, expected);
+            return self.check_collection_literal_argument(scope, call, args, span, expected);
         }
         if let Some(declaration) = self.file.anonymous_object_classes.get(&call).copied() {
             if self.check_anonymous_constructor_body(declaration) {
