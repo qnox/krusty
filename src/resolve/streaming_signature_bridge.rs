@@ -10,6 +10,7 @@ use crate::ast::{ClassDecl, Decl, DeclId, File, FunBody, FunDecl, PropDecl, Type
 use crate::diag::Span;
 use crate::types::{Ty, TyKind, TypeName};
 
+use super::type_spellings::SelectedTypeSite;
 use super::{ClassSig, Signature, SymbolTable};
 
 mod bound_local_alias_templates;
@@ -91,7 +92,6 @@ pub(crate) use local_signatures::{
 };
 use postponed_argument_mapping::MappedTopLevelSelection;
 pub(crate) use source_contracts::{extract_source_contract_candidates, SourceContractCandidate};
-use type_resolution::SelectedTypeSite;
 
 pub(super) struct ProductionSignatureSemantics<'a> {
     pub(super) headers: &'a crate::fir::StreamedHeaderModule,

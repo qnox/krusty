@@ -596,6 +596,22 @@ pub(in crate::resolve) fn legacy_property_header(property: &PropDecl) -> Streame
     }
 }
 
+pub(in crate::resolve) fn compact_top_level_alias_ids<'a>(
+    headers: &'a crate::fir::StreamedHeaderModule,
+    stubs: impl Iterator<Item = &'a crate::fir::DeclarationStub> + 'a,
+) -> impl Iterator<Item = crate::fir::DeclarationId> + 'a {
+    stubs.filter_map(move |stub| {
+        if stub.kind != crate::fir::DeclarationKind::TypeAlias {
+            return None;
+        }
+        let anchor = headers
+            .declarations
+            .anchor(stub.id)
+            .expect("an inventoried type alias has a declaration anchor");
+        anchor.owner.is_none().then_some(stub.id)
+    })
+}
+
 /// Materialize one source's top-level alias declarations while Pass 1 still owns the temporary
 /// compact signature graph. Signature collection resolves these shapes into stable semantic alias
 /// headers; the graph and these reconstructed `TypeRef`s are destroyed before Pass 2 begins.
@@ -603,39 +619,9 @@ pub(crate) fn streamed_pass_one_file_type_aliases(
     headers: &crate::fir::StreamedHeaderModule,
     source: crate::fir::SourceFileId,
 ) -> Option<Vec<(String, Vec<String>, TypeRef)>> {
-    headers
-        .stubs
-        .iter()
-        .filter(|stub| {
-            stub.source == source
-                && stub.kind == crate::fir::DeclarationKind::TypeAlias
-                && headers
-                    .declarations
-                    .anchor(stub.id)
-                    .is_some_and(|anchor| anchor.owner.is_none())
-        })
-        .map(|stub| {
-            let name = headers.lookup_names.get(stub.lookup_name?)?.to_string();
-            let declaration = headers.syntax.declaration(stub.id)?;
-            let crate::fir::HeaderDeclarationKind::TypeAlias {
-                type_parameters,
-                target,
-                ..
-            } = declaration.kind
-            else {
-                return None;
-            };
-            let type_parameters = headers
-                .syntax
-                .type_parameters(type_parameters)
-                .iter()
-                .map(|parameter| headers.lookup_names.get(parameter.name).map(str::to_string))
-                .collect::<Option<Vec<_>>>()?;
-            let target = headers
-                .syntax
-                .transient_type_ref(target, &headers.lookup_names)?;
-            Some((name, type_parameters, target))
-        })
+    let source_stubs = headers.stubs.iter().filter(|stub| stub.source == source);
+    compact_top_level_alias_ids(headers, source_stubs)
+        .map(|declaration| streamed_type_alias_header_by_declaration(headers, declaration))
         .collect()
 }
 
