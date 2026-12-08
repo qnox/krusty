@@ -50,13 +50,11 @@ impl ProductionSignatureDiagnostic {
         declaration: crate::fir::DeclarationId,
         file: u32,
         span: Span,
-        finding: impl Into<crate::diag::Finding>,
-        identity: Option<crate::diag::DiagnosticIdentity>,
+        message: String,
+        identity: crate::diag::DiagnosticIdentity,
     ) -> Self {
-        let crate::diag::Finding { name, message } = finding.into();
         Self {
-            name,
-            identity,
+            identity: Some(identity),
             unconditional: true,
             ..Self::conditional(declaration, file, span, message)
         }
