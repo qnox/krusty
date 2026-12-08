@@ -950,6 +950,13 @@ fn nothing_leaves_incomparable_numeric_parameters_ambiguous() {
         let result =
             common::compiler_diagnostics(&[("Main.kt", source)], std::slice::from_ref(&stdlib));
         common::expect_identical_rejection(&result, name);
+        assert_eq!(
+            complete_errors(&result.krusty_stderr, true),
+            complete_errors(&result.reference_stderr, true),
+            "{name}: complete ambiguity diagnostics differ.\nkrusty:\n{}\nkotlinc:\n{}",
+            result.krusty_stderr,
+            result.reference_stderr
+        );
     }
 }
 
