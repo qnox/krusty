@@ -7,6 +7,7 @@
 
 use super::*;
 
+mod declaration_pairs;
 mod dependency_members;
 
 pub use dependency_members::{
@@ -82,6 +83,7 @@ pub struct ActualizedDeclarationPair {
 /// What one module's `expect` headers were matched with.
 #[derive(Clone, Debug, Default)]
 pub struct Actualization {
+    pub(crate) lexical_classifiers: crate::fx_hash::HashSet<DeclarationId>,
     pub pairs: Vec<ActualizedDeclarationPair>,
     /// Top-level implementations that did NOT write `actual`.
     ///
@@ -1706,25 +1708,14 @@ pub fn actualization(
             });
         }
     }
-    // Only a TOP-LEVEL implementation can be reported this way: the `actual` a member writes is
-    // recorded on the member itself, which compact headers do not carry a flag for, so a member
-    // pair says nothing about its modifier here.
-    let unmarked = pairs
-        .iter()
-        .filter(|pair| {
-            headers
-                .declarations
-                .anchor(pair.actual)
-                .is_some_and(|anchor| anchor.owner.is_none())
-                && headers
-                    .stubs
-                    .iter()
-                    .find(|stub| stub.id == pair.actual)
-                    .is_some_and(|stub| !stub.flags.has(DeclarationFlags::ACTUAL))
-        })
-        .map(|pair| pair.actual)
-        .collect::<Vec<_>>();
+    let unmarked = declaration_pairs::unmarked_actuals(headers, &pairs);
     Actualization {
+        lexical_classifiers: declaration_pairs::with_nominal_aliases(
+            headers,
+            bindings,
+            &pairs,
+            actualized_aliases.iter().map(|(name, ..)| *name),
+        ),
         pairs,
         unmarked,
         unactualized_members,
