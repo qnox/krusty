@@ -1,4 +1,5 @@
 // TARGET_BACKEND: JVM_IR
+// PLATFORM-SPECIFIC: checks the JVM CHECKCAST before KFunction.getReturnType.
 // WITH_REFLECT
 // LANGUAGE: +ContextParameters +CallableReferencesToContextual
 
