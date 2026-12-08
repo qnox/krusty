@@ -105,7 +105,6 @@ pub struct ActualizedDeclarationPair {
 /// What one module's `expect` headers were matched with.
 #[derive(Clone, Debug, Default)]
 pub struct Actualization {
-    pub(crate) lexical_classifiers: crate::fx_hash::HashSet<DeclarationId>,
     pub pairs: Vec<ActualizedDeclarationPair>,
     pub(crate) alias_callables:
         crate::fx_hash::HashMap<DeclarationId, crate::source::ActualizedAliasCallable>,
@@ -1786,17 +1785,7 @@ pub fn actualization(
         }
     }
     let unmarked = declaration_pairs::unmarked_actuals(headers, &pairs);
-    let mut lexical_classifiers = declaration_pairs::with_nominal_aliases(
-        headers,
-        bindings,
-        &pairs,
-        actualized_aliases.iter().map(|(name, ..)| *name),
-    );
-    lexical_classifiers.extend(declaration_pairs::with_inherited_actual_members(
-        headers, &pairs,
-    ));
     Actualization {
-        lexical_classifiers,
         pairs,
         alias_callables,
         unmarked,

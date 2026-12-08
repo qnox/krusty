@@ -457,7 +457,6 @@ fn actualize_headers_and_collect_inherited_defaults(
         unactualized_members,
         incompatible_members,
         incompatible_actuals,
-        lexical_classifiers,
     } = actualization;
     let matched = pairs
         .iter()
@@ -494,13 +493,6 @@ fn actualize_headers_and_collect_inherited_defaults(
                 .declarations
                 .anchor(pair.expect)
                 .is_some_and(|anchor| anchor.owner.is_none())
-                && headers.stub(pair.expect).is_some_and(|stub| {
-                    matches!(
-                        stub.kind,
-                        crate::fir::DeclarationKind::Function
-                            | crate::fir::DeclarationKind::Property
-                    ) || lexical_classifiers.contains(&pair.expect)
-                })
         })
         .filter(|pair| !aliased.contains_key(&pair.expect))
         .map(|pair| (pair.expect, pair.actual))
