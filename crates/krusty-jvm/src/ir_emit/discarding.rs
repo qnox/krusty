@@ -262,9 +262,13 @@ impl Emitter<'_> {
         if discarded_erased_invocation {
             self.erased_results.insert(expression);
         }
-        let suspension = self.machine_before(expression, code);
-        self.open_transformed_suspension(expression, code);
-        self.emit_value_node(expression, node, code);
+        let suspension =
+            self.with_deferred_in_place_call_line(expression, code, |emitter, code| {
+                let suspension = emitter.machine_before(expression, code);
+                emitter.open_transformed_suspension(expression, code);
+                emitter.emit_value_node(expression, node, code);
+                suspension
+            });
         // A discarded root that ends an inlined call forgets the caller's line like a used one.
         self.mark_after_inlined_call(expression, code);
         // `emit_value_node` normally consumes this marker at the invocation. Remove it defensively

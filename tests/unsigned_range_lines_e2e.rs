@@ -15,6 +15,7 @@ fun box(a: UInt, b: UInt, values: Array<UInt>, index: Int): String {
     val locals = a..b
     val leading = a..5u
     val trailing = 3u..b
+    a..b
     val compoundStart = values.get(
         index
     )..b

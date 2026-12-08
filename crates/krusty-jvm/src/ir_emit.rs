@@ -4908,41 +4908,6 @@ impl<'a> Emitter<'a> {
         !self.in_default_argument || self.ir.is_inline_copy(expression)
     }
 
-    fn emit_value_expression(&mut self, e: u32, code: &mut CodeBuilder) {
-        // An expansion whose operands are in place marks its line after them, ahead of their code
-        // (`CodeBuilder::mark_in_place_call_line`); a plain local operand loads with no line.
-        let in_place = crate::line_numbers::is_in_place_expansion(self.ir, e);
-        let call_anchor = (
-            code.line_entry_count(),
-            code.bytes.len().min(usize::from(u16::MAX)) as u16,
-        );
-        if in_place {
-            self.mark_suspend_call_line(e, code);
-        } else {
-            self.mark_value_entry_lines(e, code);
-        }
-        // Mark a machine-owned suspension at its post-splice location.
-        let suspension = self.machine_before(e, code);
-        self.open_transformed_suspension(e, code);
-        let node = self.ir.expr(e).clone();
-        self.emit_value_node(e, &node, code);
-        if in_place {
-            if let Some(line) = self.expression_start_line(e, code) {
-                code.mark_in_place_call_line(call_anchor.0, call_anchor.1, line);
-            }
-        }
-        self.mark_after_inlined_call(e, code);
-        self.probe_intrinsic_suspension(e, code);
-        self.machine_after(suspension, code);
-        self.close_declared_suspension(e, code);
-        if !code.is_dead() {
-            if let Some(line) = self.ir.evaluated_result_end_line(e) {
-                self.mark_expression_line(e, line, code);
-                code.nop();
-            }
-        }
-    }
-
     /// Realize `IrExpr::PropertyRead` — the one place that decides what reading a Kotlin property
     /// COMPILES to. The owner's class file names the accessor or field (via `@Metadata`'s
     /// `JvmPropertySignature`, so a `@JvmName` or value-class-mangled spelling is honoured, never guessed)

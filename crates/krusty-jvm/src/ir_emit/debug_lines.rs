@@ -68,6 +68,50 @@ pub(super) fn mark_loop_control(loop_line: Option<u32>, code: &mut CodeBuilder) 
 }
 
 impl Emitter<'_> {
+    /// An in-place expansion marks its call after emitting its operands and places the mark
+    /// ahead of their code. Value and statement emission share that anchor and ordering.
+    pub(super) fn with_deferred_in_place_call_line<T>(
+        &mut self,
+        expression: ExprId,
+        code: &mut CodeBuilder,
+        emit: impl FnOnce(&mut Self, &mut CodeBuilder) -> T,
+    ) -> T {
+        let anchor = crate::line_numbers::is_in_place_expansion(self.ir, expression).then(|| {
+            (
+                code.line_entry_count(),
+                code.bytes.len().min(usize::from(u16::MAX)) as u16,
+            )
+        });
+        let result = emit(self, code);
+        if let Some((index, pc)) = anchor {
+            if let Some(line) = self.expression_start_line(expression, code) {
+                code.mark_in_place_call_line(index, pc, line);
+            }
+        }
+        result
+    }
+
+    pub(super) fn emit_value_expression(&mut self, e: ExprId, code: &mut CodeBuilder) {
+        let suspension = self.with_deferred_in_place_call_line(e, code, |emitter, code| {
+            emitter.mark_value_entry_lines(e, code);
+            let suspension = emitter.machine_before(e, code);
+            emitter.open_transformed_suspension(e, code);
+            let node = emitter.ir.expr(e).clone();
+            emitter.emit_value_node(e, &node, code);
+            suspension
+        });
+        self.mark_after_inlined_call(e, code);
+        self.probe_intrinsic_suspension(e, code);
+        self.machine_after(suspension, code);
+        self.close_declared_suspension(e, code);
+        if !code.is_dead() {
+            if let Some(line) = self.ir.evaluated_result_end_line(e) {
+                self.mark_expression_line(e, line, code);
+                code.nop();
+            }
+        }
+    }
+
     /// Mark the line a catch-all finalizer copy's block emission marks first.
     ///
     /// A `finally` is emitted inline on the normal path and again at a handler entry, which marks
@@ -225,7 +269,7 @@ impl Emitter<'_> {
     /// [`crate::line_numbers::marks_line_at_start`] names
     /// ([`Self::mark_value_expression_start`]), the instruction that completes it otherwise.
     pub(super) fn mark_expression_start(&mut self, expression: ExprId, code: &mut CodeBuilder) {
-        // An in-place expansion marks after its operands (`emit_value_expression`), never at its
+        // An in-place expansion marks after its operands, never at its
         // start or at the invoke that ends the expanded body.
         if crate::line_numbers::is_in_place_expansion(self.ir, expression) {
             return;
