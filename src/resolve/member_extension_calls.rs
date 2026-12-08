@@ -146,6 +146,7 @@ impl Checker<'_> {
                     SelectedParameters {
                         applied: &validation_params,
                         declared: &validation_params,
+                        callback_declarations: None,
                         call_site: None,
                     },
                     &candidate.call_sig,

@@ -87,6 +87,8 @@ pub(super) struct SelectedParameters<'p> {
     pub(super) applied: &'p [Ty],
     /// The parameters as declared, before the call's own type arguments apply.
     pub(super) declared: &'p [Ty],
+    /// Declaration before receiver application, with the selected source-to-declaration slots.
+    pub(super) callback_declarations: Option<(&'p [Ty], &'p [usize])>,
     /// `applied` over the call's own variables, when selection solved the call over them: a
     /// variable it left unsolved is still the call's, distinct from any declared formal in scope.
     pub(super) call_site: Option<&'p [Ty]>,
@@ -272,6 +274,7 @@ impl Checker<'_> {
         let SelectedParameters {
             applied: params,
             declared: declared_params,
+            callback_declarations,
             call_site: call_site_params,
         } = parameters;
         let arg_names = self.file.call_arg_names.get(&call.0).map(Vec::as_slice);
@@ -446,9 +449,23 @@ impl Checker<'_> {
                 ));
                 continue;
             }
+            let callback_declaration = callback_declarations
+                .filter(|_| matches!(self.file.expr(argument), Expr::Lambda { .. }))
+                .and_then(|(declarations, indices)| {
+                    let ty = *declarations.get(*indices.get(parameter)?)?;
+                    Some(if vararg_element {
+                        ty.array_read_elem().unwrap_or(ty)
+                    } else {
+                        ty
+                    })
+                });
             self.expect_call_arg_labeled(
                 scope,
-                ParameterTypeExpectation { expected, declared },
+                ParameterTypeExpectation {
+                    expected,
+                    declared,
+                    callback_declaration,
+                },
                 argument,
                 self.captured_call_argument(
                     scope,

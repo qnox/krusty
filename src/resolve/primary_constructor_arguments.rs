@@ -201,7 +201,11 @@ impl Checker<'_> {
                             };
                             c.expect_call_arg_labeled(
                                 header_scope,
-                                ParameterTypeExpectation { expected, declared },
+                                ParameterTypeExpectation {
+                                    expected,
+                                    declared,
+                                    callback_declaration: None,
+                                },
                                 arg,
                                 actual,
                                 has_receiver,

@@ -3565,6 +3565,7 @@ struct SelectedFormal<'a> {
 struct ParameterTypeExpectation {
     expected: Ty,
     declared: Ty,
+    callback_declaration: Option<Ty>,
 }
 
 /// An extension member named on a receiver.
@@ -5032,6 +5033,7 @@ impl<'a> Checker<'a> {
                 SelectedParameters {
                     applied: &shape.params,
                     declared: &shape.params,
+                    callback_declarations: None,
                     call_site: site_params.as_deref(),
                 },
                 &shape.call_sig,
@@ -6225,6 +6227,7 @@ impl<'a> Checker<'a> {
             SelectedParameters {
                 applied: &params,
                 declared: &params,
+                callback_declarations: None,
                 call_site: None,
             },
             &cs,
@@ -6948,6 +6951,7 @@ impl<'a> Checker<'a> {
                     SelectedParameters {
                         applied: &shape.params,
                         declared: &shape.params,
+                        callback_declarations: None,
                         call_site: site_params.as_deref(),
                     },
                     &shape.call_sig,
@@ -7967,6 +7971,7 @@ impl<'a> Checker<'a> {
                                     SelectedParameters {
                                         applied: &m.params,
                                         declared: &m.params,
+                                        callback_declarations: None,
                                         call_site: None,
                                     },
                                     &m.call_sig,
@@ -8047,6 +8052,7 @@ impl<'a> Checker<'a> {
                                 SelectedParameters {
                                     applied: &member.params,
                                     declared: &member.params,
+                                    callback_declarations: None,
                                     call_site: None,
                                 },
                                 &member.call_sig,
@@ -8247,6 +8253,7 @@ impl<'a> Checker<'a> {
                                 applied: &shape.params,
                                 declared: &shape
                                     .declared_params(&selected.semantic_signature().params),
+                                callback_declarations: None,
                                 call_site: None,
                             },
                             &shape.call_sig,
@@ -28320,6 +28327,7 @@ impl<'a> Checker<'a> {
                     SelectedParameters {
                         applied: &shape.params,
                         declared: &declared_params,
+                        callback_declarations: None,
                         call_site: site_params.as_deref(),
                     },
                     &shape.call_sig,
@@ -29700,7 +29708,11 @@ impl<'a> Checker<'a> {
                 let actual = self.expr_types[argument.0 as usize];
                 self.expect_call_arg_labeled(
                     scope,
-                    ParameterTypeExpectation { expected, declared },
+                    ParameterTypeExpectation {
+                        expected,
+                        declared,
+                        callback_declaration: None,
+                    },
                     argument,
                     actual,
                     has_receiver,
@@ -29730,7 +29742,11 @@ impl<'a> Checker<'a> {
             }
             self.expect_call_arg_labeled(
                 scope,
-                ParameterTypeExpectation { expected, declared },
+                ParameterTypeExpectation {
+                    expected,
+                    declared,
+                    callback_declaration: None,
+                },
                 argument,
                 self.expr_types[argument.0 as usize],
                 false,
@@ -35660,6 +35676,7 @@ impl<'a> Checker<'a> {
             ParameterTypeExpectation {
                 expected,
                 declared: expected,
+                callback_declaration: None,
             },
             argument,
             actual,
@@ -35680,7 +35697,11 @@ impl<'a> Checker<'a> {
         lambda_has_receiver: bool,
         implicit_lambda_label: Option<&str>,
     ) {
-        let ParameterTypeExpectation { expected, declared } = parameter;
+        let ParameterTypeExpectation {
+            expected,
+            declared,
+            callback_declaration,
+        } = parameter;
         let expected = self.written_through_capture(argument, expected);
         self.record_reference_type_variable_inputs(argument, declared);
         // Some selected call paths validate their arguments directly rather than through
@@ -35757,7 +35778,10 @@ impl<'a> Checker<'a> {
             "selected argument constraint expected={expected:?} actual={actual:?} expression={argument:?}"
         );
         let callback_target = if matches!(self.file.expr(argument), Expr::Lambda { .. }) {
-            crate::symbol_resolver::callback_parameter_type(declared, expected)
+            crate::symbol_resolver::callback_parameter_type(
+                callback_declaration.unwrap_or(declared),
+                expected,
+            )
         } else {
             expected
         };
@@ -36554,6 +36578,7 @@ impl<'a> Checker<'a> {
                 ParameterTypeExpectation {
                     expected: substituted,
                     declared,
+                    callback_declaration: None,
                 },
                 argument,
                 actual,
@@ -43560,6 +43585,7 @@ impl<'a> Checker<'a> {
             SelectedParameters {
                 applied: &shape.params,
                 declared: &declared_params,
+                callback_declarations: None,
                 call_site: site_params.as_deref(),
             },
             &shape.call_sig,
@@ -44359,6 +44385,12 @@ impl<'a> Checker<'a> {
             SelectedParameters {
                 applied: &visible_params,
                 declared: &declared_params,
+                callback_declarations: selected
+                    .member
+                    .declared_params
+                    .as_deref()
+                    .filter(|params| params.len() == semantic_params.len())
+                    .map(|params| (params, shape.parameter_indices.as_slice())),
                 call_site: None,
             },
             &shape.call_sig,
@@ -45693,6 +45725,7 @@ impl<'a> Checker<'a> {
             SelectedParameters {
                 applied: &contextual.params,
                 declared: &contextual.declared_params(declared.unwrap_or(&member.params)),
+                callback_declarations: None,
                 call_site: None,
             },
             &contextual.call_sig,
