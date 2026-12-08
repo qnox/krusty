@@ -342,7 +342,38 @@ const LIBRARY_DATA_CLASS_CONSUMER: &str = "\
 import lib.Point
 fun point(a: Any): Int { if (Point(1) != a) return 0; return a.x }
 fun direct(a: Any): Int { if (!Point(1).equals(a)) return 0; return a.x }
+fun safe(point: Point?, a: Any): Int { if (point?.equals(a) != true) return 0; return a.x }
 ";
+
+#[test]
+fn a_library_abstract_equality_bound_survives_a_nullable_call() {
+    let source = include_str!("box_regressions/multimodule/strictEqualsLibraryBound.kt");
+    let modules = krusty::conformance::split_modules(source).expect("a library and a consumer");
+    let [(library_name, library_source)] = modules[0].files.as_slice() else {
+        panic!("one library source");
+    };
+    let [(consumer_name, consumer)] = modules[1].files.as_slice() else {
+        panic!("one consumer source");
+    };
+    let library_name = format!("{library_name}.kt");
+    let consumer = format!("// LANGUAGE: +StrictEquals\n{consumer}");
+    let library_source = format!("// LANGUAGE: +StrictEquals\n{library_source}");
+    let library = common::compile_libs_build(
+        "AbstractEqualityBound",
+        &[(library_name.as_str(), library_source.as_str())],
+    )
+    .expect("compile the abstract equality bound into dependency metadata");
+    let classpath = [library.krusty_out().to_path_buf(), common::stdlib_jar()];
+    assert_eq!(
+        common::expect_box_run(
+            &consumer,
+            consumer_name,
+            &classpath,
+            Some(&common::jdk_modules())
+        ),
+        "OK",
+    );
+}
 
 #[test]
 fn a_library_generated_equals_bound_narrows_in_the_consumer() {
@@ -609,16 +640,43 @@ fun suppressed(x: Any, y: Any): Boolean {
 
 #[test]
 fn an_equals_override_reports_an_intersection_of_unrelated_inherited_bounds() {
-    if !kotlinc_admits_equality_bound() {
-        return;
-    }
     let source = include_str!("fixtures/InheritedEqualityIntersection.kt");
-    let mut args = common::language_directives::kotlinc_args(source);
-    args.push("-Xrender-internal-diagnostic-names".into());
-    common::assert_error_blocks_match_kotlinc(
-        &[("InheritedEqualityIntersection.kt", source)],
-        &args,
+    let mut features = krusty::features::LangFeatures::for_release_default(
+        krusty::kotlin_version::KotlinVersion::V2_5_0,
     );
+    features.apply_directive("+StrictEquals");
+    let diagnostics = common::front_end_diagnostic_records_with_features_for(
+        krusty::compilation_target::CompilationTarget::Jvm,
+        source,
+        &[common::stdlib_jar()],
+        Some(common::jdk_modules().as_path()),
+        &features,
+    );
+    let declaration = "override fun equals(other: Any?): Boolean";
+    let offset = source.find(declaration).unwrap() as u32;
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    let diagnostic = &diagnostics[0];
+    assert_eq!(diagnostic.severity, krusty::diag::Severity::Error);
+    assert_eq!(
+        diagnostic.name,
+        Some(krusty::diag::names::INHERITED_INTERSECTION_EQUALITY_BOUND),
+    );
+    assert_eq!(
+        diagnostic.span,
+        krusty::diag::Span::new(offset, offset + declaration.len() as u32),
+    );
+    assert_eq!(
+        diagnostic.msg,
+        "Equality bound of 'fun equals(other: Any?): Boolean' is inferred to intersection type 'Ordered & Indexed'. Specify explicit equality bound.",
+    );
+    if kotlinc_admits_equality_bound() {
+        let mut args = common::language_directives::kotlinc_args(source);
+        args.push("-Xrender-internal-diagnostic-names".into());
+        common::assert_error_blocks_match_kotlinc(
+            &[("InheritedEqualityIntersection.kt", source)],
+            &args,
+        );
+    }
 }
 
 #[test]
