@@ -3,6 +3,7 @@
 use super::super::{NarrowPath, ResolvedCall};
 use super::{Checker, CheckerScope, ExprId, Span, Ty};
 use crate::assignable::{is_subtype, TyCtx};
+use crate::ast::Expr;
 use crate::diag::names;
 use crate::fx_hash::HashSet;
 use crate::symbol_source::SymbolSource;
@@ -208,8 +209,38 @@ impl Checker<'_> {
         )
     }
 
+    /// A successful checked equality call proves the bound, including in an executed safe
+    /// selector. The condition collector calls this only when the expression returned true.
+    pub(in crate::resolve) fn direct_equality_bound_narrowing(
+        &self,
+        scope: &CheckerScope<'_>,
+        expression: ExprId,
+    ) -> Option<(NarrowPath, Ty)> {
+        if !self.is_checked_equality_call(expression) {
+            return None;
+        }
+        let (receiver, args) = match self.file.expr(expression) {
+            Expr::Call { callee, args } => {
+                let Expr::Member { receiver, .. } = self.file.expr(*callee) else {
+                    return None;
+                };
+                (*receiver, args)
+            }
+            Expr::SafeCall {
+                receiver,
+                args: Some(args),
+                ..
+            } => (*receiver, args),
+            _ => return None,
+        };
+        let [operand] = args.as_slice() else {
+            return None;
+        };
+        self.equality_bound_narrowing(scope, receiver, *operand, true)
+    }
+
     /// Only the checked override relation of the selected declaration can prove this bound.
-    pub(in crate::resolve) fn is_checked_equality_call(&self, expression: ExprId) -> bool {
+    fn is_checked_equality_call(&self, expression: ExprId) -> bool {
         let Some(ResolvedCall::Member(selected)) = self.resolved_calls.get(&expression) else {
             return false;
         };
@@ -235,12 +266,11 @@ impl Checker<'_> {
         direct_call: bool,
     ) -> Option<(NarrowPath, Ty)> {
         let checked_ty = *self.expr_types.get(receiver.0 as usize)?;
-        let receiver_ty = if direct_call {
-            self.receiver_intersection_view(scope, receiver)
-                .unwrap_or(checked_ty)
-        } else {
-            checked_ty
-        };
+        let receiver_ty = self
+            .checked_read_intersections
+            .get(&receiver)
+            .copied()
+            .unwrap_or(checked_ty);
         let bound = self.equality_bound_for_flow(scope, receiver_ty)?;
         let path = self.expr_access_path(operand)?;
         let declared = self.stable_path_ty(scope, &path, self.span(operand))?;
