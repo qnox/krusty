@@ -41,40 +41,10 @@ fun box(): String {
 
 #[test]
 fn a_generic_equals_receiver_narrows_by_its_upper_bounds() {
-    let source = r#"
-// LANGUAGE: +StrictEquals
-interface Left {
-    fun left(): String = "O"
-    override fun equals(@EqualityBound(Left::class) other: Any?): Boolean
-}
-interface Right {
-    fun right(): String = "K"
-    override fun equals(@EqualityBound(Right::class) other: Any?): Boolean
-}
-class Both : Left, Right {
-    override fun equals(@EqualityBound(Both::class) other: Any?): Boolean = true
-    override fun hashCode(): Int = 0
-}
-fun <T> fromUpperBounds(receiver: T, value: Any?): String where T : Left, T : Right {
-    if (receiver != value) return "binary"
-    return value.left() + value.right()
-}
-fun <T> fromDirectCall(receiver: T, value: Any?): String where T : Left, T : Right {
-    if (!receiver.equals(value)) return "explicit"
-    return value.left() + value.right()
-}
-fun <T : Left?> fromNullableBound(receiver: T, value: Any?): String {
-    if (receiver == value) return value?.left() ?: "null"
-    return "different"
-}
-fun box(): String {
-    if (fromUpperBounds(Both(), Both()) != "OK") return "binary comparison"
-    if (fromDirectCall(Both(), Both()) != "OK") return "explicit equals"
-    if (fromNullableBound<Both?>(null, null) != "null") return "nullable receiver"
-    return "OK"
-}
-"#;
-    assert_ok("GenericEqualityBounds", source);
+    assert_ok(
+        "GenericEqualityBounds",
+        include_str!("box_regressions/StrictEqualsGenericReceiverBounds.kt"),
+    );
 }
 
 #[test]
@@ -103,15 +73,23 @@ fun cannotNarrowOverloadedEquals(receiver: A, value: Marker?) {
     );
     let actual: Vec<_> = diagnostics
         .iter()
-        .map(|diagnostic| (diagnostic.severity, diagnostic.name, diagnostic.span.lo))
+        .map(|diagnostic| {
+            (
+                diagnostic.severity,
+                diagnostic.name,
+                diagnostic.span,
+                diagnostic.msg.as_str(),
+            )
+        })
         .collect();
-    let payload = source.find("value.payload").unwrap() + "value.".len();
+    let payload = (source.find("value.payload").unwrap() + "value.".len()) as u32;
     assert_eq!(
         actual,
         [(
             krusty::diag::Severity::Error,
             Some(krusty::diag::names::UNRESOLVED_REFERENCE),
-            payload as u32,
+            krusty::diag::Span::new(payload, payload + "payload".len() as u32),
+            "Unresolved reference 'payload' on receiver of type 'Marker?'.",
         )],
         "{diagnostics:?}"
     );
