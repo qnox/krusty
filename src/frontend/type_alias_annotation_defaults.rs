@@ -1,7 +1,7 @@
 //! Check the defaults on a matched expect annotation and its dependency actual typealias.
 
 use crate::ast::{File, ModifierKeyword};
-use crate::diag::{DiagSink, Span, names};
+use crate::diag::{names, DiagSink, Span};
 use crate::fir::{
     ActualizedDeclarationPair, DeclarationFlags, DeclarationId, DeclarationKind,
     ResolvedModuleIndex, StreamedHeaderModule,
@@ -88,7 +88,6 @@ pub(super) fn check(
         let Some(application) = actual.annotation_application() else {
             continue;
         };
-        let java_annotation = !actual.is_kotlin;
         let parameters = application.parameters;
         if expected.len() != parameters.names.len() {
             continue;
@@ -114,7 +113,7 @@ pub(super) fn check(
                 continue;
             };
             if let (Some(expect), Some(actual)) = (expect, actual) {
-                if !same_default(expect, actual, java_annotation) {
+                if !same_default(expect, actual) {
                     diags.set_file(annotation.source);
                     diags.error_named(
                         annotation.actual_keyword,
@@ -127,7 +126,7 @@ pub(super) fn check(
     }
 }
 
-fn same_default(expect: &DefaultValue, actual: &DefaultValue, java_annotation: bool) -> bool {
+fn same_default(expect: &DefaultValue, actual: &DefaultValue) -> bool {
     match (expect, actual) {
         (
             DefaultValue::Array {
@@ -136,7 +135,7 @@ fn same_default(expect: &DefaultValue, actual: &DefaultValue, java_annotation: b
             DefaultValue::Array {
                 elements: actual, ..
             },
-        ) => same_arguments(expect, actual, java_annotation),
+        ) => same_arguments(expect, actual),
         (
             DefaultValue::Annotation {
                 classifier: expect_class,
@@ -153,14 +152,7 @@ fn same_default(expect: &DefaultValue, actual: &DefaultValue, java_annotation: b
         ) => {
             expect_class == actual_class
                 && expect_members == actual_members
-                && same_arguments(expect, actual, java_annotation)
-        }
-        (DefaultValue::KClass(expect), DefaultValue::KClass(actual)) if java_annotation => {
-            // Java annotation defaults name JVM classes. Kotlin's generic reference arrays and
-            // Java's wrapper arrays can spell the same class through different semantic types.
-            use crate::jvm::names::annotation_class_literal_descriptor;
-            annotation_class_literal_descriptor(*expect)
-                == annotation_class_literal_descriptor(*actual)
+                && same_arguments(expect, actual)
         }
         (DefaultValue::Float(expect), DefaultValue::Float(actual)) => {
             expect.to_bits() == actual.to_bits() || (expect.is_nan() && actual.is_nan())
@@ -172,10 +164,10 @@ fn same_default(expect: &DefaultValue, actual: &DefaultValue, java_annotation: b
     }
 }
 
-fn same_arguments(expect: &[DefaultValue], actual: &[DefaultValue], java_annotation: bool) -> bool {
+fn same_arguments(expect: &[DefaultValue], actual: &[DefaultValue]) -> bool {
     expect.len() == actual.len()
         && expect
             .iter()
             .zip(actual)
-            .all(|(expect, actual)| same_default(expect, actual, java_annotation))
+            .all(|(expect, actual)| same_default(expect, actual))
 }
