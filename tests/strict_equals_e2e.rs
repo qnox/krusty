@@ -100,6 +100,111 @@ fun cannotNarrowOverloadedEquals(receiver: A, value: Marker?) {
     }
 }
 
+#[test]
+fn a_true_safe_equals_call_uses_the_checked_receiver_intersection() {
+    let source = r#"// LANGUAGE: +StrictEquals
+
+interface Left {
+    val left: String
+    override fun equals(@EqualityBound(Left::class) other: Any?): Boolean
+}
+
+interface Right {
+    val right: String
+    override fun equals(@EqualityBound(Right::class) other: Any?): Boolean
+}
+
+fun requiresExecutedSelector(receiver: Any?, value: Any?): String {
+    if (receiver is Left? && receiver is Right? && receiver?.equals(value) == true) {
+        return value.left + value.right
+    }
+    return ""
+}
+
+fun nullDoesNotProveTrue(receiver: Left?, value: Any?) {
+    if (receiver?.equals(value) != false) value.left
+}
+"#;
+    let mut features = krusty::features::LangFeatures::from_environment();
+    features.apply_directive("+StrictEquals");
+    let diagnostics = common::front_end_diagnostic_records_with_features_for(
+        krusty::compilation_target::CompilationTarget::Jvm,
+        source,
+        &[common::stdlib_jar()],
+        Some(common::jdk_modules().as_path()),
+        &features,
+    );
+    let left = (source.find(" != false) value.left").unwrap() + " != false) value.".len()) as u32;
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    assert_eq!(diagnostics[0].severity, krusty::diag::Severity::Error);
+    assert_eq!(
+        diagnostics[0].name,
+        Some(krusty::diag::names::UNRESOLVED_REFERENCE)
+    );
+    assert_eq!(diagnostics[0].span, krusty::diag::Span::new(left, left + 4));
+    if kotlinc_admits_equality_bound() {
+        let mut args = common::language_directives::kotlinc_args(source);
+        args.push("-Xrender-internal-diagnostic-names".into());
+        common::assert_error_blocks_match_kotlinc(&[("SafeEqualityResult.kt", source)], &args);
+    }
+}
+
+#[test]
+fn a_binary_equality_uses_the_checked_receiver_intersection() {
+    let source = r#"// LANGUAGE: +StrictEquals
+
+interface Left {
+    val left: String
+    override fun equals(@EqualityBound(Left::class) other: Any?): Boolean
+}
+
+abstract class Right {
+    abstract val right: String
+    abstract override fun equals(@EqualityBound(Right::class) other: Any?): Boolean
+}
+
+fun combined(value: Any?, compared: Any): String {
+    if (value is Left? && value is Right? && value == compared) {
+        return compared.left + compared.right
+    }
+    if (value is Right? && value is Left? && value == compared) {
+        return compared.right + compared.left
+    }
+    return "no match"
+}
+
+fun deliberatelyWidened(value: Left, compared: Any): String {
+    if ((value as Any) == compared) return compared.left
+    return "no match"
+}
+"#;
+    let mut features = krusty::features::LangFeatures::from_environment();
+    features.apply_directive("+StrictEquals");
+    let diagnostics = common::front_end_diagnostic_records_with_features_for(
+        krusty::compilation_target::CompilationTarget::Jvm,
+        source,
+        &[common::stdlib_jar()],
+        Some(common::jdk_modules().as_path()),
+        &features,
+    );
+    let left = (source.rfind("compared.left").unwrap() + "compared.".len()) as u32;
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    assert_eq!(diagnostics[0].severity, krusty::diag::Severity::Error);
+    assert_eq!(
+        diagnostics[0].name,
+        Some(krusty::diag::names::UNRESOLVED_REFERENCE)
+    );
+    assert_eq!(diagnostics[0].span, krusty::diag::Span::new(left, left + 4));
+    if kotlinc_admits_equality_bound() {
+        let mut args = common::language_directives::kotlinc_args(source);
+        args.push("-Xrender-internal-diagnostic-names".into());
+        common::assert_error_blocks_match_kotlinc(
+            &[("BinaryEqualityIntersection.kt", source)],
+            &args,
+        );
+    }
+}
+
 /// An override without the annotation inherits the bound, and with it the guards.
 const INHERITED_BOUND: &str = "\
 // LANGUAGE: +StrictEquals
