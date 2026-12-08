@@ -430,3 +430,48 @@ fn nested_classifiers_match_kotlinc() {
         ],
     );
 }
+
+#[test]
+fn initializing_lateinit_values_constrains_class_variance() {
+    let source = "\
+class Invariant<T> { lateinit val value: T }
+class Covariant<out T> { lateinit val value: T }
+class Contravariant<in T> { lateinit val value: T }
+class OrdinaryCovariant<out T>(val value: T)
+class PrivateCovariant<out T> { private lateinit val value: T }
+";
+    let mut features = krusty::features::LangFeatures::for_release_default(KotlinVersion::V2_5_0);
+    features.apply_directive("+LateinitVals");
+    let records = common::front_end_diagnostic_records_with_features_for(
+        krusty::compilation_target::CompilationTarget::Jvm,
+        source,
+        &[common::stdlib_jar()],
+        Some(common::jdk_modules().as_path()),
+        &features,
+    );
+    let declaration = [
+        ("class Covariant", "out", "Covariant<out T>"),
+        ("class Contravariant", "in", "Contravariant<in T>"),
+    ];
+    assert_eq!(records.len(), declaration.len(), "{records:#?}");
+    for (record, (class, variance, owner)) in records.iter().zip(declaration) {
+        let start = source.find(class).unwrap();
+        let type_start = start + source[start..].find("value: T").unwrap() + "value: ".len();
+        let type_start = u32::try_from(type_start).unwrap();
+        assert_eq!(
+            record.name,
+            Some(krusty::diag::names::TYPE_VARIANCE_CONFLICT_ERROR)
+        );
+        assert_eq!(record.severity, krusty::diag::Severity::Error);
+        assert_eq!(
+            record.span,
+            krusty::diag::Span::new(type_start, type_start + 1)
+        );
+        assert_eq!(
+            record.msg,
+            format!(
+                "Type parameter 'T' is declared as '{variance}' but occurs in 'invariant' position in type 'T (of class {owner})'."
+            ),
+        );
+    }
+}
