@@ -201,7 +201,6 @@ impl SecondaryConstructorEmitter<'_, '_, '_> {
         } = SecondaryDeclaration::of(ir, c, secondary_ordinal, sc, !owner_prefix_tys.is_empty());
         let generated =
             ir.is_generated_secondary_constructor(c.fq_name_id(), secondary_ordinal as u32);
-        let nullability_types = nullability.iter().flatten().copied().collect::<Vec<_>>();
         let sc_desc = method_descriptor(&sc_param_tys, Ty::Unit);
         // A constructor whose OWNER prepends parameters has a descriptor its declaration did not
         // write, so kotlinc records the source shape in a generic `Signature` — `()V` for an enum's
@@ -223,30 +222,32 @@ impl SecondaryConstructorEmitter<'_, '_, '_> {
         };
         // Reserve this constructor's header — its declared annotations included — before its body
         // interns anything, matching the order kotlinc's writer produces.
-        let reserved_annotations =
-            if super::constructor_accessors::secondary_annotations_ride_accessor(c, sc) {
-                krusty::ir::DeclarationAnnotations::default()
-            } else {
-                sc.annotations.clone()
-            };
+        let annotations_ride_accessor =
+            super::constructor_accessors::secondary_annotations_ride_accessor(c, sc);
+        let reserved_annotations = if annotations_ride_accessor {
+            krusty::ir::DeclarationAnnotations::default()
+        } else {
+            sc.annotations.clone()
+        };
+        let parameter_annotations = if annotations_ride_accessor {
+            &[]
+        } else {
+            sc.parameter_annotations.as_slice()
+        };
         cw.reserve_method_pool_with_annotations(
             "<init>",
             &sc_desc,
             sc_signature.as_deref(),
-            &nullability_types,
+            &[],
             &reserved_annotations,
             &method_parameters,
         );
-        let parameters_keep_annotations =
-            !super::constructor_accessors::secondary_annotations_ride_accessor(c, sc);
-        if parameters_keep_annotations && !sc.parameter_annotations.is_empty() {
-            cw.reserve_method_parameter_annotation_pool(
-                None,
-                &sc.parameter_annotations,
-                &nullability,
-                true,
-            );
-        }
+        cw.reserve_method_parameter_annotation_pool(
+            None,
+            parameter_annotations,
+            &nullability,
+            true,
+        );
         let sc_words: u16 = sc_param_tys.iter().map(|t| slot_words(*t)).sum();
         let mut sctor = CodeBuilder::new(1 + sc_words);
         let sec_max;
@@ -630,9 +631,7 @@ impl SecondaryConstructorEmitter<'_, '_, '_> {
         if nullability.iter().any(Option::is_some) {
             cw.set_method_nullability("<init>", &sc_desc, None, &nullability);
         }
-        if parameters_keep_annotations && !sc.parameter_annotations.is_empty() {
-            cw.set_method_param_annotations("<init>", &sc_desc, &sc.parameter_annotations);
-        }
+        cw.set_annotable_method_param_annotations("<init>", &sc_desc, parameter_annotations);
         cw.set_method_parameters("<init>", &sc_desc, &method_parameters);
         if let Some(locals) = &debug_locals {
             cw.set_method_debug(
@@ -691,7 +690,7 @@ impl SecondaryConstructorEmitter<'_, '_, '_> {
         }
         // Declared constructor annotations, with the same `Deprecated` / `ACC_SYNTHETIC` companions
         // a function's carry (see the method emitter).
-        if !super::constructor_accessors::secondary_annotations_ride_accessor(c, sc) {
+        if !annotations_ride_accessor {
             super::function_annotations::emit_constructor_declared(cw, &sc.annotations, &sc_desc);
         }
         if let Some(defaults) = crate::default_wrappers::secondary_constructor(sc) {
