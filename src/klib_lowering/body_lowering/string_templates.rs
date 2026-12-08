@@ -20,11 +20,13 @@ impl BodyLowering<'_> {
         let mut text: Option<String> = None;
         let mut values = 0;
         self.template_parts(parts, &mut text, &mut lowered, &mut values)?;
-        self.flush_text(&mut text, &mut lowered);
         if values == 0 {
             // Checked FIR lowering folds a template of literal text to its constant value.
-            return unsupported("a string template of literal text alone");
+            return Ok(self.ir.add_expr(IrExpr::Const(IrConst::String(
+                text.unwrap_or_default().into(),
+            ))));
         }
+        self.flush_text(&mut text, &mut lowered);
         Ok(self.ir.add_expr(IrExpr::StringConcat(
             lowered,
             crate::ir::IrConcatForm::Template,

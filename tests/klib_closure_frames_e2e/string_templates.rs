@@ -41,3 +41,36 @@ fn serialized_nested_string_templates_concatenate_every_part() {
         },
     );
 }
+
+#[test]
+fn serialized_templates_of_literal_text_alone_lower_as_their_constant() {
+    let source = include_str!("../box_regressions/multimodule/dependencyLiteralStringTemplate.kt");
+    let modules = krusty::conformance::split_modules(source).expect("the complete module graph");
+    let [library, consumer] = modules.as_slice() else {
+        panic!("the program declares a library and its consumer");
+    };
+    let [(_, library_source)] = library.files.as_slice() else {
+        panic!("the library declares one file");
+    };
+    let [(_, consumer_text)] = consumer.files.as_slice() else {
+        panic!("the consumer declares one file");
+    };
+    assert_official_dependency_closures_with_oracle(
+        library_source,
+        consumer_text,
+        "SerializedLiteralStringTemplate",
+        &DependencyConsumer::Native,
+        || {
+            let dependency = common::kotlinc_lib_out(&[("Library.kt", library_source.as_str())])
+                .expect("reference compiler required for the string template library");
+            assert_eq!(
+                common::kotlinc_box_files_result_with_classpath(
+                    &[("Consumer.kt", consumer_text.as_str())],
+                    "fixture.ConsumerKt",
+                    &[dependency],
+                ),
+                "OK"
+            );
+        },
+    );
+}

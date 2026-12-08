@@ -99,6 +99,8 @@ pub(super) enum T {
     Function1AnyUnit,
     /// `CharSequence?`.
     NullableCharSequence,
+    /// `(() -> Int)?`, serialized as `kotlin.Function0<Int>?`.
+    NullableFunction0Int,
 }
 
 /// A generic `demo` function's type parameter: its spelling, metadata identity, serialized
@@ -141,7 +143,7 @@ impl T {
             | T::ArrayPBoundingR
             | T::ArrayPBesideS => "Array",
             T::CharSequence | T::NullableCharSequence => "CharSequence",
-            T::Function0Int => "Function0",
+            T::Function0Int | T::NullableFunction0Int => "Function0",
             T::Function1CharSequenceUnit | T::Function1AnyUnit => "Function1",
             T::P | T::Q | T::PBoundingR | T::R | T::PBesideS | T::S => {
                 unreachable!("a type parameter is not a class")
@@ -174,7 +176,7 @@ impl T {
             T::ArrayOutInt => &[T::Int],
             T::ArrayPBoundingR => &[T::PBoundingR],
             T::ArrayPBesideS => &[T::PBesideS],
-            T::Function0Int => &[T::Int],
+            T::Function0Int | T::NullableFunction0Int => &[T::Int],
             T::Function1CharSequenceUnit => &[T::CharSequence, T::Unit],
             T::Function1AnyUnit => &[T::Any, T::Unit],
             _ => &[],
@@ -256,6 +258,7 @@ impl T {
                 | T::NullableString
                 | T::NullableNothing
                 | T::NullableCharSequence
+                | T::NullableFunction0Int
         )
     }
 
