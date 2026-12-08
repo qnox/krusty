@@ -23,6 +23,8 @@
 //! are named by `InterfaceMethodref`s.
 
 mod outer_instance_accessor;
+#[cfg(test)]
+mod tests;
 
 use super::access_bridges::ProtectedMemberAccessBridge;
 use super::*;
@@ -379,11 +381,13 @@ pub(super) fn body_exports_private_access(
     exporting: &HashSet<u32>,
     root: krusty::ir::ExprId,
 ) -> bool {
-    ir.functions.iter().enumerate().any(|(index, function)| {
-        let function_id = index as u32;
-        exporting.contains(&function_id)
-            && (function.body == Some(root)
-                || default_expression_roots(ir, function_id).any(|default| default == root))
+    exporting.iter().any(|&function_id| {
+        ir.functions
+            .get(function_id as usize)
+            .is_some_and(|function| {
+                function.body == Some(root)
+                    || default_expression_roots(ir, function_id).any(|default| default == root)
+            })
     })
 }
 
