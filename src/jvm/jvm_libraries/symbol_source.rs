@@ -55,6 +55,43 @@ impl SymbolSource for JvmLibraries {
         JvmLibraries::symbols(self, namespace, name)
     }
 
+    fn classifier_symbols(
+        &self,
+        namespace: SymbolNamespace,
+        name: &str,
+    ) -> std::rc::Rc<crate::libraries::ClassifierFacet> {
+        if let Some(cached) = self
+            .cp
+            .cached_classifier_facet(self.class_view(), namespace, name)
+        {
+            return cached;
+        }
+        // A full record already composed for this key carries the same facet.
+        if let Some(record) = self.cp.cached_symbols(self.class_view(), namespace, name) {
+            return std::rc::Rc::new(record.classifier_facet());
+        }
+        let facet = self.classifier_facet(namespace, name);
+        self.cp
+            .memoize_classifier_facet(self.class_view(), namespace, name, facet)
+    }
+
+    fn declared_classifier(&self, internal: TypeName) -> Option<std::sync::Arc<LibraryType>> {
+        if let Some(cached) = self
+            .cp
+            .cached_declared_classifier(self.class_view(), internal)
+        {
+            return cached;
+        }
+        let (namespace, name) = SymbolNamespace::classifier_key(internal);
+        let facet = self.classifier_symbols(namespace, name);
+        let declared = (facet.classifier_name == Some(internal))
+            .then(|| facet.classifier.clone())
+            .flatten();
+        self.cp
+            .memoize_declared_classifier(self.class_view(), internal, declared.clone());
+        declared
+    }
+
     fn api_withheld_callable(&self, owner: TypeName, name: &str) -> bool {
         self.api_withheld
             .borrow()

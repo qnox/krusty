@@ -360,7 +360,9 @@ pub(in crate::jvm) mod versioned_records;
 
 pub(super) use inline_plan_cache::InlinePlanCacheInput;
 use inline_plan_cache::{global_plan_cache, PlanCache, PlanMemo};
-use versioned_records::{ClassView, ResolvedTypeCache, SymbolsMemo};
+use versioned_records::{
+    ClassView, ClassifierFacetsMemo, DeclaredClassifiersMemo, ResolvedTypeCache, SymbolsMemo,
+};
 
 /// Hit/miss counter for one cache, aggregated across every `Classpath` and worker thread (per-instance
 /// caches are short-lived, so only a process-global tally shows whole-run efficiency).
@@ -1396,6 +1398,12 @@ pub struct Classpath {
     /// cache hits. The API version is part of that first key for the same reason as
     /// [`Self::resolved_types`].
     symbols_memo: RefCell<HashMap<(ClassView, SymbolNamespace), SymbolsMemo>>,
+    /// The classifier half of [`Self::symbols_memo`], for queries that never read callables. Same
+    /// key and lifetime, so the two memos never disagree about a key's classifier.
+    classifier_facets_memo: RefCell<HashMap<(ClassView, SymbolNamespace), ClassifierFacetsMemo>>,
+    /// The classifier declared at an identity, derived from [`Self::classifier_facets_memo`]:
+    /// answers an identity query without decomposing it back into a namespace and a string key.
+    declared_classifiers_memo: RefCell<HashMap<ClassView, DeclaredClassifiersMemo>>,
     /// JVM realizations behind checked identities, shared by the symbol provider and backend.
     external_callables: RefCell<Vec<ExternalCallableRealization>>,
     external_callable_ids: RefCell<HashMap<ExternalCallableKey, crate::fir::ExternalCallableId>>,
@@ -1619,6 +1627,8 @@ impl Classpath {
             facade_statics_memo: RefCell::new(crate::lru::LruCache::new(META_CAP)),
             package_facades_memo: RefCell::new(HashMap::default()),
             symbols_memo: RefCell::new(HashMap::default()),
+            classifier_facets_memo: RefCell::new(HashMap::default()),
+            declared_classifiers_memo: RefCell::new(HashMap::default()),
             external_callables: RefCell::new(Vec::new()),
             external_callable_ids: RefCell::new(HashMap::default()),
             declared_java_member_names: RefCell::new(HashMap::default()),

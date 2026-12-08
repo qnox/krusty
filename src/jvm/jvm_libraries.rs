@@ -3323,15 +3323,15 @@ impl JvmLibraries {
         }
     }
 
-    fn symbols(
+    /// The classifier half of the namespace record: the class, interface, object or typealias
+    /// declaration at one `(namespace, name)` key, federated with the language builtin
+    /// classifiers. [`Self::symbols`] composes exactly this half, and a classifier-only query
+    /// reads it without building the key's callables.
+    fn classifier_facet(
         &self,
         namespace: SymbolNamespace,
         name: &str,
-    ) -> std::rc::Rc<crate::libraries::ResolvedSymbols> {
-        use crate::libraries::{Callables, ResolvedSymbols};
-        if let Some(cached) = self.cp.cached_symbols(self.class_view(), namespace, name) {
-            return cached;
-        }
+    ) -> crate::libraries::ClassifierFacet {
         // A typealias is a declaration in the namespace, not a JVM nested class. Package aliases
         // come from facade metadata; classifier aliases come directly from their owner's Class
         // metadata and retain their slash-separated source identity.
@@ -3385,6 +3385,49 @@ impl JvmLibraries {
                 .alias_target
                 .unwrap_or_else(|| classifier_name.expect("classifier identity"))
         });
+        // Language builtin classifiers exist independently of whether the target classpath contains
+        // stdlib. Federate that classifier source with the platform record here; platform metadata wins
+        // when present, while callables remain exclusively metadata/platform declarations.
+        let core = EmptySymbolSource::declarations(namespace, name);
+        let (classifier_name, classifier_declaration, classifier, builtin_classifier) =
+            if classifier.is_some() {
+                (
+                    classifier_name,
+                    classifier_declaration,
+                    classifier,
+                    from_builtins,
+                )
+            } else {
+                (
+                    core.classifier_name,
+                    core.classifier_declaration.clone(),
+                    core.classifier.clone(),
+                    false,
+                )
+            };
+        let classifier = classifier.map(|classifier| {
+            classifier_name.map_or(classifier.clone(), |owner| {
+                self.register_external_classifier(owner, classifier)
+            })
+        });
+        crate::libraries::ClassifierFacet {
+            classifier_name,
+            classifier_declaration,
+            classifier,
+            builtin_classifier,
+        }
+    }
+
+    fn symbols(
+        &self,
+        namespace: SymbolNamespace,
+        name: &str,
+    ) -> std::rc::Rc<crate::libraries::ResolvedSymbols> {
+        use crate::libraries::{Callables, ResolvedSymbols};
+        if let Some(cached) = self.cp.cached_symbols(self.class_view(), namespace, name) {
+            return cached;
+        }
+        let facet = self.classifier_symbols(namespace, name);
         // Callable namespace, receiver-AGNOSTIC (resolution is by fqn; the receiver binds later, in the
         // consumer). Top-level functions of the source name declared in the fqn's package, plus the
         // package's extensions (source-keyed via the tree, so a `@JvmName`-mangled extension `sum` →
@@ -3465,31 +3508,7 @@ impl JvmLibraries {
         let hidden = self.withhold_hidden_declarations(package, name, &mut props);
         let (platform_callables, companion_extensions) =
             self.split_companion_extensions(package, overloads, props);
-        // Language builtin classifiers exist independently of whether the target classpath contains
-        // stdlib. Federate that classifier source with the platform record here; platform metadata wins
-        // when present, while callables remain exclusively metadata/platform declarations.
         let core = EmptySymbolSource::declarations(namespace, name);
-        let (classifier_name, classifier_declaration, classifier, builtin_classifier) =
-            if classifier.is_some() {
-                (
-                    classifier_name,
-                    classifier_declaration,
-                    classifier,
-                    from_builtins,
-                )
-            } else {
-                (
-                    core.classifier_name,
-                    core.classifier_declaration.clone(),
-                    core.classifier.clone(),
-                    false,
-                )
-            };
-        let classifier = classifier.map(|classifier| {
-            classifier_name.map_or(classifier.clone(), |owner| {
-                self.register_external_classifier(owner, classifier)
-            })
-        });
         let callables = if matches!(platform_callables, Callables::None) {
             core.callables.clone()
         } else {
@@ -3504,10 +3523,10 @@ impl JvmLibraries {
             namespace,
             name,
             ResolvedSymbols {
-                classifier_name,
-                classifier_declaration,
-                classifier,
-                builtin_classifier,
+                classifier_name: facet.classifier_name,
+                classifier_declaration: facet.classifier_declaration.clone(),
+                classifier: facet.classifier.clone(),
+                builtin_classifier: facet.builtin_classifier,
                 callables,
                 companion_extensions,
                 importable_declaration,
