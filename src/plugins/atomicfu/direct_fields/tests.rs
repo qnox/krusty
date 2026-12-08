@@ -36,9 +36,8 @@ fn evaluate(ir: &IrFile, id: u32, slots: &mut HashMap<u32, i32>, field: &mut i32
         IrExpr::Checked(operation) => {
             let IrCheckedOperation::AtomicField {
                 operation: AtomicOperation::Exchange,
-                receiver,
+                storage: crate::ir::IrAtomicFieldStorage::Instance { receiver, .. },
                 operands,
-                ..
             } = &**operation
             else {
                 panic!("unexpected checked operation in the exchange fragment: {operation:?}");

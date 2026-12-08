@@ -87,7 +87,9 @@ impl Checker<'_> {
                 params: Some(expected_params),
                 ret: Some(expected_ret),
                 bound_contexts,
-                type_variable_inputs: self.active_reference_type_variable_inputs(),
+                context_arguments: None,
+                type_variable_inputs: self
+                    .reference_type_variable_inputs_resolving(expected_params),
                 profile: self.file.language.reference,
             },
             |actual, bound| self.generic_bound_admits(actual, bound),
@@ -192,7 +194,12 @@ impl Checker<'_> {
                 &[(statement, signature)],
             ));
         }
-        self.record_local_reference_diagnostic(expression, statement, signature.ret);
+        self.record_local_reference_diagnostic(
+            expression,
+            statement,
+            signature.ret,
+            signature.source_receiver,
+        );
         self.mark_local_function_ref(expression, statement, false);
         let (params, ret) = Self::local_function_reference_shape(&signature, None);
         // No expected function type still keeps the declaration's suspend kind. Dropping it
@@ -263,12 +270,19 @@ impl Checker<'_> {
         if let [selected] = maximal.as_slice() {
             let (statement, params, ret, plan, suspend_conversion, _, bound_contexts) =
                 &candidates[*selected];
-            self.record_local_reference_diagnostic(expression, *statement, *ret);
+            self.record_local_reference_diagnostic(expression, *statement, *ret, None);
             // The expected shape may still hold the enclosing call's type variables
             // (`s.let(::local)`); the reference's type is the shape the local function realizes.
             let realized =
                 callable_reference_selection::realize_expected_shape(expected, params, *ret, plan);
-            if Self::adapted_ref_plan_is_identity(plan) && !suspend_conversion {
+            let declared_suspend = expected.suspend && !suspend_conversion;
+            if callable_reference_selection::reference_is_unadapted(
+                plan,
+                0,
+                Some(expected),
+                *ret,
+                declared_suspend,
+            ) {
                 self.mark_local_function_ref(expression, *statement, false);
             } else {
                 self.expr_lowers.insert(
@@ -303,5 +317,42 @@ impl Checker<'_> {
             self.diags.report_error(span, message);
         }
         Ty::Error
+    }
+}
+
+impl Checker<'_> {
+    /// Record the lowering of a selected local function reference: a plain reference to the
+    /// function when its adaptation is exact against `expected`, otherwise the adapted reference.
+    pub(super) fn record_local_function_reference(
+        &mut self,
+        expression: ExprId,
+        candidate: &super::local_extension_applicability::LocalExtensionReferenceCandidate,
+        expected: Option<&'static crate::types::FnSig>,
+        bound_receiver: bool,
+    ) {
+        let Some((plan, suspend_conversion)) = &candidate.adaptation else {
+            self.mark_local_function_ref(expression, candidate.statement, bound_receiver);
+            return;
+        };
+        if callable_reference_selection::local_reference_is_exact(
+            plan,
+            expected,
+            candidate.signature.ret,
+            *suspend_conversion,
+        ) {
+            self.mark_local_function_ref(expression, candidate.statement, bound_receiver);
+            return;
+        }
+        self.expr_lowers.insert(
+            expression,
+            ExprLowering::AdaptedLocalFunctionRef {
+                stmt_id: candidate.statement,
+                bound_receiver,
+                argument_mapping: plan.clone(),
+                signature: Ty::from(TyKind::Fun(expected.expect("adapted reference"))),
+                suspend_conversion: *suspend_conversion,
+                bound_context_types: Vec::new(),
+            },
+        );
     }
 }

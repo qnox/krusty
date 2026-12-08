@@ -108,6 +108,10 @@ pub(super) fn ensure_no_unexpanded_default_masks(
 enum Supply {
     /// Evaluated and stored to its temporary before the body.
     Stored,
+    /// Stored like [`Supply::Stored`], but its temporary is entered before the argument is
+    /// evaluated: an extension receiver the body reads twice (`also`, `apply`, `takeIf`) keeps its
+    /// slot below the temporaries the receiver expression allocates.
+    StoredAhead,
     /// Evaluated where the body first loads its temporary.
     InPlace,
     /// Read from the caller local the argument lives in.
@@ -849,6 +853,7 @@ impl Emitter<'_> {
         self.emit_inlined_call(&inlined_call, callee, &parameters, inlined, base, code)
             .map_err(|error| {
                 krusty::trace_compiler!("splice", "the inliner rejected a planned call: {error:?}");
+                self.run.inline_failure.record_detail(format!("{error:?}"));
                 "the inliner rejected a call its route planning gave it"
             })
     }
@@ -891,7 +896,10 @@ impl Emitter<'_> {
                 (Some(&lambda), _) => Binding::Lambda(lambda),
                 (None, Supply::CallerLocal) => self.caller_local_binding(argument, ty),
                 (None, Supply::Unread) => Binding::Unread,
-                (None, Supply::Stored | Supply::InPlace | Supply::Omitted) => Binding::Temporary,
+                (
+                    None,
+                    Supply::Stored | Supply::StoredAhead | Supply::InPlace | Supply::Omitted,
+                ) => Binding::Temporary,
             };
             let suspend_value = !matches!(binding, Binding::Lambda(_) | Binding::DefaultLambda(_))
                 && index
@@ -949,6 +957,7 @@ impl Emitter<'_> {
             physical,
             supplies,
         } = *call;
+        self.cw.map_inline_callee_signature(target.descriptor);
         let temporaries = parameters.temporaries();
 
         // Arguments, in order: each is stored right after it is evaluated.
@@ -1032,6 +1041,10 @@ impl Emitter<'_> {
                 continue;
             }
             let operand_frame = self.frame.mark();
+            if supplies[index] == Supply::StoredAhead {
+                self.frame
+                    .reserve_through(slot + slot_words(physical[index]));
+            }
             self.mark_synthesized_operand_run(
                 Some((call_expression, &origins)),
                 index,
@@ -1091,8 +1104,27 @@ impl Emitter<'_> {
         let bodies = self.bodies;
         // The body is numbered from the method's scopes so far, its own scope at the call's line
         // (`currentCallSiteLineNumber = lastLineNumber`).
+        let mapped_default_line = self.inline_scopes.is_some_and(|scopes| {
+            self.copied_frames
+                .open
+                .iter()
+                .rfind(|frame| frame.default.is_some())
+                .is_some_and(|frame| {
+                    frame.default_body_scope.is_some()
+                        || frame
+                            .scopes_numbered
+                            .is_some_and(|before| scopes.inlined > before)
+                })
+        });
+        let marker_line = if mapped_default_line {
+            // A previously numbered scope keeps the stub's mapped call line. Earlier releases
+            // use the first marker's line for the outer call, even if it is in a default body.
+            caller_line.or(outermost_call_line)
+        } else {
+            outermost_call_line.or(caller_line)
+        };
         let mut scopes = self.inline_scopes.take().map(|mut scopes| {
-            scopes.call_site_line = outermost_call_line.or(caller_line).map_or(-1, i32::from);
+            scopes.call_site_line = marker_line.map_or(-1, i32::from);
             scopes
         });
         let mut lines = CallLines {
@@ -1310,6 +1342,8 @@ impl Emitter<'_> {
             }
             let evaluated = if in_place {
                 Supply::InPlace
+            } else if self.receiver_read_twice(call, physical, callee, index) {
+                Supply::StoredAhead
             } else {
                 Supply::Stored
             };
@@ -1401,6 +1435,34 @@ impl Emitter<'_> {
             supplies.push(Supply::CallerLocal);
         }
         Some(supplies)
+    }
+
+    /// Whether argument `index` is the extension receiver of an `@InlineOnly` body that reads it
+    /// more than once, over an expression that asserts a Java value not null: kotlinc's inliner
+    /// keeps the checked value's temporary below what the expression allocates.
+    fn receiver_read_twice(
+        &self,
+        call: &ClasspathInlineCall<'_, '_>,
+        physical: &[Ty],
+        callee: &MethodNode,
+        index: usize,
+    ) -> bool {
+        let ClasspathInlineCall {
+            call_expression,
+            target,
+            leading_non_argument_operands,
+            ..
+        } = *call;
+        let extension_receiver = self
+            .ir
+            .static_extension_receivers
+            .get(&call_expression)
+            .is_some_and(|&position| position as usize + leading_non_argument_operands == index);
+        let parameter_slot = physical.iter().take(index).map(|ty| slot_words(*ty)).sum();
+        target.inline_only
+            && extension_receiver
+            && krusty::ir::contains_extension_receiver_assertion(&self.ir.exprs, call.args[index])
+            && inliner::loads_local_repeatedly(callee, parameter_slot)
     }
 
     /// The caller local an argument reads, through coercions that keep the reference as it is.
@@ -1511,7 +1573,11 @@ impl Emitter<'_> {
         let (slot, local) = self.slots[value];
         let category = Category::of_descriptor(&type_descriptor(local));
         let checkcast = (category == Category::Reference
-            && !krusty::jvm::names::same_type_descriptor(local, parameter))
+            && !krusty::jvm::names::same_type_descriptor(local, parameter)
+            && !super::operand_representation::is_array_widening_to_object_elements(
+                &type_descriptor(local),
+                &type_descriptor(parameter),
+            ))
         .then(|| checkcast_internal(parameter))
         .flatten();
         Binding::CallerLocal {
@@ -1547,9 +1613,25 @@ impl Emitter<'_> {
         index: usize,
         code: &mut CodeBuilder,
     ) {
-        let expression = args[index];
-        self.emit_value(expression, code);
-        let source = self.value_ty(expression);
+        // A smart cast on an argument is kotlinc's implicit cast: the argument is materialized at
+        // the parameter's own slot, which writes the only `checkcast` and none for an `Object` one.
+        // The leading receivers keep theirs, as for an ordinary call.
+        let expression = if index < leading_non_argument_operands {
+            args[index]
+        } else {
+            self.slot_operand(args[index])
+        };
+        // A generic call's result stays in its declaration's erased slot until the parameter's
+        // own slot narrows it, as for an ordinary call's operand.
+        let source = if ir_ty_to_jvm(&physical[index]).is_jvm_scalar() {
+            self.emit_consumed_operand(expression, code)
+        } else if let Some(wrapper) = self.emit_retained_array_element(expression, code) {
+            wrapper
+        } else if let Some(wrapper) = self.emit_retained_wrapper(expression, code) {
+            wrapper
+        } else {
+            self.emit_consumed_operand(expression, code)
+        };
         match index.checked_sub(leading_non_argument_operands) {
             Some(argument_index) => self.adapt_physical_call_operand_for(
                 call_expression,

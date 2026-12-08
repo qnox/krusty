@@ -2,8 +2,23 @@
 //! Every target realizes the classifier the alias names instead, and Kotlin metadata records each
 //! declared occurrence as that classifier abbreviated by the expect class, as kotlinc writes it.
 
+use std::borrow::Cow;
+
 use crate::fx_hash::HashMap;
 use crate::types::TypeName;
+
+/// The physical identities for expect classifiers and classifiers nested in them.
+pub(crate) fn actualized_classifier_identities<'a>(
+    expects: &'a HashMap<TypeName, TypeName>,
+    nested_expects: &HashMap<TypeName, TypeName>,
+) -> Cow<'a, HashMap<TypeName, TypeName>> {
+    if nested_expects.is_empty() {
+        return Cow::Borrowed(expects);
+    }
+    let mut names = expects.clone();
+    names.extend(nested_expects.iter().map(|(&from, &to)| (from, to)));
+    Cow::Owned(names)
+}
 
 impl super::IrFile {
     /// Name the classifier `expects` maps each actualized expect class to, keeping the expect class
@@ -13,7 +28,22 @@ impl super::IrFile {
         &mut self,
         expects: &HashMap<TypeName, TypeName>,
         nested_expects: &HashMap<TypeName, TypeName>,
+        common_expect_aliases: Option<&crate::fx_hash::HashSet<TypeName>>,
     ) {
+        if let Some(aliases) = common_expect_aliases.filter(|aliases| !aliases.is_empty()) {
+            let package = self
+                .package_functions
+                .iter_mut()
+                .map(|fun| &mut fun.spellings);
+            let members = self
+                .class_declarations
+                .values_mut()
+                .flatten()
+                .flat_map(|class| class.methods.iter_mut().map(|fun| &mut fun.spellings));
+            for spellings in package.chain(members) {
+                spellings.record_actualized_aliases(aliases);
+            }
+        }
         if expects.is_empty() {
             return;
         }
@@ -75,16 +105,9 @@ impl super::IrFile {
                 .expansion_spelling
                 .abbreviate_actualized_expects(alias.expansion, expects);
         }
-        if nested_expects.is_empty() {
-            self.remap_classifier_identities(expects);
-        } else {
-            let mut names = expects.clone();
-            names.extend(
-                nested_expects
-                    .iter()
-                    .map(|(&expect, &target)| (expect, target)),
-            );
-            self.remap_classifier_identities(&names);
-        }
+        self.remap_classifier_identities(&actualized_classifier_identities(
+            expects,
+            nested_expects,
+        ));
     }
 }

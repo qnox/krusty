@@ -313,7 +313,7 @@ fn the_body_is_rejected_with_or_without_the_multiplatform_feature() {
 /// And a body-less `expect` is untouched: the check must not cost an ordinary header a diagnostic.
 #[test]
 fn a_body_less_expect_is_untouched() {
-    const SOURCE: &str = "package plib\n\
+    const SOURCE: &str = "package plib.nested\n\
                           \n\
                           expect fun helper(): Int\n\
                           \n\
@@ -322,13 +322,12 @@ fn a_body_less_expect_is_untouched() {
                           expect class Holder {\n\
                           \x20   fun value(): Int\n\
                           }\n";
-    let (_, report) = compile(SOURCE, true);
-    let sources = [("Main.kt", SOURCE)];
+    let sources = [("Main.kt", SOURCE), ("Root.kt", "expect val root: Int\n")];
+    let (_, report) = compile_files(&sources, true);
     // A header declares nothing to reject, so the only entries are the unmatched-expect reports —
-    // each at its own `expect` keyword. Stating all three says both halves at once: this check
-    // costs an ordinary header nothing, and the report it does get is unaffected.
+    // each at its own `expect` keyword. The ledger also covers a declaration in the root package.
     let expected = kotlinc_ledger(&sources);
-    assert_eq!(expected.len(), 3, "kotlinc's whole ledger: {expected:?}");
+    assert_eq!(expected.len(), 4, "kotlinc's whole ledger: {expected:?}");
     assert_eq!(
         ledger(&report, &sources),
         expected,

@@ -1,13 +1,14 @@
-//! Per-compilation policy for declaration-use positions migrating to errors.
+//! Per-compilation policy for diagnostics migrating from warnings to errors.
 
 use super::{DeprecationWarningFormat, LangFeatures};
 
-/// A declaration-use position kotlinc is migrating from a warning to the declaration's level.
+/// A diagnostic kotlinc turns into an error when its language feature takes effect.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DeprecationMigration {
     ClassifierInImplicitInvoke,
     OuterImportedClass,
     CompanionInDelegation,
+    CompilerRequiredAnnotationString,
 }
 
 /// The selected policy for one migrating declaration-use position.
@@ -17,12 +18,13 @@ pub struct DeprecationMigrationPolicy {
     pub warning_format: Option<DeprecationWarningFormat>,
 }
 
-/// The three declaration-use migration policies selected for one source file.
+/// The migration policies selected for one source file.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DeprecationMigrations {
     classifiers_in_implicit_invokes: DeprecationMigrationPolicy,
     outer_imported_classes: DeprecationMigrationPolicy,
     companion_in_delegation: DeprecationMigrationPolicy,
+    compiler_required_annotation_string: DeprecationMigrationPolicy,
 }
 
 impl DeprecationMigrations {
@@ -37,6 +39,9 @@ impl DeprecationMigrations {
             ),
             outer_imported_classes: policy("ReportDeprecationsOfOuterImportedClasses"),
             companion_in_delegation: policy("ReportDeprecatedCompanionInDelegation"),
+            compiler_required_annotation_string: policy(
+                "ForbidNonLiteralStringArgumentsForCompilerRequiredAnnotationParameters",
+            ),
         }
     }
 
@@ -47,6 +52,9 @@ impl DeprecationMigrations {
             }
             DeprecationMigration::OuterImportedClass => &self.outer_imported_classes,
             DeprecationMigration::CompanionInDelegation => &self.companion_in_delegation,
+            DeprecationMigration::CompilerRequiredAnnotationString => {
+                &self.compiler_required_annotation_string
+            }
         }
     }
 }

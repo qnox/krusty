@@ -1,7 +1,8 @@
 //! `@DslMarker` scope control for implicit receivers.
 //!
 //! A receiver's markers are the annotations on its classifier, or on any supertype, whose own
-//! classifier is annotated with `kotlin.DslMarker`. An implicit receiver is out of scope when a
+//! classifier is annotated with `kotlin.DslMarker`, and the type-use annotations of that kind its
+//! declaring function type writes on it (`(@Dsl A).() -> Unit`). An implicit receiver is out of scope when a
 //! receiver nearer in the tower shares one of its markers; a call or property read that binds it
 //! implicitly is rejected, while an explicit `this@label` or receiver expression is not.
 
@@ -45,11 +46,33 @@ impl Checker<'_> {
         markers
     }
 
+    /// Whether `annotation` is a `@DslMarker` annotation.
+    fn is_dsl_marker(&self, annotation: TypeName) -> bool {
+        let dsl_marker = crate::types::wk::dsl_marker();
+        self.fed_source()
+            .classifier(annotation)
+            .is_some_and(|class| {
+                class
+                    .annotations
+                    .iter()
+                    .any(|meta| meta.annotation == dsl_marker)
+            })
+    }
+
     /// Mark each receiver of a nearest-first tower that a nearer receiver shares a marker with.
-    pub(super) fn mark_dsl_shadowed_receivers(&self, receivers: &mut [ImplicitReceiver]) {
+    pub(super) fn mark_dsl_shadowed_receivers(
+        &self,
+        scope: &CheckerScope<'_>,
+        receivers: &mut [ImplicitReceiver],
+    ) {
         let mut nearer: Vec<TypeName> = Vec::new();
         for receiver in receivers.iter_mut() {
-            let markers = self.dsl_markers(receiver.declared_ty);
+            let mut markers = self.dsl_markers(receiver.declared_ty);
+            for &annotation in scope.implicit_receiver_type_annotations(receiver.identity) {
+                if self.is_dsl_marker(annotation) && !markers.contains(&annotation) {
+                    markers.push(annotation);
+                }
+            }
             receiver.dsl_shadowed = markers.iter().any(|marker| nearer.contains(marker));
             for marker in markers {
                 if !nearer.contains(&marker) {
@@ -95,6 +118,13 @@ impl Checker<'_> {
         }
         let (span, symbol) = match self.file.expr(expression) {
             Expr::Call { callee, .. } => (self.span(*callee), self.dsl_call_symbol(expression)),
+            // A callable reference binds the implicit receiver at its name, `::name`.
+            Expr::CallableRef { name, .. } => (
+                self.member_name_span(expression, name),
+                self.selected_callable_reference_diagnostics
+                    .get(&expression)
+                    .map(|selected| selected.candidate().to_string()),
+            ),
             _ => (self.span(expression), self.dsl_read_symbol(expression)),
         };
         let symbol = symbol.unwrap_or_else(|| self.implicit_callee_name(expression));
@@ -149,8 +179,25 @@ impl Checker<'_> {
     fn implicit_callee_name(&self, expression: ExprId) -> String {
         match self.file.expr(expression) {
             Expr::Call { callee, .. } => self.implicit_callee_name(*callee),
-            Expr::Name(name) | Expr::Member { name, .. } => name.clone(),
+            Expr::Name(name) | Expr::Member { name, .. } | Expr::CallableRef { name, .. } => {
+                name.clone()
+            }
             _ => String::new(),
         }
     }
+}
+
+/// The type-use annotations the expected function type writes on the receiver a lambda binds as
+/// `this`; `@DslMarker` scope control reads them from the receiver's rung.
+pub(super) fn lambda_receiver_annotations(
+    expected_function: Option<&crate::types::FnSig>,
+    extension_receiver: Option<Ty>,
+) -> Vec<TypeName> {
+    let (Some(signature), Some(_)) = (expected_function, extension_receiver) else {
+        return Vec::new();
+    };
+    signature
+        .parameter_annotations(signature.context_count)
+        .chain(signature.type_annotations())
+        .collect()
 }

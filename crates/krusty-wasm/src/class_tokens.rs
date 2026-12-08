@@ -31,7 +31,7 @@ pub(super) const SIMPLE_NAME_FIELD: u32 = 0;
 /// The `$TypeInfo` field holding `qualifiedName`.
 pub(super) const QUALIFIED_NAME_FIELD: u32 = 1;
 /// The `$TypeInfo` field holding the name `toString` renders and `hashCode` hashes.
-const RENDERED_NAME_FIELD: u32 = 2;
+pub(super) const RENDERED_NAME_FIELD: u32 = 2;
 
 /// The `$KClass` field holding its record, after the dispatch table.
 const INFO_FIELD: u32 = 1;

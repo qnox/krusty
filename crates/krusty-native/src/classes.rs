@@ -15,9 +15,8 @@
 //! descriptor, so the program and the collector cannot disagree about where a reference is.
 //!
 //! **Refusals.** [`check_supported`] declines, by name, the two class kinds this model does not lay
-//! out — an annotation's implementation class and a callable reference's class — and the shared
-//! tables decline a superclass declared in a later file and an override of a method declared
-//! outside it, so the file declines with a diagnostic instead of emitting something unverified.
+//! out — an annotation's implementation class and a callable reference's class. Shared class
+//! tables require the superclass layout. The emitter orders source files to supply it first.
 //!
 //! **A superclass an earlier file laid out** is read from its record
 //! ([`crate::laid_out_classes`]): its fields end where a subclass's begin, its reference offsets
@@ -35,7 +34,7 @@ use krusty::backend::class_tables::module_interfaces::ModuleInterfaces;
 use krusty::backend::class_tables::module_slots::{ModuleSlotPlan, PlanKey};
 use krusty::backend::class_tables::planned_itable::InterfaceEntry;
 use krusty::backend::class_tables::{self, ClassTable, LaidOutSuperclass, Representation};
-use krusty::fir::{CallableId, ResolvedPropertyOverrideTarget};
+use krusty::fir::{CallableId, PropertyId, ResolvedPropertyOverrideTarget};
 use krusty::ir::{ClassId, FunId, IrClass, IrFile};
 use krusty::types::{Ty, TypeName};
 
@@ -192,12 +191,16 @@ pub(super) struct ExternalBase {
     pub any_slots: [&'static str; ANY_SLOTS as usize],
 }
 
-/// `kotlin.Throwable`'s own storage: the header, then `message` and `cause`. It has to agree with
-/// `struct KThrowable` in the runtime, which is what a subclass's own fields are laid out after.
+/// `kotlin.Throwable`'s storage prefix must match the runtime's `struct KThrowable`.
 const THROWABLE_MESSAGE_OFFSET: u32 = HEADER_SIZE;
 pub(super) const THROWABLE_CAUSE_OFFSET: u32 = HEADER_SIZE + 8;
-const THROWABLE_FIELDS_END: u32 = HEADER_SIZE + 16;
-const THROWABLE_REFERENCE_OFFSETS: &[u32] = &[THROWABLE_MESSAGE_OFFSET, THROWABLE_CAUSE_OFFSET];
+pub(super) const THROWABLE_SUPPRESSED_OFFSET: u32 = HEADER_SIZE + 16;
+const THROWABLE_FIELDS_END: u32 = HEADER_SIZE + 24;
+const THROWABLE_REFERENCE_OFFSETS: &[u32] = &[
+    THROWABLE_MESSAGE_OFFSET,
+    THROWABLE_CAUSE_OFFSET,
+    THROWABLE_SUPPRESSED_OFFSET,
+];
 
 /// The base `superclass` names, when it is one the runtime owns rather than one this file declares.
 ///
@@ -233,8 +236,7 @@ pub(super) fn external_base(superclass: TypeName) -> Option<ExternalBase> {
     })
 }
 
-/// Where a subclass of an external base stores what the base's constructor was given. Only
-/// `Throwable`'s single `message` is realized; a base with more than one is not in the table above.
+/// Where a subclass writes the message given to its Throwable base constructor.
 pub(super) const EXTERNAL_BASE_FIELD_OFFSET: u32 = THROWABLE_MESSAGE_OFFSET;
 
 /// The size of an object header: one pointer to the type.
@@ -301,6 +303,9 @@ pub(super) enum Slot {
     },
     /// See [`InterfaceEntry::ModuleFunction`]: an interface's body another file defines.
     ModuleFunction(CallableId),
+    /// See [`InterfaceEntry::ModuleAccessor`]: an interface property accessor's body another file
+    /// defines.
+    ModuleAccessor { property: PropertyId, setter: bool },
     /// What the vtable of the nearest superclass an earlier file laid out holds at `slot`.
     Inherited { slot: u32 },
     /// What the interface table of the nearest superclass an earlier file laid out holds at
@@ -314,6 +319,9 @@ impl Slot {
         match entry {
             InterfaceEntry::Slot(slot) => Self::realized(slot, root),
             InterfaceEntry::ModuleFunction(callable) => Self::ModuleFunction(callable),
+            InterfaceEntry::ModuleAccessor { property, setter } => {
+                Self::ModuleAccessor { property, setter }
+            }
             InterfaceEntry::Inherited => Self::InheritedInterface { number },
         }
     }
@@ -1088,6 +1096,7 @@ mod tests {
         ir.classes[a as usize].properties = vec![IrProperty {
             origin: krusty::ir::IrPropertyOrigin::Declaration,
             name: "v".to_string(),
+            declaration_span: None,
             diagnostic_span: None,
             getter_diagnostic_span: None,
             setter_diagnostic_span: None,
@@ -1105,6 +1114,7 @@ mod tests {
             backing_field: Some(0),
             is_var: false,
             is_open: true,
+            dispatched: true,
             modifiers: Default::default(),
             delegate_field: None,
             has_constant_initializer: false,

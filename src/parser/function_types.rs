@@ -47,6 +47,18 @@ impl Parser<'_> {
         params
     }
 
+    /// Whether a dot extends the type's classifier path. In an anonymous function receiver the
+    /// final dot can instead introduce the illegal name that precedes its parameter list.
+    pub(super) fn at_qualified_type_segment(&self) -> bool {
+        self.at(TokenKind::Dot)
+            && self
+                .t
+                .get(self.i + 1)
+                .is_some_and(|t| t.kind == TokenKind::Ident)
+            && !(self.parsing_anonymous_function_receiver
+                && self.anonymous_function_name_at(self.i + 1))
+    }
+
     /// Whether the cursor is on the `.(` that turns the type just parsed into an extension function
     /// type's receiver. An anonymous function's own receiver (`fun Recv.(…)`) is not a type tail.
     pub(super) fn at_extension_function_type_tail(&self) -> bool {

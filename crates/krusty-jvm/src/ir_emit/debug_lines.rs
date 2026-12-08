@@ -33,6 +33,17 @@ fn first_block_expression(ir: &IrFile, block: ExprId) -> ExprId {
     }
 }
 
+/// `block`'s first statement (its value when it has none), or `block` itself when it is not a
+/// block: kotlinc's `firstChild` of a `finally` expression.
+fn first_statement(ir: &IrFile, block: ExprId) -> ExprId {
+    match ir.expr(block) {
+        IrExpr::Block { stmts, value } => {
+            stmts.first().or(value.as_ref()).copied().unwrap_or(block)
+        }
+        _ => block,
+    }
+}
+
 /// An initializer store marks its own line again before the store (`visitFieldAccess`), which
 /// writes an entry once its value moved the line or an inlined value made the mapper forget it.
 pub(super) fn restore_initializer_store_line(line: Option<u32>, code: &mut CodeBuilder) {
@@ -65,9 +76,9 @@ impl Emitter<'_> {
     /// callee's raw line.
     pub(super) fn mark_finalizer_handler_entry(&mut self, block: ExprId, code: &mut CodeBuilder) {
         let mut expression = first_block_expression(self.ir, block);
-        let entry = loop {
+        let rooted = loop {
             if let Some(line) = self.ir.statement_line(expression) {
-                break (line != 0).then_some((expression, line));
+                break Some((line != 0).then_some((expression, line)));
             }
             let krusty::ir::IrExpr::Block { stmts, value } = self.ir.expr(expression) else {
                 break None;
@@ -77,6 +88,17 @@ impl Emitter<'_> {
             };
             expression = first;
         };
+        // kotlinc marks the `finally` block's first statement at its start offset whatever that
+        // statement is. One that roots no statement line of its own, such as a null-safe call
+        // lowered to a temporary and a branch, still starts on a source line.
+        let entry = rooted.unwrap_or_else(|| {
+            let first = first_statement(self.ir, block);
+            self.ir
+                .start_line(first)
+                .or_else(|| self.ir.source_line(first))
+                .filter(|&line| line != 0)
+                .map(|line| (first, line))
+        });
         if let Some((expression, line)) = entry {
             self.note_inlined_expression(expression, code);
             let line = self.mapped_expression_line(expression, line);
@@ -178,7 +200,7 @@ impl Emitter<'_> {
         self.calls_suspend_callee(current).then_some(current)
     }
 
-    fn calls_suspend_callee(&self, call: ExprId) -> bool {
+    pub(super) fn calls_suspend_callee(&self, call: ExprId) -> bool {
         if self.ir.suspend_calls.contains_key(&call) {
             return true;
         }
@@ -289,7 +311,7 @@ impl Emitter<'_> {
             .and_then(|line| u16::try_from(line).ok())
     }
 
-    fn mapped_expression_line(&mut self, expression: ExprId, line: u32) -> u32 {
+    pub(super) fn mapped_expression_line(&mut self, expression: ExprId, line: u32) -> u32 {
         // A line of an external inline declaration's own body maps through the class's SMAP under
         // the call that expanded it (kotlinc's `mapLineNumber` for the inline interval).
         if let Some(frame) = self.ir.external_frame_lines.get(&expression).cloned() {
@@ -335,19 +357,39 @@ impl Emitter<'_> {
             let source = provenance
                 .and_then(|frames| frames.last())
                 .map(|frame| frame.source)
+                .or_else(|| self.foreign_copy_source())
                 .or_else(|| self.ir.source_debug.current());
             if let Some(source) = source {
                 let mapped = if self.ir.source_debug.is_current(source) {
-                    self.ir
-                        .source_debug
-                        .file(source)
-                        .map(|identity| (identity.name.to_string(), self.facade.clone()))
+                    self.ir.source_debug.file(source).map(|identity| {
+                        let owner = self.function.and_then(|function| {
+                            super::lambda_class_names::copy_caller_owner(
+                                self.ir,
+                                function,
+                                &self.facade,
+                            )
+                        });
+                        (
+                            identity.name.to_string(),
+                            owner.unwrap_or_else(|| self.facade.clone()),
+                        )
+                    })
                 } else {
-                    provenance
-                        .and_then(|frames| frames.last())
-                        .and_then(|frame| {
+                    match provenance.and_then(|frames| frames.last()) {
+                        Some(frame) => {
                             self.copied_inline_file(frame.function, frame.owner, frame.source)
-                        })
+                        }
+                        // The copy's own code, in the file that declares the function holding
+                        // the call.
+                        None => self.ir.source_debug.file(source).and_then(|identity| {
+                            let owner = super::lambda_class_names::copy_caller_owner(
+                                self.ir,
+                                self.function?,
+                                &self.facade,
+                            )?;
+                            Some((identity.name.to_string(), owner))
+                        }),
+                    }
                 };
                 if let Some((source_file, path)) = mapped {
                     if let Some(mapped) = self.cw.source_map_for_inlining(1).and_then(|map| {
@@ -424,6 +466,19 @@ impl Emitter<'_> {
             }
             krusty::ir::IrInlineCallee::Dependency(_) => None,
         }
+    }
+
+    /// The source file of a call-site copy this file only reads, because the function holding its
+    /// call is another file's inline template: that file writes the class.
+    fn foreign_copy_source(&self) -> Option<krusty::fir::SourceFileId> {
+        let function = self.function?;
+        let class = self
+            .ir
+            .classes
+            .iter()
+            .find(|class| class.methods.contains(&function))?;
+        let template = crate::inner_classes::foreign_copy_template(self.ir, class)?;
+        Some(self.ir.foreign_template_source(template)?.source)
     }
 
     /// The source file and JVM path a copied inline line is mapped under.

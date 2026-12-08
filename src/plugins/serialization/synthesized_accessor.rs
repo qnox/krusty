@@ -80,6 +80,7 @@ mod tests {
         IrProperty {
             origin: crate::ir::IrPropertyOrigin::Declaration,
             name: "result".to_string(),
+            declaration_span: None,
             diagnostic_span: None,
             getter_diagnostic_span: None,
             setter_diagnostic_span: None,
@@ -97,6 +98,7 @@ mod tests {
             backing_field: Some(field),
             is_var: false,
             is_open: false,
+            dispatched: false,
             modifiers: Default::default(),
             delegate_field: None,
             has_constant_initializer: false,

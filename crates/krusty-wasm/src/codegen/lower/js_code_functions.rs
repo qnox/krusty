@@ -32,8 +32,9 @@ pub(super) fn js_code_function(
         return Err("a member function whose body is `js(…)`".to_string());
     }
     let parameters = ir
-        .fn_params
-        .get(&function)
+        .facts(function)
+        .params
+        .as_ref()
         .map(|info| {
             info.identities
                 .iter()

@@ -197,14 +197,9 @@ fn declaration_reference_identity(
         // its getter's published identity, in its own module as in every other.
         Target::Property(property) => match property.referenced_property() {
             Some(krusty::ir::IrReferencedProperty::Module(property)) => {
-                // A property this module exports is named by its published identity, which its
-                // importers' references share; any other module property by its declaration.
-                let declaration = match file.dependency_signatures.property_declaration(property) {
-                    Some(identity) => ReferenceDeclaration::dependency(identity),
-                    None => ReferenceDeclaration::property(file.module_name, property),
-                };
-                return Ok(ReferenceIdentity::Program(
-                    declaration.marker(reference.bound_receiver.is_some()),
+                return Ok(file.module_property_reference_identity(
+                    property,
+                    reference.bound_receiver.is_some(),
                 ));
             }
             // A dependency property is named by its getter's own provider identity, which every
@@ -338,15 +333,7 @@ fn layout(
 }
 
 impl<'a> FileLowering<'a> {
-    /// A file-local marker for a reference whose declaration identity has file scope.
-    ///
-    /// Its ADDRESS is the identity; nothing ever reads its contents. One byte, because a symbol
-    /// needs storage to have an address at all.
-    pub(super) fn reference_identity_marker(&mut self, name: &str) -> Result<DataId, Unsupported> {
-        self.scoped_reference_identity_marker(&ReferenceIdentity::Local(name.to_owned()))
-    }
-
-    fn scoped_reference_identity_marker(
+    pub(super) fn scoped_reference_identity_marker(
         &mut self,
         identity: &ReferenceIdentity,
     ) -> Result<DataId, Unsupported> {
@@ -441,7 +428,15 @@ impl<'a> FileLowering<'a> {
                 arity: declared, ..
             } = &self.ir.exprs[index]
             {
-                if usize::from(*declared) != arity {
+                // The physical frame of a suspend implementation is the interface method's checked
+                // parameters and then its continuation, whichever way the conversion was written;
+                // the lambda node's own arity counts the continuation in some of those forms and
+                // not in others.
+                let expected = match sam.as_ref().filter(|target| target.suspend) {
+                    Some(target) => target.parameters.len() + 1,
+                    None => usize::from(*declared),
+                };
+                if expected != arity {
                     return Err(declined!(
                         "a lambda of arity {declared} whose body takes {} parameters for {} \
                          captures",
@@ -465,8 +460,8 @@ impl<'a> FileLowering<'a> {
             // `FunctionAdapter.equals` compares it. `simpleLambdas.kt` is the first case; the
             // repository's SAM-wrapper execution test pins the second.
             let sam_identity = {
-                sam.as_ref().zip(captures.first()).and_then(|(target, _)| {
-                    (target.function_adapter || target.wraps_function_value).then(|| {
+                sam.as_ref().and_then(|target| {
+                    target.compares_wrapped_value(captures.len()).then(|| {
                         ReferenceIdentity::Local(format!(
                             "kt_refid_sam_{}",
                             super::super::super::symbols::c_identifier(&target.classifier.render())
@@ -534,7 +529,7 @@ impl<'a> FileLowering<'a> {
                         Some(name) => {
                             let marker = self.scoped_reference_identity_marker(name)?;
                             vtable[0] = self.runtime_member_import("kt_reference_equals")?;
-                            vtable[1] = self.runtime_member_import("kt_reference_hash_code")?;
+                            vtable[1] = self.reference_hash_member()?;
                             Some(super::objects::ReferenceTarget {
                                 marker,
                                 receiver_offset,
@@ -571,6 +566,17 @@ impl<'a> FileLowering<'a> {
                         any(),
                     )?;
                     let mut vtable = self.any_vtable()?;
+                    // A property reference used as a function prints the property it reads, as
+                    // kotlinc-native's does.
+                    if let Some(property) = self.property_function_reference_name(index as u32) {
+                        let to_string = self.declare_local_function(
+                            &format!("{base}_to_string"),
+                            &[any()],
+                            any(),
+                        )?;
+                        vtable[2] = to_string;
+                        self.define_reference_to_string(to_string, &base, &property)?;
+                    }
                     // A callable reference answers `equals`/`hashCode` by WHAT IT REFERS TO, not
                     // by identity — `Foo::bar == Foo::bar` though the two are different objects.
                     // The pair goes in the object's own table so that a comparison reaching it
@@ -582,7 +588,7 @@ impl<'a> FileLowering<'a> {
                             // `any_vtable` builds the three `kotlin.Any` slots in order, so these
                             // two are `equals` and `hashCode` (`KT_SLOT_*` in `krusty_rt.h`).
                             vtable[0] = self.runtime_member_import("kt_reference_equals")?;
-                            vtable[1] = self.runtime_member_import("kt_reference_hash_code")?;
+                            vtable[1] = self.reference_hash_member()?;
                             Some(super::objects::ReferenceTarget {
                                 marker,
                                 receiver_offset,
@@ -599,13 +605,14 @@ impl<'a> FileLowering<'a> {
                     // without knowing which of the two it has. The slot between is a property's
                     // `set`, which no type a function reference wears declares; it is filled
                     // rather than left short so the table has one shape.
-                    if let Some(declared) = self.reference_declaration_name(index as u32) {
+                    let reference_name = self.reference_declaration_name(index as u32);
+                    if let Some(declared) = &reference_name {
                         let name =
                             self.declare_local_function(&format!("{base}_name"), &[any()], any())?;
                         vtable.push(thunk);
                         vtable.push(thunk);
                         vtable.push(name);
-                        self.define_reference_name(name, &base, &declared)?;
+                        self.define_reference_name(name, &base, declared)?;
                     }
                     // `toString` on a function value prints this name, as `Function1` would on the
                     // JVM.
@@ -622,6 +629,23 @@ impl<'a> FileLowering<'a> {
                     if arity <= 22 {
                         markers.push(self.import_data(&format!("kt_type_function{arity}"))?);
                         markers.push(self.import_data("kt_type_function")?);
+                    }
+                    // The common publication identifies reflective functions, including
+                    // contextual references with no numbered interface.
+                    let reflective_classifiers = match &self.ir.exprs[index] {
+                        IrExpr::CallableReference(reference) => {
+                            reference.reflective_classifiers.clone()
+                        }
+                        _ => None,
+                    };
+                    if let Some(reflective_classifiers) = reflective_classifiers {
+                        markers.push(self.import_data("kt_type_kcallable")?);
+                        markers.push(self.import_data("kt_type_kfunction")?);
+                        for identity in reflective_classifiers.iter().copied() {
+                            if let Some(marker) = self.type_descriptor(Ty::obj_name(identity))? {
+                                markers.push(marker);
+                            }
+                        }
                     }
                     if let Some(source_arity) = suspend_source_arity {
                         if source_arity <= 22 {
@@ -701,9 +725,6 @@ impl<'a> FileLowering<'a> {
         impl_fn: u32,
         captures: &CaptureStorage,
     ) -> Result<SamTables, Unsupported> {
-        if target.suspend {
-            return Err("a suspend functional interface".into());
-        }
         let numbers = self.model.numbers();
         let object =
             lambda_object(self.ir, numbers, target).map_err(|reason| declined!("{reason}"))?;
@@ -714,7 +735,15 @@ impl<'a> FileLowering<'a> {
                 .function_carriers(PlanKey::Callable(callable))
                 .map(|(parameters, result)| (parameters.to_vec(), result))
                 .ok_or("a functional interface method with no module-wide carriers")?,
-            None => (target.declared_parameters.clone(), target.declared_result),
+            None => {
+                // The interface is itself a suspend function type: its one `invoke` takes the
+                // caller's continuation after the declared parameters, as a suspend lambda's does.
+                let mut parameters = target.declared_parameters.clone();
+                if target.suspend {
+                    parameters.push(any());
+                }
+                (parameters, target.declared_result)
+            }
         };
         let mut signature = vec![any()];
         signature.extend(parameters.iter().copied());
@@ -749,6 +778,11 @@ impl<'a> FileLowering<'a> {
                 }
                 LambdaEntry::Body(slot) => model::Slot::lambda_object_body(slot),
                 LambdaEntry::ModuleFunction(callable) => model::Slot::ModuleFunction(callable),
+                LambdaEntry::ModuleAccessor { .. } => {
+                    return Err(declined!(
+                        "a functional interface property default declared in another file"
+                    ));
+                }
             };
         }
         let mut itable = self.table_functions(&itable_template, None)?;
@@ -813,6 +847,41 @@ impl<'a> FileLowering<'a> {
                 .ok_or("an interface of the module with no descriptor")?;
             if !interfaces.contains(&descriptor) {
                 interfaces.push(descriptor);
+            }
+        }
+        // A functional interface this file declares also implements the dependency interfaces its
+        // declaration and its local supertypes name; one another file of the module declares
+        // carries those memberships in that file's own descriptor.
+        if let Some(interface) = self.ir.class_id_by_name(target.classifier) {
+            let local_interfaces = self.model.interfaces[interface as usize].clone();
+            for descriptor in self.dependency_interface_memberships(interface, &local_interfaces)? {
+                if !interfaces.contains(&descriptor) {
+                    interfaces.push(descriptor);
+                }
+            }
+        }
+        // `KType.interfaces` is flat, so an object that is itself a function value names the
+        // markers an `is` against its function type asks about, as a plain lambda does: the
+        // physical `FunctionN`, bare `Function`, and a suspend function's source arity.
+        if object.function_invoke {
+            let physical = parameters.len();
+            if physical <= 22 {
+                for marker in [
+                    format!("kt_type_function{physical}"),
+                    "kt_type_function".into(),
+                ] {
+                    let marker = self.import_data(&marker)?;
+                    if !interfaces.contains(&marker) {
+                        interfaces.push(marker);
+                    }
+                }
+                if target.suspend && physical > 0 {
+                    let marker =
+                        self.import_data(&format!("kt_type_suspend_function{}", physical - 1))?;
+                    if !interfaces.contains(&marker) {
+                        interfaces.push(marker);
+                    }
+                }
             }
         }
         Ok(SamTables {
@@ -893,6 +962,8 @@ impl<'a> FileLowering<'a> {
             }
             for (index, ty) in declared[captures.offsets.len()..].iter().enumerate() {
                 // A `Unit` parameter is passed as the `Unit` instance, in a reference slot.
+                // The checked SAM entry supplies its declared carrier, which can already be an
+                // unboxed value-class payload. The erased FunctionN entry checks boxed arguments.
                 let Some(value) = body.convert(
                     params[index + 1],
                     Some(parameter_slot(incoming[index])),
@@ -972,9 +1043,16 @@ impl<'a> FileLowering<'a> {
             }
             for (index, ty) in parameters[captures.offsets.len()..].iter().enumerate() {
                 // A `Unit` parameter is passed as the `Unit` instance, in a reference slot.
-                let Some(value) =
-                    body.convert(params[index + 1], Some(any()), parameter_slot(*ty))?
-                else {
+                let mut value = params[index + 1];
+                if let Some(&Some(tested)) = body
+                    .file
+                    .ir
+                    .function_bridge_parameters(impl_fn)
+                    .get(captures.offsets.len() + index)
+                {
+                    value = body.check_function_argument(value, tested)?;
+                }
+                let Some(value) = body.convert(value, Some(any()), parameter_slot(*ty))? else {
                     return Err("a `Unit` lambda parameter".into());
                 };
                 arguments.push(value);

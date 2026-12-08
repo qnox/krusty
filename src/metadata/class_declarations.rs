@@ -11,7 +11,8 @@
 //! a declaration, so it reads every declaration as source declared it.
 
 use crate::ir::{
-    IrClass, IrDataClassMemberRole, IrFile, IrProperty, IrSecondaryCtor, IrValueClassAnyMember,
+    FunId, IrClass, IrDataClassMemberRole, IrFile, IrProperty, IrSecondaryCtor,
+    IrValueClassAnyMember,
 };
 use crate::metadata::builder::TypeAliasMeta;
 use crate::metadata::class_builder::{
@@ -134,6 +135,11 @@ pub(crate) trait ClassifierRenaming {
 }
 
 impl ClassDeclarationRecord {
+    /// The type parameters the class declares, with their bounds and variance.
+    pub(crate) fn declared_type_parameters(&self) -> &[crate::ir::IrTypeParameter] {
+        &self.type_param_bounds
+    }
+
     /// The primary constructor's `Constructor.flags`.
     pub(crate) fn primary_constructor_flags(&self) -> u64 {
         self.primary_ctor_flags
@@ -369,6 +375,7 @@ enum CapturedParameters {
 /// What a target sets on a class's record header: options of the compilation, the class's version
 /// requirement, and how it approximates a non-denotable intersection.
 pub struct ClassTailOptions<'a> {
+    pub reference: crate::kotlin_version::ReferenceProfile,
     pub param_assertions: bool,
     pub annotations_in_metadata: bool,
     pub annotation_defaults_in_metadata: bool,
@@ -402,6 +409,7 @@ impl ClassDeclarationRecord {
         nested: &'a [&'a str],
     ) -> ClassTail<'a> {
         ClassTail {
+            reference: options.reference,
             intersection_approximation: options.intersection,
             classifier_applications: options.classifier_applications,
             spellings: self.spellings.clone(),
@@ -615,7 +623,13 @@ fn declared_functions(ir: &IrFile, c: &IrClass) -> Vec<u32> {
             !ir.is_data_class_member(c.fq_name_id(), fid)
         })
         .collect();
-    declared_fids.sort_by_key(|fid| ir.fn_source_order.get(fid).copied().unwrap_or(u32::MAX));
+    declared_fids.sort_by_key(|fid| {
+        ir.facts(*fid)
+            .source_order
+            .as_ref()
+            .copied()
+            .unwrap_or(u32::MAX)
+    });
     declared_fids
 }
 
@@ -866,8 +880,9 @@ pub(crate) fn build(ir: &IrFile, c: &IrClass) -> Option<ClassDeclarationRecord> 
         props.push(record);
         prop_origins.push(PropertyOrigin::MemberExtension(index));
         prop_source_orders.push(
-            ir.fn_source_order
-                .get(&ext.getter)
+            ir.facts(ext.getter)
+                .source_order
+                .as_ref()
                 .copied()
                 .unwrap_or(u32::MAX),
         );
@@ -983,10 +998,13 @@ pub(crate) fn build(ir: &IrFile, c: &IrClass) -> Option<ClassDeclarationRecord> 
         declared
     } else if c.is_full_value {
         let mut declared = declared_method_list;
-        if c.is_abstract || c.is_sealed {
-            declared.extend(open_value_class_functions(ir, c));
-        } else {
+        if !c.is_abstract && !c.is_sealed {
             declared.extend(structural_functions(ir, c));
+        } else if !ir
+            .reference
+            .has(crate::kotlin_version::Quirk::OpenValueClassMetadataOmitsImplicitAnyMembers)
+        {
+            declared.extend(open_value_class_functions(ir, c));
         }
         declared
     } else {
@@ -1155,11 +1173,16 @@ pub(crate) fn build(ir: &IrFile, c: &IrClass) -> Option<ClassDeclarationRecord> 
         // precedence: the consumer must reject constructions the declaration forbids.
         // A sealed class's is protected, and an `internal constructor` keeps its own visibility.
         primary_ctor_flags: primary_constructor_flags(
-            match ir.ctor_visibilities.get(&c.fq_name_id()).copied() {
-                Some(declared @ (Visibility::Protected | Visibility::Private)) => declared,
-                _ if c.is_sealed => Visibility::Protected,
+            match ir
+                .ctor_visibilities
+                .get(&c.fq_name_id())
+                .copied()
+                .unwrap_or(Visibility::Public)
+                .constructor_of(c.is_sealed)
+            {
+                declared @ (Visibility::Protected | Visibility::Private) => declared,
                 _ if c.is_singleton() || c.is_enum => Visibility::Private,
-                declared => declared.unwrap_or(Visibility::Public),
+                declared => declared,
             },
             ir.ctor_return_value_statuses
                 .get(&c.fq_name_id())
@@ -1206,9 +1229,9 @@ fn describe_function(ir: &IrFile, fid: u32) -> Option<FnMeta> {
     let (params, ret) = (f.params.as_slice(), f.ret);
     let suspend = ir.suspend_funs.contains(&fid);
     let name = ir
-        .fn_source_names
-        .get(&fid)
-        .map(String::as_str)
+        .facts(fid)
+        .source_name
+        .as_deref()
         .expect("a source metadata function retains its declaration name");
     let semantic_signature = ir.signatures.get(&fid);
     // A member mentioning an ENCLOSING-CLASS type parameter records its semantic shape separately
@@ -1323,10 +1346,11 @@ fn describe_function(ir: &IrFile, fid: u32) -> Option<FnMeta> {
         .map(|vararg| vararg.index);
     Some(FnMeta {
         // How SOURCE spelled this member's declared types — carried on the IR because class
-        // metadata is built without the AST (see `IrFile::fn_declared_spellings`).
+        // metadata is built without the AST (see `FunctionFacts::declared_spellings`).
         spellings: ir
-            .fn_declared_spellings
-            .get(&fid)
+            .facts(fid)
+            .declared_spellings
+            .as_ref()
             .cloned()
             .unwrap_or_default(),
         name: name.to_string(),
@@ -1362,7 +1386,11 @@ fn describe_function(ir: &IrFile, fid: u32) -> Option<FnMeta> {
             .iter()
             .map(|&metadata_index| declared.is_no_infer(metadata_index))
             .collect(),
-        contract: ir.fn_contracts.get(&fid).map(|contract| contract.to_arc()),
+        contract: ir
+            .facts(fid)
+            .contract
+            .as_ref()
+            .map(|contract| contract.to_arc()),
         has_source: true,
     })
 }
@@ -1442,15 +1470,39 @@ fn structural_functions(ir: &IrFile, c: &IrClass) -> Vec<(FnMeta, FunctionOrigin
         ),
     ]
     .into_iter()
-    .filter(|(role, _)| ir.data_class_member(c.fq_name_id(), *role).is_some())
-    .map(|(role, member)| (any_override(member), FunctionOrigin::DataMember(role)))
+    .filter_map(|(role, member)| {
+        let function = ir.data_class_member(c.fq_name_id(), role)?;
+        Some((
+            generated_any_override(ir, member, function),
+            FunctionOrigin::DataMember(role),
+        ))
+    })
     .collect()
+}
+
+/// A generated `Any` override's record, with the equality bound its `equals` carries under
+/// `StrictEquals`.
+fn generated_any_override(ir: &IrFile, member: IrValueClassAnyMember, function: FunId) -> FnMeta {
+    let mut record = any_override(member);
+    record.equality_bound = ir.declared_parameters(function).equality_bound;
+    record
 }
 
 /// The `equals`/`hashCode`/`toString` an inline value class generates, in kotlinc's order.
 fn value_class_functions(ir: &IrFile, c: &IrClass) -> Vec<(FnMeta, FunctionOrigin)> {
     any_members_not_overridden(ir, c)
-        .map(|member| (any_override(member), FunctionOrigin::ValueClassAny(member)))
+        .map(|member| {
+            let role = match member {
+                IrValueClassAnyMember::Equals => IrDataClassMemberRole::Equals,
+                IrValueClassAnyMember::HashCode => IrDataClassMemberRole::HashCode,
+                IrValueClassAnyMember::ToString => IrDataClassMemberRole::ToString,
+            };
+            let record = match ir.data_class_member(c.fq_name_id(), role) {
+                Some(function) => generated_any_override(ir, member, function),
+                None => any_override(member),
+            };
+            (record, FunctionOrigin::ValueClassAny(member))
+        })
         .collect()
 }
 
@@ -1590,8 +1642,9 @@ fn generated_function_flags(ir: &IrFile, function: u32, visibility: Visibility) 
     };
     // A generated override inherits the return-value status of the declaration it overrides.
     let return_value_status = ir
-        .fn_return_value_statuses
-        .get(&function)
+        .facts(function)
+        .return_value_status
+        .as_ref()
         .map_or(0, |status| {
             status.metadata_value() << crate::metadata::function_flags::RETURN_VALUE_STATUS_SHIFT
         });

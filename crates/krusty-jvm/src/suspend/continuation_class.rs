@@ -237,13 +237,12 @@ pub(super) fn build_continuation_class(
         dispatch_receiver: Some(type_name(internal)),
         param_checks: vec![None],
     });
-    ir.fn_params.insert(
-        inv_fid,
-        krusty::ir::FnParamInfo::identities(vec![krusty::ir::IrParameterIdentity::generated(
+    ir.facts_mut(inv_fid).params = Some(krusty::ir::FnParamInfo::identities(vec![
+        krusty::ir::IrParameterIdentity::generated(
             krusty::ir::IrGeneratedParameterRole::ContinuationResult,
             None,
-        )]),
-    );
+        ),
+    ]));
 
     // State-machine fields: `result`/`label`/`L$i` are mutable and non-private (read/written
     // cross-class by the resume machinery).

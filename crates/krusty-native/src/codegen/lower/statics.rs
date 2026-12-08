@@ -119,6 +119,23 @@ impl<'a> FileLowering<'a> {
         Ok(Some(id))
     }
 
+    /// Declare `kt_fileinit_<source>`, which [`Self::define_file_init`] defines once the file's
+    /// statics initializer exists.
+    pub(super) fn declare_file_init(
+        &mut self,
+        source: krusty::fir::SourceFileId,
+        linkage: Linkage,
+    ) -> Result<(), Unsupported> {
+        let void = Signature::new(CallConv::SystemV);
+        let symbol = super::super::super::symbols::file_init_symbol(self.module_name, source);
+        let id = self
+            .module
+            .declare_function(&symbol, linkage, &void)
+            .map_err(|error| format!("declaring `{symbol}` ({error})"))?;
+        self.file_init = Some(id);
+        Ok(())
+    }
+
     /// `kt_fileinit_<source>`: this file's top-level initializers, run at most once.
     ///
     /// The entry calls it before `main` or `box`. A call into this file from another file calls it
@@ -129,14 +146,11 @@ impl<'a> FileLowering<'a> {
         &mut self,
         source: krusty::fir::SourceFileId,
         statics: Option<FuncId>,
-        linkage: Linkage,
     ) -> Result<FuncId, Unsupported> {
         let void = Signature::new(CallConv::SystemV);
-        let symbol = super::super::super::symbols::file_init_symbol(self.module_name, source);
         let id = self
-            .module
-            .declare_function(&symbol, linkage, &void)
-            .map_err(|error| format!("declaring `{symbol}` ({error})"))?;
+            .file_init
+            .ok_or_else(|| "a file initializer defined before it was declared".to_string())?;
         let flag_name = format!("kt_fileinit_done_{}", source.raw());
         let flag = self
             .module
@@ -149,42 +163,45 @@ impl<'a> FileLowering<'a> {
             .define_data(flag, &description)
             .map_err(|error| format!("defining `{flag_name}` ({error})"))?;
 
-        let frontend_config = self.module.target_config();
-        let mut context = self.module.make_context();
-        context.func.signature = void;
-        let mut builder_context = FunctionBuilderContext::new();
-        {
-            let mut builder = FunctionBuilder::new(&mut context.func, &mut builder_context);
-            let head = builder.create_block();
-            let run = builder.create_block();
-            let done = builder.create_block();
-            builder.switch_to_block(head);
-            let global = self.module.declare_data_in_func(flag, builder.func);
-            // A Cranelift value belongs to the block that defines it. The flag's address is a
-            // global, so each block that touches the flag recomputes the pointer.
-            let pointer = builder.ins().symbol_value(types::I64, global);
-            let state = builder.ins().load(types::I8, trusted(), pointer, 0);
-            let already = builder.ins().icmp_imm_u(IntCC::NotEqual, state, 0);
-            builder.ins().brif(already, done, &[], run, &[]);
-            builder.seal_block(head);
-            builder.switch_to_block(run);
-            let pointer = builder.ins().symbol_value(types::I64, global);
-            let one = builder.ins().iconst(types::I8, 1);
-            builder.ins().store(trusted(), one, pointer, 0);
-            if let Some(statics) = statics {
-                let statics_ref = self.module.declare_func_in_func(statics, builder.func);
-                builder.ins().call(statics_ref, &[]);
+        let name = super::super::super::symbols::file_init_symbol(self.module_name, source);
+        self.emit_function(id, void, Ty::Unit, &name, &mut |body, _| {
+            const INITIALIZING: i64 = 1;
+            const FAILED: i64 = 2;
+            let address = body.data_address(flag);
+            let state = body.builder.ins().load(types::I8, trusted(), address, 0);
+            if statics.is_some() {
+                let failed = body.builder.ins().icmp_imm_s(IntCC::Equal, state, FAILED);
+                let fail = body.builder.create_block();
+                let proceed = body.builder.create_block();
+                body.builder.ins().brif(failed, fail, &[], proceed, &[]);
+                body.continue_in(fail);
+                body.throw_failed_initialization("Could not initialize file")?;
+                body.continue_in(proceed);
             }
-            builder.ins().jump(done, &[]);
-            builder.seal_block(run);
-            builder.switch_to_block(done);
-            builder.ins().return_(&[]);
-            builder.seal_block(done);
-            builder.finalize(frontend_config);
-        }
-        self.module
-            .define_function(id, &mut context)
-            .map_err(|error| format!("defining `{symbol}` ({error})"))?;
+            let run = body.builder.create_block();
+            let done = body.builder.create_block();
+            let already = body.builder.ins().icmp_imm_u(IntCC::NotEqual, state, 0);
+            body.builder.ins().brif(already, done, &[], run, &[]);
+            body.continue_in(run);
+            let address = body.data_address(flag);
+            let started = body.builder.ins().iconst(types::I8, INITIALIZING);
+            body.builder.ins().store(trusted(), started, address, 0);
+            if let Some(statics) = statics {
+                let call = &mut |body: &mut BodyLowering<'_, '_, '_>| {
+                    let statics = body.func_ref(statics);
+                    body.emit_call(statics, &[]).map(drop)
+                };
+                body.undone_on_failure(call, &mut |body| {
+                    let address = body.data_address(flag);
+                    let failed = body.builder.ins().iconst(types::I8, FAILED);
+                    body.builder.ins().store(trusted(), failed, address, 0);
+                    body.wrap_pending_file_initialization_failure()
+                })?;
+            }
+            body.builder.ins().jump(done, &[]);
+            body.continue_in(done);
+            Ok(())
+        })?;
         Ok(id)
     }
 }

@@ -40,6 +40,14 @@ impl Checker<'_> {
     /// rejects.
     pub(super) fn check_contract_statement(&mut self, statement: BlockElement, call: ExprId) {
         let span = self.span(call);
+        // The call's selected declaration makes its lambda a contract description. Its checked
+        // terms provide metadata and have no runtime result to discard.
+        self.diags.diags.retain(|diagnostic| {
+            !(diagnostic.file == self.file_index
+                && diagnostic.name == Some(crate::diag::names::RETURN_VALUE_NOT_USED)
+                && diagnostic.span.lo >= span.lo
+                && diagnostic.span.hi <= span.hi)
+        });
         // kotlinc reads a contract block from a first statement whose callee is spelled `contract`;
         // any other call that selects the intrinsic, an import alias included, is misplaced.
         let owner = callee_spelled_contract(self.file, call)

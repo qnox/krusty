@@ -7,6 +7,8 @@
 //! modes are on they agree, since kotlinc rejects two different enabled modes. Public API means effectively public: the declaration and every
 //! classifier containing it are `public` or `protected`, and none of them is local. The checks read
 //! the modifier list as written, which the parser keeps in [`File::declaration_prefixes`].
+//! From Kotlin 2.5, the explicit return types flag also covers non-local named functions outside
+//! the public API.
 
 use crate::ast::{ClassDecl, Decl, DeclId, File, FunBody, FunDecl, PropDecl};
 use crate::diag::{names, DiagSink, DiagnosticName, Span};
@@ -52,25 +54,38 @@ impl Finding {
 /// Report every explicit API violation in `file`, in source order.
 pub(super) fn check(file: &File, features: &LangFeatures, diagnostics: &mut DiagSink) {
     let explicit_api = mode(features, "ExplicitApiStrict", "ExplicitApiWarning");
-    let return_types = explicit_api.or(mode(
+    let explicit_return_types = mode(
         features,
         "ExplicitReturnTypesStrict",
         "ExplicitReturnTypesWarning",
-    ));
+    );
+    let return_types = explicit_api.or(explicit_return_types);
     if return_types.is_none() {
         return;
     }
     let mut findings = Findings {
         file,
+        check_non_local_functions: explicit_return_types.is_some()
+            && features
+                .reference()
+                .at_least(crate::kotlin_version::KotlinVersion::V2_5_0),
         reports: Vec::new(),
     };
     for &id in &file.decls {
         match file.decl(id) {
-            Decl::Fun(function) if !file.is_local_declaration(id) => findings.function(function),
+            Decl::Fun(function) if !file.is_local_declaration(id) => {
+                findings.function(function, true)
+            }
             Decl::Property(property) if !file.is_local_declaration(id) => {
                 findings.property(property, false)
             }
-            Decl::Class(class) if is_public_api_classifier(file, id) => findings.classifier(class),
+            Decl::Class(class) => {
+                if let Some(public_api) = non_local_classifier_public_api(file, id) {
+                    if public_api || findings.check_non_local_functions {
+                        findings.classifier(class, public_api);
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -104,22 +119,24 @@ fn mode(features: &LangFeatures, strict: &str, warning: &str) -> Option<Mode> {
     }
 }
 
-/// Whether classifier `id` is effectively public: neither it nor any classifier containing it is
-/// local or anonymous, and each is `public` or `protected`. Containment is the recorded owner edge.
-fn is_public_api_classifier(file: &File, id: DeclId) -> bool {
+/// Whether a non-local classifier and all its owners are public API. Local and anonymous
+/// classifiers have no non-local members to check.
+fn non_local_classifier_public_api(file: &File, id: DeclId) -> Option<bool> {
     let Decl::Class(class) = file.decl(id) else {
-        return false;
+        return None;
     };
     if file.is_local_declaration(id)
         || file.local_class_enclosing_declarations.contains_key(&id)
         || file.enum_entry_nested_classifier_owners.contains_key(&id)
         || file.is_anonymous_object_class(id)
-        || !is_public_api(class.visibility)
     {
-        return false;
+        return None;
     }
-    file.hoisted_classifier_owner(id)
-        .is_none_or(|owner| is_public_api_classifier(file, owner))
+    let public_owner = match file.hoisted_classifier_owner(id) {
+        Some(owner) => non_local_classifier_public_api(file, owner)?,
+        None => true,
+    };
+    Some(public_owner && is_public_api(class.visibility))
 }
 
 fn is_public_api(visibility: Visibility) -> bool {
@@ -128,6 +145,7 @@ fn is_public_api(visibility: Visibility) -> bool {
 
 struct Findings<'f> {
     file: &'f File,
+    check_non_local_functions: bool,
     reports: Vec<(Span, Finding)>,
 }
 
@@ -144,7 +162,13 @@ impl Findings<'_> {
             .push((Span::new(start, end.hi), Finding::Visibility));
     }
 
-    fn classifier(&mut self, class: &ClassDecl) {
+    fn classifier(&mut self, class: &ClassDecl, public_api: bool) {
+        for function in &class.methods {
+            self.function(function, public_api);
+        }
+        if !public_api {
+            return;
+        }
         self.visibility(class.name_span, class.name_span);
         // A `data` or `annotation` class's properties need no visibility.
         let property_carrier = class.is_data || class.is_annotation();
@@ -152,9 +176,6 @@ impl Findings<'_> {
             if is_public_api(parameter.visibility) && !parameter.is_override && !property_carrier {
                 self.visibility(parameter.declaration_span, parameter.span);
             }
-        }
-        for function in &class.methods {
-            self.function(function);
         }
         for property in &class.body_props {
             self.property(property, property_carrier);
@@ -169,14 +190,15 @@ impl Findings<'_> {
         }
     }
 
-    fn function(&mut self, function: &FunDecl) {
-        if !is_public_api(function.visibility) {
-            return;
-        }
-        if !function.is_override() {
+    fn function(&mut self, function: &FunDecl, public_owner: bool) {
+        let public_api = public_owner && is_public_api(function.visibility);
+        if public_api && !function.is_override() {
             self.visibility(function.span, function.name_span);
         }
-        if function.ret.is_none() && matches!(function.body, FunBody::Expr(_)) {
+        if (public_api || self.check_non_local_functions)
+            && function.ret.is_none()
+            && matches!(function.body, FunBody::Expr(_))
+        {
             self.reports.push((function.name_span, Finding::ReturnType));
         }
     }

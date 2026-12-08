@@ -1,18 +1,17 @@
 // KOTLINC_VERSION: [2.5.0,)
 // LANGUAGE: +ContextParameters +CallableReferencesToContextual
 
-import kotlin.jvm.JvmInline
 import kotlin.reflect.KMutableProperty1
 import kotlin.reflect.KProperty0
 import kotlin.reflect.KProperty1
 
-@JvmInline
+OPTIONAL_JVM_INLINE_ANNOTATION
 value class Z(val value: String)
 
-@JvmInline
+OPTIONAL_JVM_INLINE_ANNOTATION
 value class I(val value: Int)
 
-@JvmInline
+OPTIONAL_JVM_INLINE_ANNOTATION
 value class V(val value: String)
 
 var log = ""

@@ -4,6 +4,8 @@
 //! argument of a type written through a typealias. Definitely-non-null and flexible types are
 //! walked only with `ReportTypeVarianceConflictsInDnnAndFlexible`.
 
+use krusty::kotlin_version::{environment_release, KotlinVersion};
+
 use super::common;
 
 const DNN_AND_FLEXIBLE: &str = "-XXLanguage:+ReportTypeVarianceConflictsInDnnAndFlexible";
@@ -125,7 +127,8 @@ fn members_errors(dnn: bool) -> Vec<String> {
 
 #[test]
 fn member_positions_match_kotlinc() {
-    assert_matches_kotlinc(MEMBERS, &[], &members_errors(false));
+    let report_dnn = environment_release() >= KotlinVersion::V2_5_0;
+    assert_matches_kotlinc(MEMBERS, &[], &members_errors(report_dnn));
 }
 
 #[test]
@@ -141,21 +144,23 @@ class A<in U> {
 ";
 
 /// A Java result is flexible; its lower bound is the mutable collection, whose argument is
-/// invariant. kotlinc walks it only with the feature.
+/// invariant. Kotlin 2.5 checks the flexible type by default.
 #[test]
-fn flexible_types_are_walked_only_with_the_feature() {
-    assert_matches_kotlinc(FLEXIBLE, &[], &[]);
-    assert_matches_kotlinc(
-        FLEXIBLE,
-        &[DNN_AND_FLEXIBLE],
-        &[conflict(
-            "3:5",
-            "U",
-            "in",
-            "invariant",
-            "(Mutable)List<U! (of class A<in U>)>!",
-        )],
-    );
+fn flexible_types_are_walked_when_the_feature_is_enabled() {
+    let errors = [conflict(
+        "3:5",
+        "U",
+        "in",
+        "invariant",
+        "(Mutable)List<U! (of class A<in U>)>!",
+    )];
+    let default_errors = if environment_release() >= KotlinVersion::V2_5_0 {
+        errors.as_slice()
+    } else {
+        &[]
+    };
+    assert_matches_kotlinc(FLEXIBLE, &[], default_errors);
+    assert_matches_kotlinc(FLEXIBLE, &[DNN_AND_FLEXIBLE], &errors);
 }
 
 const DECLARATIONS: &str = "\

@@ -380,6 +380,7 @@ pub(super) fn declaration((name, params, ret): Shape) -> KotlinFunction {
         annotation_applications: Vec::new(),
         return_value_status: Default::default(),
         contract: None,
+        equality_bound: None,
     }
 }
 
@@ -1217,8 +1218,8 @@ pub(super) fn assert_unit_is_empty(unit: &DependencyBodyUnit) {
     assert!(ir.checked_return_depths.is_empty());
     assert!(ir.callable_scopes.is_empty());
     assert!(ir.negations.is_empty());
-    assert!(ir.fn_source_names.is_empty());
-    assert!(ir.fn_params.is_empty());
+    assert!(ir.functions.is_empty());
+    assert!(ir.function_facts.is_empty());
     assert!(ir.singleton_extension_unread_receivers.is_empty());
 }
 
@@ -1265,12 +1266,11 @@ fn rendered_function(ir: &crate::ir::IrFile, name: &str, arity: usize) -> String
 
 fn source_function(ir: &crate::ir::IrFile, name: &str, arity: usize) -> crate::ir::FunId {
     let functions = ir
-        .fn_source_names
-        .iter()
+        .source_named_functions()
         .filter(|(function, source_name)| {
-            source_name.as_str() == name && ir.functions[**function as usize].params.len() == arity
+            source_name.as_str() == name && ir.functions[*function as usize].params.len() == arity
         })
-        .map(|(function, _)| *function)
+        .map(|(function, _)| function)
         .collect::<Vec<_>>();
     let [function] = functions.as_slice() else {
         panic!("expected one source `{name}`, found {}", functions.len());

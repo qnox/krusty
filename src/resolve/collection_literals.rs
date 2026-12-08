@@ -133,7 +133,8 @@ impl Checker<'_> {
             .get(&call)
             .cloned()
         else {
-            return Some(expected);
+            // A literal passed for a capture is built as what the capture admits.
+            return Some(expected.map(Ty::written_face));
         };
         if let [bound] = bounds[..] {
             return Some(Some(bound.non_null()));

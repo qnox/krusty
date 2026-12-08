@@ -93,6 +93,8 @@ impl Checker<'_> {
         let mut applicable = Vec::new();
         let mut sam_converted = crate::fx_hash::HashSet::default();
         let mut misfits = crate::fx_hash::HashSet::default();
+        let mut unreachable_results = crate::fx_hash::HashSet::default();
+        let mut empty_intersection_diagnostics = HashMap::default();
         for (index, mut candidate) in overloads.iter().cloned().enumerate() {
             // Inference inputs belong to this call, not to the declaration selection publishes.
             let constructor_constraints = candidate.take_constructor_call_constraints();
@@ -416,14 +418,14 @@ impl Checker<'_> {
                     let adapts_to = |target: Ty| {
                         kind.adapts_integer_literal_to(self.integer_literal_semantic_type(target))
                     };
-                    let adapts_to_existing = !literal.bindings.is_empty()
-                        && literal.bindings.keys().all(|formal| {
-                            preliminary
-                                .bindings
-                                .get(formal)
-                                .is_some_and(|&target| adapts_to(target))
-                        });
-                    if adapts_to_existing {
+                    if crate::symbol_resolver::integer_literal_adapts_to_existing_bindings(
+                        &source,
+                        &signature,
+                        actual,
+                        candidate.call_sig.vararg_index,
+                        &preliminary.bindings,
+                        adapts_to,
+                    ) {
                         return None;
                     }
                     // The literal is an adaptable lower bound, not a fixed `Int`/`UInt`: when the
@@ -811,11 +813,12 @@ impl Checker<'_> {
                         {
                             continue;
                         }
-                        let mut trial = bindings.clone();
-                        trial.insert(crate::types::TyParamName::new(&formal), fixed_ty);
-                        if !crate::symbol_resolver::generic_bindings_satisfy_bounds(
+                        let formal_slice = std::slice::from_ref(&formal);
+                        crate::symbol_resolver::commit_expected_result_equality(
                             &signature,
-                            &trial,
+                            &mut bindings,
+                            crate::types::TyParamName::new(&formal),
+                            fixed_ty,
                             |actual, bound| {
                                 self.generic_bound_admits_with_flow_intersection(
                                     actual,
@@ -823,49 +826,55 @@ impl Checker<'_> {
                                     &flow_intersections,
                                 )
                             },
-                        ) {
-                            continue;
-                        }
-                        let formal_slice = std::slice::from_ref(&formal);
-                        let arguments_admit =
-                            parameters
-                                .iter()
-                                .enumerate()
-                                .all(|(argument, &visible_parameter)| {
-                                    let Some(&declared) =
-                                        initial_shape.params.get(visible_parameter)
-                                    else {
-                                        return false;
-                                    };
-                                    if !ty_mentions_param(declared, formal_slice) {
-                                        return true;
-                                    }
-                                    let mut parameter =
-                                        crate::symbol_resolver::ty_subst_keep_unbound(
-                                            declared, &trial,
-                                        );
-                                    let whole_array =
-                                        whole_arrays.get(argument).copied().unwrap_or(false)
-                                            || self.file.is_spread_arg(args[argument]);
-                                    if initial_shape.call_sig.vararg_index
-                                        == Some(visible_parameter)
-                                        && !whole_array
-                                    {
-                                        parameter =
-                                            parameter.array_read_elem().unwrap_or(parameter);
-                                    }
-                                    let actual = arg_tys[argument];
-                                    self.receiver_is_assignable(actual, parameter)
-                                        || call_arg_kind(self.file, args[argument], actual)
-                                            .adapts_integer_literal_to(parameter)
-                                        || self.call_result_can_bind_expected(
+                            |trial| {
+                                parameters.iter().enumerate().all(
+                                    |(argument, &visible_parameter)| {
+                                        let Some(&declared) =
+                                            initial_shape.params.get(visible_parameter)
+                                        else {
+                                            return false;
+                                        };
+                                        if !ty_mentions_param(declared, formal_slice) {
+                                            return true;
+                                        }
+                                        let mut parameter =
+                                            crate::symbol_resolver::ty_subst_keep_unbound(
+                                                declared, trial,
+                                            );
+                                        let whole_array =
+                                            whole_arrays.get(argument).copied().unwrap_or(false)
+                                                || self.file.is_spread_arg(args[argument]);
+                                        if initial_shape.call_sig.vararg_index
+                                            == Some(visible_parameter)
+                                            && !whole_array
+                                        {
+                                            parameter =
+                                                parameter.array_read_elem().unwrap_or(parameter);
+                                        }
+                                        self.argument_fits_equality_substitution(
+                                            scope,
                                             args[argument],
+                                            arg_tys[argument],
                                             parameter,
                                         )
-                                });
-                        if arguments_admit {
-                            bindings = trial;
-                        }
+                                    },
+                                )
+                            },
+                        );
+                    }
+                    // A star expected occurrence states only the formal's own bound, so a formal it
+                    // alone meets stays open for the call to report.
+                    let constrained = crate::symbol_resolver::expected_constrained_result_formals(
+                        &source,
+                        &result_signature,
+                        expected,
+                    );
+                    // Only a declared expectation is a fixed upper bound on the call's result, as it
+                    // reaches a call nested in the declared call's arguments. A parameter's
+                    // expectation is solved later with its sibling arguments (`select(w, e() ?: w)`).
+                    let mut result_bindings = result_bindings;
+                    if self.result_expectation_is_declared(call) {
+                        result_bindings.retain(|formal, _| constrained.contains(formal.as_str()));
                     }
                     crate::symbol_resolver::merge_generic_upper_bindings(
                         &signature,
@@ -876,6 +885,11 @@ impl Checker<'_> {
                     );
                 }
             }
+            let intersection_uppers = self
+                .file
+                .language
+                .fix_applicability_of_empty_intersection
+                .then(|| denotable_upper_bindings.clone());
             crate::symbol_resolver::publish_denotable_upper_bindings(
                 &mut bindings,
                 denotable_upper_bindings,
@@ -950,6 +964,51 @@ impl Checker<'_> {
                     candidate.callable.name,
                 );
                 continue;
+            }
+            if let Some(upper_arguments) = intersection_uppers {
+                for intersection in crate::symbol_resolver::inferred_empty_intersections(
+                    &source,
+                    &result_signature,
+                    &bindings,
+                    &upper_arguments,
+                    type_args,
+                    self.file
+                        .language
+                        .forbid_inferring_type_variables_into_empty_intersection,
+                ) {
+                    let formal = call_variables
+                        .variables()
+                        .declared_formal(intersection.formal.as_str());
+                    let bounds = intersection
+                        .incompatible
+                        .map(|ty| self.diagnostic_type_name(ty, &intersection.incompatible));
+                    let (factory, prefix, reason) = match intersection.kind {
+                        crate::symbol_resolver::EmptyIntersectionKind::IncompatibleClasses => (
+                            "INFERRED_TYPE_VARIABLE_INTO_EMPTY_INTERSECTION_WARNING",
+                            "incompatible",
+                            "multiple incompatible classes",
+                        ),
+                        crate::symbol_resolver::EmptyIntersectionKind::FinalClassAndInterface => (
+                            "INFERRED_TYPE_VARIABLE_INTO_POSSIBLE_EMPTY_INTERSECTION",
+                            "possible incompatible",
+                            "final class and interface",
+                        ),
+                    };
+                    let report = (
+                        crate::diag::DiagnosticName::parse(factory).expect("cataloged inference diagnostic"),
+                        format!(
+                            "Type argument for type parameter '{}' has {prefix} upper bounds: {}, {} ({reason}).",
+                            crate::types::type_parameter_source_name(formal.as_str()),
+                            bounds[0],
+                            bounds[1],
+                        ),
+                    );
+                    empty_intersection_diagnostics
+                        .entry(index)
+                        .or_insert_with(Vec::new)
+                        .push(report);
+                    bindings.insert(intersection.formal, intersection.solution);
+                }
             }
             if !crate::symbol_resolver::generic_bindings_admit_expected_return_intersection(
                 &result_signature,
@@ -1440,6 +1499,9 @@ impl Checker<'_> {
             if !score.lambda_result_fits {
                 misfits.insert(index);
             }
+            if score.unreachable_result {
+                unreachable_results.insert(index);
+            }
             applicable.push((
                 score.rank,
                 generic,
@@ -1475,6 +1537,14 @@ impl Checker<'_> {
                 applicable.last().unwrap().5.callable.ret,
             );
         }
+        // A producer argument its parameter's class cannot be reached from makes the candidate
+        // a misfit, kept only when it is the sole kind: a lone one still reports the mismatch.
+        if applicable
+            .iter()
+            .any(|candidate| !unreachable_results.contains(&candidate.2))
+        {
+            applicable.retain(|candidate| !unreachable_results.contains(&candidate.2));
+        }
         // kotlinc ranks a visibility error below every resolved candidate, on any tower rung: an
         // invisible candidate leaves the call to a visible one and is reported, or silenced by a
         // `@Suppress`, only when nothing visible applies. The invisible candidates then compete as
@@ -1493,40 +1563,44 @@ impl Checker<'_> {
         // members above ordinary extensions, and skip a rung whose only candidates lack context.
         // Later rules share one rung. Argument score there is type fit and omitted defaults;
         // a vararg loses only after element specificity, as a tie-break among equal shapes.
-        let tower_rank = |candidate: &SelectedCallable| {
-            crate::symbol_resolver::site_tower_rank(
-                crate::symbol_resolver::callable_tower_rank(candidate),
-                self.candidate_visible(candidate, extension_receiver),
+        let tower_rank = |index: usize, candidate: &SelectedCallable| {
+            // Kotlin continues up the tower when only an empty-intersection candidate applies.
+            // A regular applicable candidate wins even when its scope rung is farther away.
+            (
+                empty_intersection_diagnostics.contains_key(&index),
+                crate::symbol_resolver::site_tower_rank(
+                    crate::symbol_resolver::callable_tower_rank(candidate),
+                    self.candidate_visible(candidate, extension_receiver),
+                ),
             )
         };
         let nearest_available_rung = applicable
             .iter()
             .filter(|(_, _, _, missing_context, ..)| !missing_context)
-            .map(|(_, _, _, _, _, candidate, _, _)| tower_rank(candidate))
+            .map(|(_, _, index, _, _, candidate, _, _)| tower_rank(*index, candidate))
             .min()
             .or_else(|| {
                 applicable
                     .iter()
-                    .map(|(_, _, _, _, _, candidate, _, _)| tower_rank(candidate))
+                    .map(|(_, _, index, _, _, candidate, _, _)| tower_rank(*index, candidate))
                     .min()
             })?;
-        applicable.retain(|(_, _, _, _, _, candidate, _, _)| {
-            tower_rank(candidate) == nearest_available_rung
+        applicable.retain(|(_, _, index, _, _, candidate, _, _)| {
+            tower_rank(*index, candidate) == nearest_available_rung
         });
         let low_priority_annotation =
             crate::types::type_name("kotlin/internal/LowPriorityInOverloadResolution");
-        if applicable.iter().any(|(_, _, _, _, _, candidate, _, _)| {
+        let ordinary_priority = |candidate: &SelectedCallable| {
             !candidate
                 .callable
                 .annotations
                 .contains(&low_priority_annotation)
-        }) {
-            applicable.retain(|(_, _, _, _, _, candidate, _, _)| {
-                !candidate
-                    .callable
-                    .annotations
-                    .contains(&low_priority_annotation)
-            });
+        };
+        if applicable
+            .iter()
+            .any(|(_, _, _, _, _, candidate, _, _)| ordinary_priority(candidate))
+        {
+            applicable.retain(|(_, _, _, _, _, candidate, _, _)| ordinary_priority(candidate));
         }
         call_applicability::retain_eager_fits(self.file, &mut applicable, |c| {
             !misfits.contains(&c.2)
@@ -1836,8 +1910,15 @@ impl Checker<'_> {
                 }
             }
         };
-        let (_, _, _, missing_context, _, selected, _, _) =
+        let (_, _, index, missing_context, _, selected, _, _) =
             maximal.into_iter().nth(selected_index)?;
+        let mut warnings = self.inferred_empty_intersection_warnings.borrow_mut();
+        if let Some(diagnostics) = empty_intersection_diagnostics.remove(&index) {
+            warnings.insert(call, diagnostics);
+        } else {
+            warnings.remove(&call);
+        }
+        drop(warnings);
         crate::trace_compiler!(
             "candidate_select",
             "call={} selected={}.{} params={:?} default_realization={} descriptor={}",

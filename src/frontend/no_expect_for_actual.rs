@@ -193,8 +193,8 @@ pub(super) fn report_unmarked_implementations(
     }
 }
 
-/// Every `expect` classifier's members and top-level `expect` callable, rendered as the source wrote them and keyed by the
-/// identity actualization pairs them under.
+/// Every `expect` classifier's members and top-level `expect` callable, rendered as the source
+/// wrote them and keyed by the identity actualization pairs them under.
 ///
 /// The check otherwise walks `actual` declarations only. A classifier that implements none of its
 /// expectation's members has to name what it owes, and those are `expect` declarations — read here

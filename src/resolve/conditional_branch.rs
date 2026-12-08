@@ -233,35 +233,42 @@ pub(super) fn branch_value_expression(file: &File, expression: ExprId) -> ExprId
 }
 
 /// The expressions whose values `expression` can produce: a block's trailing value, each branch of
-/// an `if` with an `else` or a `when` with an `else` arm, both sides of an elvis, and a `try`'s body
-/// and catches, recursively. Any other expression is its own value.
-pub(super) fn terminal_value_expressions(file: &File, expression: ExprId, out: &mut Vec<ExprId>) {
+/// an `if` with an `else` or an exhaustive `when`, both sides of an elvis, and a `try`'s body and
+/// catches, recursively. Any other expression is its own value.
+pub(super) fn terminal_value_expressions(
+    file: &File,
+    expression: ExprId,
+    is_exhaustive: &impl Fn(ExprId) -> bool,
+    out: &mut Vec<ExprId>,
+) {
     match file.expr(expression) {
         Expr::Block {
             trailing: Some(trailing),
             ..
-        } => terminal_value_expressions(file, *trailing, out),
+        } => terminal_value_expressions(file, *trailing, is_exhaustive, out),
         Expr::If {
             then_branch,
             else_branch: Some(else_branch),
             ..
         } => {
-            terminal_value_expressions(file, *then_branch, out);
-            terminal_value_expressions(file, *else_branch, out);
+            terminal_value_expressions(file, *then_branch, is_exhaustive, out);
+            terminal_value_expressions(file, *else_branch, is_exhaustive, out);
         }
-        Expr::When { arms, .. } if arms.iter().any(|arm| arm.conditions.is_empty()) => {
+        Expr::When { arms, .. }
+            if is_exhaustive(expression) || arms.iter().any(|arm| arm.conditions.is_empty()) =>
+        {
             for arm in arms {
-                terminal_value_expressions(file, arm.body, out);
+                terminal_value_expressions(file, arm.body, is_exhaustive, out);
             }
         }
         Expr::Elvis { lhs, rhs } => {
-            terminal_value_expressions(file, *lhs, out);
-            terminal_value_expressions(file, *rhs, out);
+            terminal_value_expressions(file, *lhs, is_exhaustive, out);
+            terminal_value_expressions(file, *rhs, is_exhaustive, out);
         }
         Expr::Try { body, catches, .. } => {
-            terminal_value_expressions(file, *body, out);
+            terminal_value_expressions(file, *body, is_exhaustive, out);
             for catch in catches {
-                terminal_value_expressions(file, catch.body, out);
+                terminal_value_expressions(file, catch.body, is_exhaustive, out);
             }
         }
         _ => out.push(expression),
@@ -653,6 +660,27 @@ impl Checker<'_> {
         checked
     }
 
+    /// Whether the expectation `call` is checked against comes from a declaration: its own, or one
+    /// inherited unchanged through the arguments of the generic calls enclosing it.
+    pub(super) fn result_expectation_is_declared(&self, call: ExprId) -> bool {
+        let mut frames = self
+            .expectation_frames
+            .iter()
+            .rev()
+            .skip_while(|frame| frame.expression() != call);
+        frames
+            .find_map(|frame| {
+                if frame.is_declared() {
+                    Some(true)
+                } else if matches!(self.file.expr(frame.expression()), Expr::Call { .. }) {
+                    None
+                } else {
+                    Some(false)
+                }
+            })
+            .unwrap_or(false)
+    }
+
     /// Whether a block being checked against a declared expectation forwards it to its result
     /// expression: a lambda body's `run { decode() ?: fallback }` elvis keeps the declared type.
     /// A conditional's branch is not declared itself, so a block there forwards nothing.
@@ -728,6 +756,10 @@ pub(super) struct ExpectationFrame {
 impl ExpectationFrame {
     pub(super) fn expression(&self) -> ExprId {
         self.expression
+    }
+
+    pub(super) fn is_declared(&self) -> bool {
+        self.declared
     }
 
     pub(super) fn new(expression: ExprId, declared: bool) -> Self {

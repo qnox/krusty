@@ -252,6 +252,25 @@ fn sam_adapters_share_the_enclosing_lambda_sequence() {
 }
 
 #[test]
+fn projected_sam_literal_uses_the_method_result_convention() {
+    let source = r#"fun accept(xs: java.util.stream.Stream<String>, seen: (String) -> Unit) {
+    xs.forEach { seen(it) }
+}
+
+fun box(): String {
+    var seen = ""
+    accept(java.util.stream.Stream.of("O", "K")) { seen += it }
+    return seen
+}
+"#;
+    let classes = common::classes_against_kotlinc_module(&[("ProjectedSamResult.kt", source)]);
+    let (reference, krusty) = classes
+        .method_declarations("ProjectedSamResultKt")
+        .expect("both compilers write ProjectedSamResultKt");
+    assert_eq!(krusty, reference);
+}
+
+#[test]
 fn lifted_callables_run() {
     common::expect_box_same_as_kotlinc(SOURCE, "LiftedNamesRun");
 }

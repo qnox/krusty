@@ -52,6 +52,8 @@ pub(super) fn binary_operation(intrinsic: CompilerIntrinsic) -> Option<FirBinary
         | CompilerIntrinsic::StringRangeEquals
         | CompilerIntrinsic::StringIndexOf { .. }
         | CompilerIntrinsic::ArrayCopy { .. }
+        | CompilerIntrinsic::UncheckedArrayGet { .. }
+        | CompilerIntrinsic::UncheckedArraySet { .. }
         | CompilerIntrinsic::ArrayGet
         | CompilerIntrinsic::ArraySet
         | CompilerIntrinsic::ArraySize
@@ -95,7 +97,6 @@ pub(super) fn binary_operation(intrinsic: CompilerIntrinsic) -> Option<FirBinary
         | CompilerIntrinsic::CollectionSizeOrDefault
         | CompilerIntrinsic::FloatingRangeMembership
         | CompilerIntrinsic::ClosedRangeContains
-        | CompilerIntrinsic::ComparableRangeTo
         | CompilerIntrinsic::RangeDownTo
         | CompilerIntrinsic::RangeUntil
         | CompilerIntrinsic::ProgressionStep

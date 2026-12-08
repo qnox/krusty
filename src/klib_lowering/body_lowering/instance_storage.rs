@@ -514,6 +514,26 @@ impl<'a> BodyLowering<'a> {
         Some(self.typed(coerced, expected))
     }
 
+    /// Whether `reference` names a property of this member's class with a backing field, which
+    /// it designates rather than reflects.
+    pub(super) fn designates_field(&self, reference: &KlibIrExpr) -> bool {
+        let property = match &reference.kind {
+            KlibIrExprKind::RichPropertyReference {
+                reflection_target: Some(property),
+                ..
+            } => property,
+            KlibIrExprKind::PropertyReference { access, .. } => &access.symbol,
+            _ => return false,
+        };
+        self.instance_storage.as_ref().is_some_and(|frame| {
+            matches!(frame.access, Access::Member | Access::Designation)
+                && frame
+                    .properties
+                    .iter()
+                    .any(|(declared, _)| *declared == property)
+        })
+    }
+
     /// The field a property reference to a property of this body's class designates, on the
     /// one receiver the reference binds: the only use a library body makes of such a reference
     /// is as the receiver of an atomic access, directly or as a lambda's result. A producer

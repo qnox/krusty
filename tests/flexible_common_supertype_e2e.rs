@@ -46,6 +46,10 @@ fn equal_lower_bounds_join_at_the_first_one_like_kotlinc() {
     krusty.extend(errors(&result.krusty_stdout));
     let reference = errors(&result.reference_stderr);
     assert_eq!(krusty, reference);
+    let [first, platform_first, plain_first] = common::for_reference(&[
+        (krusty::kotlin_version::KotlinVersion::V2_4_21, [20, 28, 25]),
+        (krusty::kotlin_version::KotlinVersion::V2_5_0, [22, 30, 27]),
+    ]);
     assert_eq!(
         krusty
             .iter()
@@ -54,17 +58,17 @@ fn equal_lower_bounds_join_at_the_first_one_like_kotlinc() {
         [
             (
                 11,
-                20,
+                first,
                 "initializer type mismatch: expected 'Int', actual 'MutableList<J>'."
             ),
             (
                 13,
-                28,
+                platform_first,
                 "initializer type mismatch: expected 'Int', actual 'MutableList<J!>'."
             ),
             (
                 14,
-                25,
+                plain_first,
                 "initializer type mismatch: expected 'Int', actual 'MutableList<J>'."
             ),
         ]

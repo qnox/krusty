@@ -10,7 +10,7 @@
 //! Every expectation is kotlinc's, taken by running the same program under it.
 
 use super::common::{
-    expect_box_ok_with_stdlib, expect_native_box, expect_native_decline, kotlinc_box_result,
+    expect_box_ok_with_stdlib, expect_native_box, kotlin_native_box, kotlinc_box_result,
 };
 
 /// Require kotlinc's answer, krusty's JVM answer and the NATIVE answer to agree.
@@ -144,17 +144,33 @@ fn a_growable_lists_class_literal_keeps_its_own_name() {
     expect_box_ok_with_stdlib(source, "GrowableListClassLiteral");
 }
 
-/// The MUTABLE spellings decline rather than answering from the marker: both kinds of list the
-/// runtime builds wear it, the immutable one included, so `listOf(1) is MutableList<*>` would have
-/// answered `true` where Kotlin/Native answers false.
+/// A check against a MUTABLE collection interface answers from the mutable marker, which the
+/// runtime's growable collections wear and its read-only ones do not.
+///
+/// PLATFORM-SPECIFIC: Kotlin/Native's `listOf(1, 2, 3)` and `emptyList()` are no `MutableList`,
+/// while the JVM's `Arrays.asList` and empty list are `java.util.List`s, which `is MutableList`
+/// accepts there. The expectation is therefore kotlinc-native's own answer.
 #[test]
-fn a_mutable_list_check_declines_rather_than_answering_from_the_marker() {
-    expect_native_decline(
-        "fun box(): String {\n\
-         \x20   val x: Any = listOf(1, 2, 3)\n\
-         \x20   return if (x is MutableList<*>) \"fail\" else \"OK\"\n\
-         }\n",
-        "MutableListCheckDeclines",
-        "MutableList",
-    );
+fn a_mutable_collection_check_answers_as_kotlin_native_does() {
+    let source = "fun box(): String {\n\
+         \x20   val built: Any = listOf(1, 2, 3)\n\
+         \x20   if (built is MutableList<*>) return \"fail built\"\n\
+         \x20   val empty: Any = emptyList<Int>()\n\
+         \x20   if (empty is MutableList<*>) return \"fail empty\"\n\
+         \x20   val growable: Any = mutableListOf(1)\n\
+         \x20   if (growable !is MutableList<*>) return \"fail growable\"\n\
+         \x20   if (growable !is MutableCollection<*>) return \"fail collection\"\n\
+         \x20   val set: Any = mutableSetOf(1)\n\
+         \x20   if (set !is MutableSet<*>) return \"fail set\"\n\
+         \x20   val map: Any = mutableMapOf(1 to 2)\n\
+         \x20   if (map !is MutableMap<*, *>) return \"fail map\"\n\
+         \x20   return \"OK\"\n\
+         }\n";
+    if let Some(answer) = kotlin_native_box(source) {
+        assert_eq!(
+            answer, "OK",
+            "MutableCollectionCheck: unexpected kotlinc-native result"
+        );
+    }
+    expect_native_box(source, "MutableCollectionCheck", "OK");
 }

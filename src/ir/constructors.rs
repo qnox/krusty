@@ -150,6 +150,8 @@ pub struct IrSecondaryCtorLines {
     pub delegation_line: u32,
     /// The declaration's last line — its delegation's closing `)` or its block's `}`.
     pub decl_end_line: u32,
+    /// The written signature from the constructor keyword through its parameter list.
+    pub signature_span: Option<crate::diag::Span>,
 }
 
 impl IrSecondaryCtorLines {

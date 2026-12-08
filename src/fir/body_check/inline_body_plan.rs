@@ -134,28 +134,26 @@ fn map_recovery(
 /// Keep an extension receiver only when it is a type parameter. Its bound is what the expansion
 /// stores; an ordinary classifier receiver is already the slot type. A nullable occurrence
 /// (`T?` where `T : Closeable?`) is still that parameter.
-pub(super) fn type_parameter_receiver(
-    receiver: Option<crate::types::Ty>,
-) -> Option<crate::types::Ty> {
-    receiver.filter(|receiver| receiver.non_null().is_ty_param())
-}
-
-/// The unsubstituted receiver an inline plan stores, when the declaration receiver is a type
-/// parameter. Specialization replaces the call-site slot; this signature node does not.
-pub(super) fn signature_type_parameter_receiver(
+fn signature_type_parameter_receiver(
     signature: Option<&crate::libraries::GenericSig>,
 ) -> Option<crate::types::Ty> {
-    type_parameter_receiver(signature.and_then(|signature| signature.receiver))
+    signature
+        .and_then(|signature| signature.receiver)
+        .filter(|receiver| receiver.non_null().is_ty_param())
 }
 
+/// Publish a provider plan for the call of the declaration `signature` describes. The plan keeps
+/// the declaration's unsubstituted receiver and value-parameter types: an expansion stores and
+/// reuses operands by the declared parameter, not by the call-site specialization.
 pub(super) fn publish(
     plan: Option<&crate::libraries::InlineBodyPlan>,
     receiver_parameter: Option<usize>,
-    declared_receiver: Option<crate::types::Ty>,
+    signature: Option<&crate::libraries::GenericSig>,
 ) -> Result<Option<Box<crate::fir::FirInlineBodyPlan>>, MappingFailure> {
     let Some(plan) = plan else {
         return Ok(None);
     };
+    let declared_receiver = signature_type_parameter_receiver(signature);
     Ok(Some(Box::new(match plan {
         crate::libraries::InlineBodyPlan::ReifiedTypeTest {
             value,
@@ -248,10 +246,19 @@ pub(super) fn publish(
                     .map(|value| map_value(value, receiver_parameter))
                     .transpose()?,
                 declared_receiver: declared_receiver
-                    .filter(|receiver| receiver.non_null().is_ty_param())
                     .map(crate::fir::ResolvedTy::new)
                     .transpose()
                     .map_err(|_| MappingFailure::UnsupportedPlan)?,
+                declared_parameters: signature
+                    .map(|signature| signature.params.as_slice())
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|&parameter| {
+                        crate::fir::ResolvedTy::new(parameter)
+                            .map_err(|_| MappingFailure::UnsupportedPlan)
+                    })
+                    .collect::<Result<Vec<_>, _>>()?
+                    .into_boxed_slice(),
             }
         }
         crate::libraries::InlineBodyPlan::Iteration { .. } => {

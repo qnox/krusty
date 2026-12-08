@@ -16,7 +16,9 @@ pub(in crate::resolve) fn report_inapplicable_callable_candidates(
         mapping_error_reported,
         explicit_type_args,
     } = site;
-    if checker.call_has_error_argument(args) {
+    // An argument that is already an error explains a candidate that does not apply. It does
+    // not explain a callee that names nothing: that is still an unresolved reference.
+    if checker.call_has_error_argument(args) && !candidates.is_empty() {
         return true;
     }
     let inaccessible_private = candidates
@@ -268,7 +270,23 @@ pub(in crate::resolve) fn report_inapplicable_callable_candidates(
                         );
                     }
                 }
-                return checker.diags.diags.len() != before;
+                let sam_arity_explains =
+                    argument_parameters
+                        .iter()
+                        .flatten()
+                        .enumerate()
+                        .any(|(source, &parameter)| {
+                            let parameter = parameter + context_count;
+                            let Some(&declared) = semantic_params.get(parameter) else {
+                                return false;
+                            };
+                            let argument = args[source];
+                            checker.function_against_sam_of_different_arity(
+                                declared,
+                                checker.expr_types[argument.0 as usize],
+                            )
+                        });
+                return checker.diags.diags.len() != before || sam_arity_explains;
             }
             Err(_) => {}
         }

@@ -15,10 +15,9 @@ impl WasmCompilerOptions {
     pub fn from_source(source: &str) -> Result<Self, String> {
         const DIRECTIVE: &str = "WASM_ENABLE_ARRAY_RANGE_CHECKS";
         let mut options = Self::default();
-        for content in source
-            .lines()
-            .filter_map(|line| line.trim().strip_prefix("//"))
-        {
+        for content in source.lines().enumerate().filter_map(|(index, line)| {
+            super::directive_line(index, line).trim().strip_prefix("//")
+        }) {
             let content = content.trim();
             if content.split([' ', ':', '\t']).next() != Some(DIRECTIVE) {
                 continue;

@@ -2,6 +2,7 @@
 //! nothing when `b` may be null (kotlinc rejects the dereference there).
 
 use super::common;
+use super::diagnostics_parity_support::expected_unsafe_call;
 
 fn diags(src: &str) -> Vec<String> {
     let stdlib = common::stdlib_jar();
@@ -22,21 +23,11 @@ fun property(box: Box, b: String): Int = if (box.text == b) box.text.length else
 #[test]
 fn equality_with_nullable_operand_proves_nothing() {
     const SRC: &str = "fun local(a: String?, b: String?): Int = if (a == b) a.length else -1\n";
-    assert_eq!(
-        diags(SRC),
-        vec![
-            "only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'String?'."
-        ]
-    );
+    assert_eq!(diags(SRC), vec![expected_unsafe_call("String?")]);
 }
 
 #[test]
 fn inequality_does_not_smart_cast_the_then_branch() {
     const SRC: &str = "fun local(a: String?, b: String): Int = if (a != b) a.length else -1\n";
-    assert_eq!(
-        diags(SRC),
-        vec![
-            "only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'String?'."
-        ]
-    );
+    assert_eq!(diags(SRC), vec![expected_unsafe_call("String?")]);
 }

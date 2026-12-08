@@ -7,7 +7,7 @@
 //!
 //! - its `FirNoArgDeclarationChecker`: a matched inner class, or one whose superclass has no
 //!   constructor callable without arguments and is not matched itself, is an error on the class's
-//!   name. kotlinc 2.4.20 reports nothing for a matched value class and generates nothing for it;
+//!   name. Kotlin 2.5 also reports a matched value class, which receives no constructor;
 //! - its `FirNoArgConstructorGenerator`: which matched classes get the constructor. A class that
 //!   already declares a constructor JVM callers can call without arguments gets none.
 //!
@@ -16,6 +16,7 @@
 //! from it. A local class's annotations resolve only in its body
 //! pass, after headers are published, so a local class never matches here.
 
+use crate::diag::names;
 use crate::fx_hash::HashMap;
 
 use crate::fir::{
@@ -26,11 +27,6 @@ use crate::types::TypeName;
 
 use super::plugin_class_predicate::ClassPredicate;
 use super::SymbolTable;
-
-const NOARG_ON_INNER_CLASS: &str =
-    "noarg constructor generation is not possible for inner classes.";
-const NO_NOARG_CONSTRUCTOR_IN_SUPERCLASS: &str =
-    "zero-argument constructor was not found in the superclass.";
 
 /// The source classes that get a generated zero-argument constructor, with the superclass
 /// constructor each one delegates to.
@@ -70,15 +66,29 @@ impl NoArgConstructors {
             if !predicate.class_matches(classifier) {
                 continue;
             }
-            // kotlinc 2.4.20 neither reports nor generates anything for a matched value class.
             if stub.flags.has(DeclarationFlags::VALUE)
                 || stub.flags.has(DeclarationFlags::VALUE_KEYWORD)
             {
+                if table
+                    .reference()
+                    .at_least(crate::kotlin_version::KotlinVersion::V2_5_0)
+                {
+                    diags.set_file(stub.source.raw());
+                    diags.error_named(
+                        class.name_span,
+                        names::NOARG_ON_VALUE_CLASS_ERROR,
+                        "Noarg constructor generation is not possible for value classes.",
+                    );
+                }
                 continue;
             }
             if stub.flags.has(DeclarationFlags::INNER) {
                 diags.set_file(stub.source.raw());
-                diags.error(class.name_span, NOARG_ON_INNER_CLASS);
+                diags.error_named(
+                    class.name_span,
+                    names::NOARG_ON_INNER_CLASS_ERROR,
+                    "Noarg constructor generation is not possible for inner classes.",
+                );
                 continue;
             }
             let own = constructors(headers, table, classifier);
@@ -99,7 +109,11 @@ impl NoArgConstructors {
                 && !superclass_matches
             {
                 diags.set_file(stub.source.raw());
-                diags.error(class.name_span, NO_NOARG_CONSTRUCTOR_IN_SUPERCLASS);
+                diags.error_named(
+                    class.name_span,
+                    names::NO_NOARG_CONSTRUCTOR_IN_SUPERCLASS,
+                    "Zero-argument constructor was not found in the superclass.",
+                );
                 continue;
             }
             if stub.flags.has(DeclarationFlags::LOCAL_CLASS)

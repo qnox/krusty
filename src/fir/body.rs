@@ -38,8 +38,8 @@ mod call_storage;
 mod expression_storage;
 mod ranges;
 pub use ranges::{
-    FirIndices, FirProgressionClass, FirProgressionSource, FirRangeComparisonProvenance,
-    FirRangeCounterKind, FirRangeOperation, FirRuntimeConstruction, FirRuntimeFunction,
+    FirIndices, FirProgressionClass, FirProgressionSource, FirRangeCounterKind, FirRangeOperation,
+    FirRuntimeConstruction, FirRuntimeFunction,
 };
 mod indexed_iteration;
 pub use indexed_iteration::{FirBuiltinIterableKind, FirCharSequenceIndexing};
@@ -91,6 +91,9 @@ pub struct FirSamConversion {
     pub result: ResolvedTy,
     pub declared_parameters: Box<[ResolvedTy]>,
     pub declared_result: ResolvedTy,
+    /// The method as a member of the interface itself (see `SamSignature::interface_params`).
+    pub interface_parameters: Box<[ResolvedTy]>,
+    pub interface_result: ResolvedTy,
     pub context_count: u32,
     pub has_receiver: bool,
     pub suspend: bool,
@@ -261,8 +264,11 @@ pub enum FirIntrinsic {
     /// `+` rather than calling `plus`.
     StringPlus {
         operator: bool,
+        inline_dependency: Option<ExternalCallableId>,
     },
-    NullableAnyToString,
+    NullableAnyToString {
+        inline_dependency: Option<ExternalCallableId>,
+    },
     PrimitiveCompare {
         operand: ResolvedTy,
     },
@@ -413,6 +419,10 @@ pub enum FirCallTarget {
         /// callable of its own and leaves this unset; `kind` names its property. A target realizes
         /// a dependency holder's physical entry from the external case.
         declaration: Option<super::ResolvedFunctionOverrideTarget>,
+        /// Exact identities of the declarations the selected declaration overrides, as the member
+        /// hierarchy proved them. Lowering freezes them with a dependency declaration's identity,
+        /// as it does for an ordinary dependency call.
+        overridden_declarations: Box<[crate::types::OverriddenDeclaration]>,
         source_member: Option<crate::libraries::SourceMember>,
         /// The selected declaration is a `suspend` function: the call is a suspension point, and
         /// a target passes it a continuation.
@@ -677,6 +687,11 @@ pub struct FirAnonymousObject {
     pub capture_order: Box<[u32]>,
     pub delegate_arguments: Box<[FirInterfaceDelegateArgument]>,
     pub super_arguments: Box<[FirAnonymousSuperArgument]>,
+    /// The declaration's source lines. An object a foreign inline template declares is lowered
+    /// after its own file's syntax is gone, so they travel with the checked expression.
+    pub decl_line: u32,
+    pub decl_start_line: u32,
+    pub decl_end_line: u32,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -710,6 +725,9 @@ pub struct FirCastPlan {
     /// upper bound reached through nested parameters. `None` for any other target, which is
     /// checked as written.
     pub erased: Option<Ty>,
+    /// The operand's type and `T` erase to one classifier, as for an `is` test: the cast changes
+    /// only type arguments or nullability.
+    pub same_erased_upper_bound: bool,
 }
 
 /// Resolver-finalized facts used only by runtime type tests. Casts and null assertions carry no
@@ -785,6 +803,8 @@ pub enum FirCallableReferenceTarget {
         /// the leading unbound reference parameter; ordinary/nested constructors leave it absent.
         outer: Option<ResolvedTy>,
         parameters: Box<[ResolvedTy]>,
+        /// Position of the vararg in `parameters`, excluding the enclosing instance.
+        vararg_parameter: Option<u32>,
         result: ResolvedTy,
     },
     External {
@@ -799,6 +819,8 @@ pub enum FirCallableReferenceTarget {
         declared_receiver: Option<ResolvedTy>,
         extension_receiver: bool,
         parameters: Box<[ResolvedTy]>,
+        /// Position of the vararg in `parameters`, excluding dispatch or extension receivers.
+        vararg_parameter: Option<u32>,
         result: ResolvedTy,
         /// The provider's declared result before call-site substitution.
         declared_result: Option<ResolvedTy>,
@@ -1213,23 +1235,6 @@ pub enum FirExprKind {
         call: FirCall,
         negated: bool,
     },
-    /// `value in start..end` over the closed range `Comparable.rangeTo` builds (kotlinc's
-    /// `RangeContainsLowering` with a `ComparableRangeToHandler` header): `lower` is the selected
-    /// `Comparable.compareTo` of the value with `start`; the value is compared with `upper_bound`
-    /// through the same member. Neither the range nor its `contains` is called.
-    ComparableRangeContainment {
-        lower: FirCall,
-        upper_bound: FirExprId,
-        negated: bool,
-    },
-    /// `value in receiver.indices` (kotlinc's `RangeContainsLowering` over an `IndicesHandler`
-    /// header): `0 <= value && value < size`, compared in `comparison`. Neither `indices` nor
-    /// `contains` is called.
-    IndicesContainment {
-        value: FirExprId,
-        indices: Box<FirIndices>,
-        comparison: ResolvedTy,
-    },
     CallableReference {
         target: FirCallableReferenceTarget,
         /// Exact callable shape selected by the checker. This remains a function type even when
@@ -1361,22 +1366,6 @@ pub enum FirExprKind {
         ends_inlined_call: bool,
         declaration: Option<crate::fir::ExternalCallableId>,
     },
-    InRange {
-        operation: FirRangeOperation,
-        /// Exact provider role which authorized bypassing the selected range declaration and
-        /// `contains`. Source syntax alone is never sufficient evidence for this path.
-        provenance: FirRangeComparisonProvenance,
-        /// Exact primitive comparison representation selected by the frontend. This is independent
-        /// of counted-loop support: `Double`/`Float` ranges are valid membership comparisons.
-        comparison: ResolvedTy,
-        /// Provider-selected unsigned ordering consumed by common range lowering. `None` for a
-        /// signed, character or floating-point comparison.
-        unsigned_compare: Option<FirRuntimeFunction>,
-        value: FirExprId,
-        start: FirExprId,
-        end: FirExprId,
-        negated: bool,
-    },
     /// Null-guarded member/extension selection. The nested selector owns the receiver exactly once;
     /// lowering guards that selected receiver and never repeats lookup or overload selection.
     SafeCall {
@@ -1429,6 +1418,10 @@ pub enum FirExprKind {
         /// `else` result must be deeply exhaustive too; without one, the resolver typed it by its
         /// branches only when it proved it exhaustive.
         deeply_exhaustive: bool,
+        /// The function an exhaustive subject `when` without an `else` passes its subject to when no
+        /// branch matches (`+NoWhenBranchMatchedExceptionWithMessage`). `None` keeps the plain
+        /// `NoWhenBranchMatchedException()` failure, and a `when` that is not exhaustive has none.
+        subject_failure: Option<FirRuntimeFunction>,
     },
     Block {
         statements: Box<[FirStatementId]>,
@@ -2625,8 +2618,7 @@ impl FirBody {
             match &expression.kind {
                 FirExprKind::Call(call)
                 | FirExprKind::ComparisonCall { call, .. }
-                | FirExprKind::ContainmentCall { call, .. }
-                | FirExprKind::ComparableRangeContainment { lower: call, .. } => {
+                | FirExprKind::ContainmentCall { call, .. } => {
                     if let Some(callable) = call.target.module() {
                         callables.insert(callable);
                     }

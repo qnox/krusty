@@ -14,6 +14,21 @@ impl JvmLibraries {
         self
     }
 
+    /// Whether `ConcurrentHashMap` and `ConcurrentSkipListMap` purely implement `ConcurrentMap`, as
+    /// the language feature `ConcurrentMapPurelyImplemented` decides for this compilation.
+    pub fn with_concurrent_map_purely_implemented(mut self, enabled: bool) -> Self {
+        self.concurrent_map_purely_implemented = enabled;
+        self
+    }
+
+    /// The settings that partition the shared classpath's normalized record caches.
+    pub(super) fn class_view(&self) -> crate::jvm::classpath::versioned_records::ClassView {
+        crate::jvm::classpath::versioned_records::ClassView {
+            api_version: self.api_version,
+            concurrent_map_purely_implemented: self.concurrent_map_purely_implemented,
+        }
+    }
+
     /// Both forms are absent from overload resolution. Kotlinc reports the missing callable as an
     /// unresolved reference and omits the receiver type when it was the applicable declaration.
     pub(super) fn hides_callable(
@@ -22,8 +37,8 @@ impl JvmLibraries {
         hidden_since: Option<LanguageVersion>,
         since_kotlin: Option<LanguageVersion>,
     ) -> bool {
-        self.deprecated_hidden_at_api(deprecated_hidden, hidden_since)
-            || self.since_kotlin_withheld(since_kotlin)
+        self.api_version
+            .withholds_declaration(deprecated_hidden, hidden_since, since_kotlin)
     }
 
     pub(super) fn hides_function(&self, function: &crate::jvm::metadata::MetaFn) -> bool {
@@ -38,7 +53,11 @@ impl JvmLibraries {
         &self,
         property: &crate::jvm::metadata::MetaProp,
     ) -> bool {
-        self.deprecated_hidden_at_api(property.deprecated_hidden, property.hidden_since)
+        self.hides_callable(
+            property.deprecated_hidden,
+            property.hidden_since,
+            property.since_kotlin,
+        )
     }
 
     pub(super) fn constructor_hidden_at_api(

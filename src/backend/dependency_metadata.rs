@@ -227,7 +227,14 @@ impl MemberDeclaration {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct DependencyExportSignatures {
     classifiers: HashMap<crate::ir::ClassId, crate::libraries::KlibClassIdentity>,
+    /// The members the compiler gives each enum class of this file, which its metadata leaves
+    /// implicit (`values`, `valueOf` and `entries`).
+    enum_members: HashMap<crate::ir::ClassId, crate::libraries::KlibEnumMemberSignatures>,
     callables: HashMap<FunId, KlibDependencyCallable>,
+    /// Declarations with no code of their own (an abstract or interface member) whose omitted
+    /// default arguments another module still evaluates: their only physical symbols are the
+    /// default-argument entry, which calls the member through its dispatch slot.
+    entry_only_callables: HashMap<FunId, KlibDependencyCallable>,
     /// Declaration identities of visible non-static members, including bodyless abstract ones.
     member_declarations: HashMap<FunId, MemberDeclaration>,
     /// The interface subset whose implementations participate in interface dispatch.
@@ -288,6 +295,26 @@ impl DependencyExportSignatures {
         self.classifiers.get(&class)
     }
 
+    /// The identities of the implicit members of an enum class of this file.
+    pub(crate) fn enum_members(
+        &self,
+        class: crate::ir::ClassId,
+    ) -> Option<&crate::libraries::KlibEnumMemberSignatures> {
+        self.enum_members.get(&class)
+    }
+
+    pub(crate) fn record_enum_members(
+        &mut self,
+        class: crate::ir::ClassId,
+        members: crate::libraries::KlibEnumMemberSignatures,
+    ) {
+        let previous = self.enum_members.insert(class, members);
+        assert!(
+            previous.is_none(),
+            "one enum class exports one set of implicit members"
+        );
+    }
+
     pub(crate) fn record_classifier(
         &mut self,
         class: crate::ir::ClassId,
@@ -326,6 +353,14 @@ impl DependencyExportSignatures {
         self.callables.get(&callable)
     }
 
+    /// Whether `callable` is declared by a class rather than by its file: a member, which an
+    /// instance carries its receiver to. Calling one never initializes the file the class is
+    /// written in.
+    pub fn is_class_member(&self, callable: FunId) -> bool {
+        self.member_declarations.contains_key(&callable)
+            || self.member_receivers.contains_key(&callable)
+    }
+
     /// Whether `callable` is the private implementation behind an exact property-accessor export.
     pub fn is_property_accessor_entry(&self, callable: FunId) -> bool {
         self.property_accessor_entries.contains_key(&callable)
@@ -335,6 +370,34 @@ impl DependencyExportSignatures {
     /// signature-to-code registry before lowering dependent call sites.
     pub fn callables(&self) -> impl ExactSizeIterator<Item = (FunId, &KlibDependencyCallable)> {
         self.callables
+            .iter()
+            .map(|(&callable, signature)| (callable, signature))
+    }
+
+    /// Record a bodyless declaration whose default-argument entry another module calls.
+    pub fn record_entry_only_callable(
+        &mut self,
+        callable: FunId,
+        identity: KlibDependencyCallable,
+    ) {
+        let previous = self.entry_only_callables.insert(callable, identity);
+        assert!(
+            previous.is_none(),
+            "one common-IR callable cannot export two KLIB declaration identities"
+        );
+    }
+
+    /// Whether `callable` is a bodyless declaration whose default-argument entry is published.
+    pub fn is_entry_only(&self, callable: FunId) -> bool {
+        self.entry_only_callables.contains_key(&callable)
+    }
+
+    /// Every bodyless declaration whose default-argument entry this file publishes. A target
+    /// defines the entry and nothing else for each: there is no body to call.
+    pub fn entry_only_callables(
+        &self,
+    ) -> impl ExactSizeIterator<Item = (FunId, &KlibDependencyCallable)> {
+        self.entry_only_callables
             .iter()
             .map(|(&callable, signature)| (callable, signature))
     }
@@ -632,6 +695,11 @@ pub trait DependencyMetadata {
     /// backend that consume it.
     fn compilation_target(&self) -> CompilationTarget;
 
+    /// Whether dependency artifacts include serialized Kotlin IR.
+    fn writes_klib_ir(&self) -> bool {
+        false
+    }
+
     /// Observe one checked file before target lowering and return the exact identities its target
     /// code must export. No provider or resolver is reachable through this boundary.
     fn record_ir_file(
@@ -735,7 +803,7 @@ mod tests {
                 substitutions: Vec::new(),
                 defaults: Vec::new(),
                 extension_receiver_parameter: None,
-                relational_operator: false,
+                operator: None,
             }),
             dispatch_receiver: Some(read),
             args: Vec::new(),

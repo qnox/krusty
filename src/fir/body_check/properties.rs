@@ -614,7 +614,13 @@ impl BodyFirChecker<'_> {
             })?;
             receiver.conversion = Some(FirConversion {
                 origin: cause,
-                kind: FirConversionKind::SmartCast { to },
+                kind: super::arguments::checked_smart_cast(
+                    self.body
+                        .expr(receiver.value)
+                        .expect("checked receiver expression")
+                        .ty,
+                    to,
+                ),
             });
         }
         Ok(receiver)
@@ -1000,10 +1006,10 @@ impl BodyFirChecker<'_> {
         expression: ExprId,
         receiver: Option<ExprId>,
     ) -> Result<Option<FirExprKind>, BodyCheckFailure> {
-        // kotlinc reads `A::p.name` as the declaration's name: the reference is never created.
-        if let Some(name) = self.info.generated_class_names.name_reads.get(&expression) {
-            let name = crate::kt_string::KtString::from(&**name);
-            return Ok(Some(FirExprKind::Constant(FirConstant::String(name))));
+        // kotlinc reads `a::p.name` as the declaration's name: the reference is never created.
+        if let Some(read) = self.info.generated_class_names.name_reads.get(&expression) {
+            let read = read.clone();
+            return self.reference_name_read(expression, read).map(Some);
         }
         let selected = self.info.expr_lowers.get(&expression).cloned();
         let resolved_member = self.info.resolved_member(expression).cloned();
@@ -1171,12 +1177,20 @@ impl BodyFirChecker<'_> {
                     .or_else(|| {
                         let accessor = accessor.as_ref()?;
                         let identity = accessor.external_property_identity?;
-                        let receiver_ty = self
-                            .info
-                            .implicit_receiver_selections
-                            .get(&expression)
-                            .map(|receiver| receiver.ty)
-                            .or_else(|| receiver.map(|receiver| self.info.semantic_ty(receiver)))?;
+                        // The bare member can be selected on a smart-cast receiver whose
+                        // underlying value still has its declared type. The getter frame
+                        // must describe the checked receiver passed to it.
+                        let receiver_ty = match dispatch_receiver.conversion.map(|cast| cast.kind) {
+                            Some(FirConversionKind::SmartCast { to, .. }) => to.get(),
+                            _ => self
+                                .info
+                                .implicit_receiver_selections
+                                .get(&expression)
+                                .map(|receiver| receiver.ty)
+                                .or_else(|| {
+                                    receiver.map(|receiver| self.info.semantic_ty(receiver))
+                                })?,
+                        };
                         Some(ExternalPropertyTarget {
                             property: identity,
                             receiver: Some(receiver_ty),
@@ -1562,7 +1576,7 @@ impl BodyFirChecker<'_> {
         )
     }
 
-    fn selected_accessor_substitutions(
+    pub(super) fn selected_accessor_substitutions(
         &self,
         expression: ExprId,
         declaration: Option<DeclarationId>,

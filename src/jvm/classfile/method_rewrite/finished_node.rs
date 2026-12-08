@@ -17,7 +17,7 @@ use super::super::{ClassWriter, MethodInfo};
 use super::RewriteSource;
 use crate::jvm::bytecode::instruction_len;
 use crate::jvm::classreader::{ExcEntry, MethodLocal};
-use crate::jvm::method_node::{CodeAttribute, Insn, LabelId, MethodNode, Node};
+use crate::jvm::method_node::{CodeAttribute, InlineLocalRange, Insn, LabelId, MethodNode, Node};
 
 /// A finished method's body and the label of its implicit `return`, if it has one.
 pub(in crate::jvm::classfile) struct FinishedNode {
@@ -63,12 +63,13 @@ impl ClassWriter {
                 })
             })
             .collect::<Option<_>>()?;
+        let (lines, dead_lines) = split_dead_lines(&method.lnt);
         let code = CodeAttribute {
             max_stack: method.max_stack,
             max_locals: method.max_locals,
             code: bytes,
             handlers: &handlers,
-            lines: &method.lnt,
+            lines: &lines,
             locals: &locals,
         };
         let mut node =
@@ -83,16 +84,34 @@ impl ClassWriter {
             let at = offsets.partition_point(|&at| at < usize::from(pc));
             (at, node.new_label())
         });
-        let builder_labels = builder_labels(&mut node, source, &offsets, code_len);
+        let mut builder_labels = builder_labels(&mut node, source, &offsets, code_len);
+        open_regions_after_their_lines(&mut node, source, &offsets, code_len, &mut builder_labels);
+        for (range, first_local) in source.builder.inline_local_ranges() {
+            let mut add_boundary = |offset| {
+                let label = node.new_label();
+                builder_labels
+                    .entry(offset)
+                    .or_default()
+                    .push((Node::Label(label), false));
+                label
+            };
+            let start = add_boundary(range.start);
+            let end = add_boundary(range.end);
+            node.inline_local_ranges.push(InlineLocalRange {
+                start,
+                end,
+                first_local: *first_local,
+            });
+        }
 
         // The labels an instruction gets besides the reader's: they stand right after the
         // reader's label there, ahead of its line numbers, as one run of labels does in kotlinc. A
         // label the builder bound only after marking the offset's line stands after that line
         // number instead, as kotlinc's does when it is visited after the `LineNumberNode`.
         let extra = |index: usize, after_line: bool| {
-            let builder = offsets
-                .get(index)
-                .and_then(|offset| builder_labels.get(offset))
+            let offset = offsets.get(index).copied().unwrap_or(code_len);
+            let builder = builder_labels
+                .get(&offset)
                 .into_iter()
                 .flatten()
                 .filter(move |&&(_, after)| after == after_line)
@@ -129,10 +148,114 @@ impl ClassWriter {
         }
         nodes.extend(extra(index, true));
         node.nodes = nodes;
+        place_dead_lines(&mut node, &dead_lines);
         Some(FinishedNode {
             node,
             implicit_return: implicit_return.map(|(_, label)| label),
         })
+    }
+}
+
+/// Where each label the reader placed in `node` stands.
+fn reader_label_offsets(
+    node: &MethodNode,
+    offsets: &[usize],
+    code_len: usize,
+) -> HashMap<LabelId, usize> {
+    let mut label_offsets: HashMap<LabelId, usize> = HashMap::default();
+    let mut index = 0;
+    for entry in &node.nodes {
+        match entry {
+            Node::Label(label) => {
+                label_offsets.insert(*label, offsets.get(index).copied().unwrap_or(code_len));
+            }
+            Node::Insn(_) => index += 1,
+            Node::Line { .. } => {}
+        }
+    }
+    label_offsets
+}
+
+/// Open each protected region the builder opened after marking its offset's line at a label of
+/// its own that stands after that line number, as kotlinc's `try` start label stands after the
+/// `try` keyword's `LineNumberNode`. The reader's label at that offset precedes the line, and the
+/// node right after a region's start label is where an analysis with pruned exception edges
+/// enters the region's handlers (`FastAnalyzer`'s `isTcbStart`).
+fn open_regions_after_their_lines(
+    node: &mut MethodNode,
+    source: &RewriteSource,
+    offsets: &[usize],
+    code_len: usize,
+    standing: &mut BTreeMap<usize, Vec<(Node, bool)>>,
+) {
+    let opened = source.builder.ranges_opened_after_line();
+    if opened.is_empty() {
+        return;
+    }
+    let label_offsets = reader_label_offsets(node, offsets, code_len);
+    let at = |label: LabelId| label_offsets.get(&label).copied();
+    let mut own: HashMap<usize, LabelId> = HashMap::default();
+    for position in 0..node.try_catch_blocks.len() {
+        let block = &node.try_catch_blocks[position];
+        let Some(range) = at(block.start)
+            .zip(at(block.end))
+            .zip(at(block.handler))
+            .map(|((start, end), handler)| (start, end, handler))
+        else {
+            continue;
+        };
+        if !opened.contains(&range) {
+            continue;
+        }
+        let start = *own.entry(range.0).or_insert_with(|| {
+            let label = node.new_label();
+            standing
+                .entry(range.0)
+                .or_default()
+                .push((Node::Label(label), true));
+            label
+        });
+        node.try_catch_blocks[position].start = start;
+    }
+}
+
+/// A line of removed dead code: how many other entries of the table precede it, and the line.
+type DeadLineEntry = (usize, u16);
+
+/// `lnt` without its entries for lines of removed dead code, and those entries. The builder
+/// writes its table in offset order; such an entry stands at offset 0 after an entry at a later
+/// offset (see `line_numbers::DeadLine`).
+fn split_dead_lines(lnt: &[(u16, u16)]) -> (Vec<(u16, u16)>, Vec<DeadLineEntry>) {
+    let mut lines = Vec::with_capacity(lnt.len());
+    let mut dead = Vec::new();
+    for &(pc, line) in lnt {
+        if pc == 0 && lines.last().is_some_and(|&(last, _)| last > 0) {
+            dead.push((lines.len(), line));
+        } else {
+            lines.push((pc, line));
+        }
+    }
+    (lines, dead)
+}
+
+/// Put each line of removed dead code back after the line numbers that precede it, starting at a
+/// label no instruction stands at, as kotlinc's line number keeps the label its dead-code pass
+/// removed. It is written at offset 0 in this place.
+fn place_dead_lines(node: &mut MethodNode, dead: &[DeadLineEntry]) {
+    for &(before, line) in dead.iter().rev() {
+        let mut seen = 0;
+        let at = node
+            .nodes
+            .iter()
+            .position(|entry| {
+                if matches!(entry, Node::Line { .. }) {
+                    seen += 1;
+                }
+                seen == before
+            })
+            .map_or(0, |at| at + 1);
+        let start = node.new_label();
+        node.nodes.insert(at, Node::Line { line, start });
     }
 }
 
@@ -154,18 +277,7 @@ fn builder_labels(
             linked.insert(at, label.index);
         }
     }
-    // Where each label the reader placed stands.
-    let mut label_offsets: HashMap<LabelId, usize> = HashMap::default();
-    let mut index = 0;
-    for entry in &node.nodes {
-        match entry {
-            Node::Label(label) => {
-                label_offsets.insert(*label, offsets.get(index).copied().unwrap_or(code_len));
-            }
-            Node::Insn(_) => index += 1,
-            Node::Line { .. } => {}
-        }
-    }
+    let label_offsets = reader_label_offsets(node, offsets, code_len);
     let mut own: BTreeMap<u32, LabelId> = BTreeMap::new();
     let mut fresh = Vec::new();
     let mut index = 0;
@@ -323,6 +435,107 @@ mod tests {
                     start: reader
                 },
                 Node::Label(goto_target),
+            ],
+            "{nodes:?}"
+        );
+    }
+
+    #[test]
+    fn a_region_opened_after_its_line_starts_after_the_line_number() {
+        // `try { return } catch (e: Throwable) {}` whose `try` marks line 3 before binding its
+        // region's start: kotlinc's start label follows that `LineNumberNode`, so the `nop` right
+        // after it is where an analysis that prunes exception edges enters the handler.
+        let mut writer = ClassWriter::new("T", "java/lang/Object");
+        let mut code = CodeBuilder::new(1);
+        let start = code.new_label();
+        let end = code.new_label();
+        let handler = code.new_label();
+        code.mark_line(3);
+        code.bind(start);
+        code.nop();
+        code.ret_void();
+        code.bind(end);
+        code.bind_handler(handler, &[(start, end)]);
+        code.set_stack(1);
+        code.astore(0);
+        code.ret_void();
+        let throwable = writer.class_ref("java/lang/Throwable");
+        code.add_exception(start, end, handler, throwable);
+        code.link();
+        writer.add_method(ACC_PUBLIC | ACC_STATIC, "f", "()V", &code);
+
+        let method = &writer.methods[0];
+        let source = method.rewrite_source.as_deref().expect("rewrite source");
+        let bytes = method.code.as_deref().expect("method body");
+        let pool = PoolLookup::new(&writer.cp, &writer.bootstrap_methods);
+        let finished = writer
+            .finished_node(method, source, bytes, &pool)
+            .expect("finished node");
+
+        let nodes = &finished.node.nodes;
+        let [block] = finished.node.try_catch_blocks.as_slice() else {
+            panic!("one protected region: {:?}", finished.node.try_catch_blocks);
+        };
+        let Node::Label(reader) = nodes[0] else {
+            panic!("the reader's label: {nodes:?}");
+        };
+        assert_eq!(
+            nodes[..4],
+            [
+                Node::Label(reader),
+                Node::Line {
+                    line: 3,
+                    start: reader
+                },
+                Node::Label(block.start),
+                Node::Insn(Insn::Op(0x00)),
+            ],
+            "{nodes:?}"
+        );
+    }
+
+    #[test]
+    fn a_region_opened_before_its_line_keeps_the_readers_label() {
+        let mut writer = ClassWriter::new("T", "java/lang/Object");
+        let mut code = CodeBuilder::new(1);
+        let start = code.new_label();
+        let end = code.new_label();
+        let handler = code.new_label();
+        code.bind(start);
+        code.mark_line(3);
+        code.nop();
+        code.ret_void();
+        code.bind(end);
+        code.bind_handler(handler, &[(start, end)]);
+        code.set_stack(1);
+        code.astore(0);
+        code.ret_void();
+        let throwable = writer.class_ref("java/lang/Throwable");
+        code.add_exception(start, end, handler, throwable);
+        code.link();
+        writer.add_method(ACC_PUBLIC | ACC_STATIC, "f", "()V", &code);
+
+        let method = &writer.methods[0];
+        let source = method.rewrite_source.as_deref().expect("rewrite source");
+        let bytes = method.code.as_deref().expect("method body");
+        let pool = PoolLookup::new(&writer.cp, &writer.bootstrap_methods);
+        let finished = writer
+            .finished_node(method, source, bytes, &pool)
+            .expect("finished node");
+
+        let nodes = &finished.node.nodes;
+        let [block] = finished.node.try_catch_blocks.as_slice() else {
+            panic!("one protected region: {:?}", finished.node.try_catch_blocks);
+        };
+        assert_eq!(
+            nodes[..3],
+            [
+                Node::Label(block.start),
+                Node::Line {
+                    line: 3,
+                    start: block.start
+                },
+                Node::Insn(Insn::Op(0x00)),
             ],
             "{nodes:?}"
         );

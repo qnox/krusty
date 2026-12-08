@@ -88,6 +88,29 @@ fn a_feature_from_an_unsupported_version_cannot_be_disabled() {
 }
 
 #[test]
+fn retired_versions_are_reported_after_configuration_messages() {
+    assert_like_kotlinc(&[
+        "-api-version",
+        "1.9",
+        "-XXLanguage:+FullValueClasses",
+        "-Xrender-internal-diagnostic-names",
+    ]);
+    assert_like_kotlinc(&[
+        "-language-version",
+        "1.9",
+        "-progressive",
+        "-XXLanguage:+FullValueClasses",
+    ]);
+    assert_like_kotlinc(&[
+        "-language-version",
+        "1.9",
+        "-api-version",
+        "9.9",
+        "-XXLanguage:+FullValueClasses",
+    ]);
+}
+
+#[test]
 fn an_unreleased_feature_marks_the_classes_pre_release() {
     assert_like_kotlinc(&["-XXLanguage:+FullValueClasses"]);
 }
@@ -109,4 +132,12 @@ fn an_enables_argument_that_changes_no_default_is_redundant() {
         "2.5",
         "-Xname-based-destructuring=only-syntax",
     ]);
+}
+
+/// A feature only another platform's checkers consult changes nothing on the JVM, so selecting it
+/// either way compiles like kotlinc instead of being refused as unmodeled.
+#[test]
+fn a_feature_only_other_platforms_consult_is_accepted() {
+    assert_like_kotlinc(&["-XXLanguage:+JsEnableExtensionFunctionInExternals"]);
+    assert_like_kotlinc(&["-XXLanguage:-JsAllowInvalidCharsIdentifiersEscaping"]);
 }

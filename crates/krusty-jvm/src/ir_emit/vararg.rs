@@ -352,9 +352,23 @@ fn place_array_and_length(
         code.arraylength();
         return;
     }
-    if matches!(emitter.ir.expr(element), IrExpr::GetValue(_)) {
+    let local = match emitter.ir.expr(element) {
+        IrExpr::GetValue(_) => Some(element),
+        IrExpr::TypeOp {
+            op: krusty::ir::IrTypeOp::ImplicitCoercion,
+            arg,
+            ..
+        } if matches!(emitter.ir.expr(*arg), IrExpr::GetValue(_))
+            && type_descriptor(emitter.value_ty(*arg))
+                == type_descriptor(emitter.value_ty(element)) =>
+        {
+            Some(*arg)
+        }
+        _ => None,
+    };
+    if let Some(local) = local {
         emitter.emit_value(element, code);
-        emitter.emit_value(element, code);
+        emitter.emit_value(local, code);
         code.arraylength();
         return;
     }

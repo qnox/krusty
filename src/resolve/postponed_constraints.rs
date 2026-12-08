@@ -14,6 +14,13 @@ pub(super) struct PostponedLambdaTypes {
     pub(super) receiver: Option<Ty>,
 }
 
+/// The generic formals of a selected callable and the parameters its arguments bind.
+#[derive(Clone, Copy)]
+pub(super) struct DeclaredLambdaParameters<'a> {
+    pub(super) formals: &'a [crate::types::TyParamName],
+    pub(super) parameters: &'a [Ty],
+}
+
 pub(super) struct PostponedRefinementSite<'a, 'scope> {
     pub(super) scope: &'a CheckerScope<'scope>,
     pub(super) call_name: &'a str,
@@ -160,6 +167,22 @@ impl PostponedCallConstraints {
         (function, entered)
     }
 
+    /// Whether a lambda whose entered expected type is `expected` constrains the call's variables.
+    fn collects(&self, expected: Option<Ty>) -> bool {
+        expected.is_some_and(|expected| self.mentions_formal(expected))
+    }
+
+    /// Whether a lambda whose declared expected type is `expected` constrains the open `formals` of
+    /// the call at `site` once the call's variables are instantiated, as entering it would find.
+    pub(super) fn lambda_collects(
+        site: PostponedCallSite,
+        formals: &[crate::types::TyParamName],
+        expected: Option<Ty>,
+    ) -> bool {
+        let constraints = Self::for_call(site, formals);
+        constraints.collects(constraints.instantiate_optional(expected))
+    }
+
     pub(super) fn enter_lambda(
         site: PostponedCallSite,
         frames: &mut Vec<Self>,
@@ -173,9 +196,7 @@ impl PostponedCallConstraints {
             fixed: constraints.instantiate_optional(declared.fixed),
             receiver: constraints.instantiate_optional(declared.receiver),
         };
-        let collects = entered
-            .expected
-            .is_some_and(|expected| constraints.mentions_formal(expected));
+        let collects = constraints.collects(entered.expected);
         if collects {
             frames.push(constraints);
         }
@@ -406,7 +427,7 @@ impl PostponedCallConstraints {
             .filter(|(formal, _)| !self.formals.iter().any(|allowed| allowed == *formal))
             .map(|(formal, actual)| (*formal, *actual))
             .collect();
-        let expectation = Ty::fun_with_shape(
+        let expectation = function.with_components(
             function
                 .params
                 .iter()
@@ -415,9 +436,6 @@ impl PostponedCallConstraints {
                 })
                 .collect(),
             crate::symbol_resolver::ty_subst_keep_unbound(function.ret, &fixed_result_bindings),
-            function.context_count,
-            function.has_receiver,
-            function.suspend,
         );
         declared.rewrap_nullability(expectation)
     }
@@ -520,13 +538,13 @@ impl Checker<'_> {
         &self,
         scope: &CheckerScope<'_>,
         arguments: &[ExprId],
-        generic: &crate::libraries::GenericSig,
+        generic: DeclaredLambdaParameters<'_>,
         postponed_solutions: &crate::symbol_resolver::GSigBinds,
         known_bindings: &crate::symbol_resolver::GSigBinds,
         constraints: &PostponedCallConstraints,
     ) -> UnresolvedLambdaFormals {
         let mut unresolved = UnresolvedLambdaFormals::default();
-        for formal in &generic.formals {
+        for formal in generic.formals {
             let postponed_solution = postponed_solutions.get(formal.as_str()).copied();
             let depends_on_open_result = postponed_solution.is_some_and(|solution| {
                 self.lambda_arguments_have_open_result(arguments, solution)
@@ -538,7 +556,7 @@ impl Checker<'_> {
                             ty_mentions_param(*binding, std::slice::from_ref(formal))
                         }))
                     && (depends_on_open_result
-                        || generic.params.iter().any(|parameter| {
+                        || generic.parameters.iter().any(|parameter| {
                             matches!(parameter.non_null().kind(), TyKind::Fun(function)
                                 if function.params.iter().any(|input| {
                                         ty_mentions_param(
@@ -583,6 +601,7 @@ impl Checker<'_> {
                 super::conditional_branch::terminal_value_expressions(
                     self.file,
                     *body,
+                    &|_| false,
                     &mut values,
                 );
             }
@@ -923,13 +942,19 @@ impl Checker<'_> {
         &self,
         signature: &Signature,
         parameter: usize,
-        argument: ExprId,
+        argument: (usize, ExprId),
+        names: Option<&[Option<String>]>,
     ) -> Option<Ty> {
         let declared = *signature.generic_sig.as_ref()?.params.get(parameter)?;
-        if signature.vararg_index == Some(parameter) && !self.file.is_spread_arg(argument) {
-            return Some(declared.array_read_elem().unwrap_or(declared));
-        }
-        Some(declared)
+        let (position, argument) = argument;
+        let packed = is_packed_vararg_argument(
+            signature.vararg_index,
+            parameter,
+            names,
+            position,
+            self.file.is_spread_arg(argument),
+        );
+        Some(packed_vararg_element(declared, packed))
     }
 
     /// [`Self::fix_postponed_lambda_inputs`] for a lambda argument whose callee declares

@@ -29,11 +29,13 @@ mod enum_members;
 mod instance_storage;
 mod loops;
 mod object_literals;
-mod range_membership;
+mod property_references;
 mod safe_calls;
 mod sam_conversions;
+mod shared_cells;
 use safe_calls::NullProvenRead;
 mod string_templates;
+pub(super) mod termination;
 mod try_catch;
 mod type_operators;
 
@@ -133,13 +135,6 @@ pub(super) struct IndicesBound {
     pub(super) ty: Ty,
 }
 
-/// The declared shape of a member a range literal's membership calls.
-pub(super) struct RangeMembershipHeader {
-    pub(super) receiver: Option<Ty>,
-    pub(super) params: Vec<Ty>,
-    pub(super) ret: Ty,
-}
-
 /// The exact provider-selected `suspendCoroutineUninterceptedOrReturn<T>` call shape.
 pub(super) struct UninterceptedSuspensionCall {
     pub(super) parameter: Ty,
@@ -170,6 +165,15 @@ pub(super) trait CallLinker {
         &self,
         _callee: &crate::libraries::KlibDeclarationSignature,
     ) -> Lowered<Option<super::primitive_calls::CommonPrimitiveCall>> {
+        Ok(None)
+    }
+
+    /// The range operation a call of `callee` builds through its declaration, on a target that
+    /// does not lay out the range class. Template linkers keep the call's ordinary boundary.
+    fn called_range_construction(
+        &self,
+        _callee: &crate::libraries::KlibDeclarationSignature,
+    ) -> Lowered<Option<crate::fir::FirRangeOperation>> {
         Ok(None)
     }
 
@@ -212,14 +216,10 @@ pub(super) trait CallLinker {
         Ok(None)
     }
 
-    /// The range construction a range literal's membership compares against, read as
-    /// [`Self::common_primitive`] reads its primitive but whatever range class the target lays
-    /// out: the membership builds no range.
-    fn range_literal_bounds(
-        &self,
-        _callee: &crate::libraries::KlibDeclarationSignature,
-    ) -> Lowered<Option<super::primitive_calls::CommonPrimitiveCall>> {
-        Ok(None)
+    /// What decides whether a call of an inline function never returns. A linker that expands
+    /// no dependency inline function proves none.
+    fn inline_completion(&self) -> &dyn termination::InlineCompletion {
+        &termination::NoInlineExpansion
     }
 
     /// Whether a checked source edge or retained external export needs this exact declaration.
@@ -227,23 +227,15 @@ pub(super) trait CallLinker {
     /// may be folded into a common-IR operation.
     fn requires_declaration(&self, callee: &KlibPublicIdSignature) -> Lowered<bool>;
 
-    /// Whether the serialized declaration of `callee` carries a body. A function this unit
-    /// declares gets its body only when its queued entry is lowered, so the declaration, not the
-    /// lowered function, proves a member concrete. A linker that cannot read it declines.
-    fn declares_implementation(&self, _callee: &KlibPublicIdSignature) -> Lowered<bool> {
-        unsupported("a `super` call whose member's implementation this linker cannot read")
-    }
-
-    /// The serialized header of the member `callee` an `in` over a range literal calls, read
-    /// only to prove it is the range's own membership operator: its dispatch receiver, value
-    /// parameters and result. `None` keeps the membership an ordinary checked call, as template
-    /// linkers do; a linker whose dependency preparation omits the membership's declaration
-    /// edge declines a header it cannot read instead.
-    fn range_membership_header(
+    /// Whether the serialized declaration of `member`, a function or a property accessor, carries
+    /// a body. A function this unit declares gets its body only when its queued entry is lowered,
+    /// so the declaration, not the lowered function, proves a member concrete. A linker that
+    /// cannot read it declines.
+    fn declares_implementation(
         &self,
-        _callee: &KlibPublicIdSignature,
-    ) -> Lowered<Option<RangeMembershipHeader>> {
-        Ok(None)
+        _member: &crate::libraries::KlibDeclarationSignature,
+    ) -> Lowered<bool> {
+        unsupported("a `super` call whose member's implementation this linker cannot read")
     }
 
     /// The range literal kotlinc's `ForLoopsLowering` counts through when a `for` loop iterates
@@ -447,6 +439,17 @@ pub(super) trait CallLinker {
         callee: &KlibAccessorIdSignature,
     ) -> Lowered<LinkedAccessorCall>;
 
+    /// The dependency property a property reference names through its accessor `callee`, as its
+    /// provider declares it: the reference reflects the declaration and reads and writes it
+    /// through the accessors the provider selects, whatever body the unit emits for them.
+    fn link_reflected_accessor(
+        &mut self,
+        _ir: &mut IrFile,
+        _callee: &KlibAccessorIdSignature,
+    ) -> Lowered<LinkedAccessor> {
+        unsupported("a property reference without an exact provider property")
+    }
+
     /// The static storage of the top-level property whose backing field is `field`, which a body
     /// of that property's own library reads or writes. `None` leaves the access to the body's
     /// instance storage frame. Template linkers materialize no storage.
@@ -528,6 +531,14 @@ pub(super) trait CallLinker {
         let _ = name;
         unsupported("an object literal supertype")
     }
+
+    /// Whether a cast's operand type and target erase to one classifier, by the rule the checker
+    /// plans a source cast with ([`crate::erased_upper_bound::same_erased_upper_bound`]). A linker with no
+    /// declaration source plans no such cast.
+    fn same_erased_upper_bound(&self, operand: Ty, target: Ty) -> bool {
+        let _ = (operand, target);
+        false
+    }
 }
 
 /// What a constructor call does with the constructor it names.
@@ -546,6 +557,10 @@ pub(super) struct LinkedConstructor {
     pub(super) target: crate::fir::ExternalCallableId,
     pub(super) declaration: super::constructor_calls::ConstructorDeclaration,
     pub(super) materialized: Option<crate::ir::IrConstructorTarget>,
+    /// The function this unit runs as an allocation of a class the target lays out itself, whose
+    /// constructor runs statements of its own after its delegation: the target's class has no
+    /// place for them, as kotlinc's has.
+    pub(super) body: Option<crate::ir::FunId>,
 }
 
 /// The dependency property a call of one of its accessors reads or writes, as a source access of
@@ -559,6 +574,9 @@ pub(super) struct LinkedAccessor {
     pub(super) params: Vec<Ty>,
     pub(super) ret: Ty,
     pub(super) context_count: usize,
+    /// The accessor's leading parameter after its context parameters is the property's extension
+    /// receiver.
+    pub(super) extension_receiver: bool,
     /// As [`LinkedCallee::class_type_parameters`].
     pub(super) class_type_parameters: Vec<String>,
     /// The exact provider-selected external accessor called by this property operation, when the
@@ -644,7 +662,7 @@ pub(super) struct BodyLowering<'a> {
     locals: LocalValues,
     /// Compiler temporaries that name another immutable value, by the initializer each read of
     /// them lowers as.
-    compiler_aliases: HashMap<KlibIrSymbol, KlibIrExprId>,
+    compiler_aliases: HashMap<KlibIrSymbol, crate::metadata::klib_ir::tree::KlibIrVariableId>,
     /// Reads proven non-null where they are lowered: safe-call receiver temporaries inside the
     /// selector their `null` test guards, and fields a compiler-generated `when` tests.
     null_proven: HashSet<NullProvenRead>,
@@ -666,6 +684,8 @@ pub(super) struct BodyLowering<'a> {
     /// The members of the object literals being lowered, by serialized signature.
     object_members:
         HashMap<crate::metadata::klib_ir::KlibIrSignature, object_literals::ObjectMember>,
+    /// The local classes declared as statements of this body, by constructor signature.
+    local_classes: HashMap<crate::metadata::klib_ir::KlibIrSignature, object_literals::LocalClass>,
     /// The member function whose `return`s are being lowered, when that is not the template.
     member_return: Option<KlibIrSymbol>,
     /// The result type of [`Self::member_return`].
@@ -673,6 +693,8 @@ pub(super) struct BodyLowering<'a> {
     /// The declarations enclosing this closure whose `return`s its body may name, innermost last,
     /// with their result types: a non-local return, valid only where the closure is inlined.
     enclosing_returns: Vec<(KlibIrSymbol, Ty)>,
+    /// The values the closures and local declarations nested in this body mention.
+    nested_reads: HashSet<&'a KlibIrSymbol>,
 }
 
 impl<'a> BodyLowering<'a> {
@@ -705,6 +727,8 @@ impl<'a> BodyLowering<'a> {
             member_result: None,
             object_members: HashMap::default(),
             enclosing_returns: Vec::new(),
+            local_classes: HashMap::default(),
+            nested_reads: HashSet::default(),
         }
     }
 
@@ -740,7 +764,7 @@ impl<'a> BodyLowering<'a> {
             KlibIrStatement::Expression(expression) => self.discarded(*expression),
             KlibIrStatement::Variable(variable) => self.variable(*variable),
             KlibIrStatement::Function(_) => unsupported("a local function"),
-            KlibIrStatement::Class(_) => unsupported("a local class"),
+            KlibIrStatement::Class(class) => self.local_class_statement(*class),
             KlibIrStatement::LocalDelegatedProperty(_) => unsupported("a local delegated property"),
             KlibIrStatement::TypeAlias(_) => unsupported("a local type alias"),
         }
@@ -788,16 +812,7 @@ impl<'a> BodyLowering<'a> {
                 if let Some(qualifier) = super_qualifier {
                     (self.super_call(qualifier, access, ty)?, ty)
                 } else {
-                    let lowered = match super::range_membership::range_literal_membership(
-                        arena, expression,
-                    ) {
-                        Some(membership) => self.range_literal_membership(membership, ty, false)?,
-                        None => None,
-                    };
-                    match lowered {
-                        Some(lowered) => (lowered, ty),
-                        None => (self.call(access, ty)?, ty),
-                    }
+                    (self.call(access, ty)?, ty)
                 }
             }
             KlibIrExprKind::Return { target, value } => {
@@ -820,6 +835,9 @@ impl<'a> BodyLowering<'a> {
                 access,
                 constructor_type_arguments,
             } => {
+                if self.local_classes.contains_key(&access.symbol.signature) {
+                    return self.construct_declared_local_class(id);
+                }
                 let ty = self.ty(expression, "constructor call")?;
                 (
                     self.constructor_call(access, *constructor_type_arguments, ty)?,
@@ -885,10 +903,18 @@ impl<'a> BodyLowering<'a> {
                 }
                 (self.closure(*invoke, ty, origin.as_deref())?, ty)
             }
+            // A reference to a property of this member's class designates its field for the
+            // atomic access that consumes it, directly or as a lambda's result; the class's
+            // properties are this unit's storage, not dependency properties. A reference to any
+            // other property is a `KProperty` value.
             KlibIrExprKind::RichPropertyReference { .. }
             | KlibIrExprKind::PropertyReference { .. } => {
                 let ty = self.ty(expression, "property reference")?;
-                return self.field_designation(expression, ty);
+                return if self.designates_field(expression) {
+                    self.field_designation(expression, ty)
+                } else {
+                    self.property_reference(expression, ty)
+                };
             }
             KlibIrExprKind::LocalDelegatedPropertyReference { .. } => {
                 return unsupported("a local delegated property reference")
@@ -1184,10 +1210,23 @@ impl<'a> BodyLowering<'a> {
         if is_value_of(actual, expected) {
             return Ok(lowered);
         }
+        // Prepared inline bodies can pass one of their generic function values to a call
+        // serialized with the same function shape at the declaration's erasures. This is a
+        // representation boundary, not a Kotlin function subtype conversion.
+        if matches!(actual.non_null().kind(), crate::types::TyKind::Fun(_))
+            && self.header.erased(actual) == expected
+        {
+            let erased = self.coercion(lowered, expected);
+            self.erasure_coercions.insert(erased);
+            return Ok(erased);
+        }
         if let Some(widened) = self.nullable_widening(lowered, actual, expected) {
             return Ok(widened);
         }
         if let Some(narrowed) = self.null_proven_field(id, lowered, actual, expected) {
+            return Ok(narrowed);
+        }
+        if let Some(narrowed) = self.type_parameter_smart_cast(lowered, actual, expected) {
             return Ok(narrowed);
         }
         if site.is_some_and(|site| captures_star_projection(actual, expected, site)) {
@@ -1204,8 +1243,20 @@ impl<'a> BodyLowering<'a> {
         if let Some(read) = self.atomic_reference_read(lowered, actual, expected) {
             return Ok(read);
         }
-        self.upcast(lowered, actual, expected)
-            .ok_or(KlibBodyDeclineReason::ImplicitConversion)
+        let upcast = self
+            .upcast(lowered, actual, expected)
+            .ok_or(KlibBodyDeclineReason::ImplicitConversion)?;
+        if upcast != lowered {
+            let IrExpr::TypeOp {
+                klib_operand_coercion,
+                ..
+            } = &mut self.ir.exprs[upcast as usize]
+            else {
+                unreachable!("a converted subtype operand is a type operation");
+            };
+            *klib_operand_coercion = true;
+        }
+        Ok(upcast)
     }
 
     /// `value`, of the type `actual`, as a value of its supertype `expected`: the value itself, or
@@ -1241,22 +1292,39 @@ impl<'a> BodyLowering<'a> {
         Ok((self.ir.add_expr(IrExpr::Const(value)), constant_ty))
     }
 
+    /// The field of the enclosing instance `capture` names, read from this frame's receiver.
+    fn capture_field(&mut self, capture: object_literals::CaptureField) -> ExprId {
+        let receiver = self.ir.add_expr(IrExpr::GetValue(0));
+        self.ir
+            .set_logical_type(receiver, Ty::obj_name(capture.class_name));
+        self.ir.add_expr(IrExpr::GetField {
+            receiver,
+            class: capture.class,
+            index: capture.index,
+        })
+    }
+
     fn read(&mut self, symbol: &KlibIrSymbol) -> Lowered<ExprId> {
         if let Some(capture) = self.captures.get(symbol).copied() {
-            let receiver = self.ir.add_expr(IrExpr::GetValue(0));
-            self.ir
-                .set_logical_type(receiver, Ty::obj_name(capture.class_name));
-            return Ok(self.ir.add_expr(IrExpr::GetField {
-                receiver,
-                class: capture.class,
-                index: capture.index,
-            }));
+            let field = self.capture_field(capture);
+            return Ok(match capture.cell {
+                Some(elem) => self.ir.add_expr(IrExpr::RefGet {
+                    holder: field,
+                    elem,
+                }),
+                None => field,
+            });
         }
-        if let Some(alias) = self.compiler_aliases.get(symbol).copied() {
-            return self.expression(alias);
+        if let Some((_, initializer)) = self.compiler_alias(symbol) {
+            return self.expression(initializer);
         }
         let (index, stability, erased) = if let Some(local) = self.locals.get(symbol) {
+            if local.shared {
+                return Ok(self.cell_read(local.index, local.ty));
+            }
             (local.index, Some(local.stability()), None)
+        } else if let Some((index, element)) = self.captured_cell(symbol) {
+            return Ok(self.cell_read(index, element));
         } else {
             let parameter = self
                 .header
@@ -1399,16 +1467,24 @@ impl<'a> BodyLowering<'a> {
         let init = self.operand(initializer, ty)?;
         // Initializers can declare locals of their own. Allocate the enclosing declaration only
         // after those locals, as checked FIR does, and keep its symbol invisible until then.
-        let local = self.locals.slot(variable, ty)?;
+        let local = self.shared_if_captured(variable, self.locals.slot(variable, ty)?);
+        let init = self.cell_initializer(local, init);
         self.locals.declare(&variable.base.symbol, local)?;
         self.locals
             .record_name(&variable.base.symbol, &variable.name);
-        Ok(self.ir.add_expr(IrExpr::Variable {
-            index: local.index,
+        Ok(self.named_local(local.index, ty, init, &variable.name))
+    }
+
+    /// Record the physical slot and spelling together, as checked FIR does for named locals.
+    fn named_local(&mut self, slot: u32, ty: Ty, initializer: ExprId, name: &str) -> ExprId {
+        let declaration = self.ir.add_expr(IrExpr::Variable {
+            index: slot,
             ty,
-            init: Some(init),
+            init: Some(initializer),
             named: true,
-        }))
+        });
+        self.ir.value_names.insert(declaration, name.to_owned());
+        declaration
     }
 
     /// A local declared without an initializer and assigned later (`val x: Int` followed by
@@ -1417,18 +1493,18 @@ impl<'a> BodyLowering<'a> {
     /// declared type as deferred, so each backend chooses that type's physical zero.
     fn deferred_variable(&mut self, id: KlibIrVariableId, ty: Ty) -> Lowered<ExprId> {
         let variable = self.arena.variable(id);
-        let local = self.locals.deferred(variable, ty)?;
+        let local = self.shared_if_captured(variable, self.locals.deferred(variable, ty)?);
         self.locals.declare(&variable.base.symbol, local)?;
         self.locals
             .record_name(&variable.base.symbol, &variable.name);
-        let zero = self.ir.add_expr(IrExpr::Const(deferred_zero(ty)));
-        self.ir.set_logical_type(zero, ty);
-        let declaration = self.ir.add_expr(IrExpr::Variable {
-            index: local.index,
-            ty,
-            init: Some(zero),
-            named: true,
-        });
+        let initializer = if local.shared {
+            self.empty_cell(local)
+        } else {
+            let zero = self.ir.add_expr(IrExpr::Const(deferred_zero(ty)));
+            self.ir.set_logical_type(zero, ty);
+            zero
+        };
+        let declaration = self.named_local(local.index, ty, initializer, &variable.name);
         self.ir.deferred_local_types.insert(declaration, ty);
         Ok(declaration)
     }
@@ -1441,6 +1517,29 @@ impl<'a> BodyLowering<'a> {
         ty: Ty,
     ) -> Lowered<ExprId> {
         let Some(local) = self.locals.get(symbol) else {
+            if let Some(capture) = self.captures.get(symbol).copied() {
+                // An object's member assigns a captured `var` through the cell its field holds.
+                let Some(element) = capture.cell else {
+                    return Err(mismatch("a body assigns a value its object captured"));
+                };
+                if ty != Ty::Unit {
+                    return Err(mismatch("an assignment is not typed `Unit`"));
+                }
+                let value = self.operand(value, element)?;
+                let holder = self.capture_field(capture);
+                return Ok(self.ir.add_expr(IrExpr::RefSet {
+                    holder,
+                    elem: element,
+                    value,
+                }));
+            }
+            if let Some((index, element)) = self.captured_cell(symbol) {
+                if ty != Ty::Unit {
+                    return Err(mismatch("an assignment is not typed `Unit`"));
+                }
+                let value = self.operand(value, element)?;
+                return Ok(self.cell_write(index, element, value));
+            }
             return Err(match self.header.value(symbol) {
                 Some(_) => mismatch("a body assigns a parameter"),
                 None => KlibBodyDeclineReason::ForeignValue,
@@ -1453,6 +1552,9 @@ impl<'a> BodyLowering<'a> {
             return Err(mismatch("an assignment is not typed `Unit`"));
         }
         let value = self.operand(value, local.ty)?;
+        if local.shared {
+            return Ok(self.cell_write(local.index, local.ty, value));
+        }
         Ok(self.ir.add_expr(IrExpr::SetValue {
             var: local.index,
             value,
@@ -1545,7 +1647,7 @@ struct CaptureSite<'a> {
     formals: &'a [crate::types::TyParamName],
 }
 
-/// A value typed `actual` is one of `expected` through the capture of a star projection: the
+/// A value typed `actual` is one of `expected` through the capture of a star or `in` projection: the
 /// call binds a type parameter of its callee to the star, which the serialized call states as
 /// the type parameter's bound (`Key<*>` passed to `get<E : Element>(key: Key<E>)` is read at
 /// `Key<Element>`).
@@ -1587,17 +1689,25 @@ fn captures_star_projection(actual: Ty, expected: Ty, site: CaptureSite<'_>) -> 
         let crate::types::TyKind::TyParam(name, bound) = declared.kind() else {
             return false;
         };
-        let sole = !declared_args
+        let alone_in_declaration = !declared_args
             .iter()
             .enumerate()
-            .any(|(other, argument)| other != slot && calls::names(*argument, name))
-            && site
-                .parameters
-                .iter()
-                .filter(|parameter| calls::names(**parameter, name))
-                .count()
-                == 1;
-        if !have.is_star_projection() || !site.formals.contains(&name) || !sole || *want != bound {
+            .any(|(other, argument)| other != slot && calls::names(*argument, name));
+        // A star captures apart from every other use of the parameter, so it must be the call's
+        // only one. An `in` projection is approximated by the bound alone, and the parameter's
+        // other uses are each checked against that bound on their own.
+        let capturable = if have.is_star_projection() {
+            alone_in_declaration
+                && site
+                    .parameters
+                    .iter()
+                    .filter(|parameter| calls::names(**parameter, name))
+                    .count()
+                    == 1
+        } else {
+            have.is_in_projection() && alone_in_declaration
+        };
+        if !capturable || !site.formals.contains(&name) || *want != bound {
             return false;
         }
         captured = true;
@@ -1652,6 +1762,52 @@ mod capture_conversion_tests {
         assert!(captures_star_projection(
             key(star()),
             key(Ty::obj("demo/Element")),
+            site
+        ));
+    }
+
+    #[test]
+    fn an_in_projection_is_captured_by_a_type_parameter_of_the_callee_at_its_bound() {
+        let (name, e) = formal();
+        let declared = key(e);
+        let site = CaptureSite {
+            declared,
+            parameters: &[declared],
+            formals: &[name],
+        };
+        let contravariant = Ty::in_projection(Ty::obj("demo/Element"));
+        assert!(captures_star_projection(
+            key(contravariant),
+            key(Ty::obj("demo/Element")),
+            site
+        ));
+    }
+
+    /// kotlinc-native binds `sortArrayWith<T>(array: Array<out T>, comparator: Comparator<T>)`,
+    /// called with an `Array<out T>` and a `Comparator<in T>`, at `T := Any?`, the bound the
+    /// capture of `in T` approximates to, although the array parameter applies `T` too.
+    #[test]
+    fn an_in_projection_is_captured_at_the_bound_beside_another_parameter_of_the_same_formal() {
+        let name = TyParamName::from("T");
+        let any = Ty::nullable(Ty::obj("kotlin/Any"));
+        let t = Ty::ty_param("T", any);
+        let comparator = |argument| Ty::obj_args("kotlin/Comparator", &[argument]);
+        let array = Ty::obj_args("kotlin/Array", &[Ty::out_projection(t)]);
+        let site = CaptureSite {
+            declared: comparator(t),
+            parameters: &[array, comparator(t)],
+            formals: &[name],
+        };
+        let caller = Ty::ty_param("S", any);
+        assert!(captures_star_projection(
+            comparator(Ty::in_projection(caller)),
+            comparator(any),
+            site
+        ));
+        // An `out` projection's capture approximates to its own argument, not to the bound.
+        assert!(!captures_star_projection(
+            comparator(Ty::out_projection(caller)),
+            comparator(any),
             site
         ));
     }

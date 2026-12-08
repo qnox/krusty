@@ -22,6 +22,8 @@ pub(super) struct ClassMemberHeader<'a, 'b> {
     pub(super) arena: &'b KlibIrArena,
     pub(super) function: &'b KlibIrFunction,
     pub(super) class: &'b KlibIrClass,
+    /// The bodies of the class's library, which name the file-private classes its members use.
+    pub(super) bodies: &'b KlibDeclarationBodies,
     pub(super) types: KlibTypeParameters,
     pub(super) formals: Vec<String>,
     /// The outer instance an inner class's instance holds.
@@ -123,6 +125,7 @@ pub(super) fn authenticate<'a, 'b>(
         let (types, formals, outer) =
             bind_class_parameters(class, bodies, member.arena, member.class)?;
         return Ok(ClassMemberHeader {
+            bodies,
             contract: class,
             arena: member.arena,
             function: member.function,
@@ -140,6 +143,7 @@ pub(super) fn authenticate<'a, 'b>(
     if let Some((arena, function)) = bare_function {
         authenticate_receiver(class, arena, function)?;
         return Ok(ClassMemberHeader {
+            bodies,
             contract: class,
             arena,
             function,
@@ -226,6 +230,7 @@ pub(super) fn authenticate_private_member<'a, 'b>(
         member.function,
     )?;
     Ok(ClassMemberHeader {
+        bodies,
         contract: class,
         arena: member.arena,
         function: member.function,
@@ -281,6 +286,7 @@ pub(super) fn authenticate_declared_instances_constructor<'a, 'b>(
     }
     let (types, formals, outer) = bind_class_parameters(class, bodies, member.arena, member.class)?;
     Ok(Some(ClassMemberHeader {
+        bodies,
         contract: class,
         arena: member.arena,
         function: member.function,

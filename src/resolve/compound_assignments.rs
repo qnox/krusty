@@ -85,7 +85,10 @@ impl Checker<'_> {
         }
         if !matches!(
             call,
-            ResolvedCall::Member(_) | ResolvedCall::Extension(_) | ResolvedCall::LocalFunction(_)
+            ResolvedCall::Member(_)
+                | ResolvedCall::Extension(_)
+                | ResolvedCall::MemberExtension { .. }
+                | ResolvedCall::LocalFunction(_)
         ) {
             return false;
         }

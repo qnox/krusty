@@ -56,12 +56,24 @@ impl Checker<'_> {
                         }) {
                             return None;
                         }
-                        return Some(self.record_property_read(scope, Some(expression), selection));
+                        return Some(self.refined_property_read(
+                            scope,
+                            Some(expression),
+                            receiver.ty,
+                            selection,
+                        ));
                     }
                     Err(PropertyReadAmbiguity::MissingContext) => {
                         self.diags.error(
                             self.span(expression),
                             format!("No context argument for '{name}' found."),
+                        );
+                        return Some(Ty::Error);
+                    }
+                    Err(PropertyReadAmbiguity::UnpublishedLocalProperty) => {
+                        self.diags.error(
+                            self.span(expression),
+                            body_local_property_selection::unpublished_local_property_message(name),
                         );
                         return Some(Ty::Error);
                     }
