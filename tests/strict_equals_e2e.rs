@@ -379,6 +379,43 @@ fun safe(point: Point?, a: Any): Int { if (point?.equals(a) != true) return 0; r
 ";
 
 #[test]
+fn a_library_abstract_equality_bound_survives_a_nullable_call() {
+    let library_source = r#"// LANGUAGE: +StrictEquals
+package boundlib
+
+interface Label {
+    val text: String
+    override fun equals(@EqualityBound(Label::class) other: Any?): Boolean
+}
+
+class Point(override val text: String) : Label {
+    override fun equals(other: Any?): Boolean = text == other.text
+    override fun hashCode(): Int = text.hashCode()
+}
+"#;
+    let consumer = r#"// LANGUAGE: +StrictEquals
+import boundlib.Label
+import boundlib.Point
+
+fun read(label: Label?, candidate: Any): String =
+    if (label?.equals(candidate) == true) candidate.text else "no match"
+
+fun box(): String {
+    if (read(null, Point("OK")) != "no match") return "null receiver"
+    return read(Point("OK"), Point("OK"))
+}
+"#;
+    let library = common::compile_libs_build("AbstractEqualityBound", &[("Label.kt", library_source)])
+        .expect("compile the abstract equality bound into dependency metadata");
+    let classpath = [library.krusty_out().to_path_buf(), common::stdlib_jar()];
+    assert_eq!(
+        common::compile_and_run_box(consumer, "Main", &classpath, Some(&common::jdk_modules()))
+            .as_deref(),
+        Some("OK"),
+    );
+}
+
+#[test]
 fn a_library_generated_equals_bound_narrows_in_the_consumer() {
     let library = common::compile_libs_build("LibraryDataClass", &[("Lib.kt", LIBRARY_DATA_CLASS)])
         .expect("krusty builds the library module");

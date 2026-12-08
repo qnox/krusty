@@ -11,9 +11,8 @@ use super::header::{
     OriginId, PropertyId, QualifiedCallCoordinateId, SigExprId, SigNameId, SignatureScopeId,
     SourceFileId, SourceMap, StableDeclarationAnchor, TypeParameterId,
 };
-use super::parameters::CallableEqualityBound;
 use super::{DefaultArgumentStore, InlineBodyStore, ResolvedCallableHeader};
-use super::{ResolvedInterfaceDelegation, ResolvedParameterIdentity};
+use super::{parameters::CallableEqualityBound, ResolvedInterfaceDelegation, ResolvedParameterIdentity};
 use demand_resolution::resolve_signature;
 
 mod arena_ranges;

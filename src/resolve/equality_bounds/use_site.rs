@@ -336,11 +336,17 @@ impl Checker<'_> {
 
     /// Only the checked override relation of the selected declaration can prove this bound.
     fn is_checked_equality_call(&self, expression: ExprId) -> bool {
-        matches!(
-            self.resolved_calls.get(&expression),
-            Some(ResolvedCall::Member(selected))
-                if selected.member.semantic_role == Some(crate::types::SemanticCallRole::KotlinAnyEquals)
-        )
+        let Some(ResolvedCall::Member(selected)) = self.resolved_calls.get(&expression) else {
+            return false;
+        };
+        let any = crate::types::wk::any();
+        selected.member.overridden_declarations.iter().any(|declaration| {
+            declaration.owner == any
+                && declaration.name.as_ref() == "equals"
+                && declaration.receiver.is_none()
+                && declaration.params.as_ref() == [Ty::nullable(Ty::obj_name(any))]
+                && declaration.ret == Ty::Boolean
+        })
     }
 
     pub(in crate::resolve) fn equality_bound_narrowing(
