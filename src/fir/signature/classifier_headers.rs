@@ -46,9 +46,36 @@ impl DeclaredSuperclass {
     }
 }
 
+/// Keep the resolved, validated written parents in declaration order. The superclass slot
+/// counts only surviving interfaces before it, even when validation removed a source parent.
+pub(crate) fn written_classifier_parents(
+    syntax: &HeaderSyntaxArena,
+    supertypes: &[HeaderTypeId],
+    resolved: &[Ty],
+    base: Option<HeaderTypeId>,
+    explicit: Option<Ty>,
+    listed: Option<usize>,
+    retained: impl Fn(Ty) -> bool,
+) -> Option<(Option<DeclaredSuperclass>, Vec<Ty>)> {
+    let slot = superclass_slot(syntax, supertypes, base, listed)?;
+    let mut before = 0;
+    let mut interfaces = Vec::new();
+    for (ordinal, &parent) in resolved.iter().enumerate() {
+        if Some(ordinal) != listed && retained(parent) {
+            before += usize::from(ordinal < slot);
+            interfaces.push(parent);
+        }
+    }
+    let superclass = explicit
+        .or_else(|| listed.map(|ordinal| resolved[ordinal]))
+        .filter(|&parent| retained(parent))
+        .map(|ty| DeclaredSuperclass::after(ty, before));
+    Some((superclass, interfaces))
+}
+
 /// How many of `supertypes` are written before the superclass: `base` when it is written with a
 /// constructor call, else the one at ordinal `listed`. An implicit superclass comes first.
-pub(crate) fn superclass_slot(
+fn superclass_slot(
     syntax: &HeaderSyntaxArena,
     supertypes: &[HeaderTypeId],
     base: Option<HeaderTypeId>,

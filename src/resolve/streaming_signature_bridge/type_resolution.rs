@@ -3,40 +3,6 @@
 use super::*;
 use crate::resolve::type_spellings::ResolvedTypeSpelling;
 
-/// One structural compact type occurrence being resolved. Only the root owns a graph origin for
-/// inferred-result abbreviation; every descendant carries an explicit declaration-header site.
-#[derive(Clone, Copy)]
-pub(super) struct SelectedTypeSite {
-    pub(super) syntax: Option<crate::fir::HeaderTypeId>,
-    /// Syntax in the compact signature graph's own arena. Selected facts stay in this identity
-    /// domain until the expression is projected to each exact declaration-header occurrence.
-    pub(super) graph_syntax: Option<crate::fir::HeaderTypeId>,
-    /// Graph-local structural applications need the selected classifier boundary while the graph
-    /// is alive. This id is never reinterpreted as a declaration-header syntax id.
-    pub(super) application: Option<crate::fir::SigExprId>,
-    /// A declaration-owned statement-local alias RHS node. Unlike `syntax`, this identity lives
-    /// only with the compact graph and is consumed while the graph is still alive.
-    pub(super) local_template: Option<crate::fir::LocalTypeTemplateNodeId>,
-    pub(super) abbreviation_origin: Option<crate::fir::OriginId>,
-    /// Whether recursive resolution owns the written descendants. A structural graph application
-    /// resolves its child expressions separately, so its target-template placeholders must not
-    /// overwrite those already-published child facts.
-    pub(super) project_children: bool,
-}
-
-impl SelectedTypeSite {
-    pub(super) fn graph(syntax: crate::fir::HeaderTypeId, origin: crate::fir::OriginId) -> Self {
-        Self {
-            syntax: None,
-            graph_syntax: Some(syntax),
-            application: None,
-            local_template: None,
-            abbreviation_origin: Some(origin),
-            project_children: true,
-        }
-    }
-}
-
 impl ProductionSignatureSemantics<'_> {
     /// Resolve one written occurrence, then publish the selected binding and semantic result at
     /// its stable declaration site. Recursive lookup receives structural child sites from this

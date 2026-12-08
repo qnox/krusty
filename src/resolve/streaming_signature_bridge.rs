@@ -10,6 +10,7 @@ use crate::ast::{ClassDecl, Decl, DeclId, File, FunBody, FunDecl, PropDecl, Type
 use crate::diag::Span;
 use crate::types::{Ty, TyKind, TypeName};
 
+use super::type_spellings::SelectedTypeSite;
 use super::{ClassSig, Signature, SymbolTable};
 
 mod bound_local_alias_templates;
@@ -91,7 +92,6 @@ pub(crate) use local_signatures::{
 };
 use postponed_argument_mapping::MappedTopLevelSelection;
 pub(crate) use source_contracts::{extract_source_contract_candidates, SourceContractCandidate};
-use type_resolution::SelectedTypeSite;
 
 pub(super) struct ProductionSignatureSemantics<'a> {
     pub(super) headers: &'a crate::fir::StreamedHeaderModule,
@@ -4648,10 +4648,9 @@ pub(crate) fn finalized_streamed_signature_index(
             .extend(roles);
     }
     for &declaration in &deferred_local_headers {
-        // An aggregate header may defer after all of its explicit graph roles were selected (for
-        // example, an inferred result remains unavailable). Preserve an empty role set so the
-        // spelling assembler emits Selected semantic+spelling facts for those graph-owned roles
-        // instead of a Complete record that assumes an aggregate signature exists.
+        // An aggregate header can defer even after every explicit graph role was selected, such
+        // as when its inferred result is unavailable. An empty role set preserves those selected
+        // spelling facts until the aggregate signature exists.
         deferred_spelling_roles.entry(declaration).or_default();
     }
     let (
@@ -4662,6 +4661,7 @@ pub(crate) fn finalized_streamed_signature_index(
     ) = finalized_compact_declared_spellings(
         &semantics,
         &index,
+        &classifier_parents,
         &deferred_local_headers,
         &deferred_spelling_roles,
     );

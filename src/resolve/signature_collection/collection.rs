@@ -4109,57 +4109,24 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                 compact_source_type_annotations(&table, headers, source)
             })
             .unwrap_or_default();
-        for (alias, formals, target) in &file_type_aliases[file_index] {
-            let declaration = compact_headers.and_then(|headers| {
-                headers.stubs.iter().find(|stub| {
-                    stub.source.raw() as usize == file_index
-                        && stub.kind == crate::fir::DeclarationKind::TypeAlias
-                        && headers
-                            .declarations
-                            .anchor(stub.id)
-                            .is_some_and(|anchor| anchor.owner.is_none())
-                        && stub
-                            .lookup_name
-                            .and_then(|name| headers.lookup_names.get(name))
-                            == Some(alias.as_str())
-                })
-            });
-            let declaration_annotations = match (compact_headers, declaration) {
-                (Some(headers), Some(stub)) => compact_declaration_annotation_identities(
-                    headers,
-                    Some(stub.id),
-                    &table.resolved_annotations,
-                ),
-                _ => files[file_index]
-                    .type_alias_decls
-                    .iter()
-                    .find(|written| written.name == *alias)
-                    .map(|written| {
-                        resolved_annotation_identities(
-                            &written.annotations,
-                            &file_class_names[file_index],
-                        )
-                    })
-                    .unwrap_or_default(),
-            };
-            let alias = SourceAlias {
-                identity: crate::types::type_name_child(package, alias),
-                declaration_name: crate::types::ClassifierDeclarationName::TopLevel {
-                    package,
-                    name: alias.as_str().into(),
-                },
-                nested_in: None,
-                formals,
-                target,
-                declaration_annotations,
-            };
-            let scope = SourceAliasScope {
+        publish_top_level_source_aliases(
+            &mut table,
+            &files[file_index],
+            package,
+            &file_type_aliases[file_index],
+            compact_headers.zip(
+                stubs_by_source
+                    .as_ref()
+                    .and_then(|sources| sources.get(file_index))
+                    .map(Vec::as_slice),
+            ),
+            SourceAliasScope {
                 visible_aliases: &visible_aliases,
                 names: &file_class_names[file_index],
                 annotations: &annotations,
-            };
-            publish_source_alias(&mut table, alias, scope, diags);
-        }
+            },
+            diags,
+        );
         // Nested aliases inhabit their declaring classifier's lexical namespace. Their semantic
         // identity follows the slash-separated path recorded by an explicit import; the expansion,
         // not that namespace coordinate, supplies the classifier used by construction and type use.
@@ -4254,7 +4221,7 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                     names: &nested_names,
                     annotations: &annotations,
                 };
-                publish_source_alias(&mut table, source_alias, scope, diags);
+                publish_source_alias(&mut table, source_alias, &scope, diags);
             }
         }
     }

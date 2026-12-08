@@ -113,6 +113,6 @@ pub(in crate::resolve) fn publish_compact_nested_aliases(
             names: &names,
             annotations: &annotations,
         };
-        crate::resolve::signature_collection::publish_source_alias(table, alias, scope, diags);
+        crate::resolve::signature_collection::publish_source_alias(table, alias, &scope, diags);
     }
 }

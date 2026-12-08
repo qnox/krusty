@@ -4,6 +4,7 @@
 expect class Token
 
 interface CommonTransform {
+    var saved: Token
     fun transform(value: Token): Token
 }
 
@@ -18,10 +19,20 @@ abstract class SharedTransform : CommonTransform, StringTransform {
 fun throughBoth(transform: SharedTransform, left: String, right: Token): String =
     "${transform.transform(left)}${transform.transform(right)}"
 
+fun throughProperty(transform: CommonTransform, value: Token): Token {
+    transform.saved = value
+    return transform.saved
+}
+
 // MODULE: platform()()(common)
 // FILE: platform.kt
 actual typealias Token = String
 
-class PlatformTransform : SharedTransform()
+class PlatformTransform : SharedTransform() {
+    override var saved: String = ""
+}
 
-fun box(): String = throughBoth(PlatformTransform(), "O", "K")
+fun box(): String {
+    val transform = PlatformTransform()
+    return throughBoth(transform, "O", throughProperty(transform, "K"))
+}

@@ -266,12 +266,21 @@ impl ModuleClasses {
         }
         for (_, interface) in &mut self.interfaces {
             for member in &mut interface.members {
-                if let ModuleInterfaceMember::Function {
-                    parameters, result, ..
-                } = member
-                {
-                    operands(parameters);
-                    ty(result);
+                match member {
+                    ModuleInterfaceMember::Function {
+                        parameters, result, ..
+                    } => {
+                        operands(parameters);
+                        ty(result);
+                    }
+                    ModuleInterfaceMember::Property {
+                        accessor_parameters,
+                        value,
+                        ..
+                    } => {
+                        operands(accessor_parameters);
+                        ty(value);
+                    }
                 }
             }
             property_overrides(&mut interface.property_overrides);

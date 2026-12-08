@@ -32,7 +32,7 @@ pub use arena_ranges::{CallArgumentRange, OperandRange, SubstitutionRange};
 pub use call_arguments::*;
 pub use call_result_constraints::SignatureCallResultConstraint;
 pub use classifier_headers::ResolvedClassifierHeader;
-pub(crate) use classifier_headers::{superclass_slot, DeclaredSuperclass};
+pub(crate) use classifier_headers::{written_classifier_parents, DeclaredSuperclass};
 use declaration_type_sites::DeclarationTypeSites;
 pub use declaration_type_sites::{ExplicitClassifierParents, ExplicitSignatureTypes};
 pub use expressions::*;
