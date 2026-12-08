@@ -12,7 +12,7 @@ use crate::types::TyKind;
 use std::fmt::Write;
 
 use crate::ast::*;
-use crate::diag::{DiagSink, DiagnosticIdentity, DiagnosticKind, Span};
+use crate::diag::{DiagSink, DiagnosticIdentity, Span};
 use crate::diagnostic_wording::unresolved_reference;
 use crate::libraries::{
     map_call_args, required_arity, AnnotationParameterPolicy, AnnotationPositionalPolicy,
@@ -26453,7 +26453,7 @@ impl<'a> Checker<'a> {
             // `&&`/`||` operands were checked as two condition sites by `expr_inner_binary`.
             // Do not replace those exact diagnostics with one overload-style binary error.
             Err(BinaryRefusal::Mismatch) if matches!(op, BinOp::And | BinOp::Or) => Ty::Error,
-            Err(BinaryRefusal::Mismatch) => self.bin_err(op, lt, rt, span),
+            Err(BinaryRefusal::Mismatch) => self.bin_err(lt, rt, span),
             Err(BinaryRefusal::ProhibitedIdentity) => {
                 self.diags.error(
                     span,
@@ -41285,7 +41285,8 @@ impl<'a> Checker<'a> {
                 }
             };
             if equality {
-                self.record_unnarrowed_equality_operands(scope, e, [(lhs, lt), (rhs, rt)]);
+                let ty = self.check_equality_expression(scope, e, op, [(lhs, lt), (rhs, rt)]);
+                return self.set(e, ty);
             }
             // A bottom-typed operand affects reachability, not the operator's result type: Kotlin
             // types `nothingValue == null` as `Boolean`, and body flow records the completion.
@@ -44272,33 +44273,22 @@ impl<'a> Checker<'a> {
         BareLocalSelection::None
     }
 
-    fn bin_err(&mut self, op: BinOp, lt: Ty, rt: Ty, span: Span) -> Ty {
+    fn bin_err(&mut self, lt: Ty, rt: Ty, span: Span) -> Ty {
         if lt.mentions_pending() || rt.mentions_pending() {
             // An operand whose declaration is still being determined is not a type mismatch. The
             // diagnostic would name `<not determined>` — a placeholder the source never wrote — and
             // the enclosing declaration would settle to `Unit` on the strength of it.
             return Ty::Pending;
         }
-        crate::trace_compiler!("resolve", "bin_err op={:?} lt={:?} rt={:?}", op, lt, rt);
-        let message = match op {
-            BinOp::Eq | BinOp::Ne => format!(
-                "operator '{}' cannot be applied to '{}' and '{}'.",
-                if op == BinOp::Eq { "==" } else { "!=" },
-                lt.source_name(),
-                rt.source_name()
-            ),
-            _ => format!(
+        crate::trace_compiler!("resolve", "bin_err lt={:?} rt={:?}", lt, rt);
+        self.diags.error(
+            span,
+            format!(
                 "operator cannot be applied to '{}' and '{}'",
                 lt.source_name(),
                 rt.source_name()
             ),
-        };
-        if matches!(op, BinOp::Eq | BinOp::Ne) {
-            self.diags
-                .error_kind(span, DiagnosticKind::IncompatibleEquality, message);
-        } else {
-            self.diags.error(span, message);
-        }
+        );
         Ty::Error
     }
 
