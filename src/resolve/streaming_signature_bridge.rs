@@ -791,7 +791,7 @@ impl ProductionSignatureSemantics<'_> {
             file,
             span,
             message,
-            identity,
+            Some(identity),
         ));
         crate::fir::DiagnosticId::from_raw(diagnostics.len() as u32)
     }
