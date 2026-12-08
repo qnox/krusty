@@ -78,8 +78,40 @@ impl Checker<'_> {
     ) {
         let mut implied = Vec::new();
         self.implied_null_check_facts(scope, path, true, &mut implied, &mut Vec::new(), site);
-        for (path, ty) in implied {
-            self.apply_narrowing_unchecked(scope, &path, ty);
+        self.apply_safe_selector_proofs(scope, implied);
+    }
+
+    /// Keep a subtype already proved for the path while adding a selector's non-null proof.
+    fn apply_safe_selector_proofs(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        proofs: Vec<(NarrowPath, Ty)>,
+    ) {
+        for (path, ty) in proofs {
+            let prior = self.current_path_proof(scope, &path);
+            let refined = prior
+                .filter(|prior| !prior.mentions_error() && !prior.mentions_pending())
+                .map(|prior| {
+                    if ty.upper_bound_admits_null() {
+                        prior
+                    } else {
+                        prior.definitely_non_null()
+                    }
+                })
+                .filter(|&prior| {
+                    prior == ty
+                        || (prior != Ty::Nothing
+                            && crate::assignable::is_subtype(
+                                &crate::assignable::TyCtx::new(),
+                                self,
+                                prior,
+                                ty,
+                            ))
+                })
+                .unwrap_or(ty);
+            if prior != Some(refined) {
+                self.apply_narrowing_unchecked(scope, &path, refined);
+            }
         }
     }
 
@@ -107,9 +139,7 @@ impl Checker<'_> {
                     selector_scope.decline_property_cast(root, target);
                 }
             }
-            for (path, ty) in proven {
-                self.apply_narrowing_unchecked(selector_scope, &path, ty);
-            }
+            self.apply_safe_selector_proofs(selector_scope, proven);
         }
         if let Some(path) = stable_path {
             // Preserve the checked receiver type after the collector applies declared-type proofs.

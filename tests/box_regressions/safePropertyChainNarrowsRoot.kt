@@ -15,6 +15,18 @@ fun aliased(source: Source?): Int? {
     return alias?.start?.plus(source.step)
 }
 
+open class Amount(val number: Int?)
+class DetailedAmount(number: Int?, val extra: Int) : Amount(number)
+class Holder(val child: Amount?)
+
+fun refined(holder: Holder): Int? =
+    if (holder.child is DetailedAmount) holder.child?.number?.plus(holder.child.extra) else null
+
+fun refinedAlias(holder: Holder): Int? {
+    val alias = holder.child?.number
+    return if (holder.child is DetailedAmount) alias?.plus(holder.child.extra) else null
+}
+
 fun box(): String {
     if (evaluate(Entry(20, 22)) != 42 || evaluate(null) != null || evaluate(Entry(null, 22)) != null) {
         return "stable property"
@@ -23,6 +35,12 @@ fun box(): String {
     if (aliased(Source(Entry(20, 0), 22)) != 42 || aliased(null) != null ||
         aliased(Source(null, 22)) != null
     ) return "aliased property"
+    if (refined(Holder(DetailedAmount(20, 22))) != 42 ||
+        refined(Holder(DetailedAmount(null, 22))) != null || refined(Holder(Amount(20))) != null
+    ) return "refined property"
+    if (refinedAlias(Holder(DetailedAmount(20, 22))) != 42 ||
+        refinedAlias(Holder(DetailedAmount(null, 22))) != null || refinedAlias(Holder(Amount(20))) != null
+    ) return "refined property through alias"
     val entry = MutableEntry(20, 22)
     if (mutable(entry) != 42 || mutable(null) != null) return "mutable property"
     entry.start = null
