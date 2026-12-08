@@ -7,16 +7,7 @@
 
 use super::common;
 
-const SOURCE: &str = "\
-inline fun capture(crossinline f: (String) -> String): () -> String = { f(\"K\") }
-fun direct(): String = capture { it + \"x\" }()
-fun inLambda(): String = run { capture { it + \"x\" } }()
-fun inNestedLambda(): String = run { run { capture { it + \"y\" } } }()
-fun box(): String {
-    val outer = capture { it + \"z\" }
-    return if (direct() + inLambda() + inNestedLambda() + outer() == \"\") \"fail\" else \"OK\"
-}
-";
+const SOURCE: &str = include_str!("box_regressions/inlineLambdaRegeneratedObjectNames.kt");
 
 #[test]
 fn a_regenerated_object_in_an_inlined_lambda_is_named_after_the_lambda() {
@@ -33,16 +24,7 @@ fn a_regenerated_object_in_an_inlined_lambda_is_named_after_the_lambda() {
     );
 }
 
-const OPERAND_SOURCE: &str = "\
-interface Named {
-    fun name(): String
-}
-inline fun <reified T> make(): Named = object : Named {
-    val type = T::class
-    override fun name() = \"made\"
-}
-fun box(): String = make<String>().name().let { if (it == \"made\") \"OK\" else it }
-";
+const OPERAND_SOURCE: &str = include_str!("box_regressions/inlineLambdaOperandObjectNames.kt");
 
 /// The receiver of the inline call is evaluated before its lambda's body begins, so a copy made
 /// there is not named after the lambda.
