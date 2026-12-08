@@ -9,6 +9,7 @@ use krusty::kt_string::KtString;
 /// optional final `else` body.
 pub(in crate::ir_emit) struct SwitchPlan {
     subject: u32,
+    literal_subject_line: Option<u32>,
     dispatch: Dispatch,
     bodies: Vec<u32>,
     default: Option<u32>,
@@ -53,6 +54,7 @@ impl Emitter<'_> {
     /// buckets, while literal strings switch with any non-empty bucket set.
     pub(in crate::ir_emit) fn switch_plan(
         &self,
+        expression: u32,
         branches: &[(Option<u32>, u32)],
     ) -> Option<SwitchPlan> {
         let mut subject = None;
@@ -90,6 +92,9 @@ impl Emitter<'_> {
         }
         let subject = subject?;
         let literal = matches!(self.ir.expr(subject), IrExpr::Const(IrConst::String(_)));
+        if literal && !self.ir.whens.temporary_subjects.contains(&expression) {
+            return None;
+        }
         // A string subject's checked type says whether it may be null, including platform types.
         let kind = match (self.ir.expr(subject), self.value_ty(subject)) {
             (IrExpr::GetValue(_), Ty::Int) => SubjectKind::Int,
@@ -120,8 +125,14 @@ impl Emitter<'_> {
             Dispatch::Int(cases) => cases.len() > 1,
             Dispatch::String(strings) => strings.buckets.len() > if literal { 0 } else { 2 },
         };
+        let literal_subject_line = if literal {
+            self.ir.whens.source_lines.get(&expression).copied()
+        } else {
+            None
+        };
         enough.then_some(SwitchPlan {
             subject,
+            literal_subject_line,
             dispatch,
             bodies,
             default,
@@ -206,6 +217,11 @@ impl Emitter<'_> {
         let branch_labels: Vec<Label> = plan.bodies.iter().map(|_| code.new_label()).collect();
         for &label in branch_labels.iter().chain(std::iter::once(&default)) {
             self.record_label_assignment_state(label, code);
+        }
+        // The JVM substitutes the initializer at the subject's own position. The
+        // bucket comparisons themselves have no source line.
+        if let Some(line) = plan.literal_subject_line {
+            code.mark_line(line);
         }
         match &plan.dispatch {
             Dispatch::Int(cases) => {

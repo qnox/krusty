@@ -28,13 +28,6 @@ pub(super) struct CheckedWhen<'a> {
     pub(super) lines: FirExpressionDebugLines,
 }
 
-/// The value that each subject condition reads, with no storage needed for a literal.
-#[derive(Clone, Copy)]
-enum WhenSubject {
-    Slot(u32),
-    Constant(ExprId),
-}
-
 impl BodyLowering<'_> {
     pub(super) fn when_expression(
         &mut self,
@@ -55,7 +48,7 @@ impl BodyLowering<'_> {
         let subject_expression = subject;
         let subject = match (subject, subject_variable) {
             (Some(subject), Some(variable)) => {
-                let subject_value = WhenSubject::Slot(self.value_slot(variable));
+                let subject_value = self.value_slot(variable);
                 let read = self.when_subject_read(subject_value, Some(subject), Some(variable));
                 self.set_expression_state(subject, LoweringState::Lowered(read));
                 Some(subject_value)
@@ -68,15 +61,8 @@ impl BodyLowering<'_> {
                 let subject_ty = subject_expression.ty.get();
                 let value = self.expression(subject)?;
 
-                // Literal reads can repeat without storage. Other subject expressions retain
-                // their snapshot, including reads of immutable locals.
-                let subject_value = if matches!(self.ir.expr(value), IrExpr::Const(_)) {
-                    WhenSubject::Constant(value)
-                } else {
-                    let (declaration, temporary) = self.value_temporary(value, subject_ty);
-                    prefix.push(declaration);
-                    WhenSubject::Slot(temporary)
-                };
+                let (declaration, subject_value) = self.value_temporary(value, subject_ty);
+                prefix.push(declaration);
                 let read = self.when_subject_read(subject_value, Some(subject), None);
                 self.set_expression_state(subject, LoweringState::Lowered(read));
                 subject_value
@@ -225,6 +211,9 @@ impl BodyLowering<'_> {
             branches: lowered_branches,
             origin: crate::ir::IrWhenOrigin::When,
         });
+        if !prefix.is_empty() {
+            self.ir.whens.temporary_subjects.insert(when);
+        }
         // fir2ir gives a `when` without branches no `IrWhen` at all, only the block holding its
         // subject, so it has no `when` line of its own.
         if line != 0 && !branches.is_empty() {
@@ -269,15 +258,11 @@ impl BodyLowering<'_> {
     /// that it would convert and then store in a temporary of its own.
     fn when_subject_read(
         &mut self,
-        subject: WhenSubject,
+        subject: u32,
         subject_expression: Option<FirExprId>,
         subject_variable: Option<LocalValueId>,
     ) -> ExprId {
-        let value = match subject {
-            WhenSubject::Slot(slot) => IrExpr::GetValue(slot),
-            WhenSubject::Constant(expression) => self.ir.expr(expression).clone(),
-        };
-        let read = self.ir.add_expr(value);
+        let read = self.ir.add_expr(IrExpr::GetValue(subject));
         if let Some(subject_ty) = subject_expression
             .and_then(|subject| self.body.expr(subject))
             .map(|subject| subject.ty.get())
