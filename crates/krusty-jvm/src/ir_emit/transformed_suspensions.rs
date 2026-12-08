@@ -302,7 +302,7 @@ impl Emitter<'_> {
             return;
         }
         code.suspend_marker(SuspendMarker::BeforeSuspend as i32, self.cw);
-        if result == Ty::Unit {
+        if result == Ty::Unit || self.ir.logical_type(e) == Some(Ty::Unit) {
             code.suspend_marker(SuspendMarker::BeforeSuspendUnitCall as i32, self.cw);
         }
     }

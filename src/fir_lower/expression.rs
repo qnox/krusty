@@ -1635,6 +1635,15 @@ impl BodyLowering<'_> {
         if declared.is_none_or(|declared| declared == result) {
             return call;
         }
+        // A Unit consumer can discard the result coercion and still needs the selected result
+        // of a suspension point. Keep that checked fact on the producer alongside its declared
+        // result, which still determines how the call crosses the coroutine ABI.
+        if result == Ty::Unit {
+            let producer = self.operand_bound_calls.get(&call).copied().unwrap_or(call);
+            if self.ir.suspend_calls.contains_key(&producer) {
+                self.ir.set_logical_type(producer, result);
+            }
+        }
         // The conversion remains the same checked source operation. Keep its position on the
         // original producer and on the selected call inside an operand-evaluation block.
         if source_line != 0 {
