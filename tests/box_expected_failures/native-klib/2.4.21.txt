@@ -139,7 +139,6 @@ enum/sortEnumEntries.kt
 evaluate/intrinsicConst/equals_after.kt
 extensionProperties/extensionPropertyDifferentReceiver.kt
 fakeOverride/intersectionInLocal.kt
-fakeOverride/substitutionInLocal.kt
 fir/multipleDefaultsFalsePositiveDelegation.kt
 fir/sourceBinarySource.kt
 fullValueClasses/construction.kt
