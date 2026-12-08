@@ -469,3 +469,18 @@ fn enum_entries_of_another_file_s_enum_call_its_getter() {
     let output = common::compile_and_run_box_files(&sources, &classpath, Some(jdk.as_path()));
     assert_eq!(output.as_deref(), Some("OK"));
 }
+
+#[test]
+fn reified_enum_try_materializes_both_result_branches() {
+    common::assert_classes_identical_to_kotlinc(
+        "ReifiedEnumTry",
+        r#"private inline fun <reified T : Enum<T>> parse(value: String): T? =
+    try {
+        enumValueOf<T>(value)
+    } catch (_: IllegalArgumentException) {
+        null
+    }
+"#,
+        &["ReifiedEnumTryKt"],
+    );
+}
