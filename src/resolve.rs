@@ -31442,20 +31442,8 @@ impl<'a> Checker<'a> {
             return out;
         }
         if !for_else {
-            if let Expr::Call { callee, args } = self.file.expr(cond) {
-                if let (Expr::Member { receiver, .. }, [operand]) =
-                    (self.file.expr(*callee), args.as_slice())
-                {
-                    if self.is_checked_equality_call(cond) {
-                        if let Some(narrowing) =
-                            self.equality_bound_narrowing(scope, *receiver, *operand, true)
-                        {
-                            out.push(narrowing);
-                        }
-                    }
-                }
-            }
-            if !out.is_empty() {
+            if let Some(narrowing) = self.direct_equality_bound_narrowing(scope, cond) {
+                out.push(narrowing);
                 return out;
             }
         }
