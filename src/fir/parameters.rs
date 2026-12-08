@@ -520,7 +520,7 @@ impl ResolvedModuleIndex {
                 })
                 .sum::<usize>()
             + self.callable_equality_bounds.len()
-                * (std::mem::size_of::<CallableId>() + std::mem::size_of::<super::ResolvedTy>())
+                * (std::mem::size_of::<CallableId>() + std::mem::size_of::<CallableEqualityBound>())
             + self.callable_behaviors.len()
                 * (std::mem::size_of::<CallableId>()
                     + std::mem::size_of::<ResolvedCallableBehavior>())

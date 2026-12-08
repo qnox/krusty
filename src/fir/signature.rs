@@ -11,6 +11,7 @@ use super::header::{
     OriginId, PropertyId, QualifiedCallCoordinateId, SigExprId, SigNameId, SignatureScopeId,
     SourceFileId, SourceMap, StableDeclarationAnchor, TypeParameterId,
 };
+use super::parameters::CallableEqualityBound;
 use super::{DefaultArgumentStore, InlineBodyStore, ResolvedCallableHeader};
 use super::{ResolvedInterfaceDelegation, ResolvedParameterIdentity};
 use demand_resolution::resolve_signature;
@@ -1454,8 +1455,7 @@ pub struct ResolvedModuleIndex {
     /// payload in every consuming source file.
     pub(super) annotation_constructor_defaults:
         HashMap<CallableId, Box<[Option<crate::libraries::DefaultValue>]>>,
-    pub(super) callable_equality_bounds:
-        HashMap<CallableId, super::parameters::CallableEqualityBound>,
+    pub(super) callable_equality_bounds: HashMap<CallableId, CallableEqualityBound>,
     pub(super) callable_behaviors: HashMap<CallableId, super::ResolvedCallableBehavior>,
     pub(super) declaration_names: Vec<Box<str>>,
     declaration_name_ids: FxHashMap<Box<str>, DeclarationNameId>,

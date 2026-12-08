@@ -316,22 +316,11 @@ impl Checker<'_> {
 
     /// Only the checked override relation of the selected declaration can prove this bound.
     fn is_checked_equality_call(&self, expression: ExprId) -> bool {
-        let Some(ResolvedCall::Member(selected)) = self.resolved_calls.get(&expression) else {
-            return false;
-        };
-        let member = &selected.member;
-        if let Some(declaration) = member.stable_declaration {
-            return self.selected_any_equals_override(declaration).is_some();
-        }
-        let any = crate::types::wk::any();
-        member.external_identity.is_some()
-            && member.overridden_declarations.iter().any(|overridden| {
-                overridden.owner == any
-                    && overridden.name.as_ref() == "equals"
-                    && overridden.receiver.is_none()
-                    && overridden.params.as_ref() == [Ty::nullable(Ty::obj_name(any))]
-                    && overridden.ret == Ty::Boolean
-            })
+        matches!(
+            self.resolved_calls.get(&expression),
+            Some(ResolvedCall::Member(selected))
+                if selected.member.semantic_role == Some(crate::types::SemanticCallRole::KotlinAnyEquals)
+        )
     }
 
     pub(in crate::resolve) fn equality_bound_narrowing(

@@ -375,6 +375,7 @@ const LIBRARY_DATA_CLASS_CONSUMER: &str = "\
 import lib.Point
 fun point(a: Any): Int { if (Point(1) != a) return 0; return a.x }
 fun direct(a: Any): Int { if (!Point(1).equals(a)) return 0; return a.x }
+fun safe(point: Point?, a: Any): Int { if (point?.equals(a) != true) return 0; return a.x }
 ";
 
 #[test]
