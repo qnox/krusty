@@ -121,7 +121,7 @@ impl super::IrFile {
                 .expansion_spelling
                 .abbreviate_actualized_expects(alias.expansion, expects);
         }
-        self.remap_classifier_identities(&actualized_classifier_identities(
+        self.actualize_classifier_identities(&actualized_classifier_identities(
             expects,
             nested_expects,
         ));
