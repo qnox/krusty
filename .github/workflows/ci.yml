@@ -127,7 +127,10 @@ jobs:
           KRUSTY_UNPIPELINED_CRATES: krusty
         run: |
           set -euo pipefail
-          cargo test --profile gate --test conformance --no-run --message-format=json > conformance-build.json
+          if ! cargo test --profile gate --test conformance --no-run --message-format=json > conformance-build.json; then
+            jq -r 'select(.reason == "compiler-message") | .message.rendered // empty' conformance-build.json >&2
+            exit 1
+          fi
           path=$(jq -er 'select(.reason == "compiler-artifact" and .target.name == "conformance" and .executable != null) | .executable' conformance-build.json)
           cp "$path" conformance-bin
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
