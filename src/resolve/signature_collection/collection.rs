@@ -39,14 +39,8 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
     let compact_local_contexts = pass_one.map(|pass_one| pass_one.local_contexts);
     let replaced_expects = pass_one.map_or(&[][..], |pass_one| pass_one.replaced_expects);
     let stubs_by_source = compact_headers.map(stub_positions_by_source);
-    let (universe, mut generated_classifiers) = plugin_source_type_universe(
-        files,
-        &*libraries,
-        diags,
-        compact_headers,
-        compact_local_contexts,
-        frontend_plugins,
-    );
+    let (universe, mut generated_classifiers) =
+        plugin_source_type_universe(files, &*libraries, diags, pass_one, frontend_plugins);
     let SourceTypeUniverse {
         file_type_aliases,
         source_packages,
@@ -259,54 +253,13 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
             }
         }
     }
-    // Pre-seed identity-keyed declaration headers from ALL files so lightweight initializer
-    // inference is independent of declaration order. These are the exact flags later moved onto
-    // each canonical `ClassSig`, not a parallel simple-name object index.
-    if let Some(headers) = compact_headers {
-        publish_compact_parser_classifier_identities(
-            compact_local_contexts,
-            files.len(),
-            &mut table,
-        );
-        for stub in headers
-            .stubs
-            .iter()
-            .filter(|stub| stub.kind == crate::fir::DeclarationKind::Classifier)
-        {
-            let (_, internal) = compact_classifier_identity(headers, stub)
-                .expect("a compact classifier must retain its stable identity");
-            table.source_class_headers.insert(
-                internal,
-                SourceClassHeader {
-                    flags: streamed_source_class_flags(headers, stub),
-                    direct_supertypes: source_direct_supertypes
-                        .get(&internal)
-                        .cloned()
-                        .unwrap_or_default()
-                        .into(),
-                },
-            );
-        }
-    } else {
-        for file in files {
-            for &declaration in &file.decls {
-                if let Decl::Class(class) = file.decl(declaration) {
-                    let internal = type_name(&class_internal(file, &class.name));
-                    table.source_class_headers.insert(
-                        internal,
-                        SourceClassHeader {
-                            flags: source_class_flags(class),
-                            direct_supertypes: source_direct_supertypes
-                                .get(&internal)
-                                .cloned()
-                                .unwrap_or_default()
-                                .into(),
-                        },
-                    );
-                }
-            }
-        }
-    }
+    publish_source_classifier_headers(
+        &mut table,
+        files,
+        compact_headers,
+        compact_local_contexts,
+        &source_direct_supertypes,
+    );
     // Same-name top-level functions are kept as overloads; a real "conflicting declarations" clash
     // is a same-*package* same-erasure duplicate. Keyed by (package, name, erased params) so a
     // cross-package homonym (a star-imported function shadowed by a local one) is not a conflict.
@@ -2866,6 +2819,20 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                             .or_default()
                             .push(copy.signature());
                     }
+                    let written = split_written(file, c, &classifier_header, diags, |supertype| {
+                        declared_supertype_name(
+                            c,
+                            &supertype.name,
+                            &header_class_names,
+                            &lexical_inheritors,
+                        )
+                        .is_some_and(|internal| {
+                            user_base_classes.contains(&internal)
+                                || libraries
+                                    .classifier(internal)
+                                    .is_some_and(|ty| !ty.is_interface() && !ty.is_object())
+                        })
+                    });
                     let mut resolve_super = |s: &str| -> String {
                         let resolved =
                             declared_supertype_name(c, s, &header_class_names, &lexical_inheritors)
@@ -2887,20 +2854,6 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                             }
                         }
                     };
-                    let written = WrittenSupertypes::split(c, &classifier_header, |supertype| {
-                        declared_supertype_name(
-                            c,
-                            &supertype.name,
-                            &header_class_names,
-                            &lexical_inheritors,
-                        )
-                        .is_some_and(|internal| {
-                            user_base_classes.contains(&internal)
-                                || libraries
-                                    .classifier(internal)
-                                    .is_some_and(|ty| !ty.is_interface() && !ty.is_object())
-                        })
-                    });
                     let mut interfaces: Vec<String> = written
                         .interfaces
                         .iter()
