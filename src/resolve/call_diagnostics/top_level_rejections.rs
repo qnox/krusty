@@ -1,6 +1,7 @@
 //! Terminal diagnostics for rejected receiver-less callable candidates.
 
 use super::super::*;
+use super::argument_mapping_rejections::rejected_argument_mappings;
 
 pub(in crate::resolve) fn report_inapplicable_callable_candidates(
     site: InapplicableTopLevelCall<'_>,
@@ -308,25 +309,8 @@ pub(in crate::resolve) fn report_inapplicable_callable_candidates(
                 .cloned()
         })
         .collect::<Vec<_>>();
-    let mut mapping_errors = Vec::new();
-    for (index, candidate) in candidates.iter().enumerate() {
-        let context_count = candidate.context_count.min(candidate.callable.params.len());
-        let value_signature = candidate.call_sig.suffix(context_count);
-        match map_call_sig_args_with_trailing(
-            args,
-            argument_names,
-            candidate
-                .semantic_signature()
-                .params
-                .len()
-                .saturating_sub(context_count),
-            &value_signature,
-            trailing_lambda,
-        ) {
-            Ok(_) => {}
-            Err(error) => mapping_errors.push((error, index)),
-        }
-    }
+    let mut mapping_errors =
+        rejected_argument_mappings(&candidates, args, argument_names, trailing_lambda);
     let mut reported_mapping_error = false;
     let same_mapping_shape = candidates.first().is_some_and(|first| {
         candidates
@@ -356,6 +340,14 @@ pub(in crate::resolve) fn report_inapplicable_callable_candidates(
             );
             reported_mapping_error = true;
         }
+    }
+
+    if !mapping_error_reported
+        && !reported_mapping_error
+        && mapping_errors.len() == candidates.len()
+    {
+        checker.report_competing_argument_mappings(call, name, &candidates, &mapping_errors);
+        return true;
     }
 
     let prefix = INAPPLICABLE_OVERLOAD_PREFIX;
