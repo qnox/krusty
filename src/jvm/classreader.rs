@@ -28,7 +28,8 @@ use member_nullability_attributes::{
     read_parameter_nullability, read_type_use_nullability, TypeUseNullability,
 };
 pub use member_nullability_attributes::{
-    TypeArgumentQualifier, TypeArgumentQualifiers, TypePathStep,
+    ClassTypeNullability, FormalBoundQualifier, TypeArgumentQualifier, TypeArgumentQualifiers,
+    TypePathStep,
 };
 
 pub const ACC_PUBLIC: u16 = 0x0001;
@@ -354,6 +355,8 @@ pub struct ClassInfo {
     /// The class-level generic `Signature` attribute (JVM generics), e.g.
     /// `Lkotlin/ranges/IntProgression;Ljava/lang/Iterable<Ljava/lang/Integer;>;`. `None` if absent.
     pub signature: Option<String>,
+    /// Nullability qualifiers on written bounds and supertype arguments, when present.
+    pub class_type_nullability: Option<Box<ClassTypeNullability>>,
     /// For an `annotation`/`@interface`: the `java.lang.annotation.RetentionPolicy` constant name of its
     /// `@Retention` meta-annotation (`"RUNTIME"` / `"CLASS"` / `"SOURCE"`), or `None` if absent. Kotlin
     /// maps `AnnotationRetention.{RUNTIME,BINARY,SOURCE}` → `RetentionPolicy.{RUNTIME,CLASS,SOURCE}`, so a
@@ -466,6 +469,18 @@ impl ClassInfo {
 
     pub fn this_class_matches(&self, internal: &str) -> bool {
         self.this_class.matches(internal)
+    }
+
+    pub fn formal_bound_nullability(&self) -> &[FormalBoundQualifier] {
+        self.class_type_nullability
+            .as_ref()
+            .map_or(&[], |qualifiers| qualifiers.formal_bounds.as_slice())
+    }
+
+    pub fn supertype_argument_nullability(&self) -> &[(u16, TypeArgumentQualifier)] {
+        self.class_type_nullability
+            .as_ref()
+            .map_or(&[], |qualifiers| qualifiers.supertype_arguments.as_slice())
     }
 
     /// This class's structural `InnerClasses` self entry, if it is a genuine member/local/anonymous
@@ -1297,6 +1312,7 @@ pub fn parse_class(bytes: &[u8]) -> Result<ClassInfo, ReadError> {
         methods,
         meta,
         signature: attrs.signature,
+        class_type_nullability: attrs.class_type_nullability,
         retention: attrs.retention,
         deprecation: attrs.deprecation.declared(kotlin_class),
         annotations: attrs.annotations,
@@ -1324,6 +1340,7 @@ struct ClassAttrs {
     /// unrelocated class, where the JVM parent package IS the declared one.
     pn: Option<String>,
     signature: Option<String>,
+    class_type_nullability: Option<Box<ClassTypeNullability>>,
     retention: Option<String>,
     annotations: Vec<crate::types::ResolvedAnnotation>,
     deprecation: DeprecationAttributes,
@@ -1355,6 +1372,24 @@ fn read_class_attrs(r: &mut Reader, cp: &[C]) -> ClassAttrs {
         let len = len as usize;
         let Ok(body) = r.take(len) else { break };
         let mut attr = Reader { b: body, i: 0 };
+        if matches!(
+            name.as_str(),
+            "RuntimeVisibleTypeAnnotations" | "RuntimeInvisibleTypeAnnotations"
+        ) {
+            let mut type_use = TypeUseNullability::default();
+            if read_type_use_nullability(body, cp, &mut type_use).is_ok()
+                && !(type_use.formal_bounds.is_empty() && type_use.supertype_arguments.is_empty())
+            {
+                let qualifiers = out
+                    .class_type_nullability
+                    .get_or_insert_with(Default::default);
+                qualifiers.formal_bounds.extend(type_use.formal_bounds);
+                qualifiers
+                    .supertype_arguments
+                    .extend(type_use.supertype_arguments);
+            }
+            continue;
+        }
         if name == "Signature" {
             if let Ok(si) = attr.u2() {
                 if let Some(C::Utf8(s)) = cp.get(si as usize) {
@@ -1962,6 +1997,7 @@ fn read_member_attributes(r: &mut Reader, cp: &[C]) -> Result<MemberAttributes, 
     // member type a second time. A different annotation on the member type still does.
     let type_use = std::mem::take(&mut attributes.type_use_nullability);
     attributes.type_argument_nullability = type_use.arguments;
+    attributes.type_argument_nullability.formal_bounds = type_use.formal_bounds.into_boxed_slice();
     if duplicated_inner_qualifier(
         attributes.declaration_nullability.identity,
         &type_use.inner_member_identities,
