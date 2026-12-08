@@ -1,0 +1,70 @@
+//! A function a compiler plugin transformed before its library serialized it is published under the
+//! identity its library's IR declares it by, with the parameters the plugin appended.
+
+use std::path::Path;
+
+use super::*;
+use crate::klib::KlibArchive;
+use crate::libraries::KlibDeclarationSignature;
+use crate::metadata::klib_ir::{read_declaration_trees, KlibIrSignature};
+use crate::types::Ty;
+
+fn fixture() -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/klib_compose/composable.klib")
+}
+
+fn published(name: &str) -> (KlibDeclarationSignature, Box<[Ty]>) {
+    let libraries =
+        KlibLibraries::open(&[KlibLibraryInput::dependency(fixture())]).expect("the fixture opens");
+    let symbols = libraries.symbols(SymbolNamespace::Package(type_name("fixture/compose")), name);
+    let [function] = symbols.callables.functions() else {
+        panic!("one {name}");
+    };
+    let realization = libraries
+        .external_callable(function.callable.external_identity.expect("published"))
+        .expect("the provider answers for the identity it assigned");
+    (
+        realization
+            .declaration_signature
+            .expect("a KLIB declaration has its signature"),
+        realization.synthetic_parameters,
+    )
+}
+
+fn composer() -> Ty {
+    Ty::nullable(Ty::obj("androidx/compose/runtime/Composer"))
+}
+
+#[test]
+fn a_composable_is_published_under_the_signature_its_ir_declares() {
+    let trees = read_declaration_trees(&KlibArchive::open(&fixture()).expect("open"))
+        .expect("the fixture's IR decodes");
+    for name in ["Greeting", "Plain", "Host", "Item", "ordinary"] {
+        let (KlibDeclarationSignature::Public(signature), _) = published(name) else {
+            panic!("{name} has a public signature");
+        };
+        assert!(
+            trees
+                .function(&KlibIrSignature::Public(signature))
+                .is_some(),
+            "{name}: the IR declares the identity the provider published"
+        );
+    }
+}
+
+#[test]
+fn the_parameters_a_plugin_appended_are_published_in_order() {
+    assert_eq!(&*published("Greeting").1, &[composer(), Ty::Int, Ty::Int]);
+    assert_eq!(&*published("Plain").1, &[composer(), Ty::Int]);
+}
+
+#[test]
+fn a_function_typed_parameter_the_plugin_rewrote_is_still_paired() {
+    assert_eq!(&*published("Host").1, &[composer(), Ty::Int]);
+    assert_eq!(&*published("Item").1, &[composer(), Ty::Int, Ty::Int]);
+}
+
+#[test]
+fn a_function_the_plugin_left_alone_appends_nothing() {
+    assert!(published("ordinary").1.is_empty());
+}

@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use crate::klib::{KlibArchive, KlibError};
 use crate::metadata::semantic::{parse_package_fragment_checked, PackageFragmentDecodeError};
 
+use super::compiled_entries::CompiledEntries;
 use super::inventory::{ArchivePackageInput, PackageInventory};
 use super::parameter_defaults::ParameterDefaults;
 use super::{
@@ -585,6 +586,16 @@ fn package_fragments(
     intrinsic_platform: Option<super::target_intrinsics::TargetIntrinsicPlatform>,
     native_interop_library: bool,
 ) -> Result<Vec<ArchivePackageInput>, KlibLibrariesOpenError> {
+    // The serialized IR says which signature a call to each function links to, which a compiler
+    // plugin's appended parameters change from the one its metadata mangles to.
+    let compiled = if archive.has_main_ir() {
+        let trees = super::shared_trees::SharedTrees::process()
+            .main_declaration_trees(archive)
+            .map_err(|error| shared_trees_error(library, error))?;
+        CompiledEntries::of(trees)
+    } else {
+        CompiledEntries::default()
+    };
     archive
         .package_fragments()
         .into_iter()
@@ -616,6 +627,7 @@ fn package_fragments(
                 module: Some(module.to_owned()),
                 intrinsic_platform,
                 native_interop_library,
+                compiled: compiled.clone(),
             })
         })
         .collect()

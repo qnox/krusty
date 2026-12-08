@@ -6,7 +6,7 @@ mod dependency_identities;
 
 use dependency_identities::{DependencyIdentities, FunctionStore as PublishedFunction, Store};
 
-use super::classifier_signatures::{sign_package_classes, SignedClassifier};
+use super::classifier_signatures::{sign_package_classes, ClassOrigin, SignedClassifier};
 use super::declaration_signatures::{
     sign_package_function, sign_package_property, KlibLibraryError, SignedFunction, SignedProperty,
 };
@@ -67,6 +67,9 @@ pub(super) struct ArchivePackageInput {
     pub(super) module: Option<String>,
     pub(super) intrinsic_platform: Option<TargetIntrinsicPlatform>,
     pub(super) native_interop_library: bool,
+    /// The serialized IR functions of the fragment's library, which pair a function with its
+    /// compiled entry.
+    pub(super) compiled: super::compiled_entries::CompiledEntries,
 }
 
 impl<T> CompanionExtension<T> {
@@ -175,6 +178,7 @@ impl PackageInventory {
                         module,
                         intrinsic_platform: None,
                         native_interop_library: false,
+                        compiled: Default::default(),
                     },
                 )
                 .collect(),
@@ -216,6 +220,7 @@ impl PackageInventory {
             module,
             intrinsic_platform,
             native_interop_library,
+            compiled,
         } in packages
         {
             let identity = inventory.declare_package(&segments);
@@ -256,6 +261,7 @@ impl PackageInventory {
                     internal_friend,
                     module.as_deref(),
                     native_interop_library,
+                    &compiled,
                 )?;
                 signed.compiler_builtin_owner = compiler_builtin_owner;
                 signed.direct_c_function = super::direct_c_calls::authenticate(
@@ -295,6 +301,7 @@ impl PackageInventory {
                         internal_friend,
                         module.as_deref(),
                         native_interop_library,
+                        &compiled,
                     )
                     .and_then(|mut signed| {
                         signed.compiler_builtin_owner = compiler_builtin_owner;
@@ -384,8 +391,11 @@ impl PackageInventory {
                 &mut declared_signatures,
                 internal_friend,
                 compiler_builtin_owner,
-                module.as_deref(),
-                native_interop_library,
+                ClassOrigin {
+                    module: module.as_deref(),
+                    native_interop_library,
+                    compiled: &compiled,
+                },
             )? {
                 let member = crate::libraries::CallablePlacement::Member {
                     owner: classifier,

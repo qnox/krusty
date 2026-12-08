@@ -1,5 +1,6 @@
 //! Exact public `IdSignature`s of the classes a KLIB provider publishes, and of their members.
 
+use super::compiled_entries::CompiledEntries;
 use crate::fx_hash::{HashMap, HashSet};
 
 use super::declaration_signatures::{
@@ -74,6 +75,17 @@ impl SignedClassifier {
     }
 }
 
+/// The library a package fragment's classes are signed for.
+#[derive(Clone, Copy)]
+pub(super) struct ClassOrigin<'a> {
+    /// The declaring KLIB module, when the fragment came from an archive.
+    pub(super) module: Option<&'a str>,
+    /// The KLIB is a C-interop library.
+    pub(super) native_interop_library: bool,
+    /// The library's serialized functions, which pair a member with its compiled entry.
+    pub(super) compiled: &'a CompiledEntries,
+}
+
 /// Sign every class of one package fragment whose package has exactly these segments.
 ///
 /// A private class is visible only inside its own file, and so is everything nested in it. A
@@ -87,9 +99,13 @@ pub(super) fn sign_package_classes(
     declared: &mut HashSet<(Option<String>, KlibPublicIdSignature)>,
     internal_friend: bool,
     compiler_builtin_owner: bool,
-    module: Option<&str>,
-    native_interop_library: bool,
+    origin: ClassOrigin<'_>,
 ) -> Result<Vec<(TypeName, SignedClassifier)>, KlibLibraryError> {
+    let ClassOrigin {
+        module,
+        native_interop_library,
+        compiled,
+    } = origin;
     let prefix = if package.is_empty() {
         String::new()
     } else {
@@ -264,6 +280,7 @@ pub(super) fn sign_package_classes(
                 declaration,
                 Some(type_parameters.identities()),
                 internal_friend,
+                compiled,
             )?;
             signed.compiler_builtin_owner = compiler_builtin_owner;
             signed.module = module.map(str::to_owned);

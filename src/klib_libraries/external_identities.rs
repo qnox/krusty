@@ -12,7 +12,7 @@ use crate::libraries::{
     KlibDeclarationSignature, KlibDependencyCallable, LibraryCallable, LibraryMember, PropertyInfo,
 };
 use crate::metadata::id_signature::KlibPublicIdSignature;
-use crate::types::{SemanticCallableOwner, TypeName};
+use crate::types::{SemanticCallableOwner, Ty, TypeName};
 
 #[derive(Default)]
 struct BodyContract {
@@ -32,6 +32,8 @@ struct PublishedDeclaration<'a> {
     module: Option<&'a str>,
     body: BodyContract,
     direct_c_function: Option<crate::libraries::DirectCFunction>,
+    /// The parameters the declaration's compiled entry takes after its source parameters.
+    synthetic_parameters: Box<[Ty]>,
 }
 
 /// One identity per exact declaration signature. The signature, not a spelling or a parameter
@@ -102,6 +104,7 @@ impl ExternalIdentities {
             declares_parameter_defaults: false,
             default_parameters: Default::default(),
             composable_parameters: Default::default(),
+            synthetic_parameters: Default::default(),
             target_scheme: None,
         });
         self.language_invokes.borrow_mut().insert(owner, identity);
@@ -150,6 +153,7 @@ impl ExternalIdentities {
                     ),
                 },
                 direct_c_function: signed.direct_c_function.clone(),
+                synthetic_parameters: signed.synthetic_parameters.clone(),
             },
             &mut function.callable,
         );
@@ -191,6 +195,7 @@ impl ExternalIdentities {
                     ),
                 },
                 direct_c_function: None,
+                synthetic_parameters: Box::default(),
             },
             &mut property.getter,
         );
@@ -226,6 +231,7 @@ impl ExternalIdentities {
                         ),
                     },
                     direct_c_function: None,
+                    synthetic_parameters: Box::default(),
                 },
                 setter,
             );
@@ -287,6 +293,7 @@ impl ExternalIdentities {
                     ..Default::default()
                 },
                 direct_c_function: None,
+                synthetic_parameters: Box::default(),
             },
             &mut callable,
         );
@@ -317,6 +324,7 @@ impl ExternalIdentities {
                 module,
                 body: BodyContract::default(),
                 direct_c_function: None,
+                synthetic_parameters: Box::default(),
             },
             &mut callable,
         );
@@ -370,6 +378,7 @@ impl ExternalIdentities {
             module,
             body,
             direct_c_function,
+            synthetic_parameters,
         } = published;
         let key = (module.map(str::to_owned), signature.clone());
         if let Some(identity) = self.by_signature.borrow().get(&key).copied() {
@@ -415,6 +424,7 @@ impl ExternalIdentities {
                 .is_some_and(|defaults| defaults.as_slice().contains(&true)),
             default_parameters: body.parameter_defaults.unwrap_or_default(),
             composable_parameters: Default::default(),
+            synthetic_parameters,
             target_scheme: None,
         });
         self.by_signature.borrow_mut().insert(key, identity);
