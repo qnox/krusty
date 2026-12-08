@@ -3830,10 +3830,7 @@ pub(crate) fn finalized_streamed_signature_index(
         if stub.kind == DeclarationKind::Classifier
             && (flags.has(F::VALUE_KEYWORD) || flags.has(F::VALUE))
         {
-            let class = table
-                .classes
-                .values()
-                .find(|class| class.stable_declaration == Some(stub.id));
+            let class = semantics.classifier_signature(stub.id);
             // Signature collection decided the representation for the compilation target; an
             // inline value class is the one it gave an underlying field, and a rejected one is
             // neither inline nor full.
@@ -3883,10 +3880,7 @@ pub(crate) fn finalized_streamed_signature_index(
             // The class arguments of those annotations, resolved with them. Grouped by annotation
             // ordinal so the index key matches the string arguments beside it.
             if stub.kind == DeclarationKind::Classifier {
-                let class = table
-                    .classes
-                    .values()
-                    .find(|class| class.stable_declaration == Some(stub.id));
+                let class = semantics.classifier_signature(stub.id);
                 let class_arguments = class
                     .map(|class| class.annotation_class_arguments.clone())
                     .unwrap_or_default();
@@ -4258,10 +4252,7 @@ pub(crate) fn finalized_streamed_signature_index(
         {
             continue;
         }
-        let Some(classifier) = classifier_types
-            .get(&stub.id)
-            .and_then(|classifier| table.class_by_type_name(*classifier))
-        else {
+        let Some(classifier) = semantics.classifier_signature(stub.id) else {
             stop_with_failure!(stub.id);
         };
         let own = (0..classifier.type_parameters.type_params().len())
