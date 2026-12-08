@@ -308,7 +308,6 @@ compileKotlinAgainstKotlin/jvm8/defaults/interop/newAndOldSchemes2Compatibility.
 compileKotlinAgainstKotlin/jvm8/defaults/interop/noCompatibilityAgainstEnable.kt
 compileKotlinAgainstKotlin/unsignedTypesInAnnotations.kt
 constants/divisionByZero.kt
-contextParameters/arrayAccessCompositveOperators.kt
 contextParameters/classCastException.kt
 contextParameters/contextualAnonymousFunAsAnExpression.kt
 contextParameters/explicitPassing.kt
@@ -326,7 +325,6 @@ contextParameters/kt66368.kt
 contextParameters/propertyCompoundAssignment.kt
 contextParameters/suspendContextParemetersWithExtension.kt
 contextParameters/suspendContextualWithExtension.kt
-contextParameters/unaryOperators.kt
 contextParameters/useFromAnotherModuleSuspending.kt
 contracts/contractOnContextParameter.kt
 contracts/kt45236.kt
