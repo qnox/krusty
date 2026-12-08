@@ -237,6 +237,16 @@ impl SecondaryConstructorEmitter<'_, '_, '_> {
             &reserved_annotations,
             &method_parameters,
         );
+        let parameters_keep_annotations =
+            !super::constructor_accessors::secondary_annotations_ride_accessor(c, sc);
+        if parameters_keep_annotations && !sc.parameter_annotations.is_empty() {
+            cw.reserve_method_parameter_annotation_pool(
+                None,
+                &sc.parameter_annotations,
+                &nullability,
+                true,
+            );
+        }
         let sc_words: u16 = sc_param_tys.iter().map(|t| slot_words(*t)).sum();
         let mut sctor = CodeBuilder::new(1 + sc_words);
         let sec_max;
@@ -620,6 +630,9 @@ impl SecondaryConstructorEmitter<'_, '_, '_> {
         }
         if nullability.iter().any(Option::is_some) {
             cw.set_method_nullability("<init>", &sc_desc, None, &nullability);
+        }
+        if parameters_keep_annotations && !sc.parameter_annotations.is_empty() {
+            cw.set_method_param_annotations("<init>", &sc_desc, &sc.parameter_annotations);
         }
         cw.set_method_parameters("<init>", &sc_desc, &method_parameters);
         if let Some(locals) = &debug_locals {

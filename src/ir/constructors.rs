@@ -81,6 +81,8 @@ pub struct IrSecondaryCtor {
     /// analogue of [`IrFile::function_annotations`] (a secondary constructor is not an
     /// [`IrFunction`], so it carries them directly).
     pub annotations: DeclarationAnnotations,
+    /// Checked annotations in source parameter order, excluding synthetic prefixes.
+    pub parameter_annotations: Vec<DeclarationAnnotations>,
     /// Stable source byte offset of a declared constructor. Generated constructors use
     /// `u32::MAX`; their producer records any later placement rule by exact identity.
     pub source_order: u32,
