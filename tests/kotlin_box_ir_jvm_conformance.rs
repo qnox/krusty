@@ -2187,6 +2187,29 @@ fn kotlin_codegen_box_conformance() {
         )
         .unwrap_or_else(|err| panic!("failed to write JVM byte report: {err}"));
     }
+    if let Some(path) = env("KRUSTY_JVM_CASE_SCORES") {
+        use std::fmt::Write as _;
+
+        let mut report = String::from("case\truntime\tbytes\n");
+        for (file, outcome, byte_case) in &results {
+            let runtime = match outcome {
+                TestResult::NotApplicable => "not applicable",
+                TestResult::Pass => "pass",
+                TestResult::Fail(_) => "fail",
+            };
+            let bytes = match byte_case {
+                box_byte_score::CaseScore::Scored(score) if box_byte_ratchet::is_identical(*score) => {
+                    "identical"
+                }
+                box_byte_score::CaseScore::Scored(_) => "different",
+                box_byte_score::CaseScore::NotScored => "unscored",
+                box_byte_score::CaseScore::RefFail(_) => "reference failure",
+            };
+            let case = box_ratchet::corpus_key(&box_dir, file);
+            writeln!(report, "{case}\t{runtime}\t{bytes}").expect("write byte audit row");
+        }
+        fs::write(path, report).expect("write JVM case scores");
+    }
     if no_run {
         eprintln!("box expectations: skipped (KRUSTY_NO_RUN compiles without running box())");
     } else {
