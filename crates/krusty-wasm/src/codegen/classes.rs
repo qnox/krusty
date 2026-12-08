@@ -1333,6 +1333,12 @@ impl TableEntries<'_> {
                     };
                     accessor_function(module, accessors, accessor, ty)
                 }
+                Slot::LaidOutBridge { .. } => {
+                    return Err(format!(
+                        "an interface bridge in a class dispatch table (`{}`)",
+                        class.fq_name()
+                    ))
+                }
                 Slot::Bridge { .. }
                 | Slot::DeclaredBridge { .. }
                 | Slot::AccessorBridge { .. }
@@ -1560,6 +1566,12 @@ fn slot_types<'r>(
                     *setter,
                 )?),
                 Slot::FunctionBridge { .. } | Slot::Inherited { .. } => None,
+                Slot::LaidOutBridge { .. } => {
+                    return Err(format!(
+                        "an interface bridge in a class dispatch table (`{}`)",
+                        ir.classes[id as usize].fq_name()
+                    ))
+                }
             };
             own[slot] = ty;
         }

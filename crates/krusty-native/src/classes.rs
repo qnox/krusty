@@ -276,6 +276,14 @@ pub(super) enum Slot {
         target_slot: u32,
         target: FunId,
     },
+    /// See [`class_tables::Slot::LaidOutBridge`].
+    LaidOutBridge {
+        declared: Box<[Ty]>,
+        declared_result: Ty,
+        implemented: Box<[Ty]>,
+        implemented_result: Ty,
+        target_slot: u32,
+    },
     /// See [`class_tables::Slot::FunctionBridge`].
     FunctionBridge {
         arity: usize,
@@ -367,6 +375,19 @@ impl Slot {
                 result,
                 target_slot,
                 target,
+            },
+            class_tables::Slot::LaidOutBridge {
+                declared,
+                declared_result,
+                implemented,
+                implemented_result,
+                target_slot,
+            } => Self::LaidOutBridge {
+                declared,
+                declared_result,
+                implemented,
+                implemented_result,
+                target_slot,
             },
             class_tables::Slot::FunctionBridge {
                 arity,

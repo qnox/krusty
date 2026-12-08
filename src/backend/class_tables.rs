@@ -214,6 +214,21 @@ pub enum Slot {
         setter: bool,
         target_slot: u32,
     },
+    /// The stand-in for an interface member that a member of the superclass another file laid out
+    /// implements with other carriers: `class Child : Counter(), Source<Int>` where
+    /// `Source<T>.next(): T` erases its result to a reference and `Counter.next(): Int` answers a
+    /// machine integer. That member has no function in this file to name, so the entry carries
+    /// the carriers of both sides, converts each operand and the result, and forwards by DISPATCH
+    /// through `target_slot`, the slot the superclass's table holds the member at.
+    LaidOutBridge {
+        /// The operands, not counting the receiver, and the result as the interface declares them.
+        declared: Box<[Ty]>,
+        declared_result: Ty,
+        /// The same as the superclass's member takes and answers them.
+        implemented: Box<[Ty]>,
+        implemented_result: Ty,
+        target_slot: u32,
+    },
     /// What the class's nearest superclass laid out by another file of the module holds at
     /// `slot` ([`ClassTable::laid_out_superclass`]): a member this file neither declares nor
     /// overrides, so it has no function to name. The target reads it off the table that file built.
