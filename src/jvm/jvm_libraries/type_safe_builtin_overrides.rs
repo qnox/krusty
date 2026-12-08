@@ -25,10 +25,17 @@ pub(super) struct JavaMethod<'a> {
     pub(super) parameter_nullability: &'a [Option<JavaNullability>],
 }
 
-/// Whether the class also declares the method `params` spell out, which then stands for the
-/// override on its own. kotlinc hides the erased `contains(Object)` of `Collection<String>` beside
-/// an explicit `contains(String)`, so a call sees one candidate.
-pub(super) fn is_shadowed_by_explicit_declaration(
+/// A Java method read as the override of a type-safe builtin declaration.
+pub(super) struct TypeSafeOverride {
+    /// The declaration's parameter types as the class applies them.
+    pub(super) params: Vec<Ty>,
+    /// The class also declares the method `params` spell out, which then stands for the override
+    /// on its own: kotlinc hides the erased `contains(Object)` of `Collection<String>` beside an
+    /// explicit `contains(String)`, so a call sees one candidate.
+    pub(super) hidden: bool,
+}
+
+fn is_shadowed_by_explicit_declaration(
     class: &ClassInfo,
     method: &JavaMethod<'_>,
     params: &[Ty],
@@ -37,19 +44,22 @@ pub(super) fn is_shadowed_by_explicit_declaration(
         .iter()
         .map(|parameter| crate::jvm::bridge_erasure::bridge_erasure(*parameter))
         .collect::<Vec<_>>();
-    let descriptor = crate::jvm::names::method_descriptor(&erased, Ty::obj("kotlin/Any"));
-    let wanted = descriptor.split(')').next();
+    let spelled = crate::jvm::names::method_descriptor(&erased, Ty::obj("kotlin/Any"));
+    let Some((wanted, _)) = crate::jvm::names::parse_method_descriptor(&spelled) else {
+        return false;
+    };
     class.methods.iter().any(|other| {
         other.name == method.name
             && other.descriptor != method.descriptor
             && !other.is_static()
-            && other.descriptor.split(')').next() == wanted
+            && crate::jvm::names::parse_method_descriptor(&other.descriptor)
+                .is_some_and(|(declared, _)| declared == wanted)
     })
 }
 
 impl JvmLibraries {
-    /// The Kotlin parameter types of the type-safe collection declaration `method` overrides, as
-    /// `class` applies it, or `None` when `method` overrides no such declaration.
+    /// The type-safe collection declaration `method` overrides, with its parameter types as `class`
+    /// applies them, or `None` when `method` overrides no such declaration.
     ///
     /// A raw supertype (`implements Deque`) applies no arguments; the method then keeps its erased
     /// Java parameters, which is what the raw supertype's substitution would give.
@@ -58,7 +68,7 @@ impl JvmLibraries {
         class: &ClassInfo,
         class_bounds: &crate::fx_hash::HashMap<String, Ty>,
         method: JavaMethod<'_>,
-    ) -> Option<Vec<Ty>> {
+    ) -> Option<TypeSafeOverride> {
         let (declaration_owner, parameters) =
             self.type_safe_builtin_declaration(class.this_class, method.name, method.descriptor)?;
         let formals = class
@@ -104,21 +114,21 @@ impl JvmLibraries {
         }
         let bindings: crate::fx_hash::HashMap<String, Ty> =
             declaration_formals.into_iter().zip(arguments).collect();
-        Some(
-            parameters
-                .into_iter()
-                .enumerate()
-                .map(|(index, parameter)| {
-                    let parameter = ty_subst(parameter, &bindings);
-                    // An unqualified Java parameter is flexible, except where the class purely
-                    // implements the declaration's interface (`ConcurrentHashMap.remove(key, value)`).
-                    match method.parameter_nullability.get(index).copied().flatten() {
-                        None if is_rigid => parameter,
-                        nullability => java_type_nullability(parameter, nullability),
-                    }
-                })
-                .collect(),
-        )
+        let params = parameters
+            .into_iter()
+            .enumerate()
+            .map(|(index, parameter)| {
+                let parameter = ty_subst(parameter, &bindings);
+                // An unqualified Java parameter is flexible, except where the class purely
+                // implements the declaration's interface (`ConcurrentHashMap.remove(key, value)`).
+                match method.parameter_nullability.get(index).copied().flatten() {
+                    None if is_rigid => parameter,
+                    nullability => java_type_nullability(parameter, nullability),
+                }
+            })
+            .collect::<Vec<_>>();
+        let hidden = is_shadowed_by_explicit_declaration(class, &method, &params);
+        Some(TypeSafeOverride { params, hidden })
     }
 
     /// The Kotlin collection declaration with a special generic signature that a method named

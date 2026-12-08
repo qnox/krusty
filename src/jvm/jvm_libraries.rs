@@ -1609,7 +1609,7 @@ impl JvmLibraries {
                             m.descriptor.as_str(),
                         )),
                     );
-                    if let Some(params) = (uses_java_type_semantics
+                    if let Some(declaration) = (uses_java_type_semantics
                         && !m.is_static()
                         && m.name != "<init>"
                         && !super::jvm_class_map::is_mapped_collection_face(internal_name))
@@ -1626,15 +1626,7 @@ impl JvmLibraries {
                     })
                     .flatten()
                     {
-                        if type_safe_builtin_overrides::is_shadowed_by_explicit_declaration(
-                            &ci,
-                            &type_safe_builtin_overrides::JavaMethod {
-                                name: &m.name,
-                                descriptor: &m.descriptor,
-                                parameter_nullability: &m.parameter_nullability,
-                            },
-                            &params,
-                        ) {
+                        if declaration.hidden {
                             continue;
                         }
                         member
@@ -1647,7 +1639,7 @@ impl JvmLibraries {
                                 ret: member.ret,
                                 return_policy: Default::default(),
                             })
-                            .params = params;
+                            .params = declaration.params;
                     }
                 }
                 let value_arity = member.params.len();
