@@ -262,14 +262,17 @@ fn generate(ir: &mut IrFile, update: &UpdateCall, updater: &LoweredUpdater) -> F
     ir.set_method_visibility(function, crate::types::Visibility::Private);
     ir.inline_fns.insert(function);
     // kotlinc's generated function has no source line, yet it names its receiver and parameters.
-    ir.fn_debug_locals.insert(function);
+    ir.facts_mut(function).debug_locals = true;
     ir.classes[class as usize].methods.push(function);
     let identities = vec![
         IrParameterIdentity::producer_value("handler$atomicfu"),
         IrParameterIdentity::producer_value(selector),
         IrParameterIdentity::producer_value("action$atomicfu"),
     ];
-    let parameters = ir.fn_params.entry(function).or_default();
+    let parameters = ir
+        .facts_mut(function)
+        .params
+        .get_or_insert_with(Default::default);
     parameters.identities = identities;
     parameters.inline_modifiers = vec![InlineParameterModifier::None; 3];
     parameters.expansion_modes = vec![

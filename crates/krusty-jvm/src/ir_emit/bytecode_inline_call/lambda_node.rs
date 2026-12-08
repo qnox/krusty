@@ -31,6 +31,18 @@ struct LambdaFrame {
     args_size: u16,
 }
 
+/// kotlinc's inlined callable reference keeps a declaration parameter that erases to
+/// `Object`. An expected `String?` for a declared `Any?` is a contravariant use, not a
+/// `checkcast` to `String`. A primitive expected type stays, so `Int` still boxes to `Any`
+/// inside the adapter. A different class (`String` for `CharSequence`) stays the expected type.
+fn inlined_reference_keeps_declared_object(expected: Ty, declared: Ty) -> bool {
+    expected.is_reference()
+        && declared.is_reference()
+        && !declared.mentions_ty_param()
+        && type_descriptor(declared) == "Ljava/lang/Object;"
+        && type_descriptor(expected) != type_descriptor(declared)
+}
+
 fn lambda_frame(capture_types: &[Ty], parameter_types: &[Ty]) -> LambdaFrame {
     let mut slot = 0u16;
     let mut slots = vec![(0u16, Ty::Error); capture_types.len() + parameter_types.len()];
@@ -152,12 +164,21 @@ impl Emitter<'_> {
         if let Some((impl_fn, captures, inline_body, arity, function_type)) =
             callable_reference_template(self.ir, argument)
         {
+            // Cloned before the literal is built: the adapter's parameters stay the expected
+            // function type, and only the inlined carrier may use the declaration.
+            let declared_parameters = match self.ir.expr(argument) {
+                IrExpr::CallableReference(reference) if reference.adaptation.is_none() => {
+                    reference.declaration_parameters.clone()
+                }
+                _ => Box::default(),
+            };
             let (mut literal, arity) = self.callable_reference_literal(
                 impl_fn,
                 captures,
                 inline_body,
                 arity,
                 function_type,
+                &declared_parameters,
             )?;
             // kotlinc places a bound reference as a lambda that captures its receiver at the
             // receiver expression's own type, not at the class that declares the member, so a
@@ -249,6 +270,7 @@ impl Emitter<'_> {
         inline_body: u32,
         arity: usize,
         function_type: Ty,
+        declared_parameters: &[Ty],
     ) -> Result<(LiteralLambda, usize), &'static str> {
         let TyKind::Fun(signature) = function_type.non_null().kind() else {
             return Err("a callable reference has no function type");
@@ -263,8 +285,17 @@ impl Emitter<'_> {
         // continuation its `invoke` is passed after the function type's parameters.
         let semantic = placed_lambda_parameters(signature, arity, &[])
             .ok_or("a callable reference has no checked function type with each argument's type")?;
+        let mut carriers = physical_parameters.to_vec();
+        if carriers.len() == declared_parameters.len() {
+            for (carrier, declared) in carriers.iter_mut().zip(declared_parameters.iter().copied())
+            {
+                if inlined_reference_keeps_declared_object(*carrier, declared) {
+                    *carrier = declared;
+                }
+            }
+        }
         let result_semantic = self.ir.logical_type(inline_body).unwrap_or(signature.ret);
-        let (parameter_types, parameter_coercions) = physical_parameters
+        let (parameter_types, parameter_coercions) = carriers
             .iter()
             .zip(semantic.iter())
             .map(|(&physical, &semantic)| self.inline_parameter(semantic, physical))
@@ -890,8 +921,9 @@ impl Emitter<'_> {
         };
         // kotlinc closes the outermost scope at the end of the lambda's method, after its return:
         // the marker it declared first, then the body's own locals in declaration order, then the
-        // parameters. A nested block's locals closed earlier, where the block ended. A body that
-        // returns locally closed its own block where the returns join, holding its locals.
+        // parameters. Parameter destructuring puts the components after the marker and the body
+        // locals before it. Nested blocks close earlier, and a body that returns locally closes
+        // where the returns join.
         if self.record_locals {
             let end = u16::try_from(scratch.bytes.len())
                 .map_err(|_| "an inline lambda's code is too long")?;
@@ -904,19 +936,38 @@ impl Emitter<'_> {
                         (!class.is_empty()).then(|| format!("$i$a$-{callee}-{class}"))
                     })
                     .ok_or("a spliced lambda frame has no realized class provenance")?;
-            scratch.add_local_entry(
-                marker_start,
-                Some(end - marker_start),
-                args_size,
-                &marker,
-                "I",
-            );
-            record_body_locals(body_scope_locals, end, &mut scratch);
-            for local in body_locals {
-                let length = end.saturating_sub(local.start);
-                local.record(Some(length), &mut scratch);
+            let mut locals = body_scope_locals;
+            locals.extend(body_locals.into_iter().map(|mut local| {
+                local.explicit_end = None;
+                local
+            }));
+            let add_marker = |scratch: &mut CodeBuilder| {
+                scratch.add_local_entry(
+                    marker_start,
+                    Some(end - marker_start),
+                    args_size,
+                    &marker,
+                    "I",
+                );
+            };
+            let component = |local: &crate::ir_emit::block_scope::OpenLocal| {
+                local.destructured_parameter_component && local.inline_frame.is_none()
+            };
+            if crate::debug_local_names::destructures_parameter(self.ir, impl_fn) {
+                let (parameters, body) = locals.into_iter().partition(component);
+                record_body_locals(body, end, &mut scratch);
+                add_marker(&mut scratch);
+                record_body_locals(parameters, end, &mut scratch);
+            } else {
+                add_marker(&mut scratch);
+                record_body_locals(locals, end, &mut scratch);
             }
-            let identities = self.ir.fn_params.get(&impl_fn).map(|info| &info.identities);
+            let identities = self
+                .ir
+                .facts(impl_fn)
+                .params
+                .as_ref()
+                .map(|info| &info.identities);
             let reference_parameters = callable_reference_template(self.ir, argument).is_some();
             let context_local_names = if reference_parameters {
                 None
@@ -1082,7 +1133,12 @@ impl Emitter<'_> {
         count: usize,
         suspend: bool,
     ) -> Vec<Option<String>> {
-        let identities = self.ir.fn_params.get(&impl_fn).map(|info| &info.identities);
+        let identities = self
+            .ir
+            .facts(impl_fn)
+            .params
+            .as_ref()
+            .map(|info| &info.identities);
         let bound_receiver = match self.ir.expr(argument) {
             IrExpr::CallableReference(reference) => {
                 reference.bound_receiver.map(|_| reference.captures.len())

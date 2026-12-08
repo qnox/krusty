@@ -111,7 +111,6 @@ main/suspendMain.kt
 multifileClasses/jvmSynthetic.kt
 multifileClasses/kt43519.kt
 multiplatform/optionalExpectation.kt
-nullabilityAnnotationInInnerClasses.kt
 privateCompanionFields.kt
 sam/callableRefGenericFunInterface.kt
 sam/indySamConversionViaProxyFun.kt
@@ -121,8 +120,6 @@ sam/reusedSamWrapperClasses.kt
 sam/samWithContravariantProjection.kt
 sam/severalProxyFunsInInit.kt
 sam/wrapperInlinedFromAnotherClass.kt
-sealed/annotationsOnSealedConstructor.kt
-sealed/permittedSubclasses_1_7.kt
 specialBridges/abstractIterables.kt
 specialBridges/abstractMutableCollectionOfPrimitive.kt
 specialBridges/abstractMutableListOfPrimitive.kt

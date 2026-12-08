@@ -582,7 +582,12 @@ fn report_platform_declaration_clashes(
                 MemberMethodDeclaration::InPlaceDelegate {
                     offset: class_clash_span(ir, class_id as u32).map_or(0, |span| span.lo),
                     function: method,
-                    source_order: ir.fn_source_order.get(&getter).copied().unwrap_or(u32::MAX),
+                    source_order: ir
+                        .facts(getter)
+                        .source_order
+                        .as_ref()
+                        .copied()
+                        .unwrap_or(u32::MAX),
                 }
             } else if member_method_is_inventoried(ir, class_id as u32, class, method) {
                 // A property accessor or annotation marker is inserted below with its semantic
@@ -1993,13 +1998,12 @@ mod tests {
         let comparable = krusty::types::Ty::obj_args("kotlin/Comparable", &[parameter]);
         delegated.ret = bound;
         let delegated = ir.add_fun(delegated);
-        ir.fn_params.insert(
-            delegated,
-            krusty::ir::FnParamInfo::identities(vec![krusty::ir::IrParameterIdentity::generated(
+        ir.facts_mut(delegated).params = Some(krusty::ir::FnParamInfo::identities(vec![
+            krusty::ir::IrParameterIdentity::generated(
                 krusty::ir::IrGeneratedParameterRole::InterfaceDelegationValue { ordinal: 0 },
                 None,
-            )]),
-        );
+            ),
+        ]));
         ir.signatures.insert(
             delegated,
             krusty::ir::IrGenericSig {
@@ -2061,26 +2065,20 @@ mod tests {
         delegated.ret = erased_result;
         let delegated = ir.add_fun(delegated);
         ir.function_position_mut(source).signature_offset = Some(11);
-        ir.fn_params.insert(
-            source,
-            krusty::ir::FnParamInfo::source_names(vec![
-                "value".to_string(),
-                "continuation".to_string(),
-            ]),
-        );
-        ir.fn_params.insert(
-            delegated,
-            krusty::ir::FnParamInfo::identities(vec![
-                krusty::ir::IrParameterIdentity::generated(
-                    krusty::ir::IrGeneratedParameterRole::InterfaceDelegationValue { ordinal: 0 },
-                    None,
-                ),
-                krusty::ir::IrParameterIdentity::generated(
-                    krusty::ir::IrGeneratedParameterRole::Continuation,
-                    None,
-                ),
-            ]),
-        );
+        ir.facts_mut(source).params = Some(krusty::ir::FnParamInfo::source_names(vec![
+            "value".to_string(),
+            "continuation".to_string(),
+        ]));
+        ir.facts_mut(delegated).params = Some(krusty::ir::FnParamInfo::identities(vec![
+            krusty::ir::IrParameterIdentity::generated(
+                krusty::ir::IrGeneratedParameterRole::InterfaceDelegationValue { ordinal: 0 },
+                None,
+            ),
+            krusty::ir::IrParameterIdentity::generated(
+                krusty::ir::IrGeneratedParameterRole::Continuation,
+                None,
+            ),
+        ]));
         ir.interface_delegation_forwarders.insert(delegated);
 
         let mut class = krusty::ir::IrClass::synthetic(owner);

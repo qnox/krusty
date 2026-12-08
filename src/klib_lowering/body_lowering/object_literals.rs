@@ -29,6 +29,8 @@ pub(super) struct CaptureField {
     pub(super) class_name: TypeName,
     /// The field holds the instance of the class enclosing an inner class.
     pub(super) outer_instance: bool,
+    /// The element type of the shared cell the field holds, for a captured `var`.
+    pub(super) cell: Option<Ty>,
 }
 
 /// An object literal's delegation to a superclass constructor: the operands evaluated where the
@@ -108,6 +110,8 @@ struct Capture {
     crossinline: Option<u32>,
     /// What the capture is when it holds a receiver rather than a value.
     receiver: Option<crate::ir::IrCapturedReceiver>,
+    /// The capture holds the shared cell of a captured `var`, whose element is of type `ty`.
+    cell: bool,
 }
 
 impl<'a> BodyLowering<'a> {
@@ -332,8 +336,18 @@ impl<'a> BodyLowering<'a> {
                     index: u32::try_from(index).expect("a field index fits u32"),
                     class_name: owner,
                     outer_instance: false,
+                    cell: capture.cell.then_some(capture.ty),
                 },
             );
+            if capture.cell {
+                self.ir.shared_class_capture_fields.insert(
+                    (
+                        class_id,
+                        u32::try_from(index).expect("a field index fits u32"),
+                    ),
+                    capture.ty,
+                );
+            }
         }
         let storage = stored
             .iter()
@@ -387,7 +401,12 @@ impl<'a> BodyLowering<'a> {
         let mut args = Vec::with_capacity(local.captures.len());
         let mut params = Vec::with_capacity(local.captures.len());
         for capture in &local.captures {
-            args.push(self.read(&capture.symbol)?);
+            // A captured `var` passes its cell, which the object reads and writes through.
+            let operand = match self.cell_holder(&capture.symbol) {
+                Some((holder, _)) if capture.cell => holder,
+                _ => self.read(&capture.symbol)?,
+            };
+            args.push(operand);
             params.push(capture.ty);
         }
         for (operand, ty) in &local.operands {
@@ -405,6 +424,18 @@ impl<'a> BodyLowering<'a> {
             defaults: Box::new([]),
             default_prefix_count: local.prefix_count,
         });
+        // The primary constructor is the one this construction just built. Inline specialization
+        // instantiates its parameters, so they need not still spell the class's declared ones.
+        if self
+            .ir
+            .class_id_by_name(owner)
+            .is_some_and(|class| self.ir.classes[class as usize].has_primary_ctor)
+        {
+            self.ir.construction_targets.insert(
+                constructed,
+                crate::ir::IrConstructorTarget::UNRESTRICTED_PRIMARY,
+            );
+        }
         Ok(self.typed(constructed, Ty::obj_name(owner)))
     }
 
@@ -649,6 +680,26 @@ impl<'a> BodyLowering<'a> {
     }
 
     fn capture(&self, symbol: &KlibIrSymbol) -> Lowered<Option<Capture>> {
+        // A captured `var` the frame reaches through a shared cell stores that cell.
+        if let Some(element) = self.cell_element(symbol) {
+            let name = self
+                .locals
+                .name(symbol)
+                .or_else(|| {
+                    self.header
+                        .parameter_identity(symbol)
+                        .and_then(|(_, identity)| identity.source_name.clone())
+                })
+                .ok_or_else(|| mismatch("an object literal captures an unnamed `var`"))?;
+            return Ok(Some(Capture {
+                symbol: symbol.clone(),
+                name,
+                ty: element,
+                crossinline: None,
+                receiver: None,
+                cell: true,
+            }));
+        }
         if let Some((slot, identity)) = self.header.parameter_identity(symbol) {
             // A receiver has no source name; its declaration fact names the capture, and a target
             // spells it.
@@ -662,8 +713,9 @@ impl<'a> BodyLowering<'a> {
                         crate::ir::IrCapturingCallable::LocalFunction,
                         &self
                             .ir
-                            .fn_params
-                            .get(&self.function.function)
+                            .facts(self.function.function)
+                            .params
+                            .as_ref()
                             .expect("a body publishes its parameters")
                             .captured_receivers,
                         false,
@@ -686,6 +738,7 @@ impl<'a> BodyLowering<'a> {
                 ty: self.header.slot_type(slot),
                 crossinline,
                 receiver,
+                cell: false,
             }));
         }
         // The instance a member's body reads as `this` is no declared parameter, yet an object
@@ -699,8 +752,9 @@ impl<'a> BodyLowering<'a> {
                     crate::ir::IrCapturingCallable::LocalFunction,
                     &self
                         .ir
-                        .fn_params
-                        .get(&self.function.function)
+                        .facts(self.function.function)
+                        .params
+                        .as_ref()
                         .expect("a body publishes its parameters")
                         .captured_receivers,
                     false,
@@ -715,6 +769,7 @@ impl<'a> BodyLowering<'a> {
                 ty: self.header.slot_type(value.index),
                 crossinline: None,
                 receiver,
+                cell: false,
             }));
         }
         if let Some(local) = self.locals.get(symbol) {
@@ -730,6 +785,7 @@ impl<'a> BodyLowering<'a> {
                 ty: local.ty,
                 crossinline: None,
                 receiver: None,
+                cell: false,
             }));
         }
         if let Some((name, initializer)) = self.compiler_alias(symbol) {
@@ -741,13 +797,14 @@ impl<'a> BodyLowering<'a> {
                 ty: self.ty(self.arena.expr(initializer), "capture")?,
                 crossinline: None,
                 receiver: None,
+                cell: false,
             }));
         }
         Ok(None)
     }
 
     fn crossinline_parameter(&self, slot: u32) -> Option<u32> {
-        let info = self.ir.fn_params.get(&self.function.function)?;
+        let info = self.ir.facts(self.function.function).params.as_ref()?;
         let offset = self.header.parameter_count() - self.header.params().len();
         let index = usize::try_from(slot).ok()?.checked_sub(offset)?;
         matches!(
@@ -906,16 +963,13 @@ impl<'a> BodyLowering<'a> {
         if function.base.flags & crate::metadata::function_flags::IS_SUSPEND != 0 {
             self.ir.suspend_funs.push(fun);
         }
-        self.ir.fn_source_names.insert(fun, function.name.clone());
-        self.ir.fn_params.insert(
-            fun,
-            crate::ir::FnParamInfo::identities(
-                identities
-                    .iter()
-                    .map(crate::ir::IrParameterIdentity::resolved)
-                    .collect(),
-            ),
-        );
+        self.ir.facts_mut(fun).source_name = Some(function.name.clone());
+        self.ir.facts_mut(fun).params = Some(crate::ir::FnParamInfo::identities(
+            identities
+                .iter()
+                .map(crate::ir::IrParameterIdentity::resolved)
+                .collect(),
+        ));
         Ok(ObjectMember {
             fun,
             owner,

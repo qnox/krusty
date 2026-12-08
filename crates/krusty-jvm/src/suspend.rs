@@ -654,7 +654,7 @@ fn adopt_cps_signature(ir: &mut IrFile, fid: u32) -> u32 {
     // Preserve the synthesized continuation's ROLE in the physical parameter contract. The JVM
     // debug boundary formats it `$completion`; Kotlin metadata describes the declared function
     // and therefore reads only the leading declaration identities.
-    if let Some(info) = ir.fn_params.get_mut(&fid) {
+    if let Some(info) = ir.function_facts.get_mut(fid).params.as_mut() {
         info.identities
             .push(krusty::ir::IrParameterIdentity::generated(
                 krusty::ir::IrGeneratedParameterRole::Continuation,

@@ -131,6 +131,23 @@ jobs:
         with:
           name: corpus-tools
           path: corpus-tools
+      # Only the warm-up build downloads; both measured builds run offline from what it left, so
+      # kotlinc and krusty always see the same dependencies whatever this cache supplied. Each
+      # project keeps its own entry of dependencies, wrapper distributions and downloaded JDKs,
+      # restored from the newest earlier one when the pins changed. Only master saves
+      # it (an entry is never saved again once its key hits), so a manual run on another branch
+      # reads master's entries without crowding them out of the repository cache.
+      - name: restore ${{ matrix.project }}'s Gradle downloads
+        id: gradle-downloads
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper/dists
+            ~/.gradle/jdks
+          key: corpus-gradle-${{ matrix.project }}-${{ hashFiles('scripts/oss-corpus/projects.tsv') }}
+          restore-keys: |
+            corpus-gradle-${{ matrix.project }}-
       - name: free disk space for a Bazel project
         # A Bazel build keeps its whole output tree and every external repository (toolchains,
         # libraries) on disk; the runner's preinstalled SDKs it does not use make room for them.
@@ -157,6 +174,15 @@ jobs:
           scripts/oss-corpus/run.sh "${{ matrix.project }}" "$RUNNER_TEMP/corpus" \
             "$PWD/corpus-tools/krusty" \
             "$PWD/corpus-tools/krusty-gradle-plugin-$version/repository" "$version"
+      - name: save ${{ matrix.project }}'s Gradle downloads
+        if: always() && github.ref == 'refs/heads/master' && steps.gradle-downloads.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper/dists
+            ~/.gradle/jdks
+          key: ${{ steps.gradle-downloads.outputs.cache-primary-key }}
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

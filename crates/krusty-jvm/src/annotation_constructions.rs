@@ -203,7 +203,10 @@ impl Scope {
         match declaration {
             EmittedDeclaration::Function(function) => {
                 let (root, public) = enclosing(ir, Some(IrEnclosure::Function(function)));
-                Self::ordered(ir.fn_source_order.get(&root.unwrap_or(function)), public)
+                Self::ordered(
+                    ir.facts(root.unwrap_or(function)).source_order.as_ref(),
+                    public,
+                )
             }
             EmittedDeclaration::Static(index) => Self {
                 order: ir.statics[index].source_order,
@@ -225,7 +228,7 @@ impl Scope {
     fn of_class_code(ir: &IrFile, class: krusty::ir::ClassId, own: Option<u32>) -> Self {
         let (root, public) = enclosing(ir, ir.classes[class as usize].enclosure);
         match root {
-            Some(root) => Self::ordered(ir.fn_source_order.get(&root), public),
+            Some(root) => Self::ordered(ir.facts(root).source_order.as_ref(), public),
             None => Self::ordered(own.as_ref(), public),
         }
     }

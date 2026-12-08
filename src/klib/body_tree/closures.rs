@@ -107,7 +107,7 @@ impl Translation<'_> {
             arity: shape.params.len(),
             captured: Vec::new(),
             ty,
-            name: ir.fn_source_names.get(&function)?.clone(),
+            name: ir.facts(function).source_name.as_ref()?.clone(),
             overridden_class: "kotlin/reflect/KFunction",
             reflection_target: Some(signature.clone()),
             origin: None,

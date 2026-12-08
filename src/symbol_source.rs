@@ -336,6 +336,9 @@ pub trait SymbolSource {
     }
 }
 
+mod actualization;
+pub(crate) use actualization::realized_classifier;
+
 #[cfg(test)]
 mod declaration_names_tests;
 
@@ -916,6 +919,7 @@ mod tests {
                     declaration_name: None,
                     is_kotlin: true,
                     is_data: false,
+                    is_full_value: false,
                     access: crate::libraries::ClassifierAccess::Public,
                     source_file: None,
                     stable_declaration: None,
