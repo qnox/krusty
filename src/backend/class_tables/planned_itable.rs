@@ -251,20 +251,25 @@ impl Filler<'_> {
             .members
             .get(&PlanKey::function(edge.implementation))?;
         let (parameters, result) = self.numbers.function_carriers(key)?;
-        let same = parameters.len() == edge.implementation_parameters.len()
+        let (implemented, implemented_result) = super::module_slots::carried(
+            &edge.implementation_parameters,
+            edge.implementation_result,
+            edge.suspend,
+        );
+        let same = parameters.len() == implemented.len()
             && parameters
                 .iter()
-                .zip(&edge.implementation_parameters)
+                .zip(implemented.iter())
                 .all(|(a, b)| self.representation.same(*a, *b))
-            && self.representation.same(result, edge.implementation_result);
+            && self.representation.same(result, implemented_result);
         Some(if same {
             Implementation::Slot(slot)
         } else {
             Implementation::Bridged(Slot::LaidOutBridge {
                 declared: parameters.into(),
                 declared_result: result,
-                implemented: edge.implementation_parameters.as_slice().into(),
-                implemented_result: edge.implementation_result,
+                implemented,
+                implemented_result,
                 target_slot: slot,
             })
         })
