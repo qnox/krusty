@@ -279,6 +279,7 @@ fn a_foreign_alias_cannot_change_the_stdlib_list_storage_plan() {
         visibility: crate::types::Visibility::Public,
         expansion_spelling: Default::default(),
         decl_order: 0,
+        nested: false,
     };
     let (d1, d2) = crate::metadata::builder::build_package(&[], &[], &[alias], (None, &[]), true);
     let internal = "kotlin/collections/ForeignAliasesKt";
