@@ -353,7 +353,7 @@ fn native_calls_a_constructor_with_actualized_unsigned_parameters() {
         .with_entry(Entry::Box)
         .verified();
     let features = krusty::features::LangFeatures::from_source_in_environment(source);
-    let program = box_lane::with_two_source_fragments(source, |inputs| {
+    let program = box_lane::with_source_fragments(source, |inputs| {
         box_lane::compile_source_inputs_with_features(
             inputs,
             source,
