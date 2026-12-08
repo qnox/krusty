@@ -401,6 +401,24 @@ fn jspecify_respects_nullable_class_and_method_bounds() {
              }\n",
         ),
         (
+            "NonNull.java",
+            "package org.jspecify.annotations;
+             import java.lang.annotation.*;
+             @Target(ElementType.TYPE_USE) @Retention(RetentionPolicy.RUNTIME)
+             public @interface NonNull {}
+",
+        ),
+        (
+            "View.java",
+            "package sample;
+             import org.jspecify.annotations.*;
+             @NullMarked public interface View<T extends @Nullable Object> {
+                 T value();
+                 @NonNull T required();
+             }
+",
+        ),
+        (
             "NullableBox.java",
             "package sample;\n\
              @org.jspecify.annotations.NullMarked public class NullableBox
@@ -423,6 +441,12 @@ fn jspecify_respects_nullable_class_and_method_bounds() {
     let source = r#"import sample.Box
 import sample.NullableBox
 import sample.ForwardingBox
+import sample.View
+
+private class NullableView : View<String?> {
+    override fun value(): String? = null
+    override fun required(): String = "value"
+}
 
 private fun forwarded(value: ForwardingBox<String?>): Box<String?> = value
 
@@ -432,6 +456,8 @@ fun box(): String {
     if (result.echo<String?>(null) != null) return "method bound"
     if (NullableBox().value() != null) return "supertype argument"
     if (forwarded(ForwardingBox<String?>(null)).value() != null) return "forwarded argument"
+    val view: View<String?> = NullableView()
+    if (view.value() != null || view.required() != "value") return "override bound"
     return "OK"
 }
 "#;
@@ -447,6 +473,22 @@ fun box(): String {
         common::run_box(&compiled, "MainKt", &classpath).expect("box runner"),
         "OK"
     );
+
+    let invalid = r#"import sample.View
+typealias MaybeText = String?
+class InvalidView : View<String?> {
+    override fun value(): String? = null
+    override fun required(): MaybeText = null
+}
+"#;
+    let [library, stdlib] = classpath;
+    let diagnostics =
+        common::compiler_diagnostics(&[("InvalidView.kt", invalid)], &[library, stdlib, jdk]);
+    assert_eq!(
+        (diagnostics.reference_code, diagnostics.krusty_code),
+        (1, 1)
+    );
+    diagnostics.assert_identical_stderr("explicit @NonNull still narrows the substituted result");
 }
 
 #[test]

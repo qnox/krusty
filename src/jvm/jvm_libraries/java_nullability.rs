@@ -417,7 +417,12 @@ pub(super) fn publish_call(
         .collect::<Vec<_>>();
     member.call_sig.platform_nullable_params = platform_nullable_params.into();
     member.call_sig.enhanced_params = enhanced.into();
-    member.call_sig.result_enhancement = java_result_enhancement(owner, method, scope);
+    let declared_result = member
+        .generic_sig
+        .as_ref()
+        .map_or(member.ret, |sig| sig.ret);
+    member.call_sig.result_enhancement =
+        java_result_enhancement(owner, method, scope, declared_result);
     if scope == JavaNullnessScope::Marked {
         if let Some(signature) = &member.generic_sig {
             member.enhanced_result.marks = marked_result(signature.ret).declared();
@@ -458,10 +463,12 @@ fn java_result_enhancement(
     owner: TypeName,
     method: &super::super::classreader::MethodSig,
     scope: JavaNullnessScope,
+    declared_result: Ty,
 ) -> ResultEnhancement {
     if method.return_nullability == Some(JavaNullability::NotNull)
         || (method.return_nullability.is_none()
             && scope == JavaNullnessScope::Marked
+            && !declared_result.non_null().is_ty_param()
             && super::super::physical_type::method_return_slot(&method.descriptor).reference)
         || crate::jvm::mapped_builtin_declarations::classpath_jdk_result_is_not_null(
             owner,
