@@ -42,7 +42,7 @@ fn property_read_stability(
         PropertyGetterKind::Default
     };
     PropertyReadStability::from_declaration(
-        flags.has(DeclarationFlags::MUTABLE),
+        flags.has(DeclarationFlags::MUTABLE) || flags.has(DeclarationFlags::LATEINIT),
         getter,
         open,
         contextual,
