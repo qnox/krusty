@@ -50,8 +50,9 @@ pub fn package_function(ir: &IrFile, declaration: &crate::ir::IrPackageFunction)
         infix: declaration.infix,
         tailrec: declaration.tailrec,
         return_value_status: ir
-            .fn_return_value_statuses
-            .get(&declaration.function)
+            .facts(declaration.function)
+            .return_value_status
+            .as_ref()
             .copied()
             .unwrap_or_default(),
         companion: declaration.companion,

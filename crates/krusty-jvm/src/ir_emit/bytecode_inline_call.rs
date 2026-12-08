@@ -957,6 +957,7 @@ impl Emitter<'_> {
             physical,
             supplies,
         } = *call;
+        self.cw.map_inline_callee_signature(target.descriptor);
         let temporaries = parameters.temporaries();
 
         // Arguments, in order: each is stored right after it is evaluated.
@@ -1622,7 +1623,15 @@ impl Emitter<'_> {
         };
         // A generic call's result stays in its declaration's erased slot until the parameter's
         // own slot narrows it, as for an ordinary call's operand.
-        let source = self.emit_consumed_operand(expression, code);
+        let source = if ir_ty_to_jvm(&physical[index]).is_jvm_scalar() {
+            self.emit_consumed_operand(expression, code)
+        } else if let Some(wrapper) = self.emit_retained_array_element(expression, code) {
+            wrapper
+        } else if let Some(wrapper) = self.emit_retained_wrapper(expression, code) {
+            wrapper
+        } else {
+            self.emit_consumed_operand(expression, code)
+        };
         match index.checked_sub(leading_non_argument_operands) {
             Some(argument_index) => self.adapt_physical_call_operand_for(
                 call_expression,

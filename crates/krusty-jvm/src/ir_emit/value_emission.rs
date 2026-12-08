@@ -840,8 +840,9 @@ impl super::Emitter<'_> {
                         }
                     }
                     krusty::ir::IrIntrinsic::ArrayGet { .. } => {
-                        let result = self.value_ty(e);
-                        self.emit_array_get(dispatch_receiver.unwrap(), args[0], result, code)
+                        let array = dispatch_receiver.unwrap();
+                        let result = self.array_get_result(e, array);
+                        self.emit_array_get(array, args[0], result, code)
                     }
                     krusty::ir::IrIntrinsic::ArraySet => {
                         self.emit_array_set(dispatch_receiver.unwrap(), args[0], args[1], code)

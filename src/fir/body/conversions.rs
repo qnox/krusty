@@ -19,6 +19,7 @@ pub enum FirConversionKind {
     },
     SmartCast {
         to: ResolvedTy,
+        same_erased_upper_bound: bool,
     },
     /// A type-parameter receiver whose member was selected through the bound `to` declaring it.
     /// The value is not converted (kotlinc writes no cast); `to` is only the class the member is

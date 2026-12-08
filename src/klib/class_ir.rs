@@ -23,8 +23,8 @@ use super::ir_tables::{
     RECEIVER_PARAMETER_SYMBOL, TYPE_PARAMETER_SYMBOL, VALUE_PARAMETER_SYMBOL,
 };
 use super::property_ir::{
-    default_property, write_property, ClassInitializerScope, DefaultAccessors, FieldInitializer,
-    PreparedProperty,
+    default_property, getter_only_property, write_property, ClassInitializerScope,
+    DefaultAccessors, FieldInitializer, PreparedProperty,
 };
 use crate::fir::ResolvedPropertyOverrideTarget;
 use crate::ir::{CtorDelegateTarget, IrClass, IrExpr, IrFile, IrLocalPropertyLayout, IrProperty};
@@ -347,7 +347,18 @@ fn prepared_class(
             PreparedMember::Class(Box::new(prepared)),
         ));
     }
-    for &function in &class.methods {
+    // The getter of a property without storage is written with its property.
+    let property_accessors: Vec<_> = class
+        .properties
+        .iter()
+        .filter(|property| property.backing_field.is_none())
+        .flat_map(|property| property.getter.into_iter().chain(property.setter))
+        .collect();
+    for &function in class
+        .methods
+        .iter()
+        .filter(|function| !property_accessors.contains(function))
+    {
         let prepared = prepared_function(
             ir,
             file_name,
@@ -358,7 +369,7 @@ fn prepared_class(
             class_parameters,
         )?;
         body_members.push((
-            Some(*ir.fn_source_order.get(&function)?),
+            Some(*ir.facts(function).source_order.as_ref()?),
             None,
             PreparedMember::Function(prepared),
         ));
@@ -469,7 +480,13 @@ fn ordinary_class(class: &IrClass) -> bool {
             .ctor_args
             .iter()
             .all(|argument| argument.is_field && !argument.is_vararg && argument.capture.is_none())
-        && class.fields.len() == class.properties.len()
+        // Every field backs a property: a property that stores nothing has none.
+        && class.fields.len()
+            == class
+                .properties
+                .iter()
+                .filter(|property| property.backing_field.is_some())
+                .count()
 }
 
 /// The `init { … }` blocks of `class` with their source order, once each statement of its
@@ -668,8 +685,7 @@ fn public(target: CallTarget) -> Option<KlibPublicIdSignature> {
     }
 }
 
-/// A property a primary-constructor parameter declares, with its backing field and default
-/// accessors.
+/// Prepare a stored class property with default accessors or a getter-only class property.
 fn prepared_property(
     ir: &IrFile,
     file_name: &str,
@@ -680,6 +696,9 @@ fn prepared_property(
     facts: &BodyFacts<'_>,
 ) -> Option<PreparedProperty> {
     let modifiers = &property.modifiers;
+    if property.backing_field.is_none() {
+        return prepared_getter_only_property(ir, file_name, class, index, property, scope, facts);
+    }
     if modifiers.declared_getter
         || modifiers.declared_setter
         || modifiers.delegated
@@ -777,6 +796,136 @@ fn prepared_property(
             overridden_setters,
         },
         initializer,
+        property.source_order,
+    ))
+}
+
+/// A member `val` that stores nothing: one a getter body computes, or an abstract one (an
+/// interface's, or an abstract class's) a subclass implements.
+fn prepared_getter_only_property(
+    ir: &IrFile,
+    file_name: &str,
+    class: &IrClass,
+    index: usize,
+    property: &IrProperty,
+    scope: &BodyScope<'_>,
+    facts: &BodyFacts<'_>,
+) -> Option<PreparedProperty> {
+    let modifiers = &property.modifiers;
+    if modifiers.declared_setter
+        || modifiers.delegated
+        || modifiers.lateinit
+        || modifiers.getter_inline
+        || property.is_var
+        || property.setter.is_some()
+        || property.storage_ty.is_some()
+        || property.delegate_field.is_some()
+        || property.has_constant_initializer
+        || property.initializer.is_some()
+        || !property.context_params.is_empty()
+        || !property.type_params.is_empty()
+        || !property.annotations.is_empty()
+        || property.getter.is_some_and(|getter| {
+            ir.function_annotations
+                .get(&getter)
+                .is_some_and(|annotations| annotations.declares_metadata_annotations())
+        })
+        || property.needs_access_bridge
+        || property.visibility != Visibility::Public
+        || property.setter_visibility != property.visibility
+        || !matches!(property.origin, crate::ir::IrPropertyOrigin::Declaration)
+    {
+        return None;
+    }
+    let modality = match modifiers.modality {
+        crate::ir::IrPropertyModality::Final => 0,
+        crate::ir::IrPropertyModality::Open => 1,
+        crate::ir::IrPropertyModality::Abstract => 2,
+    };
+    let id = ir
+        .local_property_layouts
+        .iter()
+        .find_map(|(id, layout)| match layout {
+            IrLocalPropertyLayout::Member {
+                owner,
+                property: at,
+                ..
+            } if *owner == class.fq_name && *at as usize == index => Some(*id),
+            _ => None,
+        })?;
+    // A bodyless getter can have a retained use-site annotation without a realized function.
+    if ir
+        .accessor_annotations
+        .get(&id)
+        .is_some_and(|annotations| annotations.getter.declares_metadata_annotations())
+    {
+        return None;
+    }
+    let ty = property.ty;
+    if !supported_type(ty, scope.type_parameters) {
+        return None;
+    }
+    let self_type = scope.parameters.first().copied()?;
+    let exports = facts.exports;
+    // A written getter is exported as the function its body was checked as; an abstract one has
+    // no function, and its identity is the property's own.
+    let written = property.getter.filter(|getter| {
+        ir.functions
+            .get(*getter as usize)
+            .is_some_and(|f| f.body.is_some())
+    });
+    let signature = match written {
+        Some(_) => super::body_tree::property_accessor(ir, exports, scope.declarations, id, false)?,
+        None => match &exports.property_declaration(id)?.declaration {
+            KlibDeclarationSignature::Accessor(signature) => {
+                CallTarget::Accessor(signature.clone())
+            }
+            _ => return None,
+        },
+    };
+    let CallTarget::Accessor(getter_signature) = &signature else {
+        return None;
+    };
+    let property_signature = getter_signature.property().clone();
+    let body = match written {
+        Some(getter) => {
+            let slots = [self_type];
+            let scope = body_scope(ir, scope.declarations, facts, &slots, scope.type_parameters);
+            Some(super::body_tree::function_body(
+                &scope,
+                ir.functions.get(getter as usize)?.body?,
+            )?)
+        }
+        None => None,
+    };
+    let (overridden_getters, _) = overridden_accessors(ir, class, id, scope.declarations, facts)?;
+    let visibility =
+        crate::metadata::declaration_flags::declaration_visibility_bits(property.visibility) << 1;
+    let getter = PreparedFunction {
+        signature,
+        name: format!("<get-{}>", property.name),
+        origin: "DEFINED",
+        file_name: file_name.to_owned(),
+        flags: visibility | (modality << 4),
+        inline_only: false,
+        prepared: None,
+        dispatch_receiver: Some(self_type),
+        parameters: Vec::new(),
+        context_count: 0,
+        extension_parameter: None,
+        result: ty,
+        type_parameters: Vec::new(),
+        overridden: overridden_getters,
+        source_order: None,
+        body,
+    };
+    Some(getter_only_property(
+        property_signature,
+        &property.name,
+        property.visibility,
+        modality,
+        ty,
+        getter,
         property.source_order,
     ))
 }

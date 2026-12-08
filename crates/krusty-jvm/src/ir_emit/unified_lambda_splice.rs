@@ -504,8 +504,9 @@ impl Emitter<'_> {
                     let parameter = n_cap + j;
                     let name = self
                         .ir
-                        .fn_params
-                        .get(&facts.impl_fn)
+                        .facts(facts.impl_fn)
+                        .params
+                        .as_ref()
                         .and_then(|info| info.identities.get(parameter))
                         .and_then(|identity| identity.source_name.as_ref());
                     let local = name

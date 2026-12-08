@@ -1,0 +1,159 @@
+//! A property reference as a `KProperty` value: the checked reference source lowering makes of a
+//! reference to a dependency property, reading and writing it through the accessors its provider
+//! selected.
+
+use super::*;
+use crate::fir::{
+    FirCallableReferenceBinding, FirPropertyDispatch, FirPropertyReferenceTarget,
+    FirPropertyTarget, ResolvedTy,
+};
+use crate::ir::IrCheckedOperation;
+use crate::metadata::klib_ir::KlibIrSignature;
+
+impl BodyLowering<'_> {
+    /// The `KProperty` value `reference` is, typed `ty`, with the one receiver it binds.
+    pub(super) fn property_reference(&mut self, reference: &KlibIrExpr, ty: Ty) -> Lowered<ExprId> {
+        let accessors = super::super::property_references::reflected_accessors(
+            self.arena, reference,
+        )
+        .ok_or(KlibBodyDeclineReason::UnsupportedOperation(
+            "a property reference without its accessors",
+        ))?;
+        let bound = match &reference.kind {
+            KlibIrExprKind::PropertyReference { access, .. } => super::calls::arguments(access)
+                .into_iter()
+                .collect::<Option<Vec<_>>>()
+                .ok_or(KlibBodyDeclineReason::UnsupportedOperation(
+                    "a property reference leaving a receiver to its invocation",
+                ))?,
+            KlibIrExprKind::RichPropertyReference { bound_values, .. } => bound_values.clone(),
+            _ => unreachable!("reflected accessors belong to a property reference"),
+        };
+        let getter = self.reflected_accessor(accessors.getter, false)?;
+        let setter = accessors
+            .setter
+            .map(|setter| self.reflected_accessor(setter, true))
+            .transpose()?;
+        if let Some(setter) = &setter {
+            if setter.1.receiver != getter.1.receiver
+                || setter.1.extension_receiver != getter.1.extension_receiver
+            {
+                return Err(mismatch(
+                    "a property reference's setter takes other receivers than its getter",
+                ));
+            }
+        }
+        let linked = &getter.1;
+        let receiver = linked.receiver.or_else(|| {
+            linked
+                .extension_receiver
+                .then(|| linked.params.first().copied())
+                .flatten()
+        });
+        let property_type = linked.ret;
+        let (binding, receiver_value) = match (bound.as_slice(), receiver) {
+            ([], None) => (FirCallableReferenceBinding::Static, None),
+            ([], Some(_)) => (FirCallableReferenceBinding::Unbound, None),
+            (&[value], Some(receiver)) => (
+                FirCallableReferenceBinding::Bound,
+                Some(self.operand(value, receiver)?),
+            ),
+            _ => {
+                return Err(mismatch(
+                    "a property reference binds other receivers than its property declares",
+                ))
+            }
+        };
+        let unbound = match binding {
+            FirCallableReferenceBinding::Unbound => receiver.into_iter().collect(),
+            _ => Vec::new(),
+        };
+        let (dispatch_receiver, extension_receiver) = if linked.extension_receiver {
+            (None, receiver_value)
+        } else {
+            (receiver_value, None)
+        };
+        let resolved = |ty: Ty| {
+            ResolvedTy::new(ty).map_err(|_| mismatch("a property reference has an unresolved type"))
+        };
+        let reflection_owner = linked.receiver.map(resolved).transpose()?;
+        let extension = linked.extension_receiver;
+        let getter = getter.0;
+        let mutable = setter.is_some();
+        let reference = self.ir.add_expr(IrExpr::Checked(Box::new(
+            IrCheckedOperation::PropertyReference {
+                target: FirPropertyReferenceTarget::External {
+                    reflection_owner,
+                    getter: Box::new(getter),
+                    setter: setter.map(|(target, _)| Box::new(target)),
+                    extension_receiver: extension,
+                    property_type: resolved(property_type)?,
+                    // A linked reflected accessor is never generic.
+                    setter_substitutions: Box::new([]),
+                },
+                delegated: false,
+                binding,
+                dispatch_receiver,
+                extension_receiver,
+                context_arguments: Vec::new(),
+                mutable,
+                substitutions: Vec::new(),
+                adaptation: None,
+                function_type: Some(Ty::fun(unbound, property_type)),
+            },
+        )));
+        Ok(self.typed(reference, ty))
+    }
+
+    /// The provider's accessor of the property a reference reaches through `accessor`, as the
+    /// selected target a source reference records, with its linked contract.
+    fn reflected_accessor(
+        &mut self,
+        accessor: &KlibIrSymbol,
+        write: bool,
+    ) -> Lowered<(FirPropertyTarget, LinkedAccessor)> {
+        let KlibIrSignature::Accessor(signature) = &accessor.signature else {
+            return unsupported("a property reference through a file-private accessor");
+        };
+        let linked = self.linker.link_reflected_accessor(self.ir, signature)?;
+        if linked.write != write {
+            return Err(mismatch(
+                "a property reference names another accessor of its property",
+            ));
+        }
+        if linked.context_count != 0 {
+            return unsupported("a reference to a property with context parameters");
+        }
+        if linked.receiver.is_some() && linked.extension_receiver {
+            return unsupported("a reference to a member extension property");
+        }
+        let resolved = |ty: Ty| {
+            ResolvedTy::new(ty).map_err(|_| mismatch("a property accessor has an unresolved type"))
+        };
+        let parameters = linked.params[usize::from(linked.extension_receiver)..]
+            .iter()
+            .map(|parameter| resolved(*parameter))
+            .collect::<Lowered<Vec<_>>>()?;
+        let target = FirPropertyTarget::External {
+            property: linked.property,
+            // The receiver a reference binds or leaves to `get`: the class's, or the extension's.
+            receiver: linked
+                .receiver
+                .or_else(|| {
+                    linked
+                        .extension_receiver
+                        .then(|| linked.params.first().copied())
+                        .flatten()
+                })
+                .map(resolved)
+                .transpose()?,
+            parameters: parameters.into_boxed_slice(),
+            result: resolved(linked.ret)?,
+            extension_receiver_parameter: None,
+            metadata_constant_read: false,
+            semantic_role: None,
+            dispatch: FirPropertyDispatch::Ordinary,
+        };
+        Ok((target, linked))
+    }
+}

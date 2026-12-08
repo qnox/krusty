@@ -1129,8 +1129,7 @@ fn realize_own_invoke(
             )
         })
         .collect();
-    ir.fn_params
-        .insert(adapter, krusty::ir::FnParamInfo::identities(identities));
+    ir.facts_mut(adapter).params = Some(krusty::ir::FnParamInfo::identities(identities));
     // The reference's function type, not the erased target, is what the specialized `invoke` is
     // generic over: kotlinc signs it with the type parameters those types name.
     ir.signatures.insert(
@@ -1153,7 +1152,7 @@ fn realize_own_invoke(
     ir.synthetic_methods.remove(&adapter);
     ir.class_static_local_functions.remove(&adapter);
     ir.lambda_own_params_from.remove(&adapter);
-    ir.fn_debug_locals.insert(adapter);
+    ir.facts_mut(adapter).debug_locals = true;
     // kotlinc writes no nullability annotations on a reference carrier's `invoke`.
     ir.jvm_nullability_unannotated_methods.insert(adapter);
     if let Some(owner) = adapter_owner {
@@ -1569,8 +1568,7 @@ mod tests {
                 (0..signature.params.len())
                     .map(|index| krusty::ir::IrParameterIdentity::source(format!("value{index}"))),
             );
-            ir.fn_params
-                .insert(adapter, krusty::ir::FnParamInfo::identities(identities));
+            ir.facts_mut(adapter).params = Some(krusty::ir::FnParamInfo::identities(identities));
         }
         let captures = if matches!(capture, Capture::None) {
             Vec::new()
@@ -1594,6 +1592,7 @@ mod tests {
             adaptation: None,
             adapter_input_types: Box::default(),
             reflection_owner: None,
+            reflective_classifiers: None,
         };
         own_invoke_realizable(&ir, &reference)
     }

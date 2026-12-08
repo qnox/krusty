@@ -142,7 +142,6 @@ pub(super) fn for_callable(
         desc_params,
         desc_ret,
         value_underlying,
-        &|ty| classpath.function_classifier_arity(ty),
         &|name| {
             classpath
                 .find_name(name)

@@ -509,7 +509,7 @@ impl Checker<'_> {
                         extension_receiver: property
                             .extension_facade
                             .as_ref()
-                            .and_then(|_| property.getter.params.first().copied()),
+                            .map(|_| property.reflection_owner),
                         property_type: property.prop_ty,
                         mutable: property.setter.is_some(),
                     },

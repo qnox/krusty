@@ -779,8 +779,9 @@ impl BodyLowering<'_> {
             );
             let modifiers = self
                 .ir
-                .fn_params
-                .get(&function)
+                .facts(function)
+                .params
+                .as_ref()
                 .map(|info| info.inline_modifiers.clone())
                 .unwrap_or_default();
             (0..operands.len())

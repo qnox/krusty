@@ -440,6 +440,7 @@ impl Checker<'_> {
             },
             ReceiverFnValueOrigin::Local | ReceiverFnValueOrigin::ClassStorage(_) => None,
         };
+        self.clear_retained_member_extension_rejection(call);
         self.expect_call_args(scope, params, false, args, arg_tys);
         if let Some(context_args) = context_args {
             self.context_args.insert(call, context_args);

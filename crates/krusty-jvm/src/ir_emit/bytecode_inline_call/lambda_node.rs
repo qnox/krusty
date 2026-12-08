@@ -31,6 +31,18 @@ struct LambdaFrame {
     args_size: u16,
 }
 
+/// kotlinc's inlined callable reference keeps a declaration parameter that erases to
+/// `Object`. An expected `String?` for a declared `Any?` is a contravariant use, not a
+/// `checkcast` to `String`. A primitive expected type stays, so `Int` still boxes to `Any`
+/// inside the adapter. A different class (`String` for `CharSequence`) stays the expected type.
+fn inlined_reference_keeps_declared_object(expected: Ty, declared: Ty) -> bool {
+    expected.is_reference()
+        && declared.is_reference()
+        && !declared.mentions_ty_param()
+        && type_descriptor(declared) == "Ljava/lang/Object;"
+        && type_descriptor(expected) != type_descriptor(declared)
+}
+
 fn lambda_frame(capture_types: &[Ty], parameter_types: &[Ty]) -> LambdaFrame {
     let mut slot = 0u16;
     let mut slots = vec![(0u16, Ty::Error); capture_types.len() + parameter_types.len()];
@@ -152,12 +164,21 @@ impl Emitter<'_> {
         if let Some((impl_fn, captures, inline_body, arity, function_type)) =
             callable_reference_template(self.ir, argument)
         {
+            // Cloned before the literal is built: the adapter's parameters stay the expected
+            // function type, and only the inlined carrier may use the declaration.
+            let declared_parameters = match self.ir.expr(argument) {
+                IrExpr::CallableReference(reference) if reference.adaptation.is_none() => {
+                    reference.declaration_parameters.clone()
+                }
+                _ => Box::default(),
+            };
             let (mut literal, arity) = self.callable_reference_literal(
                 impl_fn,
                 captures,
                 inline_body,
                 arity,
                 function_type,
+                &declared_parameters,
             )?;
             // kotlinc places a bound reference as a lambda that captures its receiver at the
             // receiver expression's own type, not at the class that declares the member, so a
@@ -249,6 +270,7 @@ impl Emitter<'_> {
         inline_body: u32,
         arity: usize,
         function_type: Ty,
+        declared_parameters: &[Ty],
     ) -> Result<(LiteralLambda, usize), &'static str> {
         let TyKind::Fun(signature) = function_type.non_null().kind() else {
             return Err("a callable reference has no function type");
@@ -263,8 +285,17 @@ impl Emitter<'_> {
         // continuation its `invoke` is passed after the function type's parameters.
         let semantic = placed_lambda_parameters(signature, arity, &[])
             .ok_or("a callable reference has no checked function type with each argument's type")?;
+        let mut carriers = physical_parameters.to_vec();
+        if carriers.len() == declared_parameters.len() {
+            for (carrier, declared) in carriers.iter_mut().zip(declared_parameters.iter().copied())
+            {
+                if inlined_reference_keeps_declared_object(*carrier, declared) {
+                    *carrier = declared;
+                }
+            }
+        }
         let result_semantic = self.ir.logical_type(inline_body).unwrap_or(signature.ret);
-        let (parameter_types, parameter_coercions) = physical_parameters
+        let (parameter_types, parameter_coercions) = carriers
             .iter()
             .zip(semantic.iter())
             .map(|(&physical, &semantic)| self.inline_parameter(semantic, physical))
@@ -916,7 +947,12 @@ impl Emitter<'_> {
                 let length = end.saturating_sub(local.start);
                 local.record(Some(length), &mut scratch);
             }
-            let identities = self.ir.fn_params.get(&impl_fn).map(|info| &info.identities);
+            let identities = self
+                .ir
+                .facts(impl_fn)
+                .params
+                .as_ref()
+                .map(|info| &info.identities);
             let reference_parameters = callable_reference_template(self.ir, argument).is_some();
             let context_local_names = if reference_parameters {
                 None
@@ -1082,7 +1118,12 @@ impl Emitter<'_> {
         count: usize,
         suspend: bool,
     ) -> Vec<Option<String>> {
-        let identities = self.ir.fn_params.get(&impl_fn).map(|info| &info.identities);
+        let identities = self
+            .ir
+            .facts(impl_fn)
+            .params
+            .as_ref()
+            .map(|info| &info.identities);
         let bound_receiver = match self.ir.expr(argument) {
             IrExpr::CallableReference(reference) => {
                 reference.bound_receiver.map(|_| reference.captures.len())

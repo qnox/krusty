@@ -1,7 +1,9 @@
 //! Declaration-owned formals of ordinary (not prepared-inline) serialized function bodies.
 
 use super::super::klib_types::{semantic_type, semantic_type_in, KlibTypeParameters};
-use super::{mismatch, KlibBodyCallable, KlibBodyDeclineReason, KlibIrArena, KlibIrFunction};
+use super::{
+    mismatch, HeaderPurpose, KlibBodyCallable, KlibBodyDeclineReason, KlibIrArena, KlibIrFunction,
+};
 use crate::fx_hash::HashSet;
 use crate::metadata::klib_ir::tree::KlibIrVariance;
 use crate::metadata::klib_ir::KlibIrSignature;
@@ -10,6 +12,7 @@ use crate::types::{Ty, TyKind, TypeName};
 
 pub(super) fn bind(
     selected: Option<KlibBodyCallable<'_>>,
+    purpose: HeaderPurpose,
     arena: &KlibIrArena,
     function: &KlibIrFunction,
     mut types: KlibTypeParameters,
@@ -142,7 +145,14 @@ pub(super) fn bind(
             ));
         }
     }
-    if !reified.is_empty() {
+    // A Native C conversion has a reified result parameter in its serialized header.
+    // Its conversion is emitted at the call site, so the declared body does not need preparation.
+    let compiler_implements_call = matches!(purpose, HeaderPurpose::External)
+        && selected
+            .declared_signature()
+            .and_then(crate::libraries::DependencyCallableSignature::native_c_integer_conversion)
+            .is_some();
+    if !reified.is_empty() && !compiler_implements_call {
         return Err(KlibBodyDeclineReason::UnsupportedDeclaration(
             "reified type parameters",
         ));

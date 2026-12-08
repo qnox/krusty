@@ -5,6 +5,8 @@ use crate::types::TyKind;
 mod actualized_expect_defaults;
 mod fragmented_actual_members;
 mod fragmented_expect_properties;
+mod fragmented_expect_refinement;
+mod fragmented_expect_unsigned_coercion;
 mod inferred_member_extension;
 mod local_class_provenance;
 

@@ -450,6 +450,7 @@ impl<'a> ModuleSymbols<'a> {
             // A current-module classifier is by definition a Kotlin declaration.
             is_kotlin: true,
             is_data: c.is_data(),
+            is_full_value: c.full_value,
             access: c.visibility.into(),
             source_file: Some(c.source_file),
             stable_declaration: c.stable_declaration,

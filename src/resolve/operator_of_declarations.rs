@@ -7,6 +7,7 @@
 //! every overload's result is known by then.
 
 use super::*;
+use crate::assignable::same_flexible_type;
 use crate::diag::names;
 use crate::fir::{
     DeclarationFlags, DeclarationId, ResolvedModuleIndex, ResolvedTypeParameterHeader,
@@ -35,14 +36,6 @@ impl OperatorOfOverload {
     fn report_span(&self) -> Span {
         self.result_span.unwrap_or(self.name_span)
     }
-}
-
-/// Whether two types agree, with a Java platform type standing for either nullability.
-fn same_type(a: Ty, b: Ty) -> bool {
-    a == b
-        || (matches!(a.kind(), TyKind::PlatformNullable(_))
-            || matches!(b.kind(), TyKind::PlatformNullable(_)))
-            && a.non_null() == b.non_null()
 }
 
 impl Checker<'_> {
@@ -203,7 +196,10 @@ impl Checker<'_> {
                 {
                     if (principal.declaration == overload.declaration && ordinal == vararg)
                         || parameter.get().mentions_error()
-                        || same_type(ty_canonicalize_params(parameter.get(), &formals), expected)
+                        || same_flexible_type(
+                            ty_canonicalize_params(parameter.get(), &formals),
+                            expected,
+                        )
                     {
                         continue;
                     }
@@ -221,7 +217,7 @@ impl Checker<'_> {
             }
         }
         if principal.declaration != overload.declaration
-            && !same_type(
+            && !same_flexible_type(
                 ty_canonicalize_params(overload.result, &formals),
                 ty_canonicalize_params(principal.result, &main_formals),
             )
@@ -309,7 +305,7 @@ fn matching_formals(
                 && main.bounds.iter().all(|bound| {
                     let expected = ty_canonicalize_params(bound.ty.get(), main_names);
                     other.bounds.iter().any(|bound| {
-                        same_type(expected, ty_canonicalize_params(bound.ty.get(), names))
+                        same_flexible_type(expected, ty_canonicalize_params(bound.ty.get(), names))
                     })
                 })
         })

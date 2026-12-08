@@ -471,6 +471,26 @@ impl FileRecorder<'_, '_, '_> {
                 .map(Some)
             }
             InterfaceEntry::Slot(slot) => self.slot_entry(slot).map(Some),
+            InterfaceEntry::ModuleAccessor { property, setter } => {
+                let (operands, value) = self
+                    .recording
+                    .numbers
+                    .property_carriers(if *setter {
+                        PlanKey::Setter(*property)
+                    } else {
+                        PlanKey::Getter(*property)
+                    })
+                    .ok_or("an interface property default of another file with no carriers")?;
+                let (params, result) =
+                    operand_accessor_types(operands.iter().copied(), value, *setter);
+                let signature = member_signature(&params, result)?;
+                let function = self.program.callables.module_accessor_index(
+                    *property,
+                    *setter,
+                    self.program.module,
+                );
+                Ok(Some((function, signature)))
+            }
             InterfaceEntry::ModuleFunction(callable) => {
                 let (params, result) = self
                     .recording
@@ -933,11 +953,16 @@ impl FileRecorder<'_, '_, '_> {
                 } else if let Some(default) = self.inherited_interface_default(edge) {
                     self.dependency_default_implementation(member, default, None)
                 } else {
+                    let (parameters, result) = carried(
+                        &edge.declared_parameters,
+                        edge.declared_result,
+                        edge.suspend,
+                    );
                     match self.function_edge_implementation(
                         owner,
                         edge,
                         numbered,
-                        (&edge.declared_parameters, edge.declared_result),
+                        (&parameters, result),
                     ) {
                         Ok(Some(carried)) => self.implement_carried(member.member, carried),
                         // An abstract class's abstract override implements nothing; each concrete

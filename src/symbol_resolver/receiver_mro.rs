@@ -362,13 +362,26 @@ impl ReceiverMro {
             .kotlin_class_internal()
             .map(|want| src.actualized_expect(want).unwrap_or(want));
         if let Some(want) = want {
-            if let Some(&(applied, rung)) = self.ranks.iter().find(|(applied, _)| {
+            let mut matching = self.ranks.iter().filter(|(applied, _)| {
                 if applied.kotlin_class_internal() != Some(want) {
                     return false;
                 }
                 let binding_receiver = self.binding_receiver_for(*applied);
                 receiver_type_args_match(src, decl_recv, binding_receiver, &self.type_variables)
-            }) {
+            });
+            if let Some(&(first, rung)) = matching.next() {
+                // A value proved to be several types is each of them, so a constituent that
+                // applies the supertype without a projection (`A<X>`) says more than one that
+                // projects it (`A<*>`): every `A<X>` is an `A<*>`, never the reverse.
+                let applied = if matches!(self.recv.non_null().kind(), TyKind::Intersection(_)) {
+                    std::iter::once(&(first, rung))
+                        .chain(matching)
+                        .map(|&(applied, _)| applied)
+                        .find(|applied| !applied.mentions_projection())
+                        .unwrap_or(first)
+                } else {
+                    first
+                };
                 let binding_receiver = if decl_recv.is_ty_param() || decl_recv.is_erased_top() {
                     self.recv
                 } else {

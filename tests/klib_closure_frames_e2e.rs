@@ -38,6 +38,9 @@ mod file_private_function_receivers;
 #[path = "klib_closure_frames_e2e/non_local_returns.rs"]
 mod non_local_returns;
 
+#[path = "klib_closure_frames_e2e/captured_vars.rs"]
+mod captured_vars;
+
 #[path = "klib_closure_frames_e2e/local_superclass_arguments.rs"]
 mod local_superclass_arguments;
 

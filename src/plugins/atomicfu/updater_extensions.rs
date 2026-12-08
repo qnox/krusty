@@ -155,7 +155,7 @@ fn specialize(
     let function = crate::ir::clone_class_method(ir, source, shape, &HashMap::default());
     // The copy is inlined like the declaration, and follows the file's declarations.
     ir.inline_fns.insert(function);
-    ir.fn_source_order.remove(&function);
+    ir.facts_mut(function).source_order.take();
     if let Some(signature) = ir.signatures.get_mut(&function) {
         signature.params = std::iter::once(handler_ty)
             .chain(selector.map(|(_, ty)| ty))
@@ -164,7 +164,7 @@ fn specialize(
     }
     ir.extension_receiver_fns.remove(&function);
     ir.synthetic_methods.insert(function);
-    if let Some(parameters) = ir.fn_params.get_mut(&function) {
+    if let Some(parameters) = ir.facts_mut(function).params.as_mut() {
         let declared = parameters
             .identities
             .split_off(1.min(parameters.identities.len()));

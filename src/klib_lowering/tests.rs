@@ -454,7 +454,10 @@ fn render_node(ir: &IrFile, expression: ExprId) -> String {
                 .map(|argument| render(ir, *argument))
                 .collect::<Vec<_>>()
                 .join(", ");
-            format!("call {receiver}{}({args})", ir.fn_source_names[function])
+            format!(
+                "call {receiver}{}({args})",
+                ir.facts(*function).source_name.as_ref().unwrap()
+            )
         }
         IrExpr::Call {
             callee: call_callee,
@@ -468,7 +471,7 @@ fn render_node(ir: &IrFile, expression: ExprId) -> String {
                 .join(", ");
             format!(
                 "call {}({args}) omitting {defaults:?}",
-                ir.fn_source_names[function]
+                ir.facts(*function).source_name.as_ref().unwrap()
             )
         }
         IrExpr::Call {
@@ -483,7 +486,7 @@ fn render_node(ir: &IrFile, expression: ExprId) -> String {
                 .join(", ");
             format!(
                 "call {}({args}; defaults {defaults:?})",
-                ir.fn_source_names[function]
+                ir.facts(*function).source_name.as_ref().unwrap()
             )
         }
         IrExpr::InvokeFunction { func, args, .. } => {
@@ -667,10 +670,9 @@ pub(super) fn source_body(source: &str, name: &str) -> String {
         Box::new(crate::libraries::EmptySymbolSource),
     );
     let functions = ir
-        .fn_source_names
-        .iter()
+        .source_named_functions()
         .filter(|(_, source_name)| source_name.as_str() == name)
-        .map(|(function, _)| *function)
+        .map(|(function, _)| function)
         .collect::<Vec<_>>();
     let [function] = functions.as_slice() else {
         panic!("expected one source `{name}`, found {}", functions.len());
@@ -1041,7 +1043,12 @@ fn an_unread_companion_extension_receiver_is_published_for_target_support() {
         [Ty::Int, Ty::Int]
     );
     assert_eq!(
-        unit.ir().fn_params[&function].identities,
+        unit.ir()
+            .facts(function)
+            .params
+            .as_ref()
+            .unwrap()
+            .identities,
         [
             crate::ir::IrParameterIdentity::extension_receiver(),
             crate::ir::IrParameterIdentity::source("minimumValue"),
@@ -1167,7 +1174,12 @@ fn a_built_in_relation_lowers_as_the_source_comparison_does() {
     assert_eq!(declaration.dispatch_receiver, None);
     assert!(unit.ir().extension_receiver_fns.contains(&function));
     assert_eq!(
-        unit.ir().fn_params[&function].identities,
+        unit.ir()
+            .facts(function)
+            .params
+            .as_ref()
+            .unwrap()
+            .identities,
         [
             crate::ir::IrParameterIdentity::extension_receiver(),
             crate::ir::IrParameterIdentity::source("minimumValue"),
