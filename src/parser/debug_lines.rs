@@ -34,33 +34,8 @@ pub(super) fn attach(file: &mut File, src: &str) {
         .expr_arena
         .iter()
         .enumerate()
-        .map(|(index, expr)| {
-            let member_name_span = |index: usize, name: &str| {
-                file.exact_member_name_spans
-                    .get(&(index as u32))
-                    .copied()
-                    .unwrap_or_else(|| {
-                        let span = file.expr_spans[index];
-                        Span::new(span.hi.saturating_sub(name.len() as u32), span.hi)
-                    })
-            };
-            let anchor = match expr {
-                // kotlinc anchors a binary-operator form `a foo b` at its left operand, like `a + b`,
-                // even when the name starts the next line inside parentheses.
-                Expr::Call { .. } if file.infix_calls.contains(&(index as u32)) => {
-                    file.expr_spans[index]
-                }
-                Expr::Call { callee, .. } => match &file.expr_arena[callee.0 as usize] {
-                    Expr::Member { name, .. } | Expr::SafeCall { name, .. } => {
-                        member_name_span(callee.0 as usize, name)
-                    }
-                    _ => file.expr_spans[callee.0 as usize],
-                },
-                Expr::Member { name, .. } | Expr::SafeCall { name, .. } => {
-                    member_name_span(index, name)
-                }
-                _ => file.expr_spans[index],
-            };
+        .map(|(index, _)| {
+            let anchor = file.expression_source_span(crate::ast::ExprId(index as u32));
             span_line_at(anchor, anchor.lo)
         })
         .collect();
