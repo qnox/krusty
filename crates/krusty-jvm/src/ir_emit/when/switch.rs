@@ -53,6 +53,7 @@ impl Emitter<'_> {
     /// buckets, while literal strings switch with any non-empty bucket set.
     pub(in crate::ir_emit) fn switch_plan(
         &self,
+        expression: u32,
         branches: &[(Option<u32>, u32)],
     ) -> Option<SwitchPlan> {
         let mut subject = None;
@@ -90,6 +91,9 @@ impl Emitter<'_> {
         }
         let subject = subject?;
         let literal = matches!(self.ir.expr(subject), IrExpr::Const(IrConst::String(_)));
+        if literal && !self.ir.whens.temporary_subjects.contains(&expression) {
+            return None;
+        }
         // A string subject's checked type says whether it may be null, including platform types.
         let kind = match (self.ir.expr(subject), self.value_ty(subject)) {
             (IrExpr::GetValue(_), Ty::Int) => SubjectKind::Int,

@@ -22,6 +22,13 @@ fun distinctSubjects() = when {
     else -> 3
 }
 
+fun repeatedLiteralWithoutSubject() = when {
+    "A" == "B" -> 1
+    "A" == "C" -> 2
+    "A" == "A" -> 3
+    else -> 4
+}
+
 private fun unitValue() {}
 
 fun nullableUnitNoMatch() = when ("A") {
@@ -39,6 +46,7 @@ fun box(): String {
     if (noMatch() != 2) return "noMatch"
     if (collision() != 2) return "collision"
     if (distinctSubjects() != 2) return "distinctSubjects"
+    if (repeatedLiteralWithoutSubject() != 3) return "repeatedLiteralWithoutSubject"
     if (nullableUnitNoMatch() != null) return "nullableUnitNoMatch"
     if (nullableUnitMatch() == null) return "nullableUnitMatch"
     return "OK"
