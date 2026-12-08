@@ -510,10 +510,17 @@ impl<'a> FileLowering<'a> {
             // call site that can see the type reach that member through the one invoke slot every
             // function value declares. So it is built as the plain function value it already is,
             // with no interface table and no program-wide member number.
-            let sam = sam.filter(|target| {
-                super::super::super::intrinsics::runtime_functional_interface(target.classifier)
-                    .is_none()
-            });
+            let (runtime_sam, sam) = match sam {
+                Some(target)
+                    if super::super::super::intrinsics::runtime_functional_interface(
+                        target.classifier,
+                    )
+                    .is_some() =>
+                {
+                    (Some(target), None)
+                }
+                sam => (None, sam),
+            };
             match &sam {
                 // Converted to a `fun interface`: the object wears that interface's type, so its
                 // table has to be one a caller can dispatch through — full length, with the
@@ -696,6 +703,14 @@ impl<'a> FileLowering<'a> {
                         },
                     )?;
                     self.define_thunk(thunk, &base, impl_fn, &storage, arity)?;
+                    // A library body reaches the converted interface's member through the link's
+                    // record of the member's KLIB identity, not through the invoke slot. Without
+                    // the record, its call lands on another type's implementation of the member.
+                    if let Some(target) = &runtime_sam {
+                        let dependency =
+                            self.sam_dependency_implementations(target, &base, impl_fn, &storage)?;
+                        self.write_dependency_implementations(descriptor, &base, &dependency)?;
+                    }
                 }
             }
             let singleton = if captures.is_empty() {
