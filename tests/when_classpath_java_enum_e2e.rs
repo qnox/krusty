@@ -79,6 +79,12 @@ fun unchecked() = when (Conditions.flag()) {
     false -> 2
 }
 
+fun negated() = when (Conditions.flag()) {
+    !is Boolean -> 0
+    true -> 1
+    false -> 2
+}
+
 fun explicitNull() = when (Conditions.flag()) {
     true -> 1
     false, null -> 2
@@ -111,7 +117,7 @@ fun checked(): Int {
         result.reference_stderr
     );
     let reference = common::compiler_warnings(&result.reference_stderr);
-    let expected_count = usize::from(environment_release() >= KotlinVersion::V2_5_0);
+    let expected_count = 2 * usize::from(environment_release() >= KotlinVersion::V2_5_0);
     assert_eq!(
         reference.len(),
         expected_count,

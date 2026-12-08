@@ -540,7 +540,7 @@ impl Analysis<'_, '_> {
                 }
                 self.flow = then_flow.join(self.flow.clone());
             }
-            Expr::When { subject, arms } => self.when(expression, *subject, arms),
+            Expr::When { subject, arms, .. } => self.when(expression, *subject, arms),
             Expr::Block { stmts, trailing } => {
                 for &statement in stmts {
                     self.stmt(statement);
