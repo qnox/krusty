@@ -33,17 +33,23 @@ impl ProductionSignatureSemantics<'_> {
         let module = crate::module_symbols::ModuleSymbols::for_file(self.table, scope.source.raw());
         let source = self.source_over(&module);
         let implicit_receivers = self.implicit_receivers(scope);
+        let captures = super::super::projection_capture::CallCaptures::new(&source);
+        let captured_receiver = captures.operand(receiver);
         let inputs = SelectionInputs::new(Some(receiver), &[]);
         let selected = self.with_resolver(scope, |resolver| {
-            resolver.select_member_property_applicable_where(receiver, spelling, |property| {
-                let context_types = property.getter.params.get(..property.context_count)?;
-                super::super::context_argument_types(
-                    &implicit_receivers,
-                    context_types,
-                    &crate::symbol_resolver::SourceOracle(&source),
-                )
-                .map(|_| (true, property.context_count))
-            })
+            resolver.select_member_property_applicable_where(
+                captured_receiver,
+                spelling,
+                |property| {
+                    let context_types = property.getter.params.get(..property.context_count)?;
+                    super::super::context_argument_types(
+                        &implicit_receivers,
+                        context_types,
+                        &crate::symbol_resolver::SourceOracle(&source),
+                    )
+                    .map(|_| (true, property.context_count))
+                },
+            )
         });
         crate::trace_compiler!(
             "signature",
@@ -55,7 +61,7 @@ impl ProductionSignatureSemantics<'_> {
             Err(_) => {
                 let extension = self.with_resolver(scope, |resolver| {
                     resolver
-                        .select_extension_property(receiver, spelling)
+                        .select_extension_property(captured_receiver, spelling)
                         .ok()
                         .flatten()
                 });
@@ -85,9 +91,12 @@ impl ProductionSignatureSemantics<'_> {
                     )
                 });
                 let finish = |result: crate::fir::ResolvedTy, alias| {
-                    if let (Some(origin), Some(publication)) =
+                    if let (Some(origin), Some(mut publication)) =
                         (publication_origin, publication.clone())
                     {
+                        if captured_receiver != receiver {
+                            publication.remove_solver_local_captures();
+                        }
                         self.record_final_selected_publication(
                             origin,
                             publication.with_result_alias(alias),
@@ -105,12 +114,17 @@ impl ProductionSignatureSemantics<'_> {
                     )? {
                         let alias = signature.result_alias();
                         return self
-                            .apply_demanded_source_property(source, receiver, &signature)
+                            .apply_demanded_source_property(
+                                source,
+                                captured_receiver,
+                                &signature,
+                                &captures,
+                            )
                             .map(|result| finish(result, alias))
                             .map(Some);
                     }
                 }
-                return crate::fir::ResolvedTy::new(extension.ty)
+                return crate::fir::ResolvedTy::new(captures.published_result(extension.ty))
                     .map(|result| finish(result, None))
                     .map(Some)
                     .map_err(|_| Self::failure());
@@ -127,7 +141,11 @@ impl ProductionSignatureSemantics<'_> {
             ))
         });
         let finish = |result: crate::fir::ResolvedTy, alias| {
-            if let (Some(origin), Some(publication)) = (publication_origin, publication.clone()) {
+            if let (Some(origin), Some(mut publication)) = (publication_origin, publication.clone())
+            {
+                if captured_receiver != receiver {
+                    publication.remove_solver_local_captures();
+                }
                 self.record_final_selected_publication(
                     origin,
                     publication.with_result_alias(alias),
@@ -138,42 +156,24 @@ impl ProductionSignatureSemantics<'_> {
             result
         };
         if let Some(property) = selected.property.as_ref() {
-            if let Some(declaration) = property.stable_declaration {
-                if self
-                    .headers
-                    .stub(declaration)
-                    .is_some_and(|stub| stub.signature_inference.is_some())
-                {
-                    let signature = demand(declaration)?;
-                    let alias = signature.result_alias();
-                    let result = self
-                        .apply_dispatch_owner(
-                            receiver,
-                            property.owner,
-                            None,
-                            signature.result.get(),
-                        )
-                        .projection_read_ty();
-                    return crate::fir::ResolvedTy::new(result)
-                        .map(|result| finish(result, alias))
-                        .map(Some)
-                        .map_err(|_| Self::failure());
-                }
-            }
             if let Some(signature) =
                 self.demanded_member_signature(property.stable_declaration, demand)?
             {
-                let alias = signature.result_alias();
                 let result = self
-                    .apply_dispatch_owner(receiver, property.owner, None, signature.result.get())
+                    .apply_dispatch_owner(
+                        captured_receiver,
+                        property.owner,
+                        None,
+                        signature.result.get(),
+                    )
                     .projection_read_ty();
-                return crate::fir::ResolvedTy::new(result)
-                    .map(|result| finish(result, alias))
+                return crate::fir::ResolvedTy::new(captures.published_result(result))
+                    .map(|result| finish(result, signature.result_alias()))
                     .map(Some)
                     .map_err(|_| Self::failure());
             }
         }
-        crate::fir::ResolvedTy::new(selected.ty)
+        crate::fir::ResolvedTy::new(captures.published_result(selected.ty))
             .map(|result| finish(result, None))
             .map(Some)
             .map_err(|_| Self::failure())
