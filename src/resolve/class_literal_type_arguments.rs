@@ -106,8 +106,16 @@ impl Checker<'_> {
         // semantic parameter. The lowering marker must not leak into generic inference.
         let (unbound, type_arguments_checked) =
             if let Expr::Name(name) = self.file.expr(receiver).clone() {
-                if scope.tparam_contains(&name) {
-                    (scope.reified_tparam(&name), false)
+                if scope.tparam_contains(&name) && !self.qualifier_root_is_value(scope, &name) {
+                    let Some(parameter) = scope.reified_tparam(&name) else {
+                        self.diags.error_named(
+                            self.span(literal),
+                            crate::diag::names::TYPE_PARAMETER_AS_REIFIED,
+                            super::reified_type_arguments::type_parameter_as_reified(&name),
+                        );
+                        return Some(Ty::Error);
+                    };
+                    (Some(parameter), false)
                 } else {
                     (self.class_literal_unbound_ty(scope, receiver, &name), false)
                 }
