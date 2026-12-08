@@ -183,6 +183,12 @@ impl SourceFragments {
         }
     }
 
+    pub(crate) fn has_fragment(&self, source: u32) -> bool {
+        self.fragments
+            .get(source as usize)
+            .is_some_and(Option::is_some)
+    }
+
     pub(crate) fn has_library_provider(&self, source: u32) -> bool {
         self.fragments
             .get(source as usize)
@@ -276,6 +282,25 @@ impl SourceFragments {
     /// `actual` is seen: the two are one declaration, not two overloads.
     pub(crate) fn is_replaced_expect(&self, declaration: crate::fir::DeclarationId) -> bool {
         self.replaced_expects.contains_key(&declaration)
+    }
+
+    /// Select the visible expect declaration closest to the use site in the fragment hierarchy.
+    pub(crate) fn visible_expect<T>(
+        &self,
+        from: Option<u32>,
+        candidates: impl IntoIterator<Item = (crate::fir::DeclarationId, u32, T)>,
+    ) -> Option<T> {
+        let mut selected = None;
+        for (declaration, source, candidate) in candidates {
+            if self.sees(from, Some(source), Some(declaration))
+                && selected
+                    .as_ref()
+                    .is_none_or(|(previous, _)| self.sees(Some(source), Some(*previous), None))
+            {
+                selected = Some((source, candidate));
+            }
+        }
+        selected.map(|(_, candidate)| candidate)
     }
 
     /// The `actual` replacing the `expect` `declaration` a common source bound, when it is one.

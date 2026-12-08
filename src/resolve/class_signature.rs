@@ -110,6 +110,8 @@ impl ArrayBuiltin {
 
 #[derive(Clone, Debug)]
 pub(super) struct SourceClassHeader {
+    pub(super) source: u32,
+    pub(super) declaration: Option<crate::fir::DeclarationId>,
     pub(super) flags: ClassFlags,
     pub(super) direct_supertypes: crate::types::TypeNameList,
 }

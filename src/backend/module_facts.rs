@@ -417,6 +417,9 @@ impl BackendModuleFacts {
                 };
                 continue;
             }
+            if index.source_fragments().is_replaced_expect(declaration) {
+                continue;
+            }
             for generated in index.generated_classifiers(declaration) {
                 assert_eq!(
                     generated.lexical_owner, classifier.classifier,
