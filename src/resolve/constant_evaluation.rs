@@ -135,8 +135,16 @@ impl super::Checker<'_> {
         use crate::kotlin_version::KotlinVersion;
 
         let precise = self.file.language.reference.release() >= KotlinVersion::V2_5_0;
+        let property_flags = self
+            .expr_lowers
+            .get(&failure.expression)
+            .and_then(ordinary_property_declaration)
+            .and_then(|declaration| self.source_property_flags(declaration));
         if !ty.can_be_used_for_const_val()
             || (!precise && failure.kind == ConstantFailureKind::StringIndexOutOfBounds)
+            || (failure.kind == ConstantFailureKind::PropertyRead
+                && property_flags
+                    .is_some_and(|flags| flags.has(crate::fir::DeclarationFlags::CONST)))
         {
             return;
         }
@@ -146,15 +154,7 @@ impl super::Checker<'_> {
             initializer
         };
         let (name, message) = match failure.kind {
-            ConstantFailureKind::PropertyRead
-                if self
-                    .expr_lowers
-                    .get(&failure.expression)
-                    .and_then(ordinary_property_declaration)
-                    .is_some_and(|declaration| {
-                        Self::is_literal_val_candidate(self.source_property_flags(declaration))
-                    }) =>
-            {
+            ConstantFailureKind::PropertyRead if Self::is_literal_val_candidate(property_flags) => {
                 (
                     names::NON_CONST_VAL_USED_IN_CONSTANT_EXPRESSION,
                     "Only 'const val' can be used in constant expressions.",
@@ -639,9 +639,15 @@ pub(super) fn ordinary_property_declaration(
 ) -> Option<Option<crate::fir::DeclarationId>> {
     match lowering {
         ExprLowering::TopLevelPropertyGet(access)
-        | ExprLowering::ExtensionPropertyGet { access } => Some(access.property.stable_declaration),
+        | ExprLowering::ExtensionPropertyGet { access } => (!access.property.is_const
+            && access.property.getter.compiler_intrinsic.is_none())
+        .then_some(access.property.stable_declaration),
         ExprLowering::MemberPropertyRead {
             compiler_intrinsic: Some(_),
+            ..
+        }
+        | ExprLowering::MemberPropertyRead {
+            metadata_constant_read: true,
             ..
         } => None,
         ExprLowering::MemberPropertyRead {
