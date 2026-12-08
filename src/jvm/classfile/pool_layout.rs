@@ -457,6 +457,14 @@ fn orphan_anchors(
         }
     }
     let code_starts = method_code_starts(read);
+    // The methods whose code names an entry: the others have a `Code` attribute and no code slot.
+    let with_code_entries: crate::fx_hash::HashSet<usize> = read
+        .visit_order()
+        .filter_map(|slot| match slot.holder {
+            Holder::Code(method, _) => Some(method),
+            _ => None,
+        })
+        .collect();
     let mut method = None;
     // The last entry the current method names: its header, then its code.
     let mut named_max = 0;
@@ -495,6 +503,15 @@ fn orphan_anchors(
             // visited next.
             if std::mem::take(&mut in_code) {
                 settle(&mut pending, named_max + 1, &mut anchored);
+            }
+            // A method whose code names no entry of its own (a lone `return`) has no code slot to
+            // end its header: its `Code` attribute is the first slot after the header, and ASM
+            // interns an orphan its header named right behind the header's fresh entries.
+            if matches!(slot.holder, Holder::CodeAttribute(coded) if !with_code_entries.contains(&coded))
+                && header_max > 0
+            {
+                settle(&mut pending, header_max + 1, &mut anchored);
+                header_max = 0;
             }
             // A rewrite-owned entry whose first remaining use comes after that method's code is
             // interned at that later visit, not at the position of the removed instruction. This
