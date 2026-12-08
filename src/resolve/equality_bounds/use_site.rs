@@ -3,6 +3,7 @@
 use super::super::{NarrowPath, ResolvedCall};
 use super::{Checker, CheckerScope, ExprId, Span, Ty};
 use crate::assignable::{is_subtype, TyCtx};
+use crate::ast::Expr;
 use crate::diag::names;
 use crate::fx_hash::HashSet;
 use crate::symbol_source::SymbolSource;
@@ -15,77 +16,183 @@ enum BoundComparison {
     Suspicious { left: Ty, right: Ty },
 }
 
+#[derive(Clone, Copy)]
+struct EqualityOperandClass {
+    enum_class: bool,
+    value_class: bool,
+    structural: bool,
+    builtin: bool,
+    final_class: bool,
+}
+
 impl Checker<'_> {
-    /// The structural-equality feature is independent from user-declared equality bounds.
-    pub(in crate::resolve) fn check_structural_equality_comparison(
+    /// Decide structural equality once, using the checked operand types for diagnostic text and
+    /// the pre-flow and refined views to distinguish errors from smart-cast warnings.
+    pub(in crate::resolve) fn check_equality_operands(
         &mut self,
         scope: &CheckerScope<'_>,
         expression: ExprId,
+        operator: crate::ast::BinOp,
+        actual: [Ty; 2],
         original: [Ty; 2],
         narrowed: [Ty; 2],
-    ) -> bool {
-        let diagnostic = names::INCOMPATIBLE_STRUCTURAL_CLASS_COMPARISON;
-        if !self.file.language.strict_equality_for_structural_classes
-            || diagnostic
+    ) -> Ty {
+        use crate::resolve::{binary_result_with, equality_types_compatible, BinaryRefusal};
+
+        let [left, right] = actual.map(|ty| self.builtin_operator_operand(scope, ty));
+        let result = binary_result_with(
+            &|_| false,
+            &|left, right| equality_types_compatible(self, left, right),
+            operator,
+            left,
+            right,
+        );
+        let ty = match result {
+            Ok(ty) => ty,
+            Err(BinaryRefusal::Mismatch) if left.mentions_pending() || right.mentions_pending() => {
+                return Ty::Pending;
+            }
+            Err(BinaryRefusal::Mismatch) => Ty::Error,
+            Err(_) => return Ty::Error,
+        };
+        let structural_diagnostic = names::INCOMPATIBLE_STRUCTURAL_CLASS_COMPARISON;
+        let structural_rule = self.file.language.strict_equality_for_structural_classes
+            && structural_diagnostic
                 .severity(self.file.language.reference.release())
-                .is_none()
-        {
-            return false;
-        }
+                .is_some();
         let source = self.fed_source();
         let context = TyCtx::new();
         let classify = |ty: Ty| {
             let classifier = ty
                 .kotlin_class_internal()
                 .and_then(|name| source.classifier(name));
+            let enum_class = classifier.as_ref().is_some_and(|class| class.is_enum());
+            let value_class = classifier
+                .as_ref()
+                .is_some_and(|class| class.value_underlying.is_some());
             let structural = classifier.as_ref().is_some_and(|class| {
                 class.is_annotation() || class.is_final() && (class.is_data || class.is_full_value)
             });
             let semantic = ty.canonical_semantic();
-            let has_builtin_check = semantic.is_numeric_or_char()
-                || matches!(semantic, Ty::Boolean | Ty::String | Ty::Unit)
-                || classifier
-                    .is_some_and(|class| class.is_enum() || class.value_underlying.is_some());
-            (structural, has_builtin_check)
+            let builtin = semantic.is_numeric_or_char()
+                || matches!(semantic, Ty::Boolean | Ty::String | Ty::Unit);
+            let final_class = builtin || classifier.is_some_and(|class| class.is_final());
+            EqualityOperandClass {
+                enum_class,
+                value_class,
+                structural,
+                builtin,
+                final_class,
+            }
         };
-        let incompatible = |pair: [Ty; 2]| {
+        let incompatible = |pair: [Ty; 2], after_smartcast: bool| {
             if pair.iter().any(|ty| {
                 ty.mentions_error()
                     || ty.mentions_pending()
                     || matches!(*ty, Ty::Nothing | Ty::Null)
             }) {
-                return false;
+                return None;
             }
             let [left, right] =
                 pair.map(|ty| self.equality_comparison_head(scope, ty, &mut HashSet::default()));
-            let [(left_structural, left_builtin), (right_structural, right_builtin)] =
-                [left, right].map(classify);
-            (left_structural || right_structural)
-                && !(left_builtin || right_builtin)
-                && !is_subtype(&context, self, left, right)
-                && !is_subtype(&context, self, right, left)
+            let classes = [left, right].map(classify);
+            let [lhs, rhs] = classes;
+            let enum_comparison = lhs.enum_class || rhs.enum_class;
+            let builtin_comparison = lhs.value_class || rhs.value_class || enum_comparison;
+            let structural_comparison = structural_rule
+                && (lhs.structural || rhs.structural)
+                && !(lhs.builtin || rhs.builtin);
+            if !(builtin_comparison || structural_comparison)
+                || is_subtype(&context, self, left, right)
+                || is_subtype(&context, self, right, left)
+            {
+                return None;
+            }
+            if builtin_comparison {
+                if enum_comparison
+                    && classes
+                        .iter()
+                        .all(|class| class.enum_class || (!class.final_class && !class.value_class))
+                {
+                    return Some(
+                        if after_smartcast || pair.iter().all(|ty| ty.upper_bound_admits_null()) {
+                            names::INCOMPATIBLE_ENUM_COMPARISON
+                        } else {
+                            names::INCOMPATIBLE_ENUM_COMPARISON_ERROR
+                        },
+                    );
+                }
+                return Some(if after_smartcast {
+                    names::EQUALITY_NOT_APPLICABLE_WARNING
+                } else {
+                    names::EQUALITY_NOT_APPLICABLE
+                });
+            }
+            Some(structural_diagnostic)
         };
-        let operands = if incompatible(original) {
-            original
-        } else if original != narrowed && incompatible(narrowed) {
-            narrowed
-        } else {
-            return false;
+        let diagnostic = incompatible(original, false)
+            .or_else(|| {
+                (original != narrowed)
+                    .then(|| incompatible(narrowed, true))
+                    .flatten()
+            })
+            .or_else(|| (ty == Ty::Error).then_some(names::EQUALITY_NOT_APPLICABLE));
+        let Some(diagnostic) = diagnostic else {
+            self.check_equality_bound_comparison(scope, expression, original, narrowed);
+            return ty;
         };
-        if !self.suppresses_diagnostic(diagnostic.as_str()) {
-            let [left, right] = operands.map(|ty| self.diagnostic_type_name(ty, &operands));
-            self.diags.warning_named(
-                self.span(expression),
-                diagnostic,
-                format!(
+        let is_error = matches!(
+            diagnostic,
+            names::INCOMPATIBLE_ENUM_COMPARISON_ERROR | names::EQUALITY_NOT_APPLICABLE
+        );
+        let suppressed = self.suppresses_diagnostic(diagnostic.as_str());
+        if !suppressed {
+            let [left, right] = actual.map(|ty| self.diagnostic_type_name(ty, &actual));
+            let op = if operator == crate::ast::BinOp::Ne {
+                "!="
+            } else {
+                "=="
+            };
+            let message = match diagnostic {
+                names::INCOMPATIBLE_ENUM_COMPARISON | names::INCOMPATIBLE_ENUM_COMPARISON_ERROR => {
+                    format!(
+                        "Comparison of incompatible enums '{left}' and '{right}' is always unsuccessful."
+                    )
+                }
+                names::EQUALITY_NOT_APPLICABLE => {
+                    format!("Operator '{op}' cannot be applied to '{left}' and '{right}'.")
+                }
+                names::EQUALITY_NOT_APPLICABLE_WARNING => {
+                    format!(
+                        "Comparison with '{op}' might not be intended because '{left}' and '{right}' are incompatible types."
+                    )
+                }
+                _ => format!(
                     "Comparison is always unsuccessful because '{left}' and '{right}' are incompatible types with structural equality."
                 ),
-            );
+            };
+            let span = self.span(expression);
+            if diagnostic == names::EQUALITY_NOT_APPLICABLE {
+                self.diags.error_named_kind(
+                    span,
+                    crate::diag::DiagnosticKind::IncompatibleEquality,
+                    diagnostic,
+                    message,
+                );
+            } else if is_error {
+                self.diags.error_named(span, diagnostic, message);
+            } else {
+                self.diags.warning_named(span, diagnostic, message);
+            }
         }
-        true
+        if is_error && !suppressed {
+            ty
+        } else {
+            Ty::Boolean
+        }
     }
 
-    pub(in crate::resolve) fn check_equality_bound_comparison(
+    fn check_equality_bound_comparison(
         &mut self,
         scope: &CheckerScope<'_>,
         expression: ExprId,
@@ -208,24 +315,43 @@ impl Checker<'_> {
         )
     }
 
-    /// Only the checked override relation of the selected declaration can prove this bound.
-    pub(in crate::resolve) fn is_checked_equality_call(&self, expression: ExprId) -> bool {
-        let Some(ResolvedCall::Member(selected)) = self.resolved_calls.get(&expression) else {
-            return false;
-        };
-        let member = &selected.member;
-        if let Some(declaration) = member.stable_declaration {
-            return self.selected_any_equals_override(declaration).is_some();
+    /// A successful checked equality call proves the bound, including in an executed safe
+    /// selector. The condition collector calls this only when the expression returned true.
+    pub(in crate::resolve) fn direct_equality_bound_narrowing(
+        &self,
+        scope: &CheckerScope<'_>,
+        expression: ExprId,
+    ) -> Option<(NarrowPath, Ty)> {
+        if !self.is_checked_equality_call(expression) {
+            return None;
         }
-        let any = crate::types::wk::any();
-        member.external_identity.is_some()
-            && member.overridden_declarations.iter().any(|overridden| {
-                overridden.owner == any
-                    && overridden.name.as_ref() == "equals"
-                    && overridden.receiver.is_none()
-                    && overridden.params.as_ref() == [Ty::nullable(Ty::obj_name(any))]
-                    && overridden.ret == Ty::Boolean
-            })
+        let (receiver, args) = match self.file.expr(expression) {
+            Expr::Call { callee, args } => {
+                let Expr::Member { receiver, .. } = self.file.expr(*callee) else {
+                    return None;
+                };
+                (*receiver, args)
+            }
+            Expr::SafeCall {
+                receiver,
+                args: Some(args),
+                ..
+            } => (*receiver, args),
+            _ => return None,
+        };
+        let [operand] = args.as_slice() else {
+            return None;
+        };
+        self.equality_bound_narrowing(scope, receiver, *operand, true)
+    }
+
+    /// Only the checked override relation of the selected declaration can prove this bound.
+    fn is_checked_equality_call(&self, expression: ExprId) -> bool {
+        matches!(
+            self.resolved_calls.get(&expression),
+            Some(ResolvedCall::Member(selected))
+                if selected.member.semantic_role == Some(crate::types::SemanticCallRole::KotlinAnyEquals)
+        )
     }
 
     pub(in crate::resolve) fn equality_bound_narrowing(
@@ -237,7 +363,9 @@ impl Checker<'_> {
     ) -> Option<(NarrowPath, Ty)> {
         let checked_ty = *self.expr_types.get(receiver.0 as usize)?;
         let receiver_ty = if direct_call {
-            self.receiver_intersection_view(scope, receiver)
+            self.checked_read_intersections
+                .get(&receiver)
+                .copied()
                 .unwrap_or(checked_ty)
         } else {
             checked_ty

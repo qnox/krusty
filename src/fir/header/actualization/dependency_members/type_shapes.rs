@@ -38,7 +38,10 @@ impl<'a> DependencyTypes<'a> {
             source: expect.source,
             expect_formals,
             actual_formals: &member.constructor_class_formals,
-            declaration_shape: member.actual_target.is_some(),
+            // A callable identity also accompanies inherited functions whose projected types
+            // may lack declaration detail. Constructors are read from their provider signature.
+            declaration_shape: member.kind == DeclarationKind::Constructor
+                && member.actual_target.is_some(),
         }
     }
 
