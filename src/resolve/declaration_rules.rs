@@ -40,17 +40,26 @@ impl Checker<'_> {
             .supertypes
             .iter()
             .map(|reference| reference.span)
-            .chain(class.base_class_span)
-            .filter_map(|span| {
-                let key = (span.lo, span.hi);
-                let ty = self
-                    .resolved_declaration_types
-                    .get(&key)
-                    .or_else(|| self.resolved_type_tys.get(&key))
-                    .copied()?;
-                (!ty.mentions_error()).then_some((span, ty))
-            });
-        if let Some(span) = crate::symbol_resolver::mixed_function_supertype_span(self, written) {
+            .chain(class.base_class_span);
+        let Some(span) = written
+            .clone()
+            .map(|span| span.lo)
+            .min()
+            .and_then(|anchor| self.file.written_supertype_lists.get(&anchor))
+            .copied()
+        else {
+            return;
+        };
+        let parents = written.filter_map(|span| {
+            let key = (span.lo, span.hi);
+            let ty = self
+                .resolved_declaration_types
+                .get(&key)
+                .or_else(|| self.resolved_type_tys.get(&key))
+                .copied()?;
+            (!ty.mentions_error()).then_some(ty)
+        });
+        if crate::symbol_resolver::mixes_function_supertypes(self, parents) {
             self.diags.error_named(
                 span,
                 crate::diag::names::MIXING_SUSPEND_AND_NON_SUSPEND_SUPERTYPES,

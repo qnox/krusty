@@ -65,35 +65,29 @@ pub(crate) fn classifier_callable_signature(source: &dyn SymbolSource, ty: Ty) -
         .next()
 }
 
-/// The span of written supertypes that together inherit both suspend and non-suspend function
-/// classifiers. Nominal parents and expanded type aliases contribute through the same hierarchy.
-pub(crate) fn mixed_function_supertype_span(
+/// Whether the checked supertypes inherit both suspend and non-suspend function classifiers.
+/// Nominal parents and expanded type aliases contribute through the same hierarchy.
+pub(crate) fn mixes_function_supertypes(
     oracle: &dyn crate::assignable::TypeOracle,
-    parents: impl Iterator<Item = (crate::diag::Span, Ty)>,
-) -> Option<crate::diag::Span> {
-    use crate::diag::Span;
+    parents: impl Iterator<Item = Ty>,
+) -> bool {
     use crate::libraries::function_classifiers::{classifier, supertype_classifier};
 
     let mut kinds = [false; 2];
-    let mut span: Option<Span> = None;
-    for (written, parent) in parents {
-        let mut contributes = false;
+    for parent in parents {
         let root = supertype_classifier(parent.non_null());
         for (identity, _, _) in crate::assignable::applied_hierarchy_through(root, |_, applied| {
             oracle.direct_supertypes(applied)
         }) {
             if let Some(function) = classifier(identity) {
                 kinds[usize::from(function.is_suspend())] = true;
-                contributes = true;
+                if kinds == [true, true] {
+                    return true;
+                }
             }
         }
-        if contributes {
-            span = Some(span.map_or(written, |earlier| {
-                Span::new(earlier.lo.min(written.lo), earlier.hi.max(written.hi))
-            }));
-        }
     }
-    span.filter(|_| kinds == [true, true])
+    false
 }
 
 /// Normalize an applied Kotlin function classifier (`Function0<R>`, `Function2<A, B, R>`, …) to
