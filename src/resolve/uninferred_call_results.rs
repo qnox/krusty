@@ -1,5 +1,4 @@
-//! The `cannot infer type for type parameter` report over a selected call's common inference
-//! outcome.
+//! Report type parameters left open at completion of a selected call.
 //!
 //! Every selected callable, a constructor included, records its type arguments in the selected
 //! generic-call record; a formal nothing constrained has no recorded solution. The report reads
@@ -263,10 +262,12 @@ impl Checker<'_> {
     }
 
     fn report_call_open_formals(&mut self, scope: &CheckerScope<'_>, call: ExprId) -> bool {
-        let Some(signature) = self
-            .unbound_call_result_signature(call)
-            .map(std::borrow::Cow::into_owned)
-        else {
+        let open_result = self.unbound_call_result_signature(call);
+        let has_open_result = open_result.is_some();
+        let Some(signature) = open_result.or_else(|| {
+            self.selected_generic_call_signature(call)
+                .map(std::borrow::Cow::Borrowed)
+        }) else {
             return false;
         };
         let actual = self.expr_types[call.0 as usize];
@@ -325,6 +326,18 @@ impl Checker<'_> {
             .iter()
             .enumerate()
             .filter(|(index, formal)| {
+                if !ty_mentions_param(signature.ret, std::slice::from_ref(*formal))
+                    && !ty_mentions_param(actual, std::slice::from_ref(*formal))
+                {
+                    // A fixed result cannot complete an unrelated formal. At the completion
+                    // root, the selected call's missing substitution is its inference outcome.
+                    return resolved
+                        .and_then(|arguments| arguments.get(*index))
+                        .is_some_and(Option::is_none);
+                }
+                if !has_open_result {
+                    return false;
+                }
                 // A recorded argument that is only a lambda result's open nested-call variable
                 // (`R := T` of `Mono.empty()`) leaves this formal uninferred along with it.
                 let open_dependency = resolved
