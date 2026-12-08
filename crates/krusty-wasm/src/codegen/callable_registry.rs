@@ -815,7 +815,8 @@ impl CallableRegistry {
     }
 
     /// Reserve the interface property accessor bodies of other files that a lambda of `ir`
-    /// converted to a functional interface answers, which its object's table holds.
+    /// converted to a functional interface answers, which its object's table holds. Only a lambda in
+    /// an emitted body is lowered to an object, so only those reserve an index.
     pub(super) fn reserve_lambda_accessors(
         &mut self,
         ir: &IrFile,
@@ -824,10 +825,13 @@ impl CallableRegistry {
         targets: &mut FileCallTargets,
     ) {
         use krusty::backend::class_tables::lambda_object::{lambda_object, LambdaEntry};
-        for expression in &ir.exprs {
+        for expression in krusty::ir::emitted_body_roots(ir)
+            .into_iter()
+            .flat_map(|root| krusty::ir::value_namespace_expressions(ir, root))
+        {
             let IrExpr::Lambda {
                 sam: Some(target), ..
-            } = expression
+            } = ir.expr(expression)
             else {
                 continue;
             };
