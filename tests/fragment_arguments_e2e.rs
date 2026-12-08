@@ -11,6 +11,40 @@ const FIRST: &str =
     "package p\nclass A(val x: Int) { fun f() = x + 1 }\nfun top(): String = \"a\"\n";
 const SECOND: &str = "package p\nfun useA() = A(1).f()\n";
 
+#[test]
+fn an_expect_value_class_omits_its_constructor_only_under_its_feature() {
+    let source =
+        include_str!("box_regressions/multimodule/expectValueClassWithActualConstructor.kt");
+    let (_, fragment) = source.split_once("// FILE: Common.kt\n").unwrap();
+    let (common, platform) = fragment
+        .split_once("// MODULE: platform()()(common)\n// FILE: Platform.kt\n")
+        .unwrap();
+    let platform = platform.replace("OPTIONAL_JVM_INLINE_ANNOTATION", "@JvmInline");
+    for feature_enabled in [false, true] {
+        let compiled = compile_sources(common, &platform, |common, platform| {
+            let mut arguments = common_and_jvm(common, platform);
+            if feature_enabled {
+                arguments
+                    .push("-XXLanguage:+AllowExpectValueClassesWithNoPrimaryConstructor".into());
+            }
+            arguments
+        });
+        if feature_enabled {
+            assert_eq!(compiled.kotlinc.0, 0, "{}", compiled.kotlinc.1);
+            assert!(!compiled.kotlinc.2.is_empty());
+            assert_eq!(compiled.krusty.0, 0, "{}", compiled.krusty.1);
+            assert_eq!(compiled.krusty.2, compiled.kotlinc.2);
+        } else {
+            assert_eq!(compiled.kotlinc.0, 1, "{}", compiled.kotlinc.1);
+            assert!(compiled
+                .kotlinc
+                .1
+                .contains("primary constructor is required for value classes."));
+            assert_eq!(compiled.krusty, compiled.kotlinc);
+        }
+    }
+}
+
 fn files(dir: &Path) -> Vec<(String, Vec<u8>)> {
     let mut found = Vec::new();
     let mut pending = vec![dir.to_path_buf()];
@@ -53,12 +87,26 @@ fn compile_sources(
     second_source: &str,
     fragment_arguments: impl Fn(&str, &str) -> Vec<String>,
 ) -> Compiled {
+    compile_sources_with_java(first_source, second_source, None, fragment_arguments)
+}
+
+fn compile_sources_with_java(
+    first_source: &str,
+    second_source: &str,
+    java_source: Option<(&str, &str)>,
+    fragment_arguments: impl Fn(&str, &str) -> Vec<String>,
+) -> Compiled {
     let work = common::scratch_dir().expect("allocate a scratch directory");
     let path = |name: &str| -> PathBuf { work.join(name) };
     let text = |path: &Path| path.to_string_lossy().into_owned();
     std::fs::write(path("First.kt"), first_source).expect("write the first source");
     std::fs::write(path("Second.kt"), second_source).expect("write the second source");
     let (first, second) = (text(&path("First.kt")), text(&path("Second.kt")));
+    let java = java_source.map(|(name, source)| {
+        let source_path = path(name);
+        std::fs::write(&source_path, source).expect("write the Java source");
+        text(&source_path)
+    });
     let arguments = |output: &str| {
         let mut arguments = vec![
             first.clone(),
@@ -67,6 +115,7 @@ fn compile_sources(
             text(&path(output)),
         ];
         arguments.extend(fragment_arguments(&first, &second));
+        arguments.extend(java.iter().cloned());
         arguments
     };
     let (code, stderr) =
@@ -200,6 +249,119 @@ fn common_and_jvm(first: &str, second: &str) -> Vec<String> {
     ]
 }
 
+#[test]
+fn actual_annotation_typealiases_compare_their_declared_defaults() {
+    let common = "package p\nexpect annotation class Defaulted(val count: Int = 42, val label: String = \"OK\")\n@Defaulted fun useDefault() {}\n";
+    let platform = "package p\nactual typealias Defaulted = JavaDefaulted\n";
+    for (count, expected_exit) in [(42, 0), (239, 1)] {
+        let java = format!(
+            "package p; public @interface JavaDefaulted {{ int count() default {count}; String label() default \"OK\"; }}"
+        );
+        let compiled = compile_sources_with_java(
+            common,
+            platform,
+            Some(("JavaDefaulted.java", &java)),
+            |first, second| {
+                let mut arguments = common_and_jvm(first, second);
+                arguments.extend([
+                    "-nowarn".to_string(),
+                    "-Xrender-internal-diagnostic-names".to_string(),
+                ]);
+                arguments
+            },
+        );
+        assert_eq!(compiled.kotlinc.0, expected_exit, "{}", compiled.kotlinc.1);
+        assert_eq!(compiled.krusty, compiled.kotlinc);
+    }
+}
+
+#[test]
+fn actual_java_annotation_defaults_compare_the_class_of_nested_arrays() {
+    let common = "package p\nexpect annotation class Defaulted(val type: kotlin.reflect.KClass<*> = Array<Array<Array<Int>>>::class)\n@Defaulted fun useDefault() {}\n";
+    let platform = "package p\nactual typealias Defaulted = JavaDefaulted\n";
+    let java = "package p; public @interface JavaDefaulted { Class<?> type() default Integer[][][].class; }";
+    let compiled = compile_sources_with_java(
+        common,
+        platform,
+        Some(("JavaDefaulted.java", java)),
+        |first, second| {
+            let mut arguments = common_and_jvm(first, second);
+            arguments.extend([
+                "-nowarn".to_string(),
+                "-Xrender-internal-diagnostic-names".to_string(),
+            ]);
+            arguments
+        },
+    );
+    assert_eq!(compiled.kotlinc.0, 0, "{}", compiled.kotlinc.1);
+    assert_eq!(compiled.krusty, compiled.kotlinc);
+
+    let compiled = compile_classpath_annotation_default(common, platform, java);
+    assert_eq!(compiled.kotlinc.0, 0, "{}", compiled.kotlinc.1);
+    assert_eq!(compiled.krusty, compiled.kotlinc);
+}
+
+#[test]
+fn actual_java_annotation_defaults_keep_unsigned_class_tokens_distinct() {
+    let platform = "package p\nactual typealias Defaulted = JavaDefaulted\n";
+    for (kotlin_class, java_class) in [("UInt", "int"), ("UIntArray", "int[]")] {
+        let common = format!(
+            "package p\nexpect annotation class Defaulted(val type: kotlin.reflect.KClass<*> = {kotlin_class}::class)\n@Defaulted fun useDefault() {{}}\n"
+        );
+        let java = format!(
+            "package p; public @interface JavaDefaulted {{ Class<?> type() default {java_class}.class; }}"
+        );
+        let compiled = compile_classpath_annotation_default(&common, platform, &java);
+        let (reference_exit, reference_stderr, _) = &compiled.kotlinc;
+        assert_eq!(*reference_exit, 1, "{reference_stderr}");
+        assert_eq!(
+            common::compiler_errors(reference_stderr),
+            [common::CompilerError {
+                file: "Second.kt".to_string(),
+                line: 2,
+                column: 1,
+                message: "[ACTUAL_ANNOTATION_CONFLICTING_DEFAULT_ARGUMENT_VALUE] Parameter 'type' has conflicting values in 'expect' and 'actual' annotations.".to_string(),
+            }],
+        );
+        assert_eq!(compiled.krusty, compiled.kotlinc);
+    }
+}
+
+#[test]
+fn java_collection_annotation_defaults_keep_the_kotlin_classifier() {
+    let platform = "package p\nactual typealias Defaulted = JavaDefaulted\n";
+    let java = "package p; public @interface JavaDefaulted { Class<?> type() default java.util.List.class; }";
+    for (class, expected_exit) in [("MutableList", 0), ("List", 1)] {
+        let common = format!(
+            "package p\nexpect annotation class Defaulted(val type: kotlin.reflect.KClass<*> = {class}::class)\n@Defaulted fun useDefault() {{}}\n"
+        );
+        let compiled = compile_classpath_annotation_default(&common, platform, java);
+        assert_eq!(compiled.kotlinc.0, expected_exit, "{}", compiled.kotlinc.1);
+        assert_eq!(compiled.krusty, compiled.kotlinc);
+    }
+}
+
+fn compile_classpath_annotation_default(
+    common_source: &str,
+    platform_source: &str,
+    java_source: &str,
+) -> Compiled {
+    let (library, _) = common::javac_compile(
+        &[("JavaDefaulted.java".to_string(), java_source.to_string())],
+        &[],
+    )
+    .expect("javac compiles the Java annotation");
+    let arguments = common_and_jvm_over(library.to_string_lossy().into_owned());
+    compile_sources(common_source, platform_source, |first, second| {
+        let mut arguments = arguments(first, second);
+        arguments.extend([
+            "-nowarn".to_string(),
+            "-Xrender-internal-diagnostic-names".to_string(),
+        ]);
+        arguments
+    })
+}
+
 /// A common fragment the platform fragment refines compiles into the platform's output.
 #[test]
 fn a_refined_common_fragment_compiles_as_kotlinc_does() {
@@ -253,6 +415,60 @@ fn an_actual_in_the_platform_fragment_compiles_as_kotlinc_does() {
         ]
     );
     assert_eq!(compiled.krusty, compiled.kotlinc);
+}
+
+#[test]
+fn aliases_inherit_the_restrictions_of_their_resolved_annotation() {
+    let source = "package p\ntypealias Direct = kotlin.Deprecated\ntypealias Chain = Direct\ntypealias JvmOnly = kotlin.jvm.JvmName\ntypealias Ordinary = kotlin.Suppress\n";
+    for (language, severity, exit) in [("2.3", "WARNING", 0), ("2.4", "ERROR", 1)] {
+        let compiled = compile_sources(source, "package other\n", |_, _| {
+            vec![
+                "-language-version".to_string(),
+                language.to_string(),
+                "-Xrender-internal-diagnostic-names".to_string(),
+            ]
+        });
+        assert_eq!(compiled.kotlinc.0, exit, "{}", compiled.kotlinc.1);
+        assert_eq!(
+            compiled
+                .kotlinc
+                .1
+                .matches(&format!(
+                    "[TYPEALIAS_EXPANDS_TO_COMPILER_REQUIRED_ANNOTATION_{severity}]"
+                ))
+                .count(),
+            3,
+            "{}",
+            compiled.kotlinc.1,
+        );
+        assert_eq!(compiled.krusty, compiled.kotlinc);
+    }
+}
+
+#[test]
+fn a_typealias_suppresses_its_own_compiler_required_annotation_warning() {
+    let source = r#"package p
+@Suppress("TYPEALIAS_EXPANDS_TO_COMPILER_REQUIRED_ANNOTATION_WARNING")
+typealias Suppressed = kotlin.Deprecated
+typealias Visible = kotlin.Deprecated
+"#;
+    let compiled = compile_sources(source, "package other\n", |_, _| {
+        vec![
+            "-language-version".into(),
+            "2.3".into(),
+            "-Xrender-internal-diagnostic-names".into(),
+        ]
+    });
+    let (exit, diagnostics, _) = compiled.kotlinc;
+    assert_eq!(exit, 0, "{diagnostics}");
+    assert_eq!(
+        diagnostics
+            .matches("[TYPEALIAS_EXPANDS_TO_COMPILER_REQUIRED_ANNOTATION_WARNING]")
+            .count(),
+        1,
+        "{diagnostics}",
+    );
+    assert_eq!((compiled.krusty.0, compiled.krusty.1), (exit, diagnostics));
 }
 
 #[test]
@@ -1062,6 +1278,38 @@ fn a_context_property_expect_has_no_default_accessor_storage() {
 }
 
 #[test]
+fn annotation_applications_report_deprecation_in_the_using_scope() {
+    let annotated = "package p\n@Old fun tagged() {}\n@Suppress(\"DEPRECATION_ERROR\")\n@Old fun suppressed() {}\n";
+    let declarations = "package p\n@Deprecated(\"use replacement\", level = DeprecationLevel.ERROR)\nannotation class Old\n";
+    let compiled = compile_sources(annotated, declarations, |_, _| {
+        vec!["-Xrender-internal-diagnostic-names".to_string()]
+    });
+    assert_eq!(compiled.kotlinc.0, 1, "{}", compiled.kotlinc.1);
+    assert_eq!(compiled.kotlinc.1.matches("[DEPRECATION_ERROR]").count(), 1);
+    assert_eq!(compiled.krusty, compiled.kotlinc);
+}
+
+#[test]
+fn file_suppression_applies_to_the_file_annotation_and_declaration_uses() {
+    let source = r#"@file:Old
+@file:Suppress("DEPRECATION_ERROR")
+package p
+@Old fun tagged() {}
+"#;
+    let declarations = r#"package p
+@Target(AnnotationTarget.FILE, AnnotationTarget.FUNCTION)
+@Deprecated("use replacement", level = DeprecationLevel.ERROR)
+annotation class Old
+"#;
+    let compiled = compile_sources(source, declarations, |_, _| {
+        vec!["-Xrender-internal-diagnostic-names".to_string()]
+    });
+    assert_eq!(compiled.kotlinc.0, 0, "{}", compiled.kotlinc.1);
+    assert_eq!(compiled.krusty.0, 0, "{}", compiled.krusty.1);
+    assert_eq!(compiled.krusty.1, compiled.kotlinc.1);
+}
+
+#[test]
 fn a_common_subclass_cannot_name_an_actual_only_nested_class() {
     let compiled = compile_sources(
         "package p\nexpect open class A()\nclass C : A() { fun leaked(): PlatformOnly? = null }\n",
@@ -1082,4 +1330,24 @@ fn a_common_subclass_cannot_name_an_actual_only_nested_class() {
         ),
     );
     assert_eq!(compiled.krusty, compiled.kotlinc);
+}
+
+#[test]
+fn common_reads_of_alias_actualized_expect_properties_match_kotlinc() {
+    let source = include_str!("box_regressions/multimodule/actualizedExpectPropertyReads.kt");
+    let modules =
+        krusty::conformance::split_modules(source).expect("the fixture declares its fragments");
+    let [common, platform] = modules.as_slice() else {
+        panic!("the fixture has one common and one platform fragment");
+    };
+    let compiled = compile_sources(&common.files[0].1, &platform.files[0].1, |first, second| {
+        let mut arguments = common_and_jvm(first, second);
+        arguments.push("-Xexpect-actual-classes".into());
+        arguments
+    });
+    assert_eq!(compiled.kotlinc.0, 0, "kotlinc: {}", compiled.kotlinc.1);
+    assert_eq!(
+        (compiled.krusty.0, &compiled.krusty.2),
+        (compiled.kotlinc.0, &compiled.kotlinc.2)
+    );
 }

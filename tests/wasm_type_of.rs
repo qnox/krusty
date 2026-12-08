@@ -86,3 +86,84 @@ fn a_class_token_is_a_kclass_to_an_erased_test() {
         .expect("kotlinc must run the KClass type-check fixture");
     super::expect_wasm_box(source, "kClassTypeChecks");
 }
+
+#[test]
+fn type_of_with_recursive_bounds_declines_on_both_hosts() {
+    use krusty::compilation_target::CompilationTarget;
+
+    // Enable the common frontend's recursive-type support to exercise the Wasm backend rejection.
+    const FEATURE: &str = "JvmSupportRecursiveTypeOf";
+    let reference_options = [format!("-XXLanguage:+{FEATURE}")];
+    for (stem, declaration, arguments) in [
+        ("directBound", "<T : Comparable<T>>", "<Int>"),
+        ("reachableBound", "<T : U, U : Comparable<U>>", "<Int, Int>"),
+    ] {
+        let source = format!(
+            "// LANGUAGE: +{FEATURE}\n\
+             import kotlin.reflect.typeOf\n\
+             fun {declaration} describe(): String = typeOf<List<T>>().toString()\n\
+             fun box(): String = describe{arguments}()\n"
+        );
+        for (target, reference_target) in [
+            (WasmTarget::Js, CompilationTarget::WasmJs),
+            (WasmTarget::Wasi, CompilationTarget::WasmWasi),
+        ] {
+            let lane = WasmLane { target };
+            assert!(focused_wasm_lane_available(&lane, stem));
+            let work = crate::common::scratch_dir().expect("Wasm reference directory");
+            let name = format!("{stem}.kt");
+            let path = work.join(&name);
+            std::fs::write(&path, format!("{source}fun main() {{ print(box()) }}\n"))
+                .expect("write Wasm reference program");
+            let error = crate::reference_wasm_program::run_wasm_reference_program_with(
+                reference_target,
+                &work,
+                &[path],
+                &reference_options,
+            )
+            .expect("the exact Kotlin/Wasm compiler is provisioned")
+            .expect_err("kotlinc was expected to reject the recursive bounds");
+            // Keep the entire diagnostic and its cause. The Java frames and the temporary
+            // checkout path vary between live invocations and recorded reference runs.
+            let filename = format!("{name}:");
+            let diagnostic = error
+                .trim_end()
+                .lines()
+                .filter(|line| !line.starts_with('\t'))
+                .map(|line| match line.rsplit_once('/') {
+                    Some((_, file)) if file.starts_with(&filename) => file,
+                    _ => line,
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            let expected = format!(
+                concat!(
+                    "reference program: exception: org.jetbrains.kotlin.backend.common.",
+                    "CompilationException: Back-end: Please report this problem https://kotl.in/issue\n",
+                    "{name}:3:1\n",
+                    "Problem with `fun {declaration} describe(): String {{\n",
+                    "  return typeOf<List<T>>() /*as Any */.toString()\n",
+                    "}}\n\n`\n",
+                    "Details: Internal error in body lowering: {cause}\n",
+                    "Caused by: {cause}"
+                ),
+                name = name,
+                declaration = declaration,
+                cause = concat!(
+                    "kotlin.NotImplementedError: An operation is not implemented: ",
+                    "Non-reified type parameters with recursive bounds are not supported yet"
+                ),
+            );
+            assert_eq!(diagnostic, expected, "{reference_target:?} {stem}");
+
+            assert_eq!(
+                lane.compile_and_run(&work, stem, &[(name, source.clone())], &source),
+                Outcome::Declined(
+                    "a `typeOf` of a type parameter with recursive bounds: `T`".into()
+                ),
+                "{target:?} {stem}"
+            );
+            std::fs::remove_dir_all(&work).expect("remove Wasm reference directory");
+        }
+    }
+}

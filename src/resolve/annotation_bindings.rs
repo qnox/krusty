@@ -24,6 +24,24 @@ impl ClassNames {
 }
 
 impl Checker<'_> {
+    /// Whether this use was written through a declaration-level type alias. An imported name
+    /// for the annotation still binds directly to the classifier.
+    pub(super) fn annotation_uses_type_alias(
+        &self,
+        scope: &CheckerScope<'_>,
+        annotation: &AnnotationRef,
+    ) -> bool {
+        if self.fragment.publishes_annotation_metadata() {
+            return self
+                .bound_annotation_identities
+                .get(&(annotation.span.lo, annotation.span.hi))
+                .is_some_and(|binding| binding.alias.is_some());
+        }
+        self.select_type_classifier_binding(scope, &annotation.name)
+            .2
+            .is_some()
+    }
+
     pub(super) fn bound_annotation_owner(
         &mut self,
         scope: &CheckerScope<'_>,

@@ -2,10 +2,16 @@
 //! enum, or `Boolean` subject, and the diagnostic naming them.
 
 use super::for_loop_iteration::RuntimeFunction;
+use super::receiver_flow::ReceiverNarrowing;
 use super::scope::FlowExclusion;
-use super::{Checker, CheckerScope, ExprLowering};
+use super::{
+    conditional_branch, control_flow_join, Checker, CheckerScope, CompletedFlow, ExprLowering,
+    NarrowPath, ScopeKind, Wanted,
+};
 use crate::ast::{Expr, ExprId, WhenArm};
+use crate::diag::{names, Span};
 use crate::fx_hash::HashSet;
+use crate::kotlin_version::KotlinVersion;
 use crate::types::{wk, Ty, TyKind, TypeName};
 
 /// The `when`s the checker proved exhaustive, by an `else` or by covering their subject, and the
@@ -28,6 +34,300 @@ impl ExhaustiveWhens {
 }
 
 impl Checker<'_> {
+    pub(super) fn expr_inner_when(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        e: ExprId,
+        branch_wanted: Wanted,
+        subject: Option<ExprId>,
+        arms: Vec<WhenArm>,
+        keyword_span: Span,
+    ) -> Ty {
+        let Wanted {
+            expected,
+            value_required,
+        } = branch_wanted;
+        let t = {
+            let subj_ty = subject.map(|s| self.expr(scope, s));
+            let platform_subject = self.nullable_platform_when_subject(scope, subject.zip(subj_ty));
+            struct ArmResult {
+                body: ExprId,
+                ty: Ty,
+                fallthrough_casts: Vec<(NarrowPath, Ty)>,
+                fallthrough_declined: Vec<(String, Ty)>,
+                arm_casts: Vec<(NarrowPath, Ty)>,
+                arm_declined: Vec<(String, Ty)>,
+                this_narrow: Option<ReceiverNarrowing>,
+            }
+            let mut arm_results = Vec::with_capacity(arms.len());
+            let has_else = arms.iter().any(|arm| arm.conditions.is_empty());
+            // A `when` may have at most one `else` branch (kotlinc rejects a second one).
+            if arms.iter().filter(|a| a.conditions.is_empty()).count() > 1 {
+                self.diags.error(
+                    self.span(e),
+                    "'when' expression must contain at most one 'else' branch".to_string(),
+                );
+            }
+            // A later subjectless arm runs only when every earlier arm's conditions were false.
+            // Carry those false-branch facts into its conditions and body. Arms are alternative
+            // edges, so each one is checked from the `when`'s entry facts; a write in an earlier
+            // arm must not leak into a later arm.
+            let entry = scope.flow_snapshot();
+            let locals = self.stable_local_vars(scope);
+            let declared = locals
+                .iter()
+                .map(|local| local.declared)
+                .collect::<Vec<_>>();
+            let entry_reads = self.local_edge_reads(scope, &locals, &declared);
+            let entry_intersections = self.local_edge_intersections(scope, &locals);
+            let mut arm_exits = Vec::with_capacity(arms.len());
+            let mut fallthrough_casts: Vec<(NarrowPath, Ty)> = Vec::new();
+            let mut fallthrough_declined: Vec<(String, Ty)> = Vec::new();
+            let mut completing_flows = Vec::new();
+            for arm in &arms {
+                let incoming_fallthrough_casts = fallthrough_casts.clone();
+                let incoming_fallthrough_declined = fallthrough_declined.clone();
+                // Keep accumulated false-branch facts in the arm's child scope. Subject-form
+                // equality conditions need this too: after a `null` arm fails, a stable nullable
+                // subject is non-null in every later condition and in `else`.
+                let arm_scope = scope.child(ScopeKind::Block);
+                self.apply_narrowings(&arm_scope, &fallthrough_casts, &fallthrough_declined, false);
+                let cond_scope = &arm_scope;
+                for &condition in &arm.conditions {
+                    let cnd = condition.expression();
+                    // Subject predicates (`is`, `in`, and their negations) are complete Boolean
+                    // tests, not values to compare with the subject through `==`.
+                    let is_predicate = condition.is_predicate();
+                    let ct = match (subj_ty, is_predicate) {
+                        (Some(subject), false) => self.expr_expected(cond_scope, cnd, subject),
+                        _ => self.expr(cond_scope, cnd),
+                    };
+                    self.record_when_condition_subject_plan(
+                        cond_scope, cnd, subject, subj_ty, condition, ct,
+                    );
+                    match subj_ty {
+                        // A type-test arm (`is T`) compares by `instanceof`, not `==` — no
+                        // comparability constraint (it already validated its own operand/target).
+                        Some(_) if is_predicate => {}
+                        // subject form: condition must be comparable to the subject.
+                        // `null` is always a valid condition (the branch simply never matches
+                        // for non-nullable subjects; it may match for nullable ones).
+                        Some(st)
+                            if ct != Ty::Null
+                                && st != Ty::Error
+                                && ct != Ty::Error
+                                && !self.when_values_comparable(st, ct) =>
+                        {
+                            self.diags.error(
+                                self.span(cnd),
+                                format!(
+                                    "when condition type '{}' is not comparable to subject '{}'",
+                                    ct.source_name(),
+                                    st.source_name()
+                                ),
+                            );
+                        }
+                        // subjectless form: condition must be Boolean
+                        None => self.expect_assignable(
+                            Ty::Boolean,
+                            ct,
+                            self.span(cnd),
+                            "when condition",
+                        ),
+                        _ => {}
+                    }
+                }
+                // Accumulate this arm's false-branch facts for every later arm. Conditions joined
+                // by commas are alternatives, so reaching the next arm means each one was false.
+                if arm.guard.is_none() {
+                    let (mut casts, mut declined) =
+                        self.when_fallthrough_narrowings(cond_scope, subject, &arm.conditions);
+                    fallthrough_casts.append(&mut casts);
+                    fallthrough_declined.append(&mut declined);
+                }
+                // A single condition establishes its true-branch facts in the arm body. Conditions
+                // separated by commas are alternatives: only what every one of them proves holds.
+                let (mut arm_casts, mut arm_declined) = match arm.conditions.as_slice() {
+                    [condition] => {
+                        self.when_condition_narrowings(cond_scope, subject, *condition, true)
+                    }
+                    conditions => self.when_alternative_narrowings(cond_scope, subject, conditions),
+                };
+                // `when (this) { is B -> … }` narrows the implicit receiver to `B` in that arm's
+                // body (the `when`-subject analog of `if (this is B)`).
+                let arm_this_narrow = match arm.conditions.as_slice() {
+                    [condition] => {
+                        self.this_is_narrowing(cond_scope, condition.expression(), false)
+                    }
+                    _ => None,
+                };
+                let (bt, arm_this_narrow) = {
+                    let scope = &arm_scope;
+                    self.apply_narrowings(scope, &arm_casts, &arm_declined, false);
+                    self.with_this_narrow(arm_this_narrow, |c| {
+                        let mut this_narrow = arm_this_narrow;
+                        if let Some(guard) = arm.guard {
+                            let mut guarded = c.checked_when_guard(scope, guard);
+                            arm_casts.append(&mut guarded.casts);
+                            arm_declined.append(&mut guarded.declined);
+                            this_narrow = guarded.this_narrow.or(this_narrow);
+                        }
+                        let body = c.with_this_narrow(this_narrow, |c| {
+                            c.joined_branch_result(scope, arm.body, branch_wanted, has_else)
+                        });
+                        (body, this_narrow)
+                    })
+                };
+                if self.completed_normally(arm.body) {
+                    completing_flows.push(CompletedFlow::capture(self, &arm_scope));
+                }
+                arm_results.push(ArmResult {
+                    body: arm.body,
+                    ty: bt,
+                    fallthrough_casts: incoming_fallthrough_casts,
+                    fallthrough_declined: incoming_fallthrough_declined,
+                    arm_casts,
+                    arm_declined,
+                    this_narrow: arm_this_narrow,
+                });
+                let reads = self.local_edge_reads(&arm_scope, &locals, &entry_reads);
+                let intersections = self.local_edge_intersections(&arm_scope, &locals);
+                arm_exits.push(self.take_local_flow_exit(
+                    scope,
+                    &entry,
+                    reads,
+                    intersections,
+                    self.normal_completion(arm.body),
+                ));
+            }
+            // Recheck a symbolic generic call against the other arms; conditions and guards stay fixed.
+            let fixed = self.expectation_fixes_branches(scope, e, expected);
+            if arm_results.len() >= 2 {
+                for i in 0..arm_results.len() {
+                    let branches = arm_results
+                        .iter()
+                        .map(|record| (record.body, record.ty))
+                        .collect::<Vec<_>>();
+                    let Some(sibling) = self.conditional_sibling_evidence(&branches, i) else {
+                        continue;
+                    };
+                    let record = &arm_results[i];
+                    let body = record.body;
+                    let current = record.ty;
+                    let fallthrough_casts = record.fallthrough_casts.clone();
+                    let fallthrough_declined = record.fallthrough_declined.clone();
+                    let arm_casts = record.arm_casts.clone();
+                    let arm_declined = record.arm_declined.clone();
+                    let this_narrow = record.this_narrow;
+                    let mut replaced_exit = None;
+                    let rebound =
+                        self.rebind_conditional_branch(body, sibling, current, fixed, |c, exp| {
+                            let (ty, reads, intersections, completes) = {
+                                let arm_scope = scope.child(ScopeKind::Block);
+                                c.apply_narrowings(
+                                    &arm_scope,
+                                    &fallthrough_casts,
+                                    &fallthrough_declined,
+                                    false,
+                                );
+                                c.apply_narrowings(&arm_scope, &arm_casts, &arm_declined, false);
+                                let ty = c.with_this_narrow(this_narrow, |c2| {
+                                    c2.expr_result(&arm_scope, body, Some(exp), value_required)
+                                });
+                                let reads = c.local_edge_reads(&arm_scope, &locals, &entry_reads);
+                                let intersections = c.local_edge_intersections(&arm_scope, &locals);
+                                (ty, reads, intersections, c.normal_completion(body))
+                            };
+                            replaced_exit = Some(c.take_local_flow_exit(
+                                scope,
+                                &entry,
+                                reads,
+                                intersections,
+                                completes,
+                            ));
+                            ty
+                        });
+                    arm_results[i].ty = rebound;
+                    if let Some(exit) = replaced_exit {
+                        arm_exits[i] = exit;
+                    }
+                }
+            }
+            let result = conditional_branch::join_results(
+                self,
+                scope,
+                expected,
+                arm_results.iter().map(|record| (record.ty, record.body)),
+            );
+            self.complete_conditional_branches(
+                scope,
+                e,
+                expected,
+                result.unwrap_or(Ty::Unit),
+                arm_results.iter().map(|record| (record.body, record.ty)),
+            );
+            let missing = if has_else {
+                None
+            } else {
+                self.when_missing_branches(scope, subject, subj_ty, &arms)
+            };
+            let exhaustive =
+                has_else || missing.as_ref().is_some_and(|branches| branches.is_empty());
+            if !exhaustive {
+                arm_exits.push(control_flow_join::LocalFlowExit {
+                    completes: true,
+                    parent_flow: entry.clone(),
+                    reads: entry_reads.clone(),
+                    intersections: entry_intersections.clone(),
+                });
+            }
+            self.publish_joined_local_flow(scope, &locals, &entry_reads, &arm_exits);
+            if exhaustive {
+                CompletedFlow::publish_common(self, scope, &completing_flows);
+            }
+            let result_ty = if exhaustive {
+                self.record_exhaustive_when(e, has_else, subject.is_some());
+                if !has_else {
+                    self.warn_platform_when_without_null(keyword_span, platform_subject, &arms);
+                }
+                result.unwrap_or(Ty::Unit)
+            } else if value_required {
+                let span = self.span(e);
+                self.diags.error_with_editor_span(
+                    span,
+                    keyword_span,
+                    Self::non_exhaustive_when_message(missing),
+                );
+                Ty::Error
+            } else {
+                Ty::Unit
+            };
+            if exhaustive {
+                self.record_flexible_join(
+                    e,
+                    arm_results.iter().map(|record| record.body),
+                    result_ty,
+                    false,
+                );
+                self.publish_conditional_intersection(
+                    e,
+                    arm_results.iter().map(|record| (record.body, record.ty)),
+                    result_ty,
+                );
+            } else {
+                self.record_flexible_join(e, std::iter::empty(), result_ty, false);
+                self.inferred_expression_intersections.remove(&e);
+            }
+            result_ty
+        };
+        if t != Ty::Error {
+            if let Some(function) = expected.filter(|ty| ty.is_fun()) {
+                self.callable_reference_types.insert(e, function);
+            }
+        }
+        self.set(e, t)
+    }
+
     /// Record that the checker proved `when` exhaustive. Without an `else`, a subject `when` under
     /// `+NoWhenBranchMatchedExceptionWithMessage` fails by passing its subject to
     /// `kotlin.internal.throwNoWhenBranchMatchedException`, which this selects from the provider's
@@ -52,6 +352,67 @@ impl Checker<'_> {
                 .filter(|function| function.result == Ty::Nothing);
         }
         self.exhaustive_whens.failing_with_subject.insert(when);
+    }
+
+    /// The entry-flow type and stable exclusions can prove a platform subject non-null even
+    /// when its selected value retains its flexible JVM representation.
+    pub(super) fn nullable_platform_when_subject(
+        &self,
+        scope: &CheckerScope<'_>,
+        subject: Option<(ExprId, Ty)>,
+    ) -> Option<Ty> {
+        if self.file.language.reference.release() < KotlinVersion::V2_5_0 {
+            return None;
+        }
+        let (expression, ty) = subject.filter(|(_, ty)| ty.is_platform_nullable())?;
+        let non_null = self.expr_access_path(expression).is_some_and(|path| {
+            self.lookup_flow_exclusions(scope, &path)
+                .contains(&FlowExclusion::Null)
+                || self
+                    .lookup_path_narrowing(scope, &path)
+                    .is_some_and(|narrowed| !narrowed.upper_bound_admits_null())
+        });
+        (!non_null).then_some(ty)
+    }
+
+    /// An exhaustive platform subject still needs a branch that can accept Java nulls.
+    pub(super) fn warn_platform_when_without_null(
+        &mut self,
+        keyword_span: Span,
+        subject: Option<Ty>,
+        arms: &[WhenArm],
+    ) {
+        let Some(subject) = subject else {
+            return;
+        };
+        let handles_null = arms
+            .iter()
+            .filter(|arm| arm.guard.is_none())
+            .flat_map(|arm| &arm.conditions)
+            .any(|condition| {
+                let expression = condition.expression();
+                match self.file.expr(expression) {
+                    Expr::Is {
+                        ty, negated: false, ..
+                    } if condition.is_predicate() => self
+                        .resolved_type_tys
+                        .get(&(ty.span.lo, ty.span.hi))
+                        .is_some_and(|ty| ty.admits_null()),
+                    _ if !condition.is_predicate() => self
+                        .expr_types
+                        .get(expression.0 as usize)
+                        .is_some_and(|ty| *ty == Ty::Null),
+                    _ => false,
+                }
+            });
+        if !handles_null {
+            let subject = self.diagnostic_type_name(subject, &[subject]);
+            self.diags.warning_named(
+                keyword_span,
+                names::WHEN_SUBJECT_CAN_BE_NULL_IN_JAVA,
+                format!("'when' subject of type '{subject}' can be null in Java, but null is not handled in any branch. Consider adding a 'null' branch."),
+            );
+        }
     }
 
     /// Every sealed descendant of `roots`, transitively (the roots themselves included). A sealed class

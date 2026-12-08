@@ -149,7 +149,7 @@ fn write_to_parcel(
     let body = ir.add_expr(IrExpr::Block { stmts, value: None });
     let function = class.write_to_parcel;
     ir.function_position_mut(function).decl_line = None;
-    ir.fn_debug_locals.insert(function);
+    ir.facts_mut(function).debug_locals = true;
     let (_, end) = class_lines(ir, class);
     if end != 0 {
         ir.function_position_mut(function).close_line = Some(end);

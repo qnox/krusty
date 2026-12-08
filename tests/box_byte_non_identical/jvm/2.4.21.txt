@@ -290,7 +290,6 @@ companionBlocksAndExtensions/constProperties.kt
 companionBlocksAndExtensions/inline_block.kt
 companionBlocksAndExtensions/innerClasses.kt
 companionBlocksAndExtensions/interfaces.kt
-companionBlocksAndExtensions/lateinit.kt
 companionBlocksAndExtensions/propertyDelegation_block.kt
 companionBlocksAndExtensions/typeAlias.kt
 compileKotlinAgainstKotlin/coroutinesBinary.kt
@@ -386,7 +385,6 @@ controlStructures/tryCatchInExpressions/tryInsideCatch.kt
 controlStructures/tryCatchInExpressions/tryInsideTry.kt
 controlflow/for_loops_array_nullable.kt
 controlflow/for_loops_call_order.kt
-controlflow/for_loops_coroutines.kt
 controlflow/for_loops_errors.kt
 controlflow/for_loops_let_with_nullable.kt
 controlflow/for_loops_types.kt
@@ -406,7 +404,6 @@ coroutines/controlFlow/breakFinally.kt
 coroutines/controlFlow/complexChainSuspend.kt
 coroutines/controlFlow/doWhileWithInline.kt
 coroutines/controlFlow/forWithStep.kt
-coroutines/controlFlow/kt22694_1_3.kt
 coroutines/controlFlow/labeledWhile.kt
 coroutines/controlFlow/multipleCatchBlocksSuspend.kt
 coroutines/controlFlow/returnFromFinally.kt
@@ -523,7 +520,6 @@ coroutines/inlineSuspendTypealias.kt
 coroutines/inlinedTryCatchFinally.kt
 coroutines/instanceOfContinuation.kt
 coroutines/intLikeVarSpilling/listThrowablePairInOneSlot.kt
-coroutines/intLikeVarSpilling/unusedCatchVar.kt
 coroutines/intrinsicSemantics/coroutineContext.kt
 coroutines/intrinsicSemantics/coroutineContextReceiver.kt
 coroutines/intrinsicSemantics/coroutineContextReceiverNotIntrinsic.kt
@@ -580,7 +576,6 @@ coroutines/suspendCoroutineFromStateMachine.kt
 coroutines/suspendDefaultImpl.kt
 coroutines/suspendFunctionAsCoroutine/dispatchResume.kt
 coroutines/suspendFunctionAsCoroutine/handleException.kt
-coroutines/suspendFunctionAsCoroutine/ifExpressionInsideCoroutine_1_3.kt
 coroutines/suspendFunctionAsCoroutine/inline.kt
 coroutines/suspendFunctionAsCoroutine/inlineTwoReceivers.kt
 coroutines/suspendFunctionAsCoroutine/superCallInterface.kt
@@ -813,7 +808,6 @@ finally/someStuff.kt
 finally/tryLoopTry.kt
 fir/contextSensitiveResolution/otherExpressionKindsPosition.kt
 fir/functionsDifferInTypeParameterBounds3.kt
-fir/kt68806.kt
 fir/localInvokeExtension.kt
 fir/nestedClassTypeParameterDeserialization.kt
 fp/remainderMixedIntFp.kt
@@ -910,7 +904,6 @@ inference/overrideGenericDefaultMethod.kt
 inference/pcla/callableReferenceAndCoercionToUnit.kt
 inference/pcla/callableReferencesProperCompletion.kt
 inference/pcla/issues/kt41164.kt
-inference/pcla/issues/kt42139.kt
 inference/pcla/issues/kt45083.kt
 inference/pcla/issues/kt48633.kt
 inference/pcla/issues/kt49160a.kt
@@ -930,7 +923,6 @@ inference/pcla/oneParameter/oneTypeVariable/oneTypeInfoOrigin/targetTypes/Generi
 inference/pcla/oneParameter/oneTypeVariable/oneTypeInfoOrigin/targetTypes/NullableNothing.kt
 inference/pcla/specialCallsWithLambdas.kt
 inference/pcla/substituteStubTypeIntoCR.kt
-inference/pcla/substitutelambdaExtensionReceiverType.kt
 inference/plusAssignInsideLambda.kt
 inference/safeCastWithElvis.kt
 inference/tryCatchAtAssignmentWithSmartCast.kt
@@ -1297,16 +1289,10 @@ multiplatform/k2/basic/expectActualOverloads.kt
 multiplatform/k2/basic/expectActualTypealias.kt
 multiplatform/k2/basic/expectActualTypealiasCoercion.kt
 multiplatform/k2/basic/extensionFunctionInDelegatedSam.kt
-multiplatform/k2/basic/intersectionOverrideInCommonModule.kt
-multiplatform/k2/basic/intersectionOverrideWithDefaultParameterInCommonModule.kt
 multiplatform/k2/basic/kt-56329.kt
-multiplatform/k2/basic/localIntersectionOverrideInCommonModule.kt
-multiplatform/k2/basic/localIntersectionOverrideWithDefaultParameterInCommonModule.kt
-multiplatform/k2/basic/localSubstitutionOverrideInCommonModule.kt
 multiplatform/k2/basic/nameBasedDestructuringFullForm.kt
 multiplatform/k2/basic/nameBasedDestructuringShortForm.kt
 multiplatform/k2/basic/removeExpectDeclarationsFromMetadata.kt
-multiplatform/k2/basic/substitutionOverrideInCommonModule.kt
 multiplatform/k2/complexMatchings/expectCtorlessFinalToActualUnit.kt
 multiplatform/k2/defaultArguments/constructor.kt
 multiplatform/k2/defaultArguments/delegatedExpectedInterface.kt
@@ -1323,18 +1309,13 @@ multiplatform/k2/defaultArguments/inheritedViaAnotherInterfaceIndirectly.kt
 multiplatform/k2/defaultArguments/inlineFunctionWithDefaultLambda.kt
 multiplatform/k2/defaultArguments/kt23239.kt
 multiplatform/k2/defaultArguments/kt23739.kt
-multiplatform/k2/defaultArguments/kt67488.kt
 multiplatform/k2/defaultArguments/nestedEnumEntryValue.kt
 multiplatform/k2/defaultArguments/parametersInArgumentValues.kt
 multiplatform/k2/defaultArguments/suspend.kt
 multiplatform/k2/defaultArguments/withTypeParameter.kt
 multiplatform/k2/delegation/delegationToExpectInterfaceWithOverride_noNewMembers.kt
-multiplatform/k2/hmpp/defaultImplsMultiInheritance.kt
-multiplatform/k2/hmpp/defaultImplsMultiInheritanceConflict.kt
-multiplatform/k2/hmpp/defaultImplsMultiInheritanceConflictDefaults.kt
 multiplatform/k2/hmpp/expectActualChainExtra3-3.kt
 multiplatform/k2/hmpp/expectRefinement.kt
-multiplatform/k2/hmpp/moveToDiagnostic/deprecationActualTypealias2-2.kt
 multiplatform/k2/kt59613.kt
 multiplatform/k2/kt66970.kt
 multiplatform/k2/mergedOverrides.kt
@@ -1425,7 +1406,6 @@ properties/classPrivateArtificialFieldInsideNested.kt
 properties/companionFieldInsideLambda.kt
 properties/companionPrivateField.kt
 properties/companionPrivateFieldInsideLambda.kt
-properties/complexPropertyInitializer.kt
 properties/const/intermoduleInlineConst.kt
 properties/kt1159.kt
 properties/kt2892.kt
@@ -1772,7 +1752,6 @@ regressions/multimodule/multimoduleExpectConstructorDefaultProvider.kt
 regressions/multimodule/multimoduleExpectDefaultProvider.kt
 regressions/multimodule/multimoduleExpectMemberDefaultProvider.kt
 regressions/multimodule/multimoduleFloatingBitReferences.kt
-regressions/multimodule/multimoduleLocalMemberExtensionExpectReceiver.kt
 regressions/multimodule/multimoduleOverriddenAnyMemberOnAliasActualizedBase.kt
 regressions/multimodule/multimoduleReifiedCallableOrigins.kt
 regressions/multimodule/sourceLibraryClassIdentity.kt
@@ -1794,7 +1773,6 @@ regressions/ordinaryAndSecondaryConstructorRoles.kt
 regressions/ordinaryClassCompanionBlockValueResult.kt
 regressions/overloadedExtensionReferenceArgument.kt
 regressions/primitiveArrayStorage.kt
-regressions/primitiveTypeTests.kt
 regressions/propertyInitializedByFunctionOfSameName.kt
 regressions/propertyReferenceIdentityAcrossModules.kt
 regressions/rangeEqualityThroughProgression.kt

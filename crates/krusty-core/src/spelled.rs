@@ -453,6 +453,17 @@ impl Spelled {
 }
 
 impl DeclaredSpellings {
+    /// Keep the expect identity in a common signature whose alias was already expanded.
+    pub fn record_actualized_aliases(&mut self, expects: &crate::fx_hash::HashSet<TypeName>) {
+        for spelled in std::iter::once(&mut self.receiver)
+            .chain(&mut self.params)
+            .chain(std::iter::once(&mut self.ret))
+        {
+            spelled.actualized_expect |=
+                spelled.alias.is_some_and(|alias| expects.contains(&alias));
+        }
+    }
+
     /// Whether the receiver, a value parameter or the result is an actualized expect class: a
     /// reader derives its descriptor from the expect class, so kotlinc records the physical one.
     pub fn names_actualized_expect(&self) -> bool {
