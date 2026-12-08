@@ -30688,14 +30688,11 @@ impl<'a> Checker<'a> {
                     Some(Ty::Error)
                 }
                 InheritedNestedClassifier::NotFound => {
-                    unresolved_segment = failed_segment;
-                    // Primitive/function aliases have no classifier facet, so no classifier was
-                    // selected above. Resolve that sole alias binding through the normal type path.
                     let source_alias = (!r.is_import())
                         .then(|| self.scoped_source_alias_identity(scope, &r.name))
                         .flatten();
                     selected_spelling.alias = source_alias;
-                    source_alias
+                    let applied = source_alias
                         .map(|identity| {
                             self.source_alias_application_ty(
                                 scope,
@@ -30705,12 +30702,9 @@ impl<'a> Checker<'a> {
                                 r.span,
                             )
                         })
-                        .or_else(|| self.scoped_source_alias_ty(scope, r))
-                        .map(|applied| {
-                            self.retain_selected_alias_application(r, &applied);
-                            conflicts = applied.conflicts;
-                            applied.ty
-                        })
+                        .or_else(|| self.scoped_source_alias_ty(scope, r));
+                    unresolved_segment = applied.is_none().then_some(failed_segment).flatten();
+                    applied.map(|applied| self.applied_alias_type(r, applied, &mut conflicts))
                 }
             }
         };

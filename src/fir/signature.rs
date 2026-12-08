@@ -1514,16 +1514,15 @@ pub struct ResolvedAppliedClassifier {
     pub depth: u32,
 }
 
-/// One source type-alias declaration after Pass-1 name/type resolution. The alias is declaration
-/// metadata rather than executable syntax: its expansion is pending-free, and its spelling sidecar
-/// exists only so a backend can serialize Kotlin's abbreviated type faithfully.
+/// One source type-alias declaration after Pass-1 resolution. Its expansion is a resolved type or
+/// the error its right-hand side already reported; the spelling sidecar is for metadata only.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ResolvedTypeAliasHeader {
     pub declaration: DeclarationId,
     pub identity: TypeName,
     pub declaration_name: Option<crate::types::ClassifierDeclarationName>,
     pub target: TypeName,
-    pub expansion: ResolvedTy,
+    pub expansion: ResolvedAliasExpansion,
     pub expansion_spelling: crate::spelling::Spelled,
 }
 
@@ -2324,7 +2323,7 @@ impl ResolvedModuleIndex {
         expansion: Ty,
         expansion_spelling: crate::spelling::Spelled,
     ) -> Result<(), UnpublishableType> {
-        let expansion = ResolvedTy::new(expansion)?;
+        let expansion = ResolvedAliasExpansion::from_type(expansion)?;
         assert!(
             self.type_aliases
                 .insert(
@@ -2341,7 +2340,7 @@ impl ResolvedModuleIndex {
                 .is_none(),
             "a stable type alias may publish only one semantic header"
         );
-        Ok(())
+        expansion.publication()
     }
 
     pub(super) fn publish_declarations(&mut self, declarations: DeclarationIds) {
