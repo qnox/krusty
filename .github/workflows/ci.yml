@@ -87,7 +87,7 @@ jobs:
   # runners. Fork PRs no longer run CI: only the queue's own branches do.
   build-tool-bins:
     needs: [route]
-    runs-on: ${{ fromJSON(needs.route.outputs.runs-on || '{}')['build-tool-bins'] || fromJSON('["self-hosted", "rust-4c-8gb"]') }}
+    runs-on: ubuntu-latest
     permissions:
       contents: read
       # The last step asks the runner controller where the jobs waiting for this one run.
@@ -126,6 +126,7 @@ jobs:
           RUSTC_WORKSPACE_WRAPPER: ${{ github.workspace }}/scripts/rustc-without-pipelining.sh
           KRUSTY_UNPIPELINED_CRATES: krusty
           RUST_MIN_STACK: 134217728
+          CARGO_BUILD_JOBS: 1
         run: |
           set -euo pipefail
           cargo test --profile gate -p krusty --lib resolve::tests::classpath_
