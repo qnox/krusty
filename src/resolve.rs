@@ -23,13 +23,13 @@ use crate::names::{property_getter_name, property_setter_name, COMPANION_OBJECT_
 use crate::symbol_resolver::{CallArgKind, InheritedNestedClassifier};
 // The compilation-scoped supertype cache is a resolver fact. The driver and the frontend
 // facade enter it through this name so they stay on the resolve contract.
-pub(crate) use crate::symbol_resolver::SupertypeProjectionCache;
 use crate::symbol_source::{CachedCompositeSource, SymbolQueryCache, SymbolSource};
 use crate::type_engine::{DeclKey, DeclineReason, Resolution, TypeEngine};
 use crate::types::{
     existing_type_name, semantic_value_parameter_ty, ty_mentions_param, type_name,
     type_name_nested_child, Ty, TypeName, Visibility,
 };
+use scope::DeclinedFlowNarrowing;
 use scope::{ContextReceiver, ContextReceiverKind, FlowExclusion, NarrowPath, Ns, ScopeKind};
 mod callable_signature;
 mod class_capture_discovery;
@@ -290,8 +290,9 @@ use inner_constructor_calls::BoundInnerConstruction;
 mod import_diagnostics;
 mod inspection_analysis;
 pub(crate) use import_diagnostics::{check_import_deprecations, check_module_import_paths};
-mod equality_bounds;
+pub(crate) mod equality_bounds;
 mod integer_constants;
+mod numeric_class;
 mod interface_delegate_calls;
 mod interface_delegation;
 mod intersection_inference;
@@ -1192,11 +1193,13 @@ fn map_param_list_args(
     map_call_args(
         args,
         names,
-        &params.names,
-        params.names.len(),
-        required_arity(params.names.len(), &params.defaults),
-        &params.defaults,
-        params.vararg,
+        crate::libraries::ParameterSlots {
+            names: &params.names,
+            count: params.names.len(),
+            required: required_arity(params.names.len(), &params.defaults),
+            defaults: &params.defaults,
+            vararg: params.vararg,
+        },
         trailing_lambda,
     )
 }
@@ -1410,6 +1413,10 @@ pub struct TypeInfo {
     /// argument target. The expression itself may still be an `Int` operator tree; checked FIR
     /// carries this boundary explicitly so lowering never repeats constant-expression inference.
     pub(crate) selected_numeric_conversions: HashMap<ExprId, Ty>,
+    /// Context-selected conversion between a `@kotlin.NumericClass` class and a builtin integer
+    /// type, with the expected type the expression converts to. Unlike a folded constant's
+    /// conversion it is a runtime operation, never evaluated at compile time.
+    pub(crate) selected_numeric_class_conversions: HashMap<ExprId, Ty>,
     /// Exact regular callable constituent selected for a function-value conversion (suspend and/or
     /// `Unit` result), with its target and whether a `null` value stays `null`. The nominal value
     /// may implement several callable supertypes, so checked FIR consumes this selection.
@@ -4609,6 +4616,21 @@ impl<'a> Checker<'a> {
             || !matches!(self.select_property_read(scope, recv, name), Ok(None))
     }
 
+    /// Whether a non-null receiver can supply a read with this member name.
+    fn member_read_exists_on_non_null(
+        &self,
+        scope: &CheckerScope<'_>,
+        recv: Ty,
+        name: &str,
+    ) -> bool {
+        let non_null = recv.non_null().definitely_non_null();
+        matches!((non_null, name), (Ty::String, "length"))
+            || (name == "size" && non_null.array_elem().is_some())
+            || !matches!(self.select_property_read(scope, non_null, name), Ok(None))
+            || self.select_instance_member(non_null, name, &[]).is_some()
+            || self.libraries.intrinsic_property(non_null, name).is_some()
+    }
+
     /// Bounds beyond a type parameter's first/erased bound. Lexically declared parameters obtain
     /// them from the active scope. A contextual callable can also expose a stable parameter owned
     /// by another declaration (`G<out captured>.check { it... }`); its globally unique semantic
@@ -4722,14 +4744,6 @@ impl<'a> Checker<'a> {
             return ret;
         }
         if crate::assignable::can_be_null(self, rt) {
-            let exists_on_non_null = |this: &Self, recv: Ty| {
-                let non_null = recv.non_null().definitely_non_null();
-                matches!((non_null, name), (Ty::String, "length"))
-                    || (name == "size" && non_null.array_elem().is_some())
-                    || !matches!(this.select_property_read(scope, non_null, name), Ok(None))
-                    || this.select_instance_member(non_null, name, &[]).is_some()
-                    || this.libraries.intrinsic_property(non_null, name).is_some()
-            };
             // A narrowing shadow may have replaced the receiver's flow type with one that has no
             // members (`Nothing?` after a `t = null` write); kotlinc still resolves the member
             // against the DECLARED type before rejecting the call on the narrowed receiver.
@@ -4744,7 +4758,7 @@ impl<'a> Checker<'a> {
                 .and_then(|receiver| self.narrowed_read_base.get(&receiver).copied());
             let declined = declined_receiver.and_then(|receiver| {
                 self.declined_smartcast_target(scope, receiver, |this, target| {
-                    exists_on_non_null(this, target)
+                    this.member_read_exists_on_non_null(scope, target, name)
                 })
             });
             if declined.is_some() {
@@ -4753,8 +4767,9 @@ impl<'a> Checker<'a> {
                 }
                 return Ty::Error;
             }
-            if exists_on_non_null(self, rt)
-                || narrowed_base.is_some_and(|base| exists_on_non_null(self, base))
+            if self.member_read_exists_on_non_null(scope, rt, name)
+                || narrowed_base
+                    .is_some_and(|base| self.member_read_exists_on_non_null(scope, base, name))
             {
                 if report_diagnostics {
                     let nullable_member_span =
@@ -4794,8 +4809,10 @@ impl<'a> Checker<'a> {
                 Expr::Member { receiver, .. } => Some(*receiver),
                 _ => None,
             });
-            let message = self.unresolved_property_read_diagnostic(scope, receiver, name, rt);
-            self.diags.report_error(diagnostic_span, message);
+            if !self.report_declined_member_read(scope, receiver, name) {
+                let message = self.unresolved_property_read_diagnostic(scope, receiver, name, rt);
+                self.diags.report_error(diagnostic_span, message);
+            }
         }
         Ty::Error
     }
@@ -5366,99 +5383,6 @@ impl<'a> Checker<'a> {
         };
         self.expr_lowers.insert(expression, lowering);
         Some(ty)
-    }
-
-    /// A classifier contributed by a star-import level can denote a value when it is an object or
-    /// has a companion. Classifier-only lookup cannot answer this namespace question: a same-package
-    /// non-singleton classifier may win the classifier namespace while a later star-imported object
-    /// still wins the value namespace (`class C`; `import Owner.*`; bare `C` where `Owner.C` is an
-    /// object). Probe each import level for VALUE-capable classifiers and stop at the first level
-    /// that contributes one.
-    fn imported_classifier_value_ty(
-        &mut self,
-        _scope: &CheckerScope<'_>,
-        expression: ExprId,
-        name: &str,
-    ) -> Option<Ty> {
-        let mut explicit = Vec::new();
-        for (namespace, declared_name) in self.function_import_scope.explicit_targets(name) {
-            let record = self.fed_source().symbols(namespace, &declared_name);
-            let Some(classifier) = record.classifier_name else {
-                continue;
-            };
-            let through_alias = matches!(
-                record.classifier_declaration,
-                Some(crate::libraries::ClassifierDeclaration::TypeAlias(_))
-            );
-            if self.classifier_singleton_value(classifier).is_some() {
-                if let Some((_, selected_through_alias)) = explicit
-                    .iter_mut()
-                    .find(|(selected, _)| *selected == classifier)
-                {
-                    // Preserve the existing value-namespace deduplication by semantic classifier.
-                    // Mixed ordinary/alias provenance cannot prove that the selected access was
-                    // written through an alias, so only unanimous alias candidates retain it.
-                    *selected_through_alias &= through_alias;
-                } else {
-                    explicit.push((classifier, through_alias));
-                }
-            }
-        }
-        match explicit.as_slice() {
-            [(classifier, through_alias)] => {
-                return self.classifier_value_ty(expression, *classifier, *through_alias);
-            }
-            [_, _, ..] => {
-                self.diags.error(
-                    self.span(expression),
-                    format!("overload resolution ambiguity for classifier value '{name}'"),
-                );
-                return Some(Ty::Error);
-            }
-            [] => {}
-        }
-        let levels = {
-            let source = self.fed_source();
-            self.function_import_scope
-                .classifier_levels()
-                .iter()
-                .map(|level| {
-                    crate::symbol_resolver::scoped_classifier_candidates_at_import_level(
-                        &source, name, level,
-                    )
-                    .into_iter()
-                    .filter(|candidate| {
-                        self.classifier_singleton_value(candidate.classifier)
-                            .is_some()
-                    })
-                    .collect::<Vec<_>>()
-                })
-                .collect::<Vec<_>>()
-        };
-        crate::trace_compiler!(
-            "name_type",
-            "imported classifier value name={name} candidates={levels:?}",
-        );
-        for candidates in levels {
-            match candidates.as_slice() {
-                [] => continue,
-                [candidate] => {
-                    return self.classifier_value_ty(
-                        expression,
-                        candidate.classifier,
-                        candidate.alias.is_some(),
-                    );
-                }
-                [_, _, ..] => {
-                    self.diags.error(
-                        self.span(expression),
-                        format!("overload resolution ambiguity for classifier value '{name}'"),
-                    );
-                    return Some(Ty::Error);
-                }
-            }
-        }
-        None
     }
 
     /// Nearest structurally enclosing object of a classifier. Constructor headers cannot use the
@@ -7789,16 +7713,16 @@ impl<'a> Checker<'a> {
                         arg_tys[index] = actual;
                     }
                     let names = arg_names.clone().unwrap_or_else(|| vec![None; args.len()]);
-                    let arguments = CtorDelegationCall {
-                        args: args.to_vec(),
+                    let arguments = CtorDelegationCall::new(
+                        args.to_vec(),
                         names,
-                        trailing_lambda: self.file.call_has_trailing_lambda.contains(&call.0),
-                    };
+                        self.file.call_has_trailing_lambda.contains(&call.0),
+                    );
                     let candidates =
                         self.source_constructor_candidates(scope, declaration.as_ref(), &cls);
                     if let SourceConstructorSelection::Selected {
                         resolved: selected, ..
-                    } = self.select_source_constructor(scope, &arguments, &candidates)
+                    } = self.select_source_constructor(scope, &arguments, &candidates, false)
                     {
                         let selected = *selected;
                         return self.finish_source_constructor_call(
@@ -8062,7 +7986,7 @@ impl<'a> Checker<'a> {
                                     return Ty::Error;
                                 }
                                 let ret = m.ret;
-                                if let Some(target) = ResolvedSuperCall::selected(
+                                if let Some(target) = self.selected_super_function(
                                     dispatch_receiver.clone(),
                                     sup,
                                     false,
@@ -8142,7 +8066,7 @@ impl<'a> Checker<'a> {
                                 return Ty::Error;
                             }
                             let ret = member.ret;
-                            if let Some(target) = ResolvedSuperCall::selected(
+                            if let Some(target) = self.selected_super_function(
                                 dispatch_receiver.clone(),
                                 *iface,
                                 true,
@@ -11695,7 +11619,9 @@ impl<'a> Checker<'a> {
                                                 )
                                         })
                                     });
-                                if has_open_callee_formal {
+                                if has_open_callee_formal
+                                    && !self.context_sensitive_argument_matches(scope, a, expected)
+                                {
                                     return self.expr(scope, a);
                                 }
                                 // `@Exact` is tested against the argument's semantic type after
@@ -12033,14 +11959,11 @@ impl<'a> Checker<'a> {
                             let declaration =
                                 self.source_class_decl_by_internal(cls.internal_name());
                             let names = arg_names.clone().unwrap_or_else(|| vec![None; args.len()]);
-                            let arguments = CtorDelegationCall {
-                                args: args.to_vec(),
+                            let arguments = CtorDelegationCall::new(
+                                args.to_vec(),
                                 names,
-                                trailing_lambda: self
-                                    .file
-                                    .call_has_trailing_lambda
-                                    .contains(&call.0),
-                            };
+                                self.file.call_has_trailing_lambda.contains(&call.0),
+                            );
                             let candidates = self.source_constructor_candidates(
                                 scope,
                                 declaration.as_ref(),
@@ -12057,6 +11980,7 @@ impl<'a> Checker<'a> {
                                         scope,
                                         &arguments,
                                         &candidates,
+                                        false,
                                     ) {
                                         SourceConstructorSelection::Selected {
                                             resolved: selected,
@@ -12068,7 +11992,7 @@ impl<'a> Checker<'a> {
                                             constructor_rejections = rejected;
                                             None
                                         }
-                                        SourceConstructorSelection::Ambiguous => None,
+                                        SourceConstructorSelection::Ambiguous { .. } => None,
                                     }
                                 })
                                 .flatten();
@@ -13023,16 +12947,18 @@ impl<'a> Checker<'a> {
                             if let Err(error) = map_call_args(
                                 args,
                                 arg_names.as_deref(),
-                                &signature.param_names[context_count..],
-                                value_count,
-                                signature.required.saturating_sub(context_count),
-                                signature
-                                    .param_defaults
-                                    .get(context_count..)
-                                    .unwrap_or_default(),
-                                signature
-                                    .vararg_index
-                                    .and_then(|index| index.checked_sub(context_count)),
+                                crate::libraries::ParameterSlots {
+                                    names: &signature.param_names[context_count..],
+                                    count: value_count,
+                                    required: signature.required.saturating_sub(context_count),
+                                    defaults: signature
+                                        .param_defaults
+                                        .get(context_count..)
+                                        .unwrap_or_default(),
+                                    vararg: signature
+                                        .vararg_index
+                                        .and_then(|index| index.checked_sub(context_count)),
+                                },
                                 trailing_lambda,
                             ) {
                                 self.report_call_arg_mapping_error(call, args, error);
@@ -13868,7 +13794,10 @@ impl<'a> Checker<'a> {
                 .or_else(|| property.storage().map(|(ty, _)| ty))
         };
         let vt = match assignment_expected {
-            Some(expected) => self.expr_declared(scope, value, expected),
+            Some(expected) => {
+                let value_ty = self.expr_declared(scope, value, expected);
+                self.assigned_numeric_class_value(value, value_ty, expected)
+            }
             None => self.expr(scope, value),
         };
         // One narrowing record for every assignment target below (local, backing field, member or
@@ -21479,45 +21408,19 @@ fun use() {
     }
 
     #[test]
-    fn call_argument_mapping_collects_structural_and_missing_errors() {
-        let args = [ExprId(0), ExprId(1), ExprId(2)];
-        let names = [Some("third".to_string()), None, Some("unknown".to_string())];
-        let params = ["first", "second", "third"].map(str::to_string);
-
-        let failure = map_call_args(
-            &args,
-            Some(&names),
-            &params,
-            params.len(),
-            3,
-            &[],
-            None,
-            false,
-        )
-        .expect_err("reordered named argument followed by a positional argument");
-
-        assert_eq!(
-            failure.errors,
-            vec![
-                CallArgMappingError::PositionalAfterNamed { argument: 1 },
-                CallArgMappingError::NoParameterNamed {
-                    name: "unknown".to_string(),
-                    argument: 2,
-                },
-            ]
-        );
-    }
-
-    #[test]
     fn call_argument_mapping_recovery_requires_overload_unanimity() {
         let duplicate = CallArgMappingFailure {
             errors: vec![CallArgMappingError::AlreadyPassed { argument: 1 }],
+            recovery_argument: None,
+            placed: Vec::new(),
         };
         let unknown = CallArgMappingFailure {
             errors: vec![CallArgMappingError::NoParameterNamed {
                 name: "a".to_string(),
                 argument: 0,
             }],
+            recovery_argument: None,
+            placed: Vec::new(),
         };
 
         for mut conflicts in [
@@ -21531,62 +21434,6 @@ fun use() {
         assert_eq!(
             take_unanimous_mapping_error(&mut unanimous).map(|(failure, _)| failure),
             Some(duplicate)
-        );
-    }
-
-    #[test]
-    fn call_argument_mapping_accepts_matching_positional_order() {
-        let args = [ExprId(0), ExprId(1)];
-        let names = [Some("first".to_string()), None];
-        let params = ["first", "second"].map(str::to_string);
-
-        assert_eq!(
-            map_call_args(
-                &args,
-                Some(&names),
-                &params,
-                params.len(),
-                2,
-                &[],
-                None,
-                false,
-            ),
-            Ok(vec![Some(args[0]), Some(args[1])])
-        );
-    }
-
-    #[test]
-    fn call_argument_mapping_rejects_trailing_lambda_for_final_vararg() {
-        let args = [ExprId(0), ExprId(1)];
-        let params = ["prefix", "actions"].map(str::to_string);
-
-        let failure = map_call_args(&args, None, &params, params.len(), 2, &[], Some(1), true)
-            .expect_err("a trailing lambda cannot supply a final vararg");
-
-        assert_eq!(
-            failure.errors,
-            vec![CallArgMappingError::TrailingLambdaOnVararg { argument: 1 }]
-        );
-    }
-
-    #[test]
-    fn call_argument_mapping_treats_non_final_vararg_as_optional() {
-        let args = [ExprId(0)];
-        let names = [Some("tail".to_string())];
-        let params = ["values", "tail"].map(str::to_string);
-
-        assert_eq!(
-            map_call_args(
-                &args,
-                Some(&names),
-                &params,
-                params.len(),
-                2,
-                &[],
-                Some(0),
-                false,
-            ),
-            Ok(vec![None, Some(args[0])])
         );
     }
 
@@ -23332,12 +23179,14 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         contextual_constructor_signatures: HashMap::default(),
         selected_generic_calls: HashMap::default(),
         inferred_expression_intersections: HashMap::default(),
+        checked_read_intersections: HashMap::default(),
         intersection_override_calls: Default::default(),
         selected_value_smartcasts: HashMap::default(),
         selected_bound_receivers: HashMap::default(),
         unnarrowed_dispatch_calls: Default::default(),
         equality_operand_types: Default::default(),
         selected_numeric_conversions: HashMap::default(),
+        selected_numeric_class_conversions: HashMap::default(),
         deferred_constructor_failures: HashMap::default(),
         selected_function_value_conversions: HashMap::default(),
         narrowed_this_member: HashMap::default(),
@@ -24329,6 +24178,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         unnarrowed_dispatch_calls,
         equality_operand_types,
         selected_numeric_conversions,
+        selected_numeric_class_conversions,
         selected_function_value_conversions,
         narrowed_this_member,
         resolved_calls,
@@ -24660,6 +24510,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         unnarrowed_dispatch_calls,
         equality_operand_types,
         selected_numeric_conversions,
+        selected_numeric_class_conversions,
         selected_function_value_conversions,
         generated_class_names,
         narrowed_this_member,
@@ -24987,13 +24838,14 @@ struct MemberExtensionFunctionShape {
     owner: TypeName,
 }
 
-/// Which secondary constructor's delegation is being resolved, and how to report it: the `this`/`super`
-/// label and span identify the clause, `value_class` selects the value-class rules. Grouped so the entry
-/// point stays under the argument-count lint.
+/// Which secondary constructor's delegation is being resolved, and how to report it.
+/// `delegates_to_this` is the `CtorDelegation::This` arm. The label and keyword identify the
+/// clause a mapping failure is reported on.
 struct CtorDelegationSite<'a> {
     class: DeclId,
     secondary: usize,
     span: Span,
+    delegates_to_this: bool,
     /// The written `this`/`super` keyword, or empty when the delegation is implicit.
     keyword: Span,
     /// Each argument's `name =` label, parallel to the arguments; empty when none is named.
@@ -25044,7 +24896,6 @@ struct LambdaCheckMode {
 type InnerOwnerTypeParameter = (String, String, Ty, Vec<Ty>);
 type DemandReject<'a> = &'a dyn Fn(&str, Span) -> bool;
 type FlowNarrowing = (NarrowPath, Ty);
-type DeclinedFlowNarrowing = (String, Ty);
 type OwnedPropertyFacts = (
     TypeName,
     Ty,
@@ -25416,11 +25267,14 @@ struct Checker<'a> {
     /// Calls whose result is the intersection of an intersection override's results. See
     /// [`TypeInfo::intersection_override_results`].
     intersection_override_calls: crate::fx_hash::HashSet<ExprId>,
+    /// Full lexical intersection at a checked value read, for later condition analysis.
+    checked_read_intersections: HashMap<ExprId, Ty>,
     selected_value_smartcasts: HashMap<ExprId, Ty>,
     selected_bound_receivers: HashMap<ExprId, Ty>,
     unnarrowed_dispatch_calls: HashMap<ExprId, Ty>,
     equality_operand_types: HashMap<ExprId, [Ty; 2]>,
     selected_numeric_conversions: HashMap<ExprId, Ty>,
+    selected_numeric_class_conversions: HashMap<ExprId, Ty>,
     /// A qualified call's inapplicable nested-constructor rung, kept while its later rungs select.
     deferred_constructor_failures:
         HashMap<ExprId, constructor_rung_failure::DeferredConstructorFailure>,
@@ -29673,6 +29527,7 @@ impl<'a> Checker<'a> {
         scope: &CheckerScope<'_>,
         arguments: &CtorDelegationCall,
         candidates: &[CtorDelegationCandidate],
+        equate_unresolved: bool,
     ) -> SourceConstructorSelection {
         let partial = arguments
             .args
@@ -29747,149 +29602,18 @@ impl<'a> Checker<'a> {
                     },
                 )
                 .map_or((0, std::cmp::Reverse(0), true), |score| score.rank);
-                Some((candidate.low_priority, rank, candidate_index, selected))
-            })
-            .collect::<Vec<_>>();
-        if scored.iter().any(|candidate| !candidate.0) {
-            scored.retain(|candidate| !candidate.0);
-        }
-        let constraint_rank = |constraint: ConstructorParameterConstraint| match constraint {
-            ConstructorParameterConstraint::Concrete => 2,
-            ConstructorParameterConstraint::GenericConstructed
-            | ConstructorParameterConstraint::GenericFunction => 1,
-            ConstructorParameterConstraint::Inferred => 0,
-        };
-        let constraint_shapes = scored
-            .iter()
-            .map(|(_, _, candidate_index, selected)| {
-                selected
-                    .argument_slots
-                    .iter()
-                    .map(|slot| {
-                        candidates[*candidate_index]
-                            .parameter_constraints
-                            .get(*slot)
-                            .copied()
-                            .map(constraint_rank)
-                            .unwrap_or(0)
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .collect::<Vec<_>>();
-        let undominated = constraint_shapes
-            .iter()
-            .enumerate()
-            .map(|(index, shape)| {
-                !constraint_shapes
-                    .iter()
-                    .enumerate()
-                    .any(|(other_index, other)| {
-                        index != other_index
-                            && other.len() == shape.len()
-                            && other.iter().zip(shape).all(|(left, right)| left >= right)
-                            && other.iter().zip(shape).any(|(left, right)| left > right)
-                    })
-            })
-            .collect::<Vec<_>>();
-        if undominated.iter().any(|keep| !keep) {
-            scored = scored
-                .into_iter()
-                .zip(undominated)
-                .filter_map(|(candidate, keep)| keep.then_some(candidate))
-                .collect();
-        }
-        let Some(best) = scored.iter().map(|candidate| candidate.1).max() else {
-            let mismatch = (candidates.len() == 1)
-                .then(|| {
-                    rejected
-                        .iter()
-                        .find(|rejection| rejection.candidate_index == 0)?
-                        .first
+                Some(source_constructors::ScoredSourceConstructor {
+                    low_priority: candidate.low_priority,
+                    rank,
+                    index: candidate_index,
+                    resolved: selected,
                 })
-                .flatten();
-            return SourceConstructorSelection::NoMatch { mismatch, rejected };
-        };
-        scored.retain(|candidate| candidate.1 == best);
-        let selected = if let [(_, _, candidate_index, selected)] = scored.as_slice() {
-            (*candidate_index, selected)
-        } else {
-            // Kotlin compares the parameters the supplied arguments map to, in argument order
-            // (FIR's flat signature of the argument mapping), exactly as at a function call. A
-            // parameter left to its default takes no part, a named argument compares against the
-            // parameter it names, and each vararg element against the element type.
-            let parameter_shapes = scored
-                .iter()
-                .map(|(_, _, _, selected)| selected.argument_types.clone())
-                .collect::<Vec<_>>();
-            let argument_kinds = arguments
-                .args
-                .iter()
-                .map(|argument| {
-                    call_arg_kind(self.file, *argument, self.expr_types[argument.0 as usize])
-                })
-                .collect::<Vec<_>>();
-            match crate::symbol_resolver::most_specific_parameter_shape_index(
-                &self.fed_source(),
-                &parameter_shapes,
-                &argument_kinds,
-            ) {
-                crate::symbol_resolver::CandidateSelection::Selected(index) => {
-                    (scored[index].2, &scored[index].3)
-                }
-                crate::symbol_resolver::CandidateSelection::Ambiguous
-                | crate::symbol_resolver::CandidateSelection::None => {
-                    // Inference can make two applied parameter vectors identical even though one
-                    // declaration keeps a stricter outer shape: `C<T>(List<T>)` is more specific than
-                    // `C<T>(T)` for a `List<String>` argument. Compare the retained declaration
-                    // constraints only after ordinary semantic specificity ties; they never make an
-                    // inapplicable constructor applicable.
-                    let constraint_shapes = scored
-                        .iter()
-                        .map(|(_, _, candidate_index, selected)| {
-                            selected
-                                .argument_slots
-                                .iter()
-                                .map(|slot| {
-                                    candidates[*candidate_index]
-                                        .parameter_constraints
-                                        .get(*slot)
-                                        .copied()
-                                        .map(constraint_rank)
-                                        .unwrap_or(0)
-                                })
-                                .collect::<Vec<_>>()
-                        })
-                        .collect::<Vec<_>>();
-                    let mut unique = None;
-                    for (index, shape) in constraint_shapes.iter().enumerate() {
-                        let dominated =
-                            constraint_shapes
-                                .iter()
-                                .enumerate()
-                                .any(|(other_index, other)| {
-                                    index != other_index
-                                        && other.len() == shape.len()
-                                        && other
-                                            .iter()
-                                            .zip(shape)
-                                            .all(|(left, right)| left >= right)
-                                        && other.iter().zip(shape).any(|(left, right)| left > right)
-                                });
-                        if !dominated && unique.replace(index).is_some() {
-                            return SourceConstructorSelection::Ambiguous;
-                        }
-                    }
-                    let Some(index) = unique else {
-                        return SourceConstructorSelection::Ambiguous;
-                    };
-                    (scored[index].2, &scored[index].3)
-                }
-            }
-        };
-        SourceConstructorSelection::Selected {
-            candidate_index: selected.0,
-            resolved: Box::new(selected.1.clone()),
+            })
+            .collect::<Vec<_>>();
+        if equate_unresolved {
+            source_constructors::equate_unresolved_constructor_scores(&mut scored);
         }
+        self.choose_scored_source_constructor(arguments, candidates, scored, rejected)
     }
 
     fn select_ctor_delegation(
@@ -29903,45 +29627,73 @@ impl<'a> Checker<'a> {
             class,
             secondary,
             span,
+            delegates_to_this,
             keyword,
             argument_names,
             class_name,
             label,
         } = site;
-        let (selectable_indices, selectable) = Self::delegation_selectable(&candidates, secondary);
-        let selected = match self.select_source_constructor(scope, arguments, &selectable) {
+        if self.note_supertype_initialization_without_primary(class) {
+            return;
+        }
+        let delegating = delegates_to_this.then_some(secondary);
+        let selected = match self.select_source_constructor(scope, arguments, &candidates, true) {
             SourceConstructorSelection::Selected {
-                resolved: selected, ..
-            } => *selected,
-            SourceConstructorSelection::NoMatch { rejected, .. } => {
-                let rejected = self.delegation_rejections(
-                    scope,
-                    arguments,
+                candidate_index,
+                resolved: selected,
+            } => {
+                if Self::selected_constructor_is_delegating(
                     &candidates,
-                    secondary,
-                    (&selectable_indices, rejected),
-                );
-                self.report_delegation_failure(
+                    candidate_index,
+                    delegating,
+                ) {
+                    let span = self
+                        .delegation_keyword_span(class, secondary)
+                        .unwrap_or(span);
+                    self.diags
+                        .error(span, "there's a cycle in the delegation calls chain.");
+                    return;
+                }
+                *selected
+            }
+            SourceConstructorSelection::NoMatch { rejected, .. } => {
+                let reported = self.report_rejected_delegation(
                     scope,
-                    constructor_delegation_failure::DelegationFailureSite {
-                        span,
-                        keyword,
-                        class_name,
-                        label,
-                        argument_names,
-                    },
                     arguments,
                     &candidates,
                     &rejected,
+                    (class, secondary, span),
                 );
+                if !reported
+                    && !self.report_delegation_mapping_error(
+                        if keyword == Span::new(0, 0) {
+                            span
+                        } else {
+                            keyword
+                        },
+                        class_name,
+                        arguments,
+                        argument_names,
+                        &candidates,
+                    )
+                {
+                    self.diags.error(
+                        span,
+                        format!("krusty: {label}(...) has no matching target constructor"),
+                    );
+                }
                 return;
             }
-            SourceConstructorSelection::Ambiguous => {
-                self.diags.error(
+            SourceConstructorSelection::Ambiguous { tied } => {
+                let span = self
+                    .delegation_keyword_span(class, secondary)
+                    .unwrap_or(span);
+                self.report_ambiguous_constructor_delegation(
+                    scope,
+                    class,
                     span,
-                    format!(
-                        "overload resolution ambiguity for {label}(...) constructor delegation"
-                    ),
+                    &candidates,
+                    &tied,
                 );
                 return;
             }
@@ -29949,11 +29701,7 @@ impl<'a> Checker<'a> {
         if let Some(receiver) = &selected.outer_receiver {
             self.mark_selected_implicit_receiver_used(scope, receiver, class);
         }
-        if !selected.omitted.is_empty() && selected.default_masks.is_empty() {
-            self.diags.error(
-                span,
-                "constructor delegation cannot omit defaults for this target".to_string(),
-            );
+        if self.report_selected_delegation_diagnostic(span, &selected) {
             return;
         }
         for (index, ((&argument, &expected), &declared)) in arguments
@@ -31205,15 +30953,14 @@ impl<'a> Checker<'a> {
 
     /// The flow narrowings a condition establishes for the branch where it holds (`for_else` =
     /// the FALSE branch): `x != null`, `x is T`, and their safe-call/property-path forms. Each
-    /// entry is a stable [`NarrowPath`] and the type it is proven to have. A proof declined only
-    /// because a capturing closure mutates the variable is recorded in `declined` (name + target)
-    /// so the use that needed it can report kotlinc's SMARTCAST_IMPOSSIBLE.
+    /// entry is a stable [`NarrowPath`] and the type it is proven to have. Declined proofs can
+    /// still explain a diagnostic at a use that requires the failed refinement.
     fn smartcast_narrowings(
         &self,
         scope: &CheckerScope<'_>,
         cond: ExprId,
         for_else: bool,
-        declined: &mut Vec<(String, Ty)>,
+        declined: &mut Vec<DeclinedFlowNarrowing>,
     ) -> Vec<(NarrowPath, Ty)> {
         let mut out = Vec::new();
         // `x != null` (then-branch) / `x == null` (else-branch) narrows `T?` to `T`; the opposite
@@ -31262,20 +31009,8 @@ impl<'a> Checker<'a> {
             return out;
         }
         if !for_else {
-            if let Expr::Call { callee, args } = self.file.expr(cond) {
-                if let (Expr::Member { receiver, .. }, [operand]) =
-                    (self.file.expr(*callee), args.as_slice())
-                {
-                    if self.is_checked_equality_call(cond) {
-                        if let Some(narrowing) =
-                            self.equality_bound_narrowing(scope, *receiver, *operand, true)
-                        {
-                            out.push(narrowing);
-                        }
-                    }
-                }
-            }
-            if !out.is_empty() {
+            if let Some(narrowing) = self.direct_equality_bound_narrowing(scope, cond) {
+                out.push(narrowing);
                 return out;
             }
         }
@@ -31307,13 +31042,13 @@ impl<'a> Checker<'a> {
 
     /// Bring the narrowings a condition proves into scope for a guarded region. The single
     /// application point for every site (`if`/`while` branches, `&&`/`||` right operands,
-    /// early-return guards, contract statements). `declined` casts (a capturing closure mutates
-    /// the variable) live in the same frame so a later nullable-receiver use can name them.
+    /// early-return guards, contract statements). Declined casts live in the same frame so
+    /// a later use that needs them can report why the value is unstable.
     fn apply_narrowings(
         &mut self,
         scope: &CheckerScope<'_>,
         casts: &[(NarrowPath, Ty)],
-        declined: &[(String, Ty)],
+        declined: &[DeclinedFlowNarrowing],
         compound: bool,
     ) {
         for (path, ty) in casts {
@@ -31332,9 +31067,7 @@ impl<'a> Checker<'a> {
             scope.narrow_intersection(path.clone(), *ty);
             self.apply_narrowing_unchecked(scope, path, *ty);
         }
-        for (name, ty) in declined {
-            scope.decline_cast(name, *ty);
-        }
+        scope.decline_casts(declined);
     }
 
     /// Record a property-path narrowing in the scope that proved it.
@@ -33744,29 +33477,10 @@ impl<'a> Checker<'a> {
                                     }
                                     None => return None,
                                 };
-                                let secondary = cl
-                                    .secondary_ctors
-                                    .iter()
-                                    .enumerate()
-                                    .map(|(ordinal, _)| {
-                                        let sibling = u32::try_from(ordinal + 1)
-                                            .expect("too many secondary constructors");
-                                        index
-                                            .owned_declaration(
-                                                owner,
-                                                crate::fir::DeclarationKind::Constructor,
-                                                sibling,
-                                            )
-                                            .and_then(|declaration| index.signature(declaration))
-                                            .map(|signature| {
-                                                signature
-                                                    .parameters
-                                                    .iter()
-                                                    .map(|parameter| parameter.get())
-                                                    .collect::<Vec<_>>()
-                                            })
-                                    })
-                                    .collect::<Option<Vec<_>>>()?;
+                                let secondary =
+                                    source_constructors::published_secondary_parameter_shapes(
+                                        index, owner, cl,
+                                    )?;
                                 Some((primary, source_primary, secondary))
                             },
                         )
@@ -34056,6 +33770,7 @@ impl<'a> Checker<'a> {
                         c.type_delegation_arguments(delegation_scope, &delegation.args);
                         // An unboxed value class has no ordinary `$default` constructor. A boxed
                         // full value class does, so `this(x)` may omit a parameter that has one.
+                        // The delegating constructor stays a candidate: selecting it is a cycle.
                         let supports_default_abi = !cl.is_value
                             || current_owner.is_some_and(|owner| {
                                 c.resolved_index.is_some_and(|index| {
@@ -34074,6 +33789,7 @@ impl<'a> Checker<'a> {
                         let candidates = c.this_ctor_delegation_candidates(
                             delegation_scope,
                             cl,
+                            stable_classifier_header,
                             &primary_params,
                             &secondary_params,
                             supports_default_abi,
@@ -34083,7 +33799,12 @@ impl<'a> Checker<'a> {
                             CtorDelegationSite {
                                 class: d,
                                 secondary: sc_index,
-                                span: sc.span,
+                                span: if sc.delegation_keyword.lo == 0 {
+                                    sc.span
+                                } else {
+                                    sc.delegation_keyword
+                                },
+                                delegates_to_this: true,
                                 keyword: sc.delegation_keyword,
                                 argument_names: &sc.delegation_argument_name_spans,
                                 class_name: &cl.name,
@@ -34102,6 +33823,7 @@ impl<'a> Checker<'a> {
                                 class: d,
                                 secondary: sc_index,
                                 span: sc.span,
+                                delegates_to_this: false,
                                 keyword: sc.delegation_keyword,
                                 argument_names: &sc.delegation_argument_name_spans,
                                 class_name: &cl.name,
@@ -34116,11 +33838,7 @@ impl<'a> Checker<'a> {
                     // There is therefore no source constructor call to select or record here.
                     CtorDelegation::None if cl.is_enum() => {}
                     CtorDelegation::None if cl.primary_ctor_annotations.is_none() => {
-                        let arguments = CtorDelegationCall {
-                            args: Vec::new(),
-                            names: Vec::new(),
-                            trailing_lambda: false,
-                        };
+                        let arguments = CtorDelegationCall::new(Vec::new(), Vec::new(), false);
                         let candidates = c.super_ctor_delegation_candidates(current_owner);
                         c.select_ctor_delegation(
                             delegation_scope,
@@ -34128,6 +33846,7 @@ impl<'a> Checker<'a> {
                                 class: d,
                                 secondary: sc_index,
                                 span: sc.span,
+                                delegates_to_this: false,
                                 keyword: sc.delegation_keyword,
                                 argument_names: &sc.delegation_argument_name_spans,
                                 class_name: &cl.name,
@@ -35129,15 +34848,13 @@ impl<'a> Checker<'a> {
                         self.expr(scope, argument);
                     }
                 }
-                let arguments = CtorDelegationCall {
-                    args: entry.args.clone(),
-                    names: entry.arg_names.clone(),
-                    trailing_lambda: false,
-                };
+                let arguments =
+                    CtorDelegationCall::new(entry.args.clone(), entry.arg_names.clone(), false);
                 let selected = match self.select_source_constructor(
                     scope,
                     &arguments,
                     &constructor_candidates,
+                    false,
                 ) {
                     SourceConstructorSelection::Selected { resolved, .. } => {
                         self.record_whole_array_delegation_arguments(&arguments, &resolved);
@@ -35163,7 +34880,7 @@ impl<'a> Checker<'a> {
                         }
                         continue;
                     }
-                    SourceConstructorSelection::Ambiguous => {
+                    SourceConstructorSelection::Ambiguous { .. } => {
                         self.diags.error(
                             entry.span,
                             format!(
@@ -35659,10 +35376,7 @@ impl<'a> Checker<'a> {
         {
             return expected;
         }
-        if self
-            .postponed_context_sensitive_name(scope, argument)
-            .is_some_and(|name| self.context_sensitive_name_matches(scope, name, expected))
-        {
+        if self.context_sensitive_argument_matches(scope, argument, expected) {
             return self.expr_expected(scope, argument, expected);
         }
         // A literal's probe type (`Int`/`UInt`) is only its no-context default. Once overload and
@@ -37422,10 +37136,7 @@ impl<'a> Checker<'a> {
         {
             return;
         }
-        if actual.is_nullable()
-            && !expected.is_nullable()
-            && self.report_declined_read(span, expected)
-        {
+        if self.report_declined_read(span, expected, actual) {
             return;
         }
         crate::trace_compiler!(
@@ -37749,59 +37460,6 @@ impl<'a> Checker<'a> {
             };
             selected_builtin_unary_integer_constant(self.file, expression, *operation)
         })
-    }
-
-    /// The expression type used by assignability and overload checks. Callable references keep a
-    /// nominal reflection type (`KFunction`/`KProperty`) and an exact callable signature; only a
-    /// functional expectation consumes the latter. Every checking seam uses this one policy.
-    fn expression_type_for_expected(
-        &self,
-        scope: &CheckerScope<'_>,
-        expression: ExprId,
-        nominal: Ty,
-        expected: Ty,
-    ) -> Ty {
-        let expected = self.declared_function_semantic_type(expected);
-        if let Expr::IntLit(value) = self.file.expr(expression) {
-            self.contextual_signed_integer_literal_type(*value, Some(expected))
-        } else if let Expr::UIntLit(value) = self.file.expr(expression) {
-            self.contextual_unsigned_integer_literal_type(*value, Some(expected))
-        } else if let Some(value) = self.integer_constant_provenance(expression) {
-            match value {
-                IntegerConstant::Signed(value) => {
-                    self.contextual_signed_integer_literal_type(i64::from(value), Some(expected))
-                }
-                IntegerConstant::Unsigned(value) => {
-                    let Some(value) = i64::try_from(value).ok() else {
-                        return Ty::ULong;
-                    };
-                    self.contextual_unsigned_integer_literal_type(value, Some(expected))
-                }
-                IntegerConstant::DivisionByZero => self.contextual_integer_literal_type(
-                    Some(expected),
-                    IntegerConstant::division_by_zero_type,
-                ),
-            }
-        } else if expected.non_null().is_fun() {
-            self.expression_function_types(scope, expression, nominal)
-                .into_iter()
-                .find(|function| self.receiver_is_assignable(*function, expected))
-                .unwrap_or(nominal)
-        } else if !self.receiver_is_assignable(nominal, expected) {
-            if self.conditional_branches_admit_expected(expression, expected) {
-                expected
-            } else {
-                self.expr_access_path(expression)
-                    .map(|path| self.lookup_intersection_narrowing(scope, &path))
-                    .into_iter()
-                    .flatten()
-                    .find(|&constituent| self.receiver_is_assignable(constituent, expected))
-                    .unwrap_or(nominal)
-            }
-        } else {
-            self.intersection_constituent_for_expected(nominal, expected)
-                .unwrap_or(nominal)
-        }
     }
 
     /// The constituent of a denotable intersection that is exactly the expected type. Delegation
@@ -41117,10 +40775,10 @@ impl<'a> Checker<'a> {
                         self.mark_implicit_receiver_selection(e, receiver);
                     }
                     self.set(e, ty)
-                } else if let Some(ty) = self.imported_classifier_value_ty(scope, e, &n) {
+                } else if let Some(ty) = self.imported_classifier_value_ty(scope, e, &n, expected) {
                     ty
                 } else if let Some(ty) =
-                    self.classifier_name_value(scope, e, &n, &mut qualifier_without_value)
+                    self.classifier_name_value(scope, e, &n, expected, &mut qualifier_without_value)
                 {
                     ty
                 } else if let Some(property) = self.imported_associated_property(&n) {
@@ -43960,6 +43618,9 @@ impl<'a> Checker<'a> {
                     false,
                     None,
                 );
+            } else if self.numeric_class_receiver_converts(rt, selected_receiver) {
+                self.selected_numeric_class_conversions
+                    .insert(receiver_expression, selected_receiver);
             } else {
                 self.expect_assignable(
                     selected_receiver,

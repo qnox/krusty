@@ -1407,6 +1407,9 @@ impl Checker<'_> {
                     if let Some(value) = self.folded_library_constant(e, expected) {
                         return Some(value);
                     }
+                    if !self.constructs_nested_annotation(e) {
+                        return None;
+                    }
                     let owner = self.expr_types[e.0 as usize];
                     let internal = owner.kotlin_class_internal()?;
                     let short_name = match self.file.expr(*callee) {

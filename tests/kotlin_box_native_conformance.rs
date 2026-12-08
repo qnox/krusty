@@ -353,7 +353,7 @@ fn native_calls_a_constructor_with_actualized_unsigned_parameters() {
         .with_entry(Entry::Box)
         .verified();
     let features = krusty::features::LangFeatures::from_source_in_environment(source);
-    let program = box_lane::with_two_source_fragments(source, |inputs| {
+    let program = box_lane::with_source_fragments(source, |inputs| {
         box_lane::compile_source_inputs_with_features(
             inputs,
             source,
@@ -1275,6 +1275,18 @@ fn native_cross_module_superclasses_keep_selected_constructor_and_generic_method
 }
 
 #[test]
+fn native_common_subclass_uses_the_actualized_library_superclass_layout() {
+    let source = include_str!(
+        "box_regressions/multimodule/commonClassExtendsActualizedDependencyThrowable.kt"
+    );
+    assert_eq!(
+        run_native_abi_case(source, "commonClassExtendsActualizedDependencyThrowable"),
+        Outcome::Pass,
+        "a common subclass must use its actual library superclass's layout"
+    );
+}
+
+#[test]
 fn native_cross_module_superclass_publishes_the_bridges_its_function_supertype_needs() {
     let source = include_str!("box_regressions/multimodule/sourceLibraryUnboxedFunctionBridge.kt");
     let stem = "sourceLibraryUnboxedFunctionBridge";
@@ -1857,5 +1869,21 @@ fn native_links_a_library_function_that_reads_an_object_from_its_klib() {
     expect_native_klib_route(
         include_str!("box_regressions/multimodule/libraryObjectRead.kt"),
         "nativeLibraryObjectRead",
+    );
+}
+
+#[test]
+fn shared_strict_equality_library_bound_runs_with_the_pinned_native_stdlib() {
+    let source = include_str!("box_regressions/multimodule/strictEqualsLibraryBound.kt");
+    let stem = "strictEqualsLibraryBound";
+    let modules = krusty::conformance::split_modules(source).expect("valid equality-bound fixture");
+    let units = krusty::conformance::module_units(&modules);
+    let target = host().expect("the equality-bound regression requires a Native target");
+    let lane = NativeLane {
+        target: Some(target),
+    };
+    assert_eq!(
+        lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
+        Outcome::Pass,
     );
 }
