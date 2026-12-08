@@ -54,20 +54,18 @@ pub(super) fn fixup_parenless_base_classes(file: &mut File) {
     file.detached_type_refs.extend(detached);
 }
 
+pub(super) struct ParsedSupertypes {
+    pub(super) supertypes: Vec<TypeRef>,
+    pub(super) base_class: Option<String>,
+    pub(super) base_class_span: Option<Span>,
+    pub(super) base_type_args: Vec<TypeRef>,
+    pub(super) base_args: Vec<ExprId>,
+    pub(super) interface_delegations: Vec<InterfaceDelegation>,
+}
+
 impl Parser<'_> {
-    /// Parse an optional `: Base(args), Iface1, Iface2` supertype list. A supertype with `()` is the
-    /// base class (returns its name + ctor-arg expressions); the rest are implemented interfaces.
-    #[allow(clippy::type_complexity)]
-    pub(super) fn parse_supertypes(
-        &mut self,
-    ) -> (
-        Vec<TypeRef>,
-        Option<String>,
-        Option<Span>,
-        Vec<TypeRef>,
-        Vec<ExprId>,
-        Vec<InterfaceDelegation>,
-    ) {
+    /// Parse an optional list of supertypes and the arguments of its superclass constructor call.
+    pub(super) fn parse_supertypes(&mut self) -> ParsedSupertypes {
         let mut ifaces: Vec<TypeRef> = Vec::new();
         let mut base: Option<String> = None;
         let mut base_span = None;
@@ -252,13 +250,13 @@ impl Parser<'_> {
                     .insert(anchor, Span::new(first.span.lo, last.span.hi));
             }
         }
-        (
-            ifaces,
-            base,
-            base_span,
+        ParsedSupertypes {
+            supertypes: ifaces,
+            base_class: base,
+            base_class_span: base_span,
             base_type_args,
             base_args,
             interface_delegations,
-        )
+        }
     }
 }

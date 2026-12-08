@@ -4,7 +4,7 @@ use super::abstract_obligations::UnimplementedDeclaration;
 use super::{class_declaration_label, declaration_rendering, Checker};
 use crate::ast::{ClassDecl, Decl, DeclId, File};
 use crate::diag::Span;
-use crate::types::TypeName;
+use crate::types::{Ty, TypeName};
 
 const SUPERTYPE_WITHOUT_PRIMARY: &str =
     "supertype initialization is impossible without a primary constructor.";
@@ -31,14 +31,10 @@ impl Checker<'_> {
         };
         let parents = written.filter_map(|span| {
             let key = (span.lo, span.hi);
-            let ty = self
-                .resolved_declaration_types
-                .get(&key)
-                .or_else(|| self.resolved_type_tys.get(&key))
-                .copied()?;
+            let ty = self.resolved_type_tys.get(&key).copied()?;
             (!ty.mentions_error()).then_some(ty)
         });
-        if crate::symbol_resolver::mixes_function_supertypes(self, parents) {
+        if mixes_function_supertypes(self, parents) {
             self.diags.error_named(
                 span,
                 crate::diag::names::MIXING_SUSPEND_AND_NON_SUSPEND_SUPERTYPES,
@@ -282,4 +278,29 @@ fn header_constructor_call_without_primary(file: &File, class: &ClassDecl) -> Op
     }
     let header = class.base_class_span?;
     file.base_class_callee_spans.get(&header.lo).copied()
+}
+
+/// Whether the checked supertypes inherit both suspend and non-suspend function classifiers.
+/// Nominal parents and expanded type aliases contribute through the same hierarchy.
+fn mixes_function_supertypes(
+    oracle: &dyn crate::assignable::TypeOracle,
+    parents: impl Iterator<Item = Ty>,
+) -> bool {
+    use crate::libraries::function_classifiers::{classifier, supertype_classifier};
+
+    let mut kinds = [false; 2];
+    for parent in parents {
+        let root = supertype_classifier(parent.non_null());
+        for (identity, _, _) in crate::assignable::applied_hierarchy_through(root, |_, applied| {
+            oracle.direct_supertypes(applied)
+        }) {
+            if let Some(function) = classifier(identity) {
+                kinds[usize::from(function.is_suspend())] = true;
+                if kinds == [true, true] {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }

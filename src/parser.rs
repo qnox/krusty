@@ -58,7 +58,7 @@ use declaration_modifiers::{
 pub(crate) use declaration_stream::visit_declaration_units_with_features;
 use file_features::apply_file_features;
 use lexical_type_parameters::LexicalTypeParameters;
-use superclass_references::fixup_parenless_base_classes;
+use superclass_references::{fixup_parenless_base_classes, ParsedSupertypes};
 
 /// Parse with the default language feature set.
 pub fn parse(src: &str, tokens: &[Token], diags: &mut DiagSink) -> File {
@@ -1726,14 +1726,14 @@ impl<'a> Parser<'a> {
         };
         let name = format!("{outer}.{simple_name}");
         let lexical_scope = self.cut_lexical_type_parameter_scope();
-        let (
+        let ParsedSupertypes {
             supertypes,
             base_class,
             base_class_span,
             base_type_args,
             base_args,
             interface_delegations,
-        ) = self.parse_supertypes();
+        } = self.parse_supertypes();
         let mut methods = Vec::new();
         let mut props = Vec::new();
         let mut init_order = Vec::new();
@@ -1882,8 +1882,7 @@ impl<'a> Parser<'a> {
         // Always enter the shared optional parser. Besides avoiding a declaration-specific colon
         // branch, this lets enum headers honor the same `NL* ':'` grammar as class, interface, object,
         // companion-object, and anonymous-object headers.
-        let (enum_supertypes, _base, _base_span, _base_targs, _args, _delegations) =
-            self.parse_supertypes();
+        let enum_supertypes = self.parse_supertypes().supertypes;
         let mut entries: Vec<AstEnumEntry> = Vec::new();
         let mut methods = Vec::new();
         // Enum body member properties (`enum class C { A; val x = … }`) and their initializer order.
@@ -2509,14 +2508,14 @@ impl<'a> Parser<'a> {
             });
         // Optional supertype list: `: Iface1, Base(args), Iface2`. Supertypes with `()` are the
         // base class (v0: unsupported → flagged); the rest are implemented interfaces.
-        let (
+        let ParsedSupertypes {
             supertypes,
             base_class,
             base_class_span,
             base_type_args,
             base_args,
             interface_delegations,
-        ) = self.parse_supertypes();
+        } = self.parse_supertypes();
         // `class Derived<T> : Base<T>() where T : I1, T : I2` — generic constraints after the
         // supertype list, before the body. Same constraint as the inline form; one joined list.
         let mut type_param_bounds = type_param_bounds;
@@ -2674,8 +2673,7 @@ impl<'a> Parser<'a> {
         };
         let lexical_type_param_lens =
             self.push_lexical_type_params(&type_params, &type_param_bounds);
-        let (supertypes, _base, _base_span, _base_type_args, _base_args, _) =
-            self.parse_supertypes();
+        let supertypes = self.parse_supertypes().supertypes;
         // `interface I<T> where T : Bound` — generic constraints after the supertype list, before the
         // body. Same constraint as the inline form; one joined list.
         let mut type_param_bounds = type_param_bounds;
@@ -2865,14 +2863,14 @@ impl<'a> Parser<'a> {
     fn parse_anon_object(&mut self, span: Span) -> ExprId {
         self.bump(); // 'object'
         let name = format!("Anon$anon${}", span.lo);
-        let (
+        let ParsedSupertypes {
             supertypes,
             base_class,
             base_class_span,
             base_type_args,
             base_args,
             interface_delegations,
-        ) = self.parse_supertypes();
+        } = self.parse_supertypes();
         let hoisted_from = self.file.decls.len();
         let (methods, body_props, init_order, type_aliases) = self.parse_object_body(&name);
         let end = self.t[self.i.saturating_sub(1)].span;
@@ -2946,14 +2944,14 @@ impl<'a> Parser<'a> {
         let name_span = self.declaration_name_span;
         // Capture the object's implemented INTERFACES (`object X : KSerializer<C>`) AND a base class
         // (`object A : Sealed()`): the general class lowering/emit handles the `extends` + `super(args)`.
-        let (
+        let ParsedSupertypes {
             supertypes,
             base_class,
             base_class_span,
             base_type_args,
             base_args,
             interface_delegations,
-        ) = self.parse_supertypes();
+        } = self.parse_supertypes();
         let mut methods = Vec::new();
         let mut body_props: Vec<PropDecl> = Vec::new();
         let mut init_order: Vec<ClassInit> = Vec::new();
