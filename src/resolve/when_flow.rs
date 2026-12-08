@@ -269,7 +269,18 @@ impl Checker<'_> {
                 }
                 return (casts, declined);
             }
-            return (Vec::new(), Vec::new());
+            // The arm's value is compared with the subject, exactly as `subject == value`.
+            let (mut casts, mut declined) = (Vec::new(), Vec::new());
+            if truth {
+                self.equality_holds_narrowings(
+                    scope,
+                    subject,
+                    candidate,
+                    &mut casts,
+                    &mut declined,
+                );
+            }
+            return (casts, declined);
         }
         self.condition_narrowings(scope, condition.expression(), truth)
     }
