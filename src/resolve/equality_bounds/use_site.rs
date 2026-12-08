@@ -263,7 +263,6 @@ impl Checker<'_> {
             self.checked_read_intersections
                 .get(&receiver)
                 .copied()
-                .or_else(|| self.receiver_intersection_view(scope, receiver))
                 .unwrap_or(checked_ty)
         } else {
             checked_ty

@@ -309,10 +309,7 @@ impl Checker<'_> {
         if !self.file.language.strict_equality {
             return;
         }
-        let view = self.flow_read_path(expression).and_then(|path| {
-            let constituents = self.lookup_intersection_narrowing(scope, &path);
-            (constituents.len() > 1).then(|| Ty::intersection(&constituents))
-        });
+        let view = self.receiver_intersection_view(scope, expression);
         if let Some(view) = view {
             self.checked_read_intersections.insert(expression, view);
         } else {
