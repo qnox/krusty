@@ -100,6 +100,55 @@ fun cannotNarrowOverloadedEquals(receiver: A, value: Marker?) {
     }
 }
 
+#[test]
+fn a_true_safe_equals_call_uses_the_checked_receiver_intersection() {
+    let source = r#"// LANGUAGE: +StrictEquals
+
+interface Left {
+    val left: String
+    override fun equals(@EqualityBound(Left::class) other: Any?): Boolean
+}
+
+interface Right {
+    val right: String
+    override fun equals(@EqualityBound(Right::class) other: Any?): Boolean
+}
+
+fun requiresExecutedSelector(receiver: Any?, value: Any?): String {
+    if (receiver is Left? && receiver is Right? && receiver?.equals(value) == true) {
+        return value.left + value.right
+    }
+    return ""
+}
+
+fun nullDoesNotProveTrue(receiver: Left?, value: Any?) {
+    if (receiver?.equals(value) != false) value.left
+}
+"#;
+    let mut features = krusty::features::LangFeatures::from_environment();
+    features.apply_directive("+StrictEquals");
+    let diagnostics = common::front_end_diagnostic_records_with_features_for(
+        krusty::compilation_target::CompilationTarget::Jvm,
+        source,
+        &[common::stdlib_jar()],
+        None,
+        &features,
+    );
+    let left = (source.find(" != false) value.left").unwrap() + " != false) value.".len()) as u32;
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    assert_eq!(diagnostics[0].severity, krusty::diag::Severity::Error);
+    assert_eq!(
+        diagnostics[0].name,
+        Some(krusty::diag::names::UNRESOLVED_REFERENCE)
+    );
+    assert_eq!(diagnostics[0].span, krusty::diag::Span::new(left, left + 4));
+    if kotlinc_admits_equality_bound() {
+        let mut args = common::language_directives::kotlinc_args(source);
+        args.push("-Xrender-internal-diagnostic-names".into());
+        common::assert_error_blocks_match_kotlinc(&[("SafeEqualityResult.kt", source)], &args);
+    }
+}
+
 /// An override without the annotation inherits the bound, and with it the guards.
 const INHERITED_BOUND: &str = "\
 // LANGUAGE: +StrictEquals
@@ -155,6 +204,14 @@ fn an_equality_bound_equals_returns_before_its_body_for_itself_and_other_types()
 #[test]
 fn an_inherited_equality_bound_guards_the_overriding_body() {
     assert_ok("InheritedBound", INHERITED_BOUND);
+}
+
+#[test]
+fn a_generic_equality_bound_reads_its_parameter_as_a_star_projection() {
+    assert_ok(
+        "ProjectedEqualityBound",
+        include_str!("fixtures/ProjectedEqualityBound.kt"),
+    );
 }
 
 #[test]
@@ -334,7 +391,46 @@ const LIBRARY_DATA_CLASS_CONSUMER: &str = "\
 import lib.Point
 fun point(a: Any): Int { if (Point(1) != a) return 0; return a.x }
 fun direct(a: Any): Int { if (!Point(1).equals(a)) return 0; return a.x }
+fun safe(point: Point?, a: Any): Int { if (point?.equals(a) != true) return 0; return a.x }
 ";
+
+#[test]
+fn a_library_abstract_equality_bound_survives_a_nullable_call() {
+    let library_source = r#"// LANGUAGE: +StrictEquals
+package boundlib
+
+interface Label {
+    val text: String
+    override fun equals(@EqualityBound(Label::class) other: Any?): Boolean
+}
+
+class Point(override val text: String) : Label {
+    override fun equals(other: Any?): Boolean = text == other.text
+    override fun hashCode(): Int = text.hashCode()
+}
+"#;
+    let consumer = r#"// LANGUAGE: +StrictEquals
+import boundlib.Label
+import boundlib.Point
+
+fun read(label: Label?, candidate: Any): String =
+    if (label?.equals(candidate) == true) candidate.text else "no match"
+
+fun box(): String {
+    if (read(null, Point("OK")) != "no match") return "null receiver"
+    return read(Point("OK"), Point("OK"))
+}
+"#;
+    let library =
+        common::compile_libs_build("AbstractEqualityBound", &[("Label.kt", library_source)])
+            .expect("compile the abstract equality bound into dependency metadata");
+    let classpath = [library.krusty_out().to_path_buf(), common::stdlib_jar()];
+    assert_eq!(
+        common::compile_and_run_box(consumer, "Main", &classpath, Some(&common::jdk_modules()))
+            .as_deref(),
+        Some("OK"),
+    );
+}
 
 #[test]
 fn a_library_generated_equals_bound_narrows_in_the_consumer() {
@@ -448,6 +544,38 @@ class Narrow : Related {
     let mut args = common::language_directives::kotlinc_args(source);
     args.push("-Xrender-internal-diagnostic-names".into());
     common::assert_error_blocks_match_kotlinc(&[("InheritedEqualityBound.kt", source)], &args);
+}
+
+#[test]
+fn a_delegated_equality_contract_comes_from_the_interface() {
+    if !kotlinc_admits_equality_bound() {
+        return;
+    }
+    let source = r#"// LANGUAGE: +StrictEquals
+
+package delegation.contract
+
+interface Left {
+    override fun equals(@EqualityBound(Left::class) other: Any?): Boolean
+}
+
+interface Right {
+    override fun equals(@EqualityBound(Right::class) other: Any?): Boolean
+}
+
+class Both : Left, Right {
+    override fun equals(@EqualityBound(Both::class) other: Any?): Boolean = this === other
+}
+
+class ForwardFromNarrower(impl: Both) : Left by impl, Right
+
+interface Refined : Left
+
+class ForwardCompatible(impl: Refined) : Refined by impl, Left
+"#;
+    let mut args = common::language_directives::kotlinc_args(source);
+    args.push("-Xrender-internal-diagnostic-names".into());
+    common::assert_error_blocks_match_kotlinc(&[("DelegatedEqualityContract.kt", source)], &args);
 }
 
 #[test]

@@ -215,7 +215,8 @@ fn emit_analyzed_into<B: Backend>(
         .then(|| {
             backend_handoff::SourceAnnotationDefaults::collect(
                 &index,
-                &default_arguments,
+                &mut default_arguments,
+                &mut inline_bodies,
                 source_map.origins(),
                 |id| {
                     reparse_sources
