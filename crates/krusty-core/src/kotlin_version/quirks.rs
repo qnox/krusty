@@ -363,6 +363,14 @@ quirks! {
         kind: Output,
         platforms: [],
     }
+    /// Before 2.5 a contextual function reference with one capture stores it in the runtime
+    /// carrier's receiver slot. Later carriers record bound contexts in an array.
+    ContextualFunctionReferenceUsesReceiverSlot {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [Jvm],
+    }
     /// A JVM function reference constructor calls its bound receiver `receiver0` through 2.4.
     /// From 2.5 kotlinc names that parameter `receiver`.
     BoundFunctionReferenceNumbersReceiver {
