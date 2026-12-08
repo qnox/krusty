@@ -1489,6 +1489,11 @@ abstract class MixedSuperclass : PlainBase(), Suspended
 
 typealias PlainAlias = Plain
 interface MixedAlias : PlainAlias, Suspended
+
+fun declarations() {
+    abstract class LocalPlain : Plain
+    abstract class MixedLocal : LocalPlain(), Suspended
+}
 "#;
     let control = r#"interface PlainFirst : () -> Unit
 interface PlainSecond : (Int) -> Unit
@@ -1499,7 +1504,7 @@ interface SuspendSecond : suspend (Int) -> Unit
 interface AllSuspend : SuspendFirst, SuspendSecond
 "#;
     let arguments = |_: &str, _: &str| vec!["-Xrender-internal-diagnostic-names".to_string()];
-    let expected = [(3, 28), (6, 34), (9, 24)].map(|(line, column)| common::CompilerError {
+    let expected = [(3, 28), (6, 34), (9, 24), (13, 33)].map(|(line, column)| common::CompilerError {
         file: "First.kt".to_string(),
         line,
         column,
