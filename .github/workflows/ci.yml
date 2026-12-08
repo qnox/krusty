@@ -709,6 +709,8 @@ jobs:
       # what it was.
       - name: start runner profile
         run: scripts/runner-profile.sh start "$RUNNER_TEMP/runner-profile"
+      - name: start CPU sampling
+        run: scripts/ci-perf.sh start "$RUNNER_TEMP/ci-perf"
       - *mq-base
       # The Native runtime cache tests build a standalone fixture with Cargo.
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
@@ -894,6 +896,16 @@ jobs:
         with:
           path: target/cache/krusty-deps
           key: ${{ steps.maven-deps.outputs.cache-primary-key }}
+      - name: stop CPU sampling
+        if: always()
+        run: scripts/ci-perf.sh stop "$RUNNER_TEMP/ci-perf" e2e
+      - name: upload CPU samples
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: perf-e2e
+          path: ${{ runner.temp }}/ci-perf/*.folded
+          if-no-files-found: ignore
       - name: upload failed program evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -937,6 +949,8 @@ jobs:
       # row had and how much of its CPU time went to other guests or waited on CPU, disk or memory.
       - name: start runner profile
         run: scripts/runner-profile.sh start "$RUNNER_TEMP/runner-profile"
+      - name: start CPU sampling
+        run: scripts/ci-perf.sh start "$RUNNER_TEMP/ci-perf"
       - *mq-base
       - *just-on-path
       - *install-just
@@ -1394,6 +1408,16 @@ jobs:
         with:
           path: target/cache/box-corpus/${{ matrix.version }}
           key: ${{ steps.box-corpus.outputs.cache-primary-key }}
+      - name: stop CPU sampling
+        if: always()
+        run: scripts/ci-perf.sh stop "$RUNNER_TEMP/ci-perf" conformance-${{ matrix.version }}-${{ matrix.target }}
+      - name: upload CPU samples
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: perf-conformance-${{ matrix.version }}-${{ matrix.target }}
+          path: ${{ runner.temp }}/ci-perf/*.folded
+          if-no-files-found: ignore
       - name: upload failed program evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -1404,6 +1428,55 @@ jobs:
       - name: runner profile
         if: always()
         run: scripts/runner-profile.sh report "$RUNNER_TEMP/runner-profile"
+
+
+  # The krusty CPU samples the e2e and conformance lanes took, drawn as flame graphs with a
+  # hotspot table per lane in the job summary. A separate job, so the lanes only sample and fold.
+  # Not part of ci-and-conformance: a missing graph never fails a pull request.
+  flamegraphs:
+    needs: [e2e, conformance]
+    if: always() && (needs.e2e.result != 'skipped' || needs.conformance.result != 'skipped')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: perf-*
+          path: perf
+      - name: restore inferno
+        id: inferno
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: inferno
+          key: inferno-0.12.8
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        if: steps.inferno.outputs.cache-hit != 'true'
+        with:
+          toolchain: 1.100.0
+      - name: install inferno
+        if: steps.inferno.outputs.cache-hit != 'true'
+        run: cargo install inferno --version 0.12.8 --locked --root inferno
+      - name: draw flame graphs
+        run: |
+          set -euo pipefail
+          mkdir -p flamegraphs
+          shopt -s nullglob
+          echo "## krusty hotspots" >> "$GITHUB_STEP_SUMMARY"
+          echo "Sampled krusty call stacks of each e2e and conformance lane (49 Hz); the flame graphs are in the \`flamegraphs\` artifact." >> "$GITHUB_STEP_SUMMARY"
+          for folded in perf/*/*.folded; do
+            lane=$(basename "$folded" .folded)
+            [ -s "$folded" ] || continue
+            inferno/bin/inferno-flamegraph --title "$lane: krusty" --width 1600 "$folded" > "flamegraphs/$lane.svg"
+            cp "$folded" "flamegraphs/$lane.folded"
+            python3 scripts/ci-hotspots.py "$lane" "$folded" >> "$GITHUB_STEP_SUMMARY"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: flamegraphs
+          path: flamegraphs
+          if-no-files-found: ignore
 
 
   # The one check a ruleset requires: its context does not change with either matrix. A required
