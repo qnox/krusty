@@ -384,6 +384,39 @@ fun calculate(@Since(version = VERSION) added: () -> Int = { 42 }, initial: Int 
 }
 
 #[test]
+fn private_constructor_wrappers_match_kotlincs_parameter_boundary() {
+    let source = r#"@file:OptIn(ExperimentalVersionOverloading::class)
+package p
+
+enum class VersionedEnum(
+    val prefix: String,
+    @IntroducedAt("1") val suffix: String = "K",
+    @IntroducedAt("2") val punctuation: String = "!",
+) {
+    FIRST("O"),
+    SECOND("A", "B"),
+}
+
+class PrivateVersion private constructor(
+    val prefix: String,
+    @IntroducedAt("1") val suffix: String = "K",
+) {
+    companion object { fun create() = PrivateVersion("O") }
+}
+
+open class ProtectedVersion protected constructor(
+    val prefix: String,
+    @IntroducedAt("1") val suffix: String = "K",
+)
+"#;
+    assert_classes_identical_on_2_5(
+        "ConstructorVisibility",
+        source,
+        &["p/VersionedEnum", "p/PrivateVersion", "p/ProtectedVersion"],
+    );
+}
+
+#[test]
 fn introduced_parameters_follow_kotlincs_parameter_layout_rules() {
     let source = r#"@file:OptIn(kotlin.ExperimentalVersionOverloading::class)
 fun withoutDefault(@IntroducedAt("1") x: Int) = x
