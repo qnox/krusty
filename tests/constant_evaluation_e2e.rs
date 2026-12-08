@@ -111,6 +111,24 @@ fun ordinary(value: Int): Int = value
 }
 
 #[test]
+fn intrinsic_and_checked_constant_property_reads_stay_valid() {
+    let source = r#"
+const val code = '1'.code
+const val first = 1u.toUByte()
+const val second = 2u.toUShort()
+const val equal = first == first
+const val render = second.toString()
+"#;
+    let result = common::compiler_diagnostics_with_shared_args(
+        &[("IntrinsicConstPropertyReads.kt", source)],
+        &[common::stdlib_jar()],
+        &["-XXLanguage:+IntrinsicConstEvaluation".to_owned()],
+    );
+    assert_eq!(result.reference_code, 0, "{}", result.reference_stderr);
+    assert_eq!(result.krusty_code, 0, "{}", result.krusty_stderr);
+}
+
+#[test]
 fn a_string_literal_length_and_a_const_initializer_follow_the_reference_release() {
     let class = "ConstantStringLengthKt";
     let source = STRING_LENGTH_PROGRAM;
