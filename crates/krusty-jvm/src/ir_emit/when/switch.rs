@@ -201,11 +201,19 @@ impl Emitter<'_> {
     /// Emit the dispatch, then the reachable branch bodies in source order with `else` last.
     pub(in crate::ir_emit) fn emit_switch(
         &mut self,
+        expression: u32,
         plan: &SwitchPlan,
         coerces_to_unit: bool,
         emission: Emission,
         code: &mut CodeBuilder,
     ) {
+        // A constant subject has no temporary store to mark the source `when`'s line. Its
+        // dispatch is the first code of that expression and owns the mark instead.
+        if matches!(self.ir.expr(plan.subject), IrExpr::Const(_)) {
+            if let Some(&line) = self.ir.whens.source_lines.get(&expression) {
+                self.mark_expression_line(expression, line, code);
+            }
+        }
         let default = code.new_label();
         let branch_labels: Vec<Label> = plan.bodies.iter().map(|_| code.new_label()).collect();
         for &label in branch_labels.iter().chain(std::iter::once(&default)) {

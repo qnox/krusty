@@ -293,6 +293,7 @@ impl Emitter<'_> {
                 plan.no_branch_matched = Some(self.ir.whens.source_lines.get(&expression).copied());
             }
             self.emit_switch(
+                expression,
                 &plan,
                 coerces_to_unit,
                 Emission::new(is_stmt, result_ty, entry_height, end, terminal_target),
