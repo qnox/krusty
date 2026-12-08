@@ -397,13 +397,13 @@ impl Checker<'_> {
                 self.diags.error_named(
                     keyword,
                     names::RETURN_IN_FUNCTION_WITH_EXPRESSION_BODY_AND_IMPLICIT_TYPE,
-                    "returns are prohibited in functions with expression body and without explicit return type. Use block body '{...}' or add an explicit return type.",
+                    "Returns are prohibited in functions with expression body and without explicit return type. Use block body '{...}' or add an explicit return type.",
                 );
             } else {
                 self.diags.warning_named(
                     keyword,
                     names::RETURN_IN_FUNCTION_WITH_EXPRESSION_BODY_WARNING,
-                    "return in function with expression body and without explicit return type. Use block body '{...}' or add an explicit return type. This will become an error in language version 2.5. See https://youtrack.jetbrains.com/issue/KTLC-288.",
+                    "Return in function with expression body and without explicit return type. Use block body '{...}' or add an explicit return type. This will become an error in language version 2.5. See https://youtrack.jetbrains.com/issue/KTLC-288.",
                 );
             }
         }
