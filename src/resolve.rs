@@ -31113,6 +31113,25 @@ impl<'a> Checker<'a> {
                     (self.file.expr(*callee), args.as_slice())
                 {
                     let member = self.resolved_calls.get(&cond);
+                    if std::env::var_os("KRUSTY_TRACE_EQUALS_PROOF").is_some()
+                        && matches!(self.file.expr(*callee), Expr::Member { name, .. } if name == "equals")
+                    {
+                        let selected = match member {
+                            Some(ResolvedCall::Member(call)) => Some((
+                                call.member.owner,
+                                call.member.semantic_role,
+                                &call.member.params,
+                                &call.member.declared_params,
+                                call.member.equality_bound,
+                                call.member.is_operator(),
+                            )),
+                            _ => None,
+                        };
+                        let proof = self.equality_bound_narrowing(scope, *receiver, *operand, true);
+                        eprintln!("flow equality source={:?} receiver={:?} argument={:?} selected={selected:?} lower={:?} proof={proof:?}",
+                            self.span(cond), self.expr_types[receiver.0 as usize],
+                            self.expr_types[operand.0 as usize], self.expr_lowers.get(&cond));
+                    }
                     if matches!(member, Some(ResolvedCall::Member(call)) if call.member.semantic_role
                         == Some(crate::types::SemanticCallRole::KotlinAnyEquals))
                     {
