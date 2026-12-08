@@ -7,8 +7,10 @@ mod tailrec;
 pub(super) use jvm_static::JvmStaticHost;
 
 use super::{Checker, CheckerScope};
-use crate::ast::{ClassDecl, DeclId, FunDecl};
-use crate::types::TypeName;
+use crate::ast::{ClassDecl, Decl, DeclId, FunDecl};
+use crate::libraries::SourceMember;
+use crate::types::any_member::AnyMember;
+use crate::types::{Ty, TypeName};
 
 impl Checker<'_> {
     /// The member rules a class body carries.
@@ -28,6 +30,40 @@ impl Checker<'_> {
         // An enum entry's body is an anonymous subclass, which no `@JvmStatic` member fits.
         for method in class.enum_entries.iter().flat_map(|entry| &entry.methods) {
             self.check_jvm_static_function(scope, method, JvmStaticHost::Elsewhere);
+        }
+    }
+
+    /// Data objects provide identity-based equality and hashing. Check the source method's
+    /// resolved input types even if its own result or inherited override is invalid.
+    pub(super) fn check_data_object_any_member(
+        &mut self,
+        source: Option<SourceMember>,
+        function: &FunDecl,
+        parameters: &[Ty],
+    ) {
+        let (Some(SourceMember::Class { file, owner, .. }), Some(override_span)) =
+            (source, function.override_span)
+        else {
+            return;
+        };
+        if file != self.file_index || function.receiver.is_some() {
+            return;
+        }
+        let Decl::Class(class) = self.file.decl(DeclId(owner)) else {
+            return;
+        };
+        if class.is_data
+            && class.is_singleton()
+            && matches!(
+                AnyMember::from_input_signature(&function.name, None, parameters),
+                Some(AnyMember::Equals | AnyMember::HashCode)
+            )
+        {
+            self.diags.error_named(
+                override_span,
+                crate::diag::names::DATA_OBJECT_CUSTOM_EQUALS_OR_HASH_CODE,
+                "Data object cannot have a custom implementation of 'equals' or 'hashCode'.",
+            );
         }
     }
 
