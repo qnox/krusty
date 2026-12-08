@@ -36,6 +36,51 @@ impl Emitter<'_> {
         value: Option<u32>,
         code: &mut CodeBuilder,
     ) {
+        self.emit_statement_block_with_tail(
+            OpenBlock {
+                block,
+                stmts,
+                value,
+                materialize_tail: false,
+            },
+            code,
+        );
+    }
+
+    /// A discarded try consumes a block's last value after the block's lexical locals close.
+    pub(super) fn emit_try_statement_block(&mut self, block: u32, code: &mut CodeBuilder) -> bool {
+        let IrExpr::Block {
+            stmts,
+            value: Some(value),
+        } = self.ir.expr(block)
+        else {
+            return false;
+        };
+        if self.is_transformed_block(block) {
+            return false;
+        }
+        let block = OpenBlock {
+            block,
+            stmts: stmts.clone(),
+            value: Some(*value),
+            materialize_tail: true,
+        };
+        self.with_copied_private_access(block.block, |emitter| {
+            if crate::line_numbers::marks_line_at_start(emitter.ir, block.block) {
+                emitter.mark_expression_start(block.block, code);
+            }
+            emitter.emit_statement_block_with_tail(block, code);
+        });
+        true
+    }
+
+    fn emit_statement_block_with_tail(&mut self, input: OpenBlock, code: &mut CodeBuilder) {
+        let OpenBlock {
+            block,
+            ref stmts,
+            value,
+            ..
+        } = input;
         // A `suspendCoroutineUninterceptedOrReturn` block statement is still a suspension point:
         // its result is probed and discarded the way any suspension statement's is.
         if self.is_transformed_block(block) {
@@ -43,7 +88,7 @@ impl Emitter<'_> {
             return;
         }
         let inline_stack_height = code.stack_height();
-        let delayed_marker = self.delayed_stack_marker(block, &stmts);
+        let delayed_marker = self.delayed_stack_marker(block, stmts);
         let normalizes_inline_stack = inline_stack_height != 0
             && (self.ir.external_inline_expansions.contains(&block)
                 || delayed_marker.is_some_and(|marker| {
@@ -68,10 +113,10 @@ impl Emitter<'_> {
             normalize_at_frame: delayed_marker.filter(|_| delays_stack_normalization),
             stack_height: inline_stack_height,
             within_inline_lambda,
-            opening: self.external_inline_body_opening(block, &stmts),
+            opening: self.external_inline_body_opening(block, stmts),
             copied_function: copied_caller.is_some().then_some(block),
             discarded_frame_result: value
-                .and_then(|value| self.discarded_copied_frame_tail(block, &stmts, value)),
+                .and_then(|value| self.discarded_copied_frame_tail(block, stmts, value)),
         };
         let brace_join_depth = self.unit_lambda_brace_depth();
         let EmittedBlock {
@@ -83,17 +128,8 @@ impl Emitter<'_> {
             discard_after_frame,
             load_after_brace,
             close_discarded_provider_frame,
-        } = self.emit_open_block(
-            OpenBlock {
-                block,
-                stmts,
-                value,
-            },
-            terminal_target,
-            entry,
-            true,
-            code,
-        );
+            discard_after_scope,
+        } = self.emit_open_block(input, terminal_target, entry, true, code);
         let mut discard_after_frame = discard_after_frame;
         if discard_after_frame.is_some() && self.active_safe_call_selector_contains(block) {
             // The guard restores the caller's line after the copied selector discards its result.
@@ -177,6 +213,9 @@ impl Emitter<'_> {
         }
         if let Some(discarded) = discard_after_close {
             super::discard(self.value_ty(discarded), code);
+        }
+        if let Some(physical) = discard_after_scope {
+            super::discard(physical, code);
         }
         self.block_depth -= 1;
         self.restore_slot_scope(saved, code);
@@ -1693,6 +1732,7 @@ impl Emitter<'_> {
             block,
             stmts,
             value,
+            materialize_tail,
         }: OpenBlock,
         terminal_target: Option<Label>,
         entry: InlineBodyEntry,
@@ -1832,6 +1872,7 @@ impl Emitter<'_> {
             code.set_stack(base.max(0) as u16);
         }
         let mut discard_after_frame_close = None;
+        let mut discard_after_scope = None;
         let mut retains_postfix_temporary = false;
         let mut close_lambda_before_locals = false;
         let mut emit_after_frame_close = None;
@@ -1884,6 +1925,14 @@ impl Emitter<'_> {
                     let words = code.stack_height() - before;
                     discard_after_frame =
                         (!code.is_dead() && matches!(words, 1 | 2)).then_some(words as u16);
+                } else if materialize_tail
+                    && !matches!(self.value_ty(value), Ty::Unit | Ty::Nothing)
+                    && !self.ends_in_polymorphic_call(value)
+                {
+                    let physical = self.emit_consumed_operand(value, code);
+                    if !code.is_dead() {
+                        discard_after_scope = Some(physical);
+                    }
                 } else {
                     self.emit_discarding(value, code);
                 }
@@ -1900,6 +1949,7 @@ impl Emitter<'_> {
         self.leave_external_operand_scope(enclosing_operands);
         EmittedBlock {
             discard_after_close: discard_after_frame_close,
+            discard_after_scope,
             retains_postfix_temporary,
             reserved_inline_stack,
             close_lambda_before_locals,
@@ -2400,6 +2450,7 @@ pub(super) struct SlotScope {
 
 /// A block expression to emit without closing its slot scope: its id, statements and value.
 pub(super) struct OpenBlock {
+    pub(super) materialize_tail: bool,
     pub(super) block: u32,
     pub(super) stmts: Vec<u32>,
     pub(super) value: Option<u32>,
@@ -2649,6 +2700,7 @@ impl CopiedFrameTail {
 }
 
 pub(super) struct EmittedBlock {
+    discard_after_scope: Option<Ty>,
     pub(super) discard_after_close: Option<u32>,
     /// A non-`iinc` postfix statement keeps its old-value temporary through block close.
     pub(super) retains_postfix_temporary: bool,

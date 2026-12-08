@@ -242,6 +242,9 @@ impl Emitter<'_> {
                 return;
             }
         }
+        if !diverges && self.emit_try_statement_block(branch, code) {
+            return;
+        }
         self.emit(branch, code);
     }
 
