@@ -4,16 +4,11 @@ use super::*;
 
 impl BodyFirChecker<'_> {
     fn record_expression_suspension(&mut self, source: ExprId) {
-        let invoke = match self.info.expr_lowers.get(&source) {
-            Some(
-                ExprLowering::Invoke { kind, .. } | ExprLowering::SafePropertyInvoke { kind, .. },
-            ) => match kind {
-                InvokeKind::Function { suspend, .. } => *suspend,
-                InvokeKind::Operator { target, .. } => target.suspends(),
-            },
-            Some(ExprLowering::ReceiverFnInvoke { suspend, .. }) => *suspend,
-            _ => false,
-        };
+        let invoke = self
+            .info
+            .expr_lowers
+            .get(&source)
+            .is_some_and(ExprLowering::invokes_suspend);
         if self.info.convention_call_suspends(source) || invoke {
             self.body.direct_suspension = true;
         }

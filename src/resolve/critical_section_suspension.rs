@@ -46,6 +46,54 @@ enum SuspensionError {
     CriticalSection,
 }
 
+enum SuspensionCall<'a> {
+    Declaration(&'a ResolvedCall),
+    FunctionValue {
+        context: &'a [Ty],
+        params: &'a [Ty],
+        ret: Ty,
+    },
+}
+
+impl ExprLowering {
+    fn suspending_invoke(&self) -> Option<SuspensionCall<'_>> {
+        match self {
+            Self::Invoke { kind, params, .. } | Self::SafePropertyInvoke { kind, params, .. } => {
+                match kind {
+                    InvokeKind::Function {
+                        context_params,
+                        ret,
+                        suspend: true,
+                    } => Some(SuspensionCall::FunctionValue {
+                        context: context_params,
+                        params,
+                        ret: *ret,
+                    }),
+                    InvokeKind::Operator { target, .. } if target.suspends() => {
+                        Some(SuspensionCall::Declaration(target))
+                    }
+                    _ => None,
+                }
+            }
+            Self::ReceiverFnInvoke {
+                params,
+                ret,
+                suspend: true,
+                ..
+            } => Some(SuspensionCall::FunctionValue {
+                context: &[],
+                params,
+                ret: *ret,
+            }),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn invokes_suspend(&self) -> bool {
+        self.suspending_invoke().is_some()
+    }
+}
+
 impl SuspensionPoints {
     /// Enter the body of named function `function`; the expressions checked from now on are
     /// written inside it.
@@ -75,6 +123,18 @@ impl SuspensionPoints {
 }
 
 impl Checker<'_> {
+    fn selected_suspension_call(&self, expression: ExprId) -> Option<SuspensionCall<'_>> {
+        self.expr_lowers
+            .get(&expression)
+            .and_then(ExprLowering::suspending_invoke)
+            .or_else(|| {
+                self.resolved_calls
+                    .get(&expression)
+                    .filter(|target| target.suspends())
+                    .map(SuspensionCall::Declaration)
+            })
+    }
+
     /// Record `expression` when it calls a suspend function.
     /// Its frame is the innermost of the expressions being checked.
     pub(super) fn record_suspension_point(&mut self, expression: ExprId) {
@@ -83,10 +143,7 @@ impl Checker<'_> {
                 self.file.expr(expression),
                 Expr::Call { .. } | Expr::SafeCall { args: Some(_), .. }
             )
-            || !self
-                .resolved_calls
-                .get(&expression)
-                .is_some_and(ResolvedCall::suspends)
+            || self.selected_suspension_call(expression).is_none()
         {
             return;
         }
@@ -122,11 +179,7 @@ impl Checker<'_> {
     /// Judge the suspend calls of the statement that has just been checked.
     pub(super) fn report_suspension_points(&mut self) {
         for point in std::mem::take(&mut self.suspension_points.pending) {
-            if !self
-                .resolved_calls
-                .get(&point.call)
-                .is_some_and(ResolvedCall::suspends)
-            {
+            if self.selected_suspension_call(point.call).is_none() {
                 continue;
             }
             if self.suspension_points.reported.contains(&point.call) {
@@ -263,16 +316,37 @@ impl Checker<'_> {
             Expr::SafeCall { name, .. } => self.member_name_span(call, name),
             _ => return,
         };
-        let Some(resolved) = self.resolved_calls.get(&call) else {
-            return;
-        };
-        let Some(name) = self.declared_callable_name(resolved) else {
+        let Some(target) = self.selected_suspension_call(call) else {
             return;
         };
         use crate::diag::names;
         let (diagnostic, message) = match problem {
             SuspensionError::OutsideCoroutine => {
-                let symbol = self.suspension_call_display(resolved).unwrap_or(name);
+                let symbol = match target {
+                    SuspensionCall::Declaration(resolved) => {
+                        let Some(symbol) = self
+                            .suspension_call_display(resolved)
+                            .or_else(|| self.declared_callable_name(resolved))
+                        else {
+                            return;
+                        };
+                        symbol
+                    }
+                    SuspensionCall::FunctionValue {
+                        context,
+                        params,
+                        ret,
+                    } => {
+                        let params = context
+                            .iter()
+                            .chain(params)
+                            .enumerate()
+                            .map(|(index, ty)| format!("p{}: {}", index + 1, ty.source_name()))
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        format!("suspend fun invoke({params}): {}", ret.source_name())
+                    }
+                };
                 (
                     names::ILLEGAL_SUSPEND_FUNCTION_CALL,
                     format!(
@@ -284,10 +358,19 @@ impl Checker<'_> {
                 names::NON_LOCAL_SUSPENSION_POINT,
                 "Suspension functions can only be called within coroutine body.".to_owned(),
             ),
-            SuspensionError::CriticalSection => (
-                names::SUSPENSION_POINT_INSIDE_CRITICAL_SECTION,
-                format!("The '{name}' suspension point is inside a critical section."),
-            ),
+            SuspensionError::CriticalSection => {
+                let name = match target {
+                    SuspensionCall::Declaration(resolved) => self.declared_callable_name(resolved),
+                    SuspensionCall::FunctionValue { .. } => Some("invoke".to_owned()),
+                };
+                let Some(name) = name else {
+                    return;
+                };
+                (
+                    names::SUSPENSION_POINT_INSIDE_CRITICAL_SECTION,
+                    format!("The '{name}' suspension point is inside a critical section."),
+                )
+            }
         };
         self.diags.error_named(span, diagnostic, message);
     }

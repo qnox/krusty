@@ -385,3 +385,41 @@ suspend fun enclosing(): String {
     common::expect_identical_rejection(&result, "selected suspend call legality");
     assert_eq!(common::compiler_errors(&result.reference_stderr).len(), 5);
 }
+
+#[test]
+fn suspend_invocation_diagnostics_match_kotlinc() {
+    let source = r#"import kotlin.reflect.KSuspendFunction0
+
+class Callable {
+    suspend operator fun invoke(text: String): Int = text.length
+}
+
+class Holder(val operation: suspend (Int) -> String)
+
+fun reject(block: suspend (Int) -> String, reflected: KSuspendFunction0<Unit>, callable: Callable, holder: Holder?, extension: suspend String.(Int) -> String) {
+    block(1)
+    block.invoke(1)
+    reflected()
+    callable("x")
+    callable.invoke("x")
+    holder?.operation(1)
+    "".extension(1)
+}
+
+suspend fun accept(block: suspend (Int) -> String, reflected: KSuspendFunction0<Unit>, callable: Callable) {
+    block(1)
+    reflected()
+    callable("x")
+}
+"#;
+    let result = common::compiler_diagnostics_with_shared_args(
+        &[("Invoke.kt", source)],
+        &[common::stdlib_jar()],
+        &["-Xrender-internal-diagnostic-names".to_owned()],
+    );
+    common::expect_identical_rejection(&result, "suspend invocations");
+    assert_eq!(
+        common::reference_error_blocks_from(&result.krusty_stderr),
+        common::reference_error_blocks_from(&result.reference_stderr),
+    );
+}
