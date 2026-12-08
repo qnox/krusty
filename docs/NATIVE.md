@@ -1,8 +1,8 @@
 # The Native backend: design
 
 This is the design record for krusty's Native target: what it is built from, which decisions are
-fixed, and how the parts still to come (C interop, more operating systems) fit them. Each module's
-own doc comment covers its internals.
+fixed, and how the supported operating systems share that design. Each module's own doc comment
+covers its internals.
 
 ## The principle: Go-like
 
@@ -21,14 +21,14 @@ Go's defining build property, and krusty adopts it as a requirement rather than 
 decision below is the one that keeps it:
 
 - **krusty owns its runtime.** The runtime (allocator, collector, object model, strings, process
-  entry) is freestanding C under `src/native/runtime/`, compiled once per target when krusty
-  itself is built and carried inside the compiler (`src/native/prebuilt.rs`). It uses no C library:
-  it talks to the kernel directly (`krusty_sys.h`), so building it needs only
-  `clang --target=<triple>`, with no target libc or headers.
+  entry) is freestanding C under `crates/krusty-native/runtime/`, compiled once per target when
+  krusty itself is built and embedded in the compiler. Linux uses kernel syscalls. macOS and Windows
+  use operating-system libraries. Building the runtime needs a Clang that targets the selected
+  architecture, with no target SDK or C headers.
 - **krusty owns its code generator, and emits no C.** Checked common IR is lowered to Cranelift IR
-  (`src/native/codegen/`), and Cranelift writes a relocatable object.
-- **krusty owns the final link** (`src/native/linker/`). Cross-compilation stops at the linker
-  if the linker is the host's.
+  (`crates/krusty-native/src/codegen/`), and Cranelift writes a relocatable object.
+- **krusty owns the final link** (`crates/krusty-native/src/linker/`). The same compiler can
+  produce Linux, macOS, and Windows executables from the host.
 
 ## Decided: Cranelift, as a library
 
@@ -73,9 +73,9 @@ stacks do not. Ending the lifetime removes those roots and frees the slots. This
 embedding contract: it does not detect exits of unregistered foreign threads, emit module TLS, or
 by itself implement Kotlin `@ThreadLocal` object lowering.
 
-## The linker
+## The ELF linker
 
-The linker reads 64-bit little-endian ELF relocatables (`SHT_RELA` only) and writes an `ET_EXEC`
+The Linux linker reads 64-bit little-endian ELF relocatables (`SHT_RELA` only) and writes an `ET_EXEC`
 image at the fixed base `0x400000`, in two `PT_LOAD` segments aligned to the architecture's largest
 page. The runtime is built non-PIC with a small code model, so the handful of relocation kinds each
 psABI defines for that model is all it applies. It is deliberately much less than a general
@@ -357,28 +357,27 @@ unchanged.
 `kotlinc-native` options (`-library`/`-l`, `-produce program`, `-output`/`-o`, `-target`,
 `-module-name`, `-no-default-libs`) and refuses the rest by name. It compiles the sources against
 the Kotlin/Native distribution's stdlib KLIB and the `-library` KLIBs (`NativeKlibInputs`), with
-`Entry::Main`, and links a static `.kexe` with krusty's linker and the shared libraries the
-interop KLIBs' link facts name. Diagnostics are rendered as the JVM driver renders them, and no
-program is written when there is an error.
+`Entry::Main`, and uses krusty's linker for the selected target. Linux and macOS programs have
+a `.kexe` suffix. Windows programs have an `.exe` suffix. On Linux, interop KLIBs can name
+shared libraries in their link facts. Diagnostics follow the JVM driver, and an error prevents
+writing the executable.
 
 `-produce library` is refused for now: krusty's KLIB writer serializes declarations and the inline
 templates it supports, not ordinary function bodies, so a program could not link a library krusty
 wrote. Until it does, a first-party library's sources are compiled into the program in the same
 invocation, and third-party KLIBs (with their kotlinc-written IR) are passed with `-library`.
 
-## Other operating systems
+## macOS and Windows executable formats
 
-Linux (ELF) is the only operating system today. macOS and Windows reuse everything above the
-object format:
+Use `-target macos_arm64` for macOS arm64 or `-target mingw_x64` for Windows x64. Both target
+formats use the checked Native IR and their platform calling convention.
 
-- **macOS:** a Mach-O writer with `LC_LOAD_DYLIB` and bind info for imports, ad-hoc code signing
-  (required on arm64), and a runtime entry and syscall layer through `libSystem` (macOS has no
-  stable raw-syscall ABI, so the runtime links `libSystem` there). Library facts come from the
-  SDK's text `.tbd` stubs, so no Mac is needed to build for one.
-- **Windows:** a PE/COFF writer whose import directory names DLLs (`ucrtbase.dll`,
-  `kernel32.dll`, `ws2_32.dll`) directly from the captured facts, so no `.lib` import libraries
-  are needed. The runtime's system layer goes through `kernel32`, and Win64 is the calling
-  convention.
+The arm64 linker writes Mach-O executables, binds libSystem imports, and rebases image-relative
+pointers through dyld. It adds the ad hoc code signature required by macOS on Apple silicon.
 
-Each is an import writer and a runtime system layer behind the same `ImportLibrary` and
-`NativeTarget` boundary, not a change to cinterop, the frontend or the code generator.
+The Windows x64 linker writes PE32+ executables from COFF inputs. Its import directory names
+Kernel32 and Shell32, and its base-relocation table lets the loader move the image. Windows
+process startup converts command-line arguments and the environment to UTF-8.
+
+Both linkers support the imports needed by the embedded runtime. Linking user-provided native
+libraries is currently available on Linux.

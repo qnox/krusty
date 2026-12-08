@@ -134,7 +134,14 @@ fn isa_for(
         .map_err(|error| format!("target triple `{}` ({error})", target.triple()))?;
     let mut flags = settings::builder();
     for (name, value) in [
-        ("is_pic", "false"),
+        (
+            "is_pic",
+            if target.os == crate::Os::MacOs {
+                "true"
+            } else {
+                "false"
+            },
+        ),
         ("opt_level", "none"),
         ("enable_verifier", if verify { "true" } else { "false" }),
         ("use_colocated_libcalls", "false"),

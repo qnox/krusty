@@ -5,8 +5,8 @@
 //! member its interfaces declare (see `native::interface_calls`).
 
 use super::super::super::interface_calls::{
-    function_implementations_section, identities_section, implementations_section, padded,
-    DEPENDENCY_IMPLEMENTATIONS_SECTION, RECORD_SIZE,
+    function_implementations_section, identities_section, implementations_section, macho_sections,
+    padded, DEPENDENCY_IMPLEMENTATIONS_SECTION, RECORD_SIZE,
 };
 use super::*;
 use krusty::backend::class_tables::module_slots::PlanKey;
@@ -19,6 +19,36 @@ use super::super::super::laid_out_classes::DependencyImplementation;
 mod property_identity_tests;
 
 impl FileLowering<'_> {
+    fn mach_o_interface_records(&self) -> bool {
+        self.module.isa().triple().binary_format == target_lexicon::BinaryFormat::Macho
+    }
+
+    fn set_interface_section(
+        &self,
+        description: &mut DataDescription,
+        section: &str,
+    ) -> Result<(), Unsupported> {
+        let section = if self.mach_o_interface_records() {
+            macho_sections::output_section(section)
+                .ok_or_else(|| declined!("unsupported interface record section `{section}`"))?
+        } else {
+            section
+        };
+        description.set_custom_section(section);
+        Ok(())
+    }
+
+    fn define_mach_o_interface_namespace(&mut self) -> Result<(), Unsupported> {
+        let id = self.declare_local_data("kt_itfmod", false)?;
+        let namespace = super::super::super::symbols::module_namespace(self.module_name);
+        let mut description = DataDescription::new();
+        description.define(namespace.into_bytes().into_boxed_slice());
+        description.set_custom_section(macho_sections::MODULE_SECTION);
+        self.module
+            .define_data(id, &description)
+            .map_err(|error| declined!("defining the interface record namespace ({error})"))
+    }
+
     /// Record, for the link, which function stands at each number of `itable`, the interface
     /// table of the type `descriptor` describes: see `native::interface_calls`. A number the type
     /// does not implement holds the abstract-member trap only to keep the table dense, and is left
@@ -94,7 +124,7 @@ impl FileLowering<'_> {
         }
         description.define(contents.into_boxed_slice());
         description.set_align(8);
-        description.set_custom_section(section);
+        self.set_interface_section(&mut description, section)?;
         let ty = self
             .module
             .declare_data_in_data(descriptor, &mut description);
@@ -143,6 +173,9 @@ impl FileLowering<'_> {
     /// records its implementation under (see `native::interface_calls`); likewise every getter
     /// and setter of a property an interface of this file declares.
     pub(super) fn define_interface_identities(&mut self) -> Result<(), Unsupported> {
+        if self.mach_o_interface_records() {
+            self.define_mach_o_interface_namespace()?;
+        }
         let numbers = self.slot_plan.interfaces();
         let mut entries = self
             .ir
@@ -198,7 +231,7 @@ impl FileLowering<'_> {
         let mut description = DataDescription::new();
         description.define(contents.into_boxed_slice());
         description.set_align(8);
-        description.set_custom_section(&identities_section(self.module_name));
+        self.set_interface_section(&mut description, &identities_section(self.module_name))?;
         self.module
             .define_data(id, &description)
             .map_err(|error| format!("defining `kt_itfids` ({error})"))?;
@@ -266,7 +299,7 @@ impl FileLowering<'_> {
         }
         description.define(contents.into_boxed_slice());
         description.set_align(8);
-        description.set_custom_section(DEPENDENCY_IMPLEMENTATIONS_SECTION);
+        self.set_interface_section(&mut description, DEPENDENCY_IMPLEMENTATIONS_SECTION)?;
         let ty = self
             .module
             .declare_data_in_data(descriptor, &mut description);

@@ -17,6 +17,8 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use target_contract::{Arch, Os};
+
 // Rerunning a script does not recompile it. Include checkout identity in this script's dep-info.
 const _: Option<&str> = option_env!("KRUSTY_BUILD_CHECKOUT");
 
@@ -122,7 +124,6 @@ fn prebuild_runtime() -> Result<(), String> {
         // Every object is checked against the target's ELF machine: a `KRUSTY_RUNTIME_CC` wrapper
         // that adds its own `--target` would otherwise file one architecture's code under
         // another's name without a single failed step.
-        let machine = arch.elf_machine();
         // Filed under the whole target, not the architecture alone: two supported targets that
         // share an architecture must not share, or overwrite, one directory.
         let target_dir =
@@ -131,12 +132,20 @@ fn prebuild_runtime() -> Result<(), String> {
                 .join(format!("{}-{}", os.triple_name(), arch.triple_name()));
         std::fs::create_dir_all(&target_dir).expect("create runtime output directory");
         let mut objects = Vec::new();
-        for source in SOURCES {
+        for source in SOURCES
+            .iter()
+            .filter(|source| os == Os::Linux || !source.starts_with("krusty_posix_"))
+        {
             let object = target_dir.join(Path::new(source).with_extension("o"));
+            let target_flags = match os {
+                Os::Linux => arch.runtime_cflags(),
+                Os::Windows => &["-fdata-sections"],
+                Os::MacOs => &["-mmacosx-version-min=11.0", "-fdata-sections"],
+            };
             let status = Command::new(&compiler)
                 .arg(format!("--target={triple}"))
                 .args(COMMON_FLAGS)
-                .args(arch.runtime_cflags())
+                .args(target_flags)
                 .arg("-I")
                 .arg(runtime_dir)
                 .arg("-o")
@@ -145,7 +154,7 @@ fn prebuild_runtime() -> Result<(), String> {
                 .status();
             match status {
                 Ok(status) if status.success() => {
-                    if let Err(problem) = check_object(&object, machine, arch.max_page_size()) {
+                    if let Err(problem) = check_object(&object, arch, os) {
                         return Err(format!(
                             "native runtime: `{compiler}` built `{source}` for `{triple}` as {problem}"
                         ));
@@ -219,8 +228,42 @@ fn prebuild_runtime() -> Result<(), String> {
 /// can give on the target (it starts the writable segment on such a page). `Err` names what it is
 /// instead: an object the linker would refuse is a target that cannot link, and saying so here
 /// names the cause where it arises rather than at every link.
-fn check_object(object: &Path, machine: u16, max_page_size: u64) -> Result<(), String> {
+fn check_object(object: &Path, arch: Arch, os: Os) -> Result<(), String> {
     let bytes = std::fs::read(object).map_err(|error| format!("an unreadable file ({error})"))?;
+    match os {
+        Os::Linux => check_elf(&bytes, arch.elf_machine(), arch.max_page_size()),
+        Os::Windows => check_coff(&bytes, arch),
+        Os::MacOs => check_macho(&bytes, arch),
+    }
+}
+
+fn check_coff(bytes: &[u8], arch: Arch) -> Result<(), String> {
+    if arch != Arch::X86_64 || bytes.len() < 20 {
+        return Err("something that is not an AMD64 COFF object".to_string());
+    }
+    let machine = u16::from_le_bytes([bytes[0], bytes[1]]);
+    let sections = usize::from(u16::from_le_bytes([bytes[2], bytes[3]]));
+    let optional = u16::from_le_bytes([bytes[16], bytes[17]]);
+    if machine != 0x8664 || optional != 0 || sections == 0 || bytes.len() < 20 + sections * 40 {
+        return Err("something that is not an AMD64 COFF object".to_string());
+    }
+    Ok(())
+}
+
+fn check_macho(bytes: &[u8], arch: Arch) -> Result<(), String> {
+    if arch != Arch::Aarch64
+        || bytes.len() < 32
+        || bytes[..16]
+            != [
+                0xcf, 0xfa, 0xed, 0xfe, 0x0c, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0,
+            ]
+    {
+        return Err("something that is not a relocatable arm64 Mach-O object".to_string());
+    }
+    Ok(())
+}
+
+fn check_elf(bytes: &[u8], machine: u16, max_page_size: u64) -> Result<(), String> {
     if bytes.len() < 20 || &bytes[..4] != b"\x7fELF" {
         return Err("something that is not ELF".to_string());
     }

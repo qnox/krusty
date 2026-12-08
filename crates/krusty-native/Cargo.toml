@@ -13,15 +13,14 @@ test-support = ["krusty/test-support"]
 
 [dependencies]
 krusty = { path = "../.." }
-# Reading the relocatable ELF objects krusty's linker takes in (the prebuilt runtime's and the
-# program's). Only the ELF reader: the linker writes its executable by hand, and reads no other
-# object format, archive or compressed section. The code generator brings its own dependency.
-object = { version = "0.41.0", default-features = false, features = ["read_core", "elf", "std"] }
+# Reads ELF and COFF relocatables and writes PE images. The code generator has its own dependency.
+object = { version = "0.41.0", default-features = false, features = ["read_core", "write_core", "elf", "macho", "pe", "std"] }
 cranelift-codegen = { version = "0.138", features = ["x86", "arm64", "riscv64"] }
 cranelift-frontend = "0.138"
 cranelift-module = "0.138"
 cranelift-object = "0.138"
 target-lexicon = "0.13.5"
+sha2 = "0.11"
 
 [dev-dependencies]
 krusty = { path = "../..", features = ["test-support"] }
