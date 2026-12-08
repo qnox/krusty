@@ -31,16 +31,7 @@ impl ProductionSignatureSemantics<'_> {
         spelling: &str,
     ) -> Result<ValueReferenceCandidates, crate::fir::DiagnosticId> {
         self.with_resolver(scope, |resolver| {
-            let at_receiver = |receiver: crate::fir::ResolvedTy, unbound| {
-                let crate::symbol_resolver::Symbol::Member(facets) = resolver.resolve_symbol(
-                    crate::symbol_resolver::SymRecv::Value(receiver.get()),
-                    spelling,
-                    &[],
-                    &[],
-                )?
-                else {
-                    return None;
-                };
+            let level = |receiver, unbound, facets: crate::symbol_resolver::MemberFacets| {
                 let property = facets
                     .property_ref
                     .clone()
@@ -60,12 +51,24 @@ impl ProductionSignatureSemantics<'_> {
                 (property.is_some() || !candidates.is_empty() || !inaccessible.is_empty())
                     .then_some((receiver, unbound, property, candidates, inaccessible))
             };
-            at_receiver(receiver, unbound).or_else(|| {
+            let outer = match resolver.resolve_symbol(
+                crate::symbol_resolver::SymRecv::Value(receiver.get()),
+                spelling,
+                &[],
+                &[],
+            ) {
+                Some(crate::symbol_resolver::Symbol::Member(facets)) => {
+                    level(receiver, unbound, *facets)
+                }
+                _ => None,
+            };
+            outer.or_else(|| {
                 let classifier = unbound.then(|| receiver.get().non_null().obj_internal())??;
-                let companion = resolver.classifier_value_receiver(classifier)?;
-                let companion = crate::fir::ResolvedTy::new(companion).ok()?;
-                (companion != receiver).then_some(())?;
-                at_receiver(companion, false)
+                let (singleton, facets) =
+                    resolver.classifier_value_member_facets(classifier, spelling)?;
+                let singleton = crate::fir::ResolvedTy::new(singleton).ok()?;
+                (singleton != receiver).then_some(())?;
+                level(singleton, false, *facets?)
             })
         })
     }

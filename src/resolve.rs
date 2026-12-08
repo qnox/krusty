@@ -27433,23 +27433,35 @@ impl<'a> Checker<'a> {
 
     fn callable_ref_candidates(&self, recv: Ty, name: &str) -> CallableRefCandidates {
         use crate::symbol_resolver::{SymRecv, Symbol};
-        let mut candidates =
-            match self
-                .resolver()
-                .resolve_symbol(SymRecv::Value(recv), name, &[], &[])
-            {
-                Some(Symbol::Member(facets)) => CallableRefCandidates {
-                    property: self.visible_property_ref(recv, name, facets.property_ref.clone()),
-                    method: facets.method_ref.clone(),
-                    overloads: facets.overloads.clone(),
-                    inaccessible_extensions: facets.inaccessible_extensions.clone(),
-                    extension_property: facets.extension_property_ref(),
-                },
-                Some(Symbol::Instance(_))
-                | Some(Symbol::Companion(_))
-                | Some(Symbol::Constructor(_))
-                | None => CallableRefCandidates::none(),
-            };
+        let facets = match self
+            .resolver()
+            .resolve_symbol(SymRecv::Value(recv), name, &[], &[])
+        {
+            Some(Symbol::Member(facets)) => Some(*facets),
+            _ => None,
+        };
+        self.callable_ref_candidates_from_facets(recv, name, facets)
+    }
+
+    fn callable_ref_candidates_from_facets(
+        &self,
+        recv: Ty,
+        name: &str,
+        facets: Option<crate::symbol_resolver::MemberFacets>,
+    ) -> CallableRefCandidates {
+        let mut candidates = match facets {
+            Some(facets) => {
+                let extension_property = facets.extension_property_ref();
+                CallableRefCandidates {
+                    property: self.visible_property_ref(recv, name, facets.property_ref),
+                    method: facets.method_ref,
+                    overloads: facets.overloads,
+                    inaccessible_extensions: facets.inaccessible_extensions,
+                    extension_property,
+                }
+            }
+            None => CallableRefCandidates::none(),
+        };
         let (_, members, contains_body_local) = self.body_local_member_overload_rung(recv, name);
         if !contains_body_local {
             return self.hidden_members_yield_to_extensions(recv, candidates);
@@ -42608,14 +42620,19 @@ impl<'a> Checker<'a> {
             // A callable inherited or declared by the companion is bound to that singleton when its
             // callable shape fits. If it does not fit, the ordinary unbound outer-class candidates below
             // remain eligible; the spelling alone does not decide between those two meanings.
-            let source = self.fed_source();
-            let companion_object = source
-                .classifier(internal)
-                .and_then(|classifier| classifier.companion_object.clone())
-                .map(|(_, companion)| {
-                    let companion_ty = Ty::obj_name(companion);
-                    let candidates = self.callable_ref_candidates(companion_ty, name);
-                    (companion, companion_ty, candidates)
+            let companion_object = self
+                .resolver()
+                .classifier_value_member_facets(internal, name)
+                .and_then(|(companion_ty, facets)| {
+                    let companion = companion_ty.kotlin_class_internal()?;
+                    (companion != internal).then(|| {
+                        let candidates = self.callable_ref_candidates_from_facets(
+                            companion_ty,
+                            name,
+                            facets.map(|facets| *facets),
+                        );
+                        (companion, companion_ty, candidates)
+                    })
                 });
             if matches!(expected.map(|ty| ty.kind()), Some(TyKind::Fun(_))) {
                 if let Some((companion, companion_ty, candidates)) = companion_object.as_ref() {

@@ -1201,6 +1201,21 @@ impl<'a> SymbolResolver<'a> {
             .collect()
     }
 
+    /// Member facets of the exact singleton denoted by a classifier. Keep the receiver even when
+    /// the member name has no facets: classifier-defined callables can still own the same name.
+    pub(crate) fn classifier_value_member_facets(
+        &self,
+        classifier: TypeName,
+        name: &str,
+    ) -> Option<(Ty, Option<Box<MemberFacets>>)> {
+        let receiver = self.classifier_value_receiver(classifier)?;
+        let facets = match self.resolve_symbol(SymRecv::Value(receiver), name, &[], &[]) {
+            Some(Symbol::Member(facets)) => Some(facets),
+            _ => None,
+        };
+        Some((receiver, facets))
+    }
+
     /// The one callable family denoted by `Classifier.name(...)`. A value-bearing classifier
     /// contributes its ordinary members plus classifier-defined callables; every other classifier
     /// contributes the declarations in its classifier namespace. Both origins use `FunctionInfo`, so
@@ -1210,25 +1225,19 @@ impl<'a> SymbolResolver<'a> {
         internal: TypeName,
         name: &str,
     ) -> Option<(Ty, Vec<FunctionInfo>)> {
-        let receiver = classifier_value_receiver(&self.src, internal);
-        let candidates = match receiver {
-            Some(receiver) => {
-                let mut candidates = self
-                    .resolve_symbol(SymRecv::Value(receiver), name, &[], &[])
-                    .map(Symbol::overloads)
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter(|candidate| candidate.kind == FnKind::Member)
-                    .collect::<Vec<_>>();
-                candidates.extend(self.implicit_classifier_callable_candidates(internal, name));
-                candidates
-            }
-            None => self.classifier_static_call_candidates(internal, name)?,
+        let Some((receiver, facets)) = self.classifier_value_member_facets(internal, name) else {
+            return Some((
+                Ty::obj_name(internal),
+                self.classifier_static_call_candidates(internal, name)?,
+            ));
         };
-        Some((
-            receiver.unwrap_or_else(|| Ty::obj_name(internal)),
-            candidates,
-        ))
+        let mut candidates = facets
+            .into_iter()
+            .flat_map(|facets| facets.overloads)
+            .filter(|candidate| candidate.kind == FnKind::Member)
+            .collect::<Vec<_>>();
+        candidates.extend(self.implicit_classifier_callable_candidates(internal, name));
+        Some((receiver, candidates))
     }
 
     /// Select the callable denoted by `Classifier.name(...)` from the provider-normalized
