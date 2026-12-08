@@ -333,6 +333,7 @@ const LIBRARY_DATA_CLASS_CONSUMER: &str = "\
 // LANGUAGE: +StrictEquals
 import lib.Point
 fun point(a: Any): Int { if (Point(1) != a) return 0; return a.x }
+fun direct(a: Any): Int { if (!Point(1).equals(a)) return 0; return a.x }
 ";
 
 #[test]
