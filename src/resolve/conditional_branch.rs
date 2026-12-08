@@ -583,6 +583,7 @@ impl Checker<'_> {
             return;
         }
         let branch = branch_value_expression(self.file, branch);
+        self.report_unbound_non_result_type_parameters(branch);
         let Some(signature) = self
             .unbound_call_result_signature(branch)
             .map(std::borrow::Cow::into_owned)

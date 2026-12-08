@@ -205,9 +205,59 @@ impl Checker<'_> {
         call: ExprId,
     ) -> bool {
         let failed_to_apply = self.callee_failed_to_apply(call);
+        let independent = !self.joined_branch_values.contains(&call)
+            && self.report_unbound_non_result_type_parameters(call);
         let reported = self.report_call_open_formals(scope, call);
         let nested = !failed_to_apply && self.report_argument_open_formals(scope, call);
-        reported || nested
+        independent || reported || nested
+    }
+
+    /// Report a missing substitution for a formal the selected call's signature cannot
+    /// constrain. A formal reachable through a parameter, receiver, result or another formal's
+    /// bounds is still owned by the call constraint system.
+    pub(super) fn report_unbound_non_result_type_parameters(&mut self, call: ExprId) -> bool {
+        // The raw member view erases the method formals. No inference variable remains merely
+        // because their declared ordinal still accepts a written type argument.
+        if matches!(self.resolved_calls.get(&call), Some(ResolvedCall::Member(selected))
+            if selected.declaring_receiver.unwrap_or(selected.receiver).non_null().is_raw_application())
+        {
+            return false;
+        }
+        let Some(signature) = self.selected_generic_call_signature(call) else {
+            return false;
+        };
+        let Some(arguments) = self.selected_call_type_arguments(call) else {
+            return false;
+        };
+        let actual = self.expr_types[call.0 as usize];
+        let open = signature
+            .formals
+            .iter()
+            .zip(arguments)
+            .enumerate()
+            .filter_map(|(index, (formal, argument))| {
+                let mentions_formal = |ty| ty_mentions_param(ty, std::slice::from_ref(formal));
+                let signature_types = signature
+                    .params
+                    .iter()
+                    .copied()
+                    .chain(signature.receiver)
+                    .chain([signature.ret, actual]);
+                let other_bounds = signature
+                    .formal_bounds
+                    .iter()
+                    .enumerate()
+                    .filter(|(other, _)| *other != index)
+                    .flat_map(|(_, bounds)| bounds.iter().copied());
+                (argument.is_none() && !signature_types.chain(other_bounds).any(mentions_formal))
+                    .then_some((index, *formal))
+            })
+            .collect::<Vec<_>>();
+        let reported = !open.is_empty();
+        for (index, formal) in open {
+            self.report_uninferred_call_formal(call, index, formal);
+        }
+        reported
     }
 
     /// Report the open formals of an initializer's call, including those an expected type leaves
