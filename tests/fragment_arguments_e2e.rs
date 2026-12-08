@@ -295,6 +295,57 @@ fn actual_java_annotation_defaults_compare_the_class_of_nested_arrays() {
     );
     assert_eq!(compiled.kotlinc.0, 0, "{}", compiled.kotlinc.1);
     assert_eq!(compiled.krusty, compiled.kotlinc);
+
+    let compiled = compile_classpath_annotation_default(common, platform, java);
+    assert_eq!(compiled.kotlinc.0, 0, "{}", compiled.kotlinc.1);
+    assert_eq!(compiled.krusty, compiled.kotlinc);
+}
+
+#[test]
+fn actual_java_annotation_defaults_keep_unsigned_class_tokens_distinct() {
+    let platform = "package p\nactual typealias Defaulted = JavaDefaulted\n";
+    for (kotlin_class, java_class) in [("UInt", "int"), ("UIntArray", "int[]")] {
+        let common = format!(
+            "package p\nexpect annotation class Defaulted(val type: kotlin.reflect.KClass<*> = {kotlin_class}::class)\n@Defaulted fun useDefault() {{}}\n"
+        );
+        let java = format!(
+            "package p; public @interface JavaDefaulted {{ Class<?> type() default {java_class}.class; }}"
+        );
+        let compiled = compile_classpath_annotation_default(&common, platform, &java);
+        let (reference_exit, reference_stderr, _) = &compiled.kotlinc;
+        assert_eq!(*reference_exit, 1, "{reference_stderr}");
+        assert_eq!(
+            common::compiler_errors(reference_stderr),
+            [common::CompilerError {
+                file: "Second.kt".to_string(),
+                line: 2,
+                column: 1,
+                message: "[ACTUAL_ANNOTATION_CONFLICTING_DEFAULT_ARGUMENT_VALUE] Parameter 'type' has conflicting values in 'expect' and 'actual' annotations.".to_string(),
+            }],
+        );
+        assert_eq!(compiled.krusty, compiled.kotlinc);
+    }
+}
+
+fn compile_classpath_annotation_default(
+    common_source: &str,
+    platform_source: &str,
+    java_source: &str,
+) -> Compiled {
+    let (library, _) = common::javac_compile(
+        &[("JavaDefaulted.java".to_string(), java_source.to_string())],
+        &[],
+    )
+    .expect("javac compiles the Java annotation");
+    let arguments = common_and_jvm_over(library.to_string_lossy().into_owned());
+    compile_sources(common_source, platform_source, |first, second| {
+        let mut arguments = arguments(first, second);
+        arguments.extend([
+            "-nowarn".to_string(),
+            "-Xrender-internal-diagnostic-names".to_string(),
+        ]);
+        arguments
+    })
 }
 
 /// A common fragment the platform fragment refines compiles into the platform's output.
