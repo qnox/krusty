@@ -54,7 +54,7 @@ impl IrFile {
     /// The type a bridge to `function` checks its erased `parameter` against before it calls the
     /// override, as kotlinc's generated bridge casts to the override's erased parameter: the same
     /// test a function value's entry makes.
-    pub fn override_entry_test(
+    fn override_entry_test(
         &self,
         classifiers: &dyn crate::backend::BackendClassifierSource,
         function: FunId,
@@ -63,6 +63,27 @@ impl IrFile {
         with_declarations(classifiers, |declarations| {
             parameter_test_type(self, declarations, function, parameter)
         })
+    }
+
+    /// The type a bridge entering `function` checks an argument against, where the member the
+    /// bridge implements declares the operand as `declared` and `function` takes it as
+    /// `implementation`: kotlinc's bridge casts there only when the two erase differently. Two
+    /// types of one classifier erase alike whatever their arguments (`Result<T>` and
+    /// `Result<Int>` of `Continuation.resumeWith`).
+    pub fn override_bridge_check(
+        &self,
+        classifiers: &dyn crate::backend::BackendClassifierSource,
+        function: FunId,
+        declared: Ty,
+        implementation: Ty,
+    ) -> Option<Ty> {
+        self.override_entry_test(classifiers, function, implementation)
+            .filter(
+                |tested| match (tested.nominal_classifier(), declared.nominal_classifier()) {
+                    (Some(tested), Some(declared)) => tested != declared,
+                    _ => tested.non_null() != declared.non_null(),
+                },
+            )
     }
 
     pub fn function_bridge_parameters(&self, adapter: FunId) -> &[Option<Ty>] {
