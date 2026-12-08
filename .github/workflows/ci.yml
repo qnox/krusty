@@ -127,7 +127,7 @@ jobs:
           KRUSTY_UNPIPELINED_CRATES: krusty
         run: |
           set -euo pipefail
-          if ! cargo test --profile gate --test conformance --no-run --message-format=json > conformance-build.json; then
+          if ! cargo test --features trace --profile gate --test conformance --no-run --message-format=json > conformance-build.json; then
             jq -r 'select(.reason == "compiler-message") | .message.rendered // empty' conformance-build.json >&2
             exit 1
           fi
