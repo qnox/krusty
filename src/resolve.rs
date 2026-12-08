@@ -5367,99 +5367,6 @@ impl<'a> Checker<'a> {
         Some(ty)
     }
 
-    /// A classifier contributed by a star-import level can denote a value when it is an object or
-    /// has a companion. Classifier-only lookup cannot answer this namespace question: a same-package
-    /// non-singleton classifier may win the classifier namespace while a later star-imported object
-    /// still wins the value namespace (`class C`; `import Owner.*`; bare `C` where `Owner.C` is an
-    /// object). Probe each import level for VALUE-capable classifiers and stop at the first level
-    /// that contributes one.
-    fn imported_classifier_value_ty(
-        &mut self,
-        _scope: &CheckerScope<'_>,
-        expression: ExprId,
-        name: &str,
-    ) -> Option<Ty> {
-        let mut explicit = Vec::new();
-        for (namespace, declared_name) in self.function_import_scope.explicit_targets(name) {
-            let record = self.fed_source().symbols(namespace, &declared_name);
-            let Some(classifier) = record.classifier_name else {
-                continue;
-            };
-            let through_alias = matches!(
-                record.classifier_declaration,
-                Some(crate::libraries::ClassifierDeclaration::TypeAlias(_))
-            );
-            if self.classifier_singleton_value(classifier).is_some() {
-                if let Some((_, selected_through_alias)) = explicit
-                    .iter_mut()
-                    .find(|(selected, _)| *selected == classifier)
-                {
-                    // Preserve the existing value-namespace deduplication by semantic classifier.
-                    // Mixed ordinary/alias provenance cannot prove that the selected access was
-                    // written through an alias, so only unanimous alias candidates retain it.
-                    *selected_through_alias &= through_alias;
-                } else {
-                    explicit.push((classifier, through_alias));
-                }
-            }
-        }
-        match explicit.as_slice() {
-            [(classifier, through_alias)] => {
-                return self.classifier_value_ty(expression, *classifier, *through_alias);
-            }
-            [_, _, ..] => {
-                self.diags.error(
-                    self.span(expression),
-                    format!("overload resolution ambiguity for classifier value '{name}'"),
-                );
-                return Some(Ty::Error);
-            }
-            [] => {}
-        }
-        let levels = {
-            let source = self.fed_source();
-            self.function_import_scope
-                .classifier_levels()
-                .iter()
-                .map(|level| {
-                    crate::symbol_resolver::scoped_classifier_candidates_at_import_level(
-                        &source, name, level,
-                    )
-                    .into_iter()
-                    .filter(|candidate| {
-                        self.classifier_singleton_value(candidate.classifier)
-                            .is_some()
-                    })
-                    .collect::<Vec<_>>()
-                })
-                .collect::<Vec<_>>()
-        };
-        crate::trace_compiler!(
-            "name_type",
-            "imported classifier value name={name} candidates={levels:?}",
-        );
-        for candidates in levels {
-            match candidates.as_slice() {
-                [] => continue,
-                [candidate] => {
-                    return self.classifier_value_ty(
-                        expression,
-                        candidate.classifier,
-                        candidate.alias.is_some(),
-                    );
-                }
-                [_, _, ..] => {
-                    self.diags.error(
-                        self.span(expression),
-                        format!("overload resolution ambiguity for classifier value '{name}'"),
-                    );
-                    return Some(Ty::Error);
-                }
-            }
-        }
-        None
-    }
-
     /// Nearest structurally enclosing object of a classifier. Constructor headers cannot use the
     /// instance under construction, but a nested class remains lexically inside an object and may
     /// use that already-existing singleton as its implicit `this` receiver.
@@ -11694,7 +11601,9 @@ impl<'a> Checker<'a> {
                                                 )
                                         })
                                     });
-                                if has_open_callee_formal {
+                                if has_open_callee_formal
+                                    && !self.context_sensitive_argument_matches(scope, a, expected)
+                                {
                                     return self.expr(scope, a);
                                 }
                                 // `@Exact` is tested against the argument's semantic type after
@@ -35658,10 +35567,7 @@ impl<'a> Checker<'a> {
         {
             return expected;
         }
-        if self
-            .postponed_context_sensitive_name(scope, argument)
-            .is_some_and(|name| self.context_sensitive_name_matches(scope, name, expected))
-        {
+        if self.context_sensitive_argument_matches(scope, argument, expected) {
             return self.expr_expected(scope, argument, expected);
         }
         // A literal's probe type (`Int`/`UInt`) is only its no-context default. Once overload and
@@ -41116,10 +41022,10 @@ impl<'a> Checker<'a> {
                         self.mark_implicit_receiver_selection(e, receiver);
                     }
                     self.set(e, ty)
-                } else if let Some(ty) = self.imported_classifier_value_ty(scope, e, &n) {
+                } else if let Some(ty) = self.imported_classifier_value_ty(scope, e, &n, expected) {
                     ty
                 } else if let Some(ty) =
-                    self.classifier_name_value(scope, e, &n, &mut qualifier_without_value)
+                    self.classifier_name_value(scope, e, &n, expected, &mut qualifier_without_value)
                 {
                     ty
                 } else if let Some(property) = self.imported_associated_property(&n) {

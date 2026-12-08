@@ -172,6 +172,13 @@ quirks! {
         kind: Defect,
         platforms: [Jvm, Native, WasmJs, WasmWasi],
     }
+    /// A hidden singleton or companion blocks expected-type name lookup (KT-86093).
+    ContextSensitiveResolutionStopsAtHiddenQualifier {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Defect,
+        platforms: [Jvm, Native, WasmJs, WasmWasi],
+    }
     /// Context-sensitive resolution accepts an extension on an unrelated receiver (KT-82461).
     ContextSensitiveResolutionAcceptsUnrelatedExtensionReceiver {
         since: None,
