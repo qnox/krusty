@@ -1128,7 +1128,9 @@ impl ConstructorOverloads<'_> {
                 0
             };
         let signature = (self.signature)(kept);
-        let nullability = if self.nullability.is_empty() {
+        // A private constructor forwards its arguments without a Java-facing parameter boundary.
+        let private = access & krusty::jvm::classfile::ACC_PRIVATE != 0;
+        let nullability = if private || self.nullability.is_empty() {
             Vec::new()
         } else {
             kept.iter().map(|&p| self.nullability[p]).collect()
@@ -1179,8 +1181,13 @@ impl ConstructorOverloads<'_> {
                 slot
             })
             .collect::<Vec<_>>();
+        let checks = if private {
+            &[][..]
+        } else {
+            self.checks.as_slice()
+        };
         for (position, &index) in kept.iter().enumerate() {
-            if let Some(name) = self.checks.get(index).and_then(Option::as_ref) {
+            if let Some(name) = checks.get(index).and_then(Option::as_ref) {
                 code.aload(kept_slots[position]);
                 code.push_string(name, cw);
                 let check = cw.methodref(
