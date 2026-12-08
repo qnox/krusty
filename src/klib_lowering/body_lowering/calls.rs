@@ -599,7 +599,7 @@ impl BodyLowering<'_> {
             ));
         };
         match access.origin.as_deref() {
-            None => {
+            None | Some("EXCL") => {
                 let operand = self.operand(operand, Ty::Boolean)?;
                 Ok(self.ir.add_negation(operand))
             }
@@ -668,14 +668,23 @@ impl BodyLowering<'_> {
             ));
         }
         let func = self.expression(*function)?;
-        let TyKind::Fun(signature) = self.lowered_type(func).non_null().kind() else {
+        let function_type = self.lowered_type(func);
+        let TyKind::Fun(signature) = function_type.non_null().kind() else {
             return Err(mismatch(
                 "a function invocation's value has no function type",
             ));
         };
-        if self.lowered_type(func).kind() != TyKind::Fun(signature) {
-            return unsupported("an invocation of a nullable function value");
-        }
+        // `Function.invoke` is declared on the non-null function class, so a nullable function
+        // value is invoked only where the producer's front end proved it non-null, as `if (f !=
+        // null) f(x)` does. kotlinc serializes no cast for that smart cast; the invocation is the
+        // proof, and checked FIR lowering places the same coercion to the non-null function type.
+        let func = if function_type.is_nullable() {
+            let narrowed = function_type.non_null();
+            let cast = self.coercion(func, narrowed);
+            self.typed(cast, narrowed)
+        } else {
+            func
+        };
         // A context or extension function type's parameters lead with its context parameters and
         // receiver, as the function class's invocation takes them.
         if signature.params.len() != arity || signature.suspend != suspend {
