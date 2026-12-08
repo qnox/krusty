@@ -10,7 +10,7 @@ use krusty::jvm::names::type_descriptor;
 use krusty::metadata::local_properties::LocalPropertyMeta;
 use krusty::types::{type_name, Ty};
 
-use crate::ir_emit::StringConcatMode;
+use crate::ir_emit::{StringConcatMode, WhenExpressionMode};
 
 /// Why [`run_backend_passes`] declined a file: the named pass met a shape it can't lower yet, so the
 /// caller must skip (or diagnose) the file rather than miscompile it.
@@ -598,6 +598,7 @@ pub struct JvmBackend {
     lambda_modes: crate::ir_emit::LambdaModes,
     /// `-Xstring-concat=inline`: build string concatenations with `StringBuilder` at every target.
     string_concat: StringConcatMode,
+    when_expressions: WhenExpressionMode,
     /// `-Xuse-inline-scopes-numbers`: name inlined locals by their inline scope's number.
     inline_scopes_numbers: bool,
     /// Whether to emit the `Intrinsics.checkNotNullParameter` guards (`-Xno-param-assertions`
@@ -631,6 +632,7 @@ impl JvmBackend {
             java_parameters: false,
             lambda_modes: crate::ir_emit::LambdaModes::default(),
             string_concat: StringConcatMode::default(),
+            when_expressions: WhenExpressionMode::default(),
             inline_scopes_numbers: false,
             param_assertions: true,
             call_assertions: true,
@@ -717,6 +719,11 @@ impl JvmBackend {
         self
     }
 
+    pub fn with_when_expressions(mut self, mode: WhenExpressionMode) -> JvmBackend {
+        self.when_expressions = mode;
+        self
+    }
+
     /// `-Xuse-inline-scopes-numbers`: name inlined locals by their inline scope's number.
     pub fn with_inline_scopes_numbers(mut self, enabled: bool) -> JvmBackend {
         self.inline_scopes_numbers = enabled;
@@ -778,6 +785,7 @@ pub fn shipping_emit_options(
         lambda_modes: crate::ir_emit::LambdaModes::default(),
         java_parameters: false,
         string_concat: StringConcatMode::default(),
+        when_expressions: WhenExpressionMode::default(),
         inline_scopes_numbers: false,
         // Compute + emit each class's own `@Metadata`. Without it a krusty-compiled CLASS is
         // unreadable BY KRUSTY: the facade metadata describes top-level declarations only, so a
@@ -1201,6 +1209,7 @@ impl JvmBackend {
         .with_jvm_default(self.jvm_default)
         .with_lambda_modes(self.lambda_modes)
         .with_string_concat(self.string_concat)
+        .with_when_expressions(self.when_expressions)
         .with_inline_scopes_numbers(self.inline_scopes_numbers)
         .with_param_assertions(self.param_assertions)
         .with_metadata_version(Some(self.metadata_stamp(state).version))

@@ -6,6 +6,8 @@
 use super::*;
 use krusty::kt_string::KtString;
 
+mod type_switch;
+
 /// A switch subject, its dispatch, the bodies of the branches a case still reaches, and the
 /// optional final `else` body.
 pub(in crate::ir_emit) struct SwitchPlan {
@@ -22,6 +24,7 @@ enum Dispatch {
     /// Each distinct key, in source order, with the branch it selects.
     Int(Vec<(i32, usize)>),
     String(StringDispatch),
+    Type(type_switch::TypeDispatch),
 }
 
 /// `StringSwitch`: the hash buckets in the iteration order of kotlinc's `HashMap<Integer, …>`, each
@@ -49,14 +52,24 @@ enum SubjectKind {
 }
 
 impl Emitter<'_> {
-    /// Every clause of every branch (`a, b ->` is an `||` chain of clauses) compares the same local
-    /// against a constant, and an `else`, if present, is last. A key repeated later is unreachable
-    /// and dropped, and so is a branch left without a key. kotlinc switches on two or more `Int` or
-    /// `Char` keys, and on three or more string hash buckets; fewer remain comparisons.
     pub(in crate::ir_emit) fn switch_plan(
         &self,
         branches: &[(Option<u32>, u32)],
     ) -> Option<SwitchPlan> {
+        self.constant_switch_plan(branches).or_else(|| {
+            if self.indy_when_expressions {
+                self.type_switch_plan(branches)
+            } else {
+                None
+            }
+        })
+    }
+
+    /// Every clause of every branch (`a, b ->` is an `||` chain of clauses) compares the same local
+    /// against a constant, and an `else`, if present, is last. A key repeated later is unreachable
+    /// and dropped, and so is a branch left without a key. kotlinc switches on two or more `Int` or
+    /// `Char` keys, and on three or more string hash buckets; fewer remain comparisons.
+    fn constant_switch_plan(&self, branches: &[(Option<u32>, u32)]) -> Option<SwitchPlan> {
         let mut subject = None;
         let mut cases: Vec<(Key, u32, usize)> = Vec::new();
         let mut bodies = Vec::new();
@@ -119,6 +132,7 @@ impl Emitter<'_> {
         let enough = match &dispatch {
             Dispatch::Int(cases) => cases.len() > 1,
             Dispatch::String(strings) => strings.buckets.len() > 2,
+            Dispatch::Type(_) => unreachable!("a constant switch has no type cases"),
         };
         enough.then_some(SwitchPlan {
             subject,
@@ -210,6 +224,9 @@ impl Emitter<'_> {
                     .map(|(key, branch)| (*key, branch_labels[*branch]))
                     .collect();
                 emit_int_switch(&cases, default, code);
+            }
+            Dispatch::Type(types) => {
+                self.emit_type_dispatch(plan.subject, types, &branch_labels, default, code)
             }
             Dispatch::String(strings) => {
                 self.emit_string_dispatch(plan.subject, strings, &branch_labels, default, code)

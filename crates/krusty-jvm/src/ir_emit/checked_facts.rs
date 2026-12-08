@@ -80,6 +80,7 @@ impl<'a> CheckedEmitFacts<'a> {
             lambda_modes: opts.lambda_modes,
             java_parameters: opts.java_parameters,
             string_concat: opts.string_concat,
+            indy_when_expressions: opts.when_expressions.uses_type_switch(opts.class_major),
             inline_scopes_numbers: opts.inline_scopes_numbers,
             metadata_stamp: opts.metadata_stamp(),
             property_realizations: self.property_realizations,

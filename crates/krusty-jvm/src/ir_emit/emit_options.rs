@@ -15,6 +15,23 @@ pub enum StringConcatMode {
     Indy,
 }
 
+/// kotlinc's `-Xwhen-expressions` dispatch mode. JVM type switches require Java 21.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WhenExpressionMode {
+    #[default]
+    TargetDefault,
+    Inline,
+    Indy,
+}
+
+impl WhenExpressionMode {
+    pub const MIN_INDY_MAJOR: u16 = 21 + 44;
+
+    pub(crate) fn uses_type_switch(self, target: Option<u16>) -> bool {
+        self != Self::Inline && target.is_some_and(|major| major >= Self::MIN_INDY_MAJOR)
+    }
+}
+
 /// Per-file emission configuration passed explicitly down the emit callgraph and stamped onto every
 /// `ClassWriter` so synthetic serializer/companion/DefaultImpls classes inherit it too. The
 /// `Default` is v52 with no `SourceFile`; shipping paths build their options through
@@ -48,6 +65,7 @@ pub struct EmitOptions {
     pub java_parameters: bool,
     /// `-Xstring-concat`: how a multi-part string is built.
     pub string_concat: StringConcatMode,
+    pub when_expressions: WhenExpressionMode,
     /// `-Xuse-inline-scopes-numbers`: name inlined locals by their inline scope's number.
     pub inline_scopes_numbers: bool,
     /// `-language-version X.Y`: the `@kotlin.Metadata` and `.kotlin_module` version stamp.
@@ -113,6 +131,11 @@ impl EmitOptions {
         self
     }
 
+    pub fn with_when_expressions(mut self, mode: WhenExpressionMode) -> Self {
+        self.when_expressions = mode;
+        self
+    }
+
     pub fn with_string_concat(mut self, mode: StringConcatMode) -> Self {
         self.string_concat = mode;
         self
@@ -150,6 +173,7 @@ impl Default for EmitOptions {
             param_assertions: true,
             java_parameters: false,
             string_concat: StringConcatMode::default(),
+            when_expressions: WhenExpressionMode::default(),
             inline_scopes_numbers: false,
             lambda_modes: LambdaModes::default(),
             inner_class_resolver: None,

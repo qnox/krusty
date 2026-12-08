@@ -95,7 +95,9 @@ mod enum_entry_construction;
 mod enum_entry_subclass;
 mod enum_reflection_call;
 mod enum_synthetic_fields;
-pub use emit_options::{EmitOptions, StringConcatMode, DEFAULT_METADATA_VERSION};
+pub use emit_options::{
+    EmitOptions, StringConcatMode, WhenExpressionMode, DEFAULT_METADATA_VERSION,
+};
 mod explicit_backing_fields;
 mod field_read;
 mod field_visibility;
@@ -541,6 +543,7 @@ pub(super) struct EmitEnv<'a> {
     java_parameters: bool,
     /// `-Xstring-concat=inline`: build string concatenations with `StringBuilder` at every target.
     string_concat: StringConcatMode,
+    indy_when_expressions: bool,
     /// `-Xuse-inline-scopes-numbers`: name inlined locals by their inline scope's number.
     inline_scopes_numbers: bool,
     /// The `@kotlin.Metadata` `mv` (`-language-version`, or [`DEFAULT_METADATA_VERSION`]) and
@@ -4395,6 +4398,7 @@ struct Emitter<'a> {
     class_lambda_methods: &'a ClassLambdaMethods,
     /// `-Xstring-concat=inline`: never build a concatenation with `invokedynamic`.
     string_concat: StringConcatMode,
+    indy_when_expressions: bool,
     /// The scope numbering of the method being emitted, under `-Xuse-inline-scopes-numbers`.
     inline_scopes: Option<krusty::jvm::inliner::InlineScopes>,
     /// Placed lambdas whose bodies are being emitted, innermost last, with their callers' numbering.
@@ -4526,6 +4530,7 @@ impl<'a> Emitter<'a> {
             lambda_modes: env.lambda_modes,
             class_lambda_methods: env.class_lambda_methods,
             string_concat: env.string_concat,
+            indy_when_expressions: env.indy_when_expressions,
             inline_scopes: env
                 .inline_scopes_numbers
                 .then(|| krusty::jvm::inliner::InlineScopes {
