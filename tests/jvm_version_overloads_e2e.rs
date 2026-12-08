@@ -50,6 +50,14 @@ fn assert_classes_identical_on_2_5(stem: &str, src: &str, classes: &[&str]) {
 }
 
 fn assert_source_set_classes_identical_on_2_5(sources: &[(&str, &str)], classes: &[&str]) {
+    assert_source_set_classes_with_dependency(sources, None, classes);
+}
+
+fn assert_source_set_classes_with_dependency(
+    sources: &[(&str, &str)],
+    dependency: Option<(&str, &str)>,
+    classes: &[&str],
+) {
     let release = krusty::kotlin_version::KotlinVersion::V2_5_0;
     let name = release.to_string();
     let work = common::scratch_dir().expect("allocate a scratch directory");
@@ -63,10 +71,30 @@ fn assert_source_set_classes_identical_on_2_5(sources: &[(&str, &str)], classes:
     let stdlib = common::kotlinc_server::kotlinc_lib_for_release(&name)
         .unwrap_or_else(|| panic!("kotlinc {name}"))
         .join("kotlin-stdlib.jar");
+    let mut classpath = vec![stdlib];
+    if let Some((filename, source)) = dependency {
+        let path = work.join(filename);
+        let jar = work.join("dependency.jar");
+        std::fs::write(&path, source).expect("write the dependency fixture");
+        let dependency_args = [
+            path.to_string_lossy().into_owned(),
+            "-no-stdlib".to_string(),
+            "-cp".to_string(),
+            classpath[0].to_string_lossy().into_owned(),
+            "-d".to_string(),
+            jar.to_string_lossy().into_owned(),
+        ];
+        let (code, stderr) =
+            common::kotlinc_server::kotlinc_compile_for_release(&name, &dependency_args)
+                .unwrap_or_else(|| panic!("kotlinc {name}"));
+        assert_eq!(code, 0, "dependency {filename}: kotlinc {name}: {stderr}");
+        classpath.push(jar);
+    }
+    let classpath_arg = std::env::join_paths(&classpath).expect("join the classpath");
     args.extend([
         "-no-stdlib".to_string(),
         "-cp".to_string(),
-        stdlib.to_string_lossy().into_owned(),
+        classpath_arg.to_string_lossy().into_owned(),
         "-d".to_string(),
         reference.to_string_lossy().into_owned(),
     ]);
@@ -82,7 +110,7 @@ fn assert_source_set_classes_identical_on_2_5(sources: &[(&str, &str)], classes:
     .expect("release settings");
     let ours = common::source_set_compile::compile(
         sources,
-        std::slice::from_ref(&stdlib),
+        &classpath,
         Some(common::jdk_modules().as_path()),
         None,
         Some(settings.language_version.metadata_version()),
@@ -223,6 +251,79 @@ class InterfaceChild : Renderer {
             ),
         ],
         classes,
+    );
+}
+
+#[test]
+fn sibling_default_stubs_use_the_declaring_members_jvm_shapes() {
+    let parents = r#"package p
+open class PrimitiveBase {
+    open fun <T : Int> render(prefix: T, suffix: String = "K"): String = prefix.toString() + suffix
+}
+open class InternalBase {
+    internal open fun render(prefix: String, suffix: String = "K"): String = prefix + suffix
+}
+@JvmInline value class Prefix(val value: String)
+open class ValueBase {
+    open fun render(prefix: Prefix, suffix: String = "K"): String = prefix.value + suffix
+}
+"#;
+    let children = r#"@file:OptIn(ExperimentalVersionOverloading::class)
+package p
+class PrimitiveChild : PrimitiveBase() {
+    override fun <T : Int> render(prefix: T, @IntroducedAt("1") suffix: String): String = prefix.toString() + suffix
+}
+class InternalChild : InternalBase() {
+    public override fun render(prefix: String, @IntroducedAt("1") suffix: String): String = prefix + suffix
+}
+class ValueChild : ValueBase() {
+    override fun render(prefix: Prefix, @IntroducedAt("1") suffix: String): String = prefix.value + suffix
+}
+"#;
+    assert_source_set_classes_identical_on_2_5(
+        &[
+            ("ParentDefaults.kt", parents),
+            ("VersionedChildren.kt", children),
+        ],
+        &["p/PrimitiveChild", "p/InternalChild", "p/ValueChild"],
+    );
+}
+
+#[test]
+fn an_erasure_bridge_copies_the_target_parameter_annotations() {
+    let source = r#"package p
+@Target(AnnotationTarget.VALUE_PARAMETER)
+@Retention(AnnotationRetention.RUNTIME)
+annotation class Marker(val text: String)
+
+interface Erased<T> {
+    fun render(value: T): T
+}
+class ErasedOverride : Erased<String> {
+    override fun render(@Marker("erased") value: String): String = value
+}
+"#;
+    assert_classes_identical_on_2_5("ErasedBridgeAnnotations", source, &["p/ErasedOverride"]);
+}
+
+#[test]
+fn a_versioned_override_uses_the_classpath_providers_default_stub() {
+    let dependency = r#"package dep
+interface Renderer {
+    fun render(prefix: String = "O", suffix: String = "K"): String
+}
+"#;
+    let child = r#"@file:OptIn(ExperimentalVersionOverloading::class)
+package p
+import dep.Renderer
+class ExternalChild : Renderer {
+    override fun render(prefix: String, @IntroducedAt("1") suffix: String): String = prefix + suffix
+}
+"#;
+    assert_source_set_classes_with_dependency(
+        &[("ExternalChild.kt", child)],
+        Some(("Renderer.kt", dependency)),
+        &["p/ExternalChild"],
     );
 }
 

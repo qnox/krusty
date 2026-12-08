@@ -249,7 +249,6 @@ impl FunctionOverloads<'_> {
             env,
             ..
         } = *self;
-        let f = &ir.functions[fid as usize];
         let name = &crate::value_classes::member_names::overload_name(ir, fid, kept, file_class);
         let kept_tys = kept.iter().map(|&p| params[p]).collect::<Vec<_>>();
         let ret = jvm_declared_ty(&env.override_results.physical_result(ir, fid));

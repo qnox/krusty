@@ -5,8 +5,12 @@ use super::super::bridge_emission::adapt_inherited_result;
 use super::super::method_defaults::{default_stub_params, emit_omitted_default_placeholder};
 use super::super::*;
 use super::{omitted_masks, FunctionOverloads};
+use crate::value_classes::{
+    module_member_carrier, module_member_default_stub_name, provider_default_stub_value_class_box,
+};
 use krusty::fir::{CallableId, ResolvedFunctionOverrideTarget};
 use krusty::jvm::jvm_libraries::parse_method_desc;
+use krusty::jvm::method_descriptors::jvm_value_ty;
 
 pub(super) struct DefaultStub {
     owner: String,
@@ -73,66 +77,69 @@ impl DefaultStub {
             .iter()
             .any(|identity| identity.role == krusty::ir::IrParameterRole::ExtensionReceiver);
         let masks = default_mask_count(declaration.parameters.len() - usize::from(extension));
-        let (name, parameters, result) =
-            if let Some(&function) = ir.checked_callable_functions.get(&provider) {
-                let function =
-                    crate::suspend_impls::default_stub_after(ir, function).unwrap_or(function);
-                let physical = &ir.functions[function as usize];
-                (
-                    physical.name.clone(),
-                    default_stub_params(ir, function, Ty::obj_name(receiver)),
-                    jvm_declared_ty(&physical.ret),
-                )
-            } else {
-                let type_parameters = declaration
-                    .owner_type_parameters
-                    .iter()
-                    .chain(&declaration.type_parameters)
-                    .cloned()
-                    .collect::<Vec<_>>();
-                let erased = crate::generic_erasure::erased_callable_parameters(
-                    &declaration.parameters,
-                    &type_parameters,
-                );
-                let mut parameters = vec![Ty::obj_name(receiver)];
-                parameters.extend(erased.into_iter().enumerate().map(|(index, ty)| {
-                    if declaration.default_parameters.contains(&index) {
-                        if let Some(boxed) =
-                            crate::value_classes::provider_default_stub_value_class_box(
-                                ir,
-                                declaration.parameters[index],
-                            )
-                        {
-                            return Ty::nullable(boxed);
-                        }
+        let (name, parameters, result) = if let Some(&function) =
+            ir.checked_callable_functions.get(&provider)
+        {
+            let function =
+                crate::suspend_impls::default_stub_after(ir, function).unwrap_or(function);
+            let physical = &ir.functions[function as usize];
+            (
+                physical.name.clone(),
+                default_stub_params(ir, function, Ty::obj_name(receiver)),
+                jvm_declared_ty(&physical.ret),
+            )
+        } else {
+            let type_parameters = declaration
+                .owner_type_parameters
+                .iter()
+                .chain(&declaration.type_parameters)
+                .cloned()
+                .collect::<Vec<_>>();
+            let erased = crate::generic_erasure::erased_callable_parameters(
+                &declaration.parameters,
+                &type_parameters,
+            );
+            let mut parameters = vec![Ty::obj_name(receiver)];
+            parameters.extend(erased.into_iter().enumerate().map(|(index, ty)| {
+                if declaration.default_parameters.contains(&index) {
+                    if let Some(boxed) =
+                        provider_default_stub_value_class_box(ir, declaration.parameters[index])
+                    {
+                        return Ty::nullable(boxed);
                     }
-                    crate::default_parameter_representation::primitive_bounded_type_parameter(ty)
-                        .map_or_else(|| jvm_declared_ty(&ty), |(_, boxed)| boxed)
-                }));
-                let result = if declaration.is_suspend() {
-                    parameters.push(Ty::obj("kotlin/coroutines/Continuation"));
-                    Ty::obj("java/lang/Object")
-                } else {
-                    let erased = crate::generic_erasure::erased_callable_parameters(
-                        &[declaration.result],
-                        &type_parameters,
-                    )[0];
-                    jvm_declared_ty(&erased)
-                };
-                parameters.extend(std::iter::repeat_n(Ty::Int, masks));
-                parameters.push(Ty::obj("java/lang/Object"));
-                let name = crate::module_calls::header_jvm_name(&declaration.annotations)
-                    .ok()?
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| {
-                        if crate::internal_names::module_callable_is_mangled(declaration) {
-                            ir.functions[overloads.fid as usize].name.clone()
-                        } else {
-                            declaration.name.to_string()
-                        }
-                    });
-                (name, parameters, result)
+                    if let Some((_, boxed)) =
+                        crate::default_parameter_representation::primitive_bounded_type_parameter(
+                            ty,
+                        )
+                    {
+                        return boxed;
+                    }
+                }
+                jvm_value_ty(&module_member_carrier(ir, ty))
+            }));
+            let result = if declaration.is_suspend() {
+                parameters.push(Ty::obj("kotlin/coroutines/Continuation"));
+                Ty::obj("java/lang/Object")
+            } else {
+                let erased = crate::generic_erasure::erased_callable_parameters(
+                    &[declaration.result],
+                    &type_parameters,
+                )[0];
+                jvm_declared_ty(&module_member_carrier(ir, erased))
             };
+            parameters.extend(std::iter::repeat_n(Ty::Int, masks));
+            parameters.push(Ty::obj("java/lang/Object"));
+            let base_name = crate::module_calls::header_jvm_name(&declaration.annotations)
+                .ok()?
+                .unwrap_or(&declaration.name);
+            let mut name = module_member_default_stub_name(ir, declaration, base_name);
+            if crate::internal_names::module_callable_is_mangled(declaration) {
+                let module = crate::internal_names::sanitize_module_name(env.module_name);
+                name.push('$');
+                name.push_str(&module);
+            }
+            (name, parameters, result)
+        };
         Some(Self {
             owner,
             name: format!("{name}$default"),
