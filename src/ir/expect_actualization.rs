@@ -28,7 +28,22 @@ impl super::IrFile {
         &mut self,
         expects: &HashMap<TypeName, TypeName>,
         nested_expects: &HashMap<TypeName, TypeName>,
+        common_expect_aliases: Option<&crate::fx_hash::HashSet<TypeName>>,
     ) {
+        if let Some(aliases) = common_expect_aliases.filter(|aliases| !aliases.is_empty()) {
+            let package = self
+                .package_functions
+                .iter_mut()
+                .map(|fun| &mut fun.spellings);
+            let members = self
+                .class_declarations
+                .values_mut()
+                .flatten()
+                .flat_map(|class| class.methods.iter_mut().map(|fun| &mut fun.spellings));
+            for spellings in package.chain(members) {
+                spellings.record_actualized_aliases(aliases);
+            }
+        }
         if expects.is_empty() {
             return;
         }
