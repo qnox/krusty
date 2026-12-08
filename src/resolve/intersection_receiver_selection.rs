@@ -373,7 +373,7 @@ impl Checker<'_> {
 
     /// The path whose flow type `receiver` reads. A cast `(x as T)` denotes `x`'s path, but its
     /// value has the cast's target type, never the flow intersection proven for `x`.
-    fn flow_read_path(&self, receiver: ExprId) -> Option<NarrowPath> {
+    pub(super) fn flow_read_path(&self, receiver: ExprId) -> Option<NarrowPath> {
         if matches!(self.file.expr(receiver), Expr::As { .. }) {
             return None;
         }

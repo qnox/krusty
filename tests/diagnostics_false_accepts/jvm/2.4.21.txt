@@ -344,7 +344,6 @@ compiler/testData/diagnostics/tests/diagnostics/valOnAnnotationParameter.kt
 compiler/testData/diagnostics/tests/enum.kt
 compiler/testData/diagnostics/tests/enum/AbstractEnum.kt
 compiler/testData/diagnostics/tests/enum/classObjectInEnumPrivate.kt
-compiler/testData/diagnostics/tests/enum/compareTwoDifferentEnums.kt
 compiler/testData/diagnostics/tests/enum/entries/javaEnumEntriesAmbiguityPrioritized.kt
 compiler/testData/diagnostics/tests/enum/entries/redeclarationOfEnumEntriesNameWithIntrinsicPrioritized.kt
 compiler/testData/diagnostics/tests/enum/enumEntryInAbstractEnum.kt
@@ -1153,8 +1152,6 @@ compiler/testData/diagnostics/testsWithStdLib/coroutines/suspendNotImplemented.k
 compiler/testData/diagnostics/testsWithStdLib/coroutines/suspendTest.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/usageOfResultTypeInReturnType.kt
 compiler/testData/diagnostics/testsWithStdLib/delegationTypeMismatchAnonymous.kt
-compiler/testData/diagnostics/testsWithStdLib/equalityCompatibilityOldBehavior_Off.kt
-compiler/testData/diagnostics/testsWithStdLib/equalityCompatibilityOldBehavior_On.kt
 compiler/testData/diagnostics/testsWithStdLib/experimental/diffrentModules.kt
 compiler/testData/diagnostics/testsWithStdLib/experimental/enumEntries.kt
 compiler/testData/diagnostics/testsWithStdLib/experimental/implicitThisReceiver.kt

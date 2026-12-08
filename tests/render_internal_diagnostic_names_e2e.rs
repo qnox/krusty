@@ -607,6 +607,31 @@ fun use(c: C) { tie(1); c.m(1); c(1) }
                 "fun invoke(a: Byte): Unit",
             ],
         },
+        Case {
+            file: "Equality.kt",
+            source: r#"enum class A { ONE }
+enum class B { ONE }
+@JvmInline value class V(val value: Int)
+@JvmInline value class W(val value: Int)
+fun compareEnums(a: A, b: B): Boolean = a == b
+fun compareValues(a: V, b: W): Boolean = a != b
+fun compareEnumToInt(a: A): Boolean = a == 1
+fun compareIntToValue(v: V): Boolean = 1 != v
+fun compareNarrowedEnumToInt(a: A?): Boolean = a != null && a == 1
+fun compareSmartCast(a: Any): Boolean = a is A && a == 1
+fun compareExplicitEnumCast(a: Any): Boolean = (a as A) == 1
+fun compareExplicitIntCast(n: Any?): Boolean = (n as Int) == 8
+"#,
+            arguments: &[],
+            diagnostics: &[
+                "Equality.kt:5:41: error: [INCOMPATIBLE_ENUM_COMPARISON_ERROR] Comparison of incompatible enums 'A' and 'B' is always unsuccessful.",
+                "Equality.kt:6:42: error: [EQUALITY_NOT_APPLICABLE] Operator '!=' cannot be applied to 'V' and 'W'.",
+                "Equality.kt:7:39: error: [EQUALITY_NOT_APPLICABLE] Operator '==' cannot be applied to 'A' and 'Int'.",
+                "Equality.kt:8:40: error: [EQUALITY_NOT_APPLICABLE] Operator '!=' cannot be applied to 'Int' and 'V'.",
+                "Equality.kt:9:61: error: [EQUALITY_NOT_APPLICABLE] Operator '==' cannot be applied to 'A' and 'Int'.",
+                "Equality.kt:11:48: error: [EQUALITY_NOT_APPLICABLE] Operator '==' cannot be applied to 'A' and 'Int'.",
+            ],
+        },
         // Declarations sharing one identity: each lists the others with their resolved results.
         Case {
             file: "Conflicts.kt",
