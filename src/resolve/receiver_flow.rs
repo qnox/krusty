@@ -35,7 +35,7 @@ impl Checker<'_> {
                 receiver.ty = self.receiver_view_with_proof(receiver.declared_ty, narrowed);
             }
         }
-        let Some(narrowed) = self.actual_this_narrow(scope) else {
+        let Some(narrowed) = self.actual_this_narrow_of(scope, receivers.first()) else {
             return;
         };
         let Some(current) = receivers.iter_mut().find(|receiver| receiver.current) else {
@@ -896,15 +896,34 @@ impl Checker<'_> {
     /// to the receiver it was made about, so it is absent inside a receiver lambda that pushed a
     /// nearer one.
     pub(super) fn current_receiver_narrowing(&self, scope: &CheckerScope<'_>) -> Option<Ty> {
-        let narrowing = self.this_narrow?;
+        self.this_narrow?;
         let current = self.declared_implicit_receivers(scope).into_iter().next()?;
+        self.current_receiver_narrowing_of(&current)
+    }
+
+    fn current_receiver_narrowing_of(&self, current: &ImplicitReceiver) -> Option<Ty> {
+        let narrowing = self.this_narrow?;
         (current.identity == narrowing.receiver).then_some(narrowing.ty)
     }
 
     pub(super) fn actual_this_narrow(&self, scope: &CheckerScope<'_>) -> Option<Ty> {
-        self.current_receiver_narrowing(scope)
+        let current = self.declared_implicit_receivers(scope).into_iter().next();
+        self.actual_this_narrow_of(scope, current.as_ref())
+    }
+
+    /// [`Self::actual_this_narrow`] for a caller that already holds the nearest rung of the
+    /// declared tower, so the tower is not rebuilt to find the same receiver again.
+    pub(super) fn actual_this_narrow_of(
+        &self,
+        scope: &CheckerScope<'_>,
+        current: Option<&ImplicitReceiver>,
+    ) -> Option<Ty> {
+        let path =
+            current.map(|receiver| NarrowPath::root_only(PathRoot::Receiver(receiver.identity)));
+        current
+            .and_then(|receiver| self.current_receiver_narrowing_of(receiver))
             .or_else(|| self.local_narrowing(scope, "this"))
-            .or_else(|| self.lookup_path_narrowing(scope, &self.current_receiver_path(scope)?))
+            .or_else(|| self.lookup_path_narrowing(scope, &path?))
             .or_else(|| {
                 let declared = scope.this_ty()?;
                 let shadow = self.lookup(scope, "this")?.ty;

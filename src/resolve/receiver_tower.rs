@@ -223,10 +223,19 @@ fn complete_class_receivers(
     }
 }
 
+// Counts tower constructions so a test can prove one receiver query builds the tower once.
+#[cfg(test)]
+thread_local! {
+    pub(super) static TOWER_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(super) static MAX_BUILDS_PER_QUERY: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub(super) fn declared_receivers(
     checker: &Checker<'_>,
     scope: &CheckerScope<'_>,
 ) -> Vec<ImplicitReceiver> {
+    #[cfg(test)]
+    TOWER_BUILDS.with(|builds| builds.set(builds.get() + 1));
     // Scope owns receiver ordering. Do not reconstruct it from labels or deduplicate equal types:
     // two same-typed receivers remain distinct runtime values and the selected depth is the exact
     // identity handed to lowering.
@@ -704,5 +713,37 @@ mod tests {
         );
         assert_eq!(receivers[1].ty, singleton);
         assert_eq!(receivers[2].receiver_role, Some(lambda_role()));
+    }
+
+    fn checked_receiver_query_builds(source: &str) -> usize {
+        use crate::features::Session;
+        use crate::source::SourceInput;
+        MAX_BUILDS_PER_QUERY.with(|max| max.set(0));
+        let inputs = [SourceInput::kotlin(source).with_file_stem("ReceiverTowerBuilds")];
+        let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(
+            crate::toolchain::jvm_classpath_jars_for(source),
+        ));
+        let mut diagnostics = crate::diag::DiagSink::new();
+        let analysis = crate::frontend::analyze_source_set_in(
+            &inputs,
+            crate::frontend::PlatformProvider::jvm(Box::new(
+                crate::jvm::jvm_libraries::JvmLibraries::new(classpath)
+                    .expect("JVM provider initialization"),
+            )),
+            &Session::default(),
+            &mut diagnostics,
+        );
+        let _ = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+        assert!(diagnostics.diags.is_empty());
+        MAX_BUILDS_PER_QUERY.with(std::cell::Cell::get)
+    }
+
+    #[test]
+    fn one_implicit_receiver_query_builds_the_declared_tower_once() {
+        let source = r#"class Box(val size: Int) {
+    fun double(): Int = size + size
+}
+"#;
+        assert_eq!(checked_receiver_query_builds(source), 1);
     }
 }
