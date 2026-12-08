@@ -180,7 +180,7 @@ pub(crate) fn applied_supertype_templates(
 /// one, otherwise through its upper bound. A variable with several declared bounds is bounded by
 /// their intersection, so it meets `sup` exactly when that intersection does.
 fn variable_bound_assignable(
-    cx: &TyCtx,
+    cx: &TypeRelation<'_>,
     oracle: &dyn TypeOracle,
     sub: Ty,
     name: &str,
@@ -188,6 +188,7 @@ fn variable_bound_assignable(
     sup: Ty,
 ) -> bool {
     let upper = cx
+        .variables
         .lookup(name)
         .unwrap_or_else(|| declared_upper_bound(oracle, name, bound, |bound| bound));
     upper != sub && assignable_inner(cx, oracle, upper, sup)
@@ -256,6 +257,11 @@ impl TyCtx {
     }
 }
 
+struct TypeRelation<'a> {
+    variables: &'a TyCtx,
+    allow_suspend_conversion: bool,
+}
+
 fn is_any(t: Ty) -> bool {
     matches!(t.kind(), TyKind::Obj(n, _)
         if crate::types::same(n, crate::types::wk::any())
@@ -295,7 +301,11 @@ fn is_scalar(t: Ty) -> bool {
 /// - A value/inline-class value is assignable where its underlying representation is expected.
 /// - A `TyParam` is checked through `cx` against its bound.
 pub fn is_assignable(cx: &TyCtx, oracle: &dyn TypeOracle, sub: Ty, sup: Ty) -> bool {
-    assignable_inner(cx, oracle, sub, sup)
+    let relation = TypeRelation {
+        variables: cx,
+        allow_suspend_conversion: true,
+    };
+    assignable_inner(&relation, oracle, sub, sup)
 }
 
 /// The candidates whose result is a subtype of every other candidate's, in the order given: the
@@ -314,11 +324,14 @@ pub(crate) fn most_specific_results<T: Copy>(
         .collect()
 }
 
-/// Pure Kotlin SUBTYPING — like [`is_assignable`] but WITHOUT the value/inline-class erasure step (an
-/// `Aid` is NOT a subtype of its underlying `String`). Use where a genuine type-hierarchy relation is
-/// meant (a classpath supertype walk, a `when`-branch reachability), not a JVM-ABI boundary.
+/// Kotlin subtyping for type-hierarchy questions such as overload specificity and branch
+/// reachability. Suspend conversion is an expression adaptation handled by [`is_assignable`].
 pub fn is_subtype(cx: &TyCtx, oracle: &dyn TypeOracle, sub: Ty, sup: Ty) -> bool {
-    assignable_inner(cx, oracle, sub, sup)
+    let relation = TypeRelation {
+        variables: cx,
+        allow_suspend_conversion: false,
+    };
+    assignable_inner(&relation, oracle, sub, sup)
 }
 
 /// Whether a value of type `ty` can be null, so that a member reached through it needs a safe
@@ -336,7 +349,7 @@ pub(crate) fn can_be_null(oracle: &dyn TypeOracle, ty: Ty) -> bool {
     }
 }
 
-fn assignable_inner(cx: &TyCtx, oracle: &dyn TypeOracle, sub: Ty, sup: Ty) -> bool {
+fn assignable_inner(cx: &TypeRelation<'_>, oracle: &dyn TypeOracle, sub: Ty, sup: Ty) -> bool {
     if sub == sup {
         return true;
     }
@@ -502,7 +515,7 @@ fn assignable_inner(cx: &TyCtx, oracle: &dyn TypeOracle, sub: Ty, sup: Ty) -> bo
         if let TyKind::Captured(_, bounds) = sub.kind() {
             return sub == inner || assignable_inner(cx, oracle, bounds.upper, sup);
         }
-        return is_assignable(cx, oracle, sub.non_null(), inner);
+        return assignable_inner(cx, oracle, sub.non_null(), inner);
     }
     if matches!(sub.kind(), TyKind::Nullable(_)) {
         // sup is non-null here (the `Nullable` sup arm returned above).
@@ -556,6 +569,7 @@ fn assignable_inner(cx: &TyCtx, oracle: &dyn TypeOracle, sub: Ty, sup: Ty) -> bo
     // expanding the source `T` to its bound first loses that identity.
     if let TyKind::TyParam(name, _) | TyKind::Var(name, _) = sup.kind() {
         return cx
+            .variables
             .lookup(name.as_str())
             .is_some_and(|target| target != sup && assignable_inner(cx, oracle, sub, target));
     }
@@ -586,8 +600,9 @@ fn assignable_inner(cx: &TyCtx, oracle: &dyn TypeOracle, sub: Ty, sup: Ty) -> bo
         ),
         (TyKind::Fun(a), TyKind::Fun(b)) => {
             a.params.len() == b.params.len()
-                // A `suspend` function is never a regular one: nothing converts that way.
-                && (!a.suspend || b.suspend)
+                // Suspend conversion can admit a value at an assignment or call site.
+                // It does not make the regular function type a subtype of the suspend type.
+                && (a.suspend == b.suspend || (cx.allow_suspend_conversion && !a.suspend))
                 // Parameters are CONTRAVARIANT: the supertype function's parameter must be assignable to
                 // the subtype's (a function taking `Any` is-a function taking `String`).
                 && a.params
@@ -612,7 +627,7 @@ fn assignable_inner(cx: &TyCtx, oracle: &dyn TypeOracle, sub: Ty, sup: Ty) -> bo
 
 /// Two `Obj` reference types: the sub-class reaches the super-class in the hierarchy AND every type
 /// argument matches covariantly.
-fn obj_assignable(cx: &TyCtx, oracle: &dyn TypeOracle, sub: Ty, sup: Ty) -> bool {
+fn obj_assignable(cx: &TypeRelation<'_>, oracle: &dyn TypeOracle, sub: Ty, sup: Ty) -> bool {
     let Some(applied_sub) = applied_supertype(oracle, sub, sup) else {
         return false;
     };
@@ -695,8 +710,8 @@ fn obj_assignable(cx: &TyCtx, oracle: &dyn TypeOracle, sub: Ty, sup: Ty) -> bool
                     }
                     _ => same_flexible_type_with(
                         ShapeComparison::arguments(oracle),
-                        normalized_type_argument(cx, a),
-                        normalized_type_argument(cx, p),
+                        normalized_type_argument(cx.variables, a),
+                        normalized_type_argument(cx.variables, p),
                     ),
                 },
             }
