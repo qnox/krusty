@@ -21,11 +21,7 @@ impl SignatureConstraintExtractor {
         let Expr::IntLit(magnitude) = operand else {
             return None;
         };
-        let signed = match operator {
-            UnOp::Plus => *magnitude,
-            UnOp::Neg => magnitude.checked_neg()?,
-            UnOp::Not => return None,
-        };
+        let signed = IntegerConstant::signed_unary(operator, *magnitude)?;
         let value = i32::try_from(signed).ok()?;
         Some(self.graph.add_expr(SigExpr::IntegerLiteral(value)))
     }
