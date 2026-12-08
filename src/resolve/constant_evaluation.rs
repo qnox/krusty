@@ -649,6 +649,10 @@ pub(super) fn ordinary_property_declaration(
         | ExprLowering::MemberPropertyRead {
             metadata_constant_read: true,
             ..
+        }
+        | ExprLowering::AssociatedPropertyRead {
+            metadata_constant_read: true,
+            ..
         } => None,
         ExprLowering::MemberPropertyRead {
             stable_declaration, ..
