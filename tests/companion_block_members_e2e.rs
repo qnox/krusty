@@ -1812,13 +1812,8 @@ fn interface_block_storage_follows_kotlinc_2_5() {
 /// directly: the storage class cannot invoke an interface's private method.
 #[test]
 fn interface_block_initializer_reaches_a_private_block_function() {
-    const SRC: &str = "interface I {\n\
-        \x20   companion {\n\
-        \x20       private fun make() = \"OK\"\n\
-        \x20       val value: String = make()\n\
-        \x20   }\n\
-        }\n\
-        fun box(): String = I.value\n";
+    const SRC: &str =
+        include_str!("box_regressions/interfaceBlockInitializerCallsPrivateBlockFunction.kt");
     let build = ReleaseBuild::new(
         "PrivateCallInStorage",
         SRC,
