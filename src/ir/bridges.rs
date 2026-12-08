@@ -125,4 +125,9 @@ pub struct Bridge {
     /// Selected implementation of a property-accessor bridge. Function bridges and external
     /// implementations leave this absent.
     pub property_implementation: Option<BridgePropertyImplementation>,
+    /// The overriding implementation this bridge delegates to is a `suspend` function whose
+    /// continuation-passing form the class's own methods do not show (it is inherited). The suspend
+    /// pass gives such a bridge the same completion parameter and `Object` result it gives a bridge
+    /// to a suspend method of this class.
+    pub suspends: bool,
 }
