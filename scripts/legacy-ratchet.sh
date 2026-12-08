@@ -57,7 +57,7 @@ measure() {
         inventory -h -o -w -F -e "$subject" -- src | wc -l | tr -d ' '
         ;;
     fns)
-        inventory -h -o -E -e "\\bfn ${subject}[A-Za-z0-9_]*" -- src | wc -l | tr -d ' '
+        inventory -h -o -E -e "(^|[^[:alnum:]_])fn ${subject}[A-Za-z0-9_]*" -- src | wc -l | tr -d ' '
         ;;
     lines)
         inventory -h -c -e '' -- "$subject" | awk '{ total += $1 } END { print total + 0 }'
