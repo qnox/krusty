@@ -2270,12 +2270,9 @@ fn check_jvm_outcomes(
             env("CI").is_none(),
             "KRUSTY_BLESS_BOX_EXPECTATIONS is refused under CI: expectations are blessed locally and reviewed"
         );
-        let not_applicable: BTreeSet<String> = outcomes
-            .iter()
-            .filter(|(_, outcome)| **outcome == Outcome::NotApplicable)
-            .map(|(path, _)| path.clone())
-            .collect();
         let not_applicable_path = box_ratchet::not_applicable_path(Platform::Jvm, version);
+        let existing = box_ratchet::load_path(&not_applicable_path, false);
+        let not_applicable = box_ratchet::recorded_exclusions(&existing, &outcomes);
         box_ratchet::write_not_applicable(Platform::Jvm, version, &not_applicable).unwrap_or_else(
             |err| panic!("failed to replace {}: {err}", not_applicable_path.display()),
         );

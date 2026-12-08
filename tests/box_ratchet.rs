@@ -237,11 +237,8 @@ pub fn write(
         .filter(|(_, outcome)| **outcome == Outcome::Fail)
         .map(|(path, _)| path.clone())
         .collect();
-    let not_applicable = outcomes
-        .iter()
-        .filter(|(_, outcome)| **outcome == Outcome::NotApplicable)
-        .map(|(path, _)| path.clone())
-        .collect();
+    let existing = load_path(&not_applicable_path(platform, version), false);
+    let not_applicable = recorded_exclusions(&existing, outcomes);
     record(
         FAILURES,
         platform.name(),
@@ -256,6 +253,22 @@ pub fn write(
         &not_applicable,
         &render_not_applicable(platform, version, &not_applicable),
     )
+}
+
+/// Preserve an existing inventory row when the pinned source still excludes that case.
+pub fn recorded_exclusions(
+    existing: &BTreeSet<String>,
+    outcomes: &BTreeMap<String, Outcome>,
+) -> BTreeSet<String> {
+    outcomes
+        .iter()
+        .filter(|(path, outcome)| match outcome {
+            Outcome::NotApplicable => true,
+            Outcome::SourceExcluded => existing.contains(*path),
+            Outcome::Pass | Outcome::Fail => false,
+        })
+        .map(|(path, _)| path.clone())
+        .collect()
 }
 
 pub fn write_not_applicable(
@@ -491,6 +504,10 @@ mod tests {
             ("harness-exclusion.kt".into(), Outcome::NotApplicable),
         ]);
         let corpus = outcomes.keys().cloned().collect();
+        assert_eq!(
+            recorded_exclusions(&expected.not_applicable, &outcomes),
+            set(&["old-exclusion.kt", "harness-exclusion.kt"])
+        );
         assert_eq!(
             compare(&expected, &outcomes, &corpus).outcome_changes,
             [
