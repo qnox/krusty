@@ -362,14 +362,11 @@ impl Checker<'_> {
         direct_call: bool,
     ) -> Option<(NarrowPath, Ty)> {
         let checked_ty = *self.expr_types.get(receiver.0 as usize)?;
-        let receiver_ty = if direct_call {
-            self.checked_read_intersections
-                .get(&receiver)
-                .copied()
-                .unwrap_or(checked_ty)
-        } else {
-            checked_ty
-        };
+        let receiver_ty = self
+            .checked_read_intersections
+            .get(&receiver)
+            .copied()
+            .unwrap_or(checked_ty);
         let bound = self.equality_bound_for_flow(scope, receiver_ty)?;
         let path = self.expr_access_path(operand)?;
         let declared = self.stable_path_ty(scope, &path, self.span(operand))?;
