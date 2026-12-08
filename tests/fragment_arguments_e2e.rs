@@ -331,6 +331,60 @@ fn an_actual_in_the_platform_fragment_compiles_as_kotlinc_does() {
 }
 
 #[test]
+fn aliases_inherit_the_restrictions_of_their_resolved_annotation() {
+    let source = "package p\ntypealias Direct = kotlin.Deprecated\ntypealias Chain = Direct\ntypealias JvmOnly = kotlin.jvm.JvmName\ntypealias Ordinary = kotlin.Suppress\n";
+    for (language, severity, exit) in [("2.3", "WARNING", 0), ("2.4", "ERROR", 1)] {
+        let compiled = compile_sources(source, "package other\n", |_, _| {
+            vec![
+                "-language-version".to_string(),
+                language.to_string(),
+                "-Xrender-internal-diagnostic-names".to_string(),
+            ]
+        });
+        assert_eq!(compiled.kotlinc.0, exit, "{}", compiled.kotlinc.1);
+        assert_eq!(
+            compiled
+                .kotlinc
+                .1
+                .matches(&format!(
+                    "[TYPEALIAS_EXPANDS_TO_COMPILER_REQUIRED_ANNOTATION_{severity}]"
+                ))
+                .count(),
+            3,
+            "{}",
+            compiled.kotlinc.1,
+        );
+        assert_eq!(compiled.krusty, compiled.kotlinc);
+    }
+}
+
+#[test]
+fn a_typealias_suppresses_its_own_compiler_required_annotation_warning() {
+    let source = r#"package p
+@Suppress("TYPEALIAS_EXPANDS_TO_COMPILER_REQUIRED_ANNOTATION_WARNING")
+typealias Suppressed = kotlin.Deprecated
+typealias Visible = kotlin.Deprecated
+"#;
+    let compiled = compile_sources(source, "package other\n", |_, _| {
+        vec![
+            "-language-version".into(),
+            "2.3".into(),
+            "-Xrender-internal-diagnostic-names".into(),
+        ]
+    });
+    let (exit, diagnostics, _) = compiled.kotlinc;
+    assert_eq!(exit, 0, "{diagnostics}");
+    assert_eq!(
+        diagnostics
+            .matches("[TYPEALIAS_EXPANDS_TO_COMPILER_REQUIRED_ANNOTATION_WARNING]")
+            .count(),
+        1,
+        "{diagnostics}",
+    );
+    assert_eq!((compiled.krusty.0, compiled.krusty.1), (exit, diagnostics));
+}
+
+#[test]
 fn the_actual_value_class_supplies_the_jvm_inline_annotation() {
     let compiled = compile_sources(
         r#"package shape

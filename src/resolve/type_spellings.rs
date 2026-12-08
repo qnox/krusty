@@ -27,6 +27,43 @@ pub(in crate::resolve) fn written_type_ref(
     written
 }
 
+/// One structural compact type occurrence being resolved. Only the root owns a graph origin for
+/// inferred-result abbreviation; every descendant carries an explicit declaration-header site.
+#[derive(Clone, Copy)]
+pub(in crate::resolve) struct SelectedTypeSite {
+    pub(in crate::resolve) syntax: Option<crate::fir::HeaderTypeId>,
+    /// Syntax in the compact signature graph's own arena. Selected facts stay in this identity
+    /// domain until the expression is projected to each exact declaration-header occurrence.
+    pub(in crate::resolve) graph_syntax: Option<crate::fir::HeaderTypeId>,
+    /// Graph-local structural applications need the selected classifier boundary while the graph
+    /// is alive. This id is never reinterpreted as a declaration-header syntax id.
+    pub(in crate::resolve) application: Option<crate::fir::SigExprId>,
+    /// A declaration-owned statement-local alias RHS node. Unlike `syntax`, this identity lives
+    /// only with the compact graph and is consumed while the graph is still alive.
+    pub(in crate::resolve) local_template: Option<crate::fir::LocalTypeTemplateNodeId>,
+    pub(in crate::resolve) abbreviation_origin: Option<crate::fir::OriginId>,
+    /// Whether recursive resolution owns the written descendants. A structural graph application
+    /// resolves its child expressions separately, so its target-template placeholders must not
+    /// overwrite those already-published child facts.
+    pub(in crate::resolve) project_children: bool,
+}
+
+impl SelectedTypeSite {
+    pub(in crate::resolve) fn graph(
+        syntax: crate::fir::HeaderTypeId,
+        origin: crate::fir::OriginId,
+    ) -> Self {
+        Self {
+            syntax: None,
+            graph_syntax: Some(syntax),
+            application: None,
+            local_template: None,
+            abbreviation_origin: Some(origin),
+            project_children: true,
+        }
+    }
+}
+
 /// Stable identity facts selected for one source type occurrence before its spelling sidecar is
 /// assembled. The classifier boundary and alias identity come from one left-to-right binding; the
 /// spelling walk must not rediscover either fact from the written or expanded name.

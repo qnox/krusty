@@ -2117,18 +2117,18 @@ pub fn extract_file_header_syntax(
             |_| false,
             |_| false,
         );
-        let target = headers.add_type(&alias.target, names);
-        headers.insert_declaration(HeaderDeclaration {
+        let header = HeaderDeclaration {
             declaration,
             name_span: Some(alias.name_span),
-            annotations: HeaderTypeRange::default(),
-            annotation_class_literals: HeaderParameterAnnotationClassLiteralRange::default(),
             kind: HeaderDeclarationKind::TypeAlias {
                 type_parameters,
-                target,
+                target: headers.add_type(&alias.target, names),
                 declaration: alias.declaration_span,
             },
-        });
+            annotations: annotation_types(headers, names, &alias.annotations),
+            annotation_class_literals: HeaderParameterAnnotationClassLiteralRange::default(),
+        };
+        headers.insert_declaration(header);
     }
 
     fn classifier(

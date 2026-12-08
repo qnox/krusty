@@ -4,6 +4,7 @@
 use super::deprecation_phase::DeprecationNames;
 use super::*;
 
+pub(super) mod compiler_required;
 mod required_enum;
 mod required_literal;
 
