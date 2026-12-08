@@ -94,6 +94,7 @@ fn capturing_an_atomic_receiver_does_not_overwrite_an_existing_argument_binding(
             &[DirectOperation {
                 expression: operation,
                 instance,
+                index: None,
                 arguments: vec![argument],
                 class: 0,
                 field: 0,
