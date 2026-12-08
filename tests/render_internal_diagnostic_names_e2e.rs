@@ -519,6 +519,32 @@ fun use() { make() }
                 "Infer.kt:2:13: error: [CANNOT_INFER_PARAMETER_TYPE] Cannot infer type for type parameter 'T'. Specify it explicitly.",
             ],
         },
+        Case {
+            file: "FixedResult.kt",
+            source: r#"fun <T> fixed(block: () -> Unit): String = "value"
+fun <T> distinct(block: () -> Unit): Double = 1.0
+fun keep(value: String) = value
+fun probe() {
+    fixed { }
+    val local = fixed { }
+    val typed: String = fixed { }
+    keep(fixed { })
+    fixed<String> { }
+    val branch = if (true) fixed { } else ""
+    val bounded = distinct { }
+}
+fun <T> declaration() = fixed<T> { }
+"#,
+            arguments: &[],
+            diagnostics: &[
+                "FixedResult.kt:5:5: error: [CANNOT_INFER_PARAMETER_TYPE] Cannot infer type for type parameter 'T'. Specify it explicitly.",
+                "FixedResult.kt:6:17: error: [CANNOT_INFER_PARAMETER_TYPE] Cannot infer type for type parameter 'T'. Specify it explicitly.",
+                "FixedResult.kt:7:25: error: [CANNOT_INFER_PARAMETER_TYPE] Cannot infer type for type parameter 'T'. Specify it explicitly.",
+                "FixedResult.kt:8:10: error: [CANNOT_INFER_PARAMETER_TYPE] Cannot infer type for type parameter 'T'. Specify it explicitly.",
+                "FixedResult.kt:10:28: error: [CANNOT_INFER_PARAMETER_TYPE] Cannot infer type for type parameter 'T'. Specify it explicitly.",
+                "FixedResult.kt:11:19: error: [CANNOT_INFER_PARAMETER_TYPE] Cannot infer type for type parameter 'T'. Specify it explicitly.",
+            ],
+        },
         // Equally specific top-level, member and `invoke` candidates, listed in declaration order.
         Case {
             file: "Amb.kt",
