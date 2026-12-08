@@ -7097,7 +7097,15 @@ impl<'a> Checker<'a> {
             self.postponed_diagnostics.discard(call);
         }
         if self.file.collection_literal_calls.contains(&call.0) {
-            return self.check_collection_literal(scope, call, args, span, expected);
+            // An argument probe with no expected type checks literal elements against the fallback
+            // collection. Only the check with the selected parameter can judge those elements.
+            let probe_mark = (expected.is_none() && self.is_call_value_argument(call))
+                .then_some(self.diags.diags.len());
+            let result = self.check_collection_literal(scope, call, args, span, expected);
+            if let Some(mark) = probe_mark {
+                self.postponed_diagnostics.capture_since(call, self.diags, mark);
+            }
+            return result;
         }
         if let Some(declaration) = self.file.anonymous_object_classes.get(&call).copied() {
             if self.check_anonymous_constructor_body(declaration) {
