@@ -46,7 +46,7 @@ impl Checker<'_> {
         else {
             return;
         };
-        if file != self.file_index || function.receiver.is_some() {
+        if file != self.file_index || function.receiver.is_some() || function.context_count != 0 {
             return;
         }
         let Decl::Class(class) = self.file.decl(DeclId(owner)) else {
