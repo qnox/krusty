@@ -73,7 +73,6 @@ use cranelift_codegen::ir::{
     types, Block, BlockArg, InstBuilder, Signature, StackSlotData, StackSlotKind, TrapCode,
 };
 use cranelift_codegen::ir::{FuncRef, Inst, Type, Value};
-use cranelift_codegen::isa::CallConv;
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_module::{DataDescription, DataId, FuncId, Linkage, Module};
@@ -685,17 +684,13 @@ struct FileLowering<'a> {
 
 impl<'a> FileLowering<'a> {
     fn signature_of(&self, params: &[Ty], ret: Ty) -> Result<Signature, Unsupported> {
-        let mut signature = Signature::new(CallConv::SystemV);
-        for param in params {
-            match self.carrier(parameter_slot(*param)).abi_param() {
-                Some(abi) => signature.params.push(abi),
-                None => return Err("a `Unit` parameter".into()),
-            }
-        }
-        if let Some(abi) = self.carrier(ret).abi_param() {
-            signature.returns.push(abi);
-        }
-        Ok(signature)
+        carrier::signature(
+            self.module.target_config(),
+            params
+                .iter()
+                .map(|&param| self.carrier(parameter_slot(param))),
+            self.carrier(ret),
+        )
     }
 
     /// The signature of an IR function: a method takes its receiver first.
@@ -2846,9 +2841,16 @@ mod tests {
 
     #[test]
     fn only_a_verified_build_runs_the_cranelift_verifier() {
-        let target = NativeTarget::host().expect("a supported host");
-        assert!(!isa_for(target, false).unwrap().flags().enable_verifier());
-        assert!(isa_for(target, true).unwrap().flags().enable_verifier());
+        for &target in NativeTarget::ALL {
+            assert!(
+                !isa_for(target, false).unwrap().flags().enable_verifier(),
+                "{target}"
+            );
+            assert!(
+                isa_for(target, true).unwrap().flags().enable_verifier(),
+                "{target}"
+            );
+        }
     }
 }
 
