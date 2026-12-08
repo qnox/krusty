@@ -754,7 +754,7 @@ fn declared_property(
     let obligation_result = normalized_property_result_type(exact_obligation);
     let same_slot_and_result = |property: &PropertyInfo| {
         property_key(property) == obligation_key
-            && crate::assignable::same_flexible_type(
+            && crate::assignable::same_declaration_shape(
                 normalized_property_result_type(property),
                 obligation_result,
             )
@@ -897,7 +897,7 @@ fn flexible_function_keys_match(left: &FunctionInfo, right: &FunctionInfo) -> bo
     let left = function_key(left);
     let right = function_key(right);
     let same_optional_type = |left: Option<Ty>, right: Option<Ty>| match (left, right) {
-        (Some(left), Some(right)) => crate::assignable::same_flexible_type(left, right),
+        (Some(left), Some(right)) => crate::assignable::same_declaration_shape(left, right),
         (None, None) => true,
         _ => false,
     };
@@ -912,7 +912,7 @@ fn flexible_function_keys_match(left: &FunctionInfo, right: &FunctionInfo) -> bo
             .parameters
             .iter()
             .zip(&right.parameters)
-            .all(|(&left, &right)| crate::assignable::same_flexible_type(left, right))
+            .all(|(&left, &right)| crate::assignable::same_declaration_shape(left, right))
 }
 
 /// A platform provider may publish an override slot whose normalized inputs differ from the

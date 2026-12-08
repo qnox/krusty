@@ -7,7 +7,7 @@
 //! every overload's result is known by then.
 
 use super::*;
-use crate::assignable::same_flexible_type;
+use crate::assignable::same_declaration_shape;
 use crate::diag::names;
 use crate::fir::{
     DeclarationFlags, DeclarationId, ResolvedModuleIndex, ResolvedTypeParameterHeader,
@@ -196,7 +196,7 @@ impl Checker<'_> {
                 {
                     if (principal.declaration == overload.declaration && ordinal == vararg)
                         || parameter.get().mentions_error()
-                        || same_flexible_type(
+                        || same_declaration_shape(
                             ty_canonicalize_params(parameter.get(), &formals),
                             expected,
                         )
@@ -217,7 +217,7 @@ impl Checker<'_> {
             }
         }
         if principal.declaration != overload.declaration
-            && !same_flexible_type(
+            && !same_declaration_shape(
                 ty_canonicalize_params(overload.result, &formals),
                 ty_canonicalize_params(principal.result, &main_formals),
             )
@@ -305,7 +305,10 @@ fn matching_formals(
                 && main.bounds.iter().all(|bound| {
                     let expected = ty_canonicalize_params(bound.ty.get(), main_names);
                     other.bounds.iter().any(|bound| {
-                        same_flexible_type(expected, ty_canonicalize_params(bound.ty.get(), names))
+                        same_declaration_shape(
+                            expected,
+                            ty_canonicalize_params(bound.ty.get(), names),
+                        )
                     })
                 })
         })
