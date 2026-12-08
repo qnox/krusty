@@ -673,11 +673,9 @@ compiler/testData/diagnostics/tests/modifiers/NoLocalVisibility.kt
 compiler/testData/diagnostics/tests/modifiers/const/binaryLogic.kt
 compiler/testData/diagnostics/tests/modifiers/const/complexBooleanInStringConcat.kt
 compiler/testData/diagnostics/tests/modifiers/const/constInteraction.kt
-compiler/testData/diagnostics/tests/modifiers/const/constValGetWrongConstVal.kt
 compiler/testData/diagnostics/tests/modifiers/const/enumConstName.kt
 compiler/testData/diagnostics/tests/modifiers/const/enumJavaName_after.kt
 compiler/testData/diagnostics/tests/modifiers/const/fromJavaWithNonConstInitializer.kt
-compiler/testData/diagnostics/tests/modifiers/const/ifConstVal.kt
 compiler/testData/diagnostics/tests/modifiers/const/kotlinJavaCycle.kt
 compiler/testData/diagnostics/tests/modifiers/const/rangeToAndUntil.kt
 compiler/testData/diagnostics/tests/modifiers/const/stringConcatenation.kt
