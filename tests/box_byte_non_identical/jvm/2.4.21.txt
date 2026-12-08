@@ -1255,11 +1255,8 @@ multiDecl/nameBasedDestructuringUnderscoreWithRenaming.kt
 multiplatform/k2/annotations/expectAnnotationCallInLibrary.kt
 multiplatform/k2/annotations/optionalExpectation.kt
 multiplatform/k2/annotations/optionalExpectationAnnotation.kt
-multiplatform/k2/basic/actualFunctionWithArgumentOfExpectType.kt
 multiplatform/k2/basic/contextInFakeOverride.kt
 multiplatform/k2/basic/expectActualCallableReference.kt
-multiplatform/k2/basic/expectActualOverloads.kt
-multiplatform/k2/basic/expectActualTypealias.kt
 multiplatform/k2/basic/expectActualTypealiasCoercion.kt
 multiplatform/k2/basic/extensionFunctionInDelegatedSam.kt
 multiplatform/k2/basic/nameBasedDestructuringFullForm.kt
