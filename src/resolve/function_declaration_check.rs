@@ -370,6 +370,7 @@ impl Checker<'_> {
                     })
                     .collect::<Vec<_>>(),
             };
+            self.check_data_object_any_member(source_member, f, &parameter_types);
             let context_receivers = f
                 .params
                 .iter()
