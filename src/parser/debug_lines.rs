@@ -242,9 +242,12 @@ pub(super) fn attach(file: &mut File, src: &str) {
                     } else {
                         line_at(constructor.span.hi.saturating_sub(1))
                     };
-                    if constructor.delegation_line != 0 {
-                        constructor.delegation_line = line_at(constructor.delegation_line);
-                    }
+                    let delegation_at = if constructor.delegation_line != 0 {
+                        constructor.delegation_line
+                    } else {
+                        constructor.signature_span.hi.saturating_sub(1)
+                    };
+                    constructor.delegation_line = line_at(delegation_at);
                 }
             }
             Decl::Fun(f) => {
