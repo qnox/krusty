@@ -484,6 +484,7 @@ mod streaming_signature_bridge;
 #[cfg(test)]
 mod streaming_signature_tests;
 mod super_calls;
+mod super_constructor_candidates;
 use lexical_receivers::{lexical_context_receiver, lexical_receiver_declaration};
 use super_calls::is_super_qualifier;
 pub use super_calls::ResolvedSuperCall;
@@ -23182,6 +23183,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         native_plugins: syms.native_plugins(),
         session: syms.session(),
         compilation_id: syms.compilation_id(),
+        compilation_target: syms.compilation_target(),
         demand_name: None,
         demand_call: None,
         demand_member: None,
@@ -25064,6 +25066,7 @@ struct Checker<'a> {
     session: &'a crate::features::Session,
     /// Compilation-scoped identity used only to intern declaration-owned generic variables.
     compilation_id: u64,
+    compilation_target: crate::compilation_target::CompilationTarget,
     /// This compilation's declarations as a [`SymbolSource`], federated OVER the classpath by the resolver
     /// so a user function/type shadows a library one of the same name.
     module: CheckerModuleSymbols<'a>,
@@ -29888,136 +29891,6 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn super_ctor_delegation_candidates(
-        &mut self,
-        current: Option<TypeName>,
-    ) -> Vec<CtorDelegationCandidate> {
-        let Some(current) = current else {
-            return Vec::new();
-        };
-        let Some(applied_supertype) = self.applied_declared_supertype(current) else {
-            // A class with no declared base still delegates to `kotlin/Any`, and a SECONDARY
-            // constructor emits that call physically — so it needs the classpath constructor's
-            // external identity, exactly as any other classpath base does. Resolving it here rather
-            // than fabricating an identity-less candidate is what lets checked FIR name a target.
-            let any = type_name("kotlin/Any");
-            if let Some(identity) = self.resolved_type_name(any).and_then(|base| {
-                base.constructors
-                    .iter()
-                    .find(|constructor| constructor.params.is_empty())
-                    .and_then(|constructor| constructor.external_identity)
-            }) {
-                return vec![CtorDelegationCandidate {
-                    target: ResolvedCtorDelegationTarget::Super {
-                        owner: any,
-                        params: Vec::new(),
-                        declaration_params: Vec::new(),
-                        implicit_outer: None,
-                        stable_declaration: None,
-                        external_identity: Some(identity),
-                    },
-                    context_count: 0,
-                    param_names: Vec::new(),
-                    defaults: Vec::new(),
-                    vararg: None,
-                    supports_default_abi: false,
-                    low_priority: false,
-                    parameter_constraints: Vec::new(),
-                    implicit_integer_coercion: Vec::new(),
-                    lambda_receivers: Vec::new(),
-                }];
-            }
-            return vec![CtorDelegationCandidate {
-                target: ResolvedCtorDelegationTarget::Super {
-                    owner: any,
-                    params: Vec::new(),
-                    declaration_params: Vec::new(),
-                    implicit_outer: None,
-                    stable_declaration: None,
-                    external_identity: None,
-                },
-                context_count: 0,
-                param_names: Vec::new(),
-                defaults: Vec::new(),
-                vararg: None,
-                supports_default_abi: false,
-                low_priority: false,
-                parameter_constraints: Vec::new(),
-                implicit_integer_coercion: Vec::new(),
-                lambda_receivers: Vec::new(),
-            }];
-        };
-        let Some(owner) = applied_supertype.non_null().kotlin_class_internal() else {
-            return Vec::new();
-        };
-        let Some(base) = self.resolved_type_name(owner) else {
-            return Vec::new();
-        };
-        let bindings = crate::symbol_resolver::classifier_bindings(&base, applied_supertype);
-        let mut candidates = Vec::new();
-        for constructor in &base.constructors {
-            if !self.callable_accessible(
-                constructor.visibility,
-                owner,
-                constructor.external_identity,
-            ) {
-                continue;
-            }
-            let params = constructor
-                .params
-                .iter()
-                .copied()
-                .map(|parameter| {
-                    crate::symbol_resolver::ty_subst_keep_unbound(parameter, &bindings)
-                })
-                .collect::<Vec<_>>();
-            let parameter_count = params.len();
-            let call_sig = Self::normalized_constructor_call_sig(constructor);
-            crate::trace_compiler!(
-                "fir",
-                "provider constructor owner={owner} declaration={:?} params={:?} names={:?} defaults={:?} vararg={:?}",
-                constructor.stable_declaration,
-                constructor.params,
-                call_sig.param_names,
-                call_sig.param_defaults,
-                call_sig.vararg_index,
-            );
-            let supports_default_abi = constructor.default_realization.is_some();
-            candidates.push(CtorDelegationCandidate {
-                target: ResolvedCtorDelegationTarget::Super {
-                    owner,
-                    params: params.clone(),
-                    declaration_params: constructor.constructor_declaration_params().to_vec(),
-                    implicit_outer: base.outer_instance,
-                    stable_declaration: constructor.stable_declaration,
-                    external_identity: constructor.external_identity,
-                },
-                context_count: constructor.context_count,
-                param_names: call_sig.param_names,
-                defaults: call_sig.param_defaults.to_vec(),
-                vararg: call_sig.vararg_index,
-                supports_default_abi: constructor.stable_declaration.is_some()
-                    || supports_default_abi,
-                low_priority: constructor.annotations.contains(&crate::types::type_name(
-                    "kotlin/internal/LowPriorityInOverloadResolution",
-                )),
-                parameter_constraints: constructor
-                    .params
-                    .iter()
-                    .copied()
-                    .map(Self::constructor_shape_constraint)
-                    .collect(),
-                implicit_integer_coercion: call_sig.implicit_integer_coercion.to_vec(),
-                lambda_receivers: if call_sig.lambda_receiver_params.len() == parameter_count {
-                    call_sig.lambda_receiver_params.to_vec()
-                } else {
-                    Self::semantic_lambda_receiver_flags(&params)
-                },
-            });
-        }
-        candidates
-    }
-
     fn select_ctor_delegation(
         &mut self,
         scope: &CheckerScope<'_>,
@@ -30949,60 +30822,6 @@ impl<'a> Checker<'a> {
             facts.insert(r as *const TypeRef as usize, selected_spelling);
         }
         (resolved, conflicts)
-    }
-
-    /// Resolve and publish one body-local typealias on the classifier namespace rung where it is
-    /// declared. Statement aliases and aliases nested in a local class use the same semantic
-    /// operation: the target sees enclosing classifiers/type parameters plus the alias's own
-    /// symbolic formals, while later uses retain only the resolved expansion.
-    fn declare_lexical_type_alias(
-        &mut self,
-        scope: &CheckerScope<'_>,
-        alias: &crate::ast::TypeAliasDecl,
-    ) -> Option<LexicalTypeAlias> {
-        let parameters = TParams::symbolic_from_decl_with(&alias.type_params, &[], &|name| {
-            self.select_classifier(scope, name).found()
-        })
-        .alpha_renamed_declaration(
-            &alias.type_params,
-            self.compilation_id,
-            self.file_index,
-            alias.span.lo,
-        );
-        let declaration_scope = scope.child(ScopeKind::Block);
-        declaration_scope.declare_tparams(&alias.type_params, &parameters, |_| false);
-        let expansion = self.resolve_alias_declaration_target(&declaration_scope, &alias.target);
-        if expansion == Ty::Error {
-            self.report_unresolved_type_ref(&alias.target);
-            return None;
-        }
-        let target = crate::libraries::type_alias_target_classifier(expansion)?;
-        let formals = alias
-            .type_params
-            .iter()
-            .map(|name| {
-                parameters
-                    .bound(name)
-                    .ty_param_name()
-                    .unwrap_or(name)
-                    .to_string()
-            })
-            .collect();
-        let resolved = LexicalTypeAlias {
-            target,
-            formals,
-            expansion,
-            // Body-local aliases are not stable metadata declarations. Their ordinary source
-            // occurrence still supplies use-site provenance; a dedicated local template sidecar
-            // can fill this slot when local alias type-use annotations become supported.
-            expansion_spelling: Default::default(),
-        };
-        scope.rebind(
-            &alias.name,
-            Ns::Classifier,
-            ScopeBinding::TypeAlias(resolved.clone()),
-        );
-        Some(resolved)
     }
 
     /// A nested source alias on the current lexical classifier tower, excluding package/import
@@ -32187,7 +32006,7 @@ impl<'a> Checker<'a> {
             {
                 self.failed_local_declaration_bindings.insert(declaration);
             }
-            self.check_stable_nested_type_alias_bounds(cl, declaration);
+            self.check_stable_nested_type_alias_bounds(scope, cl, declaration);
         }
         if !body_local_class && self.active_declarations.is_none() {
             // The retained inspection pipeline keeps the original declaration AST so editor
