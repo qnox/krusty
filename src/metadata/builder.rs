@@ -468,10 +468,12 @@ pub(super) fn annotation_value_pb(st: &mut StringTable<'_>, value: &crate::ir::A
         AnnoValue::Class(ty) => {
             let mut represented = *ty;
             let mut dimensions = 0_u64;
-            while represented.obj_internal() == Some(crate::types::wk::array()) {
+            // Unsigned array value classes and boxed arrays both carry a metadata dimension.
+            // Signed specialized arrays keep their own classifier.
+            while represented.is_reference_array() || represented.is_unsigned_array() {
                 let element = represented
                     .array_elem()
-                    .expect("kotlin.Array class literal retains its element type");
+                    .expect("a checked array class literal retains its element type");
                 dimensions += 1;
                 represented = element;
             }
