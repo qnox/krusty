@@ -68,10 +68,7 @@ fun probe(box: Box<*>) {
     assert_eq!(diagnostics.krusty_code, diagnostics.reference_code);
     let reference = complete_errors(&diagnostics.reference_stderr, true);
     assert_eq!(reference.len(), 4, "{reference:#?}");
-    assert_eq!(
-        complete_errors(&diagnostics.krusty_stderr, false),
-        reference
-    );
+    assert_eq!(complete_errors(&diagnostics.krusty_stderr, true), reference);
 }
 
 #[test]
