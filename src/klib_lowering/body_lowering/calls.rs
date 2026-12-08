@@ -67,6 +67,9 @@ impl BodyLowering<'_> {
             | KlibIrSignature::Accessor(_)
             | KlibIrSignature::FileLocal { .. }
             | KlibIrSignature::TypeParameter { .. } => {
+                if let Some(local) = self.local_functions.get(signature).cloned() {
+                    return self.local_function_call(&local, access, ty);
+                }
                 let linked = match self.object_members.get(signature) {
                     Some(member) => member.linked(),
                     None => self.linker.link_local_function(self.ir, signature)?,
@@ -1077,6 +1080,41 @@ impl BodyLowering<'_> {
                 .insert(call, classifier);
         }
         Ok(self.local_result(call, declared_ret, operands.ret))
+    }
+
+    /// A call of the local function `local`: the arguments the call passes, with the values the
+    /// function captures, read in this frame, among them where its lifted declaration takes them.
+    fn local_function_call(
+        &mut self,
+        local: &super::local_functions::LocalFunction,
+        access: &KlibIrMemberAccess,
+        ty: Ty,
+    ) -> Lowered<ExprId> {
+        if !access.type_arguments.is_empty() {
+            return Err(mismatch("a local function is called with type arguments"));
+        }
+        let mut operands = self.call_operands(
+            access,
+            ty,
+            CalleeShape {
+                receiver: None,
+                params: &local.params,
+                ret: local.ret,
+                context_count: local.context_count,
+                class_type_parameters: &[],
+                parameter_defaults: &[],
+                declaration: None,
+            },
+        )?;
+        let captures = self.local_function_captures(local)?;
+        let start = local.capture_start;
+        operands.args.splice(start..start, captures);
+        let call = self.ir.add_expr(IrExpr::Call {
+            callee: Box::new(Callee::Local(local.fun)),
+            dispatch_receiver: None,
+            args: operands.args,
+        });
+        Ok(self.local_result(call, Some(local.ret), operands.ret))
     }
 
     /// The value of a `call` of a function of this unit, whose declared result is `declared`, at

@@ -67,6 +67,13 @@ pub(super) struct LocalClass {
     parameters: Vec<Ty>,
 }
 
+impl LocalClass {
+    /// The enclosing values each construction passes.
+    pub(super) fn captured_symbols(&self) -> impl Iterator<Item = &KlibIrSymbol> {
+        self.captures.iter().map(|capture| &capture.symbol)
+    }
+}
+
 /// The fields an object literal's properties with storage add after its captured values.
 struct ObjectStorage<'a> {
     /// The serialized declaration of the object's class.
@@ -742,13 +749,22 @@ impl<'a> BodyLowering<'a> {
         let mut seen = HashSet::default();
         let mut captures = Vec::new();
         let mut add_captures =
-            |(symbols, constructors): (Vec<&KlibIrSymbol>, Vec<&KlibIrSymbol>)| -> Lowered<()> {
-                // A constructor call forwards the captures required by the local class it builds.
-                for constructor in constructors {
-                    if let Some(local) = self.local_classes.get(&constructor.signature) {
+            |(symbols, callees): (Vec<&KlibIrSymbol>, Vec<&KlibIrSymbol>)| -> Lowered<()> {
+                for callee in callees {
+                    // A constructor call forwards the captures required by the local class it
+                    // builds.
+                    if let Some(local) = self.local_classes.get(&callee.signature) {
                         for capture in &local.captures {
                             if seen.insert(capture.symbol.clone()) {
                                 captures.push(capture.clone());
+                            }
+                        }
+                    }
+                    // A call of a local function passes the values it captures.
+                    if let Some(local) = self.local_functions.get(&callee.signature) {
+                        for symbol in local.captured_symbols() {
+                            if seen.insert(symbol.clone()) {
+                                captures.extend(self.capture(symbol)?);
                             }
                         }
                     }
