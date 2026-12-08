@@ -52,6 +52,10 @@ const DESCRIPTORS: &[(&str, &str)] = &[
         "src/plugins/serialization/boxes",
         include_str!("../plugins/serialization/boxes/corpus.txt"),
     ),
+    (
+        "src/conformance/library_corpora/kotlinx_coroutines",
+        include_str!("library_corpora/kotlinx_coroutines/corpus.txt"),
+    ),
 ];
 
 /// One way of providing a jar. See the module documentation for the spelling.
@@ -448,16 +452,13 @@ impl PluginCorpus {
                 self.kotlin
             ));
         }
-        let jar = self
-            .plugin_jar
-            .as_ref()
-            .ok_or_else(|| format!("the {name} plugin has no reference compiler plugin jar"))?
-            .resolve_or_reason()
-            .map_err(|reason| {
-                format!(
-                    "box directive `// {directive}` needs the {name} compiler plugin jar: {reason}"
-                )
-            })?;
+        // A library-only corpus loads no compiler plugin; its directive only links the runtime.
+        let Some(plugin_jar) = self.plugin_jar.as_ref() else {
+            return Ok(Vec::new());
+        };
+        let jar = plugin_jar.resolve_or_reason().map_err(|reason| {
+            format!("box directive `// {directive}` needs the {name} compiler plugin jar: {reason}")
+        })?;
         let mut arguments = vec![format!("-Xplugin={}", jar.display())];
         for option in &self.options {
             arguments.extend([
@@ -525,7 +526,13 @@ mod tests {
         assert_eq!(sorted.len(), directives.len());
         assert_eq!(
             all().iter().map(|c| c.plugin.as_str()).collect::<Vec<_>>(),
-            ["atomicfu", "compose", "parcelize", "serialization"]
+            [
+                "atomicfu",
+                "compose",
+                "parcelize",
+                "serialization",
+                "kotlinx-coroutines"
+            ]
         );
     }
 
@@ -632,6 +639,33 @@ mod tests {
         assert!(KotlinBracket::parse("..")
             .unwrap()
             .contains(KotlinVersion::new(2, 4, 0)));
+    }
+
+    #[test]
+    fn the_kotlinx_coroutines_library_corpus_loads_no_compiler_plugin() {
+        let corpus = named("kotlinx-coroutines");
+        assert_eq!(corpus.directive.as_deref(), Some("WITH_KOTLINX_COROUTINES"));
+        assert!(corpus.plugin_jar.is_none());
+        assert_eq!(
+            corpus.compiler_arguments(KotlinVersion::V2_4_21),
+            Ok(Vec::new())
+        );
+        assert!(corpus.enabled_by("// WITH_KOTLINX_COROUTINES\nfun box() = \"OK\""));
+        // The stock directive kotlinc's own cases use must not select this library.
+        assert!(!corpus.enabled_by("// WITH_COROUTINES\nfun box() = \"OK\""));
+        // The KLIB form carries its own dependency, which a body of the library calls into.
+        let klibs: Vec<_> = corpus
+            .klib_runtime
+            .iter()
+            .map(|runtime| (runtime.group.as_str(), runtime.artifact.as_str()))
+            .collect();
+        assert_eq!(
+            klibs,
+            [
+                ("org.jetbrains.kotlinx", "kotlinx-coroutines-core"),
+                ("org.jetbrains.kotlinx", "atomicfu"),
+            ]
+        );
     }
 
     #[test]

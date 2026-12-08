@@ -825,9 +825,9 @@ jobs:
           # seven. Here it shares four cores with every test thread's compiles and other box()
           # calls, and on 2026-11-28 it ran past the 10s default.
           KRUSTY_BOX_TIMEOUT_MS: "60000"
-          # With recorded bytes, the slowest pool runners need up to an hour. On a
-          # completely cold archive the suite also runs the kotlinc oracle, as on a new release.
-          KRUSTY_E2E_TIMEOUT_SECONDS: ${{ steps.recorded-bytes.outputs.cache-matched-key == '' && '6000' || '3600' }}
+          # Self-hosted workers can take more than an hour with a restored archive.
+          # A cold archive needs the same longer deadline for live kotlinc compilation.
+          KRUSTY_E2E_TIMEOUT_SECONDS: ${{ (runner.environment == 'self-hosted' || steps.recorded-bytes.outputs.cache-matched-key == '') && '6000' || '3600' }}
           KRUSTY_CLASS_DUMP_DIR: ${{ github.workspace }}/target/cache/class-dumps
           KRUSTY_CLASS_DUMP_WRITE: ${{ steps.recorded-mode.outputs.write }}
           KRUSTY_CLASS_DUMP_COMPILE_MISSING: "1"
@@ -845,8 +845,9 @@ jobs:
           phase_log_prefix=e2e
           chmod +x e2e-bin krusty
           export KRUSTY_BIN="$PWD/krusty"
-          # One thread per CPU, as many as memory holds: four on the 8 GB runners were OOM-killed.
-          run_test_binary e2e "$KRUSTY_E2E_TIMEOUT_SECONDS" ./e2e-bin --test-threads="$(bash scripts/memory-workers.sh 2048)"
+          # Reserve memory for the shared suite process as well as each worker's children.
+          # The suite reached 3 GiB while compiling against a cold Kotlin 2.5.0 archive.
+          run_test_binary e2e "$KRUSTY_E2E_TIMEOUT_SECONDS" ./e2e-bin --test-threads="$(bash scripts/memory-workers.sh 2048 3072)"
       - name: save recorded kotlinc bytes
         if: steps.recorded-mode.outputs.write == '1'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

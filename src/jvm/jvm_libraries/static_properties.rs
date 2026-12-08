@@ -242,6 +242,7 @@ impl JvmLibraries {
                         }),
                         erased_ty,
                         f,
+                        self.java_nullness_scope(&ci),
                     )
                 };
                 let constant = f.const_value.as_ref().map(|value| LibraryConst {

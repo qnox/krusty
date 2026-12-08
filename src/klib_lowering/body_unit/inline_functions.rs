@@ -143,6 +143,19 @@ impl<'a, 's> Candidate<'a, 's> {
         is_interface: &mut dyn FnMut(TypeName) -> Result<bool, KlibBodyDeclineReason>,
     ) -> Result<(), KlibBodyDeclineReason> {
         let root = root.is_some_and(|root| root.identity() == identity);
+        // A reified type parameter has no value outside an expansion: the header admits it only
+        // for a body every call expands.
+        if root
+            && self
+                .function
+                .type_parameters
+                .iter()
+                .any(|parameter| parameter.is_reified())
+        {
+            return Err(KlibBodyDeclineReason::UnsupportedDeclaration(
+                "reified type parameters",
+            ));
+        }
         if root || !declares_inline(self.function) {
             return Ok(());
         }

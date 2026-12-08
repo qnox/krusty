@@ -238,6 +238,20 @@ impl Emitter<'_> {
         self.emit(branch, code);
     }
 
+    /// Materialize a protected branch in the slot shared by the body and its handlers.
+    fn emit_try_result(&mut self, branch: u32, result: Ty, code: &mut CodeBuilder) {
+        self.emit_value(branch, code);
+        let source = self.value_ty(branch);
+        // Kotlin materializes a null branch from Object before storing it in the typed local.
+        let source = if source == Ty::Null && result.is_reference() {
+            Ty::obj_name(krusty::types::wk::java_object())
+        } else {
+            source
+        };
+        self.adapt_physical_operand_for(branch, source, result, code);
+        self.cast_reified_branch(branch, result, code);
+    }
+
     /// `try { body } catch (v: E) { … } …` (no `finally`). The body value (and each catch value) is
     /// stored into a result temp, then loaded at the merge — mirroring kotlinc. The protected region
     /// covers the body+store; each catch is an exception-table handler whose frame has the caught
@@ -298,12 +312,7 @@ impl Emitter<'_> {
         // inline-return result.
         let frame_at_body = self.frame.size();
         if stores_body {
-            self.emit_value(body, code);
-            // kotlinc materializes the body and every catch at the `try`'s own type before the
-            // store (`StackValue.coerce`), so a subclass (`Right` in an `Either`-typed `try`) is
-            // cast up to it. The written frames merge the stored classes at `Object`, which only
-            // that cast keeps assignable to the result's type.
-            self.adapt_physical_operand_for(body, self.value_ty(body), rt, code);
+            self.emit_try_result(body, rt, code);
         } else {
             self.emit_discarded_try_branch(body, rt, body_diverges, code);
         }
@@ -467,8 +476,7 @@ impl Emitter<'_> {
             if is_stmt || cbody_diverges {
                 self.emit_discarded_try_branch(c.body, rt, cbody_diverges, code);
             } else {
-                self.emit_value(c.body, code);
-                self.adapt_physical_operand_for(c.body, self.value_ty(c.body), rt, code);
+                self.emit_try_result(c.body, rt, code);
                 store(rt, result_slot.unwrap(), code);
             }
             if finally.is_some() {

@@ -929,7 +929,8 @@ refusal: false,
             | RuntimeDeclaration::PackageExtension(owner)
             | RuntimeDeclaration::Member(owner)
             | RuntimeDeclaration::MemberGetter(owner)
-            | RuntimeDeclaration::Static(owner) => owner,
+            | RuntimeDeclaration::Static(owner)
+            | RuntimeDeclaration::Constructor(owner) => owner,
         };
         if let Some(bound) = self.bound.get(&(owner, function.name)) {
             if bound.params == function.params {

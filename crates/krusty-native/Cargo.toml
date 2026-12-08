@@ -24,7 +24,5 @@ sha2 = "0.11"
 
 [dev-dependencies]
 krusty = { path = "../..", features = ["test-support"] }
-# The linker's unit tests build their input objects with `object`'s ELF writer, so each relocation
-# is exercised on every architecture without a C toolchain. Its extra dependencies are already in
-# the tree (via `zip`).
-object = { version = "0.41.0", default-features = false, features = ["write_core", "elf", "std"] }
+# Linker fixtures write ELF objects, and ABI tests parse Mach-O and COFF codegen output.
+object = { version = "0.41.0", default-features = false, features = ["write_core", "elf", "macho", "coff", "std"] }

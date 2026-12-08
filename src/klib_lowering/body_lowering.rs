@@ -531,6 +531,14 @@ pub(super) trait CallLinker {
         let _ = name;
         unsupported("an object literal supertype")
     }
+
+    /// Whether a cast's operand type and target erase to one classifier, by the rule the checker
+    /// plans a source cast with ([`crate::erased_upper_bound::same_erased_upper_bound`]). A linker with no
+    /// declaration source plans no such cast.
+    fn same_erased_upper_bound(&self, operand: Ty, target: Ty) -> bool {
+        let _ = (operand, target);
+        false
+    }
 }
 
 /// What a constructor call does with the constructor it names.
@@ -1157,7 +1165,16 @@ impl<'a> BodyLowering<'a> {
             Some(mut supertypes) => {
                 supertypes.find_map(|supertype| self.linker.applied_supertype(supertype, owner))
             }
-            None => self.linker.applied_supertype(sub, owner),
+            None => match sub.non_null().kind() {
+                // A type parameter is a subtype of `owner` through its declared bounds.
+                crate::types::TyKind::TyParam(name, _) => self
+                    .header
+                    .type_parameters()
+                    .declared_bounds(name.as_str())?
+                    .iter()
+                    .find_map(|&bound| self.applied_supertype(bound, owner)),
+                _ => self.linker.applied_supertype(sub, owner),
+            },
         }
     }
 

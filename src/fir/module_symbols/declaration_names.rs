@@ -13,7 +13,9 @@ pub(super) fn source_declaration_name(
             .type_alias_by_identity(identity)
             .map(|alias| alias.declaration_name.clone()),
         Key::Ordinary(identity) => {
-            let declaration = source.index.classifier_declaration(identity)?;
+            let declaration = source
+                .index
+                .classifier_in_source(identity, source.source_file)?;
             Some(
                 source
                     .index

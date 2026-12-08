@@ -54,6 +54,7 @@ const SOURCES: &[&str] = &[
     "krusty_collections.c",
     "krusty_maps.c",
     "krusty_classes.c",
+    "krusty_type_reflection.c",
     "krusty_lang.c",
     "krusty_appendable.c",
     "krusty_fp.c",

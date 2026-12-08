@@ -35,6 +35,8 @@
 
 #[cfg(test)]
 mod constructor_prefix_tests;
+#[cfg(test)]
+mod inline_argument_tests;
 
 mod factory_adaptation;
 mod inline_scope;
@@ -102,6 +104,21 @@ struct ClassRole {
     sam: Option<Box<krusty::ir::IrSamTarget>>,
     /// A checked callable-reference adapter implements the SAM directly in explicit class mode.
     sam_reference: bool,
+    /// `-Xlambdas=class` is the strategy: a function type wider than `Function22` then still
+    /// extends `kotlin.jvm.internal.Lambda`, which `indy` leaves to a plain `Object` subclass.
+    class_lambdas: bool,
+}
+
+/// Whether a source lambda class extends `kotlin.jvm.internal.Lambda`. kotlinc's lambda for a
+/// function type wider than `Function22` (a `FunctionN`) extends `Object` instead, except under
+/// an explicit `-Xlambdas=class`; a SAM-converted lambda always extends `Object`.
+pub(crate) fn extends_kotlin_lambda(
+    has_source_origin: bool,
+    is_sam: bool,
+    arity: usize,
+    class_lambdas: bool,
+) -> bool {
+    has_source_origin && !is_sam && (class_lambdas || !krusty::jvm::names::uses_function_n(arity))
 }
 
 #[derive(Clone, Copy)]
@@ -457,11 +474,9 @@ fn site_in_roots(
     })
 }
 
-/// The values of `fid`'s lambda when every one is an argument an inline call splices: no code
-/// calls the lambda, each call places its body.
-pub(super) fn spliced_values(ir: &IrFile, fid: FunId) -> Option<Vec<ExprId>> {
-    let nodes = reachable_lambdas(ir, fid, true);
-    (!nodes.is_empty() && nodes.iter().all(|&node| inline_call_argument(ir, node))).then_some(nodes)
+/// Whether every reachable value is consumed by an inline call.
+pub(super) fn values_are_spliced(ir: &IrFile, nodes: &[ExprId]) -> bool {
+    !nodes.is_empty() && nodes.iter().all(|&node| inline_call_argument(ir, node))
 }
 
 /// The `Lambda` nodes building `fid`'s value that some emitted root still reaches. Earlier passes
@@ -515,18 +530,29 @@ fn reachable_lambda_index(
     every_emitted_root: bool,
 ) -> krusty::fx_hash::HashMap<FunId, Vec<ExprId>> {
     let mut index = krusty::fx_hash::HashMap::<FunId, Vec<ExprId>>::default();
-    for root in emitted_roots(ir, every_emitted_root) {
-        for node in krusty::ir::value_namespace_expressions(ir, root) {
-            if let IrExpr::Lambda { impl_fn, .. } = ir.exprs[node as usize] {
-                index.entry(impl_fn).or_default().push(node);
-            }
+    visit_emitted_values(ir, every_emitted_root, |node| {
+        if let IrExpr::Lambda { impl_fn, .. } = ir.exprs[node as usize] {
+            index.entry(impl_fn).or_default().push(node);
         }
-    }
+    });
     for nodes in index.values_mut() {
         nodes.sort_unstable();
         nodes.dedup();
     }
     index
+}
+
+/// Visit values reachable without entering a lambda's inline template namespace.
+pub(super) fn visit_emitted_values(
+    ir: &IrFile,
+    every_emitted_root: bool,
+    mut visit: impl FnMut(ExprId),
+) {
+    for root in emitted_roots(ir, every_emitted_root) {
+        krusty::ir::value_namespace_expressions(ir, root)
+            .into_iter()
+            .for_each(&mut visit);
+    }
 }
 
 /// The `Lambda` nodes building `fid`'s value inside the `inline_body` template of a lambda that
@@ -663,32 +689,40 @@ fn default_expression_lambda(ir: &IrFile, expression: ExprId) -> Option<FunId> {
 /// Whether `node` is an argument of a call to an inline declaration, whose splice consumes the
 /// lambda's body in place of its value.
 fn inline_call_argument(ir: &IrFile, node: ExprId) -> bool {
-    ir.exprs.iter().enumerate().any(|(call, expression)| {
-        let call = ExprId::try_from(call).expect("IR expression index exceeds ExprId");
-        if let Some(operands) = ir.compiled_inline_operands(call) {
-            // A `noinline` literal of a call inlined from a compiled body is a value the body
-            // receives, so it keeps its class.
-            return operands
-                .arguments
+    let parameter_is_inline =
+        |call, parameter| crate::inline_parameters::is_inline_parameter(ir, call, parameter);
+    ir.compiled_inline_calls().any(|(call, _)| {
+        let takes_body = |parameter| parameter_is_inline(call, parameter) == Some(true);
+        match ir.exprs.get(call as usize) {
+            Some(IrExpr::Call { args, .. }) => args
                 .iter()
                 .enumerate()
-                .any(|(parameter, &argument)| {
-                    argument == node
-                        && crate::inline_parameters::is_inline_parameter(ir, call, parameter)
-                            == Some(true)
-                });
+                .any(|(parameter, &argument)| argument == node && takes_body(parameter)),
+            Some(IrExpr::MethodCall { args, .. }) => {
+                let mut found = false;
+                for (parameter, &argument) in args.iter().enumerate() {
+                    let argument = argument
+                        .expect("a call inlined from a compiled body supplies every argument");
+                    found |= argument == node && takes_body(parameter);
+                }
+                found
+            }
+            _ => false,
         }
-        let IrExpr::Call { args, .. } = expression else {
-            return false;
-        };
-        // So is one of a classpath call whose published modifiers mark it `noinline`.
-        (ir.inline_call_sites.contains(&call) || ir.module_inline_calls.contains(&call))
-            && args.iter().enumerate().any(|(parameter, &argument)| {
-                argument == node
-                    && crate::inline_parameters::is_inline_parameter(ir, call, parameter)
-                        != Some(false)
+    }) || ir
+        .inline_call_sites
+        .iter()
+        .chain(&ir.module_inline_calls)
+        .copied()
+        .filter(|&call| ir.compiled_inline_call(call).is_none())
+        .any(|call| {
+            let Some(IrExpr::Call { args, .. }) = ir.exprs.get(call as usize) else {
+                return false;
+            };
+            args.iter().enumerate().any(|(parameter, &argument)| {
+                argument == node && parameter_is_inline(call, parameter) != Some(false)
             })
-    })
+        })
 }
 
 /// A captured value's field.
@@ -1043,6 +1077,7 @@ pub(super) fn realize(
                         lambda_origin: kotlin_lambda,
                         sam: None,
                         sam_reference: false,
+                        class_lambdas,
                     },
                 );
             }
@@ -1495,13 +1530,21 @@ fn declare_class(
         lambda_origin,
         sam,
         sam_reference,
+        class_lambdas,
     } = role;
     let mut class = krusty::ir::IrClass::synthetic(site.class);
-    class.superclass = krusty::types::type_name(if lambda_origin.is_some() && sam.is_none() {
-        "kotlin/jvm/internal/Lambda"
-    } else {
-        "java/lang/Object"
-    });
+    class.superclass = krusty::types::type_name(
+        if extends_kotlin_lambda(
+            lambda_origin.is_some(),
+            sam.is_some(),
+            signature.params.len(),
+            class_lambdas,
+        ) {
+            "kotlin/jvm/internal/Lambda"
+        } else {
+            "java/lang/Object"
+        },
+    );
     // The value is built by the inline function's `$default` stub, so that stub is the
     // enclosing method. A lambda nested in another lambda of an inline function is enclosed by that
     // lambda's `invoke`. A lambda the source names directly keeps its recorded scope; a copy an
@@ -1659,9 +1702,13 @@ pub(super) fn rename_specialized_lambda_classes(
         .collect::<Vec<_>>();
     let mut all_names = krusty::fx_hash::HashMap::default();
     for (function, from) in pending {
-        let name =
-            crate::ir_emit::lambda_class_names::specialized_name(ir, function, facade, modes)
-                .expect("a specialized reified lambda retains complete caller provenance");
+        let name = crate::ir_emit::lambda_class_names::specialized_name(
+            ir,
+            function,
+            facade,
+            crate::ir_emit::LambdaClassLookup::Lowering(modes),
+        )
+        .expect("a specialized reified lambda retains complete caller provenance");
         let names = krusty::fx_hash::HashMap::from_iter([(from, krusty::types::type_name(&name))]);
         ir.remap_classifier_identities(&names);
         all_names.extend(names);

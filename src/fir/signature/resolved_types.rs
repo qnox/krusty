@@ -37,6 +37,42 @@ impl ResolvedTy {
     }
 }
 
+/// Expansion of a published type alias. [`ResolvedTy`] rejects a type that mentions an error, so
+/// an unresolved right-hand side is [`Error`](Self::Error): the alias is still in the index, and
+/// one lookup applies [`Ty::Error`](Ty::Error).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ResolvedAliasExpansion {
+    Type(ResolvedTy),
+    Error,
+}
+
+impl ResolvedAliasExpansion {
+    pub const fn get(self) -> Ty {
+        match self {
+            Self::Type(ty) => ty.get(),
+            Self::Error => Ty::Error,
+        }
+    }
+
+    /// Publish `ty`, recording an error expansion instead of rejecting it.
+    pub fn from_type(ty: Ty) -> Result<Self, UnpublishableType> {
+        match ResolvedTy::new(ty) {
+            Ok(ty) => Ok(Self::Type(ty)),
+            Err(UnpublishableType::Error) => Ok(Self::Error),
+            Err(reason) => Err(reason),
+        }
+    }
+
+    /// An error expansion is stored and still reported, so the alias stays a failed declaration
+    /// and its right-hand side diagnostic is kept.
+    pub fn publication(self) -> Result<(), UnpublishableType> {
+        match self {
+            Self::Error => Err(UnpublishableType::Error),
+            Self::Type(_) => Ok(()),
+        }
+    }
+}
+
 /// The declaration's exposed result and any distinct checking context for its own inferred body.
 /// Both views have removed solver-local parameters; only the exposed view approximates anonymous
 /// implementation types. Callers, metadata and ABI consume `published` exclusively.

@@ -40,6 +40,9 @@ pub struct FunctionFacts {
     /// synthetic, an appended lambda impl, an access bridge) keeps its position after the
     /// declared members. Resolution-facing indexes never see the sorted order.
     pub source_order: Option<u32>,
+    /// The span of a member function's signature, starting at its `fun` keyword, which a plugin
+    /// locates the declaration by. A package function's is on its [`IrPackageFunction`](super::IrPackageFunction).
+    pub signature_span: Option<crate::diag::Span>,
     /// The position this `suspend` function's continuation class takes in the generated-class
     /// sequence its enclosing scope numbers, 1-based in declaration order.
     ///
@@ -70,6 +73,7 @@ impl FunctionFacts {
             source_name,
             return_value_status,
             source_order,
+            signature_span,
             continuation_ordinal,
             contract
         );

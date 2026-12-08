@@ -251,15 +251,18 @@ fn module_parameter_identities(
     )
 }
 
-/// The records a module declaration carries for its type parameters: identity and bounds.
+/// The declared type parameters a referenced module callable carries into backend lowering.
 fn callable_type_parameters(
     parameters: Vec<crate::ir::IrTypeParameter>,
 ) -> Box<[crate::ir::IrCallableTypeParameter]> {
     parameters
         .into_iter()
         .map(|parameter| crate::ir::IrCallableTypeParameter {
+            name: parameter.name,
             semantic_name: parameter.semantic_name,
             bounds: parameter.bounds.into_boxed_slice(),
+            variance: parameter.variance,
+            reified: parameter.reified,
         })
         .collect()
 }
