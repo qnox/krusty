@@ -439,14 +439,17 @@ fn load_files(
 ) -> Option<BTreeMap<String, Vec<u8>>> {
     let path = archive_path(root);
     let mut cache = dump_cache().lock().expect("class-dump cache");
-    let archive = cached_archive(&path, &mut cache)?;
-    let entries = archive.modules.get(&sanitize(module))?.get(key)?;
+    cached_archive(&path, &mut cache)?;
+    let slot = cache.get_mut(&path)?;
+    let entries = slot.archive.modules.get(&sanitize(module))?.get(key)?;
     let entry = entries.iter().find(|entry| {
         entry.channel == compiler.channel
             && entry.version == compiler.version
             && entry.fingerprint == fingerprint
     })?;
-    let raw = archive.blob(entry.blob)?.to_vec();
+    let raw = slot.archive.blob(entry.blob)?.to_vec();
+    slot.touched
+        .insert(touched_entry(module, key, compiler, fingerprint));
     drop(cache);
     decode_raw(&raw)
 }
@@ -467,6 +470,8 @@ fn store_files(
     let mut cache = dump_cache().lock().expect("class-dump cache");
     reconcile(&path, &mut cache);
     let slot = cache.entry(path).or_insert_with(CacheSlot::empty);
+    slot.touched
+        .insert(touched_entry(&module, key, compiler, fingerprint));
     let module = sanitize(module);
     // One test can record two fixtures under one key. Keep each fingerprint's entries; replacing
     // the version slot would drop the earlier fixture and the next run would miss it.
@@ -568,6 +573,26 @@ struct CacheSlot {
     /// Exact publications not yet written. Replaying operations, rather than copying a stale final
     /// entry vector, preserves versions concurrently published by another process.
     pending: Vec<PendingDump>,
+    /// Entries this process looked up or stored. A pruning run keeps only these for the compiler
+    /// versions it exercised, so an archive restored from an earlier run sheds what no test uses.
+    touched: BTreeSet<TouchedEntry>,
+}
+
+type TouchedEntry = (String, String, bool, KotlinVersion, u128);
+
+fn touched_entry(
+    module: &str,
+    key: &str,
+    compiler: DumpVersion,
+    fingerprint: u128,
+) -> TouchedEntry {
+    (
+        sanitize(module),
+        key.to_string(),
+        compiler.channel == Channel::Rc,
+        compiler.version,
+        fingerprint,
+    )
 }
 
 impl CacheSlot {
@@ -576,8 +601,55 @@ impl CacheSlot {
             stamp: None,
             archive: Archive::empty(),
             pending: Vec::new(),
+            touched: BTreeSet::new(),
         }
     }
+
+    /// Drop every entry of a compiler version this process used that no lookup or store reached,
+    /// then every blob nothing references. Returns whether anything was removed.
+    fn prune_untouched(&mut self) -> bool {
+        let used: BTreeSet<(bool, KotlinVersion)> = self
+            .touched
+            .iter()
+            .map(|(_, _, rc, version, _)| (*rc, *version))
+            .collect();
+        let mut removed = false;
+        let mut modules = std::mem::take(&mut self.archive.modules);
+        for (module, entries) in &mut modules {
+            for (key, recordings) in entries.iter_mut() {
+                let before = recordings.len();
+                recordings.retain(|entry| {
+                    let rc = entry.channel == Channel::Rc;
+                    !used.contains(&(rc, entry.version))
+                        || self.touched.contains(&(
+                            module.clone(),
+                            key.clone(),
+                            rc,
+                            entry.version,
+                            entry.fingerprint,
+                        ))
+                });
+                removed |= recordings.len() != before;
+            }
+            entries.retain(|_, recordings| !recordings.is_empty());
+        }
+        modules.retain(|_, entries| !entries.is_empty());
+        let mut blobs = self.archive.owned_blobs();
+        let probe = Archive {
+            modules,
+            body: Vec::new(),
+            blobs: BTreeMap::new(),
+        };
+        probe.retain_referenced(&mut blobs);
+        self.archive = Archive::from_parts(probe.modules, blobs);
+        removed
+    }
+}
+
+/// `KRUSTY_CLASS_DUMP_PRUNE=1` makes the exit hook of this process rewrite the archive without the
+/// entries it never used. Only the single-process e2e run on the default branch sets it.
+fn prune_requested() -> bool {
+    std::env::var_os("KRUSTY_CLASS_DUMP_PRUNE").is_some_and(|flag| flag == "1")
 }
 
 #[derive(Clone, Debug)]
@@ -871,6 +943,7 @@ fn reconcile_with(path: &Path, cache: &mut HashMap<PathBuf, CacheSlot>, mode: Re
                         stamp: Some(stamp),
                         archive,
                         pending: Vec::new(),
+                        touched: BTreeSet::new(),
                     },
                 );
             }
@@ -891,6 +964,7 @@ fn reconcile_with(path: &Path, cache: &mut HashMap<PathBuf, CacheSlot>, mode: Re
                         stamp: Some(stamp),
                         archive,
                         pending: Vec::new(),
+                        touched: BTreeSet::new(),
                     },
                 );
             }
@@ -929,6 +1003,7 @@ fn reconcile_with(path: &Path, cache: &mut HashMap<PathBuf, CacheSlot>, mode: Re
             stamp,
             archive: disk,
             pending: slot.pending,
+            touched: slot.touched,
         },
     );
 }
@@ -990,18 +1065,18 @@ fn read_archive(path: &Path) -> Option<Archive> {
 
 /// Write every archive this process has changed. A directory that has already been removed is
 /// skipped, so a test that deletes its scratch root does not recreate it.
-fn flush_dirty_archives() {
+fn flush_dirty_archives(prune: bool) {
     let paths: Vec<PathBuf> = {
         let cache = dump_cache().lock().expect("class-dump cache");
         cache
             .iter()
-            .filter(|(_, slot)| !slot.pending.is_empty())
+            .filter(|(_, slot)| !slot.pending.is_empty() || (prune && !slot.touched.is_empty()))
             .map(|(path, _)| path.clone())
             .collect()
     };
     for path in paths {
         if let Some(root) = path.parent() {
-            flush_archive(root);
+            flush_archive_pruning(root, prune);
         }
     }
 }
@@ -1012,16 +1087,24 @@ fn flush_dirty_archives() {
 /// complete recording, and so a publication failure remains an ordinary test diagnostic instead
 /// of being swallowed by the best-effort process-exit hook.
 pub fn flush_recorded_class_dumps() {
-    flush_dirty_archives();
+    flush_dirty_archives(false);
 }
 
 fn flush_archive(root: &Path) {
+    flush_archive_pruning(root, false);
+}
+
+fn flush_archive_pruning(root: &Path, prune: bool) {
     let path = archive_path(root);
     let Some(parent) = path.parent() else {
         return;
     };
     let mut cache = dump_cache().lock().expect("class-dump cache");
-    if cache.get(&path).is_none_or(|slot| slot.pending.is_empty()) {
+    let prunable = |slot: &CacheSlot| prune && !slot.touched.is_empty();
+    if cache
+        .get(&path)
+        .is_none_or(|slot| slot.pending.is_empty() && !prunable(slot))
+    {
         return;
     }
     if !parent.exists() {
@@ -1033,13 +1116,15 @@ fn flush_archive(root: &Path) {
     let Some(slot) = cache.get(&path) else {
         return;
     };
-    if slot.pending.is_empty() {
+    let publish_pending = !slot.pending.is_empty();
+    let slot = cache.get_mut(&path).expect("class-dump slot");
+    let pruned = prune && slot.prune_untouched();
+    if !publish_pending && !pruned {
         return;
     }
     let bytes = compress(&slot.archive.body);
     write_atomic(&path, &bytes);
     let stamp = file_stamp(&path).expect("written class-dump archive");
-    let slot = cache.get_mut(&path).expect("class-dump slot");
     slot.stamp = Some(stamp);
     slot.pending.clear();
 }
@@ -1055,7 +1140,7 @@ fn ensure_flush_at_exit() {
 extern "C" fn flush_at_exit() {
     // No panic may cross the C ABI boundary. Normal test-time explicit flushes retain their exact
     // diagnostics; process teardown is best-effort and must never abort an otherwise valid run.
-    let _ = std::panic::catch_unwind(flush_recorded_class_dumps);
+    let _ = std::panic::catch_unwind(|| flush_dirty_archives(prune_requested()));
 }
 
 fn file_stamp(path: &Path) -> Option<Stamp> {
