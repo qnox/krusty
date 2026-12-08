@@ -1834,9 +1834,7 @@ fn receiver_argument_fits(
     if arg.is_omitted_default() || arg.constructible_as(*p) {
         return true;
     }
-    let sam = p.non_null().fun_arity().is_none()
-        && (arg.is_lambda_literal() || arg.function_type().is_some())
-        && sam_arg_matches(lib, src, *p, arg.function_type().unwrap_or(arg.ty()));
+    let sam = p.non_null().fun_arity().is_none() && sam_arg_matches(src, *p, arg);
     if arg.is_lambda_literal() && arg.ty() == Ty::Error {
         return untyped_lambda_pertinent(lib, src, *p);
     }

@@ -543,7 +543,7 @@ fn best_callable_member_overload<'a>(
             if param.non_null().fun_arity().is_some() {
                 arg_fits_source(lib, src, param, &arg.ty())
             } else {
-                sam_arg_matches(lib, src, *param, arg.ty())
+                sam_arg_matches(src, *param, arg)
             }
         } else {
             arg_fits_source(lib, src, param, &arg.ty())
