@@ -946,6 +946,11 @@ fn compose_hidden_class_annotation_is_byte_identical_to_kotlinc() {
 }
 
 #[test]
+fn compose_if_branches_are_byte_identical_to_kotlinc() {
+    assert_compose_fixture_matches_kotlinc("ifBranches");
+}
+
+#[test]
 fn compose_tracked_parameters_are_byte_identical_to_kotlinc() {
     assert_compose_fixture_matches_kotlinc("trackedParameters");
 }
