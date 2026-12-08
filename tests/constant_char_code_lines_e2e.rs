@@ -31,14 +31,19 @@ fn line_rows(files: &[(String, Vec<u8>)]) -> Vec<String> {
         let dir = common::scratch_dir().expect("scratch directory");
         let class_file = dir.join("Under.class");
         std::fs::write(&class_file, bytes).expect("write class");
-        let listing = common::javap(&["-l", "-p", &class_file.to_string_lossy()])
+        let listing = common::javap(&["-c", "-l", "-p", &class_file.to_string_lossy()])
             .expect("pooled javap is available");
+        let before = rows.len();
         for line in listing.lines() {
             let trimmed = line.trim();
             if trimmed.starts_with("line ") {
                 rows.push(format!("{} {trimmed}", name.trim_end_matches(".class")));
             }
         }
+        assert!(
+            rows.len() > before,
+            "javap listed no line table for {name}:\n{listing}"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
     rows.sort();
