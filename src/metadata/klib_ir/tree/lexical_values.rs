@@ -110,6 +110,11 @@ impl KlibIrArena {
                 KlibIrStatement::Class(class) => {
                     self.push_lexical_class(self.class(*class), declarations, pending);
                 }
+                // A nested local function reads its values from the frame declaring it, which
+                // captures them in turn.
+                KlibIrStatement::Function(function) => {
+                    self.push_lexical_body(self.function(*function), declarations, pending);
+                }
                 statement => {
                     push_statement_expressions(self, std::slice::from_ref(statement), pending)
                 }

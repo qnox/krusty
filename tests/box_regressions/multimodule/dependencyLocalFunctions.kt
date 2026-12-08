@@ -43,6 +43,25 @@ fun remaining(limit: Int): String {
     return budget.drain(2) + budget.spent()
 }
 
+fun exported(x: String): String {
+    fun outer(): String {
+        fun inner(): String = x
+        return inner()
+    }
+    return outer()
+}
+
+fun suffixed(value: String): String = value + "?"
+
+object Registry {
+    val tag = "registered"
+}
+
+fun unused(label: String): String {
+    fun neverCalled(): String = Registry.tag + suffixed(label)
+    return label
+}
+
 // MODULE: main(library)
 // FILE: Consumer.kt
 package fixture
@@ -53,5 +72,9 @@ fun box(): String {
     val lines = described(listOf(1, 5))
     if (lines != "#1#2#5#6") return "described $lines"
     val drained = remaining(5)
-    return if (drained == "31-1.true") "OK" else "remaining $drained"
+    if (drained != "31-1.true") return "remaining $drained"
+    val nested = exported("x")
+    if (nested != "x") return "exported $nested"
+    val kept = unused("u")
+    return if (kept == "u") "OK" else "unused $kept"
 }
