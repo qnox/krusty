@@ -73,6 +73,44 @@ const val stringLength = "abc".length
 }
 
 #[test]
+fn nonconstant_property_reads_in_constant_initializers() {
+    let source = r#"
+val code = 65
+val margin = "!"
+val unsigned = 65u
+val computed = 1 + 2
+val getter get() = 1
+var mutable = 1
+val delegated by lazy { 1 }
+const val legal = 5
+object Holder { val code = 65; const val legal = 2 }
+const val character = Char(code)
+const val equal = code == code
+const val trimmed = "".trimMargin(margin)
+const val unsignedAnd = unsigned and unsigned
+const val fromComputed = computed + computed
+const val fromGetter = getter + code
+const val fromMutable = mutable + code
+const val fromDelegate = delegated
+const val fromObject = Holder.code + Holder.code
+const val legalSum = legal + Holder.legal
+const val fromOrdinaryCall = ordinary(code)
+fun ordinary(value: Int): Int = value
+"#;
+    let result = common::compiler_diagnostics_with_shared_args(
+        &[("NonConstantPropertyReads.kt", source)],
+        &[common::stdlib_jar()],
+        &[
+            "-XXLanguage:+IntrinsicConstEvaluation".to_owned(),
+            "-Xrender-internal-diagnostic-names".to_owned(),
+        ],
+    );
+    let reference = common::compiler_errors(&result.reference_stderr);
+    assert_eq!(reference.len(), 10, "{}", result.reference_stderr);
+    common::expect_identical_rejection(&result, "constant initializer property reads");
+}
+
+#[test]
 fn a_string_literal_length_and_a_const_initializer_follow_the_reference_release() {
     let class = "ConstantStringLengthKt";
     let source = STRING_LENGTH_PROGRAM;
