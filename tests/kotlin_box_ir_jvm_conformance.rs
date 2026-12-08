@@ -1694,7 +1694,12 @@ fn kotlin_codegen_box_conformance() {
                     if !gate_applicable(&src, no_run) {
                         return (
                             file.clone(),
-                            TestResult::NotApplicable,
+                            TestResult::NotApplicable {
+                                excluded_by_target: !krusty::conformance::target_backend_applicable(
+                                    &src,
+                                    krusty::conformance::BACKENDS,
+                                ),
+                            },
                             box_byte_score::CaseScore::NotScored,
                         );
                     }
@@ -2015,7 +2020,7 @@ fn kotlin_codegen_box_conformance() {
     let mut listing: Vec<String> = Vec::new();
     for (file, r, score) in &results {
         match r {
-            TestResult::NotApplicable => not_applicable += 1,
+            TestResult::NotApplicable { .. } => not_applicable += 1,
             TestResult::Pass => {
                 compiled += 1;
                 passed += 1;
@@ -2027,7 +2032,7 @@ fn kotlin_codegen_box_conformance() {
         }
         match score {
             box_byte_score::CaseScore::NotScored => {
-                if score_on && !matches!(r, TestResult::NotApplicable) {
+                if score_on && !matches!(r, TestResult::NotApplicable { .. }) {
                     unscored_applicable.push(file.display().to_string());
                 }
             }
@@ -2041,7 +2046,7 @@ fn kotlin_codegen_box_conformance() {
         }
         if env("KRUSTY_BOX_LIST").is_some() {
             let tag = match r {
-                TestResult::NotApplicable => "NOT-APPLICABLE",
+                TestResult::NotApplicable { .. } => "NOT-APPLICABLE",
                 TestResult::Pass => "PASS",
                 TestResult::Fail(_) => "FAIL",
             };
@@ -2158,7 +2163,7 @@ fn kotlin_codegen_box_conformance() {
     if env("KRUSTY_BOX_LIST").is_some() {
         for (file, r, _) in &results {
             let tag = match r {
-                TestResult::NotApplicable => "NOT-APPLICABLE",
+                TestResult::NotApplicable { .. } => "NOT-APPLICABLE",
                 TestResult::Pass => "PASS",
                 TestResult::Fail(_) => "FAIL",
             };
@@ -2225,11 +2230,11 @@ fn check_jvm_outcomes(
                 "{}: {reason}",
                 box_ratchet::corpus_key(box_dir, file)
             )),
-            TestResult::NotApplicable if super::box_inventory::owned(file) => Some(format!(
+            TestResult::NotApplicable { .. } if super::box_inventory::owned(file) => Some(format!(
                 "{}: owned portable box case may not be not-applicable",
                 box_ratchet::corpus_key(box_dir, file)
             )),
-            TestResult::Pass | TestResult::NotApplicable => None,
+            TestResult::Pass | TestResult::NotApplicable { .. } => None,
         })
         .collect();
     assert!(
@@ -2244,7 +2249,12 @@ fn check_jvm_outcomes(
             let outcome = match result {
                 TestResult::Pass => Outcome::Pass,
                 TestResult::Fail(_) => Outcome::Fail,
-                TestResult::NotApplicable => Outcome::NotApplicable,
+                TestResult::NotApplicable {
+                    excluded_by_target: true,
+                } => Outcome::TargetExcluded,
+                TestResult::NotApplicable {
+                    excluded_by_target: false,
+                } => Outcome::NotApplicable,
             };
             (box_ratchet::corpus_key(box_dir, file), outcome)
         })
@@ -2333,7 +2343,7 @@ fn enforce_byte_identity(
 }
 
 enum TestResult {
-    NotApplicable,
+    NotApplicable { excluded_by_target: bool },
     Pass,
     Fail(String),
 }
