@@ -90,7 +90,6 @@ pub(crate) use call_argument::{
 };
 pub(crate) use callable_shapes::{
     classifier_callable_signature, classifier_callable_signatures, declared_function_type,
-    mixes_function_supertypes,
 };
 pub(crate) use declaration_specificity::{
     declaration_dominance_maxima, declarations_equally_specific, declarations_incomparable,
