@@ -158,9 +158,6 @@ pub(crate) fn direct_supertypes(source: &dyn SymbolSource, ty: Ty) -> Vec<Ty> {
         projection_cache_insert(key, &applied);
         return applied;
     }
-    if let Some(cached) = projection_cache_get(ty) {
-        return cached;
-    }
     let Some(internal) = ty.kotlin_class_internal() else {
         return Vec::new();
     };
@@ -168,7 +165,12 @@ pub(crate) fn direct_supertypes(source: &dyn SymbolSource, ty: Ty) -> Vec<Ty> {
         return Vec::new();
     };
     let applied = projected_supertypes(source, &classifier, ty);
-    projection_cache_insert(ty, &applied);
+    crate::trace_compiler!(
+        "fragment_supertype",
+        "projection from={internal:?} actualized={:?} declared_source={:?} supertypes={applied:?}",
+        source.actualized_expect(internal),
+        classifier.source_file,
+    );
     applied
 }
 
