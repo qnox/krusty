@@ -44,8 +44,8 @@ pub enum Outcome {
     Pass,
     Fail,
     NotApplicable,
-    /// The pinned corpus declares that this program belongs to another backend.
-    TargetExcluded,
+    /// The pinned corpus explicitly excludes this program from the lane.
+    SourceExcluded,
 }
 
 impl Outcome {
@@ -53,7 +53,7 @@ impl Outcome {
         match self {
             Self::Pass => "pass",
             Self::Fail => "fail",
-            Self::NotApplicable | Self::TargetExcluded => "not-applicable",
+            Self::NotApplicable | Self::SourceExcluded => "not-applicable",
         }
     }
 }
@@ -387,13 +387,13 @@ pub fn compare(
     for (path, &actual) in outcomes {
         let expected_outcome = if expected.failures.contains(path) {
             Outcome::Fail
-        } else if expected.not_applicable.contains(path) || actual == Outcome::TargetExcluded {
+        } else if expected.not_applicable.contains(path) || actual == Outcome::SourceExcluded {
             Outcome::NotApplicable
         } else {
             Outcome::Pass
         };
         let observed = match actual {
-            Outcome::TargetExcluded => Outcome::NotApplicable,
+            Outcome::SourceExcluded => Outcome::NotApplicable,
             other => other,
         };
         if observed != expected_outcome {
@@ -478,15 +478,15 @@ mod tests {
     }
 
     #[test]
-    fn corpus_target_exclusions_do_not_require_outcome_entries() {
+    fn corpus_source_exclusions_do_not_require_outcome_entries() {
         let expected = Baseline {
             failures: set(&["old-failure.kt"]),
             not_applicable: set(&["old-exclusion.kt", "now-applicable.kt"]),
         };
         let outcomes = BTreeMap::from([
-            ("new-target-exclusion.kt".into(), Outcome::TargetExcluded),
-            ("old-exclusion.kt".into(), Outcome::TargetExcluded),
-            ("old-failure.kt".into(), Outcome::TargetExcluded),
+            ("new-target-exclusion.kt".into(), Outcome::SourceExcluded),
+            ("old-exclusion.kt".into(), Outcome::SourceExcluded),
+            ("old-failure.kt".into(), Outcome::SourceExcluded),
             ("now-applicable.kt".into(), Outcome::Pass),
             ("harness-exclusion.kt".into(), Outcome::NotApplicable),
         ]);
