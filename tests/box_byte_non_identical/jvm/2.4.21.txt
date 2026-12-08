@@ -1316,7 +1316,6 @@ multiplatform/k2/hmpp/expectActualChainExtra3-3.kt
 multiplatform/k2/hmpp/expectRefinement.kt
 multiplatform/k2/kt59613.kt
 multiplatform/k2/kt66970.kt
-multiplatform/k2/mergedOverrides.kt
 multiplatform/k2/migratedOldTests/mpp_default_args.kt
 multiplatform/k2/migratedOldTests/mpp_optional_expectation.kt
 multiplatform/k2/migratedOldTests/remap_expect_property_ref.kt
