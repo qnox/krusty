@@ -3403,6 +3403,9 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                         _ => legacy_property_header(p),
                     };
                     let property_flags = compact_property.map(|stub| stub.flags);
+                    let is_lateinit = property_flags.map_or(p.is_lateinit, |flags| {
+                        flags.has(crate::fir::DeclarationFlags::LATEINIT)
+                    });
                     let property_name = compact_property
                         .and_then(|stub| stub.lookup_name)
                         .and_then(|name| {
@@ -3976,7 +3979,9 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                             visibility: property_visibility,
                             setter_visibility: property_header.setter_visibility,
                             setter_parameter_name: property_header.setter_parameter_name.clone(),
-                            read_stability: if property_header.mutable
+                            read_stability: if is_lateinit {
+                                crate::libraries::PropertyReadStability::Mutable
+                            } else if property_header.mutable
                                 || has_custom_getter
                                 || is_delegated
                                 || is_external
