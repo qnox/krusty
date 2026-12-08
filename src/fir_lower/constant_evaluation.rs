@@ -892,7 +892,7 @@ fn intrinsic(
             else {
                 return None;
             };
-            let unit = text.units().nth(usize::try_from(*index).ok()?)?;
+            let unit = text.unit_at(*index)?;
             Some(EvaluatedConstant {
                 value: FirConstant::Char(unit),
                 ty: Ty::Char,

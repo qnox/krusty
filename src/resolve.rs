@@ -34839,7 +34839,7 @@ impl<'a> Checker<'a> {
                             );
                         }
                         if prechecked_storage.is_none() {
-                            self.finish_executable_root(init);
+                            self.finish_member_property_initializer(bp, init, declared, it);
                         }
                     }
                     // A delegated member property's delegate expression (`by Del()`) — type-check it so
