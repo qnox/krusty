@@ -188,6 +188,22 @@ pub enum DeclarationKind {
     Initializer,
 }
 
+impl DeclarationKind {
+    /// What a diagnostic calls a declaration of this kind.
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Function => "function",
+            Self::Property => "property",
+            Self::Classifier => "class",
+            Self::EnumEntry => "enum entry",
+            Self::TypeAlias => "typealias",
+            Self::Constructor => "constructor",
+            Self::Accessor => "accessor",
+            Self::Initializer => "initializer",
+        }
+    }
+}
+
 /// A declaration identity allocated while Pass-1 syntax is live. The range exists only in the
 /// temporary interning key; [`StableDeclarationAnchor`] is the coordinate-free form retained by
 /// finalized headers.
