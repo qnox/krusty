@@ -619,11 +619,15 @@ fn a_common_member_call_distinguishes_expects_with_the_same_actual_type() {
 
 #[test]
 fn a_common_expect_supertype_remains_visible_through_platform_inheritance() {
-    let compiled = compile_sources(
-        "package p\nopen class Base { open fun result(): String = \"Fail\" }\nexpect class Entry() : Base\nfun commonBox() = Entry().result()\n",
-        "package p\nopen class PlatformBase : Base() { override fun result() = \"OK\" }\nactual class Entry actual constructor() : PlatformBase()\nfun box() = commonBox()\n",
-        common_and_jvm,
+    let source = include_str!(
+        "box_regressions/multimodule/commonExpectSupertypeThroughPlatformInheritance.kt"
     );
+    let modules =
+        krusty::conformance::split_modules(source).expect("the fixture declares its fragments");
+    let [common, platform] = modules.as_slice() else {
+        panic!("the fixture has one common and one platform fragment");
+    };
+    let compiled = compile_sources(&common.files[0].1, &platform.files[0].1, common_and_jvm);
     assert_eq!(compiled.kotlinc.0, 0, "kotlinc: {}", compiled.kotlinc.1);
     assert_eq!(
         (compiled.krusty.0, &compiled.krusty.2),
