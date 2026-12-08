@@ -116,6 +116,31 @@ fun versioned(@IntroducedAt("1") a: Int = later, @IntroducedAt("2") later: Int =
 }
 
 #[test]
+fn data_class_copy_retains_constructor_parameter_annotations() {
+    let source = r#"@Target(AnnotationTarget.VALUE_PARAMETER)
+annotation class Mark
+data class CopyAnnotation(@Mark val value: Int)
+"#;
+    common::assert_classes_identical_to_kotlinc("CopyAnnotation", source, &["CopyAnnotation"]);
+}
+
+#[test]
+fn versioned_data_class_copy_retains_constructor_parameter_annotations() {
+    let source = r#"@file:OptIn(ExperimentalVersionOverloading::class)
+@Target(AnnotationTarget.VALUE_PARAMETER)
+annotation class Mark
+
+data class VersionedCopy(
+    val a: Int,
+    @IntroducedAt("1") @Mark val b: String = "B",
+    @IntroducedAt("2") val c: String = "C",
+    val tail: Long = 1L,
+)
+"#;
+    assert_classes_identical_on_2_5("VersionedCopy", source, &["VersionedCopy"]);
+}
+
+#[test]
 fn version_wrappers_match_kotlinc() {
     assert_classes_identical_on_2_5(
         "VersionWrappers",
