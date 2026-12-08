@@ -1,10 +1,42 @@
-/* krusty native runtime: the system-call shim. Hand-written freestanding C; build.rs compiles it
-   into the runtime for every target. */
+/* krusty native runtime: console and page memory, with a Linux syscall interface. */
 #ifndef KRUSTY_SYS_H
 #define KRUSTY_SYS_H
 
 #include <stddef.h>
 #include <stdint.h>
+
+#if defined(__APPLE__) || defined(_WIN32)
+
+#if defined(__APPLE__)
+#include "krusty_darwin_sys.h"
+#else
+#include "krusty_windows_sys.h"
+#endif
+
+static inline void kt_sys_fail(const char *message, size_t length) {
+    kt_sys_write(2, message, length);
+    kt_sys_exit(134);
+}
+
+#define KT_SYS_FAIL(literal) kt_sys_fail(literal, sizeof(literal) - 1)
+
+static inline void kt_fail_oom(void) { KT_SYS_FAIL("krusty: out of memory\n"); }
+
+static inline void *kt_map(size_t bytes) {
+    void *base = kt_os_map(bytes);
+    if (base == NULL)
+        kt_fail_oom();
+    return base;
+}
+
+static inline void kt_unmap(void *address, size_t bytes) { kt_os_unmap(address, bytes); }
+
+static inline void kt_protect_none(void *address, size_t bytes) {
+    if (!kt_os_protect_none(address, bytes))
+        kt_fail_oom();
+}
+
+#elif defined(__linux__)
 
 #if defined(__x86_64__)
 #define KT_SYS_READ 0
@@ -171,5 +203,9 @@ static inline void kt_sys_futex_wait_shared(uint32_t *word, uint32_t expected) {
 static inline void kt_sys_futex_wake(uint32_t *word, int count) {
     kt_syscall(KT_SYS_FUTEX, (long)word, KT_FUTEX_WAKE_PRIVATE, count, 0, 0, 0);
 }
+
+#else
+#error "krusty native: unsupported operating system"
+#endif
 
 #endif /* KRUSTY_SYS_H */

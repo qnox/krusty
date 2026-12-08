@@ -101,8 +101,8 @@ struct KThread {
    Kotlin reports an exception nothing caught on `thread`, and end the process with 134. */
 void kt_report_uncaught(const char *thread, size_t thread_length);
 
-/* The environment block the kernel left on the initial stack: NULL-terminated `NAME=value`
-   strings, followed by the auxiliary vector. */
+/* A NULL-terminated vector of `NAME=value` strings. Linux leaves its auxiliary vector after
+   the final NULL. Other platforms expose only the environment vector. */
 char **kt_process_environment(void);
 
 /* Called first on every thread the runtime creates, the program's first among them, and last on
