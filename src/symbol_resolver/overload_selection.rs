@@ -8,6 +8,18 @@ use super::separately_mapped_selection::{select_separately_mapped, SeparatelyMap
 use super::*;
 use crate::types::TyKind;
 
+pub(super) fn parameter_at_least_as_specific(
+    src: &dyn SymbolSource,
+    left: Ty,
+    right: Ty,
+    arg: CallArgKind,
+) -> bool {
+    left == right
+        || (left == arg.ty() && arg.adapts_integer_literal_to(right))
+        || semantic_arg_assignable(src, &right, &left)
+        || crate::numeric_class::is_more_specific(src, left, right)
+}
+
 /// A receiver-call candidate's nearest-first callable-tower priority: the declaration-priority tier
 /// (`@kotlin.internal.HidesMembers` extensions, members, ordinary extensions), the semantic scope
 /// rung with its rank inside that rung, and the receiver distance. Only equal keys compete in one
@@ -282,7 +294,7 @@ pub(super) fn non_vararg_among<'a>(
             .map(|(candidate, params)| (params.clone(), *candidate))
             .collect(),
         |_, left, right| {
-            super::parameter_at_least_as_specific(src, left, right, CallArgKind::Typed(Ty::Error))
+            parameter_at_least_as_specific(src, left, right, CallArgKind::Typed(Ty::Error))
         },
     )
 }

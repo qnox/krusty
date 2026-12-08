@@ -117,6 +117,13 @@ pub enum CompanionMemberDeclaration<'a> {
 /// A provider of declarations — a module's AST or a compiled library. The arg-independent metadata
 /// surface that federates across sources; arg-dependent selection/binding lives above (the resolver).
 pub trait SymbolSource {
+    /// The builtin types the `@kotlin.NumericClass` classifier `internal` names as its
+    /// actualizations, or `None` when it is no such class. A provider that keeps classifier
+    /// annotations elsewhere than [`LibraryType::annotations`] overrides this.
+    fn numeric_class_actualizations(&self, internal: TypeName) -> Option<Vec<Ty>> {
+        crate::numeric_class::actualizations_of(&self.classifier(internal)?.annotations)
+    }
+
     /// `+PreciseSimplificationToFlexibleLowerConstraint` for the file this source is checking.
     /// A library or module source has no file, so the constraint keeps its ordinary shape.
     fn precise_flexible_lower_constraint(&self) -> bool {
@@ -346,12 +353,22 @@ mod declaration_names_tests;
 #[derive(Default)]
 pub struct CompositeSource<'a> {
     children: Vec<&'a dyn SymbolSource>,
+    numeric_classes: bool,
 }
 
 impl<'a> CompositeSource<'a> {
     /// Build a composite from sources in PRECEDENCE order (first shadows later).
     pub fn new(children: Vec<&'a dyn SymbolSource>) -> Self {
-        CompositeSource { children }
+        CompositeSource {
+            children,
+            numeric_classes: false,
+        }
+    }
+
+    /// Report `@kotlin.NumericClass` classes when this view uses the release's conversion rules.
+    pub fn with_numeric_classes(mut self, enabled: bool) -> Self {
+        self.numeric_classes = enabled;
+        self
     }
 
     /// Append a source at the lowest precedence (consulted last).
@@ -361,6 +378,15 @@ impl<'a> CompositeSource<'a> {
 }
 
 impl SymbolSource for CompositeSource<'_> {
+    fn numeric_class_actualizations(&self, internal: TypeName) -> Option<Vec<Ty>> {
+        if !self.numeric_classes {
+            return None;
+        }
+        self.children
+            .iter()
+            .find_map(|child| child.numeric_class_actualizations(internal))
+    }
+
     fn classifier_declaration_name(
         &self,
         declaration: crate::libraries::ClassifierDeclarationKey,
@@ -614,6 +640,11 @@ pub(crate) struct CachedCompositeSource<'a> {
 }
 
 impl<'a> CachedCompositeSource<'a> {
+    pub(crate) fn with_numeric_classes(mut self, enabled: bool) -> Self {
+        self.source = self.source.with_numeric_classes(enabled);
+        self
+    }
+
     pub(crate) fn new(children: Vec<&'a dyn SymbolSource>, cache: &'a SymbolQueryCache) -> Self {
         Self::from_composite(CompositeSource::new(children), cache)
     }
@@ -633,6 +664,10 @@ impl<'a> CachedCompositeSource<'a> {
 }
 
 impl SymbolSource for CachedCompositeSource<'_> {
+    fn numeric_class_actualizations(&self, internal: TypeName) -> Option<Vec<Ty>> {
+        self.source.numeric_class_actualizations(internal)
+    }
+
     fn precise_flexible_lower_constraint(&self) -> bool {
         self.precise_flexible_lower
     }

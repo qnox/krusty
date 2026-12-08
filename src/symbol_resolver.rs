@@ -144,9 +144,10 @@ pub(crate) use overload_selection::{
 };
 use overload_selection::{
     generic_bounds_admit, generic_bounds_admit_slots, indexed_call_shape, integer_literal_overload,
-    integer_literal_overload_with_ties, logical_call_params, logical_value_params, select_overload,
-    select_overload_tracking_with_functions, select_receiver_overload_from_functions_tracking,
-    semantic_arg_assignable, unique_most_specific, unique_most_specific_with_conflicts,
+    integer_literal_overload_with_ties, logical_call_params, logical_value_params,
+    parameter_at_least_as_specific, select_overload, select_overload_tracking_with_functions,
+    select_receiver_overload_from_functions_tracking, semantic_arg_assignable,
+    unique_most_specific, unique_most_specific_with_conflicts,
     unique_most_specific_with_conflicts_and_ties, ExtCtx, IndexedConvention, OverloadCall,
     SelectionMode,
 };
@@ -491,17 +492,6 @@ fn vararg_parameter_shape_at(
         expanded.push(vararg_expected(argument));
     }
     Some(expanded)
-}
-
-pub(super) fn parameter_at_least_as_specific(
-    src: &dyn SymbolSource,
-    left: Ty,
-    right: Ty,
-    arg: CallArgKind,
-) -> bool {
-    left == right
-        || (left == arg.ty() && arg.adapts_integer_literal_to(right))
-        || semantic_arg_assignable(src, &right, &left)
 }
 
 /// Select the unique most-specific parameter shape from an already-applicable tied family. This is

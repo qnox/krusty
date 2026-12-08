@@ -84,6 +84,13 @@ impl<'a> CheckerModuleSymbols<'a> {
 }
 
 impl SymbolSource for CheckerModuleSymbols<'_> {
+    fn numeric_class_actualizations(&self, internal: TypeName) -> Option<Vec<Ty>> {
+        match self {
+            Self::Legacy(source) => source.numeric_class_actualizations(internal),
+            Self::Streamed(source) => source.numeric_class_actualizations(internal),
+        }
+    }
+
     fn classifier_declaration_name(
         &self,
         declaration: crate::libraries::ClassifierDeclarationKey,
