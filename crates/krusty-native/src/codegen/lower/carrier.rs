@@ -4,11 +4,12 @@
 //! calling-convention parameter. Lowering modules consume the carrier; they do not reconstruct it
 //! from descriptors or declaration spellings.
 
-use cranelift_codegen::ir::{types, AbiParam, Type};
+use cranelift_codegen::ir::{types, AbiParam, Signature, Type};
+use cranelift_codegen::isa::TargetFrontendConfig;
 
 use krusty::types::Ty;
 
-use super::FileLowering;
+use super::{FileLowering, Unsupported};
 
 /// How a Kotlin type is carried in machine code.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,6 +44,22 @@ impl Carrier {
             Self::Ref => Some(AbiParam::new(types::I64)),
         }
     }
+}
+
+/// A Kotlin function's physical signature at the target's C ABI boundary.
+pub(super) fn signature(
+    target: TargetFrontendConfig,
+    parameters: impl IntoIterator<Item = Carrier>,
+    result: Carrier,
+) -> Result<Signature, Unsupported> {
+    let mut signature = Signature::new(target.default_call_conv);
+    for parameter in parameters {
+        signature
+            .params
+            .push(parameter.abi_param().ok_or("a `Unit` parameter")?);
+    }
+    signature.returns.extend(result.abi_param());
+    Ok(signature)
 }
 
 /// A nullable primitive is a reference: `Int?` has to represent `null`, so it boxes, exactly as it
@@ -109,4 +126,45 @@ pub(super) fn box_suffix(ty: Ty) -> Option<&'static str> {
         Ty::ULong => "ulong",
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cranelift_codegen::{isa, settings};
+    use isa::CallConv;
+
+    #[test]
+    fn signatures_follow_the_target_calling_convention() {
+        for (triple, expected) in [
+            ("x86_64-unknown-linux-gnu", CallConv::SystemV),
+            ("aarch64-apple-darwin", CallConv::AppleAarch64),
+            ("x86_64-pc-windows-gnu", CallConv::WindowsFastcall),
+        ] {
+            let isa = isa::lookup(triple.parse().expect("valid triple"))
+                .expect("supported Cranelift architecture")
+                .finish(settings::Flags::new(settings::builder()))
+                .expect("valid ISA settings");
+            let signature = signature(
+                isa.frontend_config(),
+                [
+                    machine_carrier(Ty::Byte),
+                    machine_carrier(Ty::Boolean),
+                    Carrier::Ref,
+                ],
+                machine_carrier(Ty::Int),
+            )
+            .expect("valid Kotlin signature");
+            assert_eq!(signature.call_conv, expected, "{triple}");
+            assert_eq!(
+                signature.params,
+                [
+                    AbiParam::new(types::I8).sext(),
+                    AbiParam::new(types::I8).uext(),
+                    AbiParam::new(types::I64),
+                ]
+            );
+            assert_eq!(signature.returns, [AbiParam::new(types::I32)]);
+        }
+    }
 }
