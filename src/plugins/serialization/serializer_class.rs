@@ -828,6 +828,7 @@ fn declare_type_serializer_constructor(
             signature_span: None,
         },
         annotations: crate::ir::DeclarationAnnotations::default(),
+        parameter_annotations: Vec::new(),
         source_order: u32::MAX,
         prefix_params: Vec::new(),
         vararg_index: None,
