@@ -212,9 +212,7 @@ pub(super) fn score_with_declaration(
         let contextual_collection_literal =
             checker.file.collection_literal_calls.contains(&argument.0)
                 && checker.collection_literal_target_available(expected);
-        let contextual_name = checker
-            .postponed_context_sensitive_name(scope, argument)
-            .is_some_and(|name| checker.context_sensitive_name_matches(scope, name, expected));
+        let contextual_name = checker.context_sensitive_argument_matches(scope, argument, expected);
         crate::trace_compiler!(
                 "expected_call",
                 "score argument={argument:?} parameter={parameter} expected={expected:?} actual={semantic_actual:?} exact={}",
