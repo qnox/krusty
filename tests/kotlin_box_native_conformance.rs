@@ -1793,6 +1793,13 @@ fn the_kotlinc_native_program_answers_for_an_owned_regression() {
     super::box_klib_bytes::assert_reference_program_answers(TestTarget::Native);
 }
 
+/// kotlinc-native links the Compose runtime KLIBs the compose corpus provisions, loads its relocated
+/// plugin build, and runs a real composition.
+#[test]
+fn the_kotlinc_native_program_drives_a_compose_composition() {
+    super::box_klib_bytes::assert_reference_composes(TestTarget::Native);
+}
+
 // PLATFORM-SPECIFIC: `kotlin.concurrent` field atomics on a property reference are Native-only.
 #[test]
 fn native_atomic_field_intrinsics_reach_companion_block_and_extension_storage() {
