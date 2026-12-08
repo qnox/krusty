@@ -855,7 +855,6 @@ compiler/testData/diagnostics/tests/override/kt2052.kt
 compiler/testData/diagnostics/tests/override/kt4763.kt
 compiler/testData/diagnostics/tests/override/kt4763property.kt
 compiler/testData/diagnostics/tests/override/kt4785.kt
-compiler/testData/diagnostics/tests/override/overrideWithFlexibleBaseBox2.kt
 compiler/testData/diagnostics/tests/override/overrideWithFlexibleBaseReceiver.kt
 compiler/testData/diagnostics/tests/override/overrideWithFlexibleBaseReceiver2.kt
 compiler/testData/diagnostics/tests/override/overridesWithFlexibleBase4.kt
@@ -1046,7 +1045,6 @@ compiler/testData/diagnostics/tests/typealias/localTypeAlias.kt
 compiler/testData/diagnostics/tests/typealias/localTypeAliasConstructor.kt
 compiler/testData/diagnostics/tests/typealias/returnTypeNothingShouldBeSpecifiedExplicitly.kt
 compiler/testData/diagnostics/tests/typealias/typeAliasConstructorForProjection.kt
-compiler/testData/diagnostics/tests/typealias/typeAliasConstructorForProjectionInSupertypes.kt
 compiler/testData/diagnostics/tests/typealias/typeAliasExpansionRepeatedAnnotations.kt
 compiler/testData/diagnostics/tests/typealias/typeAliasForProjectionInSuperInterfaces.kt
 compiler/testData/diagnostics/tests/typealias/typeAliasInvisibleObject.kt

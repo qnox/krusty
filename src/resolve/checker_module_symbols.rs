@@ -148,8 +148,11 @@ impl SymbolSource for CheckerModuleSymbols<'_> {
         }
     }
 
-    fn type_variable_bounds(&self, name: &str) -> Vec<Ty> {
-        self.type_parameter_bounds(name)
+    fn type_variable_bounds(&self, name: &str) -> Option<Vec<Ty>> {
+        match self {
+            Self::Legacy(source) => source.type_variable_bounds(name),
+            Self::Streamed(source) => source.type_variable_bounds(name),
+        }
     }
 
     fn package_exists(&self, parent: TypeName, name: &str) -> bool {

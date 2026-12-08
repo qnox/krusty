@@ -430,12 +430,12 @@ impl Checker<'_> {
         };
         let (candidate, argument_parameters) = mapped.get(selected)?;
         crate::trace_compiler!(
-                "provider_lambda",
-                "call={call:?} name={name} candidate={} params={:?} map={argument_parameters:?} marks={:?}",
-                candidate.callable.name,
-                candidate.semantic_params(),
-                candidate.call_sig.lambda_receiver_params,
-            );
+            "provider_lambda",
+            "call={call:?} name={name} candidate={} params={:?} map={argument_parameters:?} marks={:?}",
+            candidate.callable.name,
+            candidate.semantic_params(),
+            candidate.call_sig.lambda_receiver_params,
+        );
         let semantic = candidate.semantic_signature();
         let mut binds = self.mapped_generic_call_bindings(
             candidate,
@@ -790,8 +790,20 @@ impl Checker<'_> {
                                 self,
                                 actual,
                                 expected,
-                            ) || (!expected.is_reference()
-                                && arg_assignable_simple(expected, actual))
+                            ) || args.get(argument).is_some_and(|&argument| {
+                                super::call_applicability::integer_argument_adapts(
+                                    self,
+                                    argument,
+                                    expected,
+                                    actual,
+                                    overload
+                                        .call_sig
+                                        .implicit_integer_coercion
+                                        .get(parameter)
+                                        .copied()
+                                        .unwrap_or(false),
+                                )
+                            })
                         })
                     }
                 }

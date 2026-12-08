@@ -1,19 +1,19 @@
 //! Flow facts and semantic comparison plans carried between `when` conditions.
 
 use super::scope::NarrowPath;
-use super::{Checker, CheckerScope, ReceiverNarrowing};
+use super::{Checker, CheckerScope, DeclinedFlowNarrowing, ReceiverNarrowing};
 use crate::ast::{Expr, ExprId, WhenCondition};
 use crate::fx_hash::HashMap;
 use crate::types::Ty;
 
 /// A condition's narrowings: the casts to apply, and the ones a closure mutation declines, keyed
 /// by the declined path's spelling.
-type WhenNarrowings = (Vec<(NarrowPath, Ty)>, Vec<(String, Ty)>);
+type WhenNarrowings = (Vec<(NarrowPath, Ty)>, Vec<DeclinedFlowNarrowing>);
 
 /// The facts a checked `when` guard proves for its arm's body.
 pub(super) struct CheckedWhenGuard {
     pub(super) casts: Vec<(NarrowPath, Ty)>,
-    pub(super) declined: Vec<(String, Ty)>,
+    pub(super) declined: Vec<DeclinedFlowNarrowing>,
     /// The implicit receiver's refinement from a guard `this is T`.
     pub(super) this_narrow: Option<ReceiverNarrowing>,
 }
@@ -195,6 +195,27 @@ impl Checker<'_> {
                 .nullable_ieee754_equalities
                 .insert(condition_expression, comparison);
         }
+    }
+
+    /// The facts an arm body may assume when its comma-separated conditions are alternatives:
+    /// what every alternative proves, joined to the common supertype of what each proved.
+    pub(super) fn when_alternative_narrowings(
+        &self,
+        scope: &CheckerScope<'_>,
+        subject: Option<ExprId>,
+        conditions: &[WhenCondition],
+    ) -> WhenNarrowings {
+        let (mut alternatives, mut declined) = (Vec::new(), Vec::new());
+        for &condition in conditions {
+            let (casts, mut condition_declined) =
+                self.when_condition_narrowings(scope, subject, condition, true);
+            alternatives.push(casts);
+            declined.append(&mut condition_declined);
+        }
+        (
+            self.joined_alternative_narrowings(scope, &alternatives),
+            declined,
+        )
     }
 
     /// The facts every later arm may assume once this arm's conditions all failed. Conditions

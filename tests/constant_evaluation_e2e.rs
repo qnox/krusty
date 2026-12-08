@@ -160,6 +160,7 @@ fn linked_string_length_reference(target: CompilationTarget) -> String {
 #[test]
 fn wasm_string_lengths_use_the_reference_operation() {
     use krusty::backend::Entry;
+    use krusty::klib_libraries::{KlibLibraries, KlibLibraryInput, KlibStdlibSemantics};
     use krusty_wasm::{WasmBackend, WasmTarget};
 
     let folded_literal = STRING_LENGTH_PROGRAM.replace(
@@ -184,11 +185,18 @@ fn wasm_string_lengths_use_the_reference_operation() {
         ));
         let folds_literal = wasm_returns_folded_length(&reference, "literalStringLength");
         let backend = WasmBackend::new(target).with_entry(Entry::Box);
+        let stdlib = krusty::toolchain::kotlin_stdlib_klib(reference_target)
+            .expect("the exact target's stdlib");
+        let libraries = KlibLibraries::open(&[KlibLibraryInput::platform_stdlib(
+            stdlib,
+            KlibStdlibSemantics::Wasm,
+        )])
+        .expect("open the target stdlib");
         let emit = |source| {
             let report = common::emit_in_process(
                 source,
                 "ConstantStringLength",
-                Box::new(krusty::libraries::EmptySymbolSource),
+                Box::new(libraries.for_compilation()),
                 &backend,
             );
             assert!(!report.has_errors, "{:?}", report.diagnostics);
