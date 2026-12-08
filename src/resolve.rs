@@ -40319,11 +40319,6 @@ impl<'a> Checker<'a> {
         }
         let t = match lookup {
             Some(l) => {
-                // The scope tower has committed this value/property binding: lexical locals win
-                // outright, while any nearer implicit receiver was offered above. Explicit type
-                // arguments on this selected value are therefore the generic property-access
-                // error; they must not be reinterpreted as a classifier qualifier later.
-                self.check_selected_property_type_arguments(e);
                 if let Some(answered) =
                     name_read_demand::inferred_receiver_member(self, scope, &l, &n)
                 {

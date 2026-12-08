@@ -340,3 +340,24 @@ fun test() {
         &warnings,
     );
 }
+
+#[test]
+fn explicit_type_arguments_on_value_reads_are_checked() {
+    let source = r#"enum class E { X }
+class C { companion object { val property: E = E.X } }
+val property = E.X
+val top = property<MissingTop>
+val qualified = C.property<MissingQualified>
+val entry = E.X<MissingEntry>
+"#;
+    let result = common::compiler_diagnostics_with_shared_args(
+        &[("Values.kt", source)],
+        &[common::stdlib_jar()],
+        &["-Xrender-internal-diagnostic-names".to_owned()],
+    );
+    common::expect_identical_rejection(&result, "type arguments on value reads");
+    assert_eq!(
+        common::reference_error_blocks_from(&result.krusty_stderr),
+        common::reference_error_blocks_from(&result.reference_stderr),
+    );
+}
