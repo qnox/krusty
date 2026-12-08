@@ -44,7 +44,7 @@ fn recorded_defaults_follow_recursive_classifier_remapping() {
     let value = |classifier| {
         AnnoValue::Array(vec![
             AnnoValue::Class(Ty::obj_name(classifier)),
-            AnnoValue::Enum(classifier, "ENTRY".into()),
+            AnnoValue::enum_entry(classifier, "ENTRY".into()),
             AnnoValue::Annotation(AppliedAnnotation {
                 written_order: None,
                 internal: classifier,
