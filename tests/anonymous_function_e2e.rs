@@ -145,3 +145,37 @@ fn names_in_function_expressions_report_the_reference_diagnostics() {
         &["-Xrender-internal-diagnostic-names".into()],
     );
 }
+
+#[test]
+fn returns_from_inferred_expression_bodies_match_kotlinc() {
+    let source = r#"
+fun direct(b: Boolean) = if (b) return 1 else 2
+fun directLabel(b: Boolean) = if (b) return@directLabel 1 else 2
+fun nonLocal(b: Boolean) = run {
+    if (b) return 1
+    2
+}
+fun namedTarget(b: Boolean) = run {
+    if (b) return@namedTarget 1
+    2
+}
+fun lambdaTarget(b: Boolean) = run {
+    if (b) return@run 1
+    2
+}
+fun declared(b: Boolean): Int = run {
+    if (b) return 1
+    2
+}
+"#;
+    let result = common::compiler_diagnostics_with_shared_args(
+        &[("Returns.kt", source)],
+        &[common::stdlib_jar()],
+        &["-Xrender-internal-diagnostic-names".into()],
+    );
+    let errors = common::compiler_errors(&result.reference_stderr);
+    let warnings = common::compiler_warnings(&result.reference_stderr);
+    assert_eq!(errors.len() + warnings.len(), 4);
+    assert_eq!(result.krusty_code, result.reference_code);
+    result.assert_identical_stderr("returns from inferred expression bodies");
+}
