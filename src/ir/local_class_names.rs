@@ -128,7 +128,7 @@ impl<'a> IdentityRemap<'a> {
         }
     }
 
-    fn is_identity(&self) -> bool {
+    pub(crate) fn is_identity(&self) -> bool {
         self.classifiers.is_empty() && self.carriers.is_empty()
     }
 }
@@ -166,7 +166,7 @@ fn captured_receiver(receiver: &mut super::IrCapturedReceiver, names: &IdentityR
     }
 }
 
-fn ty(value: Ty, names: &IdentityRemap<'_>) -> Ty {
+pub(crate) fn ty(value: Ty, names: &IdentityRemap<'_>) -> Ty {
     match value.kind() {
         TyKind::Obj(classifier, arguments) => Ty::obj_args_name(
             remapped_name(classifier, names),
