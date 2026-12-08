@@ -32,13 +32,7 @@ fn an_elvis_over_a_safe_call_keeps_its_null_check_like_kotlinc() {
 
 #[test]
 fn a_safe_call_elvis_fallback_line_starts_after_the_null_pop() {
-    let source = r#"
-class Input(val name: String?)
-fun endpoints(input: Input): List<String> =
-    input.name?.trim()?.let { name ->
-        listOf("https://$name")
-    } ?: emptyList()
-"#;
+    let source = include_str!("box_regressions/safeCallElvisFallbackLine.kt");
     let classes = common::classes_against_kotlinc_module(&[("Elvis.kt", source)]);
     let differences = classes.differences();
     assert!(differences.is_empty(), "{}", differences.join("\n\n"));
