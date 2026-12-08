@@ -26,10 +26,10 @@ pub(super) fn record(
     }
 }
 
-/// An expect secondary constructor declares a signature and has no delegation or executable
-/// body. The primary constructor still carries the property declarations of an expect classifier
-/// that emits its own metadata, such as an optional expectation.
-pub(super) fn retain_expect_constructor_signatures(
+/// Expect enum entries and secondary constructors declare signatures without supplying
+/// executable construction. The primary constructor still carries property declarations for an
+/// expect classifier that emits its own metadata, such as an optional expectation.
+pub(super) fn retain_expect_member_signatures(
     stubs: &mut [DeclarationStub],
     declarations: &DeclarationIds,
     expect_keywords: &[(DeclarationId, Span)],
@@ -41,11 +41,12 @@ pub(super) fn retain_expect_constructor_signatures(
         .iter()
         .map(|(declaration, _)| *declaration)
         .collect::<crate::fx_hash::HashSet<_>>();
-    for stub in stubs.iter_mut().filter(|stub| {
-        stub.kind == DeclarationKind::Constructor
-            && declarations
-                .anchor(stub.id)
-                .is_some_and(|anchor| anchor.sibling != 0)
+    for stub in stubs.iter_mut().filter(|stub| match stub.kind {
+        DeclarationKind::EnumEntry => true,
+        DeclarationKind::Constructor => declarations
+            .anchor(stub.id)
+            .is_some_and(|anchor| anchor.sibling != 0),
+        _ => false,
     }) {
         let parent = |declaration| {
             declarations

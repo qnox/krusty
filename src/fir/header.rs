@@ -1509,11 +1509,7 @@ fn extract_file_stub_inventory(
         );
         declaration_blocks.push((*declaration, first_stub..stubs.len()));
     }
-    multiplatform_declarations::retain_expect_constructor_signatures(
-        &mut stubs,
-        ids,
-        &expect_keywords,
-    );
+    multiplatform_declarations::retain_expect_member_signatures(&mut stubs, ids, &expect_keywords);
     // A companion classifier is emitted recursively with its owning class rather than as a second
     // file-root block. Its stable anchor is nevertheless exact and occupies its parser declaration
     // slot, so later signature publication does not need to rediscover it from names or ranges.
