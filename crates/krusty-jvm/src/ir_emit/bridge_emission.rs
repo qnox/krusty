@@ -243,7 +243,7 @@ fn emit_interface_entry_checks(
 /// implementation has none.
 fn bridge_position(ir: &IrFile, c: &krusty::ir::IrClass, b: &krusty::ir::Bridge) -> u32 {
     b.target_function
-        .and_then(|function| ir.fn_source_order.get(&function).copied())
+        .and_then(|function| ir.facts(function).source_order.as_ref().copied())
         .or_else(|| {
             let implementation = b.property_implementation.as_ref()?;
             let property = ir.checked_properties.get(&implementation.property)?;

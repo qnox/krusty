@@ -1482,7 +1482,7 @@ mod tests {
         parameters.inherited_default_provider = Some(
             krusty::fir::ResolvedFunctionOverrideTarget::Module(provider),
         );
-        declaration.fn_params.insert(function, parameters);
+        declaration.facts_mut(function).params = Some(parameters);
 
         krusty::backend::default_arguments::realize(
             &mut declaration,
@@ -1636,7 +1636,7 @@ mod tests {
             .insert(provider, function);
         let parameters =
             krusty::ir::FnParamInfo::source_defaults(vec!["value".to_owned()], vec![Some(default)]);
-        declaration.fn_params.insert(function, parameters);
+        declaration.facts_mut(function).params = Some(parameters);
 
         krusty::backend::default_arguments::realize(
             &mut declaration,

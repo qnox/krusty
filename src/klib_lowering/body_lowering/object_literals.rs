@@ -713,8 +713,9 @@ impl<'a> BodyLowering<'a> {
                         crate::ir::IrCapturingCallable::LocalFunction,
                         &self
                             .ir
-                            .fn_params
-                            .get(&self.function.function)
+                            .facts(self.function.function)
+                            .params
+                            .as_ref()
                             .expect("a body publishes its parameters")
                             .captured_receivers,
                         false,
@@ -751,8 +752,9 @@ impl<'a> BodyLowering<'a> {
                     crate::ir::IrCapturingCallable::LocalFunction,
                     &self
                         .ir
-                        .fn_params
-                        .get(&self.function.function)
+                        .facts(self.function.function)
+                        .params
+                        .as_ref()
                         .expect("a body publishes its parameters")
                         .captured_receivers,
                     false,
@@ -802,7 +804,7 @@ impl<'a> BodyLowering<'a> {
     }
 
     fn crossinline_parameter(&self, slot: u32) -> Option<u32> {
-        let info = self.ir.fn_params.get(&self.function.function)?;
+        let info = self.ir.facts(self.function.function).params.as_ref()?;
         let offset = self.header.parameter_count() - self.header.params().len();
         let index = usize::try_from(slot).ok()?.checked_sub(offset)?;
         matches!(
@@ -961,16 +963,13 @@ impl<'a> BodyLowering<'a> {
         if function.base.flags & crate::metadata::function_flags::IS_SUSPEND != 0 {
             self.ir.suspend_funs.push(fun);
         }
-        self.ir.fn_source_names.insert(fun, function.name.clone());
-        self.ir.fn_params.insert(
-            fun,
-            crate::ir::FnParamInfo::identities(
-                identities
-                    .iter()
-                    .map(crate::ir::IrParameterIdentity::resolved)
-                    .collect(),
-            ),
-        );
+        self.ir.facts_mut(fun).source_name = Some(function.name.clone());
+        self.ir.facts_mut(fun).params = Some(crate::ir::FnParamInfo::identities(
+            identities
+                .iter()
+                .map(crate::ir::IrParameterIdentity::resolved)
+                .collect(),
+        ));
         Ok(ObjectMember {
             fun,
             owner,

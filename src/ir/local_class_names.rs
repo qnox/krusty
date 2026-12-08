@@ -1362,7 +1362,11 @@ impl super::IrFile {
         for record in self.class_declarations.values_mut().flatten() {
             record.rename_classifiers(&RecordRenaming(names));
         }
-        for parameters in self.fn_params.values_mut() {
+        for parameters in self
+            .function_facts
+            .iter_mut()
+            .filter_map(|facts| facts.params.as_mut())
+        {
             for receiver in &mut parameters.captured_receivers {
                 captured_receiver(receiver, names);
             }
@@ -1713,8 +1717,9 @@ impl super::IrFile {
         self.lambda_class_names
             .values_mut()
             .for_each(|value| name(value, names));
-        self.fn_declared_spellings
-            .values_mut()
+        self.function_facts
+            .iter_mut()
+            .filter_map(|facts| facts.declared_spellings.as_mut())
             .for_each(|value| declared_spellings(value, names));
         self.class_declared_spellings
             .values_mut()

@@ -306,8 +306,9 @@ fn lower<'a>(
         declared.dispatch_receiver = Some(classifier);
     }
     let info = ir
-        .fn_params
-        .get_mut(&template)
+        .facts_mut(template)
+        .params
+        .as_mut()
         .expect("a declared function publishes its parameters");
     info.inline_modifiers = modifiers_with_receiver(
         declaration.inline_modifiers,
@@ -412,8 +413,9 @@ fn lower_constructor(
 pub(super) fn declare_constructor_template(ir: &mut IrFile, header: &FunctionHeader) -> FunId {
     let template = declare_function(ir, header);
     let info = ir
-        .fn_params
-        .get_mut(&template)
+        .facts_mut(template)
+        .params
+        .as_mut()
         .expect("a declared function publishes its parameters");
     info.inline_modifiers = vec![InlineParameterModifier::None; header.params().len()];
     // A constructor's parameters are all values: its lambda arguments are passed, never spliced.

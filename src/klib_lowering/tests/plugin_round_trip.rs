@@ -173,10 +173,9 @@ const SOURCE_BEFORE_THE_PLUGIN: &str = "fun b(a: Int): Int {\n return a\n}\n\
 
 fn function_named(ir: &crate::ir::IrFile, name: &str) -> crate::ir::FunId {
     let named = ir
-        .fn_source_names
-        .iter()
+        .source_named_functions()
         .filter(|(_, source_name)| source_name.as_str() == name)
-        .map(|(function, _)| *function)
+        .map(|(function, _)| function)
         .collect::<Vec<_>>();
     let [function] = named.as_slice() else {
         panic!("expected one `{name}`, found {}", named.len());

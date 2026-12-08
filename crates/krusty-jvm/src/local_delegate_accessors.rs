@@ -257,8 +257,9 @@ fn emitted_expressions(ir: &IrFile) -> HashSet<ExprId> {
         if !ir.inline_only_fns.contains(&function) {
             roots.extend(declaration.body);
             if let Some(defaults) = ir
-                .fn_params
-                .get(&function)
+                .facts(function)
+                .params
+                .as_ref()
                 .and_then(|parameters| parameters.defaults.as_ref())
             {
                 roots.extend(defaults.iter().flatten().copied());
@@ -389,10 +390,10 @@ fn realize_accessor(
             },
         );
     }
-    ir.fn_source_names.insert(function, source_name.to_owned());
+    ir.facts_mut(function).source_name = Some(source_name.to_owned());
     let mut parameters = FnParamInfo::identities(accessor.parameter_identities);
     parameters.captured_receivers = accessor.captured_receivers;
-    ir.fn_params.insert(function, parameters);
+    ir.facts_mut(function).params = Some(parameters);
     ir.set_method_visibility(function, Visibility::Private);
     if accessor.line != 0 {
         ir.function_position_mut(function).decl_line = Some(accessor.line);
