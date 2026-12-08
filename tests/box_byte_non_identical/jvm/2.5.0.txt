@@ -1808,7 +1808,6 @@ unit/kt3634.kt
 unit/kt4265.kt
 unit/kt51036.kt
 unit/kt56723.kt
-unit/nullableUnitInWhen3.kt
 unit/sillyThings.kt
 unitConversion/unitConversionWithKotlinSam.kt
 unitConversion/unitConversionWithSamSubtype.kt
