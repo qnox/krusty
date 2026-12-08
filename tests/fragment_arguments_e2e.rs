@@ -327,6 +327,20 @@ fn actual_java_annotation_defaults_keep_unsigned_class_tokens_distinct() {
     }
 }
 
+#[test]
+fn java_collection_annotation_defaults_keep_the_kotlin_classifier() {
+    let platform = "package p\nactual typealias Defaulted = JavaDefaulted\n";
+    let java = "package p; public @interface JavaDefaulted { Class<?> type() default java.util.List.class; }";
+    for (class, expected_exit) in [("MutableList", 0), ("List", 1)] {
+        let common = format!(
+            "package p\nexpect annotation class Defaulted(val type: kotlin.reflect.KClass<*> = {class}::class)\n@Defaulted fun useDefault() {{}}\n"
+        );
+        let compiled = compile_classpath_annotation_default(&common, platform, java);
+        assert_eq!(compiled.kotlinc.0, expected_exit, "{}", compiled.kotlinc.1);
+        assert_eq!(compiled.krusty, compiled.kotlinc);
+    }
+}
+
 fn compile_classpath_annotation_default(
     common_source: &str,
     platform_source: &str,
