@@ -145,3 +145,38 @@ fn names_in_function_expressions_report_the_reference_diagnostics() {
         &["-Xrender-internal-diagnostic-names".into()],
     );
 }
+
+#[test]
+fn return_from_inferred_expression_body_through_inline_lambda() {
+    let source = r#"
+fun nonLocal(b: Boolean) = run {
+    if (b) return 1
+    2
+}
+fun namedTarget(b: Boolean) = run {
+    if (b) return@namedTarget 1
+    2
+}
+fun lambdaTarget(b: Boolean) = run {
+    if (b) return@run 1
+    2
+}
+fun declared(b: Boolean): Int = run {
+    if (b) return 1
+    2
+}
+"#;
+    let result = common::compiler_diagnostics_with_shared_args(
+        &[("Returns.kt", source)],
+        &[common::stdlib_jar()],
+        &["-Xrender-internal-diagnostic-names".into()],
+    );
+    let reports = if result.reference_code == 0 {
+        common::compiler_warnings(&result.reference_stderr)
+    } else {
+        common::compiler_errors(&result.reference_stderr)
+    };
+    assert_eq!(reports.len(), 2);
+    assert_eq!(result.krusty_code, result.reference_code);
+    result.assert_identical_stderr("non-local returns from an inferred expression body");
+}
