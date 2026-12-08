@@ -171,7 +171,7 @@ pub(super) fn compact_classifier_parents(
         let owner = parent.non_null().kotlin_class_internal()?;
         semantics
             .table
-            .class_by_type_name(owner)
+            .class_in_source(owner, Some(source.raw()))
             .map(ClassSig::is_interface)
             .or_else(|| {
                 semantics

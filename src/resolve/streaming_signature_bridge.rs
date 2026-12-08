@@ -2733,7 +2733,7 @@ pub(crate) fn finalized_streamed_signature_index(
         };
         let Some(class) = classifier_types
             .get(&owner)
-            .and_then(|classifier| table.class_by_type_name(*classifier))
+            .and_then(|classifier| table.class_with_declaration(*classifier, owner))
         else {
             return false;
         };
@@ -2748,7 +2748,7 @@ pub(crate) fn finalized_streamed_signature_index(
             if !visited.insert(classifier) {
                 return false;
             }
-            let Some(class) = table.class_by_type_name(classifier) else {
+            let Some(class) = table.class_in_source(classifier, Some(stub.source.raw())) else {
                 return false;
             };
             if let Some(inherited) = class
@@ -2801,12 +2801,14 @@ pub(crate) fn finalized_streamed_signature_index(
                 "value-keyword owner {owner:?} must have a compact classifier identity before generated method finalization"
             )
         });
-        let class = table.class_by_type_name(*classifier).unwrap_or_else(|| {
-            panic!(
+        let class = table
+            .class_with_declaration(*classifier, owner)
+            .unwrap_or_else(|| {
+                panic!(
                 "value-keyword owner {owner:?} ({}) must have one collected classifier declaration",
                 classifier.render(),
             )
-        });
+            });
         !class.full_value && class.value_field.is_none()
     }
 
