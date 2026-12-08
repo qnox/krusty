@@ -35103,11 +35103,7 @@ impl<'a> Checker<'a> {
                             );
                         }
                         if prechecked_storage.is_none() {
-                            if bp.is_const && !it.mentions_error() {
-                                let _ =
-                                    self.evaluate_property_constant(init, declared.unwrap_or(it));
-                            }
-                            self.finish_executable_root(init);
+                            self.finish_member_property_initializer(bp, init, declared, it);
                         }
                     }
                     // A delegated member property's delegate expression (`by Del()`) — type-check it so

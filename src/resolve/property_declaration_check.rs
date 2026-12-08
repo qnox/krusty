@@ -3,6 +3,20 @@
 use super::*;
 
 impl Checker<'_> {
+    /// Evaluate a const member's checked initializer before finalizing its executable root.
+    pub(super) fn finish_member_property_initializer(
+        &mut self,
+        property: &PropDecl,
+        initializer: ExprId,
+        declared: Option<Ty>,
+        checked: Ty,
+    ) {
+        if property.is_const && !checked.mentions_error() {
+            let _ = self.evaluate_property_constant(initializer, declared.unwrap_or(checked));
+        }
+        self.finish_executable_root(initializer);
+    }
+
     pub(super) fn check_property(&mut self, scope: &CheckerScope<'_>, p: &PropDecl, d: DeclId) {
         let check_ordinary_property_body = self
             .selected_body_declarations
