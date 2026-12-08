@@ -1116,6 +1116,13 @@ fun box(): String {{
     expect_wasm_box(&program, "AnnotationFloatPayloads");
 }
 
+#[test]
+fn wasm_start_coroutine_unintercepted_with_receiver_runs() {
+    let source = include_str!("box_regressions/StartCoroutineUninterceptedOrReturnWithReceiver.kt");
+    expect_reference_box(source, "wasmStartCoroutineUninterceptedWithReceiver");
+    expect_wasm_box(source, "wasmStartCoroutineUninterceptedWithReceiver");
+}
+
 /// Run `src` directly against both Wasm targets' KLIBs and runtimes; every target must answer `OK`.
 /// Skips only where a directly invoked lane cannot run; target-owned harness passes require it.
 fn expect_wasm_box(src: &str, stem: &str) {
