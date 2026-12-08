@@ -1,6 +1,7 @@
 //! Terminal diagnostics for rejected receiver-less callable candidates.
 
 use super::super::*;
+use super::argument_mapping_rejections::rejected_argument_mappings;
 
 pub(in crate::resolve) fn report_inapplicable_callable_candidates(
     site: InapplicableTopLevelCall<'_>,
@@ -308,25 +309,8 @@ pub(in crate::resolve) fn report_inapplicable_callable_candidates(
                 .cloned()
         })
         .collect::<Vec<_>>();
-    let mut mapping_errors = Vec::new();
-    for (index, candidate) in candidates.iter().enumerate() {
-        let context_count = candidate.context_count.min(candidate.callable.params.len());
-        let value_signature = candidate.call_sig.suffix(context_count);
-        match map_call_sig_args_with_trailing(
-            args,
-            argument_names,
-            candidate
-                .semantic_signature()
-                .params
-                .len()
-                .saturating_sub(context_count),
-            &value_signature,
-            trailing_lambda,
-        ) {
-            Ok(_) => {}
-            Err(error) => mapping_errors.push((error, index)),
-        }
-    }
+    let mut mapping_errors =
+        rejected_argument_mappings(&candidates, args, argument_names, trailing_lambda);
     let mut reported_mapping_error = false;
     let same_mapping_shape = candidates.first().is_some_and(|first| {
         candidates
@@ -362,7 +346,7 @@ pub(in crate::resolve) fn report_inapplicable_callable_candidates(
         && !reported_mapping_error
         && mapping_errors.len() == candidates.len()
     {
-        report_competing_argument_mappings(checker, call, name, &candidates, &mapping_errors);
+        checker.report_competing_argument_mappings(call, name, &candidates, &mapping_errors);
         return true;
     }
 
@@ -471,53 +455,6 @@ pub(in crate::resolve) fn report_inapplicable_callable_candidates(
         .diags
         .error(checker.call_callee_name_span(call), message);
     true
-}
-
-/// No candidate can map the arguments and there is no shared argument diagnostic. Preserve
-/// each rejected declaration's own mapping problems in candidate order.
-fn report_competing_argument_mappings(
-    checker: &mut Checker<'_>,
-    call: ExprId,
-    name: &str,
-    candidates: &[crate::libraries::FunctionInfo],
-    failures: &[(CallArgMappingFailure, usize)],
-) {
-    let mut message = String::from("None of the following candidates is applicable:");
-    for (failure, index) in failures.iter().take(MAX_OVERLOAD_DIAGNOSTIC_CANDIDATES) {
-        let candidate = &candidates[*index];
-        let display = candidate
-            .constructor
-            .is_none()
-            .then(|| checker.module_source_display(candidate, candidate.callable.ret))
-            .flatten()
-            .unwrap_or_else(|| Checker::callable_candidate_display(name, candidate));
-        let mut detail = format!("\n\n{display}:");
-        for error in &failure.errors {
-            use std::fmt::Write as _;
-            let mut reason = match error {
-                CallArgMappingError::TooManyArguments { .. } => {
-                    format!("Too many arguments for '{display}'.")
-                }
-                _ => error.finding().message,
-            };
-            if let Some(first) = reason.get_mut(..1) {
-                first.make_ascii_uppercase();
-            }
-            write!(detail, "\n  {reason}").expect("write to string");
-            if message.len().saturating_add(detail.len()) > MAX_OVERLOAD_DIAGNOSTIC_BYTES {
-                break;
-            }
-        }
-        if message.len().saturating_add(detail.len()) > MAX_OVERLOAD_DIAGNOSTIC_BYTES {
-            break;
-        }
-        message.push_str(&detail);
-    }
-    checker.diags.error_named(
-        checker.call_callee_name_span(call),
-        crate::diag::names::NONE_APPLICABLE,
-        message,
-    );
 }
 
 /// A call whose selection lacks a context argument while several rejected candidates map its

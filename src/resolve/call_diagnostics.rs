@@ -3,6 +3,7 @@
 use super::*;
 
 mod argument_completion;
+mod argument_mapping_rejections;
 mod rejection_plan;
 mod top_level_rejections;
 
