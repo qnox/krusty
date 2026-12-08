@@ -185,6 +185,12 @@ impl ResolvedValueParameterHeader {
     }
 }
 
+#[derive(Debug, PartialEq)]
+pub(super) enum CallableEqualityBound {
+    Written(super::ResolvedTy),
+    Inherited(super::ResolvedTy),
+}
+
 impl ResolvedModuleIndex {
     /// The platform declaration that realizes a checked declaration, or the declaration itself.
     pub(crate) fn realized_declaration(
@@ -291,7 +297,35 @@ impl ResolvedModuleIndex {
 
     /// Strict-equality refinement published by `equals`' first ordinary value parameter.
     pub fn callable_equality_bound(&self, callable: CallableId) -> Option<super::ResolvedTy> {
-        self.callable_equality_bounds.get(&callable).copied()
+        self.callable_equality_bounds
+            .get(&callable)
+            .map(|record| match *record {
+                CallableEqualityBound::Written(bound) | CallableEqualityBound::Inherited(bound) => {
+                    bound
+                }
+            })
+    }
+
+    pub(crate) fn written_callable_equality_bound(
+        &self,
+        callable: CallableId,
+    ) -> Option<super::ResolvedTy> {
+        self.callable_equality_bounds
+            .get(&callable)
+            .and_then(|record| match *record {
+                CallableEqualityBound::Written(bound) => Some(bound),
+                CallableEqualityBound::Inherited(_) => None,
+            })
+    }
+
+    pub(crate) fn publish_inherited_callable_equality_bound(
+        &mut self,
+        callable: CallableId,
+        bound: super::ResolvedTy,
+    ) {
+        self.callable_equality_bounds
+            .entry(callable)
+            .or_insert(CallableEqualityBound::Inherited(bound));
     }
 
     pub fn publish_callable_equality_bound(
@@ -306,7 +340,7 @@ impl ResolvedModuleIndex {
         let bound = super::ResolvedTy::new(bound)?;
         assert!(
             self.callable_equality_bounds
-                .insert(callable, bound)
+                .insert(callable, CallableEqualityBound::Written(bound))
                 .is_none(),
             "a callable may publish only one equality bound"
         );
@@ -486,7 +520,7 @@ impl ResolvedModuleIndex {
                 })
                 .sum::<usize>()
             + self.callable_equality_bounds.len()
-                * (std::mem::size_of::<CallableId>() + std::mem::size_of::<super::ResolvedTy>())
+                * (std::mem::size_of::<CallableId>() + std::mem::size_of::<CallableEqualityBound>())
             + self.callable_behaviors.len()
                 * (std::mem::size_of::<CallableId>()
                     + std::mem::size_of::<ResolvedCallableBehavior>())

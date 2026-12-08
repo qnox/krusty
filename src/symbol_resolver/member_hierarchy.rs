@@ -1093,7 +1093,7 @@ fn normalized_function_result(function: &FunctionInfo, result: Ty) -> Ty {
     )
 }
 
-/// Freeze on each dependency declaration the exact identities of the declarations it overrides.
+/// Freeze on each declaration the exact identities of the declarations it overrides.
 ///
 /// The override edges are the ones this hierarchy proves (see [`overrides_in_family`]); providers
 /// still publish only direct declarations. A target that implements a language declaration
@@ -1109,9 +1109,6 @@ fn record_overridden_declarations(
         .iter()
         .map(|implementation| {
             let mut overridden = Vec::<crate::types::OverriddenDeclaration>::new();
-            if implementation.callable.external_identity.is_none() {
-                return overridden.into_boxed_slice();
-            }
             for inherited in declarations {
                 if !overrides_in_family(source, inherited, implementation, intersection_parts) {
                     continue;
