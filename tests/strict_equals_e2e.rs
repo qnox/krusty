@@ -93,6 +93,11 @@ fun cannotNarrowOverloadedEquals(receiver: A, value: Marker?) {
         )],
         "{diagnostics:?}"
     );
+    if kotlinc_admits_equality_bound() {
+        let mut args = common::language_directives::kotlinc_args(source);
+        args.push("-Xrender-internal-diagnostic-names".into());
+        common::assert_error_blocks_match_kotlinc(&[("OverloadedEquals.kt", source)], &args);
+    }
 }
 
 /// An override without the annotation inherits the bound, and with it the guards.
