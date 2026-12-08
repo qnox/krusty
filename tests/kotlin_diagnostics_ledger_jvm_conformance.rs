@@ -48,9 +48,8 @@ use super::box_ratchet;
 use super::common;
 use super::diagnostic_markers;
 use super::kotlin_diagnostics_jvm_conformance::{
-    box_jdks, case_deadline, case_stem, cases, first_line, mock_runtime_classpath, panic_message,
-    percent, prepare, reference, runner_has_stdlib, LineOrigin, PreparedCase, Verdict, CORPORA,
-    REFUSAL_SEPARATOR,
+    box_jdks, case_deadline, case_stem, cases, first_line, panic_message, percent, prepare,
+    reference, runner_has_stdlib, LineOrigin, PreparedCase, Verdict, CORPORA, REFUSAL_SEPARATOR,
 };
 use super::krusty_case_workers::{serve, Reply, Workers};
 
@@ -281,7 +280,7 @@ fn worker_ledger(root: &Path, jdks: &BoxJdkRoots, file: &Path) -> String {
     };
     let mut classpath = common::classpath_jars_for(&prepared.text);
     if !runner_has_stdlib(&box_inventory::key(root, file), &source) {
-        classpath = mock_runtime_classpath(classpath);
+        classpath = crate::mock_runtime_support::mock_runtime_classpath(classpath);
     }
     let jdk = match jdks.for_jdk_kind(&prepared.text) {
         Ok(jdk) => jdk,
