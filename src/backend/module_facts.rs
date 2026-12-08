@@ -311,22 +311,6 @@ pub struct BackendModuleFacts {
     actualized_nested_expects: HashMap<TypeName, TypeName>,
 }
 
-/// The classifier an `expect` classifier stands for: the target of the `actual typealias` naming
-/// it, or, for one nested in such a class, the same-named classifier nested in that target.
-fn actualized_expect_target(
-    index: &crate::fir::ResolvedModuleIndex,
-    classifier: TypeName,
-) -> Option<TypeName> {
-    if let Some(alias) = index.type_alias_by_identity(classifier) {
-        return Some(alias.target);
-    }
-    let target = actualized_expect_target(index, classifier.nested_owner()?)?;
-    Some(crate::types::type_name_nested_child(
-        target,
-        classifier.nested_segment_ref(),
-    ))
-}
-
 impl BackendModuleFacts {
     /// Build the complete current-module backend view from stable, pending-free declaration
     /// headers. No resolver/provider record or Pass-1 parser coordinate participates.
@@ -408,7 +392,11 @@ impl BackendModuleFacts {
             if let Some(target) = declaration_header
                 .flags
                 .has(crate::fir::DeclarationFlags::EXPECT)
-                .then(|| actualized_expect_target(index, classifier.classifier))
+                .then(|| {
+                    crate::symbol_source::realized_classifier(classifier.classifier, &|name| {
+                        index.type_alias_by_identity(name).map(|alias| alias.target)
+                    })
+                })
                 .flatten()
             {
                 match index.type_alias_by_identity(classifier.classifier) {
@@ -547,7 +535,7 @@ impl BackendModuleFacts {
                 }
             }
             let companion = source_companion(index, declaration);
-            let qualified_name = source_qualified_name(index, declaration);
+            let qualified_name = index.source_qualified_classifier_name(declaration);
             let fact = BackendClassifierFact {
                 klib_identity: None,
                 runtime_exception: None,
@@ -981,22 +969,6 @@ fn source_companion(
         Box::from(classifier.nested_segment_within(owner)?),
         classifier,
     ))
-}
-
-/// The dotted Kotlin declaration name of a source classifier. The stable declaration name already
-/// contains its lexical classifier path, so no JVM/internal name needs to be reinterpreted.
-fn source_qualified_name(
-    index: &crate::fir::ResolvedModuleIndex,
-    declaration: crate::fir::DeclarationId,
-) -> Option<Box<str>> {
-    let source = index.declaration_anchor(declaration)?.source;
-    let declaration = index.declaration_name(declaration)?;
-    let package = index.source_package(source)?.render().replace('/', ".");
-    Some(if package.is_empty() {
-        Box::from(declaration)
-    } else {
-        format!("{package}.{declaration}").into_boxed_str()
-    })
 }
 
 /// A per-call view federating the frozen current module with dependency classifier metadata.
@@ -1844,7 +1816,7 @@ mod tests {
             .expect("nested classifier declaration");
 
         assert_eq!(
-            source_qualified_name(index, inner).as_deref(),
+            index.source_qualified_classifier_name(inner).as_deref(),
             Some("demo.Outer.Inner")
         );
     }
