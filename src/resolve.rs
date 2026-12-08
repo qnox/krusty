@@ -31034,11 +31034,17 @@ impl<'a> Checker<'a> {
         scope: &CheckerScope<'_>,
         receiver: ExprId,
         operand: ExprId,
+        direct_call: bool,
     ) -> Option<(NarrowPath, Ty)> {
         let receiver_ty = *self.expr_types.get(receiver.0 as usize)?;
-        let bound = self.equality_bound_type(self.equality_bound_for_receiver(receiver_ty)?);
+        let bound = self.equality_bound_for_flow(scope, receiver_ty)?;
         let path = self.expr_access_path(operand)?;
         let declared = self.stable_path_ty(scope, &path, self.span(operand))?;
+        let bound = if !direct_call && declared.upper_bound_admits_null() {
+            bound
+        } else {
+            bound.non_null()
+        };
         self.receiver_is_assignable(bound, declared)
             .then_some((path, bound))
     }
@@ -31094,7 +31100,7 @@ impl<'a> Checker<'a> {
                     // When equality is known to hold, the compiler-known bound of the `equals`
                     // selected for the left operand proves the right operand has that classifier.
                     // The right operand's own `equals` is never selected, so it narrows nothing.
-                    if let Some(narrowing) = self.equality_bound_narrowing(scope, lhs, rhs) {
+                    if let Some(narrowing) = self.equality_bound_narrowing(scope, lhs, rhs, false) {
                         out.push(narrowing);
                     }
                 }
@@ -31108,7 +31114,7 @@ impl<'a> Checker<'a> {
                 {
                     if name == "equals" {
                         if let Some(narrowing) =
-                            self.equality_bound_narrowing(scope, *receiver, *operand)
+                            self.equality_bound_narrowing(scope, *receiver, *operand, true)
                         {
                             out.push(narrowing);
                         }
