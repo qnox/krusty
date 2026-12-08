@@ -198,16 +198,22 @@ pub(crate) fn function_reference_type(function: Ty) -> Option<Ty> {
     }
     let mut arguments = signature.params.to_vec();
     arguments.push(signature.ret);
-    let classifier = FunctionClassifier {
-        kind: if signature.suspend {
+    let classifier =
+        reflective_function_classifier_identity(signature.params.len(), signature.suspend);
+    Some(Ty::obj_args_name(classifier, &arguments))
+}
+
+/// The builtin reflective function interface for the given arity and suspension family.
+pub fn reflective_function_classifier_identity(arity: usize, suspend: bool) -> TypeName {
+    FunctionClassifier {
+        kind: if suspend {
             FunctionClassKind::KSuspendFunction
         } else {
             FunctionClassKind::KFunction
         },
-        arity: signature.params.len(),
+        arity,
     }
-    .identity();
-    Some(Ty::obj_args_name(classifier, &arguments))
+    .identity()
 }
 
 fn type_parameters(arity: usize) -> (Vec<String>, Vec<Ty>, Vec<Vec<Ty>>, Vec<TypeVariance>) {
@@ -308,15 +314,26 @@ fn ensure_invoke(
         member.set_is_operator(true);
         member.set_suspend(suspend);
         member.semantic_role = role;
+        // The selected declaration's own parameters (the class's type parameters) are the
+        // representation boundary of every argument, as at any dependency member.
+        member.declared_params = Some(parameters.to_vec().into_boxed_slice());
         // kotlinc synthesizes these classifiers inside the standard library's must-use scope, and
         // an override inherits the status of the declaration it overrides.
         member.return_value_status = Some(crate::types::ReturnValueStatus::MustUse);
         if suspend {
-            // A suspend member publishes its CPS continuation as its final physical parameter.
-            member
-                .physical_params
-                .push(Ty::obj("kotlin/coroutines/Continuation"));
+            // A suspend member publishes its CPS continuation as its final physical parameter;
+            // `FunctionN.invoke` takes it as an `Object`.
+            member.physical_params.push(Ty::obj("kotlin/Any"));
             member.physical_ret = Ty::obj("kotlin/Any");
+            member.physical_parameter_plan = Some(
+                crate::libraries::physical_parameter_plan::parameter_plan(
+                    member.params.len(),
+                    member.physical_params.len(),
+                    false,
+                    true,
+                )
+                .expect("a suspend invoke is its source parameters then the continuation"),
+            );
         }
         member.call_sig = synthesized_invoke_call_sig(parameters.len());
         shape.members.push(member);

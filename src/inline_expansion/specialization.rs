@@ -555,6 +555,7 @@ fn specialize_property_reference_target(
             getter,
             setter,
             property_type,
+            setter_substitutions,
             ..
         } => {
             if let Some(owner) = reflection_owner {
@@ -565,6 +566,13 @@ fn specialize_property_reference_target(
                 specialize_property_target(setter, bindings);
             }
             specialize_resolved_ty(property_type, bindings);
+            for substitution in setter_substitutions.iter_mut() {
+                specialize_resolved_ty(&mut substitution.value, bindings);
+                specialize_resolved_ty(&mut substitution.reified_runtime, bindings);
+                for bound in substitution.additional_bounds.iter_mut() {
+                    specialize_resolved_ty(bound, bindings);
+                }
+            }
         }
     }
 }

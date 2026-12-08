@@ -777,6 +777,42 @@ fun box(): String = Registry.value()\n";
 /// `Box.of<Int>(1)` is a Java method's type variable bound to a primitive. That argument is the
 /// boxed platform type, so the call is `Box<Int!>!` and is assignable to `Box<Int?>`.
 #[test]
+fn jvm_calls_a_constructor_with_actualized_unsigned_parameters() {
+    let source =
+        include_str!("box_regressions/multimodule/unsignedConstructorAcrossFragmentFiles.kt");
+    let classpath = common::classpath_jars_for(source);
+    let jdk = common::jdk_modules();
+    let mut language = krusty::language_settings::LanguageSettings::from_environment();
+    language.features = krusty::features::LangFeatures::from_source_in_environment(source);
+    let classes = super::box_lane::with_two_source_fragments(source, |inputs| {
+        let stems = inputs
+            .iter()
+            .map(|input| {
+                input
+                    .file_stem
+                    .expect("a corpus file has a stem")
+                    .to_owned()
+            })
+            .collect::<Vec<_>>();
+        common::source_set_compile::compile_inputs(
+            inputs,
+            &stems,
+            &classpath,
+            Some(jdk.as_path()),
+            None,
+            None,
+            &language,
+        )
+    })
+    .expect("the shared program compiles");
+    let box_class = find_box_class(&classes).expect("the shared program defines box()");
+    assert_eq!(
+        common::run_box(&classes, &box_class, &classpath).as_deref(),
+        Some("OK")
+    );
+}
+
+#[test]
 fn java_explicit_primitive_type_argument_box_is_byte_identical() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/box_regressions/javaExplicitPrimitiveTypeArgument.kt");

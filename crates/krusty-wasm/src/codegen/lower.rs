@@ -326,10 +326,32 @@ pub(super) fn lower_file(
             continue;
         }
         if let Some(js) = js_code_functions::js_code_function(ir, callables, id as FunId)? {
+            let import = if let Some(initializer) = js.dependency_initializer {
+                let initializer = indices[initializer as usize]
+                    .ok_or("a JavaScript function with an un-emitted file initializer")?;
+                let import = module.declare();
+                let mut code = Code::default();
+                code.call(initializer);
+                for parameter in 0..function.params.len() as u32 {
+                    code.local_get(parameter);
+                }
+                code.call(import);
+                module.define(
+                    index,
+                    Function {
+                        ty: signature,
+                        locals: Vec::new(),
+                        code,
+                    },
+                );
+                import
+            } else {
+                index
+            };
             runtime.js_functions.import(
                 module,
                 (runtime.chars, runtime.string),
-                index,
+                import,
                 signature,
                 js.code,
                 js.crossings,
@@ -978,6 +1000,24 @@ impl<'a> Body<'a> {
         self.locals.push(ty);
         self.next_local += 1;
         self.next_local - 1
+    }
+
+    /// Emit a synthetic function with a separate instruction stream and local indices.
+    fn synthetic_code<T>(
+        &mut self,
+        parameters: u32,
+        emit: impl FnOnce(&mut Self) -> T,
+    ) -> (T, Code, Vec<ValType>) {
+        let saved_code = std::mem::take(&mut self.code);
+        let saved_locals = std::mem::take(&mut self.locals);
+        let saved_next = std::mem::replace(&mut self.next_local, parameters);
+        let saved_depth = std::mem::replace(&mut self.depth, 0);
+        let result = emit(self);
+        let code = std::mem::replace(&mut self.code, saved_code);
+        let locals = std::mem::replace(&mut self.locals, saved_locals);
+        self.next_local = saved_next;
+        self.depth = saved_depth;
+        (result, code, locals)
     }
 
     /// The checked Kotlin type of an expression, or `None` when it does not complete (`return`,

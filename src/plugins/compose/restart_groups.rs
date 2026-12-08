@@ -325,7 +325,10 @@ fn add_composer_parameters(ir: &mut IrFile, facts: &RestartableFunction) {
     }
     let body = declaration.body.expect("a restartable function has a body");
     crate::ir::shift_value_indices(ir, body, slots.composer, slots.generated());
-    let parameters = ir.fn_params.entry(function).or_default();
+    let parameters = ir
+        .facts_mut(function)
+        .params
+        .get_or_insert_with(Default::default);
     parameters
         .identities
         .push(IrParameterIdentity::producer_value("$composer"));
@@ -415,7 +418,11 @@ fn place_lambda(
         crate::ir::shift_value_indices(ir, expression, captures, extra);
         crate::ir::shift_value_indices(ir, expression, captures + extra + values, 2);
     }
-    let identities = &mut ir.fn_params.entry(function).or_default().identities;
+    let identities = &mut ir
+        .facts_mut(function)
+        .params
+        .get_or_insert_with(Default::default)
+        .identities;
     if dirty.is_some() {
         // The caller's `$dirty` is a value the lambda captures, as a captured local is named.
         identities.insert(
@@ -543,7 +550,11 @@ fn add_lambda_composer_parameters(ir: &mut IrFile, lambda: &ComposableLambda) {
     declaration.param_checks.resize(leading + 2, None);
     let body = declaration.body.expect("a lambda has a body");
     crate::ir::shift_value_indices(ir, body, leading as u32, Slots::lambda(lambda).generated());
-    let identities = &mut ir.fn_params.entry(function).or_default().identities;
+    let identities = &mut ir
+        .facts_mut(function)
+        .params
+        .get_or_insert_with(Default::default)
+        .identities;
     identities.truncate(leading);
     identities.extend([
         IrParameterIdentity::producer_value("$composer"),
@@ -1416,9 +1427,12 @@ fn assign_defaults(
         .zip(&facts.parameters)
         .filter_map(|(index, parameter)| Some((index, parameter.default?)))
         .collect::<Vec<_>>();
-    if defaulted
-        .iter()
-        .all(|(_, argument)| argument.kind == DefaultKind::Static)
+    // A non-restartable function always executes its body, so it evaluates omitted defaults
+    // before tracing without using a defaults group or a dirty mask.
+    if !facts.restartable
+        || defaulted
+            .iter()
+            .all(|(_, argument)| argument.kind == DefaultKind::Static)
     {
         return defaulted
             .into_iter()
@@ -1705,6 +1719,7 @@ fn traced_result(ir: &mut IrFile, runtime: &ComposeRuntime, facts: &RestartableF
         ir.set_source_line(start, facts.opening_line);
         statements.push(start);
     }
+    statements.extend(assign_defaults(ir, runtime, facts, slots));
     if let Some(trace) = facts.trace.as_deref() {
         let key = ir.add_expr(IrExpr::Const(IrConst::Int(facts.key)));
         let changed = ir.add_expr(IrExpr::GetValue(slots.changed));

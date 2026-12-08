@@ -2197,12 +2197,9 @@ mod tests {
             dispatch_receiver: None,
             param_checks: vec![None],
         });
-        ir.fn_params.insert(
-            setter,
-            krusty::ir::FnParamInfo::identities(vec![krusty::ir::IrParameterIdentity::source(
-                "replacement",
-            )]),
-        );
+        ir.facts_mut(setter).params = Some(krusty::ir::FnParamInfo::identities(vec![
+            krusty::ir::IrParameterIdentity::source("replacement"),
+        ]));
         let property_id = krusty::fir::PropertyId::from_raw(0);
         let init = ir.add_expr(krusty::ir::IrExpr::Const(krusty::ir::IrConst::Int(0)));
         ir.statics.push(krusty::ir::IrStatic {

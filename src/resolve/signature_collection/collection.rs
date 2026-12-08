@@ -11,6 +11,7 @@
 //! members, constructors — once each shape's signature construction takes an explicit context
 //! instead of reaching for those locals. Do not add another declaration shape to it in place.
 
+use super::declaration_validation::BODYLESS_PROPERTY_DECLARATION;
 use super::*;
 use crate::fir::DeclarationFlags;
 use crate::resolve::class_signature::stored_in;
@@ -356,7 +357,7 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
         };
         for &d in &file.decls {
             let compact_declaration = compact_headers.and_then(|headers| {
-                compact_parser_declaration_stub(headers, compact_local_contexts, i, d)
+                checked_compact_stub(headers, compact_local_contexts, (i, d), file, diags)
             });
             if compact_headers.is_some() && compact_declaration.is_none() {
                 continue;
@@ -1273,15 +1274,15 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                     let copy_annotations = DataCopyAnnotations::of(&table, i as u32, c);
                     let respects_ctor_visibility = file.language.data_copy_respects_ctor_visibility;
                     copy_annotations.check(classifier_is_data, respects_ctor_visibility, diags);
-                    let value_representation = c.value_class_keyword(file).map(|keyword| {
-                        ValueClassDeclaration {
-                            keyword,
-                            parameters: c.primary_constructor_parameters_span,
-                            parameter_count: classifier_header.primary_parameters.len(),
-                            jvm_inline: has_jvm_inline,
-                            final_class: classifier_flags.has(ClassFlags::FINAL),
-                        }
-                        .representation(
+                    let value_representation = ValueClassDeclaration::of(
+                        c,
+                        file,
+                        classifier_header.primary_parameters.len(),
+                        has_jvm_inline,
+                        (classifier_flags, classifier_declaration_flags),
+                    )
+                    .map(|declaration| {
+                        declaration.representation(
                             target,
                             file.language.unsupported_full_value_classes.as_ref(),
                             diags,
@@ -1997,6 +1998,22 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                     let body_property_count = compact_body_properties
                         .as_ref()
                         .map_or(c.body_props.len(), Vec::len);
+                    let owner_is_interface = classifier_flags.has(ClassFlags::INTERFACE);
+                    // A member of an expect class receives its accessor from the actual
+                    // class even when the member declaration has no explicit expect modifier.
+                    let owner_allows_bodyless_accessor = owner_is_interface
+                        || classifier_declaration_flags.map_or_else(
+                            || {
+                                file.declaration_prefixes
+                                    .at(c.name_span.lo)
+                                    .is_some_and(|prefix| {
+                                        prefix
+                                            .modifiers
+                                            .contains(crate::ast::ModifierKeyword::Expect)
+                                    })
+                            },
+                            |flags| flags.has(DeclarationFlags::EXPECT),
+                        );
                     for body_property_index in 0..body_property_count {
                         let bp = compact_headers
                             .is_none()
@@ -2028,7 +2045,6 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                         };
                         if compact_headers.is_some() {
                             let flags = property_header.flags;
-                            let owner_is_interface = classifier_flags.has(ClassFlags::INTERFACE);
                             validate_member_property_shape(
                                 property_header.span,
                                 owner_is_interface,
@@ -2053,8 +2069,8 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                                 flags.has(crate::fir::DeclarationFlags::LATEINIT),
                                 flags.has(crate::fir::DeclarationFlags::CONST),
                                 flags.has(crate::fir::DeclarationFlags::GETTER_READS_BACKING_FIELD),
-                                owner_is_interface
-                                    || flags.has(crate::fir::DeclarationFlags::ABSTRACT),
+                                owner_allows_bodyless_accessor
+                                    || flags.has(BODYLESS_PROPERTY_DECLARATION),
                                 diags,
                             );
                             validate_explicit_backing_field_shape(
@@ -2077,11 +2093,7 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                                 classifier_flags.has(ClassFlags::INTERFACE),
                                 diags,
                             );
-                            validate_context_property(
-                                bp,
-                                classifier_flags.has(ClassFlags::INTERFACE) || bp.is_abstract,
-                                diags,
-                            );
+                            validate_context_property(bp, owner_allows_bodyless_accessor, diags);
                             validate_explicit_backing_field(bp, classifier_flags, diags);
                         }
                         let resolve = |name: &str| class_names.get(name);
@@ -3543,7 +3555,7 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                             is_lateinit,
                             is_const,
                             getter_reads_field,
-                            false,
+                            is_abstract || is_external || is_expect,
                             diags,
                         );
                     } else {

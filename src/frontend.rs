@@ -21,8 +21,8 @@ mod library_classifiers;
 mod literal_spacing;
 mod local_class_names;
 pub(crate) use local_class_names::{
-    settle_generated_class_names, ReferenceNameReads, ResolvedNamingFacts,
-    SettledGeneratedClassNames,
+    settle_generated_class_names, NameReadReceiver, ReferenceNameRead, ReferenceNameReads,
+    ResolvedNamingFacts, SettledGeneratedClassNames,
 };
 mod local_function_names;
 mod modifier_containing_declarations;
@@ -30,6 +30,7 @@ mod no_expect_for_actual;
 mod published_declarations;
 mod published_overrides;
 mod reserved_declaration_names;
+mod type_alias_annotation_defaults;
 pub use declaration_outline::{DeclarationOutline, OutlineKind, OutlineNode};
 pub use published_overrides::OverriddenMember;
 mod retained_syntax;
@@ -311,6 +312,10 @@ impl ReparseSource {
         &self.text
     }
 
+    pub(crate) fn is_common(&self) -> bool {
+        self.is_common
+    }
+
     pub(crate) fn is_java(&self) -> bool {
         self.kind == SourceKind::Java
     }
@@ -405,6 +410,7 @@ impl StreamedPassState {
 /// provider→target work. Matched expect syntax remains in the active Pass-1 parser stream only
 /// until those defaults become checked FIR; compact-header exclusion keeps it out of signatures.
 struct ActualizedHeaders {
+    actualized_declarations: Vec<crate::fir::ActualizedDeclarationPair>,
     /// Top-level `expect` declarations an `actual` replaced. Their subtrees are excluded.
     matched: crate::fx_hash::HashSet<crate::fir::DeclarationId>,
     /// Top-level `expect` classifiers an `actual typealias` actualized, each with that alias's
@@ -519,7 +525,7 @@ fn actualize_headers_and_collect_inherited_defaults(
         })
         .collect();
     let mut work = Vec::new();
-    for pair in pairs {
+    for &pair in &pairs {
         let Some(source_declaration) = headers.syntax.declaration(pair.expect) else {
             continue;
         };
@@ -589,6 +595,7 @@ fn actualize_headers_and_collect_inherited_defaults(
     // provider declaration long enough to become checked target-owned FIR. Removing the parser
     // declaration here forced later code to recover it by `(file, TextRange)`.
     ActualizedHeaders {
+        actualized_declarations: pairs,
         matched,
         aliased,
         common_expects,
@@ -1539,7 +1546,9 @@ where
         diags.set_file(error.source as u32);
         diags.error(Span::new(0, 0), error.message);
     }
+    let mut aliased_annotation_defaults = Vec::new();
     let (
+        actualized_declarations,
         mut signature_default_work_items,
         matched_expect_declarations,
         actualized_targets,
@@ -1552,7 +1561,10 @@ where
         let bindings =
             crate::resolve::actualization_type_bindings(&pass1_headers, platform.as_ref());
         let actualization = crate::fir::actualization(&pass1_headers, &bindings);
+        aliased_annotation_defaults =
+            type_alias_annotation_defaults::collect(&actualization.pairs, &pass1_headers, &files);
         let ActualizedHeaders {
+            actualized_declarations,
             matched,
             aliased,
             common_expects,
@@ -1608,6 +1620,7 @@ where
             }
         }
         (
+            actualized_declarations,
             signature_default_work_items,
             matched,
             actualized_targets,
@@ -1626,6 +1639,7 @@ where
         )
     } else {
         (
+            Vec::new(),
             signature_default_work(&pass1_headers, &[]),
             crate::fx_hash::HashSet::default(),
             crate::fx_hash::HashSet::default(),
@@ -1677,6 +1691,9 @@ where
         target,
         diags,
     );
+    symbols
+        .source_fragments
+        .publish_actualized_declarations(actualized_declarations);
     symbols.record_type_parameter_annotations(&files[..inferred_end]);
     symbols
         .source_fragments
@@ -1770,6 +1787,7 @@ where
         );
         crate::resolve::publish_checked_declaration_annotations(
             &files[..inferred_end],
+            target,
             &mut index,
             &mut symbols,
             diags,
@@ -1817,13 +1835,6 @@ where
             diags,
         );
         crate::resolve::publish_stable_declaration_metadata(&mut index, &symbols);
-        crate::resolve::publish_file_annotations(
-            &files[..inferred_end],
-            &symbols,
-            target,
-            &mut index,
-            diags,
-        );
         crate::resolve::check_import_deprecations(
             &files[..inferred_end],
             &bound_imports,
@@ -1875,6 +1886,14 @@ where
         match default_arguments {
             Some(default_arguments) => {
                 crate::fir::publish_checked_annotation_defaults(&mut index, &default_arguments);
+                if !diags.has_errors() {
+                    type_alias_annotation_defaults::check(
+                        &aliased_annotation_defaults,
+                        &index,
+                        symbols.libraries.as_ref(),
+                        diags,
+                    );
+                }
                 let (index, sources, body_work) = pass1_headers.finish(index);
                 let bodies = body_work.partition_by_inline(&index);
                 let module = crate::fir::FrontendModule::new(
@@ -1917,9 +1936,10 @@ where
         );
         // Declarations that finalized stay candidates, so their declaration annotations are
         // published here too. A `DeprecationLevel.HIDDEN` fact is what removes that overload
-        // from candidate collection.
+        // from candidate collection. File annotation policies also apply during recovery.
         crate::resolve::publish_checked_declaration_annotations(
             &files[..inferred_end],
+            target,
             &mut index,
             &mut symbols,
             diags,
@@ -1927,14 +1947,6 @@ where
         crate::resolve::publish_compile_time_constants(&mut index, &symbols);
         // Pass 2 checks each finalized declaration type against the spelling it was written with.
         crate::resolve::publish_declared_spellings(&mut index, &symbols);
-        // File-level policies (`@file:Suppress`, opt-ins) govern the recovery diagnostics too.
-        crate::resolve::publish_file_annotations(
-            &files[..inferred_end],
-            &symbols,
-            target,
-            &mut index,
-            diags,
-        );
         crate::resolve::check_finalized_top_level_type_alias_bounds(
             &files[..inferred_end],
             &index,

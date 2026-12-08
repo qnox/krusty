@@ -84,10 +84,12 @@ impl BodyFirChecker<'_> {
                 .or_else(|| self.file.lambda_call_labels.get(&expression.0));
             (crate::fir::FirLambdaForm::Literal, label.cloned())
         };
+        let body_facts = self.info.lambda_body_facts.get(&expression).copied();
         body.mark_source_lambda(crate::fir::FirSourceLambda::new(
             form,
             self.file.suspend_lambdas.contains(&expression.0),
             signature.suspend,
+            body_facts.is_some_and(|facts| facts.restricted_receiver),
             self.lambda_binding_name.clone(),
             label,
         ));
@@ -115,8 +117,8 @@ impl BodyFirChecker<'_> {
             .language
             .lambda_implementation_uses_inferred_result
         {
-            if let Some(inferred) = self.info.lambda_body_results.get(&expression).copied() {
-                body.set_inferred_result_type(self.resolved_type(span, inferred)?);
+            if let Some(facts) = body_facts {
+                body.set_inferred_result_type(self.resolved_type(span, facts.inferred_result)?);
             }
         }
         body.set_implicit_return();

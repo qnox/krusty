@@ -52,6 +52,15 @@ impl<'a> SymbolResolver<'a> {
         self
     }
 
+    pub(crate) fn with_reference_visibility(
+        mut self,
+        reference: crate::kotlin_version::ReferenceProfile,
+    ) -> Self {
+        self.inherits_protected_companion_block_access =
+            !reference.has(crate::kotlin_version::Quirk::ProtectedCompanionBlockAccessIsOwnerOnly);
+        self
+    }
+
     /// Install the access site's callable visibility. Overload selection then ranks a candidate
     /// this site cannot see below every visible applicable candidate, as Kotlin ranks a visibility
     /// error below a resolved call.

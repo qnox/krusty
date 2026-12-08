@@ -609,6 +609,49 @@ pub fn actualization(
         false
     }
 
+    /// Records, for each same-keyed implementation that `expect` was compared with and rejected, the
+    /// measured reason. The reference compiler lists these beneath the implementation's own error.
+    fn record_incompatible_actuals(
+        headers: &StreamedHeaderModule,
+        expect: &DeclarationStub,
+        candidates: &[DeclarationId],
+        aliases: &[ActualizedAlias],
+        bindings: &ActualizationTypeBindings,
+        out: &mut Vec<IncompatibleActual>,
+    ) {
+        for &candidate in candidates {
+            let mismatch = match expect.kind {
+                DeclarationKind::Function => callable_shape_mismatch(
+                    headers,
+                    expect.id,
+                    candidate,
+                    aliases,
+                    bindings,
+                    TypeParameterScope::Declared,
+                ),
+                DeclarationKind::Property => property_shape_mismatch(
+                    headers,
+                    expect.id,
+                    candidate,
+                    aliases,
+                    bindings,
+                    TypeParameterScope::Declared,
+                ),
+                DeclarationKind::Constructor => {
+                    constructor_shape_mismatch(headers, expect.id, candidate, aliases, bindings)
+                }
+                _ => Err(ShapeMismatch::Unmeasured),
+            };
+            if let Err(mismatch) = mismatch {
+                out.push(IncompatibleActual {
+                    actual: candidate,
+                    expect: expect.id,
+                    mismatch,
+                });
+            }
+        }
+    }
+
     fn callable_shape_mismatch(
         headers: &StreamedHeaderModule,
         expect: DeclarationId,
@@ -1313,34 +1356,14 @@ pub fn actualization(
         );
         if actual.is_none() {
             incompatible.insert(stub.id);
-            for candidate in candidates {
-                let mismatch = match stub.kind {
-                    DeclarationKind::Function => callable_shape_mismatch(
-                        headers,
-                        stub.id,
-                        *candidate,
-                        aliases,
-                        bindings,
-                        TypeParameterScope::Declared,
-                    ),
-                    DeclarationKind::Property => property_shape_mismatch(
-                        headers,
-                        stub.id,
-                        *candidate,
-                        aliases,
-                        bindings,
-                        TypeParameterScope::Declared,
-                    ),
-                    _ => Err(ShapeMismatch::Unmeasured),
-                };
-                if let Err(mismatch) = mismatch {
-                    incompatible_actuals.push(IncompatibleActual {
-                        actual: *candidate,
-                        expect: stub.id,
-                        mismatch,
-                    });
-                }
-            }
+            record_incompatible_actuals(
+                headers,
+                stub,
+                candidates,
+                aliases,
+                bindings,
+                &mut incompatible_actuals,
+            );
         }
         actual.map(|actual| ActualizedDeclarationPair {
             expect: stub.id,
@@ -1656,41 +1679,14 @@ pub fn actualization(
                 ) {
                     incompatible_members.insert(renamed, child.id);
                 } else if !discharged_by_dependency() && owes(child) {
-                    for candidate in candidates {
-                        let mismatch = match child.kind {
-                            DeclarationKind::Function => callable_shape_mismatch(
-                                headers,
-                                child.id,
-                                *candidate,
-                                &actualized_aliases,
-                                bindings,
-                                TypeParameterScope::Declared,
-                            ),
-                            DeclarationKind::Property => property_shape_mismatch(
-                                headers,
-                                child.id,
-                                *candidate,
-                                &actualized_aliases,
-                                bindings,
-                                TypeParameterScope::Declared,
-                            ),
-                            DeclarationKind::Constructor => constructor_shape_mismatch(
-                                headers,
-                                child.id,
-                                *candidate,
-                                &actualized_aliases,
-                                bindings,
-                            ),
-                            _ => Err(ShapeMismatch::Unmeasured),
-                        };
-                        if let Err(mismatch) = mismatch {
-                            incompatible_actuals.push(IncompatibleActual {
-                                actual: *candidate,
-                                expect: child.id,
-                                mismatch,
-                            });
-                        }
-                    }
+                    record_incompatible_actuals(
+                        headers,
+                        child,
+                        candidates,
+                        &actualized_aliases,
+                        bindings,
+                        &mut incompatible_actuals,
+                    );
                     owed.push(owed_member());
                 }
                 continue;
@@ -1735,6 +1731,54 @@ pub fn actualization(
         incompatible_members,
         incompatible_actuals,
         incompatible,
+    }
+}
+
+impl super::StreamedHeaderModule {
+    /// Remove declaration subtrees selected out of the module before signature extraction. Stable
+    /// anchors remain interned, but no excluded header can contribute lookup candidates,
+    /// constraints, or ordinary body-unit work. This is used by expect/actual actualization after compact
+    /// matching has selected an actual declaration and before ordinary signature resolution runs.
+    pub fn exclude_declaration_subtrees(&mut self, roots: &crate::fx_hash::HashSet<DeclarationId>) {
+        fn is_excluded(
+            declarations: &DeclarationIds,
+            roots: &crate::fx_hash::HashSet<DeclarationId>,
+            declaration: DeclarationId,
+        ) -> bool {
+            let mut current = Some(declaration);
+            let mut remaining = declarations.len().saturating_add(1);
+            while let Some(candidate) = current {
+                if roots.contains(&candidate) {
+                    return true;
+                }
+                if remaining == 0 {
+                    panic!("stable declaration ownership graph contains a cycle");
+                }
+                remaining -= 1;
+                current = declarations
+                    .anchor(candidate)
+                    .and_then(|anchor| anchor.owner);
+            }
+            false
+        }
+
+        let excluded = self
+            .stubs
+            .iter()
+            .filter(|stub| is_excluded(&self.declarations, roots, stub.id))
+            .map(|stub| stub.id)
+            .collect::<Vec<_>>();
+        self.excluded.extend(excluded);
+        self.stubs.retain(|stub| !self.excluded.contains(&stub.id));
+        self.reindex_stubs();
+        // `source_declarations` is positional with the transient parser's `File::decls` array.
+        // Keep excluded identities in that positional map; consumers cross-check `stubs`, where
+        // exclusion is authoritative. Removing an element here would shift every later source
+        // declaration onto the preceding parser sibling during compact signature publication.
+    }
+
+    pub(crate) fn declaration_was_excluded(&self, declaration: DeclarationId) -> bool {
+        self.excluded.contains(&declaration)
     }
 }
 

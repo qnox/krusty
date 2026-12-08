@@ -178,6 +178,11 @@ impl FunctionHeader {
         &self.params
     }
 
+    /// The declared result type.
+    pub(super) fn ret(&self) -> Ty {
+        self.ret
+    }
+
     /// The position of the extension receiver among [`Self::params`], when there is one.
     pub(super) fn extension_receiver_index(&self) -> Option<usize> {
         self.extension_receiver.then_some(self.context_count)
@@ -648,7 +653,7 @@ pub(super) fn raw_function_header_with_class(
     }
     validate_selected_function_modifiers(selected, function)?;
     let type_parameters =
-        declared_type_parameters::bind(selected, arena, function, class_parameters)?;
+        declared_type_parameters::bind(selected, purpose, arena, function, class_parameters)?;
     header(selected, purpose, type_parameters, arena, function)
 }
 
@@ -1290,9 +1295,8 @@ pub(super) fn declare_function(ir: &mut IrFile, header: &FunctionHeader) -> FunI
             .value_receiver
             .and_then(|receiver| receiver.kotlin_class_internal()),
     });
-    ir.fn_source_names.insert(function, header.name.clone());
-    ir.fn_params
-        .insert(function, FnParamInfo::identities(header.identities.clone()));
+    ir.facts_mut(function).source_name = Some(header.name.clone());
+    ir.facts_mut(function).params = Some(FnParamInfo::identities(header.identities.clone()));
     // A materialized dependency method, including an abstract slot, has the same
     // continuation-passing signature as a source declaration. Inline templates retain their
     // membership so the inliner identifies calls to them as suspension points.

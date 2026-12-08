@@ -240,6 +240,12 @@ impl SymbolResolver<'_> {
 
     /// File/module accessibility for a top-level function or extension declaration.
     pub(crate) fn non_member_callable_accessible(&self, candidate: &FunctionInfo) -> bool {
+        if let Some(accessible) = candidate
+            .associated_access_owner
+            .and_then(|owner| self.block_member_accessible(candidate.visibility, owner))
+        {
+            return self.visibility_suppressed || accessible;
+        }
         self.visibility_suppressed
             || crate::callable_access::source_callable_accessible(
                 candidate.visibility,

@@ -920,6 +920,7 @@ impl BodyLowering<'_> {
                     adaptation: adaptation.cloned().map(Box::new),
                     adapter_input_types: adapter_input_types.into_boxed_slice(),
                     reflection_owner: None,
+                    reflective_classifiers: None,
                 },
             ))),
         ))
@@ -1092,9 +1093,7 @@ impl BodyLowering<'_> {
             is_static: true,
             dispatch_receiver: None,
         });
-        self.ir
-            .fn_source_names
-            .insert(function, source_name.to_owned());
+        self.ir.facts_mut(function).source_name = Some(source_name.to_owned());
         self.ir
             .set_method_visibility(function, crate::types::Visibility::Private);
         if let Some(vararg) = body.vararg_parameter() {
@@ -1169,9 +1168,9 @@ impl BodyLowering<'_> {
             .map(|capture| super::lower_captured_receiver(&capture.receiver))
             .collect();
         self.ir
-            .fn_params
-            .entry(function)
-            .or_insert_with(|| crate::ir::FnParamInfo::identities(parameter_identities))
+            .facts_mut(function)
+            .params
+            .get_or_insert_with(|| crate::ir::FnParamInfo::identities(parameter_identities))
             .captured_receivers = captured_receivers;
         if let Some(line) = local_function_debug_line(body) {
             self.ir.function_position_mut(function).decl_line = Some(line);
@@ -1242,6 +1241,7 @@ impl BodyLowering<'_> {
                         }
                     },
                     explicit_suspend: source_lambda.explicit_suspend(),
+                    restricted_receiver: source_lambda.restricted_receiver(),
                     class_provenance: None,
                 },
             );
@@ -1334,8 +1334,9 @@ impl BodyLowering<'_> {
         super::body_trace::trace_checked_body(body, self.index);
         let identities = self
             .ir
-            .fn_params
-            .get(&function)
+            .facts(function)
+            .params
+            .as_ref()
             .map(|parameters| parameters.identities.as_slice())
             .expect("a lifted callable publishes its parameter identities before its body lowers");
         let capture_slots = body
@@ -1430,8 +1431,9 @@ impl BodyLowering<'_> {
         if defaults.iter().any(Option::is_some) {
             let parameters = nested
                 .ir
-                .fn_params
-                .get_mut(&function)
+                .facts_mut(function)
+                .params
+                .as_mut()
                 .expect("a lifted local function publishes its parameter identities first");
             assert_eq!(
                 parameters.identities.len(),

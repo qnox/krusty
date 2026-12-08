@@ -1981,7 +1981,6 @@ impl Classpath {
                 desc_params,
                 desc_ret,
                 value_underlying,
-                &|ty| self.function_classifier_arity(ty),
                 &|name| {
                     self.find_name(name)
                         .is_some_and(|class| class.is_interface())
