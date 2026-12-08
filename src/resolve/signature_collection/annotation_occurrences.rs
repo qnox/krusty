@@ -240,22 +240,25 @@ fn install_lexical_type_aliases(
                 settled[index] = true;
                 continue;
             }
+            // An unresolved target is already an alias expansion, so it is not still waiting to
+            // be seeded. A name with no binding and no expansion may be.
             let pending = aliases.iter().any(|(_, _, other)| {
                 other.name == alias.target.name
                     && class_names.alias_expansion(&other.name).is_none()
+                    && class_names.get(&other.name).is_none()
             });
-            let declared = SourceAliasDeclaration {
-                identity: crate::types::type_name_child(*owner, &alias.name),
-                declaration_name: crate::types::ClassifierDeclarationName::Nested {
-                    owner: *owner,
-                    name: alias.name.as_str().into(),
-                },
-            };
+            let identity = crate::types::type_name_child(*owner, &alias.name);
             match source_alias_expansion(
                 class_names,
                 &alias.type_params,
                 &alias.target,
-                declared,
+                SourceAliasDeclaration {
+                    identity,
+                    declaration_name: crate::types::ClassifierDeclarationName::Nested {
+                        owner: *owner,
+                        name: alias.name.as_str().into(),
+                    },
+                },
                 pending,
             ) {
                 SourceAliasSeed::Ready(expansion) => {
