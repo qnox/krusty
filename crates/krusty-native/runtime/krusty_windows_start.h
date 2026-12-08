@@ -11,15 +11,9 @@ __declspec(dllimport) uint16_t **CommandLineToArgvW(const uint16_t *command_line
 __declspec(dllimport) void *LocalFree(void *memory);
 __declspec(dllimport) uint16_t *GetEnvironmentStringsW(void);
 __declspec(dllimport) int32_t FreeEnvironmentStringsW(uint16_t *environment);
-__declspec(dllimport) int32_t WideCharToMultiByte(uint32_t code_page, uint32_t flags,
-                                                 const uint16_t *source, int32_t units,
-                                                 char *output, int32_t bytes,
-                                                 const char *default_character,
-                                                 int32_t *used_default_character);
-
 static inline int32_t kt_utf8_process_text(const uint16_t *source, int32_t units, char *out,
                                           int32_t capacity) {
-    int32_t bytes = WideCharToMultiByte(65001 /* CP_UTF8 */, 0, source, units, out, capacity,
+    int32_t bytes = WideCharToMultiByte(KT_CP_UTF8, 0, source, units, out, capacity,
                                         NULL, NULL);
     if (bytes <= 0)
         KT_SYS_FAIL("krusty: could not decode process text\n");

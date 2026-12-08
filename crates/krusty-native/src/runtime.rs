@@ -134,8 +134,39 @@ mod tests {
                 String::from_utf8_lossy(&output.stderr)
             );
         }
+        check_windows_console_streams(compiler, &runtime, &directory);
         let _ = std::fs::remove_dir_all(&directory);
         check_macos_and_windows_process_imports(compiler, &runtime);
+    }
+
+    fn check_windows_console_streams(compiler: &str, runtime: &Path, directory: &Path) {
+        let executable = directory
+            .join("console_io")
+            .with_extension(std::env::consts::EXE_EXTENSION);
+        let built = Command::new(compiler)
+            .args(["-std=c11", "-Wall", "-Werror"])
+            .arg("-I")
+            .arg(runtime)
+            .arg(runtime.join("tests/windows_console.c"))
+            .arg("-o")
+            .arg(&executable)
+            .output()
+            .expect("compile the console I/O probe");
+        assert!(
+            built.status.success(),
+            "console I/O probe did not compile:
+{}",
+            String::from_utf8_lossy(&built.stderr)
+        );
+        let run = Command::new(executable)
+            .output()
+            .expect("run the console I/O probe");
+        assert!(
+            run.status.success(),
+            "console I/O probe failed:
+{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
     }
 
     fn check_macos_and_windows_process_imports(compiler: &str, runtime: &Path) {
@@ -176,6 +207,10 @@ void kt_platform_probe(void) {
                     "__imp_VirtualFree",
                     "__imp_ReadFile",
                     "__imp_WriteFile",
+                    "__imp_GetConsoleMode",
+                    "__imp_ReadConsoleW",
+                    "__imp_WriteConsoleW",
+                    "__imp_MultiByteToWideChar",
                     "__imp_GetStdHandle",
                     "__imp_GetLastError",
                     "__imp_ExitProcess",
