@@ -175,8 +175,9 @@ pub(super) enum AtomicOp {
     IncrementAndGet,
     GetAndDecrement,
     DecrementAndGet,
-    /// The size of an atomic array, which only the Wasm runtime's class answers: kotlinc lowers no
-    /// other read of an atomic array but its elements'.
+    /// The size of an atomic array, which only the Wasm runtime's class answers
+    /// ([`crate::kotlin_version::Quirk::WasmAtomicArrayAnswersItsSize`]): kotlinc's transforms
+    /// lower no other read of an atomic array but its elements'.
     Size,
 }
 
@@ -1085,15 +1086,18 @@ refusal: false,
                 continue;
             }
             // A member of an atomic array itself: its element operator, whose atomic the
-            // operation applying to it consumes, or any other, which kotlinc lowers only where the
-            // runtime's class remains (Wasm answers its size).
+            // operation applying to it consumes, or its `size` where the release's platform
+            // leaves the runtime's class in place (`WasmAtomicArrayAnswersItsSize`). kotlinc's
+            // transforms reject any other.
             if let Some((slot, instance)) = self.array_read(receiver) {
                 if self.element_read(expression).is_some() {
                     continue;
                 }
                 receivers.push(receiver);
                 let size = (name.as_str(), arguments.len()) == ("size", 0)
-                    && self.direct_representation == Some(FieldRepresentation::WasmValue);
+                    && self
+                        .target
+                        .is_some_and(|target| self.ir.reproduces_atomic_array_size(target));
                 if !size {
                     self.reject(span, &format!("the atomic array member `{name}`"));
                     continue;

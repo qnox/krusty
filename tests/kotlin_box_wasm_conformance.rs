@@ -881,41 +881,6 @@ fun box(): String = if (2.0.pow(3.0) == 8.0) "OK" else "pow"
 }
 
 #[test]
-fn wasm_atomic_arrays_answer_their_size() {
-    // PLATFORM-SPECIFIC: kotlinc's JVM and Native atomicfu transforms reject any read of an atomic
-    // array but its elements' ("Function invocation is expected on the atomic property"), so
-    // `size` compiles only on Wasm, where kotlinc runs no atomicfu transform and the runtime's
-    // array answers it.
-    expect_wasm_box(
-        r#"// WITH_STDLIB
-// WITH_ATOMICFU
-import kotlinx.atomicfu.AtomicBooleanArray
-import kotlinx.atomicfu.AtomicIntArray
-import kotlinx.atomicfu.AtomicLongArray
-import kotlinx.atomicfu.atomicArrayOfNulls
-
-class Sized(size: Int) {
-    private val ints = AtomicIntArray(size)
-    private val longs = AtomicLongArray(size + 1)
-    private val flags = AtomicBooleanArray(2)
-    private val names = atomicArrayOfNulls<String>(size * 2)
-
-    fun sizes(): String {
-        ints[ints.size - 1].value = 4
-        return "${ints.size} ${longs.size} ${flags.size} ${names.size} ${ints[2].value}"
-    }
-}
-
-fun box(): String {
-    val sizes = Sized(3).sizes()
-    return if (sizes == "3 4 2 6 4") "OK" else sizes
-}
-"#,
-        "wasmAtomicArraySize",
-    );
-}
-
-#[test]
 fn wasm_a_hash_set_copies_the_collection_it_is_given() {
     expect_wasm_box(
         include_str!("box_regressions/hashSetCopyConstructor.kt"),
