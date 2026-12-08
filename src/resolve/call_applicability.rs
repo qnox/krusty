@@ -82,6 +82,19 @@ impl CallCandidateScore {
     }
 }
 
+/// The integer conversions Kotlin permits at an argument boundary. A typed nonliteral is
+/// never interchangeable with another numeric type merely because both have scalar carriers.
+pub(super) fn integer_argument_adapts(
+    checker: &Checker<'_>,
+    argument: ExprId,
+    expected: Ty,
+    actual: Ty,
+    implicit_coercion: bool,
+) -> bool {
+    call_arg_kind(checker.file, argument, actual).adapts_integer_literal_to(expected)
+        || checker.implicit_integer_coercion_applies(argument, expected, implicit_coercion)
+}
+
 /// Score one semantic call shape against syntax-aware partial arguments.
 ///
 /// This is the sole applicability primitive for source/module member planning and receiver-less
@@ -214,14 +227,14 @@ pub(super) fn score_with_declaration(
                 && checker.collection_literal_target_available(expected);
         let contextual_name = checker.context_sensitive_argument_matches(scope, argument, expected);
         crate::trace_compiler!(
-                "expected_call",
-                "score argument={argument:?} parameter={parameter} expected={expected:?} actual={semantic_actual:?} exact={}",
-                call_sig
-                    .exact_params
-                    .get(parameter)
-                    .copied()
-                    .unwrap_or(false),
-            );
+            "expected_call",
+            "score argument={argument:?} parameter={parameter} expected={expected:?} actual={semantic_actual:?} exact={}",
+            call_sig
+                .exact_params
+                .get(parameter)
+                .copied()
+                .unwrap_or(false),
+        );
         if (checker.postponed_call_mentions(expected)
             || checker.postponed_call_mentions(semantic_actual))
             && !call_constraints::postponed_argument_constraint_is_satisfiable(
@@ -390,22 +403,18 @@ pub(super) fn score_with_declaration(
                     .flatten()
             })
             .or_else(|| {
-                call_arg_kind(checker.file, argument, semantic_actual)
-                    .adapts_integer_literal_to(expected)
-                    .then_some(1)
-            })
-            .or_else(|| {
-                checker
-                    .implicit_integer_coercion_applies(
-                        argument,
-                        expected,
-                        call_sig
-                            .implicit_integer_coercion
-                            .get(parameter)
-                            .copied()
-                            .unwrap_or(false),
-                    )
-                    .then_some(1)
+                integer_argument_adapts(
+                    checker,
+                    argument,
+                    expected,
+                    semantic_actual,
+                    call_sig
+                        .implicit_integer_coercion
+                        .get(parameter)
+                        .copied()
+                        .unwrap_or(false),
+                )
+                .then_some(1)
             })
     };
     // A not-yet-checked lambda slot (a plan's partial pass leaves it untyped): a function-type
