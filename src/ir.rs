@@ -2232,9 +2232,9 @@ pub struct IrFile {
     /// `typeParametersSerializers`. The JVM backend ORs `0x40` for a `FunId` in this set.
     pub bridge_methods: crate::fx_hash::HashSet<u32>,
     /// Per specialized copy of a member, the parameters whose declared type was a type variable that
-    /// the copy's type arguments now replace with a primitive (`value: T` with `T := Int`). The
-    /// replaced type stays the Kotlin one; a target whose signature spells a type variable's
-    /// instantiation by its reference form reads this to know the position was generic.
+    /// the copy's type arguments now replace (`value: T` with `T := Int`). The replaced type stays
+    /// the Kotlin one; a target whose signature spells a type variable's instantiation by its
+    /// reference form reads this to know the position was generic.
     pub type_variable_parameters: crate::fx_hash::HashMap<u32, Vec<usize>>,
     /// Per-method `(param index, boxed type)` for DEFAULTED params whose value class's carrier accepts
     /// null: the base method unboxes them; its `$default` stub and call sites keep them boxed (kotlinc).
