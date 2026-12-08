@@ -1,7 +1,7 @@
 use crate::fx_hash::{HashMap, HashSet};
 
 use crate::ast::{Expr, ExprId, File, StmtId};
-use crate::types::{Ty, TyKind, type_name};
+use crate::types::{type_name, Ty, TyKind};
 
 use super::{Checker, CheckerScope};
 
@@ -315,6 +315,15 @@ impl LambdaReturnScopes {
 
     pub(super) fn active_chain(&self) -> &[ExprId] {
         &self.active_chain
+    }
+
+    /// The lambda whose root body is `body`, when that lambda is active in this body.
+    pub(super) fn active_lambda_of_body(&self, body: ExprId) -> Option<ExprId> {
+        let position = self
+            .active_bodies
+            .iter()
+            .position(|active| *active == body)?;
+        self.active_chain.get(position).copied()
     }
 
     /// Start collecting the type of each value `lambda` returns through a labelled `return`,
@@ -784,10 +793,7 @@ impl Checker<'_> {
         // part of the surrounding expression and therefore keeps the suppression.
         let previous_capture_accounting = (!inlined)
             .then(|| std::mem::replace(&mut self.suppress_receiver_capture_accounting, false));
-        self.suspension_points
-            .enter_lambda(self.expectation_frames.len(), e);
         let out = check(self, result_constraint);
-        self.suspension_points.leave_lambda();
         if let Some(previous) = previous_capture_accounting {
             self.suppress_receiver_capture_accounting = previous;
         }

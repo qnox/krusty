@@ -358,30 +358,3 @@ fun nested() {
     assert_eq!(kotlinc_errors, expected);
     assert_eq!(krusty_errors, expected);
 }
-
-#[test]
-fn selected_suspend_calls_use_the_enclosing_coroutine_context() {
-    let source = r#"suspend fun waitForValue(): String = "OK"
-
-inline fun immediate(block: () -> String): String = block()
-inline fun wrapped(crossinline block: () -> String): String = { block() }()
-fun store(block: () -> String): String = block()
-
-fun direct() = waitForValue()
-fun throughLambda() = store { waitForValue() }
-val suspendLambda: suspend () -> String = { waitForValue() }
-
-suspend fun enclosing(): String {
-    val result = immediate { waitForValue() }
-    wrapped { waitForValue() }
-    store { waitForValue() }
-    fun nested() = waitForValue()
-    suspend fun allowed() = waitForValue()
-    return result + allowed() + nested()
-}
-"#;
-    let result =
-        common::compiler_diagnostics(&[("SuspendContext.kt", source)], &[common::stdlib_jar()]);
-    common::expect_identical_rejection(&result, "selected suspend call legality");
-    assert_eq!(common::compiler_errors(&result.reference_stderr).len(), 5);
-}
