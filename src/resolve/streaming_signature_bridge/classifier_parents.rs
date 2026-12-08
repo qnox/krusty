@@ -3,8 +3,6 @@
 
 use crate::fir::DeclarationFlags;
 use crate::fx_hash::{HashMap, HashSet};
-use crate::module_symbols::ModuleSymbols;
-use crate::symbol_source::CompositeSource;
 
 use super::{semantic_type_with_classifier_captures, ProductionSignatureSemantics};
 use crate::resolve::ClassSig;
@@ -251,33 +249,6 @@ pub(super) fn compact_classifier_parents(
         source_superclass,
         retained_parent,
     )?;
-    let written = source_syntax
-        .iter()
-        .copied()
-        .zip(resolved_source_supertypes.iter().copied())
-        .chain(base.zip(explicit_base))
-        .filter(|&(_, parent)| retained_parent(parent))
-        .map(|(syntax, parent)| (headers.syntax.ty(syntax).map(|ty| ty.span), parent));
-    let table = semantics.table;
-    let module = ModuleSymbols::for_file(table, scope.source.raw());
-    let libraries = table
-        .source_fragments
-        .libraries(scope.source.raw(), table.libraries.as_ref());
-    let source = CompositeSource::new(vec![&module, libraries]);
-    if let Some(span) = crate::symbol_resolver::mixed_function_supertype_span(&source, written) {
-        semantics.diagnostics.borrow_mut().push(
-            super::ProductionSignatureDiagnostic::unconditional(
-                scope.owner,
-                scope.source.raw(),
-                span,
-                crate::diag::NamedMessage {
-                    name: crate::diag::names::MIXING_SUSPEND_AND_NON_SUSPEND_SUPERTYPES,
-                    message: "Mixing suspend and non-suspend supertypes is not allowed.".into(),
-                },
-                None,
-            ),
-        );
-    }
     let superclass = written_superclass.or_else(|| {
         let owner = classifier.super_internal?;
         let implicit = semantic_type_with_classifier_captures(

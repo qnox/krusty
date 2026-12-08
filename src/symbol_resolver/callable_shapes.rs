@@ -68,8 +68,8 @@ pub(crate) fn classifier_callable_signature(source: &dyn SymbolSource, ty: Ty) -
 /// The span of written supertypes that together inherit both suspend and non-suspend function
 /// classifiers. Nominal parents and expanded type aliases contribute through the same hierarchy.
 pub(crate) fn mixed_function_supertype_span(
-    source: &dyn SymbolSource,
-    parents: impl Iterator<Item = (Option<crate::diag::Span>, Ty)>,
+    oracle: &dyn crate::assignable::TypeOracle,
+    parents: impl Iterator<Item = (crate::diag::Span, Ty)>,
 ) -> Option<crate::diag::Span> {
     use crate::diag::Span;
     use crate::libraries::function_classifiers::{classifier, supertype_classifier};
@@ -78,13 +78,16 @@ pub(crate) fn mixed_function_supertype_span(
     let mut span: Option<Span> = None;
     for (written, parent) in parents {
         let mut contributes = false;
-        for (identity, _, _) in applied_hierarchy(source, supertype_classifier(parent.non_null())) {
+        let root = supertype_classifier(parent.non_null());
+        for (identity, _, _) in crate::assignable::applied_hierarchy_through(root, |_, applied| {
+            oracle.direct_supertypes(applied)
+        }) {
             if let Some(function) = classifier(identity) {
                 kinds[usize::from(function.is_suspend())] = true;
                 contributes = true;
             }
         }
-        if let Some(written) = written.filter(|_| contributes) {
+        if contributes {
             span = Some(span.map_or(written, |earlier| {
                 Span::new(earlier.lo.min(written.lo), earlier.hi.max(written.hi))
             }));
