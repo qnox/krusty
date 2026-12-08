@@ -835,6 +835,19 @@ fn an_ambiguous_delegation_names_only_the_tied_constructors() {
 }
 
 #[test]
+fn an_ambiguous_nothing_delegation_reports_the_applicable_constructors_in_order() {
+    // When the String and Int constructors tie, kotlinc still reports the applicable Any
+    // constructor that specificity ranked below them.
+    let source = r#"class Ambiguous(val value: Any) {
+    constructor(value: String) : this(value as Any)
+    constructor(value: Int) : this(value as Any)
+    constructor() : this(TODO())
+}
+"#;
+    constructor_delegation_matches_kotlinc("Maxima.kt", source);
+}
+
+#[test]
 fn an_arity_failure_beside_one_type_mismatch_reports_the_mismatch() {
     constructor_delegation_matches_kotlinc("Arity.kt", ARITY_BESIDE_TYPE_MISMATCH);
 }
