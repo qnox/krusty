@@ -47,6 +47,7 @@ mod member_property_selection;
 pub use member_property_selection::ShadowingKotlinProperty;
 mod member_specialization;
 mod overload_selection;
+pub(super) use overload_selection::parameter_at_least_as_specific;
 mod postponed_lambda_selection;
 mod property_candidates;
 mod property_references;
@@ -93,7 +94,8 @@ pub(crate) use callable_shapes::{
 };
 pub(crate) use declaration_specificity::{
     declaration_dominance_maxima, declarations_equally_specific, declarations_incomparable,
-    declared_call_shape, retain_most_specific_declarations,
+    declared_call_shape, fixed_arity_then_fewer_omitted_defaults,
+    retain_most_specific_declarations,
 };
 use extension_specialization::{
     bind_defaulted_ext_ret, bind_defaulted_ext_ret_slots, bind_ext_ret, bind_ext_ret_tracking,
@@ -103,10 +105,10 @@ pub(crate) use generic_inference::*;
 pub(crate) use hierarchy_projection::{
     applied_hierarchy, apply_subtype_arguments_from_supertype, classifier_bindings,
     classifier_companion_instance, classifier_value_receiver, direct_supertypes,
-    inherited_classifier_shape, member_scope_receiver, supports_member_lookup,
-    ClassifierCompanionInstance, SupertypeProjectionCache,
+    inherited_classifier_shape, member_scope_receiver, projected_supertypes,
+    supports_member_lookup, ClassifierCompanionInstance,
 };
-use hierarchy_projection::{projected_supertypes, receiver_hierarchy, supertype_with_classifier};
+use hierarchy_projection::{receiver_hierarchy, supertype_with_classifier};
 pub use lambda_call_shape::LambdaCallShape;
 pub(crate) use member_hierarchy::{
     apply_inner_alias_outer_in_source, apply_inner_classifier_outer_in_source,
@@ -491,17 +493,6 @@ fn vararg_parameter_shape_at(
         expanded.push(vararg_expected(argument));
     }
     Some(expanded)
-}
-
-pub(super) fn parameter_at_least_as_specific(
-    src: &dyn SymbolSource,
-    left: Ty,
-    right: Ty,
-    arg: CallArgKind,
-) -> bool {
-    left == right
-        || (left == arg.ty() && arg.adapts_integer_literal_to(right))
-        || semantic_arg_assignable(src, &right, &left)
 }
 
 /// Select the unique most-specific parameter shape from an already-applicable tied family. This is

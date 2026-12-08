@@ -1198,11 +1198,7 @@ impl ProductionSignatureSemantics<'_> {
             let slots = crate::libraries::map_call_args(
                 &source_indices,
                 Some(&names),
-                &call_sig.param_names,
-                parameter_indices.len(),
-                call_sig.required,
-                &call_sig.param_defaults,
-                call_sig.vararg_index,
+                crate::libraries::ParameterSlots::of(&call_sig, parameter_indices.len()),
                 trailing_lambda,
             )
             .ok()?;
@@ -1277,11 +1273,10 @@ impl ProductionSignatureSemantics<'_> {
         let slots = crate::libraries::map_call_args(
             &source_indices,
             Some(names),
-            &candidate.call_sig.param_names,
-            candidate.semantic_params().len(),
-            candidate.call_sig.required,
-            &candidate.call_sig.param_defaults,
-            candidate.call_sig.vararg_index,
+            crate::libraries::ParameterSlots::of(
+                &candidate.call_sig,
+                candidate.semantic_params().len(),
+            ),
             trailing_lambda,
         )
         .ok()?;
@@ -1400,11 +1395,10 @@ impl ProductionSignatureSemantics<'_> {
                 crate::libraries::map_call_args(
                     &source_indices,
                     Some(names),
-                    &candidate.call_sig.param_names,
-                    candidate.semantic_params().len(),
-                    candidate.call_sig.required,
-                    &candidate.call_sig.param_defaults,
-                    candidate.call_sig.vararg_index,
+                    crate::libraries::ParameterSlots::of(
+                        &candidate.call_sig,
+                        candidate.semantic_params().len(),
+                    ),
                     trailing_lambda,
                 )
                 .is_ok()
@@ -1531,11 +1525,7 @@ impl ProductionSignatureSemantics<'_> {
         let slots = crate::libraries::map_call_args(
             &sources,
             Some(&names),
-            &call_sig.param_names,
-            parameters.len(),
-            call_sig.required,
-            &call_sig.param_defaults,
-            call_sig.vararg_index,
+            crate::libraries::ParameterSlots::of(call_sig, parameters.len()),
             trailing_lambda,
         )
         .ok()?;
@@ -2733,7 +2723,7 @@ pub(crate) fn finalized_streamed_signature_index(
         };
         let Some(class) = classifier_types
             .get(&owner)
-            .and_then(|classifier| table.class_by_type_name(*classifier))
+            .and_then(|classifier| table.class_with_declaration(*classifier, owner))
         else {
             return false;
         };
@@ -2748,7 +2738,7 @@ pub(crate) fn finalized_streamed_signature_index(
             if !visited.insert(classifier) {
                 return false;
             }
-            let Some(class) = table.class_by_type_name(classifier) else {
+            let Some(class) = table.class_in_source(classifier, Some(stub.source.raw())) else {
                 return false;
             };
             if let Some(inherited) = class
@@ -2801,12 +2791,14 @@ pub(crate) fn finalized_streamed_signature_index(
                 "value-keyword owner {owner:?} must have a compact classifier identity before generated method finalization"
             )
         });
-        let class = table.class_by_type_name(*classifier).unwrap_or_else(|| {
-            panic!(
+        let class = table
+            .class_with_declaration(*classifier, owner)
+            .unwrap_or_else(|| {
+                panic!(
                 "value-keyword owner {owner:?} ({}) must have one collected classifier declaration",
                 classifier.render(),
             )
-        });
+            });
         !class.full_value && class.value_field.is_none()
     }
 
@@ -3465,7 +3457,8 @@ pub(crate) fn finalized_streamed_signature_index(
             "signature",
             "streamed declaration={:?} name={:?} kind={:?} parameters={parameters:?} result={result:?} receiver={receiver:?}",
             stub.id,
-            stub.lookup_name.and_then(|name| headers.lookup_names.get(name)),
+            stub.lookup_name
+                .and_then(|name| headers.lookup_names.get(name)),
             stub.kind,
         );
         if let Some(receiver) = receiver {
@@ -3840,10 +3833,7 @@ pub(crate) fn finalized_streamed_signature_index(
         if stub.kind == DeclarationKind::Classifier
             && (flags.has(F::VALUE_KEYWORD) || flags.has(F::VALUE))
         {
-            let class = table
-                .classes
-                .values()
-                .find(|class| class.stable_declaration == Some(stub.id));
+            let class = semantics.classifier_signature(stub.id);
             // Signature collection decided the representation for the compilation target; an
             // inline value class is the one it gave an underlying field, and a rejected one is
             // neither inline nor full.
@@ -3893,10 +3883,7 @@ pub(crate) fn finalized_streamed_signature_index(
             // The class arguments of those annotations, resolved with them. Grouped by annotation
             // ordinal so the index key matches the string arguments beside it.
             if stub.kind == DeclarationKind::Classifier {
-                let class = table
-                    .classes
-                    .values()
-                    .find(|class| class.stable_declaration == Some(stub.id));
+                let class = semantics.classifier_signature(stub.id);
                 let class_arguments = class
                     .map(|class| class.annotation_class_arguments.clone())
                     .unwrap_or_default();
@@ -4206,14 +4193,7 @@ pub(crate) fn finalized_streamed_signature_index(
                 .map(|bound| {
                     let is_interface =
                         crate::fir::ResolvedTypeParameterBound::is_interface_type(bound, |owner| {
-                            table
-                                .classes
-                                .get(&owner)
-                                .is_some_and(|classifier| classifier.is_interface())
-                                || table
-                                    .libraries
-                                    .classifier(owner)
-                                    .is_some_and(|classifier| classifier.is_interface())
+                            table.classifier_interface_in_source(owner, stub.source) == Some(true)
                         });
                     (bound, is_interface)
                 });
@@ -4268,10 +4248,7 @@ pub(crate) fn finalized_streamed_signature_index(
         {
             continue;
         }
-        let Some(classifier) = classifier_types
-            .get(&stub.id)
-            .and_then(|classifier| table.class_by_type_name(*classifier))
-        else {
+        let Some(classifier) = semantics.classifier_signature(stub.id) else {
             stop_with_failure!(stub.id);
         };
         let own = (0..classifier.type_parameters.type_params().len())
@@ -4308,14 +4285,7 @@ pub(crate) fn finalized_streamed_signature_index(
             let ordinal = own_count + captured_ordinal;
             let is_interface =
                 crate::fir::ResolvedTypeParameterBound::is_interface_type(bound, |owner| {
-                    table
-                        .classes
-                        .get(&owner)
-                        .is_some_and(|classifier| classifier.is_interface())
-                        || table
-                            .libraries
-                            .classifier(owner)
-                            .is_some_and(|classifier| classifier.is_interface())
+                    table.classifier_interface_in_source(owner, stub.source) == Some(true)
                 });
             if index
                 .publish_type_parameter(
@@ -4632,10 +4602,9 @@ pub(crate) fn finalized_streamed_signature_index(
             .extend(roles);
     }
     for &declaration in &deferred_local_headers {
-        // An aggregate header may defer after all of its explicit graph roles were selected (for
-        // example, an inferred result remains unavailable). Preserve an empty role set so the
-        // spelling assembler emits Selected semantic+spelling facts for those graph-owned roles
-        // instead of a Complete record that assumes an aggregate signature exists.
+        // An aggregate header can defer even after every explicit graph role was selected, such
+        // as when its inferred result is unavailable. An empty role set preserves those selected
+        // spelling facts until the aggregate signature exists.
         deferred_spelling_roles.entry(declaration).or_default();
     }
     let (
@@ -4646,6 +4615,7 @@ pub(crate) fn finalized_streamed_signature_index(
     ) = finalized_compact_declared_spellings(
         &semantics,
         &index,
+        &classifier_parents,
         &deferred_local_headers,
         &deferred_spelling_roles,
     );

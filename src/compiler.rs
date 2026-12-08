@@ -152,7 +152,6 @@ fn emit_analyzed_into<B: Backend>(
         checked_bodies,
         artifacts,
     } = hooks;
-    let _supertype_projection = crate::resolve::SupertypeProjectionCache::enter();
     let StreamingSourceSetAnalysis {
         target,
         symbols,
@@ -215,7 +214,8 @@ fn emit_analyzed_into<B: Backend>(
         .then(|| {
             backend_handoff::SourceAnnotationDefaults::collect(
                 &index,
-                &default_arguments,
+                &mut default_arguments,
+                &mut inline_bodies,
                 source_map.origins(),
                 |id| {
                     reparse_sources
