@@ -100,9 +100,9 @@ impl Checker<'_> {
             };
             let mut common = true;
             for alternative in rest {
-                match proven(alternative)
-                    .and_then(|other| self.semantic_common_supertype(ty, other))
-                {
+                match proven(alternative).and_then(|other| {
+                    super::conditional_branch::common_value_supertype(self, ty, other)
+                }) {
                     Some(next) => ty = next,
                     None => {
                         common = false;
