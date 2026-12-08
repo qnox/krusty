@@ -39,6 +39,21 @@ fun <T> Slot<T>.wrappedExtension(): Wrapper<T & Any>? {
 fun memberOwner(value: Slot<*>) = value.checked()
 fun memberDistinct(value: Slot<*>) = value.wrappedMember()
 fun memberExplicit(value: Slot<*>) = value.explicit()
+fun memberOut(value: Slot<out String?>) = value.wrappedMember()
+fun memberIn(value: Slot<in String>) = value.wrappedMember()
+fun extensionOut(value: Slot<out String?>) = value.wrappedExtension()
+fun extensionIn(value: Slot<in String>) = value.wrappedExtension()
+class Producer<out T>(val value: T)
+fun <T> Slot<T>.narrowProducer(): Producer<T & Any>? {
+    val item = value ?: return null
+    return Producer(item)
+}
+fun <T> Slot<T>.narrowConsumer(): Consumer<T & Any> = Consumer()
+fun inNullable(value: Slot<in String?>) = value.wrappedExtension()
+fun outCovariant(value: Slot<out String?>) = value.narrowProducer()
+fun inCovariant(value: Slot<in String?>) = value.narrowProducer()
+fun outContravariant(value: Slot<out String?>) = value.narrowConsumer()
+fun inContravariant(value: Slot<in String?>) = value.narrowConsumer()
 fun extensionOwner(value: Slot<*>) = value.checkedExtension()
 fun extensionDistinct(value: Slot<*>) = value.wrappedExtension()
 fun memberOwnerMap(values: List<Slot<*>>) = values.mapNotNull { it.checked() }
@@ -92,6 +107,10 @@ fun combined(left: Slot<*>, right: Slot<*>) = collect {
 fun box(): String {
     val slot = Slot("OK")
     check(memberOwner(slot)?.value == "OK")
+    check(memberOut(slot)?.value == "OK")
+    check(memberIn(slot)?.value == "OK")
+    check(extensionOut(slot)?.value == "OK")
+    check(extensionIn(slot)?.value == "OK")
     check(extensionDistinctMap(listOf(slot)).single().value == "OK")
     val combined = combined(Slot("O"), Slot("K"))
     check(combined[0].value == "O" && combined[1].value == "K")

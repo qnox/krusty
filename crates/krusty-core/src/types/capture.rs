@@ -201,7 +201,7 @@ impl Ty {
     }
 }
 
-fn published_star_argument(
+fn published_capture_argument(
     ty: Ty,
     classifier: TypeName,
     index: usize,
@@ -214,17 +214,44 @@ fn published_star_argument(
     let TyKind::Captured(_, bounds) = inner.kind() else {
         return None;
     };
+    let declared = || declared_variance(variance, classifier, index);
+    let upper = || {
+        let bound = if non_null {
+            bounds.upper.definitely_non_null()
+        } else {
+            bounds.upper
+        };
+        approximate(bound, Flow::Read, Projected::Published, variance)
+    };
+    if non_null {
+        let lower = || {
+            approximate(
+                bounds.lower.definitely_non_null(),
+                Flow::Write,
+                Projected::Published,
+                variance,
+            )
+        };
+        match (bounds.projection.kind(), declared()) {
+            (TyKind::OutProjection(_) | TyKind::InProjection(_), TypeVariance::Out) => {
+                return Some(upper());
+            }
+            (TyKind::OutProjection(_) | TyKind::InProjection(_), TypeVariance::In) => {
+                return Some(lower());
+            }
+            (TyKind::OutProjection(_), TypeVariance::Invariant) => {
+                return Some(Ty::out_projection(upper()));
+            }
+            (TyKind::InProjection(_), TypeVariance::Invariant) => {
+                return Some(Ty::in_projection(lower()));
+            }
+            _ => {}
+        }
+    }
     let source = bounds
         .origin
         .filter(|_| bounds.projection.is_star_projection())?;
-    let upper = if non_null {
-        bounds.upper.definitely_non_null()
-    } else {
-        bounds.upper
-    };
-    let declared_variance = declared_variance(variance, classifier, index);
-    let upper = || approximate(upper, Flow::Read, Projected::Published, variance);
-    match declared_variance {
+    match declared() {
         TypeVariance::Out => Some(upper()),
         TypeVariance::In => Some(bounds.lower),
         TypeVariance::Invariant if matches!(source, CaptureOrigin { classifier: owner, argument } if owner == classifier && argument as usize == index) => {
@@ -244,7 +271,7 @@ fn published_argument(
     index: usize,
     variance: Variance<'_>,
 ) -> Option<Ty> {
-    if let Some(argument) = published_star_argument(ty, classifier, index, variance) {
+    if let Some(argument) = published_capture_argument(ty, classifier, index, variance) {
         return Some(argument);
     }
     if !matches!(ty.non_null().kind(), TyKind::Obj(..)) || !ty.mentions_capture() {
