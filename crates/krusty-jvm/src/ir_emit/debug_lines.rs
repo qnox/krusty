@@ -225,6 +225,11 @@ impl Emitter<'_> {
     /// [`crate::line_numbers::marks_line_at_start`] names
     /// ([`Self::mark_value_expression_start`]), the instruction that completes it otherwise.
     pub(super) fn mark_expression_start(&mut self, expression: ExprId, code: &mut CodeBuilder) {
+        // An in-place expansion marks after its operands (`emit_value_expression`), never at its
+        // start or at the invoke that ends the expanded body.
+        if crate::line_numbers::is_in_place_expansion(self.ir, expression) {
+            return;
+        }
         if let Some(line) = self.expression_start_line(expression, code) {
             code.mark_line(line);
         }

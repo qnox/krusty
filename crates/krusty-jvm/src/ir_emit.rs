@@ -4909,12 +4909,31 @@ impl<'a> Emitter<'a> {
     }
 
     fn emit_value_expression(&mut self, e: u32, code: &mut CodeBuilder) {
-        self.mark_value_entry_lines(e, code);
+        // An expansion whose operands are in place marks its line after them, ahead of their code
+        // (`CodeBuilder::mark_in_place_call_line`); a plain local operand loads with no line.
+        let in_place = crate::line_numbers::is_in_place_expansion(self.ir, e);
+        let call_anchor = (
+            code.line_entry_count(),
+            code.bytes.len().min(usize::from(u16::MAX)) as u16,
+        );
+        if in_place {
+            self.mark_suspend_call_line(e, code);
+        } else {
+            self.mark_value_entry_lines(e, code);
+        }
         // Mark a machine-owned suspension at its post-splice location.
         let suspension = self.machine_before(e, code);
         self.open_transformed_suspension(e, code);
         let node = self.ir.expr(e).clone();
+        let saved = self.operand_lines.suppress_unsigned_local_line;
+        self.operand_lines.suppress_unsigned_local_line |= in_place;
         self.emit_value_node(e, &node, code);
+        self.operand_lines.suppress_unsigned_local_line = saved;
+        if in_place {
+            if let Some(line) = self.expression_start_line(e, code) {
+                code.mark_in_place_call_line(call_anchor.0, call_anchor.1, line);
+            }
+        }
         self.mark_after_inlined_call(e, code);
         self.probe_intrinsic_suspension(e, code);
         self.machine_after(suspension, code);
