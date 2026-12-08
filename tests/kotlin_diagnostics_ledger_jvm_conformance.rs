@@ -296,7 +296,12 @@ fn worker_ledger(root: &Path, jdks: &BoxJdkRoots, file: &Path) -> String {
         }))
     });
     match compiled {
-        Ok(Ok(_) | Err(CompileFailure::Rejected { .. })) => {}
+        Ok(Ok(_)) => {}
+        Ok(Err(CompileFailure::Rejected { report, .. })) => {
+            if std::env::var_os("KRUSTY_FOCUS_DIAGNOSTIC_REPORT").is_some() {
+                eprintln!("{report}");
+            }
+        }
         Ok(Err(CompileFailure::Harness(reason))) => return format!("F\t{reason}"),
         Ok(Err(CompileFailure::CommandLineRefused(refusal))) => {
             return format!(
