@@ -5,6 +5,7 @@
 //! asks for a transform has its checked files kept until the transform has run, once, over all of
 //! them. Without one, nothing is kept and nothing changes.
 
+use crate::backend::CheckedBackendCallables;
 use crate::diag::DiagSink;
 use crate::fir::SourceFileId;
 use crate::ir::IrFile;
@@ -13,10 +14,17 @@ use crate::ir::IrFile;
 pub struct ModuleFile<'a> {
     pub source: SourceFileId,
     pub ir: &'a mut IrFile,
+    /// What the backend is told about each dependency callable `ir` selects. A transform that
+    /// makes `ir` call a callable the file did not select before records its fact here: the target
+    /// emits a call only for a callable it has a fact for.
+    pub callables: &'a mut CheckedBackendCallables,
 }
 
 /// Rewrites the checked IR of a module. A failure is reported to `diags`, and then nothing of the
 /// module is lowered.
+///
+/// The transform runs after Pass 2 has expanded same-module inline calls, so it must not rewrite
+/// the body of an inline function: its callers already hold the body it replaces.
 pub trait CheckedModuleTransform {
     fn transform(&mut self, files: &mut [ModuleFile<'_>], diags: &mut DiagSink);
 }
@@ -71,7 +79,11 @@ mod tests {
                 .iter()
                 .map(|file| {
                     let stem = &self.stems[file.source.raw() as usize];
-                    format!("{stem}:{}", file.ir.functions.len())
+                    format!(
+                        "{stem}:{}:{}",
+                        file.ir.functions.len(),
+                        file.callables.declaring_classifiers().count()
+                    )
                 })
                 .collect::<Vec<_>>();
             self.events
@@ -135,7 +147,7 @@ mod tests {
         assert_eq!(
             run(true),
             [
-                "transformed One:1,Two:2".to_string(),
+                "transformed One:1:0,Two:2:0".to_string(),
                 "lowered One".to_string(),
                 "lowered Two".to_string(),
             ]

@@ -54,6 +54,7 @@ impl CheckedModule {
             .map(|file| super::ModuleFile {
                 source: file.source,
                 ir: &mut file.ir,
+                callables: &mut file.callables,
             })
             .collect::<Vec<_>>();
         transform.transform(&mut files, diags);
