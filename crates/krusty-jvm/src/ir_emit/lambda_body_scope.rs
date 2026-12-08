@@ -9,7 +9,7 @@
 
 use super::block_scope::OpenLocal;
 use super::{CodeBuilder, Emitter};
-use krusty::ir::ExprId;
+use krusty::ir::{ExprId, IrExpr, IrFile};
 
 /// The body block of the inline lambda whose method is being compiled, and the locals it closed.
 #[derive(Default)]
@@ -18,24 +18,53 @@ pub(super) struct LambdaBodyScope {
     root: Option<ExprId>,
     /// The block depth the body's block opened at.
     depth: Option<usize>,
+    /// The safe-call guard at the end of a lambda whose result is coerced to Unit.
+    unit_safe_call_tail: Option<ExprId>,
     /// The body's own locals, closed with their ranges ended, in declaration order.
     closed: Vec<OpenLocal>,
 }
 
 impl LambdaBodyScope {
     /// The scope of a lambda whose template is `template`: the body a local return frame wraps.
-    pub(super) fn of_template(ir: &krusty::ir::IrFile, template: ExprId) -> Self {
+    pub(super) fn of_template(ir: &IrFile, template: ExprId) -> Self {
+        let root = ir.inline_return_frame_body(template);
         Self {
-            root: ir.inline_return_frame_body(template),
+            root,
             depth: None,
+            unit_safe_call_tail: unit_safe_call_tail(ir, root.unwrap_or(template)),
             closed: Vec::new(),
         }
+    }
+
+    pub(super) fn discards_unit_at(&self, guard: ExprId) -> bool {
+        self.unit_safe_call_tail == Some(guard)
     }
 
     /// The body's locals, ended where its block closed, to record after the marker.
     pub(super) fn into_closed(self) -> Vec<OpenLocal> {
         self.closed
     }
+}
+
+fn unit_safe_call_tail(ir: &IrFile, body: ExprId) -> Option<ExprId> {
+    let IrExpr::Block {
+        stmts,
+        value: Some(unit),
+    } = ir.expr(body)
+    else {
+        return None;
+    };
+    if !matches!(ir.expr(*unit), IrExpr::UnitInstance) {
+        return None;
+    }
+    let effect = *stmts.last()?;
+    if !ir.safe_calls.contains(&effect) {
+        return None;
+    }
+    let IrExpr::Block { value, .. } = ir.expr(effect) else {
+        return None;
+    };
+    *value
 }
 
 impl Emitter<'_> {

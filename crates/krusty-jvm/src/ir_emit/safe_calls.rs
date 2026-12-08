@@ -55,8 +55,8 @@ impl Emitter<'_> {
         false
     }
 
-    /// Emit a discarded safe call with the discard inside its guard, as kotlinc writes it. The
-    /// selector runs as a statement and the null path leaves nothing to pop.
+    /// Emit a discarded safe call. A nullable scalar can survive to the branch join before
+    /// being popped. A statement selector discards inside the guard.
     pub(super) fn emit_discarded_safe_call(
         &mut self,
         expression: u32,
@@ -80,18 +80,26 @@ impl Emitter<'_> {
                     let end = code.new_label();
                     let entry_height = code.stack_height().max(0) as u16;
                     let elvis = self.ir.elvis_safe_call_guards.contains(&expression);
-                    let result_ty = if elvis {
-                        self.when_value_ty(expression)
+                    let value_ty = if elvis {
+                        Some(self.when_value_ty(expression))
+                    } else if self.lambda_body_scope.discards_unit_at(expression)
+                        && crate::line_numbers::realizes_inlined_call(
+                            self.ir,
+                            safe_call_selector_boundary(self.ir, *selector),
+                        )
+                    {
+                        None
                     } else {
-                        Ty::Unit
+                        self.discarded_safe_call_scalar_wrapper(*selector)
                     };
+                    let result_ty = value_ty.unwrap_or(Ty::Unit);
                     self.emit_safe_call_guard(
                         expression,
                         (*guard, *null_result, *selector),
-                        when::Emission::new(!elvis, result_ty, entry_height, end, None),
+                        when::Emission::new(value_ty.is_none(), result_ty, entry_height, end, None),
                         code,
                     );
-                    if elvis && !self.diverges(expression) {
+                    if value_ty.is_some() && !self.diverges(expression) {
                         discard(result_ty, code);
                     }
                     return true;
@@ -99,6 +107,34 @@ impl Emitter<'_> {
             }
         }
         false
+    }
+
+    /// Keep a discarded nullable scalar through the safe call's join. The JVM optimizer
+    /// distinguishes a box merged with null from a box discarded inside the selector.
+    fn discarded_safe_call_scalar_wrapper(&self, selector: u32) -> Option<Ty> {
+        let IrExpr::TypeOp {
+            op: IrTypeOp::ImplicitCoercion,
+            arg,
+            type_operand,
+            ..
+        } = *self.ir.expr(selector)
+        else {
+            return None;
+        };
+        let super::TyKind::Nullable(inner) = type_operand.kind() else {
+            return None;
+        };
+        let physical = super::ir_ty_to_jvm(&inner);
+        let source = self.value_ty(arg);
+        if !physical.is_jvm_scalar()
+            || source != source.non_null()
+            || inner.is_unsigned()
+            || source.is_unsigned()
+            || super::ir_ty_to_jvm(&source) != physical
+        {
+            return None;
+        }
+        physical.boxed_ref()
     }
 
     pub(super) fn emit_safe_call_when(
