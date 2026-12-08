@@ -403,3 +403,45 @@ fun box(): String {\n\
 }\n";
     common::expect_box_ok_with_stdlib(src, "TransformerSuperResume");
 }
+
+#[test]
+fn a_chained_suspend_extension_reuses_its_unnamed_receiver_slot() {
+    let library = r#"package fixtures
+
+import kotlin.coroutines.intrinsics.suspendCoroutineUninterceptedOrReturn
+
+class Reply(val value: String) {
+    suspend fun unwrap(): Any? = suspendCoroutineUninterceptedOrReturn { value }
+}
+
+class Http {
+    suspend fun request(url: String): Reply = suspendCoroutineUninterceptedOrReturn { Reply(url) }
+}
+
+suspend inline fun Http.get(url: String): Reply = request(url)
+
+suspend inline fun <reified T> Reply.body(): T = unwrap() as T
+"#;
+    let consumer = r#"import fixtures.*
+
+class Client(private val http: Http, private val base: String) {
+    suspend fun chained(): String {
+        val url = "$base/app"
+        return http.get(url).body()
+    }
+
+    suspend fun named(): String {
+        val url = "$base/app"
+        val response = http.get(url)
+        return response.body()
+    }
+
+    suspend fun input(response: Reply): String = response.body()
+}
+"#;
+    let classes =
+        common::classes_against_kotlinc_lib("Client", &[("Library.kt", library)], consumer)
+            .expect("reference compiler available");
+    let differences = classes.differences();
+    assert!(differences.is_empty(), "{}", differences.join("\n"));
+}
