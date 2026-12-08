@@ -1497,11 +1497,18 @@ fn declare_class(
         sam_reference,
     } = role;
     let mut class = krusty::ir::IrClass::synthetic(site.class);
-    class.superclass = krusty::types::type_name(if lambda_origin.is_some() && sam.is_none() {
-        "kotlin/jvm/internal/Lambda"
-    } else {
-        "java/lang/Object"
-    });
+    // A function type wider than `Function22` is a `FunctionN`, which kotlinc's lambda class
+    // implements directly over `Object`: `Lambda` carries only the numbered function arities.
+    class.superclass = krusty::types::type_name(
+        if lambda_origin.is_some()
+            && sam.is_none()
+            && !krusty::jvm::names::uses_function_n(signature.params.len())
+        {
+            "kotlin/jvm/internal/Lambda"
+        } else {
+            "java/lang/Object"
+        },
+    );
     // The value is built by the inline function's `$default` stub, so that stub is the
     // enclosing method. A lambda nested in another lambda of an inline function is enclosed by that
     // lambda's `invoke`. A lambda the source names directly keeps its recorded scope; a copy an
