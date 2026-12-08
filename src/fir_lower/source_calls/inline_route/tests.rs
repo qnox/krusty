@@ -209,3 +209,27 @@ fn templates_with_nested_expansions_are_inlined_from_compiled_bodies() {
     assert!(box_calls("parsed"));
     assert!(box_calls("listed"));
 }
+
+#[test]
+fn an_expansion_records_the_function_whose_template_it_copied() {
+    let source = "inline fun twice(value: String): String = value + value\n\
+                  inline fun once(value: String): String = value\n\
+                  fun box(): String = twice(\"O\") + once(\"K\")\n";
+    let name = |ir: &IrFile, function| ir.functions[function as usize].name.to_string();
+    let expanded = |ir: &IrFile| {
+        let mut templates = ir
+            .inline_regions
+            .iter()
+            .filter_map(|&region| ir.inline_expansion_template(region))
+            .map(|function| name(ir, function))
+            .collect::<Vec<_>>();
+        templates.sort();
+        templates
+    };
+
+    let in_ir = lower_with_jvm_stdlib_into(source, "Route", IrFile::default());
+    assert_eq!(expanded(&in_ir), ["once", "twice"]);
+
+    let compiled = lowered_for_compiled_bodies(source);
+    assert_eq!(expanded(&compiled), Vec::<String>::new());
+}

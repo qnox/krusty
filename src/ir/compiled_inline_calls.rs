@@ -39,6 +39,8 @@ pub(super) struct CompiledInlineCalls {
     target_representation: Option<std::rc::Rc<dyn Fn(crate::types::TypeName) -> bool>>,
     /// Each call kept for the backend → the function whose compiled body it inlines.
     calls: HashMap<ExprId, FunId>,
+    /// Each region expanded in IR from a same-module function's template → that function.
+    expansions: HashMap<ExprId, FunId>,
 }
 
 impl IrFile {
@@ -160,6 +162,18 @@ impl IrFile {
         }
     }
 
+    /// Record that `region` is `function`'s template expanded in IR at a call.
+    pub fn record_inline_expansion(&mut self, region: ExprId, function: FunId) {
+        self.compiled_inline_calls
+            .expansions
+            .insert(region, function);
+    }
+
+    /// The same-module function whose template `region` was expanded from, if it is an expansion.
+    pub fn inline_expansion_template(&self, region: ExprId) -> Option<FunId> {
+        self.compiled_inline_calls.expansions.get(&region).copied()
+    }
+
     /// Every call of this file inlined from a compiled body, with the function it inlines.
     pub fn compiled_inline_calls(&self) -> impl Iterator<Item = (ExprId, FunId)> + '_ {
         self.compiled_inline_calls
@@ -184,8 +198,10 @@ impl InheritedFacts for CompiledInlineCalls {
             lowering: _,
             target_representation: _,
             calls,
+            expansions,
         } = self;
         calls.inherit(source, target);
+        expansions.inherit(source, target);
     }
 
     fn relocate(&mut self, source: ExprId, target: ExprId) {
@@ -193,11 +209,14 @@ impl InheritedFacts for CompiledInlineCalls {
             lowering: _,
             target_representation: _,
             calls,
+            expansions,
         } = self;
         calls.relocate(source, target);
+        expansions.relocate(source, target);
     }
 
     fn truncate_from(&mut self, first: ExprId) {
         self.calls.truncate_from(first);
+        self.expansions.truncate_from(first);
     }
 }
