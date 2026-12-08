@@ -11712,7 +11712,9 @@ impl<'a> Checker<'a> {
                                                 )
                                         })
                                     });
-                                if has_open_callee_formal {
+                                if has_open_callee_formal
+                                    && !self.context_sensitive_argument_matches(scope, a, expected)
+                                {
                                     return self.expr(scope, a);
                                 }
                                 // `@Exact` is tested against the argument's semantic type after
@@ -35471,10 +35473,7 @@ impl<'a> Checker<'a> {
         {
             return expected;
         }
-        if self
-            .postponed_context_sensitive_name(scope, argument)
-            .is_some_and(|name| self.context_sensitive_name_matches(scope, name, expected))
-        {
+        if self.context_sensitive_argument_matches(scope, argument, expected) {
             return self.expr_expected(scope, argument, expected);
         }
         // A literal's probe type (`Int`/`UInt`) is only its no-context default. Once overload and

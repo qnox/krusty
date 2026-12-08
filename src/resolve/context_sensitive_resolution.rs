@@ -253,7 +253,19 @@ impl Checker<'_> {
         Some(name)
     }
 
-    pub(super) fn context_sensitive_name_matches(
+    /// A declared single bound can supply a classifier scope even while the call's
+    /// formal is open. The selected value then contributes its type to inference.
+    pub(super) fn context_sensitive_argument_matches(
+        &self,
+        scope: &CheckerScope<'_>,
+        argument: ExprId,
+        expected: Ty,
+    ) -> bool {
+        self.postponed_context_sensitive_name(scope, argument)
+            .is_some_and(|name| self.context_sensitive_name_matches(scope, name, expected))
+    }
+
+    fn context_sensitive_name_matches(
         &self,
         scope: &CheckerScope<'_>,
         name: &str,
