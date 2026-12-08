@@ -186,12 +186,22 @@ impl ResolvedValueParameterHeader {
 }
 
 impl ResolvedModuleIndex {
+    /// The platform declaration that realizes a checked declaration, or the declaration itself.
+    pub(crate) fn realized_declaration(
+        &self,
+        declaration: crate::fir::DeclarationId,
+    ) -> crate::fir::DeclarationId {
+        self.source_fragments()
+            .actualized_declaration(declaration)
+            .unwrap_or(declaration)
+    }
+
     /// A callable replacing the checked expect declaration, from the frontend's actualization pairs.
     pub(crate) fn actual_callable_for_expect(
         &self,
         expect: crate::fir::DeclarationId,
     ) -> Option<crate::fir::ResolvedCallableHeader> {
-        let actual = self.source_fragments().replacing_actual(expect)?;
+        let actual = self.source_fragments().actualized_declaration(expect)?;
         self.callable_for_declaration(actual)
     }
 

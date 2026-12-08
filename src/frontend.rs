@@ -312,6 +312,10 @@ impl ReparseSource {
         &self.text
     }
 
+    pub(crate) fn is_common(&self) -> bool {
+        self.is_common
+    }
+
     pub(crate) fn is_java(&self) -> bool {
         self.kind == SourceKind::Java
     }
@@ -406,6 +410,7 @@ impl StreamedPassState {
 /// provider→target work. Matched expect syntax remains in the active Pass-1 parser stream only
 /// until those defaults become checked FIR; compact-header exclusion keeps it out of signatures.
 struct ActualizedHeaders {
+    actualized_declarations: Vec<crate::fir::ActualizedDeclarationPair>,
     /// Top-level `expect` declarations an `actual` replaced. Their subtrees are excluded.
     matched: crate::fx_hash::HashSet<crate::fir::DeclarationId>,
     /// Top-level `expect` classifiers an `actual typealias` actualized, each with that alias's
@@ -520,7 +525,7 @@ fn actualize_headers_and_collect_inherited_defaults(
         })
         .collect();
     let mut work = Vec::new();
-    for pair in pairs {
+    for &pair in &pairs {
         let Some(source_declaration) = headers.syntax.declaration(pair.expect) else {
             continue;
         };
@@ -590,6 +595,7 @@ fn actualize_headers_and_collect_inherited_defaults(
     // provider declaration long enough to become checked target-owned FIR. Removing the parser
     // declaration here forced later code to recover it by `(file, TextRange)`.
     ActualizedHeaders {
+        actualized_declarations: pairs,
         matched,
         aliased,
         common_expects,
@@ -1542,6 +1548,7 @@ where
     }
     let mut aliased_annotation_defaults = Vec::new();
     let (
+        actualized_declarations,
         mut signature_default_work_items,
         matched_expect_declarations,
         actualized_targets,
@@ -1557,6 +1564,7 @@ where
         aliased_annotation_defaults =
             type_alias_annotation_defaults::collect(&actualization.pairs, &pass1_headers, &files);
         let ActualizedHeaders {
+            actualized_declarations,
             matched,
             aliased,
             common_expects,
@@ -1612,6 +1620,7 @@ where
             }
         }
         (
+            actualized_declarations,
             signature_default_work_items,
             matched,
             actualized_targets,
@@ -1630,6 +1639,7 @@ where
         )
     } else {
         (
+            Vec::new(),
             signature_default_work(&pass1_headers, &[]),
             crate::fx_hash::HashSet::default(),
             crate::fx_hash::HashSet::default(),
@@ -1681,6 +1691,9 @@ where
         target,
         diags,
     );
+    symbols
+        .source_fragments
+        .publish_actualized_declarations(actualized_declarations);
     symbols.record_type_parameter_annotations(&files[..inferred_end]);
     symbols
         .source_fragments

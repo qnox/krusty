@@ -431,6 +431,7 @@ fn publish_property(
                 crate::fir::PropertyAccessor::Setter,
             ),
             flags: header.flags,
+            actualized_expect: super::within_actualized_expect(index, property.declaration),
             compile_time_constant: index
                 .compile_time_constant(property.declaration)
                 .and_then(crate::ir::IrConst::from_library_constant),
