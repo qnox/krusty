@@ -13,6 +13,7 @@ expect annotation class SelectedModes(vararg val value: Mode)
 fun commonMode(mode: Mode): String = when (mode) {
     Mode.Fast -> "O"
     Mode.Slow -> "K"
+    else -> error("Unknown mode")
 }
 
 // MODULE: platform()()(common)
