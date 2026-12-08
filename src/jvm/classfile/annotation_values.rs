@@ -1,7 +1,7 @@
 //! The `element_value` encoding of annotations (JVMS §4.7.16.1), interning each constant as it is
 //! written.
 
-use super::{u2, ClassWriter};
+use super::{ClassWriter, u2};
 use crate::kt_string::KtString;
 use crate::types::TypeName;
 
@@ -91,8 +91,7 @@ impl ClassWriter {
     /// also contribute their component classifier to `InnerClasses`; primitive arrays have no
     /// classifier entry to record.
     fn record_annotation_class_literal(&mut self, ty: crate::types::Ty) -> u16 {
-        // `Unit::class` names the class `kotlin.Unit`, never `void`.
-        let descriptor = crate::jvm::names::type_descriptor(crate::types::stored_value_ty(ty));
+        let descriptor = crate::jvm::names::annotation_class_literal_descriptor(ty);
         let component = descriptor.trim_start_matches('[');
         if let Some(internal) = component
             .strip_prefix('L')
@@ -286,9 +285,11 @@ fn repeated_annotation_reuses_one_descriptor_slot() {
     writer.ev_annotation(&mut out, &annotation);
     assert_eq!(writer.cp.entries.len(), entries);
     assert_eq!(writer.cp.lookup_utf8("Lsample/anno6044/Marker;"), slot);
-    assert!(writer
-        .annotation_class_refs
-        .contains("sample/anno6044/Marker"));
+    assert!(
+        writer
+            .annotation_class_refs
+            .contains("sample/anno6044/Marker")
+    );
 }
 
 #[test]
