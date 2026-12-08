@@ -341,12 +341,13 @@ fn check_function_supertype_kinds(
             }
         }
         if contributes {
-            if let Some(parent) = semantics.headers.syntax.ty(syntax) {
-                span = Some(span.map_or(parent.span, |earlier| {
-                    crate::diag::Span::new(
-                        earlier.lo.min(parent.span.lo),
-                        earlier.hi.max(parent.span.hi),
-                    )
+            if let Some(parent) = semantics
+                .headers
+                .syntax
+                .written_type_span(scope.source, syntax)
+            {
+                span = Some(span.map_or(parent, |earlier| {
+                    crate::diag::Span::new(earlier.lo.min(parent.lo), earlier.hi.max(parent.hi))
                 }));
             }
         }

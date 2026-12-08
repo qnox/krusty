@@ -366,6 +366,19 @@ impl HeaderSyntaxArena {
         self.type_argument_lists.get(&(source, reference)).copied()
     }
 
+    /// The span from the type's diagnostic anchor through its written arguments or return type.
+    pub(crate) fn written_type_span(&self, source: SourceFileId, id: HeaderTypeId) -> Option<Span> {
+        let ty = self.ty(id)?;
+        let tail = match ty.kind {
+            HeaderTypeKind::Classifier { .. } => self.type_argument_list(source, ty.span),
+            HeaderTypeKind::Function { result, .. } => {
+                result.and_then(|result| self.written_type_span(source, result))
+            }
+        };
+        let end = tail.map_or(ty.span.hi, |tail| ty.span.hi.max(tail.hi));
+        Some(Span::new(ty.span.lo, end))
+    }
+
     /// Consume the parser's temporary alias-rewrite sidecar for the compact types added since
     /// `first_type`. Associations are immediately converted from source spans to compact type
     /// identities; later signature/metadata publication never needs the `File` table.
