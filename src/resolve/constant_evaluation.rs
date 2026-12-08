@@ -537,8 +537,14 @@ pub(super) fn intrinsic_const_enum_entry<'a>(
 
 /// Match the selected declaration; an extension named `get` is a different callable.
 fn is_string_get(selected: &ResolvedCall) -> bool {
+    if selected.compiler_intrinsic() == Some(CompilerIntrinsic::StringGet)
+        && std::env::var_os("KRUSTY_TRACE_STRING_GET").is_some()
+    {
+        eprintln!("checked string get {selected:?}");
+    }
     matches!(selected, ResolvedCall::Member(call)
-        if call.member.owner == Some(crate::types::wk::string())
+        if call.member.declaration_owner
+            == Some(crate::types::SemanticCallableOwner::Classifier(crate::types::wk::string()))
             && call.member.name == "get"
             && call.member.params.as_slice() == [Ty::Int]
             && call.member.ret == Ty::Char)
