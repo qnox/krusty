@@ -84,7 +84,6 @@ coroutines/controlFlow_tryCatch5.kt
 coroutines/controlFlow_while1.kt
 coroutines/defaultParameterLambdaInSuspend.kt
 coroutines/deserializedSuspendFunctionProperty.kt
-coroutines/doubleColonExpressionsGenerationInBuilderInference.kt
 coroutines/featureIntersection/breakWithNonEmptyStack.kt
 coroutines/featureIntersection/safeCallOnTwoReceivers.kt
 coroutines/featureIntersection/safeCallOnTwoReceiversLong.kt
