@@ -697,6 +697,15 @@ fn realize_adapter_reference(
     Ok(None)
 }
 
+/// The JVM 2.4 carrier has one object slot, shared with the ordinary bound receiver.
+pub(crate) fn context_uses_receiver_slot(ir: &IrFile, contexts: usize, bound: bool) -> bool {
+    contexts == 1
+        && !bound
+        && ir
+            .reference
+            .has(krusty::kotlin_version::Quirk::ContextualFunctionReferenceUsesReceiverSlot)
+}
+
 /// What instantiating a reference's carrier class takes.
 struct CarrierShape {
     internal: krusty::types::TypeName,
@@ -723,7 +732,17 @@ fn carrier_expression(
         bound_contexts,
     } = shape;
     let mut constructor_arguments = captures;
-    if bound_contexts > 0 {
+    if context_uses_receiver_slot(ir, bound_contexts, bound) {
+        let any = Ty::nullable(Ty::obj("kotlin/Any"));
+        let capture = constructor_arguments.remove(0);
+        constructor_arguments.push(ir.add_expr(IrExpr::type_op(
+            krusty::ir::IrTypeOp::ImplicitCoercion,
+            capture,
+            any,
+        )));
+        capture_types.remove(0);
+        capture_types.push(any);
+    } else if bound_contexts > 0 {
         // The carrier takes the bound context values as one `Object[]`, each boxed as the array
         // holds it: `new Object[] { c0, c1 }`.
         let any = Ty::nullable(Ty::obj("kotlin/Any"));
@@ -946,19 +965,25 @@ fn realize_own_invoke(
     }
     let mut fields = Vec::with_capacity(stored);
     // The inherited `boundContextArguments` array holds the values bound for context parameters.
-    let context_array = (bound_contexts > 0).then(|| {
-        let array_ty = Ty::array(Ty::nullable(Ty::obj("kotlin/Any")));
+    let context_receiver = context_uses_receiver_slot(ir, bound_contexts, bound);
+    let context_storage = (bound_contexts > 0).then(|| {
+        let any = Ty::nullable(Ty::obj("kotlin/Any"));
+        let (name, storage_ty) = if context_receiver {
+            ("receiver", any)
+        } else {
+            ("boundContextArguments", Ty::array(any))
+        };
         let index = ir.classes[class as usize].fields.len();
         ir.classes[class as usize].fields.push(krusty::ir::IrField {
-            name: "boundContextArguments".to_string(),
-            ty: array_ty,
+            name: name.to_string(),
+            ty: storage_ty,
             constructor_store_line: 0,
             source_order: None,
             type_param: None,
             default: None,
             flags: krusty::ir::IrfFlags::default(),
         });
-        (index, array_ty)
+        (index, storage_ty)
     });
     let context_types = ir.functions[adapter as usize].params[..bound_contexts].to_vec();
     for (capture, name) in capture_fields.into_iter().enumerate() {
@@ -996,26 +1021,30 @@ fn realize_own_invoke(
     }
     let mut captured_reads = Vec::new();
     for (current, value) in stored_reads {
-        if let (Some((array_field, array_ty)), true) = (context_array, value < bound_contexts) {
-            // `(T) this.boundContextArguments[value]`
+        if let (Some((field, storage_ty)), true) = (context_storage, value < bound_contexts) {
             let this = ir.add_expr(IrExpr::GetValue(0));
-            let array = ir.add_expr(IrExpr::GetField {
+            let storage = ir.add_expr(IrExpr::GetField {
                 receiver: this,
                 class,
-                index: u32::try_from(array_field).expect("a reference carrier has few fields"),
+                index: u32::try_from(field).expect("a reference carrier has few fields"),
             });
-            ir.set_logical_type(array, array_ty);
-            let index = ir.add_expr(IrExpr::Const(krusty::ir::IrConst::Int(value as i32)));
-            let any = Ty::nullable(Ty::obj("kotlin/Any"));
-            let element = ir.add_expr(IrExpr::Call {
-                callee: Box::new(krusty::ir::Callee::Intrinsic {
-                    operation: krusty::ir::IrIntrinsic::array_get(),
-                    ret: any,
-                }),
-                dispatch_receiver: Some(array),
-                args: vec![index],
-            });
-            ir.set_logical_type(element, any);
+            ir.set_logical_type(storage, storage_ty);
+            let element = if context_receiver {
+                storage
+            } else {
+                let index = ir.add_expr(IrExpr::Const(krusty::ir::IrConst::Int(value as i32)));
+                let any = Ty::nullable(Ty::obj("kotlin/Any"));
+                let element = ir.add_expr(IrExpr::Call {
+                    callee: Box::new(krusty::ir::Callee::Intrinsic {
+                        operation: krusty::ir::IrIntrinsic::array_get(),
+                        ret: any,
+                    }),
+                    dispatch_receiver: Some(storage),
+                    args: vec![index],
+                });
+                ir.set_logical_type(element, any);
+                element
+            };
             ir.exprs[current as usize] = IrExpr::type_op(
                 krusty::ir::IrTypeOp::ImplicitCoercion,
                 element,
