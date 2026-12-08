@@ -88,6 +88,7 @@ pub(super) fn check(
         let Some(application) = actual.annotation_application() else {
             continue;
         };
+        let java_annotation = !actual.is_kotlin;
         let parameters = application.parameters;
         if expected.len() != parameters.names.len() {
             continue;
@@ -113,7 +114,7 @@ pub(super) fn check(
                 continue;
             };
             if let (Some(expect), Some(actual)) = (expect, actual) {
-                if !same_default(expect, actual) {
+                if !same_default(expect, actual, java_annotation) {
                     diags.set_file(annotation.source);
                     diags.error_named(
                         annotation.actual_keyword,
@@ -126,7 +127,7 @@ pub(super) fn check(
     }
 }
 
-fn same_default(expect: &DefaultValue, actual: &DefaultValue) -> bool {
+fn same_default(expect: &DefaultValue, actual: &DefaultValue, java_annotation: bool) -> bool {
     match (expect, actual) {
         (
             DefaultValue::Array {
@@ -135,7 +136,7 @@ fn same_default(expect: &DefaultValue, actual: &DefaultValue) -> bool {
             DefaultValue::Array {
                 elements: actual, ..
             },
-        ) => same_arguments(expect, actual),
+        ) => same_arguments(expect, actual, java_annotation),
         (
             DefaultValue::Annotation {
                 classifier: expect_class,
@@ -152,7 +153,14 @@ fn same_default(expect: &DefaultValue, actual: &DefaultValue) -> bool {
         ) => {
             expect_class == actual_class
                 && expect_members == actual_members
-                && same_arguments(expect, actual)
+                && same_arguments(expect, actual, java_annotation)
+        }
+        (DefaultValue::KClass(expect), DefaultValue::KClass(actual)) if java_annotation => {
+            // Java annotation defaults name JVM classes. Kotlin's generic reference arrays and
+            // Java's wrapper arrays can spell the same class through different semantic types.
+            let expected = crate::types::stored_value_ty(*expect);
+            let actual = crate::types::stored_value_ty(*actual);
+            crate::jvm::names::same_type_descriptor(expected, actual)
         }
         (DefaultValue::Float(expect), DefaultValue::Float(actual)) => {
             expect.to_bits() == actual.to_bits() || (expect.is_nan() && actual.is_nan())
@@ -164,10 +172,10 @@ fn same_default(expect: &DefaultValue, actual: &DefaultValue) -> bool {
     }
 }
 
-fn same_arguments(expect: &[DefaultValue], actual: &[DefaultValue]) -> bool {
+fn same_arguments(expect: &[DefaultValue], actual: &[DefaultValue], java_annotation: bool) -> bool {
     expect.len() == actual.len()
         && expect
             .iter()
             .zip(actual)
-            .all(|(expect, actual)| same_default(expect, actual))
+            .all(|(expect, actual)| same_default(expect, actual, java_annotation))
 }
