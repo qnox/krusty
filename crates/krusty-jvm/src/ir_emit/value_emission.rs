@@ -1544,7 +1544,7 @@ impl super::Emitter<'_> {
                         &impl_name,
                         &impl_owner,
                         &self.facade,
-                        self.lambda_modes,
+                        super::LambdaClassLookup::Finalized(self.class_lambda_methods),
                     );
                     self.run.lambda_classes.borrow_mut().push(LambdaClassPlan {
                         internal: internal.clone(),

@@ -253,7 +253,7 @@ impl FunctionOverloads<'_> {
             owner,
             instance,
             false,
-            env.lambda_modes,
+            super::LambdaClassLookup::Finalized(env.class_lambda_methods),
         );
         // kotlinc derives no `synchronized` or `strictfp` flag for an overload from the annotations
         // it copies.

@@ -162,7 +162,7 @@ impl<'a> RegenerationSite<'a> {
                 ir,
                 function,
                 &facade,
-                env.lambda_modes,
+                super::super::LambdaClassLookup::Finalized(env.class_lambda_methods),
             )
         {
             // A lambda realized as a class of its own: kotlinc writes the body in that class's
