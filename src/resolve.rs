@@ -11258,7 +11258,7 @@ impl<'a> Checker<'a> {
                                             },
                                             (
                                                 &mut known_generic_bindings,
-                                                &mut callable_reference_constraints,
+                                                Some(&mut callable_reference_constraints),
                                             ),
                                         );
                                     }

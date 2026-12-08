@@ -18,7 +18,6 @@ pub(super) struct ExplicitReceiverPostponed<'a> {
     references: Option<&'a lambda_expectation::MemberReferenceShape>,
     label: Option<&'a str>,
     known: crate::symbol_resolver::GSigBinds,
-    reference_constraints: crate::fx_hash::HashSet<crate::types::TyParamName>,
     aggregate: PostponedCallConstraints,
 }
 
@@ -45,7 +44,6 @@ impl<'a> ExplicitReceiverPostponed<'a> {
             references,
             label,
             known,
-            reference_constraints: Default::default(),
             aggregate: PostponedCallConstraints::default(),
         }
     }
@@ -74,7 +72,7 @@ impl<'a> ExplicitReceiverPostponed<'a> {
             return None;
         }
         let source = checker.fed_source();
-        let mut fixed = context
+        let fixed = context
             .expected_result
             .map_or_else(Default::default, |expected| {
                 crate::symbol_resolver::expected_result_equality_formals(
@@ -84,7 +82,8 @@ impl<'a> ExplicitReceiverPostponed<'a> {
                     &self.known,
                 )
             });
-        fixed.extend(self.reference_constraints.iter().copied());
+        // Earlier references provide lower bounds. They can supply input types for this
+        // reference, while a covariant result remains open for its own contribution.
         let bindings = crate::symbol_resolver::callable_reference_expected_bindings(
             &source,
             signature,
@@ -121,7 +120,7 @@ impl<'a> ExplicitReceiverPostponed<'a> {
             (signature, parameter, declared),
             context.explicit_type_args,
             CallArgKind::CallableReference { nominal, function },
-            (&mut self.known, &mut self.reference_constraints),
+            (&mut self.known, None),
         );
         Some(function)
     }

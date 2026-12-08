@@ -103,7 +103,7 @@ impl Checker<'_> {
         reference: CallArgKind,
         (known, constraints): (
             &mut crate::symbol_resolver::GSigBinds,
-            &mut crate::fx_hash::HashSet<crate::types::TyParamName>,
+            Option<&mut crate::fx_hash::HashSet<crate::types::TyParamName>>,
         ),
     ) {
         let actual = reference.inference_type(&self.fed_source(), declared);
@@ -111,7 +111,9 @@ impl Checker<'_> {
             signature,
             std::iter::once((parameter, actual)),
         );
-        constraints.extend(inferred.keys().copied());
+        if let Some(constraints) = constraints {
+            constraints.extend(inferred.keys().copied());
+        }
         crate::symbol_resolver::merge_generic_bindings(signature, type_arguments, known, inferred);
     }
 

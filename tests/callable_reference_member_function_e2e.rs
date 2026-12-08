@@ -143,6 +143,14 @@ fn a_generic_member_call_infers_the_nullable_result_of_its_mapper_reference() {
 }
 
 #[test]
+fn an_invariant_receiver_fixes_the_result_of_a_postponed_reference() {
+    common::expect_box_ok_with_stdlib(
+        include_str!("box_regressions/receiverFixedCallableReferenceResult.kt"),
+        "ReceiverFixedCallableReferenceResult",
+    );
+}
+
+#[test]
 fn a_generic_classpath_member_uses_the_same_nullable_reference_inference() {
     const LIBRARY: &str = r#"
 package helpers
