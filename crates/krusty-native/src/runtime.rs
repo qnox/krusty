@@ -142,6 +142,7 @@ mod tests {
         let probe = r#"
 #include "krusty_start.c"
 #include "krusty_gc.c"
+#include "krusty_threads.c"
 
 void kt_platform_probe(void) {
     char *page = kt_map(65536);
@@ -166,6 +167,11 @@ void kt_platform_probe(void) {
                     "___error",
                     "_kt_process_start",
                     "_clock_gettime_nsec_np",
+                    "_pthread_create",
+                    "_pthread_join",
+                    "_pthread_threadid_np",
+                    "_os_unfair_lock_lock",
+                    "_os_unfair_lock_unlock",
                 ][..],
             ),
             (
@@ -187,6 +193,12 @@ void kt_platform_probe(void) {
                     "__imp_WideCharToMultiByte",
                     "__imp_QueryPerformanceCounter",
                     "__imp_QueryPerformanceFrequency",
+                    "__imp_CreateThread",
+                    "__imp_WaitForSingleObject",
+                    "__imp_CloseHandle",
+                    "__imp_GetCurrentThreadId",
+                    "__imp_AcquireSRWLockExclusive",
+                    "__imp_ReleaseSRWLockExclusive",
                     "_fltused",
                 ],
             ),
