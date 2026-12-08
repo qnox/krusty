@@ -172,6 +172,13 @@ quirks! {
         kind: Defect,
         platforms: [Jvm, Native, WasmJs, WasmWasi],
     }
+    /// A hidden singleton or companion blocks expected-type name lookup (KT-86093).
+    ContextSensitiveResolutionStopsAtHiddenQualifier {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Defect,
+        platforms: [Jvm, Native, WasmJs, WasmWasi],
+    }
     /// Context-sensitive resolution accepts an extension on an unrelated receiver (KT-82461).
     ContextSensitiveResolutionAcceptsUnrelatedExtensionReceiver {
         since: None,
@@ -1263,11 +1270,9 @@ mod tests {
         let quirk = Quirk::ALL[0];
         let on = Quirks::default().with(quirk, true);
         assert!(on.has(quirk));
-        assert!(
-            Quirk::ALL
-                .iter()
-                .all(|&other| on.has(other) == (other == quirk))
-        );
+        assert!(Quirk::ALL
+            .iter()
+            .all(|&other| on.has(other) == (other == quirk)));
         assert_eq!(on.with(quirk, false), Quirks::default());
     }
 

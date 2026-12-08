@@ -5382,9 +5382,10 @@ impl<'a> Checker<'a> {
     /// that contributes one.
     fn imported_classifier_value_ty(
         &mut self,
-        _scope: &CheckerScope<'_>,
+        scope: &CheckerScope<'_>,
         expression: ExprId,
         name: &str,
+        expected: Option<Ty>,
     ) -> Option<Ty> {
         let mut explicit = Vec::new();
         for (namespace, declared_name) in self.function_import_scope.explicit_targets(name) {
@@ -5412,7 +5413,14 @@ impl<'a> Checker<'a> {
         }
         match explicit.as_slice() {
             [(classifier, through_alias)] => {
-                return self.classifier_value_ty(expression, *classifier, *through_alias);
+                return self.classifier_name_value_of(
+                    scope,
+                    expression,
+                    name,
+                    expected,
+                    *classifier,
+                    *through_alias,
+                );
             }
             [_, _, ..] => {
                 self.diags.error(
@@ -5449,8 +5457,11 @@ impl<'a> Checker<'a> {
             match candidates.as_slice() {
                 [] => continue,
                 [candidate] => {
-                    return self.classifier_value_ty(
+                    return self.classifier_name_value_of(
+                        scope,
                         expression,
+                        name,
+                        expected,
                         candidate.classifier,
                         candidate.alias.is_some(),
                     );
@@ -40865,10 +40876,10 @@ impl<'a> Checker<'a> {
                         self.mark_implicit_receiver_selection(e, receiver);
                     }
                     self.set(e, ty)
-                } else if let Some(ty) = self.imported_classifier_value_ty(scope, e, &n) {
+                } else if let Some(ty) = self.imported_classifier_value_ty(scope, e, &n, expected) {
                     ty
                 } else if let Some(ty) =
-                    self.classifier_name_value(scope, e, &n, &mut qualifier_without_value)
+                    self.classifier_name_value(scope, e, &n, expected, &mut qualifier_without_value)
                 {
                     ty
                 } else if let Some(property) = self.imported_associated_property(&n) {

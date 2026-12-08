@@ -25,7 +25,7 @@ use std::path::Path;
 
 use krusty::compilation_target::CompilationTarget;
 use krusty::kotlin_version::{
-    KotlinVersion, KotlincPlatform, Quirk, QuirkKind, ReferenceProfile, environment_release,
+    environment_release, KotlinVersion, KotlincPlatform, Quirk, QuirkKind, ReferenceProfile,
 };
 
 use super::common;
@@ -301,6 +301,16 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         Quirk::ContextSensitiveResolutionStopsAtClassifierWithoutValue => Some(Defect {
             fixed_on: &[],
             source: include_str!("kotlinc_defects/contextSensitiveClassifierWithoutValue.kt"),
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Rejected,
+            fixed: Outcome::Answer("OK".to_string()),
+            wasm: None,
+            otherwise: &[],
+        }),
+        Quirk::ContextSensitiveResolutionStopsAtHiddenQualifier => Some(Defect {
+            fixed_on: &[],
+            source: include_str!("kotlinc_defects/contextSensitiveHiddenQualifier.kt"),
             java: &[],
             separate_fragments: false,
             with_defect: Outcome::Rejected,

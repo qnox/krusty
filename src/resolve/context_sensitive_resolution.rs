@@ -42,6 +42,7 @@ impl Checker<'_> {
         scope: &CheckerScope<'_>,
         expression: ExprId,
         name: &str,
+        expected: Option<Ty>,
         missing_value: &mut Option<TypeName>,
     ) -> Option<Ty> {
         let (InheritedNestedClassifier::Found(classifier), _, alias, _) =
@@ -49,7 +50,14 @@ impl Checker<'_> {
         else {
             return None;
         };
-        if let Some(value) = self.classifier_value_ty(expression, classifier, alias.is_some()) {
+        if let Some(value) = self.classifier_name_value_of(
+            scope,
+            expression,
+            name,
+            expected,
+            classifier,
+            alias.is_some(),
+        ) {
             return Some(value);
         }
         let stops_at_qualifier = self.file.language.reference.has(
@@ -60,6 +68,54 @@ impl Checker<'_> {
         }
         *missing_value = Some(classifier);
         None
+    }
+
+    pub(super) fn classifier_name_value_of(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        expression: ExprId,
+        name: &str,
+        expected: Option<Ty>,
+        classifier: TypeName,
+        through_alias: bool,
+    ) -> Option<Ty> {
+        let try_contextual = expected.is_some()
+            && self
+                .file
+                .language
+                .context_sensitive_resolution_using_expected_type
+            && !self.file.language.reference.has(
+                crate::kotlin_version::Quirk::ContextSensitiveResolutionStopsAtHiddenQualifier,
+            )
+            && self
+                .classifier_singleton_value(classifier)
+                .is_some_and(|singleton| {
+                    [classifier, singleton.classifier].into_iter().any(|owner| {
+                        self.classifier_deprecated_use(owner)
+                            .is_some_and(|use_site| {
+                                use_site.deprecation.level == crate::types::DeprecationLevel::Hidden
+                            })
+                    })
+                });
+        try_contextual
+            .then(|| self.context_sensitive_name_ty(scope, expression, name, expected))
+            .flatten()
+            .or_else(|| self.classifier_value_ty(expression, classifier, through_alias))
+    }
+
+    /// The one representative classifier a declared expected type contributes. Multiple bounds
+    /// do not nominate one receiver.
+    fn context_sensitive_expected_type(&self, scope: &CheckerScope<'_>, ty: Ty) -> Option<Ty> {
+        let mut ty = ty.non_null();
+        let mut visited = crate::fx_hash::HashSet::default();
+        while let Some(bound) = ty.ty_param_bound() {
+            if !visited.insert(ty) || !self.semantic_tparam_extra_bounds(scope, ty).is_empty() {
+                return None;
+            }
+            ty = bound.non_null();
+        }
+        ty.obj_internal()?;
+        Some(ty)
     }
 
     pub(super) fn classifier_without_companion(
@@ -99,7 +155,7 @@ impl Checker<'_> {
         {
             return None;
         }
-        let expected = expected?.non_null();
+        let expected = self.context_sensitive_expected_type(scope, expected?)?;
         let owner = expected.obj_internal()?;
 
         let is_enum_entry = self.classifier_has_enum_entry(owner, name);
@@ -203,7 +259,10 @@ impl Checker<'_> {
         name: &str,
         expected: Ty,
     ) -> bool {
-        let Some(owner) = expected.non_null().obj_internal() else {
+        let Some(expected) = self.context_sensitive_expected_type(scope, expected) else {
+            return false;
+        };
+        let Some(owner) = expected.obj_internal() else {
             return false;
         };
         if self.classifier_has_enum_entry(owner, name) {
