@@ -24,6 +24,8 @@ use crate::symbol_source::{SymbolNamespace, SymbolSource};
 use crate::types::Visibility;
 use crate::types::{stored_value_ty, type_name, Ty, TyKind, TypeName};
 
+mod declared_inference_policy;
+
 use classifier_member_signatures::{
     classifier_member_generic_signature, normalize_classifier_property_generic_signature,
 };
@@ -700,7 +702,7 @@ impl<'a> ModuleSymbols<'a> {
             for sig in sigs {
                 let owner = self.facade_of_sig(name, sig);
                 let origin = Origin::Module { facade: owner };
-                overloads.push(fn_info(
+                overloads.push(self.with_declared_inference_policy(fn_info(
                     FnKind::TopLevel,
                     sig,
                     None,
@@ -711,7 +713,7 @@ impl<'a> ModuleSymbols<'a> {
                     name,
                     0,
                     origin.clone(),
-                ));
+                )));
             }
         }
         overloads
@@ -727,7 +729,7 @@ impl<'a> ModuleSymbols<'a> {
             .methods_named(name)
             .iter()
             .map(|signature| {
-                let mut function = fn_info(
+                let mut function = self.with_declared_inference_policy(fn_info(
                     FnKind::Member,
                     signature,
                     None,
@@ -738,7 +740,7 @@ impl<'a> ModuleSymbols<'a> {
                     name,
                     0,
                     Origin::Module { facade: internal },
-                );
+                ));
                 function.generic_sig = classifier_member_generic_signature(
                     class,
                     function.generic_sig.take(),
@@ -753,7 +755,7 @@ impl<'a> ModuleSymbols<'a> {
             })
             .collect::<Vec<_>>();
         functions.extend(class.member_ext_funs(name).iter().map(|declaration| {
-            let mut function = fn_info(
+            let mut function = self.with_declared_inference_policy(fn_info(
                 FnKind::Extension,
                 declaration.signature(),
                 Some(declaration.receiver_ty()),
@@ -764,7 +766,7 @@ impl<'a> ModuleSymbols<'a> {
                 name,
                 0,
                 Origin::Module { facade: internal },
-            );
+            ));
             if function.generic_sig.is_none() {
                 let signature = declaration.signature();
                 function.generic_sig = classifier_member_generic_signature(

@@ -1757,6 +1757,7 @@ where
         source_contracts,
         diags,
     );
+    symbols.record_only_input_type_parameters(&streamed_index.index);
     let mut recovery_streamed = None;
     let pending_streamed = if streamed_index.failures.is_empty() {
         let mut index = streamed_index.index;
