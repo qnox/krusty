@@ -229,11 +229,7 @@ pub(super) fn emit(
             | super::method_access::annotated_method_modifiers(Some(annotations));
         cw.add_method_sig(access, getter, getter_desc, &g, sig.as_deref());
         super::function_annotations::emit_declared(cw, annotations, getter, getter_desc);
-        // The class-wide pass annotates accessors by their backing field's type, which a boxed
-        // getter result does not have.
-        if boxed_getter {
-            cw.set_method_nullability(getter, getter_desc, getter_ann, &[]);
-        }
+        cw.set_method_nullability(getter, getter_desc, getter_ann, &[]);
         seed_accessor_locals(c, fq_name, cw);
     }
     if matches!(side, PropertyAccessorSide::Setter) && property.is_var {
@@ -330,6 +326,7 @@ pub(super) fn emit(
                 | static_flag
                 | super::method_access::annotated_method_modifiers(Some(annotations));
             cw.add_method_sig(access, setter, setter_desc, &st, sig.as_deref());
+            cw.set_method_nullability(setter, setter_desc, None, &[setter_ann]);
             cw.set_method_param_annotations(setter, setter_desc, parameter_annotations);
             super::function_annotations::emit_declared(cw, annotations, setter, setter_desc);
             seed_accessor_locals(c, fq_name, cw);
