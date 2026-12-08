@@ -43,6 +43,8 @@ pub(super) struct ProtectedRegion {
     /// identity, never by nesting depth, so a `return` closes the region of the finalizer it is
     /// actually running.
     finalizer: Option<u32>,
+    /// Inline frames that started before the protected body also enclose the finalizer.
+    inline_frames: usize,
     /// Segments closed so far.
     segments: Vec<(Label, Label)>,
     /// Start of the segment currently open, if one is.
@@ -58,6 +60,11 @@ impl Emitter<'_> {
             .iter()
             .rposition(|region| region.finalizer == Some(finalizer))
             .expect("an active finalizer owns a protected region")
+    }
+
+    pub(super) fn finalizer_inline_frames(&mut self, finalizer: u32) -> usize {
+        let index = self.finally_region(finalizer);
+        self.protected_regions[index].inline_frames
     }
 
     /// Start a protected segment in region `index` at the current offset, unless one is open.
@@ -299,6 +306,7 @@ impl Emitter<'_> {
         };
         self.protected_regions.push(ProtectedRegion {
             finalizer: finally,
+            inline_frames: code.inline_scope_frames().len(),
             segments: Vec::new(),
             open: Some(start),
         });
@@ -690,9 +698,11 @@ impl Emitter<'_> {
         self.mark_expression_start(transfer, code);
         let transfer_line = code.current_line();
         code.nop();
-        if self.emit_transfer_finalizers(depth, code) {
+        let cleanup = self.emit_transfer_finalizers(depth, code);
+        if cleanup.survives {
             self.finish_loop_transfer(label, target, brk, transfer_line, code);
         }
+        cleanup.finish(code);
         self.reopen_finally_segments(code);
     }
 

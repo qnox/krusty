@@ -29,6 +29,7 @@ pub(super) struct EmittedInlineScopes {
     reference: ReferenceProfile,
     open_local_ranges: Vec<(usize, u16)>,
     local_ranges: Vec<(Range<usize>, u16)>,
+    finalizer_ranges: crate::fx_hash::HashMap<u64, Vec<Range<u16>>>,
 }
 
 /// One inline frame the method's body expands.
@@ -112,6 +113,66 @@ impl CodeBuilder {
 
     pub(super) fn inline_local_ranges(&self) -> &[(Range<usize>, u16)] {
         &self.inline_scopes.local_ranges
+    }
+
+    /// A transfer's cleanup is outside every inline frame it left before running that cleanup.
+    pub fn exclude_inline_local_range(&mut self, frames: Range<usize>, bytes: Range<usize>) {
+        let (Ok(start), Ok(end)) = (u16::try_from(bytes.start), u16::try_from(bytes.end)) else {
+            return;
+        };
+        if start >= end {
+            return;
+        }
+        let scopes = &mut self.inline_scopes;
+        for frame in &scopes.numbered[frames] {
+            scopes
+                .finalizer_ranges
+                .entry(frame.id)
+                .or_default()
+                .push(start..end);
+        }
+    }
+
+    pub(super) fn split_inline_local(
+        &self,
+        frame: u64,
+        entry: &LocalEntry,
+    ) -> Option<Vec<LocalEntry>> {
+        let mut gaps = self.inline_scopes.finalizer_ranges.get(&frame)?.clone();
+        gaps.sort_unstable_by_key(|range| range.start);
+        let mut start = entry.0;
+        let end = entry.1.map_or(u16::MAX, |len| start.saturating_add(len));
+        let ranges = gaps
+            .into_iter()
+            .filter(|gap| gap.end > entry.0 && gap.start < end);
+        let mut parts = Vec::new();
+        let mut changed = false;
+        for gap in ranges {
+            changed = true;
+            if start < gap.start {
+                parts.push((
+                    start,
+                    Some(gap.start - start),
+                    entry.2,
+                    entry.3.clone(),
+                    entry.4.clone(),
+                ));
+            }
+            start = start.max(gap.end);
+        }
+        if !changed {
+            return None;
+        }
+        if start < end {
+            parts.push((
+                start,
+                entry.1.map(|_| end - start),
+                entry.2,
+                entry.3.clone(),
+                entry.4.clone(),
+            ));
+        }
+        Some(parts)
     }
 
     /// Where the marker of `frame` starts, once it is recorded.
@@ -232,6 +293,15 @@ impl<'c> Naming<'c> {
 
     fn names(mut self) -> Vec<String> {
         self.spell_unit(None);
+        // All pieces of a split marker describe the same frame and receive the same number.
+        for (index, placement) in self.code.local_entry_placements.iter().enumerate() {
+            if let LocalEntryPlacement::FrameMarker(id) = placement {
+                let first = self.frame(*id).and_then(|frame| self.markers[frame]);
+                if let Some(first) = first.filter(|first| *first != index) {
+                    self.names[index] = self.names[first].clone();
+                }
+            }
+        }
         self.names
     }
 
