@@ -1868,7 +1868,12 @@ impl BodyLowering<'_> {
                     return bounds.iter().all(|&bound| !names(bound, name));
                 }
                 bounds.iter().all(|&bound| {
-                    let bound = crate::types::ty_subst_keep_unbound(bound, &own);
+                    // A bound naming a peer formal declines: substituting it would replace that
+                    // peer with its carried bound and hide the dependency.
+                    if crate::types::ty_mentions_undeclared_param(bound, &[name]) {
+                        return false;
+                    }
+                    let bound = crate::types::ty_subst(bound, &own);
                     !bound.mentions_ty_param()
                         && self
                             .linker
