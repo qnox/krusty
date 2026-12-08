@@ -116,21 +116,18 @@ impl CodeBuilder {
     }
 
     /// A transfer's cleanup is outside every inline frame it left before running that cleanup.
-    pub fn exclude_inline_local_range(&mut self, frames: Range<usize>, bytes: Range<usize>) {
+    pub fn exclude_inline_local_range(&mut self, frame: u64, bytes: Range<usize>) {
         let (Ok(start), Ok(end)) = (u16::try_from(bytes.start), u16::try_from(bytes.end)) else {
             return;
         };
         if start >= end {
             return;
         }
-        let scopes = &mut self.inline_scopes;
-        for frame in &scopes.numbered[frames] {
-            scopes
-                .finalizer_ranges
-                .entry(frame.id)
-                .or_default()
-                .push(start..end);
-        }
+        self.inline_scopes
+            .finalizer_ranges
+            .entry(frame)
+            .or_default()
+            .push(start..end);
     }
 
     pub(super) fn split_inline_local(

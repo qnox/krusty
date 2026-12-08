@@ -10,14 +10,14 @@ use super::{emit_return, load, slot_words, store, Emitter};
 /// The parts of an abrupt transfer that follow frames it has already left.
 pub(super) struct FinalizerTransfer {
     pub(super) survives: bool,
-    cuts: Vec<(std::ops::Range<usize>, usize)>,
+    cuts: Vec<(u64, usize)>,
 }
 
 impl FinalizerTransfer {
     pub(super) fn finish(self, code: &mut CodeBuilder) {
         let end = code.bytes.len();
-        for (frames, start) in self.cuts {
-            code.exclude_inline_local_range(frames, start..end);
+        for (frame, start) in self.cuts {
+            code.exclude_inline_local_range(frame, start..end);
         }
     }
 }
@@ -43,7 +43,7 @@ impl Emitter<'_> {
     fn emit_finalizer_chain(
         &mut self,
         floor: usize,
-        cuts: &mut Vec<(std::ops::Range<usize>, usize)>,
+        cuts: &mut Vec<(u64, usize)>,
         code: &mut CodeBuilder,
     ) -> bool {
         if self.return_finalizers.len() <= floor {
@@ -57,11 +57,16 @@ impl Emitter<'_> {
         // every region nested in it that the transfer has left. Close their open segments ahead of
         // it; the caller reopens once the whole transfer is emitted.
         self.close_left_regions(finalizer, code);
-        let caller_frames =
-            self.finalizer_inline_frames(finalizer)..code.inline_scope_frames().len();
-        if !caller_frames.is_empty() {
-            cuts.push((caller_frames, code.bytes.len()));
-        }
+        let first_body_frame = self.finalizer_first_body_frame(finalizer);
+        let start = code.bytes.len();
+        cuts.extend(
+            self.open_locals
+                .iter()
+                .filter(|local| local.opens_inline_frame)
+                .filter_map(|local| local.inline_frame)
+                .filter(|&frame| frame >= first_body_frame)
+                .map(|frame| (frame, start)),
+        );
         self.emit_finalizer_copy(finalizer, code);
         let survives = if self.discarding_diverges(finalizer) {
             // kotlinc still inlines the outer finalizers behind a diverging one, as dead code its

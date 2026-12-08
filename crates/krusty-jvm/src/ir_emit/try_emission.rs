@@ -43,8 +43,8 @@ pub(super) struct ProtectedRegion {
     /// identity, never by nesting depth, so a `return` closes the region of the finalizer it is
     /// actually running.
     finalizer: Option<u32>,
-    /// Inline frames that started before the protected body also enclose the finalizer.
-    inline_frames: usize,
+    /// Frames opened at or after this identity are inside the protected body.
+    first_body_frame: u64,
     /// Segments closed so far.
     segments: Vec<(Label, Label)>,
     /// Start of the segment currently open, if one is.
@@ -62,9 +62,9 @@ impl Emitter<'_> {
             .expect("an active finalizer owns a protected region")
     }
 
-    pub(super) fn finalizer_inline_frames(&mut self, finalizer: u32) -> usize {
+    pub(super) fn finalizer_first_body_frame(&mut self, finalizer: u32) -> u64 {
         let index = self.finally_region(finalizer);
-        self.protected_regions[index].inline_frames
+        self.protected_regions[index].first_body_frame
     }
 
     /// Start a protected segment in region `index` at the current offset, unless one is open.
@@ -306,7 +306,7 @@ impl Emitter<'_> {
         };
         self.protected_regions.push(ProtectedRegion {
             finalizer: finally,
-            inline_frames: code.inline_scope_frames().len(),
+            first_body_frame: self.next_inline_frame_identity,
             segments: Vec::new(),
             open: Some(start),
         });

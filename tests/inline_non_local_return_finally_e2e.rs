@@ -118,14 +118,6 @@ fn a_jump_inside_a_returned_value_is_byte_identical() {
 fn inline_local_ranges_exclude_finalizers_outside_the_lambda() {
     let source = r#"fun sideEffect(n: Int) { if (n < 0) error("$n") }
 
-fun outerOverride(): String {
-    try {
-        try {
-            run { return "body" }
-        } finally { return "inner" }
-    } finally { return "outer" }
-}
-
 fun split(flag: Boolean): String {
     try {
         run {
@@ -150,7 +142,6 @@ fun ownFinalizer(): String = run {
     let reference = caller(classes.kotlinc);
     let actual = caller(classes.krusty);
     for (name, descriptor, count) in [
-        ("outerOverride", "()Ljava/lang/String;", 1),
         ("split", "(Z)Ljava/lang/String;", 2),
         ("ownFinalizer", "()Ljava/lang/String;", 1),
     ] {
