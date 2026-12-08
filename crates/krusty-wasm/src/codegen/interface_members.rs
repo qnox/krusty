@@ -33,10 +33,10 @@ use krusty::ir::{ClassId, IrFile, IrLocalPropertyLayout};
 use krusty::types::{SemanticCallRole, Ty};
 
 use super::super::boxes::BoxForm;
-use super::super::encode::{BlockType, Code, Function, Module, ValType};
+use super::super::encode::{BlockType, Code, Function, HeapType, Module, ValType};
 use super::super::interface_dispatch::{ClassRef, InterfaceDispatch, MemberRef};
 use super::super::objects::REFERENCE;
-use super::super::runtime::Runtime;
+use super::super::runtime::{Runtime, EQZ32};
 use super::callable_registry::CallableRegistry;
 use super::classes::{accessor_function, field_carrier, Accessor, FileClasses};
 use super::laid_out_classes::{
@@ -733,7 +733,7 @@ impl FileRecorder<'_, '_, '_> {
         adapters: SignatureAdapters,
         (function, carried): Placed,
     ) -> Result<Placed, Unsupported> {
-        if signature == carried && !adapters.guards_null() {
+        if signature == carried && !adapters.guards_null() && !adapters.casts_any() {
             return Ok((function, carried));
         }
         let class = self.recording.ir.classes[self.id as usize].fq_name();
@@ -756,6 +756,29 @@ impl FileRecorder<'_, '_, '_> {
                 code.ref_is_null().if_(BlockType::Empty);
                 emit_rejection(&mut code, rejected, &signature.1).ok_or_else(unadapted)?;
                 code.end();
+                code.local_get(local as u32);
+            }
+            // A reference of another type than the override's parameter is the
+            // `ClassCastException` kotlinc's bridge throws, however both sides carry it; a `null`
+            // keeps the conversion's own answer.
+            if let (Some(Some(structure)), None) =
+                (adapters.class_casts.get(local).copied(), adapters.rejection)
+            {
+                code.ref_test(true, HeapType::Concrete(structure))
+                    .op(EQZ32)
+                    .if_(BlockType::Empty);
+                let failure = self.program.runtime.exception_class(
+                    self.program.module,
+                    self.recording.classifiers,
+                    krusty::libraries::RuntimeExceptionKind::ClassCast.classifier(),
+                )?;
+                self.program.runtime.exceptions.construct_class(
+                    &mut code,
+                    failure,
+                    None,
+                    self.program.runtime.string,
+                )?;
+                code.throw(self.program.runtime.exceptions.tag).end();
                 code.local_get(local as u32);
             }
             if wide == narrow {
@@ -1171,7 +1194,7 @@ impl FileRecorder<'_, '_, '_> {
                         if collection.has_special_bridge(&edge.name)
                 )
             });
-        let adapters = self.adapters_for_placed(
+        let mut adapters = self.adapters_for_placed(
             declaration,
             (&implemented_parameters, implemented_result),
             &declared,
@@ -1179,6 +1202,28 @@ impl FileRecorder<'_, '_, '_> {
             &placed,
             special_bridge,
         )?;
+        if let Some(function) = edge.implementation_function.or_else(|| {
+            implementation
+                .and_then(|callable| ir.checked_callable_functions.get(&callable).copied())
+        }) {
+            for (index, (&declared, &implementation)) in edge
+                .declared_parameters
+                .iter()
+                .zip(&edge.implementation_parameters)
+                .enumerate()
+            {
+                // A class this file lays out is tested by its structure. Every other checked
+                // type keeps the conversion's own cast.
+                let structure = ir
+                    .override_bridge_check(function, declared, implementation)
+                    .and_then(|tested| tested.nominal_classifier())
+                    .and_then(|name| ir.class_id_by_name(name))
+                    .and_then(|class| self.classes.forms[class as usize].structure);
+                if let Some(cast) = adapters.class_casts.get_mut(index + 1) {
+                    *cast = structure;
+                }
+            }
+        }
         Ok(Some(Carried {
             placed,
             slot,

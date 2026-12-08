@@ -43,6 +43,11 @@ pub(super) struct SignatureAdapters {
     /// Indexed like `parameters`: whether the override's type excludes `null`, which the bridge
     /// then rejects as well.
     pub(super) rejects_null: Vec<bool>,
+    /// Indexed like `parameters`: the structure of the class the override takes where its
+    /// parameter erases differently from the member's, so the bridge throws
+    /// `ClassCastException` for an argument of another type, as kotlinc's bridge casts it,
+    /// instead of trapping on the narrowing cast.
+    pub(super) class_casts: Vec<Option<u32>>,
 }
 
 /// The neutral answer of a collection special bridge.
@@ -68,6 +73,10 @@ impl SignatureAdapters {
         self.rejection.is_some() && self.rejects_null.iter().any(|&rejects| rejects)
     }
 
+    pub(super) fn casts_any(&self) -> bool {
+        self.class_casts.iter().any(Option::is_some)
+    }
+
     pub(super) fn none(parameter_count: usize) -> Self {
         Self {
             parameters: vec![None; parameter_count],
@@ -75,6 +84,7 @@ impl SignatureAdapters {
             rejection: None,
             diverges: false,
             rejects_null: vec![false; parameter_count],
+            class_casts: vec![None; parameter_count],
         }
     }
 }
