@@ -439,7 +439,6 @@ compiler/testData/diagnostics/tests/inference/constraints/constraintFromVariantT
 compiler/testData/diagnostics/tests/inference/emptyIntersectionTypes/kt52393.kt
 compiler/testData/diagnostics/tests/inference/emptyIntersectionTypes/kt52431.kt
 compiler/testData/diagnostics/tests/inference/equals.kt
-compiler/testData/diagnostics/tests/inference/errorsOnImplicitInvokeInSimpleCall.kt
 compiler/testData/diagnostics/tests/inference/expectedTypeFromCast.kt
 compiler/testData/diagnostics/tests/inference/flexibleTypeAtRightSideOfElvis.kt
 compiler/testData/diagnostics/tests/inference/genericWithUnmatchedNullabilityDelegate.kt
@@ -580,10 +579,7 @@ compiler/testData/diagnostics/tests/j+k/properties/syntheticPropertyThroughJava.
 compiler/testData/diagnostics/tests/j+k/properties/val.kt
 compiler/testData/diagnostics/tests/j+k/sam/conversionForDerivedGenericClass.kt
 compiler/testData/diagnostics/tests/j+k/throwableInference/basicThrowableComputableFeatureDisabled.kt
-compiler/testData/diagnostics/tests/j+k/throwableInference/kotlinDeclarationNotAffected.kt
-compiler/testData/diagnostics/tests/j+k/throwableInference/multipleThrowableTypeParams.kt
 compiler/testData/diagnostics/tests/j+k/throwableInference/throwableTypeParamUsedInValueParam.kt
-compiler/testData/diagnostics/tests/j+k/throwableInference/throwableTypeVariableOnlyInThrows.kt
 compiler/testData/diagnostics/tests/java8Overrides/abstractBaseClassMemberNotImplemented.kt
 compiler/testData/diagnostics/tests/java8Overrides/abstractFakeOverrideSuperCall.kt
 compiler/testData/diagnostics/tests/java8Overrides/abstractVsAbstract.kt
@@ -673,11 +669,9 @@ compiler/testData/diagnostics/tests/modifiers/NoLocalVisibility.kt
 compiler/testData/diagnostics/tests/modifiers/const/binaryLogic.kt
 compiler/testData/diagnostics/tests/modifiers/const/complexBooleanInStringConcat.kt
 compiler/testData/diagnostics/tests/modifiers/const/constInteraction.kt
-compiler/testData/diagnostics/tests/modifiers/const/constValGetWrongConstVal.kt
 compiler/testData/diagnostics/tests/modifiers/const/enumConstName.kt
 compiler/testData/diagnostics/tests/modifiers/const/enumJavaName_after.kt
 compiler/testData/diagnostics/tests/modifiers/const/fromJavaWithNonConstInitializer.kt
-compiler/testData/diagnostics/tests/modifiers/const/ifConstVal.kt
 compiler/testData/diagnostics/tests/modifiers/const/kotlinJavaCycle.kt
 compiler/testData/diagnostics/tests/modifiers/const/rangeToAndUntil.kt
 compiler/testData/diagnostics/tests/modifiers/const/stringConcatenation.kt

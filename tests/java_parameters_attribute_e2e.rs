@@ -808,3 +808,12 @@ fn java_parameters_names_a_companion_property_bridge_parameter() {
         &["demo/I", "demo/C"],
     );
 }
+
+#[test]
+fn java_parameters_skips_a_reified_inline_declaration() {
+    assert_byte_parity(
+        "ReifiedParameter",
+        "private inline fun <reified T> keep(value: T): T = value\n",
+        &["ReifiedParameterKt"],
+    );
+}

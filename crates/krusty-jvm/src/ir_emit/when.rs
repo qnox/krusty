@@ -110,6 +110,7 @@ impl Emitter<'_> {
         expression: u32,
         (guard, null_result, selector): (u32, u32, u32),
         emission: Emission,
+        selector_to_unit: bool,
         code: &mut CodeBuilder,
     ) {
         let exit = self.safe_call_null_exits.remove(&expression);
@@ -119,7 +120,8 @@ impl Emitter<'_> {
         let always_null = self.emit_cond_branch(guard, null_path, true, code);
         let emit_arm =
             |emitter: &mut Self, arm: u32, after_diverging: bool, code: &mut CodeBuilder| {
-                if emission.is_stmt {
+                let materializes_unit = selector_to_unit && arm == selector;
+                if emission.is_stmt || materializes_unit {
                     // A discarded value is never materialized: its implicit conversion (boxing into the
                     // safe call's nullable result) is not written, and a discarded constant is nothing
                     // at all, not a push and a `pop`.
@@ -146,7 +148,14 @@ impl Emitter<'_> {
                         IrExpr::UnitInstance => {}
                         _ => emitter.emit(arm, code),
                     }
-                    emitter.discarding_diverges(arm)
+                    let diverges = emitter.discarding_diverges(arm);
+                    if materializes_unit && !diverges {
+                        let unit = emitter
+                            .cw
+                            .fieldref("kotlin/Unit", "INSTANCE", "Lkotlin/Unit;");
+                        code.getstatic(unit, 1);
+                    }
+                    diverges
                 } else {
                     emitter.emit_value(arm, code);
                     emitter.adapt_physical_operand_for(
@@ -197,42 +206,6 @@ impl Emitter<'_> {
 }
 
 impl Emitter<'_> {
-    /// kotlinc's `castForReified`: a `when` materializes each branch at its own type, and a branch
-    /// whose class already is that type still casts to it when the branch's type names a reified
-    /// type parameter (`PromisedValue.materializeAt`). A call that inlines the body specializes the
-    /// branch's own cast to the type argument, and the join still sees the erasure in every branch.
-    /// `StackValue.coerce` casts to no `Object`, and the redundant-cast pass keeps these casts only
-    /// in a method that still holds a reified-operation marker, as kotlinc's does.
-    fn cast_reified_branch(&mut self, branch: u32, result_ty: Ty, code: &mut CodeBuilder) {
-        if code.is_dead() || !result_ty.is_reference() {
-            return;
-        }
-        let reified = self
-            .ir
-            .logical_type(branch)
-            .is_some_and(|ty| crate::reified_operations::names_reified_type_parameter(self.ir, ty));
-        let class = krusty::jvm::names::instanceof_internal_name(result_ty);
-        let branch_class = krusty::jvm::names::instanceof_internal_name(self.uncoerced_ty(branch));
-        if reified && class != "java/lang/Object" && class == branch_class {
-            let class = self.cw.class_ref(&class);
-            code.checkcast(class);
-        }
-    }
-
-    /// The class `expression` leaves before the coercion from a generic call's erased result to
-    /// its substituted type, which kotlinc materializes as a branch's own `coerce`.
-    fn uncoerced_ty(&self, expression: u32) -> Ty {
-        match self.ir.expr(expression) {
-            IrExpr::TypeOp {
-                op: IrTypeOp::ImplicitCoercion,
-                arg,
-                ..
-            } => self.ir.physical_type(*arg),
-            _ => None,
-        }
-        .unwrap_or_else(|| self.value_ty(expression))
-    }
-
     pub(super) fn emit_when(
         &mut self,
         expression: u32,

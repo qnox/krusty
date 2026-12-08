@@ -80,23 +80,28 @@ impl Emitter<'_> {
                     let end = code.new_label();
                     let entry_height = code.stack_height().max(0) as u16;
                     let elvis = self.ir.elvis_safe_call_guards.contains(&expression);
-                    let value_ty = if elvis {
-                        Some(self.when_value_ty(expression))
-                    } else if self.lambda_body_scope.discards_unit_at(expression)
-                        && crate::line_numbers::realizes_inlined_call(
-                            self.ir,
-                            safe_call_selector_boundary(self.ir, *selector),
-                        )
-                    {
-                        None
+                    let (value_ty, selector_to_unit) = if elvis {
+                        (Some(self.when_value_ty(expression)), false)
                     } else {
-                        self.discarded_safe_call_scalar_wrapper(*selector)
+                        let scalar = self.discarded_safe_call_scalar_wrapper(*selector);
+                        let selector_to_unit = scalar.is_some()
+                            && self.lambda_body_scope.discards_unit_at(expression)
+                            && crate::line_numbers::realizes_inlined_call(
+                                self.ir,
+                                safe_call_selector_boundary(self.ir, *selector),
+                            );
+                        if selector_to_unit {
+                            (Some(Ty::obj("kotlin/Unit")), true)
+                        } else {
+                            (scalar, false)
+                        }
                     };
                     let result_ty = value_ty.unwrap_or(Ty::Unit);
                     self.emit_safe_call_guard(
                         expression,
                         (*guard, *null_result, *selector),
                         when::Emission::new(value_ty.is_none(), result_ty, entry_height, end, None),
+                        selector_to_unit,
                         code,
                     );
                     if value_ty.is_some() && !self.diverges(expression) {
@@ -154,6 +159,7 @@ impl Emitter<'_> {
             expression,
             (*guard, *null_result, *selector),
             emission,
+            false,
             code,
         );
         true

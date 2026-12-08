@@ -275,6 +275,93 @@ fn actual_annotation_typealiases_compare_their_declared_defaults() {
     }
 }
 
+#[test]
+fn actual_java_annotation_defaults_compare_the_class_of_nested_arrays() {
+    let common = "package p\nexpect annotation class Defaulted(val type: kotlin.reflect.KClass<*> = Array<Array<Array<Int>>>::class)\n@Defaulted fun useDefault() {}\n";
+    let platform = "package p\nactual typealias Defaulted = JavaDefaulted\n";
+    let java = "package p; public @interface JavaDefaulted { Class<?> type() default Integer[][][].class; }";
+    let compiled = compile_sources_with_java(
+        common,
+        platform,
+        Some(("JavaDefaulted.java", java)),
+        |first, second| {
+            let mut arguments = common_and_jvm(first, second);
+            arguments.extend([
+                "-nowarn".to_string(),
+                "-Xrender-internal-diagnostic-names".to_string(),
+            ]);
+            arguments
+        },
+    );
+    assert_eq!(compiled.kotlinc.0, 0, "{}", compiled.kotlinc.1);
+    assert_eq!(compiled.krusty, compiled.kotlinc);
+
+    let compiled = compile_classpath_annotation_default(common, platform, java);
+    assert_eq!(compiled.kotlinc.0, 0, "{}", compiled.kotlinc.1);
+    assert_eq!(compiled.krusty, compiled.kotlinc);
+}
+
+#[test]
+fn actual_java_annotation_defaults_keep_unsigned_class_tokens_distinct() {
+    let platform = "package p\nactual typealias Defaulted = JavaDefaulted\n";
+    for (kotlin_class, java_class) in [("UInt", "int"), ("UIntArray", "int[]")] {
+        let common = format!(
+            "package p\nexpect annotation class Defaulted(val type: kotlin.reflect.KClass<*> = {kotlin_class}::class)\n@Defaulted fun useDefault() {{}}\n"
+        );
+        let java = format!(
+            "package p; public @interface JavaDefaulted {{ Class<?> type() default {java_class}.class; }}"
+        );
+        let compiled = compile_classpath_annotation_default(&common, platform, &java);
+        let (reference_exit, reference_stderr, _) = &compiled.kotlinc;
+        assert_eq!(*reference_exit, 1, "{reference_stderr}");
+        assert_eq!(
+            common::compiler_errors(reference_stderr),
+            [common::CompilerError {
+                file: "Second.kt".to_string(),
+                line: 2,
+                column: 1,
+                message: "[ACTUAL_ANNOTATION_CONFLICTING_DEFAULT_ARGUMENT_VALUE] Parameter 'type' has conflicting values in 'expect' and 'actual' annotations.".to_string(),
+            }],
+        );
+        assert_eq!(compiled.krusty, compiled.kotlinc);
+    }
+}
+
+#[test]
+fn java_collection_annotation_defaults_keep_the_kotlin_classifier() {
+    let platform = "package p\nactual typealias Defaulted = JavaDefaulted\n";
+    let java = "package p; public @interface JavaDefaulted { Class<?> type() default java.util.List.class; }";
+    for (class, expected_exit) in [("MutableList", 0), ("List", 1)] {
+        let common = format!(
+            "package p\nexpect annotation class Defaulted(val type: kotlin.reflect.KClass<*> = {class}::class)\n@Defaulted fun useDefault() {{}}\n"
+        );
+        let compiled = compile_classpath_annotation_default(&common, platform, java);
+        assert_eq!(compiled.kotlinc.0, expected_exit, "{}", compiled.kotlinc.1);
+        assert_eq!(compiled.krusty, compiled.kotlinc);
+    }
+}
+
+fn compile_classpath_annotation_default(
+    common_source: &str,
+    platform_source: &str,
+    java_source: &str,
+) -> Compiled {
+    let (library, _) = common::javac_compile(
+        &[("JavaDefaulted.java".to_string(), java_source.to_string())],
+        &[],
+    )
+    .expect("javac compiles the Java annotation");
+    let arguments = common_and_jvm_over(library.to_string_lossy().into_owned());
+    compile_sources(common_source, platform_source, |first, second| {
+        let mut arguments = arguments(first, second);
+        arguments.extend([
+            "-nowarn".to_string(),
+            "-Xrender-internal-diagnostic-names".to_string(),
+        ]);
+        arguments
+    })
+}
+
 /// A common fragment the platform fragment refines compiles into the platform's output.
 #[test]
 fn a_refined_common_fragment_compiles_as_kotlinc_does() {
@@ -649,6 +736,43 @@ fn a_common_call_of_an_alias_target_member_is_kotlincs_unresolved_reference() {
     rejected_in_common(
         "package p\nexpect open class Lock()\nfun c(lock: Lock) { lock.lock() }\nfun d(lock: Lock) = lock.newCondition()\n",
         ALIASED_LOCK,
+    );
+}
+
+#[test]
+fn a_common_member_call_distinguishes_expects_with_the_same_actual_type() {
+    let common = "package p\nexpect class First\nexpect class Second\nexpect interface Contract { fun acceptToken(value: First): Int }\nfun rejected(contract: Contract, value: Second): Int = contract.acceptToken(value)\n";
+    let platform = "package p\nclass Shared\nactual typealias First = Shared\nactual typealias Second = Shared\nactual interface Contract { actual fun acceptToken(value: Shared): Int }\n";
+    let compiled = compile_sources(common, platform, |common, platform| {
+        let mut arguments = common_and_jvm(common, platform);
+        arguments.push("-Xrender-internal-diagnostic-names".into());
+        arguments
+    });
+    let (exit, diagnostics, _) = compiled.kotlinc;
+    assert_eq!(exit, 1, "{diagnostics}");
+    assert_eq!(
+        diagnostics.matches("[ARGUMENT_TYPE_MISMATCH]").count(),
+        1,
+        "{diagnostics}"
+    );
+    assert_eq!((compiled.krusty.0, compiled.krusty.1), (exit, diagnostics));
+}
+
+#[test]
+fn a_common_expect_supertype_remains_visible_through_platform_inheritance() {
+    let source = include_str!(
+        "box_regressions/multimodule/commonExpectSupertypeThroughPlatformInheritance.kt"
+    );
+    let modules =
+        krusty::conformance::split_modules(source).expect("the fixture declares its fragments");
+    let [common, platform] = modules.as_slice() else {
+        panic!("the fixture has one common and one platform fragment");
+    };
+    let compiled = compile_sources(&common.files[0].1, &platform.files[0].1, common_and_jvm);
+    assert_eq!(compiled.kotlinc.0, 0, "kotlinc: {}", compiled.kotlinc.1);
+    assert_eq!(
+        (compiled.krusty.0, &compiled.krusty.2),
+        (compiled.kotlinc.0, &compiled.kotlinc.2)
     );
 }
 

@@ -158,6 +158,14 @@ fn an_inherited_equality_bound_guards_the_overriding_body() {
 }
 
 #[test]
+fn a_generic_equality_bound_reads_its_parameter_as_a_star_projection() {
+    assert_ok(
+        "ProjectedEqualityBound",
+        include_str!("fixtures/ProjectedEqualityBound.kt"),
+    );
+}
+
+#[test]
 fn a_value_class_equality_bound_guards_only_the_type() {
     assert_ok("ValueClassBound", VALUE_CLASS);
 }

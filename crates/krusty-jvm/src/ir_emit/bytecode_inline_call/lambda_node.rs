@@ -921,8 +921,9 @@ impl Emitter<'_> {
         };
         // kotlinc closes the outermost scope at the end of the lambda's method, after its return:
         // the marker it declared first, then the body's own locals in declaration order, then the
-        // parameters. A nested block's locals closed earlier, where the block ended. A body that
-        // returns locally closed its own block where the returns join, holding its locals.
+        // parameters. Parameter destructuring puts the components after the marker and the body
+        // locals before it. Nested blocks close earlier, and a body that returns locally closes
+        // where the returns join.
         if self.record_locals {
             let end = u16::try_from(scratch.bytes.len())
                 .map_err(|_| "an inline lambda's code is too long")?;
@@ -935,17 +936,31 @@ impl Emitter<'_> {
                         (!class.is_empty()).then(|| format!("$i$a$-{callee}-{class}"))
                     })
                     .ok_or("a spliced lambda frame has no realized class provenance")?;
-            scratch.add_local_entry(
-                marker_start,
-                Some(end - marker_start),
-                args_size,
-                &marker,
-                "I",
-            );
-            record_body_locals(body_scope_locals, end, &mut scratch);
-            for local in body_locals {
-                let length = end.saturating_sub(local.start);
-                local.record(Some(length), &mut scratch);
+            let mut locals = body_scope_locals;
+            locals.extend(body_locals.into_iter().map(|mut local| {
+                local.explicit_end = None;
+                local
+            }));
+            let add_marker = |scratch: &mut CodeBuilder| {
+                scratch.add_local_entry(
+                    marker_start,
+                    Some(end - marker_start),
+                    args_size,
+                    &marker,
+                    "I",
+                );
+            };
+            let component = |local: &crate::ir_emit::block_scope::OpenLocal| {
+                local.destructured_parameter_component && local.inline_frame.is_none()
+            };
+            if crate::debug_local_names::destructures_parameter(self.ir, impl_fn) {
+                let (parameters, body) = locals.into_iter().partition(component);
+                record_body_locals(body, end, &mut scratch);
+                add_marker(&mut scratch);
+                record_body_locals(parameters, end, &mut scratch);
+            } else {
+                add_marker(&mut scratch);
+                record_body_locals(locals, end, &mut scratch);
             }
             let identities = self
                 .ir

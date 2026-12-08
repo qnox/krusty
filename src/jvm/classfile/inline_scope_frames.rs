@@ -259,7 +259,7 @@ impl<'c> Naming<'c> {
             .iter()
             .enumerate()
             .filter(move |(_, placement)| match placement {
-                LocalEntryPlacement::FrameLocal(owner)
+                LocalEntryPlacement::FrameLocal(owner, _)
                 | LocalEntryPlacement::FrameBeforeMarker(owner) => *owner == frame,
                 _ => false,
             })
@@ -402,7 +402,7 @@ impl<'c> Naming<'c> {
             }
             let inside = match placement {
                 LocalEntryPlacement::FrameMarker(owner)
-                | LocalEntryPlacement::FrameLocal(owner)
+                | LocalEntryPlacement::FrameLocal(owner, _)
                 | LocalEntryPlacement::FrameBeforeMarker(owner) => self.within(*owner, this.id),
                 LocalEntryPlacement::Plain => {
                     let at = self.code.local_entries[entry].0;
