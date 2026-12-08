@@ -143,7 +143,10 @@ impl BodyFirChecker<'_> {
         };
         Ok(FirExprKind::Call(FirCall {
             target: FirCallTarget::Intrinsic {
-                operation: FirIntrinsic::PrimitiveCompare { operand },
+                operation: FirIntrinsic::PrimitiveCompare {
+                    operand,
+                    direct_relational: !selected.actualized_expect_member,
+                },
                 receiver: Some(operand),
                 parameters: vec![operand].into_boxed_slice(),
                 result,
@@ -290,10 +293,11 @@ impl BodyFirChecker<'_> {
         else {
             return false;
         };
-        matches!(
-            Self::primitive_compare_operand(selected),
-            Some(Ty::Float | Ty::Double)
-        )
+        !selected.actualized_expect_member
+            && matches!(
+                Self::primitive_compare_operand(selected),
+                Some(Ty::Float | Ty::Double)
+            )
     }
 
     pub(super) fn qualified_call(
