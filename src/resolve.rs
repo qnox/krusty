@@ -31029,20 +31029,6 @@ impl<'a> Checker<'a> {
         })
     }
 
-    fn equality_bound_narrowing(
-        &self,
-        scope: &CheckerScope<'_>,
-        receiver: ExprId,
-        operand: ExprId,
-    ) -> Option<(NarrowPath, Ty)> {
-        let receiver_ty = *self.expr_types.get(receiver.0 as usize)?;
-        let bound = self.equality_bound_type(self.equality_bound_for_receiver(receiver_ty)?);
-        let path = self.expr_access_path(operand)?;
-        let declared = self.stable_path_ty(scope, &path, self.span(operand))?;
-        self.receiver_is_assignable(bound, declared)
-            .then_some((path, bound))
-    }
-
     /// The flow narrowings a condition establishes for the branch where it holds (`for_else` =
     /// the FALSE branch): `x != null`, `x is T`, and their safe-call/property-path forms. Each
     /// entry is a stable [`NarrowPath`] and the type it is proven to have. A proof declined only
@@ -31094,7 +31080,7 @@ impl<'a> Checker<'a> {
                     // When equality is known to hold, the compiler-known bound of the `equals`
                     // selected for the left operand proves the right operand has that classifier.
                     // The right operand's own `equals` is never selected, so it narrows nothing.
-                    if let Some(narrowing) = self.equality_bound_narrowing(scope, lhs, rhs) {
+                    if let Some(narrowing) = self.equality_bound_narrowing(scope, lhs, rhs, false) {
                         out.push(narrowing);
                     }
                 }
@@ -31103,12 +31089,12 @@ impl<'a> Checker<'a> {
         }
         if !for_else {
             if let Expr::Call { callee, args } = self.file.expr(cond) {
-                if let (Expr::Member { receiver, name }, [operand]) =
+                if let (Expr::Member { receiver, .. }, [operand]) =
                     (self.file.expr(*callee), args.as_slice())
                 {
-                    if name == "equals" {
+                    if self.is_checked_equality_call(cond) {
                         if let Some(narrowing) =
-                            self.equality_bound_narrowing(scope, *receiver, *operand)
+                            self.equality_bound_narrowing(scope, *receiver, *operand, true)
                         {
                             out.push(narrowing);
                         }

@@ -1,5 +1,6 @@
 //! Diagnostics for equality operands with a declared equality bound.
 
+use super::super::{NarrowPath, ResolvedCall};
 use super::{Checker, CheckerScope, ExprId, Span, Ty};
 use crate::assignable::{is_subtype, TyCtx};
 use crate::diag::names;
@@ -205,6 +206,65 @@ impl Checker<'_> {
                 right: right_bound,
             },
         )
+    }
+
+    /// Test the declaration selected for this call. The stable override relation carries the
+    /// same proof when an intersection dispatch view did not retain the inherited semantic role.
+    pub(in crate::resolve) fn is_checked_equality_call(&self, expression: ExprId) -> bool {
+        let Some(ResolvedCall::Member(selected)) = self.resolved_calls.get(&expression) else {
+            return false;
+        };
+        selected.member.semantic_role == Some(crate::types::SemanticCallRole::KotlinAnyEquals)
+            || selected
+                .member
+                .stable_declaration
+                .and_then(|declaration| self.selected_any_equals_override(declaration))
+                .is_some()
+    }
+
+    pub(in crate::resolve) fn equality_bound_narrowing(
+        &self,
+        scope: &CheckerScope<'_>,
+        receiver: ExprId,
+        operand: ExprId,
+        direct_call: bool,
+    ) -> Option<(NarrowPath, Ty)> {
+        let checked_ty = *self.expr_types.get(receiver.0 as usize)?;
+        let receiver_ty = if direct_call {
+            self.receiver_intersection_view(scope, receiver)
+                .unwrap_or(checked_ty)
+        } else {
+            checked_ty
+        };
+        let bound = self.equality_bound_for_flow(scope, receiver_ty)?;
+        let path = self.expr_access_path(operand)?;
+        let declared = self.stable_path_ty(scope, &path, self.span(operand))?;
+        let bound = if !direct_call && declared.upper_bound_admits_null() {
+            bound
+        } else {
+            bound.non_null()
+        };
+        self.receiver_is_assignable(bound, declared)
+            .then_some((path, bound))
+    }
+
+    /// The bound proved by equality also applies when the receiver's type has several conjuncts.
+    /// A nullable receiver can compare equal to null without dispatching to `equals`.
+    pub(in crate::resolve) fn equality_bound_for_flow(
+        &self,
+        scope: &CheckerScope<'_>,
+        receiver: Ty,
+    ) -> Option<Ty> {
+        if !self.file.language.strict_equality {
+            return None;
+        }
+        let head = self.equality_comparison_head(scope, receiver, &mut HashSet::default());
+        let bound = self.comparison_bound(receiver, head)?;
+        Some(if receiver.upper_bound_admits_null() {
+            Ty::nullable(bound)
+        } else {
+            bound
+        })
     }
 
     fn comparison_bound(&self, receiver: Ty, head: Ty) -> Option<Ty> {
