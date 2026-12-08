@@ -209,9 +209,8 @@ fn publish_parameters(ir: &mut IrFile, implementation: FunId, reference: &IrCall
         );
     }
     ir.functions[implementation as usize].param_checks = checks;
-    ir.fn_params
-        .insert(implementation, FnParamInfo::identities(parameters));
+    ir.facts_mut(implementation).params = Some(FnParamInfo::identities(parameters));
     ir.lambda_own_params_from
         .insert(implementation, captured as u32);
-    ir.fn_debug_locals.insert(implementation);
+    ir.facts_mut(implementation).debug_locals = true;
 }

@@ -10,7 +10,7 @@
 //! the interface's class table, so the object is built the same way whichever file of the module
 //! declares the interface.
 
-use crate::fir::CallableId;
+use crate::fir::{CallableId, PropertyId};
 use crate::fx_hash::HashSet;
 use crate::ir::{IrFile, IrSamMethod, IrSamTarget};
 use crate::types::TypeName;
@@ -33,6 +33,9 @@ pub enum LambdaEntry {
     /// A default body another file of the module declares, which that file defines under the
     /// member's module symbol.
     ModuleFunction(CallableId),
+    /// A property accessor default another file of the module declares, which that file defines
+    /// under the accessor's module symbol.
+    ModuleAccessor { property: PropertyId, setter: bool },
 }
 
 /// An object a lambda becomes.
@@ -146,6 +149,9 @@ pub fn lambda_object(
                 }
                 InterfaceEntry::Slot(slot) => LambdaEntry::Body(slot),
                 InterfaceEntry::ModuleFunction(callable) => LambdaEntry::ModuleFunction(callable),
+                InterfaceEntry::ModuleAccessor { property, setter } => {
+                    LambdaEntry::ModuleAccessor { property, setter }
+                }
                 InterfaceEntry::Inherited => {
                     unreachable!("an interface's own table inherits no class's")
                 }

@@ -221,8 +221,7 @@ pub(super) fn realize_own_get(
             )
         })
         .collect();
-    ir.fn_params
-        .insert(adapter, krusty::ir::FnParamInfo::identities(identities));
+    ir.facts_mut(adapter).params = Some(krusty::ir::FnParamInfo::identities(identities));
     let owners = ir
         .classes
         .iter()
@@ -248,7 +247,7 @@ pub(super) fn realize_own_get(
     ir.synthetic_methods.remove(&adapter);
     ir.class_static_local_functions.remove(&adapter);
     ir.lambda_own_params_from.remove(&adapter);
-    ir.fn_debug_locals.insert(adapter);
+    ir.facts_mut(adapter).debug_locals = true;
     // kotlinc writes no nullability annotations on a reference carrier's `get`.
     ir.jvm_nullability_unannotated_methods.insert(adapter);
     let carrier = &mut ir.classes[class as usize];

@@ -28,6 +28,8 @@ pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
         });
     file.language.references_to_synthetic_java_properties =
         features.has("ReferencesToSyntheticJavaProperties");
+    file.language.prohibit_typealias_callable_imports =
+        features.has("ProhibitTypealiasAsCallableQualifierInImport");
     file.language.proper_field_access_behind_kotlin_property =
         features.has("ProperFieldAccessGenerationForFieldAccessShadowedByKotlinProperty");
     file.language
@@ -87,6 +89,9 @@ pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
         features.language_version() < crate::language_version::LanguageVersion::V2_4;
     file.language.unsupported_full_value_classes =
         crate::diag::unsupported_feature(features, "FullValueClasses");
+    file.language
+        .expect_value_classes_without_primary_constructor =
+        features.has("AllowExpectValueClassesWithNoPrimaryConstructor");
     file.language.explicit_inline_value_classes = features.has("ExplicitInlineValueClassesSyntax");
     file.language.smart_cast_value_class_components =
         features.has("AllowSmartCastsOnValueClassUnderlyingProperties");
@@ -140,7 +145,7 @@ pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
             .is_some();
     file.language.companion_extensions =
         features.has("CompanionExtensions") || features.has("CompanionBlocksAndExtensions");
-    file.language.interface_companion_block_members_are_static =
+    file.language.companion_blocks_use_static_members =
         features.table().get("CompanionBlocks").is_some();
     file.language
         .forbid_upper_bounds_violation_on_type_operator_and_parameter_bounds =

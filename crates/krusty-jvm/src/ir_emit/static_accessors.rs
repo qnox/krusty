@@ -186,8 +186,9 @@ pub(super) fn emission_contexts(
             .collect::<Vec<_>>();
         for fid in &class.methods {
             if let Some(defaults) = ir
-                .fn_params
-                .get(fid)
+                .facts(*fid)
+                .params
+                .as_ref()
                 .and_then(|parameters| parameters.defaults.as_ref())
             {
                 roots.extend(defaults.iter().flatten().copied());
@@ -392,8 +393,9 @@ fn default_expression_roots(
     ir: &IrFile,
     function: u32,
 ) -> impl Iterator<Item = krusty::ir::ExprId> + '_ {
-    ir.fn_params
-        .get(&function)
+    ir.facts(function)
+        .params
+        .as_ref()
         .and_then(|parameters| parameters.defaults.as_ref())
         .into_iter()
         .flat_map(|defaults| defaults.iter().flatten().copied())

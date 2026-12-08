@@ -20,13 +20,14 @@ use super::super::function_lowering::FunctionHeader;
 use super::super::ir_builtins::IrBuiltinOperators;
 use super::super::same_library_class::LocalMemberFields;
 
-impl BodyLowering<'_> {
+impl<'a> BodyLowering<'a> {
     /// The function's body. Checked FIR lowering lowers a block body as the source block, typed
     /// by its checked type, inside the callable's own block; both are the callable's scope. A
     /// function whose result is not `Unit` must not reach the end of its body: the body is typed
     /// `Nothing`, or leaves the function on every path as the checker's missing-return check reads
     /// it ([`Self::statements_terminate`]). One that can reach its end declines.
-    pub(in super::super) fn body(mut self, statements: &[KlibIrStatement]) -> Lowered<ExprId> {
+    pub(in super::super) fn body(mut self, statements: &'a [KlibIrStatement]) -> Lowered<ExprId> {
+        self.capturing_nested_reads_of(statements);
         let source = self.block(statements)?;
         if self.header.result() != Ty::Unit
             && self.lowered_type(source) != Ty::Nothing
@@ -120,8 +121,9 @@ pub(in super::super) fn publish_parameter_defaults(
     if let Some(defaults) =
         lower_parameter_defaults_reading(arena, function, header, builtins, ir, linker, fields)?
     {
-        ir.fn_params
-            .get_mut(&function.function)
+        ir.facts_mut(function.function)
+            .params
+            .as_mut()
             .expect("a declared function publishes its parameters")
             .defaults = Some(defaults);
     }

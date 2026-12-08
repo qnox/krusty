@@ -7,6 +7,18 @@ use crate::fx_hash::{HashMap, HashSet};
 use super::expression_copy::InheritedFacts;
 use super::{ExprId, IrExpr, IrFile, IrTypeOp};
 
+/// A line of an external inline declaration's own body, attributed at a lowered expression: the
+/// dependency's source file and the path its lines map under, the line there, and the call-site
+/// line the expansion answers to. A target maps it through the class's source map (the JVM
+/// records a JSR-045 range) rather than writing the raw number.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IrExternalFrameLine {
+    pub file: Box<str>,
+    pub path: Box<str>,
+    pub line: u32,
+    pub call_line: u32,
+}
+
 /// Where the `return` a `Unit` body is completed with takes its source line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum UnitBodyExit {

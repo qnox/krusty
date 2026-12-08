@@ -8,7 +8,7 @@ use crate::ast::{BinOp, ClassDecl, ClassInit, Expr, ExprId, File, FunBody, Stmt,
 use crate::types::Ty;
 
 use super::scope::{Ns, PathRoot, ScopeKind};
-use super::{local_class_capture_expressions, Checker, CheckerScope, ExprLowering};
+use super::{local_class_capture_expressions, Checker, CheckerScope};
 
 /// Resolve a loop's writes to the exact bindings visible at its entry. Definite replacements are
 /// separate from compound assignments: Kotlin retains saved Boolean implications across both the
@@ -589,15 +589,8 @@ impl Checker<'_> {
         nullable: bool,
     ) -> Ty {
         let target = self.cast_target_with_operand_arguments(operand_ty, target);
-        let erased = self.runtime_cast_erasure(scope, target, nullable);
         let trusts_smart_cast = self.trusts_while_break_cast(scope, operand, target, nullable);
-        self.expr_lowers.insert(
-            expr,
-            ExprLowering::RuntimeCast {
-                erased,
-                trusts_smart_cast,
-            },
-        );
+        self.plan_runtime_cast(scope, expr, operand_ty, target, nullable, trusts_smart_cast);
         target
     }
 

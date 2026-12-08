@@ -234,6 +234,7 @@ mod tests {
                 label: None,
                 form: IrLambdaForm::Literal,
                 explicit_suspend: false,
+                restricted_receiver: false,
                 class_provenance: None,
             },
         );

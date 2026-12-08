@@ -162,7 +162,7 @@ impl BodyLowering<'_> {
         let crate::fir::FirExprKind::ImplicitConversion { value, conversion } = &expr.kind else {
             return Ok(None);
         };
-        let crate::fir::FirConversionKind::SmartCast { to } = conversion.kind else {
+        let crate::fir::FirConversionKind::SmartCast { to, .. } = conversion.kind else {
             return Ok(None);
         };
         let target = target.non_null();

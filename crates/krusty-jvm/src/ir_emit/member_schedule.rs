@@ -49,8 +49,9 @@ pub(super) fn facade_source_ordered_members(
                 return ((order, 2), FacadeMember::Function(function));
             }
             let order = ir
-                .fn_source_order
-                .get(&function)
+                .facts(function)
+                .source_order
+                .as_ref()
                 .copied()
                 .unwrap_or(u32::MAX);
             // A property's `get<X>$delegate` follows both of its accessors.
@@ -164,8 +165,9 @@ pub(super) fn source_ordered_members<'a>(
     deferred_serialization_constructor: Option<u32>,
 ) -> Vec<SourceOrderedMember<'a>> {
     let function_order = |function: u32| {
-        ir.fn_source_order
-            .get(&function)
+        ir.facts(function)
+            .source_order
+            .as_ref()
             .copied()
             .unwrap_or(u32::MAX)
     };
@@ -403,7 +405,7 @@ const LIFTED_FUNCTION_KEY: (u32, u8) = (u32::MAX, 5);
 /// has generated its members (a serializable class's `write$Self` and deserialization constructor),
 /// so they follow every member without a source position, constructors included.
 fn lowered_after_generated_members(ir: &IrFile, function: u32) -> bool {
-    ir.lifted_functions.contains_key(&function) && !ir.fn_source_order.contains_key(&function)
+    ir.lifted_functions.contains_key(&function) && !ir.facts(function).source_order.is_some()
 }
 
 /// The schedule keys of a data class's members a compiler plugin declares and of its generated
@@ -427,7 +429,7 @@ fn plugin_and_structural_member_keys(
             IrDataClassMemberRole::Equals,
         ])
         .filter_map(|role| ir.data_class_member(owner, role))
-        .filter_map(|function| Some((function, *ir.fn_source_order.get(&function)?)))
+        .filter_map(|function| Some((function, *ir.facts(function).source_order.as_ref()?)))
         .collect();
     let Some(first) = structural.iter().map(|&(_, order)| order).min() else {
         return std::collections::HashMap::new();
@@ -654,7 +656,9 @@ fn declaring_member_order(ir: &IrFile, function: &u32) -> Option<u32> {
     let function_order = own_position(&site.path)
         .and_then(|position| ir.lifting_sequences.get(sequence)?.get(&position))
         .and_then(|entry| match entry.container? {
-            krusty::ir::IrEnclosure::Function(member) => ir.fn_source_order.get(&member).copied(),
+            krusty::ir::IrEnclosure::Function(member) => {
+                ir.facts(member).source_order.as_ref().copied()
+            }
             _ => None,
         });
     function_order.or_else(|| ir.lifting_sequence_source_order.get(sequence).copied())

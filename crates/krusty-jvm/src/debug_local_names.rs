@@ -15,6 +15,7 @@ pub(super) fn lambda_implementation_names(
     modes: crate::ir_emit::LambdaModes,
     specialized_suspend_classes: &crate::suspend::SpecializedLambdaClasses,
 ) -> Vec<(u32, String)> {
+    let lambda_classes = crate::ir_emit::LambdaClassLookup::Lowering(modes);
     ir.functions
         .iter()
         .enumerate()
@@ -26,14 +27,18 @@ pub(super) fn lambda_implementation_names(
             let specialization = ir.specialized_functions.get(&id)?;
             let origin = ir.lambda_origins.get(&id);
             let mut name = origin.map_or_else(|| function.name.clone(), lambda_implementation_name);
-            let ordinal =
-                crate::ir_emit::lambda_class_names::specialization_ordinal(ir, id, facade, modes)
-                    .expect("a specialized implementation retains its sibling position");
+            let ordinal = crate::ir_emit::lambda_class_names::specialization_ordinal(
+                ir,
+                id,
+                facade,
+                lambda_classes,
+            )
+            .expect("a specialized implementation retains its sibling position");
             let (_, caller) = crate::ir_emit::lambda_class_names::specialization_location(
                 ir,
                 specialization,
                 facade,
-                modes,
+                lambda_classes,
             )
             .expect("a specialized implementation retains its JVM caller location");
             name = format!("{name}${caller}${ordinal}");
@@ -370,6 +375,7 @@ mod tests {
                 label: None,
                 form: krusty::ir::IrLambdaForm::Literal,
                 explicit_suspend: false,
+                restricted_receiver: false,
                 class_provenance: None,
             },
         );
@@ -472,6 +478,7 @@ mod tests {
                 label: None,
                 form: krusty::ir::IrLambdaForm::Literal,
                 explicit_suspend: false,
+                restricted_receiver: false,
                 class_provenance: None,
             },
         );

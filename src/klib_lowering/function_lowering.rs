@@ -1295,9 +1295,8 @@ pub(super) fn declare_function(ir: &mut IrFile, header: &FunctionHeader) -> FunI
             .value_receiver
             .and_then(|receiver| receiver.kotlin_class_internal()),
     });
-    ir.fn_source_names.insert(function, header.name.clone());
-    ir.fn_params
-        .insert(function, FnParamInfo::identities(header.identities.clone()));
+    ir.facts_mut(function).source_name = Some(header.name.clone());
+    ir.facts_mut(function).params = Some(FnParamInfo::identities(header.identities.clone()));
     // A materialized dependency method, including an abstract slot, has the same
     // continuation-passing signature as a source declaration. Inline templates retain their
     // membership so the inliner identifies calls to them as suspension points.

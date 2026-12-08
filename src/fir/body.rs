@@ -728,6 +728,9 @@ pub struct FirCastPlan {
     /// The operand's smart cast to `T` is published by a kotlinc defect that does not check the
     /// cast again (`WhileBreakPublishesFalseEdge`), so `x as? T` answers `x` unchecked.
     pub trusts_smart_cast: bool,
+    /// The operand's type and `T` erase to one classifier, as for an `is` test: the cast changes
+    /// only type arguments or nullability.
+    pub same_erased_upper_bound: bool,
 }
 
 /// Resolver-finalized facts used only by runtime type tests. Casts and null assertions carry no

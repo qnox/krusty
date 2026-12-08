@@ -1593,9 +1593,11 @@ impl BodyFirChecker<'_> {
                         Some(ExprLowering::RuntimeCast {
                             erased,
                             trusts_smart_cast,
+                            same_erased_upper_bound,
                         }) => FirCastPlan {
                             erased: *erased,
                             trusts_smart_cast: *trusts_smart_cast,
+                            same_erased_upper_bound: *same_erased_upper_bound,
                         },
                         _ => FirCastPlan::default(),
                     };
@@ -1736,7 +1738,9 @@ impl BodyFirChecker<'_> {
                     else_branch,
                 } => self.conditional(expression, *cond, *then_branch, *else_branch)?,
                 Expr::Block { stmts, trailing } => self.block(expression, stmts, *trailing)?,
-                Expr::When { subject, arms } => self.when_expression(expression, *subject, arms)?,
+                Expr::When { subject, arms, .. } => {
+                    self.when_expression(expression, *subject, arms)?
+                }
                 Expr::Try {
                     body,
                     catches,

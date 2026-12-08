@@ -51,6 +51,7 @@ pub(super) use lists::realizes_dependency_getter;
 mod local_delegates;
 mod maps;
 mod module_abi;
+mod native_pointers;
 mod nominal_descriptors;
 mod object_entries;
 mod objects;
@@ -62,6 +63,7 @@ mod scope;
 mod statics;
 mod strings;
 mod type_checks;
+use type_checks::CastFacts;
 mod type_of;
 mod unsigned;
 
@@ -335,6 +337,7 @@ pub fn lower_file(
         imports: imported_functions::ImportedFunctions::new(imported_abis),
         data_imports: HashMap::default(),
         type_of_objects: HashMap::default(),
+        type_parameter_classifiers: HashMap::default(),
         static_classes: HashMap::default(),
         comdat_objects: Vec::new(),
         nominal_descriptors: HashMap::default(),
@@ -440,8 +443,7 @@ pub fn lower_file(
     } else {
         abi
     };
-    lowering.define_c_exports(file_init, &abi)?;
-    lowering.define_dependency_exports(file_init, dependency_exports)?;
+    lowering.define_abi_exports(file_init, &abi, dependency_exports)?;
     lowering.define_interface_identities()?;
 
     let records = lowering.laid_out_records()?;
@@ -576,7 +578,8 @@ struct FileLowering<'a> {
     /// Runtime data this file imports (the built-in type descriptors), by symbol.
     data_imports: HashMap<String, DataId>,
     /// The static `KType` object of each distinct type a `typeOf` in this file names.
-    type_of_objects: HashMap<Ty, DataId>,
+    type_of_objects: HashMap<(Ty, Option<krusty::types::TyParamName>), DataId>,
+    type_parameter_classifiers: HashMap<krusty::types::TyParamName, DataId>,
     /// The static `KClass` of each descriptor a `typeOf` classifier names.
     static_classes: HashMap<DataId, DataId>,
     /// The program-wide static objects this file emits, each the COMDAT group of its own section.
@@ -750,7 +753,7 @@ impl<'a> FileLowering<'a> {
                 .ir
                 .inline_only_fns
                 .contains(&(index as krusty::ir::FunId))
-                || function.body.is_none()
+                || (function.body.is_none() && !self.is_runtime_entry(index as krusty::ir::FunId))
             {
                 // Nothing to emit, and therefore nothing to DECLARE: an exported symbol that is
                 // never defined fails the object's own consistency check, not the link. Two shapes
@@ -993,8 +996,7 @@ impl<'a> FileLowering<'a> {
             return Ok(());
         };
         let Some(body) = function.body else {
-            // Declared as nothing above, so there is nothing to define either.
-            return Ok(());
+            return self.define_bodyless_entry(index, id);
         };
         // A `tailrec` Kotlin loops and the checked lowering does not still recurses, and this
         // generator emits an ordinary call for that recursion. The source wrote `tailrec` because
@@ -1992,6 +1994,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 arg,
                 type_operand,
                 erased,
+                same_erased_upper_bound,
                 klib,
                 ..
             } => {
@@ -2014,7 +2017,10 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                         op,
                         arg,
                         type_operand,
-                        erased,
+                        CastFacts {
+                            erased,
+                            same_erased_upper_bound,
+                        },
                         self.file.ir.declaration_result_coercions.contains(&id),
                         klib.native.function_interface,
                     )
@@ -2265,6 +2271,17 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     && self.is_array_size(*target) =>
             {
                 self.intrinsic(IrIntrinsic::ArraySize, *result, Some(*receiver), &[])
+            }
+            IrExpr::Checked(ref checked_op)
+                if let IrCheckedOperation::ExternalPropertyRead {
+                    target,
+                    receiver: Some(receiver),
+                    result,
+                    ..
+                } = &**checked_op
+                    && self.is_address_value_read(*target) =>
+            {
+                self.address_value_read(*receiver, *result)
             }
             IrExpr::Checked(ref checked_op)
                 if let IrCheckedOperation::ExternalPropertyRead {

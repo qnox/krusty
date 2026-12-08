@@ -341,8 +341,9 @@ fn class_stubs(
                     declaration.name.clone(),
                     parameter_descriptor(&declaration.params),
                 ),
-                ir.fn_source_order
-                    .get(&function)
+                ir.facts(function)
+                    .source_order
+                    .as_ref()
                     .copied()
                     .unwrap_or(u32::MAX),
             )

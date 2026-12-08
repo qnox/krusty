@@ -636,14 +636,13 @@ pub(super) fn lower_companion_properties(
                     dispatch_receiver: Some(ir.classes[candidate.companion as usize].fq_name),
                     param_checks: vec![],
                 });
-                ir.fn_source_names.insert(getter, getter_name);
+                ir.facts_mut(getter).source_name = Some(getter_name);
                 if accessor_annotations.getter.declares_annotations() {
                     ir.function_annotations
                         .insert(getter, accessor_annotations.getter.clone());
                 }
-                ir.fn_params
-                    .insert(getter, krusty::ir::FnParamInfo::identities(Vec::new()));
-                ir.fn_source_order.insert(getter, candidate.source_order);
+                ir.facts_mut(getter).params = Some(krusty::ir::FnParamInfo::identities(Vec::new()));
+                ir.facts_mut(getter).source_order = Some(candidate.source_order);
                 ir.set_method_visibility(getter, candidate.visibility);
                 getter
             });
@@ -695,22 +694,19 @@ pub(super) fn lower_companion_properties(
                         && !candidate.ty.is_ty_param())
                     .then_some(krusty::ir::IrParameterCheck::NonNull)],
                 });
-                ir.fn_source_names.insert(setter, setter_name.clone());
+                ir.facts_mut(setter).source_name = Some(setter_name.clone());
                 if accessor_annotations.setter.declares_annotations() {
                     ir.function_annotations
                         .insert(setter, accessor_annotations.setter.clone());
                 }
-                ir.fn_params.insert(
-                    setter,
-                    krusty::ir::FnParamInfo::identities(vec![
-                        krusty::ir::IrParameterIdentity::property_setter_value(),
-                    ]),
-                );
-                ir.fn_source_order.insert(setter, candidate.source_order);
+                ir.facts_mut(setter).params = Some(krusty::ir::FnParamInfo::identities(vec![
+                    krusty::ir::IrParameterIdentity::property_setter_value(),
+                ]));
+                ir.facts_mut(setter).source_order = Some(candidate.source_order);
                 ir.set_method_visibility(setter, candidate.setter_visibility);
                 // kotlinc writes the setter's `<set-?>` local with the setter, before the next
                 // member, so its table is recorded as the body is emitted.
-                ir.fn_debug_locals.insert(setter);
+                ir.facts_mut(setter).debug_locals = true;
                 setter
             });
             (getter, setter)
