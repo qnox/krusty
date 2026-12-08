@@ -206,7 +206,7 @@ impl Checker<'_> {
     /// The access path of `read` when it is a bare value read, or also a top-level property read
     /// when `top_level`.
     fn unnarrowed_read_path(&self, read: ExprId, top_level: bool) -> Option<NarrowPath> {
-        self.expr_access_path(read)
+        self.flow_read_path(read)
             .filter(|path| path.segments.is_empty())
             .filter(|path| match path.root {
                 PathRoot::Value(_) => true,
