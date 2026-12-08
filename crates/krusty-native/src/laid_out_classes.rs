@@ -205,6 +205,14 @@ impl LaidOutClasses {
         let mut names = HashMap::default();
         let mut ambiguous = krusty::fx_hash::HashSet::default();
         let mut pending = classifier_names.into_iter().collect::<Vec<_>>();
+        // The classes this file extends, as lowering realized them. An `expect` class's own
+        // supertypes are not the realized ones once it is actualized (a typealias to a subclass of
+        // what the `expect` declaration names), so the classifier graph alone can miss a base the
+        // file's classes are laid out from.
+        for class in &ir.classes {
+            pending.push(class.superclass);
+            pending.extend(class.interfaces.iter());
+        }
         let mut seen = krusty::fx_hash::HashSet::default();
         while let Some(name) = pending.pop() {
             if !seen.insert(name) {

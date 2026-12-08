@@ -133,6 +133,13 @@ pub(crate) struct ReplacedExpect {
     pub(crate) actual_source: u32,
 }
 
+/// The dependency callable an actual typealias supplies for one expect member.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct ActualizedAliasCallable {
+    pub(crate) external: crate::fir::ExternalCallableId,
+    pub(crate) receiver: crate::types::Ty,
+}
+
 /// A top-level `actual` that stands for an `expect` declared in another source.
 pub(crate) struct ExpectStandIn {
     pub(crate) actual: crate::fir::DeclarationId,
@@ -150,6 +157,8 @@ pub struct SourceFragments {
     /// declare the same `expect` in several fragments (`ExpectRefinement`).
     expect_sources: crate::fx_hash::HashMap<crate::fir::DeclarationId, Vec<u32>>,
     alias_sources: crate::fx_hash::HashMap<crate::types::TypeName, u32>,
+    actualized_alias_callables:
+        crate::fx_hash::HashMap<crate::fir::DeclarationId, ActualizedAliasCallable>,
     /// The identities an `expect` classifier shares with the `actual typealias` actualizing it.
     aliased_expects: crate::fx_hash::HashSet<crate::types::TypeName>,
     /// Complete checked declaration pairs, including declarations inside actualized classifiers.
@@ -177,10 +186,25 @@ impl SourceFragments {
             compiled_leaf_source,
             expect_sources: Default::default(),
             alias_sources: Default::default(),
+            actualized_alias_callables: Default::default(),
             aliased_expects: Default::default(),
             actualized_declarations: Default::default(),
             replaced_expects: Default::default(),
         }
+    }
+
+    pub(crate) fn publish_actualized_alias_callables(
+        &mut self,
+        callables: crate::fx_hash::HashMap<crate::fir::DeclarationId, ActualizedAliasCallable>,
+    ) {
+        self.actualized_alias_callables = callables;
+    }
+
+    pub(crate) fn actualized_alias_callable(
+        &self,
+        id: crate::fir::DeclarationId,
+    ) -> Option<ActualizedAliasCallable> {
+        self.actualized_alias_callables.get(&id).copied()
     }
 
     pub(crate) fn has_library_provider(&self, source: u32) -> bool {
