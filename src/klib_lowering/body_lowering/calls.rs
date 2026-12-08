@@ -1868,7 +1868,7 @@ impl BodyLowering<'_> {
                     return bounds.iter().all(|&bound| !names(bound, name));
                 }
                 bounds.iter().all(|&bound| {
-                    let bound = crate::types::ty_subst(bound, &own);
+                    let bound = crate::types::ty_subst_keep_unbound(bound, &own);
                     !bound.mentions_ty_param()
                         && self
                             .linker
