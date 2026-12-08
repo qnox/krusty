@@ -129,7 +129,7 @@ impl StableMemberIndex {
         }
 
         let mut constructors = HashMap::default();
-        for class in table.classes.values() {
+        for class in table.class_declarations() {
             if let Some(declaration) = class.primary_constructor_declaration {
                 constructors
                     .entry(declaration)

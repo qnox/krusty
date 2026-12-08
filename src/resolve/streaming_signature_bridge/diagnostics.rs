@@ -60,6 +60,20 @@ impl ProductionSignatureDiagnostic {
         }
     }
 
+    pub(super) fn required_named(
+        declaration: crate::fir::DeclarationId,
+        file: u32,
+        span: Span,
+        name: crate::diag::DiagnosticName,
+        message: &str,
+    ) -> Self {
+        Self {
+            name: Some(name),
+            unconditional: true,
+            ..Self::conditional(declaration, file, span, message.to_owned())
+        }
+    }
+
     /// The message as reported: an ambiguity names each candidate by its published result.
     fn reported_message(&self, published: &PublishedResults<'_>) -> String {
         let Some(named) = &self.named_candidates else {

@@ -46,6 +46,8 @@ pub(super) fn resolve_graph_parents(
 /// anonymous exposure counts written parents, while header publication needs the full hierarchy.
 pub(super) struct CanonicalParents {
     pub(super) superclass: Option<crate::fir::DeclaredSuperclass>,
+    /// Ordinal of a written superclass without a constructor call, among the source operands.
+    pub(super) listed_superclass: Option<usize>,
     pub(super) interfaces: Vec<Ty>,
     pub(super) source_supertypes: Vec<Ty>,
     pub(super) declared: Vec<Ty>,
@@ -169,15 +171,7 @@ pub(super) fn compact_classifier_parents(
         let owner = parent.non_null().kotlin_class_internal()?;
         semantics
             .table
-            .class_by_type_name(owner)
-            .map(ClassSig::is_interface)
-            .or_else(|| {
-                semantics
-                    .table
-                    .libraries
-                    .classifier(owner)
-                    .map(|classifier| classifier.is_interface())
-            })
+            .classifier_interface_in_source(owner, source)
     };
     let source_superclass = if explicit_base.is_some() {
         None
@@ -246,43 +240,34 @@ pub(super) fn compact_classifier_parents(
                 }
             })
     };
-    let superclass_slot =
-        crate::fir::superclass_slot(&headers.syntax, source_syntax, base, source_superclass)?;
-    let source_interfaces = resolved_source_supertypes
+    let (written_superclass, mut interfaces) = crate::fir::written_classifier_parents(
+        &headers.syntax,
+        source_syntax,
+        &resolved_source_supertypes,
+        base,
+        explicit_base,
+        source_superclass,
+        retained_parent,
+    )?;
+    let written = source_syntax
         .iter()
         .copied()
-        .enumerate()
-        .filter(|(ordinal, parent)| Some(*ordinal) != source_superclass && retained_parent(*parent))
-        .collect::<Vec<_>>();
-    let written_before = source_interfaces
-        .iter()
-        .filter(|(ordinal, _)| *ordinal < superclass_slot)
-        .count();
-    let written_superclass = explicit_base
-        .or_else(|| source_superclass.map(|ordinal| resolved_source_supertypes[ordinal]))
-        .filter(|parent| retained_parent(*parent));
-    let superclass = written_superclass
-        .map(|ty| crate::fir::DeclaredSuperclass::after(ty, written_before))
-        .or_else(|| {
-            let owner = classifier.super_internal?;
-            let implicit = semantic_type_with_classifier_captures(
-                semantics.table,
-                Ty::obj_args_name(owner, &classifier.super_type_args),
-            );
-            (!implicit.mentions_error()).then(|| crate::fir::DeclaredSuperclass::after(implicit, 0))
-        });
-
-    let mut declared = source_interfaces
-        .iter()
-        .map(|(_, parent)| *parent)
-        .collect::<Vec<_>>();
+        .zip(resolved_source_supertypes.iter().copied())
+        .chain(base.zip(explicit_base))
+        .filter(|&(_, parent)| retained_parent(parent));
+    check_function_supertype_kinds(semantics, scope, written);
+    let superclass = written_superclass.or_else(|| {
+        let owner = classifier.super_internal?;
+        let implicit = semantic_type_with_classifier_captures(
+            semantics.table,
+            Ty::obj_args_name(owner, &classifier.super_type_args),
+        );
+        (!implicit.mentions_error()).then(|| crate::fir::DeclaredSuperclass::after(implicit, 0))
+    });
+    let mut declared = interfaces.clone();
     if let Some(parent) = written_superclass {
-        declared.insert(written_before, parent);
+        declared.insert(parent.interfaces_before as usize, parent.ty);
     }
-    let mut interfaces = source_interfaces
-        .into_iter()
-        .map(|(_, parent)| parent)
-        .collect::<Vec<_>>();
     // Add validated implicit language parents from ClassSig. Source interfaces already carry their
     // compact applied arguments above; compare by resolved identity rather than relying on an
     // ordinal, because cycle removal can shrink the validated source-interface list.
@@ -315,8 +300,66 @@ pub(super) fn compact_classifier_parents(
     }
     Some(CanonicalParents {
         superclass,
+        listed_superclass: source_superclass.filter(|_| written_superclass.is_some()),
         interfaces,
         source_supertypes: resolved_source_supertypes,
         declared,
     })
+}
+
+/// A classifier must inherit only one suspension kind, even when it acquires a function type
+/// through a nominal superclass, an interface, or an expanded type alias.
+fn check_function_supertype_kinds(
+    semantics: &ProductionSignatureSemantics<'_>,
+    scope: crate::fir::SignatureScope,
+    parents: impl Iterator<Item = (crate::fir::HeaderTypeId, Ty)>,
+) {
+    use crate::libraries::function_classifiers::{classifier, supertype_classifier};
+    use crate::module_symbols::ModuleSymbols;
+    use crate::symbol_source::{CompositeSource, SymbolSource};
+
+    let table = semantics.table;
+    let module = ModuleSymbols::for_file(table, scope.source.raw());
+    let libraries = table
+        .source_fragments
+        .libraries(scope.source.raw(), table.libraries.as_ref());
+    let source = CompositeSource::new(vec![
+        &module as &dyn SymbolSource,
+        libraries as &dyn SymbolSource,
+    ]);
+    let mut kinds = [false; 2];
+    let mut span: Option<crate::diag::Span> = None;
+    for (syntax, parent) in parents {
+        let mut contributes = false;
+        for (identity, _, _) in crate::symbol_resolver::applied_hierarchy(
+            &source,
+            supertype_classifier(parent.non_null()),
+        ) {
+            if let Some(function) = classifier(identity) {
+                kinds[usize::from(function.is_suspend())] = true;
+                contributes = true;
+            }
+        }
+        if contributes {
+            if let Some(parent) = semantics.headers.syntax.ty(syntax) {
+                span = Some(span.map_or(parent.span, |earlier| {
+                    crate::diag::Span::new(
+                        earlier.lo.min(parent.span.lo),
+                        earlier.hi.max(parent.span.hi),
+                    )
+                }));
+            }
+        }
+    }
+    if let Some(span) = span.filter(|_| kinds == [true, true]) {
+        semantics.diagnostics.borrow_mut().push(
+            super::ProductionSignatureDiagnostic::required_named(
+                scope.owner,
+                scope.source.raw(),
+                span,
+                crate::diag::names::MIXING_SUSPEND_AND_NON_SUSPEND_SUPERTYPES,
+                "Mixing suspend and non-suspend supertypes is not allowed.",
+            ),
+        );
+    }
 }
