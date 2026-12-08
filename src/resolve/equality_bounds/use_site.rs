@@ -213,11 +213,19 @@ impl Checker<'_> {
         let Some(ResolvedCall::Member(selected)) = self.resolved_calls.get(&expression) else {
             return false;
         };
-        selected
-            .member
-            .stable_declaration
-            .and_then(|declaration| self.selected_any_equals_override(declaration))
-            .is_some()
+        let member = &selected.member;
+        if let Some(declaration) = member.stable_declaration {
+            return self.selected_any_equals_override(declaration).is_some();
+        }
+        let any = crate::types::wk::any();
+        member.external_identity.is_some()
+            && member.overridden_declarations.iter().any(|overridden| {
+                overridden.owner == any
+                    && overridden.name.as_ref() == "equals"
+                    && overridden.receiver.is_none()
+                    && overridden.params.as_ref() == [Ty::nullable(Ty::obj_name(any))]
+                    && overridden.ret == Ty::Boolean
+            })
     }
 
     pub(in crate::resolve) fn equality_bound_narrowing(
