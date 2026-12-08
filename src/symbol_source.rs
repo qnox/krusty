@@ -336,6 +336,9 @@ pub trait SymbolSource {
     }
 }
 
+mod actualization;
+pub(crate) use actualization::realized_classifier;
+
 #[cfg(test)]
 mod declaration_names_tests;
 
