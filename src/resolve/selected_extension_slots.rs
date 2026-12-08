@@ -1,7 +1,7 @@
 //! The argument types a selected library extension is realized against.
 
 use crate::ast::ExprId;
-use crate::symbol_resolver::FunctionInfo;
+use crate::libraries::FunctionInfo;
 use crate::types::Ty;
 
 use super::{Checker, CheckerScope};
