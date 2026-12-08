@@ -56,24 +56,41 @@ pub(super) fn build_class_metadata(
 ) -> Option<KotlinMetadata> {
     build_class_metadata_with_facts(
         ir,
-        env.override_results,
         c,
         opts,
-        env.local_delegated(),
-        env.signature_symbols,
-        env.run,
+        ClassMetadataFacts {
+            override_results: env.override_results,
+            locals: env.local_delegated(),
+            signature_symbols: env.signature_symbols,
+            run: env.run,
+            nested_classifiers: &env.nested_classifiers,
+        },
     )
+}
+
+pub(super) struct ClassMetadataFacts<'a> {
+    pub(super) override_results: &'a crate::override_results::OverrideResults,
+    pub(super) locals:
+        &'a crate::property_references::local_delegated_properties::LocalDelegatedProperties,
+    pub(super) signature_symbols: &'a dyn krusty::backend::BackendClassifierSource,
+    pub(super) run: &'a EmitRun,
+    pub(super) nested_classifiers:
+        &'a krusty::metadata::class_declarations::NestedClassifierInventory<'a>,
 }
 
 pub(super) fn build_class_metadata_with_facts(
     ir: &IrFile,
-    override_results: &crate::override_results::OverrideResults,
     c: &krusty::ir::IrClass,
     opts: &EmitOptions,
-    locals: &crate::property_references::local_delegated_properties::LocalDelegatedProperties,
-    signature_symbols: &dyn krusty::backend::BackendClassifierSource,
-    run: &EmitRun,
+    facts: ClassMetadataFacts<'_>,
 ) -> Option<KotlinMetadata> {
+    let ClassMetadataFacts {
+        override_results,
+        locals,
+        signature_symbols,
+        run,
+        nested_classifiers,
+    } = facts;
     use krusty::metadata::class_builder::build_class;
     if is_coroutine_state_machine(c) {
         return Some(KotlinMetadata {
@@ -150,8 +167,7 @@ pub(super) fn build_class_metadata_with_facts(
     let secondary_ctors = record.secondary_constructors();
     // The JVM's local-class names decide which classes it lists as nested: an object in a
     // constructor's default argument is named, and listed, as a nested class of its owner.
-    let nested_names = krusty::metadata::class_declarations::nested_classifiers(ir, c);
-    let nested = nested_names.iter().map(String::as_str).collect::<Vec<_>>();
+    let nested = nested_classifiers.names(c);
     let enum_entries = record.enum_entries();
     let tail = record.tail(
         ClassTailOptions {

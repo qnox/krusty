@@ -1616,19 +1616,15 @@ fn library_classes(ir: &IrFile) -> Result<Vec<&IrClass>, crate::metadata::class_
         .rev()
         .map(|(_, class)| class)
         .collect::<Vec<_>>();
+    let nested = crate::metadata::class_declarations::NestedClassifierInventory::new(ir);
     while let Some(class) = pending.pop() {
         ordered.push(class);
-        pending.extend(
-            crate::metadata::class_declarations::nested_classifiers(ir, class)
-                .iter()
-                .rev()
-                .map(|segment| {
-                    let id = ir
-                        .class_id_by_name(class.fq_name.nested_child(segment))
-                        .expect("a listed nested classifier is declared in its owner's file");
-                    &ir.classes[id as usize]
-                }),
-        );
+        pending.extend(nested.names(class).into_iter().rev().map(|segment| {
+            let id = ir
+                .class_id_by_name(class.fq_name.nested_child(segment))
+                .expect("a listed nested classifier is declared in its owner's file");
+            &ir.classes[id as usize]
+        }));
     }
     Ok(ordered)
 }
