@@ -1027,7 +1027,15 @@ fn emit_all_with_class_meta_impl(
     env.run.used_lambdas.borrow_mut().clear();
     env.run.dead_lambdas.borrow_mut().clear();
     env.run.rescued_lambdas.borrow_mut().clear();
-    let first = emit_pass(ir, facade, env, metadata, opts, class_meta)?;
+    let first = emit_pass(
+        ir,
+        facade,
+        env,
+        metadata,
+        opts,
+        class_meta,
+        EmissionPass::Discovery,
+    )?;
     let used = env.run.used_lambdas.borrow().clone();
     // A MUST-INLINE message lambda whose call-site splice FELL BACK to a real `invokedynamic`
     // (pass 1 recorded the use): its impl was pre-marked `inline_only` on the assumption the splice
@@ -1075,12 +1083,26 @@ fn emit_all_with_class_meta_impl(
     if dead.is_empty() && rescued.is_empty() && !machines_to_build {
         return Some(first);
     }
+    drop(first);
     env.run.dead_lambdas.borrow_mut().clone_from(&dead);
     env.run.rescued_lambdas.borrow_mut().clone_from(&rescued);
     // Pass 2: re-emit without the dead impls, plus any rescued must-inline impls (deterministic —
     // identical decisions, minus the dead methods, plus the rescued ones; the facade itself drops
     // when the dead impls were its only members).
-    emit_pass(ir, facade, env, metadata, opts, class_meta)
+    emit_pass(
+        ir,
+        facade,
+        env,
+        metadata,
+        opts,
+        class_meta,
+        EmissionPass::Final,
+    )
+}
+
+enum EmissionPass {
+    Discovery,
+    Final,
 }
 
 fn emit_pass(
@@ -1090,6 +1112,7 @@ fn emit_pass(
     metadata: Option<&KotlinMetadata>,
     opts: &EmitOptions,
     class_meta: &dyn Fn(&str) -> Option<KotlinMetadata>,
+    pass: EmissionPass,
 ) -> Option<Vec<(String, Vec<u8>)>> {
     // `emit_all_with_class_meta_impl` may run a discovery pass and then discard all of its bytes in
     // favor of a second pass without dead lambda implementations. Plans are drained while each
@@ -1119,21 +1142,20 @@ fn emit_pass(
         .collect();
     let contexts = static_accessors::emission_contexts(ir, &class_member_fids);
     when_mappings::seed(ir, facade, &contexts, env.run);
-    let member_access_bridges = access_bridges::cross_owner_member_calls(
-        ir,
-        facade,
-        &contexts,
-        opts.jvm_default != JvmDefaultMode::Disable,
-        env.property_realizations,
-    );
-    member_access_bridges.publish(env.run);
-    *env.run.static_accessor_plan.borrow_mut() = static_accessors::plan(
-        ir,
-        env,
-        &contexts,
-        &class_member_fids,
-        &member_access_bridges.private_calls,
-    );
+    if matches!(pass, EmissionPass::Discovery) {
+        // Access planning reads the same IR on both passes. Only emission state is reset.
+        let private_calls = access_bridges::cross_owner_member_calls(
+            ir,
+            facade,
+            &contexts,
+            opts.jvm_default != JvmDefaultMode::Disable,
+            env.property_realizations,
+        )
+        .publish(env.run);
+        *env.run.static_accessor_plan.borrow_mut() =
+            static_accessors::plan(ir, env, &contexts, &class_member_fids, &private_calls);
+    }
+    drop(contexts);
     bytecode_inline_call::compile_inline_callees(ir, facade, env, opts, class_meta);
     let mut cw = new_writer(facade, "java/lang/Object", opts);
     // The facade constructs the file's local classes, and a class that references one as a class

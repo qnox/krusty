@@ -246,14 +246,15 @@ pub(super) struct MemberAccessBridges {
 }
 
 impl MemberAccessBridges {
-    /// Hand the planned bridges to the emit run, which every emission of this file reads.
-    pub(super) fn publish(&self, run: &super::EmitRun) {
-        run.private_member_access_bridges
-            .borrow_mut()
-            .clone_from(&self.private);
-        run.protected_member_access_bridges
-            .borrow_mut()
-            .clone_from(&self.protected);
+    /// Hand the planned bridges to the emit run and return the call sites of private bridges
+    /// for the static accessor plan to consume.
+    pub(super) fn publish(
+        self,
+        run: &super::EmitRun,
+    ) -> krusty::fx_hash::HashMap<krusty::ir::ExprId, (u32, u32)> {
+        *run.private_member_access_bridges.borrow_mut() = self.private;
+        *run.protected_member_access_bridges.borrow_mut() = self.protected;
+        self.private_calls
     }
 }
 
