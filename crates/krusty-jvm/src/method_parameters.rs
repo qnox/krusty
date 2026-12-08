@@ -88,7 +88,7 @@ pub(super) fn function(
     physical_parameters: &[Ty],
     holder_receiver: Option<TypeName>,
 ) -> Vec<MethodParameter> {
-    if ir.synthetic_methods.contains(&function) {
+    if ir.synthetic_methods.contains(&function) || crate::ir_emit::is_reifiable(ir, function) {
         return Vec::new();
     }
     let Some(identities) = ir

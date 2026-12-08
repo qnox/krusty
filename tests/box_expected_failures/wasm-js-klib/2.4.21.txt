@@ -161,7 +161,6 @@ inference/overrideDefaultProperty.kt
 inference/pcla/memberScope.kt
 inline/crossModuleTypeOf.kt
 inline/crossinlineLambdaAllocation.kt
-inline/inline17.kt
 inline/localObjectReturnedFromWhen.kt
 inline/typeParameterSymbolIsUnbound.kt
 inlineArgsInPlace/arrayDequeRemoveAll.kt
@@ -248,8 +247,6 @@ reflection/typeOf/nonReifiedTypeParameters/innerGeneric.kt
 reflection/typeOf/nonReifiedTypeParameters/typeParameterFlags.kt
 reflection/typeOf/nonReifiedTypeParameters/upperBoundUsesOuterClassParameter.kt
 reflection/typeOf/nonReifiedTypeParameters/upperBounds.kt
-reflection/typeOf/typeOfCapturedStar.kt
-reified/callableReferenceInlinedFun.kt
 reified/callableReferenceInlinedFunFromOtherModule.kt
 reified/reifiedIntersectionTypeArgumentCrossModule.kt
 safeCall/kt3430.kt
