@@ -494,6 +494,38 @@ class Narrow : Related {
 }
 
 #[test]
+fn a_delegated_equality_contract_comes_from_the_interface() {
+    if !kotlinc_admits_equality_bound() {
+        return;
+    }
+    let source = r#"// LANGUAGE: +StrictEquals
+
+package delegation.contract
+
+interface Left {
+    override fun equals(@EqualityBound(Left::class) other: Any?): Boolean
+}
+
+interface Right {
+    override fun equals(@EqualityBound(Right::class) other: Any?): Boolean
+}
+
+class Both : Left, Right {
+    override fun equals(@EqualityBound(Both::class) other: Any?): Boolean = this === other
+}
+
+class ForwardFromNarrower(impl: Both) : Left by impl, Right
+
+interface Refined : Left
+
+class ForwardCompatible(impl: Refined) : Refined by impl, Left
+"#;
+    let mut args = common::language_directives::kotlinc_args(source);
+    args.push("-Xrender-internal-diagnostic-names".into());
+    common::assert_error_blocks_match_kotlinc(&[("DelegatedEqualityContract.kt", source)], &args);
+}
+
+#[test]
 fn a_generic_inner_class_is_its_own_equality_bound() {
     if !kotlinc_admits_equality_bound() {
         return;
