@@ -456,3 +456,76 @@ fun box(): String {
         );
     }
 }
+
+#[test]
+fn suspend_inline_builder_keeps_the_number_unbox_after_the_safe_call() {
+    const SOURCE: &str = r#"
+suspend fun collect(value: Int?): List<Pair<String, Int>> = buildList {
+    value?.let { add("key" to it) }
+}
+"#;
+    let classes = common::classes_against_kotlinc_module(&[("SuspendSafeNumber.kt", SOURCE)]);
+    let (reference, krusty) = classes.class_listing("SuspendSafeNumberKt");
+    let reference = common::method_instructions(&reference, " collect(");
+    let krusty = common::method_instructions(&krusty, " collect(");
+    assert!(!reference.is_empty());
+    assert_eq!(krusty, reference);
+}
+
+#[test]
+fn suspend_safe_call_boxes_a_primitive_again_at_an_identity_observer() {
+    // PLATFORM-SPECIFIC: the assertions compare the identities of JVM primitive wrappers.
+    const SOURCE: &str = r#"
+import kotlin.coroutines.*
+
+suspend fun sameBox(value: Int?): Boolean {
+    val original: Any? = value
+    return value?.let {
+        val boxed: Any = it
+        boxed === original
+    } ?: false
+}
+
+fun box(): String {
+    var shared: Boolean? = null
+    suspend { sameBox(1000) }.startCoroutine(
+        Continuation(EmptyCoroutineContext) { shared = it.getOrThrow() }
+    )
+    return if (shared == false) "OK" else "unexpected identity: $shared"
+}
+"#;
+    common::expect_box_same_as_kotlinc(SOURCE, "SuspendSafeNumberIdentity");
+}
+
+#[test]
+fn erased_safe_call_arguments_preserve_kotlinc_object_identity() {
+    // PLATFORM-SPECIFIC: the assertions compare the identities of JVM primitive wrappers.
+    const SOURCE: &str = r#"
+import kotlin.coroutines.*
+
+inline fun <T> T.observe(original: Any?, consume: (Boolean) -> Boolean): Boolean =
+    consume(this === original)
+
+fun plain(value: Int?): Pair<Boolean, Boolean> {
+    val original: Any? = value
+    val returned: Any? = value?.also {}
+    return (returned === original) to (value?.observe(original) { it } ?: false)
+}
+
+suspend fun suspended(value: Int?): Pair<Boolean, Boolean> {
+    val original: Any? = value
+    val returned: Any? = value?.also {}
+    return (returned === original) to (value?.observe(original) { it } ?: false)
+}
+
+fun box(): String {
+    val result = mutableListOf(plain(1000), plain(null))
+    suspend { listOf(suspended(1000), suspended(null)) }.startCoroutine(
+        Continuation(EmptyCoroutineContext) { result.addAll(it.getOrThrow()) }
+    )
+    val expected = listOf(true to true, true to false, true to true, true to false)
+    return if (result == expected) "OK" else result.toString()
+}
+"#;
+    common::expect_box_same_as_kotlinc(SOURCE, "ErasedSafeCallIdentity");
+}

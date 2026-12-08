@@ -4268,7 +4268,7 @@ struct Emitter<'a> {
     stack_resident_value: Option<u32>,
     /// The exact selector currently emitted by a safe-call guard. Its copied inline frame may
     /// need to adapt a value before the selector joins the null arm.
-    active_safe_call_selector: Option<u32>,
+    active_safe_call_selector: Option<safe_calls::ActiveSafeCallSelector>,
     /// A chain's receiver temporaries declared after its first guard already jumped to the shared
     /// null exit, by that exit: none of them is assigned on every path into it.
     safe_call_exit_temporaries: HashMap<Label, Vec<u32>>,

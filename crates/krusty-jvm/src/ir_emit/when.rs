@@ -159,8 +159,26 @@ impl Emitter<'_> {
                 }
             };
         let selector_boundary = super::safe_calls::safe_call_selector_boundary(self.ir, selector);
+        let non_null_local = match self.ir.expr(guard) {
+            IrExpr::PrimitiveBinOp {
+                op: IrBinOp::Eq,
+                lhs,
+                rhs,
+                ..
+            } if matches!(self.ir.expr(*rhs), IrExpr::Const(IrConst::Null)) => {
+                match self.ir.expr(*lhs) {
+                    IrExpr::GetValue(local) => Some(*local),
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
         let enclosing_safe_call_selector =
-            self.active_safe_call_selector.replace(selector_boundary);
+            self.active_safe_call_selector
+                .replace(super::safe_calls::ActiveSafeCallSelector {
+                    expression: selector_boundary,
+                    non_null_local,
+                });
         let selector_diverges = always_null || emit_arm(self, selector, false, code);
         self.active_safe_call_selector = enclosing_safe_call_selector;
         if matches!(exit, Some((_, false))) {
