@@ -129,6 +129,18 @@ const val render = second.toString()
 }
 
 #[test]
+fn unsigned_bitwise_constants_compile_on_both_compilers() {
+    let source = include_str!("box_regressions/constantUnsignedBitwise.kt");
+    let result = common::compiler_diagnostics_with_shared_args(
+        &[("constantUnsignedBitwise.kt", source)],
+        &[common::stdlib_jar()],
+        &["-XXLanguage:+IntrinsicConstEvaluation".to_owned()],
+    );
+    assert_eq!(result.reference_code, 0, "{}", result.reference_stderr);
+    assert_eq!(result.krusty_code, 0, "{}", result.krusty_stderr);
+}
+
+#[test]
 fn a_string_literal_length_and_a_const_initializer_follow_the_reference_release() {
     let class = "ConstantStringLengthKt";
     let source = STRING_LENGTH_PROGRAM;

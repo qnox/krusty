@@ -53,8 +53,6 @@ pub enum SemanticCallRole {
     /// The stdlib does not mark these declarations, so the provider names the operation from the
     /// complete declaration. kotlinc evaluates a call to one whose operands are constants.
     IntrinsicConstString(ConstStringOperation),
-    /// The stdlib `kotlin.Char(Int)` factory evaluated in a constant initializer.
-    IntrinsicConstCharCode,
     /// The standard library's `kotlin.coroutines.suspendCoroutine`. kotlinc treats it as a
     /// coroutine intrinsic: the lambda passed to its `crossinline` block stays in the caller's
     /// scope, so that lambda's body reaches the caller's declarations as the caller does.
