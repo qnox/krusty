@@ -207,6 +207,25 @@ impl Checker<'_> {
         )
     }
 
+    /// The bound proved by equality also applies when the receiver's type has several conjuncts.
+    /// A nullable receiver can compare equal to null without dispatching to `equals`.
+    pub(in crate::resolve) fn equality_bound_for_flow(
+        &self,
+        scope: &CheckerScope<'_>,
+        receiver: Ty,
+    ) -> Option<Ty> {
+        if !self.file.language.strict_equality {
+            return None;
+        }
+        let head = self.equality_comparison_head(scope, receiver, &mut HashSet::default());
+        let bound = self.comparison_bound(receiver, head)?;
+        Some(if receiver.upper_bound_admits_null() {
+            Ty::nullable(bound)
+        } else {
+            bound
+        })
+    }
+
     fn comparison_bound(&self, receiver: Ty, head: Ty) -> Option<Ty> {
         let bound = match head.kind() {
             TyKind::Intersection(parts) => {
