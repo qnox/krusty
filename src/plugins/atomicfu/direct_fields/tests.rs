@@ -113,3 +113,95 @@ fn capturing_an_atomic_receiver_does_not_overwrite_an_existing_argument_binding(
         assert_eq!(slots[&100_000], 17);
     }
 }
+
+/// How each element access of the rewritten fragment reaches the array: an atomic load or store,
+/// or a plain array read or write.
+fn element_accesses(ir: &IrFile) -> Vec<&'static str> {
+    ir.exprs
+        .iter()
+        .filter_map(|expression| match expression {
+            IrExpr::Checked(operation) => match &**operation {
+                IrCheckedOperation::AtomicArrayElement {
+                    operation: AtomicOperation::Load,
+                    ..
+                } => Some("atomic load"),
+                IrCheckedOperation::AtomicArrayElement {
+                    operation: AtomicOperation::Store,
+                    ..
+                } => Some("atomic store"),
+                other => panic!("unexpected checked operation in an element access: {other:?}"),
+            },
+            IrExpr::Call { callee, .. } => match &**callee {
+                crate::ir::Callee::Intrinsic {
+                    operation: crate::ir::IrIntrinsic::ArraySet,
+                    ..
+                } => Some("array write"),
+                crate::ir::Callee::Intrinsic { operation, .. }
+                    if *operation == crate::ir::IrIntrinsic::array_get() =>
+                {
+                    Some("array read")
+                }
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn native_atomic_array_elements_are_read_and_written_atomically() {
+    for (representation, expected) in [
+        (
+            FieldRepresentation::WasmValue,
+            vec!["array read", "array write"],
+        ),
+        (
+            FieldRepresentation::NativeAtomic,
+            vec!["atomic load", "atomic store"],
+        ),
+    ] {
+        let mut ir = IrFile::default();
+        let mut class = crate::ir::test_support::blank_class("Slots");
+        class
+            .fields
+            .push(crate::ir::IrField::new("slots".into(), Ty::array(Ty::Int)));
+        ir.classes.push(class);
+        let mut operations = Vec::new();
+        let mut statements = Vec::new();
+        for (op, arguments) in [(AtomicOp::Get, 0), (AtomicOp::Set, 1)] {
+            let instance = ir.add_expr(IrExpr::GetValue(0));
+            ir.set_logical_type(instance, Ty::obj("Slots"));
+            let index = ir.add_expr(IrExpr::Const(IrConst::Int(1)));
+            let arguments = (0..arguments)
+                .map(|_| ir.add_expr(IrExpr::Const(IrConst::Int(7))))
+                .collect();
+            let expression = ir.add_expr(IrExpr::Const(IrConst::Int(0)));
+            statements.push(expression);
+            operations.push(DirectOperation {
+                expression,
+                instance,
+                index: Some(index),
+                arguments,
+                class: 0,
+                field: 0,
+                value: AtomicValue::Int,
+                op,
+            });
+        }
+        let root = ir.add_expr(IrExpr::Block {
+            stmts: statements,
+            value: None,
+        });
+        ir.add_fun(crate::ir::IrFunction {
+            name: "readThenWriteElement".into(),
+            params: vec![Ty::obj("Slots")],
+            ret: Ty::Unit,
+            body: Some(root),
+            is_static: true,
+            dispatch_receiver: None,
+            param_checks: vec![None],
+        });
+        rewrite(&mut ir, &[], &operations, representation);
+        assert_eq!(element_accesses(&ir), expected);
+    }
+}

@@ -341,6 +341,12 @@ impl Lowering<'_> {
                 class: self.operation.class,
                 index: self.operation.field,
             }),
+            Location::Element { .. }
+                if self.representation == FieldRepresentation::NativeAtomic =>
+            {
+                let storage = self.operation.value.storage();
+                self.atomic(AtomicOperation::Load, location, Vec::new(), storage)
+            }
             Location::Element { array, index } => {
                 let storage = self.operation.value.storage();
                 let read = self.element(
@@ -363,6 +369,11 @@ impl Lowering<'_> {
                 index: self.operation.field,
                 value,
             }),
+            Location::Element { .. }
+                if self.representation == FieldRepresentation::NativeAtomic =>
+            {
+                self.atomic(AtomicOperation::Store, location, vec![value], Ty::Unit)
+            }
             Location::Element { array, index } => self.element(
                 crate::ir::IrIntrinsic::ArraySet,
                 Ty::Unit,
