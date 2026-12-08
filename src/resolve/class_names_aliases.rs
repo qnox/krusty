@@ -13,6 +13,15 @@ impl ClassNames {
         self.alias_expansions.insert(expansion.identity, expansion);
     }
 
+    /// Record an expansion by declaration identity, without a file-level spelling.
+    ///
+    /// A nested alias is visible only inside its classifier. The file map keeps the template so a
+    /// lexical scope can install the spelling later, and does not shadow a same-named top-level
+    /// class for the rest of the file.
+    pub fn record_alias_expansion(&mut self, expansion: crate::libraries::AliasExpansion) {
+        self.alias_expansions.insert(expansion.identity, expansion);
+    }
+
     /// The expansion template for a spelling, if it names an alias.
     pub fn alias_expansion(&self, name: &str) -> Option<&crate::libraries::AliasExpansion> {
         self.alias_bindings

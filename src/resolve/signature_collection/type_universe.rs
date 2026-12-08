@@ -849,6 +849,14 @@ fn expand_type_aliases(
     }
 }
 
+/// A typealias declared in a classifier. Its expansion shares the nested-alias fixpoint.
+struct NestedSourceAlias {
+    owner: TypeName,
+    name: String,
+    formals: Vec<String>,
+    target: TypeRef,
+}
+
 fn seed_source_alias_expansions(
     file_class_names: &mut [ClassNames],
     file_type_aliases: &[Vec<(String, Vec<String>, TypeRef)>],
@@ -1058,6 +1066,145 @@ fn unresolved_alias_seed(
         declaration.declaration_name,
         formals,
     ))
+}
+
+fn nested_source_aliases(files: &[File], class_names: &ClassNames) -> Vec<Vec<NestedSourceAlias>> {
+    files
+        .iter()
+        .map(|file| {
+            let mut aliases = Vec::new();
+            for &declaration in &file.decls {
+                let Decl::Class(class) = file.decl(declaration) else {
+                    continue;
+                };
+                if class.type_aliases.is_empty() {
+                    continue;
+                }
+                let owner = class_names
+                    .get(&class.name)
+                    .unwrap_or_else(|| type_name(&class_internal(file, &class.name)));
+                for alias in &class.type_aliases {
+                    aliases.push(NestedSourceAlias {
+                        owner,
+                        name: alias.name.clone(),
+                        formals: alias.type_params.clone(),
+                        target: alias.target.clone(),
+                    });
+                }
+            }
+            aliases
+        })
+        .collect()
+}
+
+/// Seed nested alias expansions once supertypes are known.
+///
+/// The classifier scope is [`install_nested_alias_classifier_scope`]: the static rung supplies
+/// own and companion classifiers, and inherited nested classifiers use the body-scope
+/// installation. A sibling alias that is not seeded yet stays unresolved for this pass, so a
+/// same-named top-level class is not installed in its place.
+pub(in crate::resolve) fn seed_nested_alias_expansions(
+    files: &[File],
+    class_names: &ClassNames,
+    file_class_names: &mut [ClassNames],
+    inheritance: &InheritedNestedClassifiers<'_>,
+) {
+    let nested_aliases = nested_source_aliases(files, class_names);
+    let mut nested_seeded: Vec<Vec<Option<crate::libraries::AliasExpansion>>> = nested_aliases
+        .iter()
+        .map(|aliases| vec![None; aliases.len()])
+        .collect();
+    let mut nested_skipped: Vec<Vec<bool>> = nested_aliases
+        .iter()
+        .map(|aliases| vec![false; aliases.len()])
+        .collect();
+    loop {
+        let mut progressed = false;
+        for (file_index, file) in files.iter().enumerate() {
+            let nested = &nested_aliases[file_index];
+            for alias_index in 0..nested.len() {
+                if nested_seeded[file_index][alias_index].is_some()
+                    || nested_skipped[file_index][alias_index]
+                {
+                    continue;
+                }
+                let owner = nested[alias_index].owner;
+                let target = nested[alias_index].target.clone();
+                let mut blocked = false;
+                let waits = reference_waits_for_alias(&target, &mut |name| {
+                    let mut current = Some(owner);
+                    while let Some(candidate) = current {
+                        if let Some((index, _)) =
+                            nested.iter().enumerate().find(|(index, other)| {
+                                *index != alias_index
+                                    && other.owner == candidate
+                                    && other.name == name
+                            })
+                        {
+                            if nested_seeded[file_index][index].is_none()
+                                && !nested_skipped[file_index][index]
+                            {
+                                return true;
+                            }
+                            if nested_skipped[file_index][index] {
+                                blocked = true;
+                            }
+                            return false;
+                        }
+                        current = candidate.nested_owner();
+                    }
+                    false
+                });
+                if waits {
+                    continue;
+                }
+                if blocked {
+                    nested_skipped[file_index][alias_index] = true;
+                    continue;
+                }
+                let mut scope_names = file_class_names[file_index].clone();
+                for expansion in nested_seeded[file_index].iter().flatten() {
+                    scope_names.record_alias_expansion(expansion.clone());
+                }
+                install_nested_alias_classifier_scope(
+                    &mut scope_names,
+                    file,
+                    owner,
+                    &target,
+                    inheritance,
+                );
+                let alias = &nested[alias_index];
+                match source_alias_expansion(
+                    &scope_names,
+                    &alias.formals,
+                    &alias.target,
+                    SourceAliasDeclaration {
+                        identity: crate::types::type_name_child(alias.owner, &alias.name),
+                        declaration_name: crate::types::ClassifierDeclarationName::Nested {
+                            owner: alias.owner,
+                            name: alias.name.as_str().into(),
+                        },
+                    },
+                    waits,
+                ) {
+                    SourceAliasSeed::Ready(expansion) => {
+                        nested_seeded[file_index][alias_index] = Some(expansion);
+                        progressed = true;
+                    }
+                    SourceAliasSeed::Skip => nested_skipped[file_index][alias_index] = true,
+                    SourceAliasSeed::Wait => {}
+                }
+            }
+        }
+        if !progressed {
+            break;
+        }
+    }
+    for (names, seeded) in file_class_names.iter_mut().zip(&nested_seeded) {
+        for expansion in seeded.iter().flatten() {
+            names.record_alias_expansion(expansion.clone());
+        }
+    }
 }
 
 #[cfg(test)]
