@@ -2,7 +2,7 @@
 
 use super::super::{NarrowPath, ResolvedCall};
 use super::{Checker, CheckerScope, ExprId, Span, Ty};
-use crate::assignable::{is_subtype, TyCtx};
+use crate::assignable::{TyCtx, is_subtype};
 use crate::ast::Expr;
 use crate::diag::names;
 use crate::fx_hash::HashSet;
@@ -16,72 +16,147 @@ enum BoundComparison {
     Suspicious { left: Ty, right: Ty },
 }
 
+#[derive(Clone, Copy)]
+struct EqualityOperandClass {
+    enum_class: bool,
+    value_class: bool,
+    structural: bool,
+    builtin: bool,
+    final_class: bool,
+}
+
 impl Checker<'_> {
-    /// The structural-equality feature is independent from user-declared equality bounds.
-    pub(in crate::resolve) fn check_structural_equality_comparison(
+    /// Check the built-in enum and value-class rules and the optional structural-class rule
+    /// before comparing user-declared equality bounds.
+    pub(in crate::resolve) fn check_equality_operand_compatibility(
         &mut self,
         scope: &CheckerScope<'_>,
         expression: ExprId,
         original: [Ty; 2],
         narrowed: [Ty; 2],
     ) -> bool {
-        let diagnostic = names::INCOMPATIBLE_STRUCTURAL_CLASS_COMPARISON;
-        if !self.file.language.strict_equality_for_structural_classes
-            || diagnostic
+        let structural_diagnostic = names::INCOMPATIBLE_STRUCTURAL_CLASS_COMPARISON;
+        let structural_rule = self.file.language.strict_equality_for_structural_classes
+            && structural_diagnostic
                 .severity(self.file.language.reference.release())
-                .is_none()
-        {
-            return false;
-        }
+                .is_some();
         let source = self.fed_source();
         let context = TyCtx::new();
         let classify = |ty: Ty| {
             let classifier = ty
                 .kotlin_class_internal()
                 .and_then(|name| source.classifier(name));
+            let enum_class = classifier.as_ref().is_some_and(|class| class.is_enum());
+            let value_class = classifier
+                .as_ref()
+                .is_some_and(|class| class.value_underlying.is_some());
             let structural = classifier.as_ref().is_some_and(|class| {
                 class.is_annotation() || class.is_final() && (class.is_data || class.is_full_value)
             });
             let semantic = ty.canonical_semantic();
-            let has_builtin_check = semantic.is_numeric_or_char()
-                || matches!(semantic, Ty::Boolean | Ty::String | Ty::Unit)
-                || classifier
-                    .is_some_and(|class| class.is_enum() || class.value_underlying.is_some());
-            (structural, has_builtin_check)
+            let builtin = semantic.is_numeric_or_char()
+                || matches!(semantic, Ty::Boolean | Ty::String | Ty::Unit);
+            let final_class = builtin || classifier.is_some_and(|class| class.is_final());
+            EqualityOperandClass {
+                enum_class,
+                value_class,
+                structural,
+                builtin,
+                final_class,
+            }
         };
-        let incompatible = |pair: [Ty; 2]| {
+        let incompatible = |pair: [Ty; 2], after_smartcast: bool| {
             if pair.iter().any(|ty| {
                 ty.mentions_error()
                     || ty.mentions_pending()
                     || matches!(*ty, Ty::Nothing | Ty::Null)
             }) {
-                return false;
+                return None;
             }
             let [left, right] =
                 pair.map(|ty| self.equality_comparison_head(scope, ty, &mut HashSet::default()));
-            let [(left_structural, left_builtin), (right_structural, right_builtin)] =
-                [left, right].map(classify);
-            (left_structural || right_structural)
-                && !(left_builtin || right_builtin)
-                && !is_subtype(&context, self, left, right)
-                && !is_subtype(&context, self, right, left)
+            let classes = [left, right].map(classify);
+            let [lhs, rhs] = classes;
+            let enum_comparison = lhs.enum_class || rhs.enum_class;
+            let builtin_comparison = lhs.value_class || rhs.value_class || enum_comparison;
+            let structural_comparison = structural_rule
+                && (lhs.structural || rhs.structural)
+                && !(lhs.builtin || rhs.builtin);
+            if !(builtin_comparison || structural_comparison)
+                || is_subtype(&context, self, left, right)
+                || is_subtype(&context, self, right, left)
+            {
+                return None;
+            }
+            if builtin_comparison {
+                if enum_comparison
+                    && classes
+                        .iter()
+                        .all(|class| class.enum_class || (!class.final_class && !class.value_class))
+                {
+                    return Some(
+                        if after_smartcast || pair.iter().all(|ty| ty.upper_bound_admits_null()) {
+                            names::INCOMPATIBLE_ENUM_COMPARISON
+                        } else {
+                            names::INCOMPATIBLE_ENUM_COMPARISON_ERROR
+                        },
+                    );
+                }
+                return Some(if after_smartcast {
+                    names::EQUALITY_NOT_APPLICABLE_WARNING
+                } else {
+                    names::EQUALITY_NOT_APPLICABLE
+                });
+            }
+            Some(structural_diagnostic)
         };
-        let operands = if incompatible(original) {
-            original
-        } else if original != narrowed && incompatible(narrowed) {
-            narrowed
-        } else {
+        let Some(diagnostic) = incompatible(original, false).or_else(|| {
+            (original != narrowed)
+                .then(|| incompatible(narrowed, true))
+                .flatten()
+        }) else {
             return false;
         };
         if !self.suppresses_diagnostic(diagnostic.as_str()) {
-            let [left, right] = operands.map(|ty| self.diagnostic_type_name(ty, &operands));
-            self.diags.warning_named(
-                self.span(expression),
-                diagnostic,
-                format!(
+            let [left, right] = narrowed.map(|ty| self.diagnostic_type_name(ty, &narrowed));
+            let op = if matches!(
+                self.file.expr(expression),
+                Expr::Binary {
+                    op: crate::ast::BinOp::Ne,
+                    ..
+                }
+            ) {
+                "!="
+            } else {
+                "=="
+            };
+            let message = match diagnostic {
+                names::INCOMPATIBLE_ENUM_COMPARISON | names::INCOMPATIBLE_ENUM_COMPARISON_ERROR => {
+                    format!(
+                        "Comparison of incompatible enums '{left}' and '{right}' is always unsuccessful."
+                    )
+                }
+                names::EQUALITY_NOT_APPLICABLE => {
+                    format!("Operator '{op}' cannot be applied to '{left}' and '{right}'.")
+                }
+                names::EQUALITY_NOT_APPLICABLE_WARNING => {
+                    format!(
+                        "Comparison with '{op}' might not be intended because '{left}' and '{right}' are incompatible types."
+                    )
+                }
+                _ => format!(
                     "Comparison is always unsuccessful because '{left}' and '{right}' are incompatible types with structural equality."
                 ),
-            );
+            };
+            let span = self.span(expression);
+            if matches!(
+                diagnostic,
+                names::INCOMPATIBLE_ENUM_COMPARISON_ERROR | names::EQUALITY_NOT_APPLICABLE
+            ) {
+                self.diags.error_named(span, diagnostic, message);
+            } else {
+                self.diags.warning_named(span, diagnostic, message);
+            }
         }
         true
     }
