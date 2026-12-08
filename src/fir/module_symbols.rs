@@ -1999,8 +1999,8 @@ impl SymbolSource for StreamedModuleSymbols<'_> {
         self.sees_declaration(property.stable_declaration)
     }
 
-    fn type_variable_bounds(&self, name: &str) -> Vec<Ty> {
-        self.type_parameter_bounds(name)
+    fn type_variable_bounds(&self, name: &str) -> Option<Vec<Ty>> {
+        self.index.type_parameter_declared_bounds(name)
     }
 
     fn annotation_conventions(&self) -> &crate::symbol_source::AnnotationConventions {
