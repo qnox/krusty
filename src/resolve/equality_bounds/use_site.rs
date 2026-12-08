@@ -2,7 +2,7 @@
 
 use super::super::{NarrowPath, ResolvedCall};
 use super::{Checker, CheckerScope, ExprId, Span, Ty};
-use crate::assignable::{TyCtx, is_subtype};
+use crate::assignable::{is_subtype, TyCtx};
 use crate::ast::Expr;
 use crate::diag::names;
 use crate::fx_hash::HashSet;
@@ -59,10 +59,8 @@ impl Checker<'_> {
             }
             let [left, right] =
                 pair.map(|ty| self.equality_comparison_head(scope, ty, &mut HashSet::default()));
-            let [
-                (left_structural, left_builtin),
-                (right_structural, right_builtin),
-            ] = [left, right].map(classify);
+            let [(left_structural, left_builtin), (right_structural, right_builtin)] =
+                [left, right].map(classify);
             (left_structural || right_structural)
                 && !(left_builtin || right_builtin)
                 && !is_subtype(&context, self, left, right)
@@ -241,18 +239,16 @@ impl Checker<'_> {
         self.equality_bound_narrowing(scope, receiver, *operand, true)
     }
 
-    /// Test the declaration selected for this call. The stable override relation carries the
-    /// same proof when an intersection dispatch view did not retain the inherited semantic role.
+    /// Only the checked override relation of the selected declaration can prove this bound.
     fn is_checked_equality_call(&self, expression: ExprId) -> bool {
         let Some(ResolvedCall::Member(selected)) = self.resolved_calls.get(&expression) else {
             return false;
         };
-        selected.member.semantic_role == Some(crate::types::SemanticCallRole::KotlinAnyEquals)
-            || selected
-                .member
-                .stable_declaration
-                .and_then(|declaration| self.selected_any_equals_override(declaration))
-                .is_some()
+        selected
+            .member
+            .stable_declaration
+            .and_then(|declaration| self.selected_any_equals_override(declaration))
+            .is_some()
     }
 
     pub(in crate::resolve) fn equality_bound_narrowing(
