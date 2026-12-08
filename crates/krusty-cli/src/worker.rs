@@ -501,12 +501,27 @@ pub fn translate(arguments: &[String]) -> Result<WorkUnit, Refusal> {
                 }
                 index += 2;
             }
-            "--plugin-id" | "--plugin-classpath" => {
-                // A compiler plugin changes what is emitted, and krusty does not load bazel-supplied
-                // plugin jars. Refusing keeps a plugin's output from silently going missing.
-                return Err(Refusal::Unsupported(format!(
-                    "{flag}: krusty does not load compiler plugins supplied by the build"
-                )));
+            // The build's plugin id carries nothing krusty reads: a plugin is identified by the
+            // registrar its jar declares, as for `-Xplugin`.
+            "--plugin-id" => {
+                value_of(index, flag)?;
+                index += 2;
+            }
+            // The jars of one plugin, joined by `:` (`builder-args.bzl`). They are handed to krusty as
+            // `-Xplugin`, which activates the native implementation the jar declares and reports a
+            // jar it has none for as an unsupported compiler plugin rather than compiling without it.
+            "--plugin-classpath" => {
+                let value = value_of(index, flag)?;
+                let jars = value
+                    .split(':')
+                    .filter(|jar| !jar.is_empty())
+                    .collect::<Vec<_>>();
+                if jars.is_empty() {
+                    return Err(Refusal::Malformed(format!("{flag} requires a jar")));
+                }
+                unit.kotlinc_args
+                    .push(format!("-Xplugin={}", jars.join(",")));
+                index += 2;
             }
             // `--reduced-classpath-mode true` (and the `--direct-dependencies` list that accompanies
             // it) narrow what the builder puts on the classpath. Ignoring the optimization is safe:
@@ -525,7 +540,7 @@ pub fn translate(arguments: &[String]) -> Result<WorkUnit, Refusal> {
                 unit.inert.push(flag.to_string());
                 index += 1;
                 // Plugin order is a list. Consume all entries rather than meeting them as stray
-                // arguments; any actual plugin is refused by the plugin flags above.
+                // arguments. The plugins a request names run in krusty's own order.
                 while index < arguments.len() && !arguments[index].starts_with("--") {
                     index += 1;
                 }
@@ -1386,20 +1401,66 @@ mod tests {
     }
 
     #[test]
-    fn source_jars_and_plugins_are_refused() {
+    fn source_jars_are_refused() {
+        let arguments = args(&[
+            "--srcs",
+            "A.kt",
+            "--src-jars",
+            "gen.srcjar",
+            "--out",
+            "o.jar",
+        ]);
+        assert!(
+            matches!(translate(&arguments).unwrap_err(), Refusal::Unsupported(_)),
+            "{arguments:?}"
+        );
+    }
+
+    /// A plugin's jars reach krusty as `-Xplugin`, one switch per plugin with the jars joined by
+    /// `,` (kotlinc splits the value on `,` only), so krusty's own registry decides whether it
+    /// implements the plugin.
+    #[test]
+    fn a_build_supplied_plugin_is_handed_to_krusty_as_xplugin() {
+        let unit = translate(&args(&[
+            "--plugin-id",
+            "org.jetbrains.kotlin.kotlin-serialization-compiler-plugin",
+            "--plugin-classpath",
+            "a/serialization.jar:b/embeddable.jar",
+            "--plugin-id",
+            "org.jetbrains.kotlin.kotlin-compose-compiler-plugin",
+            "--plugin-classpath",
+            "c/compose.jar",
+            "--srcs",
+            "A.kt",
+            "--out",
+            "o.jar",
+        ]))
+        .unwrap();
+        assert_eq!(
+            unit.kotlinc_args,
+            vec![
+                "-Xplugin=a/serialization.jar,b/embeddable.jar".to_string(),
+                "-Xplugin=c/compose.jar".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_plugin_without_jars_or_an_id_value_is_malformed() {
         for arguments in [
             args(&[
+                "--plugin-classpath",
+                ":",
                 "--srcs",
                 "A.kt",
-                "--src-jars",
-                "gen.srcjar",
                 "--out",
                 "o.jar",
             ]),
-            args(&["--srcs", "A.kt", "--plugin-id", "compose", "--out", "o.jar"]),
+            args(&["--plugin-classpath", "--srcs", "A.kt", "--out", "o.jar"]),
+            args(&["--plugin-id", "--srcs", "A.kt", "--out", "o.jar"]),
         ] {
             assert!(
-                matches!(translate(&arguments).unwrap_err(), Refusal::Unsupported(_)),
+                matches!(translate(&arguments).unwrap_err(), Refusal::Malformed(_)),
                 "{arguments:?}"
             );
         }
