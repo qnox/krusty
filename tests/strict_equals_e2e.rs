@@ -356,12 +356,17 @@ class Point(override val text: String) : Label {
 import boundlib.Label
 import boundlib.Point
 
-fun read(label: Label?, candidate: Any): String =
-    if (label?.equals(candidate) == true) candidate.text else "no match"
+fun read(label: Label, candidate: Any): String =
+    if (label.equals(candidate)) candidate.text else "no match"
+
+fun checkedReceiver(label: Any?, candidate: Any): Boolean? =
+    if (label is Label?) label?.equals(candidate) else false
 
 fun box(): String {
-    if (read(null, Point("OK")) != "no match") return "null receiver"
-    return read(Point("OK"), Point("OK"))
+    val point = Point("OK")
+    if (checkedReceiver(null, point) != null) return "null receiver"
+    if (checkedReceiver(point, Point("OK")) != true) return "checked receiver"
+    return read(point, Point("OK"))
 }
 "#;
     let library =
@@ -369,9 +374,8 @@ fun box(): String {
             .expect("compile the abstract equality bound into dependency metadata");
     let classpath = [library.krusty_out().to_path_buf(), common::stdlib_jar()];
     assert_eq!(
-        common::compile_and_run_box(consumer, "Main", &classpath, Some(&common::jdk_modules()))
-            .as_deref(),
-        Some("OK"),
+        common::expect_box_run(consumer, "Main", &classpath, Some(&common::jdk_modules())),
+        "OK",
     );
 }
 
