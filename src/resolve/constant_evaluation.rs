@@ -360,7 +360,7 @@ impl<'a> Evaluator<'a> {
                     }
                     return self.reject(expression, ConstantFailureKind::NonConstant);
                 }
-                if call.source_decl.is_some() {
+                if call.stable_declaration.is_some() || call.source_decl.is_some() {
                     return self.reject(expression, ConstantFailureKind::NonConstant);
                 }
                 None
