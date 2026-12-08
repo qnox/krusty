@@ -239,6 +239,7 @@ fn assert_provider_identity(
 
 #[test]
 fn the_wasm_stdlib_selects_its_internal_coroutine_base_class() {
+    let mut checked = 0;
     for (target, semantics, expected) in [
         (CompilationTarget::WasmJs, KlibStdlibSemantics::Wasm, true),
         (CompilationTarget::WasmWasi, KlibStdlibSemantics::Wasm, true),
@@ -249,8 +250,13 @@ fn the_wasm_stdlib_selects_its_internal_coroutine_base_class() {
         ),
     ] {
         let Some(stdlib) = crate::toolchain::kotlin_stdlib_klib(target) else {
+            assert!(
+                std::env::var_os("KRUSTY_REQUIRE_KLIB").is_none(),
+                "the exact {target:?} stdlib is required"
+            );
             continue;
         };
+        checked += 1;
         let provider = KlibLibraries::open(&[KlibLibraryInput::platform_stdlib(stdlib, semantics)])
             .expect("open the configured target stdlib");
         let runtime = selected(&provider).expect("one exact coroutine runtime");
@@ -268,4 +274,5 @@ fn the_wasm_stdlib_selects_its_internal_coroutine_base_class() {
         assert_provider_identity(&provider, base.constructor);
         assert_provider_identity(&provider, base.resume_entry);
     }
+    assert!(checked > 0, "no target stdlib KLIB is provisioned");
 }
