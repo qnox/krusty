@@ -211,6 +211,24 @@ impl Checker<'_> {
         mut overrides_super: bool,
         candidates: &[FunctionInfo],
     ) {
+        if let Some(method) = implementation.filter(|_| class.is_data && class.is_singleton()) {
+            use crate::types::AnyMember;
+            let member = AnyMember::from_input_signature(
+                &function.name,
+                method.semantic_receiver(),
+                &method.semantic_params(),
+            );
+            if matches!(member, Some(AnyMember::Equals | AnyMember::HashCode)) {
+                self.diags.error_named(
+                    function
+                        .override_span
+                        .expect("an override function must retain its modifier span"),
+                    crate::diag::names::DATA_OBJECT_CUSTOM_EQUALS_OR_HASH_CODE,
+                    "Data object cannot have a custom implementation of 'equals' or 'hashCode'.",
+                );
+            }
+        }
+
         // An override of a final member is reported even when the frozen plan records
         // an edge to an open declaration further up the hierarchy: the final member
         // is the one the override replaces.
