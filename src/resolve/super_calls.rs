@@ -470,6 +470,41 @@ impl Checker<'_> {
         })
     }
 
+    /// Source arguments are checked against the selected expect signature. Emission consumes the
+    /// exact dependency body the header matcher paired with that declaration.
+    pub(super) fn selected_super_function(
+        &self,
+        receiver: ImplicitReceiverSelection,
+        qualifier: TypeName,
+        interface: bool,
+        mut member: crate::libraries::LibraryMember,
+    ) -> Option<ResolvedSuperCall> {
+        let mut dispatch_owner = qualifier;
+        if let Some(actual) = member
+            .stable_declaration
+            .and_then(|declaration| self.module.actualized_alias_callable(declaration))
+        {
+            dispatch_owner = actual.receiver.kotlin_class_internal()?;
+            let function = self.fed_source().external_callable(actual.external)?;
+            let callable = &function.callable;
+            member.owner = Some(callable.owner);
+            member.physical_name = Some(callable.physical_name().to_owned());
+            member.physical_params.clone_from(&callable.physical_params);
+            member.physical_ret = callable.physical_ret;
+            member.declared_params.clone_from(&callable.declared_params);
+            member.descriptor.clone_from(&callable.descriptor);
+            member.realization = callable.member_realization;
+            member.set_is_interface(callable.owner_is_interface);
+            member.stable_declaration = None;
+            member.source_member = None;
+            member.external_identity = Some(actual.external);
+        }
+        let mut selected =
+            ResolvedSuperCall::selected(receiver, dispatch_owner, interface, member)?;
+        selected.qualifier = qualifier;
+        Some(selected)
+    }
+
     pub(super) fn select_super_instance(
         &self,
         recv: Ty,

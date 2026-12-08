@@ -720,10 +720,10 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             }
             return self.runtime_call(symbol, &params, ret, &arguments);
         }
-        if self.file.ir.class_id_by_name(owner).is_none() {
+        if self.file.ir.class_id_by_name(implementer).is_none() {
             return self.laid_out_direct_call(
                 SuperTarget {
-                    owner,
+                    owner: implementer,
                     name,
                     kind,
                     declaration,
