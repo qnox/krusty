@@ -186,6 +186,14 @@ quirks! {
         kind: Defect,
         platforms: [Jvm, Native, WasmJs, WasmWasi],
     }
+    /// An open call type variable cannot contribute its upper bound to contextual name lookup
+    /// (KT-75315).
+    ContextSensitiveResolutionIgnoresUninferredTypeParameterBounds {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Defect,
+        platforms: [Jvm, Native, WasmJs, WasmWasi],
+    }
     /// Atomicfu accepts value parameters whose declared classifier is atomic through Kotlin 2.4.
     AtomicfuAllowsAtomicValueParameters {
         since: None,
