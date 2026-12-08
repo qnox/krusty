@@ -13,20 +13,47 @@ pub(in super::super) fn splice_immediate_lambda(
     let IrExpr::InvokeFunction { func, .. } = lowering.ir.expr(invocation) else {
         return Err(FirLoweringFailure::ImmediateLambdaExpansionDeclined { origin });
     };
-    let IrExpr::Lambda {
-        impl_fn,
-        inline_body: Some(_),
-        sam: None,
-        ..
-    } = lowering.ir.expr(*func)
-    else {
-        return Ok(());
+    // kotlinc expands the invocation of a function reference written in place (`(::f)(x)`) to the
+    // call the reference adapts, as it expands one of a lambda literal. A literal that cannot be
+    // expanded is an error; any other function value is invoked, as is a reference or adapter
+    // whose shape the splice does not take.
+    let literal = match lowering.ir.expr(*func) {
+        IrExpr::Lambda {
+            impl_fn,
+            inline_body: Some(_),
+            sam: None,
+            ..
+        } => Some(*impl_fn),
+        _ => None,
     };
-    if lowering.ir.suspend_funs.contains(impl_fn) {
+    let implementation = match literal {
+        Some(implementation) => implementation,
+        None => match lowering.ir.expr(*func) {
+            IrExpr::CallableReference(_)
+            | IrExpr::Lambda {
+                inline_body: None,
+                sam: None,
+                ..
+            } => {
+                let Some((implementation, ..)) =
+                    super::super::source_calls::inline_argument_template(lowering.ir, *func)
+                else {
+                    return Ok(());
+                };
+                implementation
+            }
+            _ => return Ok(()),
+        },
+    };
+    if lowering.ir.suspend_funs.contains(&implementation) {
         return Ok(());
     }
-    lambda_splice_contract::preflight(lowering.ir, invocation, lowering.next_temporary)
-        .ok_or(FirLoweringFailure::ImmediateLambdaExpansionDeclined { origin })?;
+    let spliceable =
+        lambda_splice_contract::preflight(lowering.ir, invocation, lowering.next_temporary);
+    if spliceable.is_none() && literal.is_none() {
+        return Ok(());
+    }
+    spliceable.ok_or(FirLoweringFailure::ImmediateLambdaExpansionDeclined { origin })?;
     lowering
         .splice_inline_lambda(
             invocation,
