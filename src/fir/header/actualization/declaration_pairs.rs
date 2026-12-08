@@ -2,6 +2,34 @@
 
 use super::*;
 
+/// Retain the expect classifier's own members when the actual realizes one through another
+/// classifier. The implementation's owner is an actual-side hierarchy detail and may be
+/// invisible from the common fragment that uses the expect signature.
+pub(super) fn with_inherited_actual_members(
+    headers: &StreamedHeaderModule,
+    pairs: &[ActualizedDeclarationPair],
+) -> crate::fx_hash::HashSet<DeclarationId> {
+    let implementations = pairs
+        .iter()
+        .map(|pair| (pair.expect, pair.actual))
+        .collect::<crate::fx_hash::HashMap<_, _>>();
+    pairs
+        .iter()
+        .filter_map(|pair| {
+            let owner = headers.declarations.anchor(pair.expect)?.owner?;
+            let actual_owner = headers.declarations.anchor(pair.actual)?.owner?;
+            if *implementations.get(&owner)? == actual_owner {
+                return None;
+            }
+            let root = std::iter::successors(Some(owner), |&declaration| {
+                headers.declarations.anchor(declaration)?.owner
+            })
+            .last()?;
+            (headers.stub(root)?.kind == DeclarationKind::Classifier).then_some(root)
+        })
+        .collect()
+}
+
 pub(super) fn with_nominal_aliases(
     headers: &StreamedHeaderModule,
     bindings: &ActualizationTypeBindings,

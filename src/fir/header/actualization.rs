@@ -1709,13 +1709,15 @@ pub fn actualization(
         }
     }
     let unmarked = declaration_pairs::unmarked_actuals(headers, &pairs);
+    let mut lexical_classifiers = declaration_pairs::with_nominal_aliases(
+        headers,
+        bindings,
+        &pairs,
+        actualized_aliases.iter().map(|(name, ..)| *name),
+    );
+    lexical_classifiers.extend(declaration_pairs::with_inherited_actual_members(headers, &pairs));
     Actualization {
-        lexical_classifiers: declaration_pairs::with_nominal_aliases(
-            headers,
-            bindings,
-            &pairs,
-            actualized_aliases.iter().map(|(name, ..)| *name),
-        ),
+        lexical_classifiers,
         pairs,
         unmarked,
         unactualized_members,
