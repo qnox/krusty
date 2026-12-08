@@ -39,6 +39,67 @@ fun box(): String {
 }
 ";
 
+#[test]
+fn a_generic_equals_receiver_narrows_by_its_upper_bounds() {
+    assert_ok(
+        "GenericEqualityBounds",
+        include_str!("box_regressions/StrictEqualsGenericReceiverBounds.kt"),
+    );
+}
+
+#[test]
+fn an_equals_overload_does_not_prove_the_any_equals_bound() {
+    let source = r#"
+// LANGUAGE: +StrictEquals
+interface Marker
+class A(val payload: Int) : Marker {
+    override fun equals(@EqualityBound(A::class) other: Any?): Boolean =
+        other is A && payload == other.payload
+    override fun hashCode(): Int = payload
+    fun equals(other: Marker?): Boolean = other == null
+}
+fun cannotNarrowOverloadedEquals(receiver: A, value: Marker?) {
+    if (receiver.equals(value)) value.payload
+}
+"#;
+    let mut features = krusty::features::LangFeatures::from_environment();
+    features.apply_directive("+StrictEquals");
+    let diagnostics = common::front_end_diagnostic_records_with_features_for(
+        krusty::compilation_target::CompilationTarget::Jvm,
+        source,
+        &[common::stdlib_jar()],
+        None,
+        &features,
+    );
+    let actual: Vec<_> = diagnostics
+        .iter()
+        .map(|diagnostic| {
+            (
+                diagnostic.severity,
+                diagnostic.name,
+                diagnostic.span,
+                diagnostic.msg.as_str(),
+            )
+        })
+        .collect();
+    let payload = (source.find("value.payload").unwrap() + "value.".len()) as u32;
+    assert_eq!(
+        actual,
+        [(
+            krusty::diag::Severity::Error,
+            Some(krusty::diag::names::UNRESOLVED_REFERENCE),
+            krusty::diag::Span::new(payload, payload + "payload".len() as u32),
+            "Unresolved reference 'payload' on receiver of type 'Marker?'.",
+        )],
+        "{diagnostics:?}"
+    );
+    if kotlinc_admits_equality_bound() {
+        let mut args = common::language_directives::kotlinc_args(source);
+        args.push("-Xrender-internal-diagnostic-names".into());
+        common::assert_error_blocks_match_kotlinc(&[("OverloadedEquals.kt", source)], &args);
+    }
+}
+
 /// An override without the annotation inherits the bound, and with it the guards.
 const INHERITED_BOUND: &str = "\
 // LANGUAGE: +StrictEquals
@@ -272,6 +333,7 @@ const LIBRARY_DATA_CLASS_CONSUMER: &str = "\
 // LANGUAGE: +StrictEquals
 import lib.Point
 fun point(a: Any): Int { if (Point(1) != a) return 0; return a.x }
+fun direct(a: Any): Int { if (!Point(1).equals(a)) return 0; return a.x }
 ";
 
 #[test]
