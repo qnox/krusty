@@ -62,10 +62,20 @@ struct Defect {
     fixed: Outcome,
     /// The program that shows the quirk on Kotlin/Wasm, where `source` does not.
     wasm: Option<WasmShowing>,
-    /// Quirks that give `source` another outcome in a release without this one: the defect this
-    /// one succeeds or is succeeded by. kotlinc gives the outcome of the first of them the release
-    /// has.
-    otherwise: &'static [(Quirk, &'static str)],
+    /// Outcomes of remaining quirks, in order, when this fixture's main quirk is absent.
+    /// A missing answer means that quirk rejects the program.
+    otherwise: &'static [(Quirk, Option<&'static str>)],
+}
+
+impl Defect {
+    fn outcome_after_fix(&self, has: impl Fn(Quirk) -> bool) -> Outcome {
+        for &(quirk, answer) in self.otherwise {
+            if has(quirk) {
+                return answer.map_or(Outcome::Rejected, |answer| Outcome::Answer(answer.to_owned()));
+            }
+        }
+        self.fixed.clone()
+    }
 }
 
 /// A program that shows a quirk on Kotlin/Wasm only while the release also has another quirk,
@@ -316,7 +326,10 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             with_defect: Outcome::Rejected,
             fixed: Outcome::Answer("OK".to_string()),
             wasm: None,
-            otherwise: &[],
+            otherwise: &[(
+                Quirk::ContextSensitiveResolutionIgnoresUninferredTypeParameterBounds,
+                None,
+            )],
         }),
         Quirk::ContextSensitiveResolutionAcceptsUnrelatedExtensionReceiver => Some(Defect {
             fixed_on: &[],
@@ -602,7 +615,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             wasm: None,
             otherwise: &[(
                 Quirk::NativeLinkBindsANonInlineSignatureToTheFirstLibraryDeclaringIt,
-                "first/first first/second",
+                Some("first/first first/second"),
             )],
         }),
         Quirk::NativeLinkBindsANonInlineSignatureToTheFirstLibraryDeclaringIt => Some(Defect {
@@ -615,7 +628,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             wasm: None,
             otherwise: &[(
                 Quirk::LinkBindsASignatureToTheLastLibraryDeclaringIt,
-                "second/second second/second",
+                Some("second/second second/second"),
             )],
         }),
         Quirk::SeparateKmpCompilationCannotActualizeAFragmentLibraryClass => Some(Defect {
@@ -857,14 +870,8 @@ fn defects() -> Vec<(Quirk, Defect, Outcome)> {
             let defect = defect(quirk)?;
             let reference = if release.has(quirk) {
                 defect.with_defect.clone()
-            } else if let Some(&(_, answer)) = defect
-                .otherwise
-                .iter()
-                .find(|&&(other, _)| release.has(other))
-            {
-                Outcome::Answer(answer.to_string())
             } else {
-                defect.fixed.clone()
+                defect.outcome_after_fix(|other| release.has(other))
             };
             Some((quirk, defect, reference))
         })
@@ -952,15 +959,13 @@ fn the_flag_of_each_quirks_kind_fixes_it() {
         let named = format!("{flag}={}", quirk.name());
         for &platform in quirk.platforms() {
             for arguments in [flag, named.as_str()] {
-                // Naming a quirk the release lacks fixes nothing, so what another quirk of the
-                // release gives stays.
-                let expected = if arguments == named && !release.has(quirk) {
-                    &reference
-                } else {
-                    &defect.fixed
-                };
+                // A named fix leaves the other quirks in the release active for this program.
+                let named_only = arguments == named;
+                let expected = defect.outcome_after_fix(|remaining| {
+                    release.has(remaining) && (named_only || remaining.kind() != quirk.kind())
+                });
                 if let Some(outcome) = krusty_outcome(platform, &defect, &[arguments]) {
-                    assert_eq!(&outcome, expected, "{quirk:?} on {platform:?} {arguments}");
+                    assert_eq!(outcome, expected, "{quirk:?} on {platform:?} {arguments}");
                 }
             }
             if let Some(outcome) = krusty_outcome(platform, &defect, &[other]) {
