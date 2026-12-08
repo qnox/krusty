@@ -2,10 +2,11 @@
 //! enum, or `Boolean` subject, and the diagnostic naming them.
 
 use super::for_loop_iteration::RuntimeFunction;
+use super::receiver_flow::ReceiverNarrowing;
 use super::scope::FlowExclusion;
 use super::{
-    Checker, CheckerScope, CompletedFlow, ExprLowering, NarrowPath, ScopeKind, Wanted,
-    conditional_branch, control_flow_join,
+    conditional_branch, control_flow_join, Checker, CheckerScope, CompletedFlow, ExprLowering,
+    NarrowPath, ScopeKind, Wanted,
 };
 use crate::ast::{Expr, ExprId, WhenArm};
 use crate::diag::{Span, names};
