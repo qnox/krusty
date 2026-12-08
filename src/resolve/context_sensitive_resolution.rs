@@ -213,6 +213,12 @@ impl Checker<'_> {
         let mut ty = ty.non_null();
         let mut visited = crate::fx_hash::HashSet::default();
         while let Some(bound) = ty.ty_param_bound() {
+            if self.file.language.reference.has(
+                crate::kotlin_version::Quirk::ContextSensitiveResolutionIgnoresUninferredTypeParameterBounds,
+            ) && !Self::type_is_lexically_fixed(scope, ty)
+            {
+                return None;
+            }
             if !visited.insert(ty) || !self.semantic_tparam_extra_bounds(scope, ty).is_empty() {
                 return None;
             }
