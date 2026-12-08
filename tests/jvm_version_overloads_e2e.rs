@@ -419,3 +419,35 @@ class BothAnnotations {
 "#;
     common::assert_named_error_blocks_match_kotlinc(&[("SecondaryClashes.kt", source)]);
 }
+
+#[test]
+fn secondary_version_wrapper_owns_the_no_arg_constructor() {
+    let source = r#"@file:OptIn(ExperimentalVersionOverloading::class)
+class C(val s: String = "") {
+    constructor(@IntroducedAt("1") n: Int = 0) : this(n.toString())
+}
+"#;
+    assert_classes_identical_on_2_5("SecondaryNoArgVersion", source, &["C"]);
+}
+
+#[test]
+fn prefixed_secondary_version_wrapper_keeps_source_parameter_annotations() {
+    let source = r#"@file:OptIn(ExperimentalVersionOverloading::class)
+@Target(AnnotationTarget.VALUE_PARAMETER)
+@Retention(AnnotationRetention.RUNTIME)
+annotation class Mark
+
+class Outer {
+    inner class Inner {
+        constructor(@Mark x: String, @IntroducedAt("1") y: Int = 0) {
+            require(x.length >= y)
+        }
+    }
+}
+"#;
+    assert_classes_identical_on_2_5(
+        "SecondaryVersionParameterAnnotations",
+        source,
+        &["Outer$Inner"],
+    );
+}

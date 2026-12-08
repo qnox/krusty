@@ -491,11 +491,14 @@ pub(super) fn sites(members: &[member_schedule::SourceOrderedMember<'_>]) -> Vec
 }
 
 /// What the overloads of a class's primary constructor take from the class emission.
-struct PrimaryOverloads<'a> {
-    /// The access word of the primary constructor.
-    access: u16,
+struct ConstructorLocation<'a> {
     owner: &'a str,
     facade: &'a str,
+}
+
+struct PrimaryOverloads<'a> {
+    access: u16,
+    location: ConstructorLocation<'a>,
 }
 
 /// Emit every `@JvmOverloads` overload of `class`: the primary constructor's first, then those of
@@ -514,8 +517,7 @@ pub(super) fn emit_class_overloads(
     if class.has_primary_ctor {
         let primary = PrimaryOverloads {
             access: primary_access,
-            owner,
-            facade,
+            location: ConstructorLocation { owner, facade },
         };
         emit_primary_overloads(ir, class, primary, Phase::Declarations, cw, env);
     }
@@ -533,8 +535,7 @@ pub(super) fn emit_class_overloads(
                     ir,
                     class,
                     ordinal,
-                    owner,
-                    facade,
+                    ConstructorLocation { owner, facade },
                     Phase::Declarations,
                     cw,
                     env,
@@ -562,8 +563,10 @@ pub(super) fn emit_marker_accessors(
                 false,
                 ir.has_value_param_ctor(&class.fq_name()),
             ),
-            owner,
-            facade: owner,
+            location: ConstructorLocation {
+                owner,
+                facade: owner,
+            },
         };
         emit_primary_overloads(ir, class, primary, Phase::MarkerAccessors, cw, env);
     }
@@ -572,8 +575,10 @@ pub(super) fn emit_marker_accessors(
             ir,
             class,
             ordinal,
-            owner,
-            owner,
+            ConstructorLocation {
+                owner,
+                facade: owner,
+            },
             Phase::MarkerAccessors,
             cw,
             env,
@@ -807,7 +812,7 @@ fn emit_primary_overloads(
         constructor_signatures::primary_constructor_signature_keeping(&formatter, ir, class, kept)
     };
     let overloads = ConstructorOverloads {
-        owner: primary.owner,
+        owner: primary.location.owner,
         access: primary.access,
         prefix: &prefix,
         source,
@@ -858,9 +863,9 @@ fn emit_primary_overloads(
         ir,
         version_overloads,
         constructor_defaults::ConstructorDefaultStub {
-            owner: primary.owner,
+            owner: primary.location.owner,
             owner_identity: class.fq_name,
-            facade: primary.facade,
+            facade: primary.location.facade,
             prefix: &prefix,
             logical_prefix_count: prefix_count,
             real_params: source,
@@ -870,8 +875,7 @@ fn emit_primary_overloads(
             deprecated: true,
             access: stub_access,
         },
-        phase,
-        close,
+        (phase, close),
         cw,
         env,
     );
@@ -881,12 +885,12 @@ fn emit_secondary_overloads(
     ir: &IrFile,
     class: &krusty::ir::IrClass,
     ordinal: usize,
-    owner: &str,
-    facade: &str,
+    location: ConstructorLocation<'_>,
     phase: Phase,
     cw: &mut ClassWriter,
     env: &EmitEnv,
 ) {
+    let ConstructorLocation { owner, facade } = location;
     let constructor = &class.secondary_ctors[ordinal];
     let overloaded = declared_on(&constructor.annotations);
     let version_overloads =
@@ -999,8 +1003,7 @@ fn emit_secondary_overloads(
             deprecated: true,
             access: stub_access,
         },
-        phase,
-        close,
+        (phase, close),
         cw,
         env,
     );
@@ -1021,8 +1024,12 @@ pub(super) fn emit_default_constructor(
     is_continuation: bool,
     cw: &mut ClassWriter,
 ) {
-    let declares_no_arg_ctor = c.secondary_ctors.iter().any(|sc| sc.params.is_empty())
-        || declared_on(&c.primary_ctor_annotations)
+    let declares_no_arg_ctor = c.secondary_ctors.iter().any(|constructor| {
+        constructor.params.is_empty()
+            || constructor_versions(constructor.parameter_annotations.iter().map(Some))
+                .iter()
+                .any(|version| version.kept.is_empty())
+    }) || declared_on(&c.primary_ctor_annotations)
         || primary_version_overloads(&primary_ctor_source_parameters(ir, c))
             .last()
             .is_some_and(|version| version.kept.is_empty());
@@ -1133,11 +1140,11 @@ impl ConstructorOverloads<'_> {
         ir: &IrFile,
         versions: Vec<krusty::ir::version_overloads::VersionOverload>,
         stub: constructor_defaults::ConstructorDefaultStub<'_>,
-        phase: Phase,
-        close: Option<u32>,
+        placement: (Phase, Option<u32>),
         cw: &mut ClassWriter,
         env: &EmitEnv,
     ) {
+        let (phase, close) = placement;
         for version in versions {
             let annotations =
                 version_wrappers::wrapper_annotations(self.annotations, version.version.as_deref());
@@ -1381,7 +1388,11 @@ impl ConstructorOverloads<'_> {
             cw.set_method_nullability("<init>", &descriptor, None, &nullability);
         }
         if !parameter_annotations.is_empty() && !self.annotations_ride_accessor {
-            cw.set_method_param_annotations("<init>", &descriptor, &parameter_annotations);
+            cw.set_annotable_method_param_annotations(
+                "<init>",
+                &descriptor,
+                &parameter_annotations,
+            );
         }
         function_annotations::emit_constructor_declared(cw, annotations, &descriptor);
     }
