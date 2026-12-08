@@ -12,16 +12,25 @@ impl IrFile {
         &mut self,
         classifiers: &dyn crate::backend::BackendClassifierSource,
     ) {
-        let declarations = ReifiedDeclarations {
-            direct_supertypes: &|name| Some(classifiers.classifier(name)?.supertypes.to_vec()),
-            variance_at: &|name, index| {
-                classifiers
-                    .classifier(name)?
-                    .type_param_variances
-                    .get(index)
-                    .copied()
-            },
-        };
+        let adapters = self.function_value_adapters();
+        self.function_bridge_parameters = with_declarations(classifiers, |declarations| {
+            adapters
+                .into_iter()
+                .map(|adapter| {
+                    let parameters = self.functions[adapter as usize]
+                        .params
+                        .iter()
+                        .map(|&parameter| {
+                            parameter_test_type(self, declarations, adapter, parameter)
+                        })
+                        .collect();
+                    (adapter, parameters)
+                })
+                .collect()
+        });
+    }
+
+    fn function_value_adapters(&self) -> HashSet<FunId> {
         let mut adapters = HashSet::default();
         for expression in &self.exprs {
             match expression {
@@ -39,17 +48,21 @@ impl IrFile {
                 _ => {}
             }
         }
-        self.function_bridge_parameters = adapters
-            .into_iter()
-            .map(|adapter| {
-                let parameters = self.functions[adapter as usize]
-                    .params
-                    .iter()
-                    .map(|&parameter| parameter_test_type(self, &declarations, adapter, parameter))
-                    .collect();
-                (adapter, parameters)
-            })
-            .collect();
+        adapters
+    }
+
+    /// The type a bridge to `function` checks its erased `parameter` against before it calls the
+    /// override, as kotlinc's generated bridge casts to the override's erased parameter: the same
+    /// test a function value's entry makes.
+    pub fn override_entry_test(
+        &self,
+        classifiers: &dyn crate::backend::BackendClassifierSource,
+        function: FunId,
+        parameter: Ty,
+    ) -> Option<Ty> {
+        with_declarations(classifiers, |declarations| {
+            parameter_test_type(self, declarations, function, parameter)
+        })
     }
 
     pub fn function_bridge_parameters(&self, adapter: FunId) -> &[Option<Ty>] {
@@ -57,6 +70,23 @@ impl IrFile {
             .get(&adapter)
             .map_or(&[], Box::as_ref)
     }
+}
+
+fn with_declarations<R>(
+    classifiers: &dyn crate::backend::BackendClassifierSource,
+    use_declarations: impl FnOnce(&ReifiedDeclarations<'_>) -> R,
+) -> R {
+    let declarations = ReifiedDeclarations {
+        direct_supertypes: &|name| Some(classifiers.classifier(name)?.supertypes.to_vec()),
+        variance_at: &|name, index| {
+            classifiers
+                .classifier(name)?
+                .type_param_variances
+                .get(index)
+                .copied()
+        },
+    };
+    use_declarations(&declarations)
 }
 
 /// The runtime type checked when an erased function value receives a typed argument.
