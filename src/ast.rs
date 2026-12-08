@@ -252,6 +252,8 @@ pub enum Expr {
     When {
         subject: Option<ExprId>,
         arms: Vec<WhenArm>,
+        /// Span of the `when` token, independent of the expression range.
+        keyword_span: Span,
     },
     /// `receiver::name` or `::name` (top-level) — a callable reference or class literal.
     /// krusty parses these to avoid cascade errors but does not implement them at runtime.
@@ -2311,7 +2313,7 @@ impl File {
                 catches,
                 finally,
             } => fe(*body) || catches.iter().any(|c| fe(c.body)) || finally.is_some_and(&mut *fe),
-            Expr::When { subject, arms } => {
+            Expr::When { subject, arms, .. } => {
                 subject.is_some_and(&mut *fe)
                     || arms.iter().any(|a| {
                         a.conditions.iter().any(|c| fe(c.expression()))
@@ -2858,7 +2860,7 @@ impl File {
                 }
                 out.push(')');
             }
-            Expr::When { subject, arms } => {
+            Expr::When { subject, arms, .. } => {
                 out.push_str("(when");
                 if let Some(s) = subject {
                     out.push(' ');

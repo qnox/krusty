@@ -219,7 +219,7 @@ impl Walk<'_, '_> {
                 }
                 return;
             }
-            Expr::When { subject, arms } => {
+            Expr::When { subject, arms, .. } => {
                 if let Some(subject) = subject {
                     self.expression(*subject, position.operand());
                 }

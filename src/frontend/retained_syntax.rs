@@ -904,7 +904,7 @@ fn remap_expression(
             }
             mapped_expr_opt(expressions, finally);
         }
-        Expr::When { subject, arms } => {
+        Expr::When { subject, arms, .. } => {
             mapped_expr_opt(expressions, subject);
             for arm in arms {
                 for condition in &mut arm.conditions {
