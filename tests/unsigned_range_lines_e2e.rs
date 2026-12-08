@@ -5,6 +5,7 @@
 
 use crate::common;
 use krusty::kotlin_version::KotlinVersion;
+use std::path::Path;
 
 const SOURCE: &str = "\
 fun box(a: UInt, b: UInt): String {
@@ -47,14 +48,14 @@ fn line_rows(files: &[(String, Vec<u8>)]) -> Vec<String> {
     rows
 }
 
-fn krusty_rows(release: KotlinVersion) -> Vec<String> {
+fn krusty_rows(release: KotlinVersion, stdlib: &Path) -> Vec<String> {
     let language = krusty::language_version::LanguageVersion::default_for(release);
     let settings =
         krusty::language_settings::LanguageSettings::for_release(release, language, None, &[])
             .expect("release settings");
     let files = common::source_set_compile::compile(
         &[("Main.kt", SOURCE)],
-        &[common::stdlib_jar()],
+        &[stdlib.to_path_buf()],
         Some(common::jdk_modules().as_path()),
         None,
         None,
@@ -64,7 +65,7 @@ fn krusty_rows(release: KotlinVersion) -> Vec<String> {
     line_rows(&files)
 }
 
-fn kotlinc_rows(release: KotlinVersion) -> Vec<String> {
+fn kotlinc_rows(release: KotlinVersion, stdlib: &Path) -> Vec<String> {
     let release = release.to_string();
     let work = common::scratch_dir().expect("scratch directory");
     let main = work.join("Main.kt");
@@ -75,7 +76,7 @@ fn kotlinc_rows(release: KotlinVersion) -> Vec<String> {
         "-d".to_string(),
         output.to_string_lossy().into_owned(),
         "-cp".to_string(),
-        common::stdlib_jar().to_string_lossy().into_owned(),
+        stdlib.to_string_lossy().into_owned(),
     ];
     let (code, diagnostics) = common::kotlinc_server::kotlinc_compile_for_release(&release, &args)
         .unwrap_or_else(|| panic!("kotlinc {release} is unavailable"));
@@ -95,14 +96,22 @@ fn kotlinc_rows(release: KotlinVersion) -> Vec<String> {
     line_rows(&files)
 }
 
+fn check_range_lines(release: KotlinVersion) {
+    let stdlib = common::kotlinc_server::kotlinc_lib_for_release(&release.to_string())
+        .expect("pinned Kotlin distribution")
+        .join("kotlin-stdlib.jar");
+    assert_eq!(
+        krusty_rows(release, &stdlib),
+        kotlinc_rows(release, &stdlib)
+    );
+}
+
 #[test]
 fn an_unsigned_range_starts_its_line_at_its_first_operand_in_2_4() {
-    let release = KotlinVersion::V2_4_21;
-    assert_eq!(krusty_rows(release), kotlinc_rows(release));
+    check_range_lines(KotlinVersion::V2_4_21);
 }
 
 #[test]
 fn an_unsigned_range_starts_its_line_at_its_first_operand_in_2_5() {
-    let release = KotlinVersion::V2_5_0;
-    assert_eq!(krusty_rows(release), kotlinc_rows(release));
+    check_range_lines(KotlinVersion::V2_5_0);
 }
