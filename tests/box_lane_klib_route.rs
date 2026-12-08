@@ -61,7 +61,7 @@ impl KlibRoute {
     ) {
         let case = RouteCase {
             file,
-            source: copied(source),
+            source: source.clone(),
             source_time,
             klib,
             klib_time,
@@ -127,7 +127,7 @@ fn parity_report(
     let mut klib_time = Duration::ZERO;
     let mut compared = 0usize;
     for case in cases {
-        if matches!(case.source, Outcome::NotApplicable(_)) {
+        if case.source.is_not_applicable() {
             continue;
         }
         compared += 1;
@@ -165,18 +165,6 @@ fn parity_report(
     report
 }
 
-fn copied(outcome: &Outcome) -> Outcome {
-    match outcome {
-        Outcome::Pass => Outcome::Pass,
-        Outcome::Declined(reason) => Outcome::Declined(reason.clone()),
-        Outcome::Frontend(reason) => Outcome::Frontend(reason.clone()),
-        Outcome::CompilerPanic(reason) => Outcome::CompilerPanic(reason.clone()),
-        Outcome::Harness(reason) => Outcome::Harness(reason.clone()),
-        Outcome::NotApplicable(reason) => Outcome::NotApplicable(reason),
-        Outcome::Failed(reason) => Outcome::Failed(reason.clone()),
-    }
-}
-
 /// An outcome as one report line: its kind, then the first line of its reason.
 fn one_line(outcome: &Outcome) -> String {
     let (kind, reason) = match outcome {
@@ -185,7 +173,9 @@ fn one_line(outcome: &Outcome) -> String {
         Outcome::Frontend(reason) => ("frontend", reason.as_str()),
         Outcome::CompilerPanic(reason) => ("compiler panic", reason.as_str()),
         Outcome::Harness(reason) => ("harness", reason.as_str()),
-        Outcome::NotApplicable(reason) => ("not applicable", *reason),
+        Outcome::NotApplicable(reason) | Outcome::SourceExcluded(reason) => {
+            ("not applicable", *reason)
+        }
         Outcome::Failed(reason) => ("failed", reason.as_str()),
     };
     let first = reason.lines().next().unwrap_or("").replace('\t', " ");
@@ -225,8 +215,8 @@ fn parity_splits_cases_by_which_route_passes_and_ranks_klib_regressions() {
     );
     case(
         "f.kt",
-        Outcome::NotApplicable("muted"),
-        Outcome::NotApplicable("muted"),
+        Outcome::SourceExcluded("muted"),
+        Outcome::SourceExcluded("muted"),
     );
     let key = |file: &std::path::Path| file.display().to_string();
     assert_eq!(
