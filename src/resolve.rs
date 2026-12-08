@@ -42081,6 +42081,9 @@ impl<'a> Checker<'a> {
             }
             let result_ty = if exhaustive {
                 self.record_exhaustive_when(e, has_else, subject.is_some());
+                if !has_else {
+                    self.warn_platform_when_without_null(e, subj_ty, &arms);
+                }
                 result.unwrap_or(Ty::Unit)
             } else if value_required {
                 let span = self.span(e);

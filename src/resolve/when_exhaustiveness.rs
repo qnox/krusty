@@ -5,7 +5,9 @@ use super::for_loop_iteration::RuntimeFunction;
 use super::scope::FlowExclusion;
 use super::{Checker, CheckerScope, ExprLowering};
 use crate::ast::{Expr, ExprId, WhenArm};
+use crate::diag::{names, Span};
 use crate::fx_hash::HashSet;
+use crate::kotlin_version::KotlinVersion;
 use crate::types::{wk, Ty, TyKind, TypeName};
 
 /// The `when`s the checker proved exhaustive, by an `else` or by covering their subject, and the
@@ -52,6 +54,50 @@ impl Checker<'_> {
                 .filter(|function| function.result == Ty::Nothing);
         }
         self.exhaustive_whens.failing_with_subject.insert(when);
+    }
+
+    /// An exhaustive platform subject still needs a branch that can accept Java nulls.
+    pub(super) fn warn_platform_when_without_null(
+        &mut self,
+        when: ExprId,
+        subject: Option<Ty>,
+        arms: &[WhenArm],
+    ) {
+        let Some(subject) = subject.filter(|ty| ty.is_platform_nullable()) else {
+            return;
+        };
+        if self.file.language.reference.release() < KotlinVersion::V2_5_0 {
+            return;
+        }
+        let handles_null = arms
+            .iter()
+            .filter(|arm| arm.guard.is_none())
+            .flat_map(|arm| &arm.conditions)
+            .any(|condition| {
+                let expression = condition.expression();
+                match self.file.expr(expression) {
+                    Expr::Is {
+                        ty, negated: false, ..
+                    } if condition.is_predicate() => self
+                        .resolved_type_tys
+                        .get(&(ty.span.lo, ty.span.hi))
+                        .is_some_and(|ty| ty.admits_null()),
+                    _ if !condition.is_predicate() => self
+                        .expr_types
+                        .get(expression.0 as usize)
+                        .is_some_and(|ty| *ty == Ty::Null),
+                    _ => false,
+                }
+            });
+        if !handles_null {
+            let start = self.span(when).lo;
+            let subject = self.diagnostic_type_name(subject, &[subject]);
+            self.diags.warning_named(
+                Span::new(start, start.saturating_add(4)),
+                names::WHEN_SUBJECT_CAN_BE_NULL_IN_JAVA,
+                format!("'when' subject of type '{subject}' can be null in Java, but null is not handled in any branch. Consider adding a 'null' branch."),
+            );
+        }
     }
 
     /// Every sealed descendant of `roots`, transitively (the roots themselves included). A sealed class
