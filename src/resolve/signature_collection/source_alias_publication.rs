@@ -28,24 +28,47 @@ pub(in crate::resolve) struct SourceAliasScope<'a> {
     pub(in crate::resolve) annotations: &'a crate::spelling::RecordedTypeAnnotations,
 }
 
+/// Source declaration identities for ordinary compilation, or parser declarations for the
+/// non-streamed path. Compact source indices never index the parsed source slice.
+pub(in crate::resolve) enum TopLevelSourceAliases<'a> {
+    Compact {
+        headers: &'a crate::fir::StreamedHeaderModule,
+        source: crate::fir::SourceFileId,
+        positions: &'a [usize],
+    },
+    Parsed(&'a File),
+}
+
 /// Publish a file's top-level aliases with the annotations bound to each source declaration.
 pub(in crate::resolve) fn publish_top_level_source_aliases(
     table: &mut SymbolTable,
-    file: Option<&File>,
     package: TypeName,
-    aliases: &[(String, Vec<String>, TypeRef)],
-    compact_headers: Option<(&crate::fir::StreamedHeaderModule, &[usize])>,
-    scope: SourceAliasScope<'_>,
+    inventory: TopLevelSourceAliases<'_>,
+    visible_aliases: &[(String, Vec<String>, TypeRef)],
+    names: &ClassNames,
     diags: &mut DiagSink,
 ) {
-    for (name, formals, target) in aliases {
-        let declaration_annotations =
-            top_level_alias_annotations(table, file, name, compact_headers, scope.names);
+    let annotations = match &inventory {
+        TopLevelSourceAliases::Compact {
+            headers, source, ..
+        } => compact_source_type_annotations(table, headers, *source),
+        TopLevelSourceAliases::Parsed(_) => crate::spelling::RecordedTypeAnnotations::default(),
+    };
+    let scope = SourceAliasScope {
+        visible_aliases,
+        names,
+        annotations: &annotations,
+    };
+    let mut publish = |table: &mut SymbolTable,
+                       name: &str,
+                       formals: &[String],
+                       target: &TypeRef,
+                       declaration_annotations: Vec<TypeName>| {
         let alias = SourceAlias {
             identity: crate::types::type_name_child(package, name),
             declaration_name: crate::types::ClassifierDeclarationName::TopLevel {
                 package,
-                name: name.as_str().into(),
+                name: name.into(),
             },
             nested_in: None,
             formals,
@@ -53,47 +76,45 @@ pub(in crate::resolve) fn publish_top_level_source_aliases(
             declaration_annotations,
         };
         publish_source_alias(table, alias, &scope, diags);
-    }
-}
-
-fn top_level_alias_annotations(
-    table: &SymbolTable,
-    file: Option<&File>,
-    alias: &str,
-    compact_headers: Option<(&crate::fir::StreamedHeaderModule, &[usize])>,
-    names: &ClassNames,
-) -> Vec<TypeName> {
-    if let Some((headers, positions)) = compact_headers {
-        if let Some(stub) = positions
-            .iter()
-            .map(|&index| &headers.stubs[index])
-            .find(|stub| {
-                stub.kind == crate::fir::DeclarationKind::TypeAlias
-                    && headers
-                        .declarations
-                        .anchor(stub.id)
-                        .is_some_and(|anchor| anchor.owner.is_none())
-                    && stub
-                        .lookup_name
-                        .and_then(|name| headers.lookup_names.get(name))
-                        == Some(alias)
-            })
-        {
-            return compact_declaration_annotation_identities(
+    };
+    match inventory {
+        TopLevelSourceAliases::Compact {
+            headers,
+            source,
+            positions,
+        } => {
+            if !headers.has_headers(source) {
+                return;
+            }
+            for declaration in compact_top_level_alias_ids(
                 headers,
-                Some(stub.id),
-                &table.resolved_annotations,
-            );
+                positions.iter().map(|&position| &headers.stubs[position]),
+            ) {
+                let (name, formals, target) =
+                    streamed_type_alias_header_by_declaration(headers, declaration)
+                        .expect("an inventoried top-level alias has a compact declaration header");
+                let annotation_identities = compact_declaration_annotation_identities(
+                    headers,
+                    Some(declaration),
+                    &table.resolved_annotations,
+                );
+                publish(table, &name, &formals, &target, annotation_identities);
+            }
+        }
+        TopLevelSourceAliases::Parsed(file) => {
+            for alias in &file.type_alias_decls {
+                let annotation_identities =
+                    resolved_annotation_identities(&alias.annotations, names);
+                publish(
+                    table,
+                    &alias.name,
+                    &alias.type_params,
+                    &alias.target,
+                    annotation_identities,
+                );
+            }
         }
     }
-
-    file.and_then(|file| {
-        file.type_alias_decls
-            .iter()
-            .find(|written| written.name == alias)
-    })
-    .map(|written| resolved_annotation_identities(&written.annotations, names))
-    .unwrap_or_default()
 }
 
 /// Resolve `alias` and publish its expansion, its target classifier, and its spelling template.

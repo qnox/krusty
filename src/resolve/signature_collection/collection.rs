@@ -20,13 +20,9 @@ use crate::resolve::local_class_scope::inner_class_enclosing_type_parameters;
 /// Stub positions grouped by source file. Signature collection used to scan every stub in the
 /// module once per classifier; a file only needs its own declarations.
 fn stub_positions_by_source(headers: &crate::fir::StreamedHeaderModule) -> Vec<Vec<usize>> {
-    let mut by_source = Vec::new();
+    let mut by_source = vec![Vec::new(); headers.sources.len()];
     for (position, stub) in headers.stubs.iter().enumerate() {
-        let source = stub.source.raw() as usize;
-        if by_source.len() <= source {
-            by_source.resize(source + 1, Vec::new());
-        }
-        by_source[source].push(position);
+        by_source[stub.source.raw() as usize].push(position);
     }
     by_source
 }
@@ -4106,31 +4102,21 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
             },
             file_index,
         );
-        // Compact headers carry the checked type-use annotations of every compiled source. Only
-        // the editor's declaration-only support sources arrive without headers: they are a
-        // dependency module's API, never emitted, so no `@Metadata` consumes their spellings.
-        let annotations = compact_headers
-            .map(|headers| {
-                let source = crate::fir::SourceFileId::from_raw(file_index as u32);
-                compact_source_type_annotations(&table, headers, source)
-            })
-            .unwrap_or_default();
+        let source = crate::fir::SourceFileId::from_raw(file_index as u32);
+        let inventory = match compact_headers {
+            Some(headers) => TopLevelSourceAliases::Compact {
+                headers,
+                source,
+                positions: &stubs_by_source.as_ref().expect("compact stub positions")[file_index],
+            },
+            None => TopLevelSourceAliases::Parsed(&files[file_index]),
+        };
         publish_top_level_source_aliases(
             &mut table,
-            files.get(file_index),
             package,
-            &file_type_aliases[file_index],
-            compact_headers.zip(
-                stubs_by_source
-                    .as_ref()
-                    .and_then(|sources| sources.get(file_index))
-                    .map(Vec::as_slice),
-            ),
-            SourceAliasScope {
-                visible_aliases: &visible_aliases,
-                names: &file_class_names[file_index],
-                annotations: &annotations,
-            },
+            inventory,
+            &visible_aliases,
+            &file_class_names[file_index],
             diags,
         );
         // Nested aliases inhabit their declaring classifier's lexical namespace. Their semantic
@@ -4142,13 +4128,14 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                 headers,
                 compact_local_contexts,
                 &file_class_names,
-                crate::fir::SourceFileId::from_raw(file_index as u32),
+                source,
                 &visible_aliases,
                 diags,
             );
             continue;
         }
         let file = &files[file_index];
+        let annotations = crate::spelling::RecordedTypeAnnotations::default();
         for (class_declaration, class) in file
             .decls
             .iter()
