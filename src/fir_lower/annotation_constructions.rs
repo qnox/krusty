@@ -181,7 +181,9 @@ fn element_value_with_bindings(
             stmts,
             value: Some(value),
         } => operand_bound_value(ir, stmts, *value, declared, bindings)?,
-        IrExpr::EnumEntry { classifier, name } => AnnoValue::Enum(*classifier, name.to_string()),
+        IrExpr::EnumEntry { classifier, name } => {
+            AnnoValue::enum_entry(*classifier, name.to_string())
+        }
         IrExpr::KClassLiteral {
             classifier: Some(classifier),
             value: None,

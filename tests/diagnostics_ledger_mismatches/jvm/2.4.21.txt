@@ -1320,7 +1320,6 @@ compiler/testData/diagnostics/tests/coroutines/modifierFormBuiltinSuspendFun.kt
 compiler/testData/diagnostics/tests/coroutines/suspendCallInInit.kt
 compiler/testData/diagnostics/tests/coroutines/suspendFunctionAsSupertype/kSuspendFunctionN/mixingSuspendAndNonSuspendSupertypes.kt
 compiler/testData/diagnostics/tests/coroutines/suspendFunctionAsSupertype/kSuspendFunctionN/mixingSuspendAndNonSuspendSupertypesThruSuperClass.kt
-compiler/testData/diagnostics/tests/coroutines/suspendFunctionAsSupertype/kSuspendFunctionN/mixingSuspendAndNonSuspendSupertypesThruSuperFunInterface.kt
 compiler/testData/diagnostics/tests/coroutines/suspendFunctionAsSupertype/kSuspendFunctionN/mixingSuspendAndNonSuspendSupertypesThruSuperinterface.kt
 compiler/testData/diagnostics/tests/coroutines/suspendFunctionAsSupertype/simple/mixingSuspendAndNonSuspendSupertypes.kt
 compiler/testData/diagnostics/tests/coroutines/suspendFunctionAsSupertype/simple/mixingSuspendAndNonSuspendSupertypesThruSuperClass.kt
@@ -1350,7 +1349,6 @@ compiler/testData/diagnostics/tests/crv/expectActual/actualizeTypealias.kt
 compiler/testData/diagnostics/tests/crv/expectActual/actualizeTypealiasToUnspecified.kt
 compiler/testData/diagnostics/tests/crv/expectActual/actualizeUnspecified.kt
 compiler/testData/diagnostics/tests/crv/expectActual/inheritanceInCommon.kt
-compiler/testData/diagnostics/tests/crv/expectActual/noMemberInExpect.kt
 compiler/testData/diagnostics/tests/crv/ignorabilityOnClassMembers.kt
 compiler/testData/diagnostics/tests/crv/javaAnnotationsOverride.kt
 compiler/testData/diagnostics/tests/crv/kotlinJavaKotlin.kt
@@ -3730,8 +3728,6 @@ compiler/testData/diagnostics/tests/multiplatform/checkNoActualForExpectInLastMo
 compiler/testData/diagnostics/tests/multiplatform/complexMatchings/expectCtorlessFinalToActualObject.kt
 compiler/testData/diagnostics/tests/multiplatform/complexMatchings/expectCtorlessFinalToActualObjectViaTypealias.kt
 compiler/testData/diagnostics/tests/multiplatform/defaultArguments/annotations.kt
-compiler/testData/diagnostics/tests/multiplatform/defaultArguments/annotationsViaActualTypeAlias.kt
-compiler/testData/diagnostics/tests/multiplatform/defaultArguments/annotationsViaActualTypeAliasExpectEnumArg.kt
 compiler/testData/diagnostics/tests/multiplatform/defaultArguments/companionMethodViaActualTypealias.kt
 compiler/testData/diagnostics/tests/multiplatform/defaultArguments/constructor.kt
 compiler/testData/diagnostics/tests/multiplatform/defaultArguments/constructorDefaultArgsViaActualTypealias.kt
@@ -3946,7 +3942,6 @@ compiler/testData/diagnostics/tests/multiplatform/topLevelProperty/differentKind
 compiler/testData/diagnostics/tests/multiplatform/topLevelProperty/expectActualExtensionProperty.kt
 compiler/testData/diagnostics/tests/multiplatform/topLevelProperty/redeclarationBasicCases.kt
 compiler/testData/diagnostics/tests/multiplatform/topLevelProperty/redeclarationBasicCasesHMPP.kt
-compiler/testData/diagnostics/tests/multiplatform/typeResolutionOfNestedClassActualizedViaTypealias.kt
 compiler/testData/diagnostics/tests/multiplatform/typealias/actualTypealiasClassifierRedeclaration.kt
 compiler/testData/diagnostics/tests/multiplatform/typealias/actualTypealiasToAnyFromInterface.kt
 compiler/testData/diagnostics/tests/multiplatform/typealias/actualTypealiasToAnyFromInterfaceMultiModule.kt
