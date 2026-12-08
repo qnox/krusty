@@ -190,7 +190,13 @@ impl BodyFirChecker<'_> {
                 })?;
                 Ok(FirConversion {
                     origin: self.expression_origin(expression)?,
-                    kind: FirConversionKind::SmartCast { to },
+                    kind: super::arguments::checked_smart_cast(
+                        self.body
+                            .expr(value)
+                            .expect("checked receiver expression")
+                            .ty,
+                        to,
+                    ),
                 })
             })
             .transpose()?;

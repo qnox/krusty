@@ -28,6 +28,7 @@ pub mod diag;
 pub mod diagnostic_wording;
 pub mod dump;
 pub mod enclosing_declarations;
+pub(crate) mod erased_upper_bound;
 pub use krusty_core::features;
 pub mod fir;
 pub mod fir_lower;
