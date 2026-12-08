@@ -23,16 +23,14 @@ pub(crate) fn remove(method: &mut MethodNode) -> bool {
         return false;
     }
     let required = required_nops(method);
-    let removed: Vec<usize> = method
-        .nodes
-        .iter()
-        .enumerate()
-        .filter_map(|(at, node)| (is_nop(node) && !required.contains(&at)).then_some(at))
-        .collect();
-    for &at in removed.iter().rev() {
-        method.nodes.remove(at);
-    }
-    !removed.is_empty()
+    let before = method.nodes.len();
+    let mut index = 0;
+    method.nodes.retain(|node| {
+        let keep = !is_nop(node) || required.contains(&index);
+        index += 1;
+        keep
+    });
+    method.nodes.len() != before
 }
 
 /// The `nop`s kotlinc's cleanup keeps, by node position.
@@ -58,7 +56,7 @@ pub(crate) fn required_nops(method: &MethodNode) -> BTreeSet<usize> {
         .iter()
         .flat_map(|local| [local.start, local.end])
         .collect();
-    let points: Vec<(usize, bool)> = nodes
+    let mut points = nodes
         .iter()
         .enumerate()
         .filter_map(|(at, node)| match node {
@@ -66,12 +64,15 @@ pub(crate) fn required_nops(method: &MethodNode) -> BTreeSet<usize> {
             Node::Line { .. } => Some((at, true)),
             _ => None,
         })
-        .collect();
-    for pair in points.windows(2) {
+        .peekable();
+    while let Some((from, starts_at_line)) = points.next() {
         // kotlinc's `recordNopsRequiredForDebugger`: a stretch that starts at a line number and
         // runs to the next debug point keeps a `nop` when it has no other instruction.
-        let [(from, true), (to, _)] = *pair else {
+        if !starts_at_line {
             continue;
+        }
+        let Some(&(to, _)) = points.peek() else {
+            break;
         };
         let mut first_nop = None;
         let mut only_nops = true;
@@ -162,6 +163,40 @@ mod tests {
             None,
         );
         assert_eq!(run(body), None);
+    }
+
+    #[test]
+    fn cleanup_preserves_debug_boundaries_between_removed_nops() {
+        let mut body = labelled_body(
+            &[
+                Ok(NOP),
+                Ok(NOP),
+                Ok(NOP),
+                Ok(0x03),
+                Ok(NOP),
+                Ok(NOP),
+                Ok(IRETURN),
+            ],
+            &[0, 2, 4],
+            Some((1, 3)),
+        );
+        let mut nop = 0;
+        let expected = body
+            .method
+            .nodes
+            .iter()
+            .filter(|node| {
+                if !is_nop(node) {
+                    return true;
+                }
+                let keep = matches!(nop, 0 | 2);
+                nop += 1;
+                keep
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        assert!(remove(&mut body.method));
+        assert_eq!(body.method.nodes, expected);
     }
 
     #[test]
