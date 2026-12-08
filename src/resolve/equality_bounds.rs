@@ -274,7 +274,10 @@ impl Checker<'_> {
         }
         let source = self.fed_source();
         let mismatched = index.function_overrides(classifier).iter().find(|edge| {
-            if edge.implementation_owner == owner {
+            // The root Any implementation does not satisfy an abstract interface declaration.
+            if edge.implementation_owner == owner
+                || edge.implementation_owner == crate::types::wk::any()
+            {
                 return false;
             }
             declared_equality_bound(index, &source, edge.overridden).is_some_and(|contract| {
@@ -395,14 +398,24 @@ impl Checker<'_> {
         ty: Ty,
         result: Ty,
     ) -> String {
-        let owner = self.diagnostic_type_name(Ty::obj_name(owner), &[]);
+        let declaration = self
+            .resolved_index
+            .and_then(|index| Some((index, index.classifier_declaration(owner)?)));
         let parameter = match parameters.first() {
             Some(ResolvedParameterIdentity::Source(name)) => name.as_ref(),
             _ => "other",
         };
         let parameter_ty = self.diagnostic_type_name(ty, &[ty]);
         let result = self.diagnostic_type_name(result, &[result]);
-        format!("'fun equals({parameter}: {parameter_ty}): {result}' defined in '{owner}'")
+        let function = format!("'fun equals({parameter}: {parameter_ty}): {result}'");
+        if declaration.is_some_and(|(index, id)| index.local_class_name_provenance(id).is_some()) {
+            return function;
+        }
+        let owner = declaration
+            .and_then(|(index, id)| index.source_qualified_classifier_name(id))
+            .map(String::from)
+            .unwrap_or_else(|| owner.render().replace('/', "."));
+        format!("{function} defined in '{owner}'")
     }
 
     fn equality_bound_mismatch_message(

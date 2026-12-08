@@ -633,7 +633,8 @@ fn publish_inherited_interface_function_plans(
                             && !candidate.flags.is_abstract
                             && may_supply_inherited_implementation(
                                 source,
-                                crate::symbol_resolver::function_declaration_identity(candidate).owner,
+                                crate::symbol_resolver::function_declaration_identity(candidate)
+                                    .owner,
                                 supertype.classifier,
                             )
                             && function_target(index, candidate)
