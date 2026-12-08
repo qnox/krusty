@@ -9,10 +9,10 @@ use super::{
     NarrowPath, ScopeKind, Wanted,
 };
 use crate::ast::{Expr, ExprId, WhenArm};
-use crate::diag::{Span, names};
+use crate::diag::{names, Span};
 use crate::fx_hash::HashSet;
 use crate::kotlin_version::KotlinVersion;
-use crate::types::{Ty, TyKind, TypeName, wk};
+use crate::types::{wk, Ty, TyKind, TypeName};
 
 /// The `when`s the checker proved exhaustive, by an `else` or by covering their subject, and the
 /// failure kotlinc's fir2ir builds as the implicit `else` of a subject `when` without one.
