@@ -1454,7 +1454,8 @@ pub struct ResolvedModuleIndex {
     /// payload in every consuming source file.
     pub(super) annotation_constructor_defaults:
         HashMap<CallableId, Box<[Option<crate::libraries::DefaultValue>]>>,
-    pub(super) callable_equality_bounds: HashMap<CallableId, ResolvedTy>,
+    pub(super) callable_equality_bounds:
+        HashMap<CallableId, super::parameters::CallableEqualityBound>,
     pub(super) callable_behaviors: HashMap<CallableId, super::ResolvedCallableBehavior>,
     pub(super) declaration_names: Vec<Box<str>>,
     declaration_name_ids: FxHashMap<Box<str>, DeclarationNameId>,
