@@ -35,6 +35,8 @@
 
 #[cfg(test)]
 mod constructor_prefix_tests;
+#[cfg(test)]
+mod inline_argument_tests;
 
 mod factory_adaptation;
 mod inline_scope;
@@ -663,32 +665,40 @@ fn default_expression_lambda(ir: &IrFile, expression: ExprId) -> Option<FunId> {
 /// Whether `node` is an argument of a call to an inline declaration, whose splice consumes the
 /// lambda's body in place of its value.
 fn inline_call_argument(ir: &IrFile, node: ExprId) -> bool {
-    ir.exprs.iter().enumerate().any(|(call, expression)| {
-        let call = ExprId::try_from(call).expect("IR expression index exceeds ExprId");
-        if let Some(operands) = ir.compiled_inline_operands(call) {
-            // A `noinline` literal of a call inlined from a compiled body is a value the body
-            // receives, so it keeps its class.
-            return operands
-                .arguments
+    let parameter_is_inline =
+        |call, parameter| crate::inline_parameters::is_inline_parameter(ir, call, parameter);
+    ir.compiled_inline_calls().any(|(call, _)| {
+        let takes_body = |parameter| parameter_is_inline(call, parameter) == Some(true);
+        match ir.exprs.get(call as usize) {
+            Some(IrExpr::Call { args, .. }) => args
                 .iter()
                 .enumerate()
-                .any(|(parameter, &argument)| {
-                    argument == node
-                        && crate::inline_parameters::is_inline_parameter(ir, call, parameter)
-                            == Some(true)
-                });
+                .any(|(parameter, &argument)| argument == node && takes_body(parameter)),
+            Some(IrExpr::MethodCall { args, .. }) => {
+                let mut found = false;
+                for (parameter, &argument) in args.iter().enumerate() {
+                    let argument = argument
+                        .expect("a call inlined from a compiled body supplies every argument");
+                    found |= argument == node && takes_body(parameter);
+                }
+                found
+            }
+            _ => false,
         }
-        let IrExpr::Call { args, .. } = expression else {
-            return false;
-        };
-        // So is one of a classpath call whose published modifiers mark it `noinline`.
-        (ir.inline_call_sites.contains(&call) || ir.module_inline_calls.contains(&call))
-            && args.iter().enumerate().any(|(parameter, &argument)| {
-                argument == node
-                    && crate::inline_parameters::is_inline_parameter(ir, call, parameter)
-                        != Some(false)
+    }) || ir
+        .inline_call_sites
+        .iter()
+        .chain(&ir.module_inline_calls)
+        .copied()
+        .filter(|&call| ir.compiled_inline_call(call).is_none())
+        .any(|call| {
+            let Some(IrExpr::Call { args, .. }) = ir.exprs.get(call as usize) else {
+                return false;
+            };
+            args.iter().enumerate().any(|(parameter, &argument)| {
+                argument == node && parameter_is_inline(call, parameter) != Some(false)
             })
-    })
+        })
 }
 
 /// A captured value's field.
