@@ -76,6 +76,21 @@ pub(crate) fn function_semantic_role(
     {
         return Some(SemanticCallRole::KotlinCharSequenceIterator);
     }
+    if facts.package == crate::types::wk::kotlin_package()
+        && facts.name == "Char"
+        && facts.kind == FnKind::TopLevel
+        && facts.receiver.is_none()
+        && facts.params == [Ty::Int]
+        && facts.ret == Ty::Char
+        && facts.context_count == 0
+        && facts.type_parameter_count == 0
+        && facts.vararg.is_none()
+        && !facts.is_suspend
+        && !facts.is_operator
+        && !facts.is_infix
+    {
+        return Some(SemanticCallRole::IntrinsicConstCharCode);
+    }
     if suspend_coroutine(facts) {
         return Some(SemanticCallRole::KotlinSuspendCoroutine);
     }
