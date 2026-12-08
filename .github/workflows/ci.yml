@@ -121,20 +121,28 @@ jobs:
         run: |
           echo "matrix=$(just matrix-json)" >> "$GITHUB_OUTPUT"
           echo "max=$(just max-version)" >> "$GITHUB_OUTPUT"
-      - name: build the conformance test binary
+      - name: build the end-to-end test binary and compiler
         env:
           RUSTC_WORKSPACE_WRAPPER: ${{ github.workspace }}/scripts/rustc-without-pipelining.sh
           KRUSTY_UNPIPELINED_CRATES: krusty
         run: |
           set -euo pipefail
-          if ! cargo test --profile gate --test conformance --no-run --message-format=json > conformance-build.json; then
+          if ! cargo test --profile gate --test e2e --no-run --message-format=json > conformance-build.json; then
             jq -r 'select(.reason == "compiler-message") | .message.rendered // empty' conformance-build.json >&2
             exit 1
           fi
-          path=$(jq -er 'select(.reason == "compiler-artifact" and .target.name == "conformance" and .executable != null) | .executable' conformance-build.json)
-          cp "$path" conformance-bin
+          path=$(jq -er 'select(.reason == "compiler-artifact" and .target.name == "e2e" and .executable != null) | .executable' conformance-build.json)
+          cp "$path" e2e-bin
+          if ! cargo build --profile gate -p krusty-cli --message-format=json > cli-build.json; then
+            jq -r 'select(.reason == "compiler-message") | .message.rendered // empty' cli-build.json >&2
+            exit 1
+          fi
+          path=$(jq -er 'select(.reason == "compiler-artifact" and .target.name == "krusty" and .executable != null) | .executable' cli-build.json)
+          cp "$path" krusty-bin
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: realized-superclass-conformance
-          path: conformance-bin
+          name: lateinit-variance-e2e
+          path: |
+            e2e-bin
+            krusty-bin
           if-no-files-found: error

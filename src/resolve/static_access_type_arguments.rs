@@ -24,19 +24,60 @@ pub(super) struct SelectedQualifierAccess {
 }
 
 impl Checker<'_> {
-    /// Report explicit type arguments on a value binding after the ordinary scope tower has
-    /// committed that binding. The caller supplies the selected-property fact by entering this
-    /// operation only from the committed value-binding arm; retained syntax supplies only the
-    /// diagnostic range and never reclassifies the source spelling.
-    pub(super) fn check_selected_property_type_arguments(&mut self, expression: ExprId) {
-        if self.discover_anonymous_captures {
+    /// Check the type arguments written on an already-selected value read.
+    pub(super) fn check_value_access_type_arguments(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        expression: ExprId,
+    ) {
+        if self.discover_anonymous_captures
+            || !matches!(
+                self.file.expr(expression),
+                Expr::Name(_) | Expr::Member { .. } | Expr::SafeCall { args: None, .. }
+            )
+        {
             return;
         }
         let Some(arguments) = self.file.call_type_args.get(&expression.0) else {
             return;
         };
-        self.diags
-            .error(arguments.span, PROPERTY_ACCESS_MESSAGE.to_string());
+        let lowering = self.expr_lowers.get(&expression);
+        if matches!(lowering, Some(ExprLowering::SingletonValue(_))) {
+            // The classifier's check owns the object diagnostic and its release-specific severity.
+            if self
+                .file
+                .standalone_type_argument_qualifiers
+                .contains(&expression.0)
+            {
+                self.resolved_explicit_type_args(scope, expression);
+            }
+            return;
+        }
+        let selected_value = self.read_flow_roots.contains_key(&expression)
+            || self.resolved_constants.contains_key(&expression)
+            || self.resolved_enum_entries.contains_key(&expression)
+            || matches!(
+                lowering,
+                Some(
+                    ExprLowering::ClassStorageRead(_)
+                        | ExprLowering::BackingFieldRead
+                        | ExprLowering::AssociatedPropertyRead { .. }
+                        | ExprLowering::ClassifierPropertyRead { .. }
+                        | ExprLowering::IntrinsicProperty(_)
+                        | ExprLowering::MemberPropertyRead { .. }
+                        | ExprLowering::ExtensionPropertyGet { .. }
+                        | ExprLowering::MemberExtensionPropertyRead { .. }
+                        | ExprLowering::TopLevelPropertyGet(_)
+                )
+            );
+        if selected_value {
+            self.diags.error_named(
+                arguments.span,
+                crate::diag::names::EXPLICIT_TYPE_ARGUMENTS_IN_PROPERTY_ACCESS,
+                PROPERTY_ACCESS_MESSAGE,
+            );
+            self.resolved_explicit_type_args(scope, expression);
+        }
     }
 
     pub(super) fn member_qualifier(&self, expression: ExprId) -> Option<ExprId> {
