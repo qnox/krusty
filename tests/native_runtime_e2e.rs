@@ -2354,6 +2354,45 @@ fn a_failed_assertion_reports_kotlin_tests_wording() {
     run_driver_against_kotlin("assertion_wording");
 }
 
+const NATIVE_RUNTIME_BUILD_DIRECTIVES: &str = "\
+    cargo:rerun-if-changed=runtime/krusty_rt.c\n\
+    cargo:rerun-if-changed=runtime/krusty_string_search.c\n\
+    cargo:rerun-if-changed=runtime/krusty_string_builder_insert.c\n\
+    cargo:rerun-if-changed=runtime/krusty_unsigned_arrays.c\n\
+    cargo:rerun-if-changed=runtime/krusty_collections.c\n\
+    cargo:rerun-if-changed=runtime/krusty_maps.c\n\
+    cargo:rerun-if-changed=runtime/krusty_classes.c\n\
+    cargo:rerun-if-changed=runtime/krusty_lang.c\n\
+    cargo:rerun-if-changed=runtime/krusty_appendable.c\n\
+    cargo:rerun-if-changed=runtime/krusty_fp.c\n\
+    cargo:rerun-if-changed=runtime/krusty_math_data.c\n\
+    cargo:rerun-if-changed=runtime/krusty_math_exp.c\n\
+    cargo:rerun-if-changed=runtime/krusty_math_expf.c\n\
+    cargo:rerun-if-changed=runtime/krusty_math_pow.c\n\
+    cargo:rerun-if-changed=runtime/krusty_math_powf.c\n\
+    cargo:rerun-if-changed=runtime/krusty_math_atan.c\n\
+    cargo:rerun-if-changed=runtime/krusty_gc.c\n\
+    cargo:rerun-if-changed=runtime/krusty_threads.c\n\
+    cargo:rerun-if-changed=runtime/krusty_start.c\n\
+    cargo:rerun-if-changed=runtime/krusty_posix_thread.c\n\
+    cargo:rerun-if-changed=runtime/krusty_posix_io.c\n\
+    cargo:rerun-if-changed=runtime/krusty_posix_net.c\n\
+    cargo:rerun-if-changed=runtime/krusty_posix_process.c\n\
+    cargo:rerun-if-changed=runtime/krusty_posix_string.c\n\
+    cargo:rerun-if-changed=runtime/krusty_sys.h\n\
+    cargo:rerun-if-changed=runtime/krusty_darwin_sys.h\n\
+    cargo:rerun-if-changed=runtime/krusty_windows_sys.h\n\
+    cargo:rerun-if-changed=runtime/krusty_windows_start.h\n\
+    cargo:rerun-if-changed=runtime/krusty_math.h\n\
+    cargo:rerun-if-changed=runtime/krusty_rt.h\n\
+    cargo:rerun-if-changed=runtime/krusty_internal.h\n\
+    cargo:rerun-if-changed=runtime/krusty_posix.h\n\
+    cargo:rerun-if-changed=build.rs\n\
+    cargo:rerun-if-changed=../../src/native_target/contract.rs\n\
+    cargo:rerun-if-env-changed=KRUSTY_BUILD_CHECKOUT\n\
+    cargo:rerun-if-env-changed=KRUSTY_RUNTIME_CC\n\
+";
+
 fn compiled_build_script() -> PathBuf {
     static BUILD_SCRIPT: OnceLock<PathBuf> = OnceLock::new();
     BUILD_SCRIPT
@@ -2399,40 +2438,7 @@ fn a_missing_runtime_compiler_leaves_the_native_target_unavailable() {
     assert_eq!(
         String::from_utf8(output.stdout).expect("build-script stdout is UTF-8"),
         format!(
-            "cargo:rerun-if-changed=runtime/krusty_rt.c\n\
-cargo:rerun-if-changed=runtime/krusty_string_search.c\n\
-cargo:rerun-if-changed=runtime/krusty_string_builder_insert.c\n\
-             cargo:rerun-if-changed=runtime/krusty_unsigned_arrays.c\n\
-             cargo:rerun-if-changed=runtime/krusty_collections.c\n\
-             cargo:rerun-if-changed=runtime/krusty_maps.c\n\
-             cargo:rerun-if-changed=runtime/krusty_classes.c\n\
-             cargo:rerun-if-changed=runtime/krusty_lang.c\n\
-             cargo:rerun-if-changed=runtime/krusty_appendable.c\n\
-             cargo:rerun-if-changed=runtime/krusty_fp.c\n\
-             cargo:rerun-if-changed=runtime/krusty_math_data.c\n\
-             cargo:rerun-if-changed=runtime/krusty_math_exp.c\n\
-             cargo:rerun-if-changed=runtime/krusty_math_expf.c\n\
-             cargo:rerun-if-changed=runtime/krusty_math_pow.c\n\
-             cargo:rerun-if-changed=runtime/krusty_math_powf.c\n\
-             cargo:rerun-if-changed=runtime/krusty_math_atan.c\n\
-             cargo:rerun-if-changed=runtime/krusty_gc.c\n\
-             cargo:rerun-if-changed=runtime/krusty_threads.c\n\
-             cargo:rerun-if-changed=runtime/krusty_start.c\n\
-             cargo:rerun-if-changed=runtime/krusty_posix_thread.c\n\
-             cargo:rerun-if-changed=runtime/krusty_posix_io.c\n\
-             cargo:rerun-if-changed=runtime/krusty_posix_net.c\n\
-             cargo:rerun-if-changed=runtime/krusty_posix_process.c\n\
-             cargo:rerun-if-changed=runtime/krusty_posix_string.c\n\
-             cargo:rerun-if-changed=runtime/krusty_sys.h\n\
-             cargo:rerun-if-changed=runtime/krusty_math.h\n\
-             cargo:rerun-if-changed=runtime/krusty_rt.h\n\
-             cargo:rerun-if-changed=runtime/krusty_internal.h\n\
-             cargo:rerun-if-changed=runtime/krusty_posix.h\n\
-             cargo:rerun-if-changed=build.rs\n\
-             cargo:rerun-if-changed=../../src/native_target/contract.rs\n\
-             cargo:rerun-if-env-changed=KRUSTY_BUILD_CHECKOUT\n\
-             cargo:rerun-if-env-changed=KRUSTY_RUNTIME_CC\n\
-             cargo:rustc-env=KRUSTY_RUNTIME_COMPILER={0}\n\
+            "{NATIVE_RUNTIME_BUILD_DIRECTIVES}cargo:rustc-env=KRUSTY_RUNTIME_COMPILER={0}\n\
              cargo:warning=native runtime: compiler `{0}` was not found; no native target will be available. Install clang, or set KRUSTY_RUNTIME_CC.\n\
              cargo:rerun-if-env-changed=PATH\n",
             missing.display()
@@ -2479,40 +2485,7 @@ fn a_failing_runtime_compiler_fails_the_build() {
     assert_eq!(
         String::from_utf8(output.stdout).expect("build-script stdout is UTF-8"),
         format!(
-            "cargo:rerun-if-changed=runtime/krusty_rt.c\n\
-cargo:rerun-if-changed=runtime/krusty_string_search.c\n\
-cargo:rerun-if-changed=runtime/krusty_string_builder_insert.c\n\
-             cargo:rerun-if-changed=runtime/krusty_unsigned_arrays.c\n\
-             cargo:rerun-if-changed=runtime/krusty_collections.c\n\
-             cargo:rerun-if-changed=runtime/krusty_maps.c\n\
-             cargo:rerun-if-changed=runtime/krusty_classes.c\n\
-             cargo:rerun-if-changed=runtime/krusty_lang.c\n\
-             cargo:rerun-if-changed=runtime/krusty_appendable.c\n\
-             cargo:rerun-if-changed=runtime/krusty_fp.c\n\
-             cargo:rerun-if-changed=runtime/krusty_math_data.c\n\
-             cargo:rerun-if-changed=runtime/krusty_math_exp.c\n\
-             cargo:rerun-if-changed=runtime/krusty_math_expf.c\n\
-             cargo:rerun-if-changed=runtime/krusty_math_pow.c\n\
-             cargo:rerun-if-changed=runtime/krusty_math_powf.c\n\
-             cargo:rerun-if-changed=runtime/krusty_math_atan.c\n\
-             cargo:rerun-if-changed=runtime/krusty_gc.c\n\
-             cargo:rerun-if-changed=runtime/krusty_threads.c\n\
-             cargo:rerun-if-changed=runtime/krusty_start.c\n\
-             cargo:rerun-if-changed=runtime/krusty_posix_thread.c\n\
-             cargo:rerun-if-changed=runtime/krusty_posix_io.c\n\
-             cargo:rerun-if-changed=runtime/krusty_posix_net.c\n\
-             cargo:rerun-if-changed=runtime/krusty_posix_process.c\n\
-             cargo:rerun-if-changed=runtime/krusty_posix_string.c\n\
-             cargo:rerun-if-changed=runtime/krusty_sys.h\n\
-             cargo:rerun-if-changed=runtime/krusty_math.h\n\
-             cargo:rerun-if-changed=runtime/krusty_rt.h\n\
-             cargo:rerun-if-changed=runtime/krusty_internal.h\n\
-             cargo:rerun-if-changed=runtime/krusty_posix.h\n\
-             cargo:rerun-if-changed=build.rs\n\
-             cargo:rerun-if-changed=../../src/native_target/contract.rs\n\
-             cargo:rerun-if-env-changed=KRUSTY_BUILD_CHECKOUT\n\
-             cargo:rerun-if-env-changed=KRUSTY_RUNTIME_CC\n\
-             cargo:rustc-env=KRUSTY_RUNTIME_COMPILER={}\n",
+            "{NATIVE_RUNTIME_BUILD_DIRECTIVES}cargo:rustc-env=KRUSTY_RUNTIME_COMPILER={}\n",
             compiler.display()
         )
     );
@@ -2559,40 +2532,7 @@ fn a_runtime_compiler_that_emits_another_machines_code_fails_the_build() {
     assert_eq!(
         String::from_utf8(output.stdout).expect("build-script stdout is UTF-8"),
         format!(
-            "cargo:rerun-if-changed=runtime/krusty_rt.c\n\
-cargo:rerun-if-changed=runtime/krusty_string_search.c\n\
-cargo:rerun-if-changed=runtime/krusty_string_builder_insert.c\n\
-             cargo:rerun-if-changed=runtime/krusty_unsigned_arrays.c\n\
-             cargo:rerun-if-changed=runtime/krusty_collections.c\n\
-             cargo:rerun-if-changed=runtime/krusty_maps.c\n\
-             cargo:rerun-if-changed=runtime/krusty_classes.c\n\
-             cargo:rerun-if-changed=runtime/krusty_lang.c\n\
-             cargo:rerun-if-changed=runtime/krusty_appendable.c\n\
-             cargo:rerun-if-changed=runtime/krusty_fp.c\n\
-             cargo:rerun-if-changed=runtime/krusty_math_data.c\n\
-             cargo:rerun-if-changed=runtime/krusty_math_exp.c\n\
-             cargo:rerun-if-changed=runtime/krusty_math_expf.c\n\
-             cargo:rerun-if-changed=runtime/krusty_math_pow.c\n\
-             cargo:rerun-if-changed=runtime/krusty_math_powf.c\n\
-             cargo:rerun-if-changed=runtime/krusty_math_atan.c\n\
-             cargo:rerun-if-changed=runtime/krusty_gc.c\n\
-             cargo:rerun-if-changed=runtime/krusty_threads.c\n\
-             cargo:rerun-if-changed=runtime/krusty_start.c\n\
-             cargo:rerun-if-changed=runtime/krusty_posix_thread.c\n\
-             cargo:rerun-if-changed=runtime/krusty_posix_io.c\n\
-             cargo:rerun-if-changed=runtime/krusty_posix_net.c\n\
-             cargo:rerun-if-changed=runtime/krusty_posix_process.c\n\
-             cargo:rerun-if-changed=runtime/krusty_posix_string.c\n\
-             cargo:rerun-if-changed=runtime/krusty_sys.h\n\
-             cargo:rerun-if-changed=runtime/krusty_math.h\n\
-             cargo:rerun-if-changed=runtime/krusty_rt.h\n\
-             cargo:rerun-if-changed=runtime/krusty_internal.h\n\
-             cargo:rerun-if-changed=runtime/krusty_posix.h\n\
-             cargo:rerun-if-changed=build.rs\n\
-             cargo:rerun-if-changed=../../src/native_target/contract.rs\n\
-             cargo:rerun-if-env-changed=KRUSTY_BUILD_CHECKOUT\n\
-             cargo:rerun-if-env-changed=KRUSTY_RUNTIME_CC\n\
-             cargo:rustc-env=KRUSTY_RUNTIME_COMPILER={}\n",
+            "{NATIVE_RUNTIME_BUILD_DIRECTIVES}cargo:rustc-env=KRUSTY_RUNTIME_COMPILER={}\n",
             compiler.display()
         )
     );
@@ -2652,40 +2592,7 @@ fn a_runtime_object_aligned_past_the_targets_page_fails_the_build() {
     assert_eq!(
         String::from_utf8(output.stdout).expect("build-script stdout is UTF-8"),
         format!(
-            "cargo:rerun-if-changed=runtime/krusty_rt.c\n\
-cargo:rerun-if-changed=runtime/krusty_string_search.c\n\
-cargo:rerun-if-changed=runtime/krusty_string_builder_insert.c\n\
-             cargo:rerun-if-changed=runtime/krusty_unsigned_arrays.c\n\
-             cargo:rerun-if-changed=runtime/krusty_collections.c\n\
-             cargo:rerun-if-changed=runtime/krusty_maps.c\n\
-             cargo:rerun-if-changed=runtime/krusty_classes.c\n\
-             cargo:rerun-if-changed=runtime/krusty_lang.c\n\
-             cargo:rerun-if-changed=runtime/krusty_appendable.c\n\
-             cargo:rerun-if-changed=runtime/krusty_fp.c\n\
-             cargo:rerun-if-changed=runtime/krusty_math_data.c\n\
-             cargo:rerun-if-changed=runtime/krusty_math_exp.c\n\
-             cargo:rerun-if-changed=runtime/krusty_math_expf.c\n\
-             cargo:rerun-if-changed=runtime/krusty_math_pow.c\n\
-             cargo:rerun-if-changed=runtime/krusty_math_powf.c\n\
-             cargo:rerun-if-changed=runtime/krusty_math_atan.c\n\
-             cargo:rerun-if-changed=runtime/krusty_gc.c\n\
-             cargo:rerun-if-changed=runtime/krusty_threads.c\n\
-             cargo:rerun-if-changed=runtime/krusty_start.c\n\
-             cargo:rerun-if-changed=runtime/krusty_posix_thread.c\n\
-             cargo:rerun-if-changed=runtime/krusty_posix_io.c\n\
-             cargo:rerun-if-changed=runtime/krusty_posix_net.c\n\
-             cargo:rerun-if-changed=runtime/krusty_posix_process.c\n\
-             cargo:rerun-if-changed=runtime/krusty_posix_string.c\n\
-             cargo:rerun-if-changed=runtime/krusty_sys.h\n\
-             cargo:rerun-if-changed=runtime/krusty_math.h\n\
-             cargo:rerun-if-changed=runtime/krusty_rt.h\n\
-             cargo:rerun-if-changed=runtime/krusty_internal.h\n\
-             cargo:rerun-if-changed=runtime/krusty_posix.h\n\
-             cargo:rerun-if-changed=build.rs\n\
-             cargo:rerun-if-changed=../../src/native_target/contract.rs\n\
-             cargo:rerun-if-env-changed=KRUSTY_BUILD_CHECKOUT\n\
-             cargo:rerun-if-env-changed=KRUSTY_RUNTIME_CC\n\
-             cargo:rustc-env=KRUSTY_RUNTIME_COMPILER={}\n",
+            "{NATIVE_RUNTIME_BUILD_DIRECTIVES}cargo:rustc-env=KRUSTY_RUNTIME_COMPILER={}\n",
             compiler.display()
         )
     );
