@@ -8245,7 +8245,8 @@ impl<'a> Checker<'a> {
                             },
                             SelectedParameters {
                                 applied: &shape.params,
-                                declared: &shape.params,
+                                declared: &shape
+                                    .declared_params(&selected.semantic_signature().params),
                                 call_site: None,
                             },
                             &shape.call_sig,

@@ -461,6 +461,7 @@ fn java_sam_arguments_keep_rigid_and_platform_callback_inputs_distinct() {
                  void listen(java.util.function.Consumer<@NonNull String> callback);\n\
                  void listenFlexible(java.util.function.Consumer<String> callback);\n\
                  <T> void listenGeneric(T value, java.util.function.Consumer<T> callback);\n\
+                 static <T> void listenStatic(T value, java.util.function.Consumer<T> callback) {}\n\
              }\n",
         ),
     ];
@@ -473,6 +474,8 @@ fun attach(callbacks: Callbacks, receiver: (String) -> Unit) {
     callbacks.listenFlexible { response -> receiver(response) }
     callbacks.listenGeneric("inferred") { response -> receiver(response) }
     callbacks.listenGeneric<String>("explicit") { response -> receiver(response) }
+    Callbacks.listenStatic("static inferred") { response -> receiver(response) }
+    Callbacks.listenStatic<String>("static explicit") { response -> receiver(response) }
 }
 "#;
     let compared = common::compare_with_kotlinc_plugin_jdk_cp(
