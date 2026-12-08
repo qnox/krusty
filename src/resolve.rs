@@ -31036,9 +31036,14 @@ impl<'a> Checker<'a> {
         operand: ExprId,
     ) -> Option<(NarrowPath, Ty)> {
         let receiver_ty = *self.expr_types.get(receiver.0 as usize)?;
-        let bound = self.equality_bound_type(self.equality_bound_for_receiver(receiver_ty)?);
+        let bound = self.equality_bound_for_flow(scope, receiver_ty)?;
         let path = self.expr_access_path(operand)?;
         let declared = self.stable_path_ty(scope, &path, self.span(operand))?;
+        let bound = if declared.upper_bound_admits_null() {
+            bound
+        } else {
+            bound.non_null()
+        };
         self.receiver_is_assignable(bound, declared)
             .then_some((path, bound))
     }
