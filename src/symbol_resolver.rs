@@ -830,23 +830,12 @@ impl<'a> SymbolResolver<'a> {
                     }
                 }
             }
-            let arguments = classifier
-                .type_parameters
-                .type_params
-                .iter()
-                .enumerate()
-                .map(|(index, formal)| {
-                    bindings.get(formal.as_str()).copied().unwrap_or_else(|| {
-                        classifier
-                            .type_parameters
-                            .type_param_bounds
-                            .get(index)
-                            .and_then(|bounds| bounds.first())
-                            .copied()
-                            .unwrap_or_else(|| Ty::nullable(Ty::obj("kotlin/Any")))
-                    })
-                })
-                .collect::<Vec<_>>();
+            let arguments = completed_constructor_result_arguments(
+                internal,
+                &classifier.type_parameters.type_params,
+                &classifier.type_parameters.type_param_bounds,
+                &bindings,
+            );
             declaration.ret = Ty::obj_args_name(internal, &arguments);
         }
         crate::trace_compiler!(

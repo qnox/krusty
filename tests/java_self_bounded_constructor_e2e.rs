@@ -34,3 +34,102 @@ fn a_self_bounded_constructor_result_keeps_a_fluent_chain_typed() {
     );
     assert_eq!(out, "OK");
 }
+
+#[test]
+fn an_inferred_property_keeps_the_self_bound_across_a_fluent_chain() {
+    let java = [(
+        "Fluent.java".into(),
+        r#"
+        package fixtures;
+        interface Steps<S extends Steps<S>> { S step(String name); }
+        public class Fluent<S extends Fluent<S>> implements Steps<S> {
+            public Fluent(String name) {}
+            public Fluent(S seed) {}
+            @SuppressWarnings("unchecked")
+            public S step(String name) { return (S) this; }
+            public static final class Concrete extends Fluent<Concrete> {
+                public Concrete() { super("seed"); }
+            }
+        }
+        "#
+        .into(),
+    )];
+    let (library, _) = common::javac_compile(&java, &[]).expect("compile the Java fluent class");
+    let stdlib = common::stdlib_jar();
+    let classpath = [library.clone(), stdlib.clone()];
+    let source = r#"
+        import fixtures.Fluent
+
+        class Sample {
+            private val item = Fluent("initial").step("one").step("two").step("three").step("four")
+            fun inferred() = item
+            fun explicit() = Fluent<Fluent.Concrete>("explicit")
+            fun argumentBound() = Fluent(Fluent.Concrete())
+        }
+
+        fun box(): String {
+            val sample = Sample()
+            val wildcard: Fluent<*> = sample.inferred()
+            val explicit: Fluent<Fluent.Concrete> = sample.explicit()
+            val argumentBound: Fluent<Fluent.Concrete> = sample.argumentBound()
+            return if (wildcard.javaClass == explicit.javaClass &&
+                wildcard.javaClass == argumentBound.javaClass) "OK" else "unexpected class"
+        }
+    "#;
+    let root = common::scratch_dir().expect("allocate compiler output directory");
+    let input = root.join("FluentSignature.kt");
+    std::fs::write(&input, source).expect("write the Kotlin differential program");
+    let reference = root.join("reference");
+    let reference_cp = std::env::join_paths(&classpath).expect("join the reference classpath");
+    let arguments = [
+        "-cp".to_owned(),
+        reference_cp.to_string_lossy().into_owned(),
+        "-d".to_owned(),
+        reference.to_string_lossy().into_owned(),
+        input.to_string_lossy().into_owned(),
+    ];
+    let (status, diagnostics) =
+        common::kotlinc_compile(&arguments).expect("invoke the pinned Kotlin oracle");
+    assert_eq!(status, 0, "{diagnostics}");
+
+    let jdk = common::jdk_modules();
+    let classes =
+        common::compile_in_process(source, "FluentSignature", &classpath, Some(jdk.as_path()))
+            .expect("compile the self-bounded initializer");
+    let actual_bytes = &classes
+        .iter()
+        .find(|(name, _)| name == "Sample")
+        .expect("Krusty emits Sample.class")
+        .1;
+    let reference_bytes =
+        std::fs::read(reference.join("Sample.class")).expect("read Kotlin Sample.class");
+    let parse =
+        |bytes: &[u8]| krusty::jvm::classreader::parse_class(bytes).expect("parse Sample.class");
+    let actual = parse(actual_bytes);
+    let reference = parse(&reference_bytes);
+    for (name, signature) in [
+        ("inferred", "()Lfixtures/Fluent<*>;"),
+        (
+            "explicit",
+            "()Lfixtures/Fluent<Lfixtures/Fluent$Concrete;>;",
+        ),
+        (
+            "argumentBound",
+            "()Lfixtures/Fluent<Lfixtures/Fluent$Concrete;>;",
+        ),
+    ] {
+        for class in [&reference, &actual] {
+            let method = class
+                .methods
+                .iter()
+                .find(|method| method.name == name)
+                .expect("getter");
+            assert_eq!(method.descriptor, "()Lfixtures/Fluent;", "{name}");
+            assert_eq!(method.signature.as_deref(), Some(signature), "{name}");
+        }
+    }
+    assert_eq!(
+        common::run_box(&classes, "FluentSignatureKt", &classpath).as_deref(),
+        Some("OK"),
+    );
+}
