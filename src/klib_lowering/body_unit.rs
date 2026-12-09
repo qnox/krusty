@@ -360,6 +360,8 @@ pub(super) struct MemberClass<'a> {
     pub(super) contract: &'a crate::libraries::KlibBodyClassContract,
     /// An inner class's outer instance, which its bodies read from the field after `fields`.
     pub(super) outer: Option<super::same_library_class::OuterInstance<'a>>,
+    /// The storage of the class holding an inner class's instance, when that class is materialized.
+    pub(super) enclosing: Option<super::body_lowering::EnclosingStorage<'a>>,
 }
 
 impl DependencyBodyUnit {

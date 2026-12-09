@@ -258,6 +258,16 @@ impl<'s> Linker<'_, 's> {
                             fields: prepared.stored.clone(),
                             properties: prepared.properties.clone(),
                             outer: prepared.outer,
+                            enclosing: prepared.enclosing.and_then(
+                                |(classifier, declaration, receiver)| {
+                                    super::super::body_lowering::EnclosingStorage::of(
+                                        ir,
+                                        classifier,
+                                        declaration,
+                                        receiver,
+                                    )
+                                },
+                            ),
                         },
                     )),
                     static_initialization: None,

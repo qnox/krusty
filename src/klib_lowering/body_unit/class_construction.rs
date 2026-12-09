@@ -223,6 +223,7 @@ impl<'u, 's> Linker<'u, 's> {
             properties: super::super::class_storage::backed_properties(&plan.header.class.members),
             contract: plan.header.contract,
             outer: super::MemberClass::outer_instance(&plan.header, &plan.field_declarations),
+            enclosing: self.enclosing_storage(ir, &plan.header),
         };
         // An enum's constants are its instances: the arguments each passes to the constructor
         // are lowered in the enum's own initialization frame.
@@ -470,6 +471,7 @@ impl<'u, 's> Linker<'u, 's> {
                 ),
                 contract: delegation.header.contract,
                 outer,
+                enclosing: None,
             }),
             local_body: None,
             static_initialization: None,
@@ -664,6 +666,7 @@ impl<'u, 's> Linker<'u, 's> {
                 properties: super::super::class_storage::backed_properties(&header.class.members),
                 contract,
                 outer: None,
+                enclosing: None,
             });
         }
         let classifier = contract.classifier;
@@ -729,6 +732,7 @@ impl<'u, 's> Linker<'u, 's> {
             properties: super::super::class_storage::backed_properties(&header.class.members),
             contract,
             outer: None,
+            enclosing: None,
         };
         // A boxed instance dispatches to the class's overrides, as an ordinary class's does: each
         // one the program's closure selected, with every declaration it overrides. An override
@@ -848,6 +852,7 @@ impl<'u, 's> Linker<'u, 's> {
                 "a class member's declared fields disagree with its materialized class".to_owned(),
             ));
         }
+        let enclosing = self.enclosing_storage(ir, header);
         Ok(super::MemberClass {
             class,
             declaring: &header.class.base.symbol,
@@ -855,7 +860,28 @@ impl<'u, 's> Linker<'u, 's> {
             properties: super::super::class_storage::backed_properties(&header.class.members),
             contract,
             outer,
+            enclosing,
         })
+    }
+
+    /// The storage of the class holding the instance of the inner class `header` declares, which
+    /// a body of the inner class designates fields of through an atomic reference, once that
+    /// class is materialized.
+    fn enclosing_storage(
+        &self,
+        ir: &IrFile,
+        header: &super::super::class_headers::ClassMemberHeader<'s, 's>,
+    ) -> Option<super::super::body_lowering::EnclosingStorage<'s>> {
+        let outer = header.outer?;
+        let owner = header.contract.classifier.nested_owner()?;
+        let (_, declaration) = header
+            .bodies
+            .class_header(
+                &header.contract.module,
+                &crate::metadata::id_signature::KlibPublicIdSignature::classifier(owner),
+            )
+            .ok()??;
+        super::super::body_lowering::EnclosingStorage::of(ir, owner, declaration, outer.ty)
     }
 
     /// The class an earlier unit owns, declared here for the final members this unit adds to it:

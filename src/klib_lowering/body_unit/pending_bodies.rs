@@ -177,6 +177,7 @@ pub(super) fn lower_pending_body<'a>(
                         member.contract.is_value,
                     )
                     .reading_outer_instance(member.class, member.outer)
+                    .designating_within(member.enclosing.clone())
                     .body(body.statements),
                 None => lowering.body(body.statements),
             }
