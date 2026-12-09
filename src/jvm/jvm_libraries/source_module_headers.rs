@@ -4,14 +4,16 @@
 use super::JvmLibraries;
 use crate::fx_hash::{HashMap, HashSet};
 use crate::jvm::java_stub::JavaSourceConstantLink;
-use crate::libraries::{LibConst, LibraryConst, SourceConstantFile};
+use crate::libraries::{LibConst, LibraryConst, SourceConstantInputs};
 use crate::types::{Ty, TypeName, Visibility};
 
 type JavaFieldValues = HashMap<(String, String, String), LibConst>;
-type FacadeFieldValues<'a> = HashMap<(String, String), Option<&'a LibraryConst>>;
+type KotlinFieldValues<'a> = HashMap<(String, String), Option<&'a LibraryConst>>;
 
 #[derive(Default)]
-pub(super) struct SourceConstants {
+pub(super) struct SourceModuleHeaders {
+    /// Owns the normalized Java headers and restores any outer overlay when the provider drops.
+    overlay: Option<crate::jvm::classpath::StubOverlayGuard>,
     pub(super) links: Vec<JavaSourceConstantLink>,
     values: JavaFieldValues,
 }
@@ -38,7 +40,7 @@ impl JvmLibraries {
         if java.is_empty() {
             return Ok(());
         }
-        if self.source_headers.borrow().is_some() {
+        if self.source_headers.borrow().overlay.is_some() {
             return Err(crate::libraries::SourceHeaderError {
                 source: java[0].0,
                 message: "JVM source-module headers were installed more than once".into(),
@@ -64,22 +66,20 @@ impl JvmLibraries {
             &world,
         )
         .expect("lenient Java header stubbing keeps every source set");
-        *self.source_headers.borrow_mut() = Some(self.cp.push_stub_overlay(headers.classes));
-        self.source_constants.borrow_mut().links = headers.constant_links;
+        let mut state = self.source_headers.borrow_mut();
+        state.overlay = Some(self.cp.push_stub_overlay(headers.classes));
+        state.links = headers.constant_links;
         Ok(())
     }
 }
 
 impl JvmLibraries {
-    pub(super) fn resolve_java_source_constants(&self, files: &[SourceConstantFile<'_>]) -> bool {
-        let mut facade_fields = HashMap::default();
-        let mut facades = HashSet::default();
+    pub(super) fn resolve_java_source_constants(&self, inputs: SourceConstantInputs<'_>) -> bool {
+        let SourceConstantInputs { files, classifiers } = inputs;
+        let mut kotlin_fields = HashMap::default();
+        let mut source_owners = HashSet::default();
         let mut all_file_classes_available = true;
-        let layout_annotations = [
-            crate::types::type_name("kotlin/jvm/JvmName"),
-            crate::types::type_name("kotlin/jvm/JvmPackageName"),
-            crate::types::type_name("kotlin/jvm/JvmMultifileClass"),
-        ];
+        let layout_annotations = crate::jvm::names::file_class_layout_annotations();
         for file in files {
             if file
                 .pending_annotations
@@ -98,20 +98,37 @@ impl JvmLibraries {
                 }
                 _ => name.to_owned(),
             };
-            facades.insert(owner.clone());
+            source_owners.insert(owner.clone());
             for &(name, visibility, ref value) in &file.properties {
                 if visibility == Visibility::Private {
                     continue;
                 }
                 // A conflicting field has no unique declaration payload. Even a field whose value
                 // is not available yet must claim its identity in this round.
-                facade_fields
+                kotlin_fields
                     .entry((owner.clone(), name.to_owned()))
                     .and_modify(|slot| *slot = None)
                     .or_insert(value.as_ref());
             }
         }
-        let mut state = self.source_constants.borrow_mut();
+        for class in classifiers {
+            source_owners.insert(class.owner.jvm_binary_name());
+            let owners = match class.companion_of {
+                Some((outer, interface)) => [Some(outer), interface.then_some(class.owner)],
+                None => [Some(class.owner), None],
+            };
+            for owner in owners.into_iter().flatten().map(TypeName::jvm_binary_name) {
+                for &(name, visibility, value) in &class.properties {
+                    if visibility != Visibility::Private {
+                        kotlin_fields
+                            .entry((owner.clone(), name.to_owned()))
+                            .and_modify(|slot| *slot = None)
+                            .or_insert(value);
+                    }
+                }
+            }
+        }
+        let mut state = self.source_headers.borrow_mut();
         let mut links = std::mem::take(&mut state.links);
         let mut published_fields = HashSet::default();
         loop {
@@ -119,8 +136,8 @@ impl JvmLibraries {
             links.retain(|link| {
                 let Some(value) = self.java_initializer_value(
                     link,
-                    &facades,
-                    &facade_fields,
+                    &source_owners,
+                    &kotlin_fields,
                     &state.values,
                     all_file_classes_available,
                 ) else {
@@ -153,45 +170,49 @@ impl JvmLibraries {
     fn java_initializer_value(
         &self,
         link: &JavaSourceConstantLink,
-        facades: &HashSet<String>,
-        facade_fields: &FacadeFieldValues<'_>,
+        source_owners: &HashSet<String>,
+        kotlin_fields: &KotlinFieldValues<'_>,
         values: &JavaFieldValues,
         all_file_classes_available: bool,
     ) -> Option<LibConst> {
-        let owner = link.resolve_target(
-            &|candidate| facades.contains(candidate) || self.cp.class_exists(candidate),
-            all_file_classes_available,
-        )?;
-        let value = match self.cp.find(&owner) {
-            Some(class) => {
-                let mut fields = class
-                    .fields
-                    .iter()
-                    .filter(|field| field.name == link.target);
-                let field = fields.next()?;
-                use crate::jvm::classfile::{ACC_FINAL, ACC_PRIVATE, ACC_PUBLIC, ACC_STATIC};
-                if fields.next().is_some()
-                    || field.access & (ACC_STATIC | ACC_FINAL) != (ACC_STATIC | ACC_FINAL)
-                    || (owner != link.owner
-                        && field.access & ACC_PUBLIC == 0
-                        && (field.access & ACC_PRIVATE != 0
-                            || owner.rsplit_once('/').map(|(package, _)| package)
-                                != link.owner.rsplit_once('/').map(|(package, _)| package)))
-                {
-                    return None;
-                }
-                let value = values
-                    .get(&(owner.clone(), link.target.clone(), field.descriptor.clone()))
-                    .cloned()
-                    .or_else(|| field.const_value.as_ref().map(Self::library_const))?;
-                LibraryConst {
-                    ty: constant_type(&field.descriptor)?,
-                    value,
-                }
+        link.evaluate(|reference| {
+            let owner = reference.resolve_target(
+                &|candidate| source_owners.contains(candidate) || self.cp.class_exists(candidate),
+                all_file_classes_available,
+            )?;
+            if source_owners.contains(&owner) {
+                return (*kotlin_fields.get(&(owner, reference.name.clone()))?).cloned();
             }
-            None => (*facade_fields.get(&(owner, link.target.clone()))?).cloned()?,
-        };
-        link.convert_value(&value)
+            let class = self.cp.find(&owner)?;
+            let mut fields = class
+                .fields
+                .iter()
+                .filter(|field| field.name == reference.name);
+            let field = fields.next()?;
+            use crate::jvm::classfile::{ACC_FINAL, ACC_PRIVATE, ACC_PUBLIC, ACC_STATIC};
+            if fields.next().is_some()
+                || field.access & (ACC_STATIC | ACC_FINAL) != (ACC_STATIC | ACC_FINAL)
+                || (owner != link.owner
+                    && field.access & ACC_PUBLIC == 0
+                    && (field.access & ACC_PRIVATE != 0
+                        || owner.rsplit_once('/').map(|(package, _)| package)
+                            != link.owner.rsplit_once('/').map(|(package, _)| package)))
+            {
+                return None;
+            }
+            let value = values
+                .get(&(
+                    owner.clone(),
+                    reference.name.clone(),
+                    field.descriptor.clone(),
+                ))
+                .cloned()
+                .or_else(|| field.const_value.as_ref().map(Self::library_const))?;
+            Some(LibraryConst {
+                ty: constant_type(&field.descriptor)?,
+                value,
+            })
+        })
     }
 
     pub(super) fn source_field_constant(
@@ -201,7 +222,7 @@ impl JvmLibraries {
         descriptor: &str,
         ty: Ty,
     ) -> Option<LibraryConst> {
-        let state = self.source_constants.borrow();
+        let state = self.source_headers.borrow();
         if state.values.is_empty() {
             return None;
         }

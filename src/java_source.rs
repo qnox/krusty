@@ -307,12 +307,16 @@ pub(crate) struct RawDecl {
 
 /// The complete bounded initializer of a Java source field.
 #[derive(Clone, Debug)]
-pub(crate) enum JavaFieldInitializer {
+pub(crate) enum JavaFieldInitializer<R = JavaFieldReference> {
     Literal(JavaConstant),
-    FieldReference {
-        qualifier: Option<String>,
-        name: String,
-    },
+    FieldReference(R),
+    Sum(Vec<Self>),
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct JavaFieldReference {
+    pub(crate) qualifier: Option<String>,
+    pub(crate) name: String,
 }
 
 impl RawDecl {
@@ -730,15 +734,45 @@ impl P<'_> {
             self.i += 1;
         }
         let tokens = &self.t[start..self.i];
-        Some(
-            literal_constant(tokens)
-                .map(JavaFieldInitializer::Literal)
-                .or_else(|| field_reference(tokens)),
-        )
+        Some(field_initializer(tokens))
     }
 }
 
-fn field_reference(tokens: &[Tok]) -> Option<JavaFieldInitializer> {
+fn field_initializer(tokens: &[Tok]) -> Option<JavaFieldInitializer> {
+    if let Some(literal) = literal_constant(tokens) {
+        return Some(JavaFieldInitializer::Literal(literal));
+    }
+    let mut depth = 0usize;
+    let mut start = 0;
+    let mut terms = Vec::new();
+    for (index, token) in tokens.iter().enumerate() {
+        match token {
+            Tok::Punct('(') => depth += 1,
+            Tok::Punct(')') => depth = depth.checked_sub(1)?,
+            Tok::Punct('+') if depth == 0 && index != start => {
+                if matches!(tokens.get(index + 1), Some(Tok::Punct('+'))) {
+                    return None;
+                }
+                terms.push(field_initializer(&tokens[start..index])?);
+                start = index + 1;
+            }
+            _ => {}
+        }
+    }
+    if depth != 0 {
+        return None;
+    }
+    if !terms.is_empty() {
+        terms.push(field_initializer(&tokens[start..])?);
+        return Some(JavaFieldInitializer::Sum(terms));
+    }
+    if let [Tok::Punct('('), inner @ .., Tok::Punct(')')] = tokens {
+        return field_initializer(inner);
+    }
+    field_reference(tokens).map(JavaFieldInitializer::FieldReference)
+}
+
+fn field_reference(tokens: &[Tok]) -> Option<JavaFieldReference> {
     let (Tok::Ident(name), prefix) = tokens.split_last()? else {
         return None;
     };
@@ -764,7 +798,7 @@ fn field_reference(tokens: &[Tok]) -> Option<JavaFieldInitializer> {
             .collect::<Option<Vec<_>>>()?;
         Some(segments.join("."))
     };
-    Some(JavaFieldInitializer::FieldReference {
+    Some(JavaFieldReference {
         qualifier,
         name: name.clone(),
     })
