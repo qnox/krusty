@@ -320,8 +320,9 @@ impl BodyGraph {
                     &identity.declaration,
                     crate::libraries::KlibDeclarationSignature::Accessor(_)
                 ) {
-                    let edge =
-                        klib_dependency_member_call_edge(source, owner, selected.name(), external)?;
+                    let edge = source.checked_member_call_edge(&identity, &mut || {
+                        klib_dependency_member_call_edge(source, owner, selected.name(), external)
+                    })?;
                     member_edges.insert(identity, edge);
                 }
             }
