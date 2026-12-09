@@ -3665,8 +3665,12 @@ impl crate::libraries::SemanticPlatform for JvmLibraries {
         !self.source_constants.borrow().links.is_empty()
     }
 
-    fn advance_source_constants(&self, files: &[crate::libraries::SourceConstantFile<'_>]) -> bool {
-        self.resolve_java_source_constants(files)
+    fn advance_source_constants(
+        &self,
+        files: &[crate::libraries::SourceConstantFile<'_>],
+        classifiers: &[crate::libraries::SourceConstantClassifier<'_>],
+    ) -> bool {
+        self.resolve_java_source_constants(files, classifiers)
     }
 
     fn install_source_module_headers(

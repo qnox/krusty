@@ -534,8 +534,12 @@ impl SemanticPlatform for DependencyPlatform {
         self.platform.has_pending_source_constants()
     }
 
-    fn advance_source_constants(&self, files: &[crate::libraries::SourceConstantFile<'_>]) -> bool {
-        let changed = self.platform.advance_source_constants(files);
+    fn advance_source_constants(
+        &self,
+        files: &[crate::libraries::SourceConstantFile<'_>],
+        classifiers: &[crate::libraries::SourceConstantClassifier<'_>],
+    ) -> bool {
+        let changed = self.platform.advance_source_constants(files, classifiers);
         if changed {
             self.symbols_memo.borrow_mut().clear();
         }
