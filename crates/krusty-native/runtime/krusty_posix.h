@@ -98,6 +98,14 @@
    program has points it at its own block, whose first word points back at the block, as the
    x86_64 TLS ABI requires of whatever `%fs` points at. The block is also the thread's
    `pthread_t`. */
+#define KT_ERROR_TEXT_BYTES 32
+
+/* glibc's struct timespec on every supported (64-bit) target. */
+typedef struct {
+    long tv_sec;
+    long tv_nsec;
+} KTimespec;
+
 typedef struct KOsThread KOsThread;
 struct KOsThread {
     KOsThread *self;
@@ -115,6 +123,9 @@ struct KOsThread {
     void *argument;
     void *result;
     KOsThread *next_finished;
+    /* `strerror`'s answer for a number glibc has no message for: "Unknown error -2147483648" is the
+       longest, with its terminator. */
+    char error_text[KT_ERROR_TEXT_BYTES];
 };
 
 #define KT_OS_THREAD_JOINABLE 0
@@ -191,5 +202,19 @@ static inline long kt_posix_result(long answer) {
 #define KT_EINVAL 22
 #define KT_EBUSY 16
 #define KT_ETIMEDOUT 110
+/* Where `pthread_cond_t` keeps the clock the layer reads back (see krusty_posix_thread.c): the
+   layout of the Kotlin/Native sysroot of each target, not of the build host's glibc. */
+#if defined(__x86_64__)
+#define KT_COND_CLOCK_WORD_BYTE 40
+#define KT_COND_CLOCK_SHIFT 0
+#else
+#define KT_COND_CLOCK_WORD_BYTE 36
+#define KT_COND_CLOCK_SHIFT 1
+#endif
+
+#define KT_CLOCK_REALTIME_ID 0
+#define KT_CLOCK_MONOTONIC_ID 1
+#define KT_EDEADLK 35
+#define KT_EPERM 1
 
 #endif /* KRUSTY_POSIX_H */

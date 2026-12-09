@@ -159,6 +159,12 @@ static inline long kt_sys_gettid(void) { return kt_syscall(KT_SYS_GETTID, 0, 0, 
    signal or a wake meant for someone else, so a caller re-checks its condition. */
 #define KT_FUTEX_WAIT_PRIVATE 128
 #define KT_FUTEX_WAKE_PRIVATE 129
+/* FUTEX_WAIT_BITSET waits to an absolute time; with FUTEX_CLOCK_REALTIME on CLOCK_REALTIME,
+   otherwise on CLOCK_MONOTONIC. */
+#define KT_FUTEX_WAIT_BITSET 9
+#define KT_FUTEX_PRIVATE_FLAG 128
+#define KT_FUTEX_CLOCK_REALTIME 256
+#define KT_FUTEX_BITSET_MATCH_ANY 0xffffffffu
 
 static inline void kt_sys_futex_wait(uint32_t *word, uint32_t expected) {
     kt_syscall(KT_SYS_FUTEX, (long)word, KT_FUTEX_WAIT_PRIVATE, (long)expected, 0, 0, 0);
