@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use krusty::kotlin_version::{KotlinVersion, QuirkFixes};
 use krusty::language_settings::LanguageSettings;
 use krusty::language_version::LanguageVersion;
-use krusty_jvm::ir_emit::{JvmDefaultMode, LambdaMode, StringConcatMode};
+use krusty_jvm::ir_emit::{JvmDefaultMode, LambdaMode, StringConcatMode, WhenExpressionMode};
 
 use krusty::features::{CompilationTarget, FeatureTable, LangFeatures, LanguageVersionPolicy};
 
@@ -426,14 +426,9 @@ pub(super) fn apply(
                 "unknown `-Xstring-concat` mode: {text}\nSupported modes: inline, indy-with-constants, indy"
             )),
         },
-        // `-Xwhen-expressions` selects how a `when` over types and constants is compiled from JVM 21
-        // on. `inline` (instanceof and comparison chains) is kotlinc's default and krusty's only
-        // shape; `indy` (`invokedynamic` `typeSwitch`) is not modeled yet.
         "-Xwhen-expressions" => match text {
-            "inline" => {}
-            "indy" => opts.refuse(format!(
-                "{name}={text} selects an output shape krusty does not emit"
-            )),
+            "inline" => opts.when_expressions = WhenExpressionMode::Inline,
+            "indy" => opts.when_expressions = WhenExpressionMode::Indy,
             _ => opts.errors.push(format!(
                 "unknown `-Xwhen-expressions` mode: {text}\nSupported modes: inline, indy"
             )),
@@ -535,6 +530,25 @@ pub(super) fn finish_jvm_target(
     if parsed.valhalla_value_classes {
         validate_valhalla_configuration(opts);
     }
+}
+
+pub(super) fn when_expressions_warning(opts: &Options) -> Option<CliWarning> {
+    let major = opts.jvm_target_major.unwrap_or(52);
+    if opts.when_expressions != WhenExpressionMode::Indy
+        || major >= WhenExpressionMode::MIN_INDY_MAJOR
+    {
+        return None;
+    }
+    let target = if major == 52 {
+        "1.8".to_owned()
+    } else {
+        (major - 44).to_string()
+    };
+    Some(CliWarning {
+        name: Some(krusty::diag::names::COMPILER_ARGUMENTS_WARNING),
+        leveled: true,
+        message: format!("`-Xwhen-expressions=indy` does nothing with JVM target `{target}`."),
+    })
 }
 
 fn validate_valhalla_configuration(opts: &mut Options) {
