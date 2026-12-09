@@ -13,22 +13,32 @@ fn fixture() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/klib_compose/composable.klib")
 }
 
-fn published(name: &str) -> (KlibDeclarationSignature, Box<[Ty]>) {
+fn published_all(name: &str) -> Vec<(KlibDeclarationSignature, Box<[Ty]>)> {
     let libraries =
         KlibLibraries::open(&[KlibLibraryInput::dependency(fixture())]).expect("the fixture opens");
     let symbols = libraries.symbols(SymbolNamespace::Package(type_name("fixture/compose")), name);
-    let [function] = symbols.callables.functions() else {
-        panic!("one {name}");
-    };
-    let realization = libraries
-        .external_callable(function.callable.external_identity.expect("published"))
-        .expect("the provider answers for the identity it assigned");
-    (
-        realization
-            .declaration_signature
-            .expect("a KLIB declaration has its signature"),
-        realization.synthetic_parameters,
-    )
+    symbols
+        .callables
+        .functions()
+        .iter()
+        .map(|function| {
+            let realization = libraries
+                .external_callable(function.callable.external_identity.expect("published"))
+                .expect("the provider answers for the identity it assigned");
+            (
+                realization
+                    .declaration_signature
+                    .expect("a KLIB declaration has its signature"),
+                realization.synthetic_parameters,
+            )
+        })
+        .collect()
+}
+
+fn published(name: &str) -> (KlibDeclarationSignature, Box<[Ty]>) {
+    let mut all = published_all(name);
+    assert_eq!(all.len(), 1, "one {name}");
+    all.remove(0)
 }
 
 fn composer() -> Ty {
@@ -67,4 +77,29 @@ fn a_function_typed_parameter_the_plugin_rewrote_is_still_paired() {
 #[test]
 fn a_function_the_plugin_left_alone_appends_nothing() {
     assert!(published("ordinary").1.is_empty());
+}
+
+#[test]
+fn callbacks_of_different_shapes_pair_with_their_own_compiled_entry() {
+    let trees = read_declaration_trees(&KlibArchive::open(&fixture()).expect("open"))
+        .expect("the fixture's IR decodes");
+    let overloads = published_all("Pick");
+    assert_eq!(overloads.len(), 2);
+    let mut identities = Vec::new();
+    for (signature, synthetic) in overloads {
+        assert_eq!(&*synthetic, &[composer(), Ty::Int]);
+        let KlibDeclarationSignature::Public(signature) = signature else {
+            panic!("a public signature");
+        };
+        assert!(trees
+            .function(&KlibIrSignature::Public(signature.clone()))
+            .is_some());
+        identities.push(signature);
+    }
+    assert_ne!(identities[0], identities[1]);
+}
+
+#[test]
+fn a_vararg_composable_is_paired() {
+    assert_eq!(&*published("Many").1, &[composer(), Ty::Int]);
 }

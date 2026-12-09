@@ -16,7 +16,19 @@ fun Host(content: @Composable () -> Unit) {
 }
 
 @Composable
+fun Pick(content: @Composable () -> Unit) {
+}
+
+@Composable
+fun Pick(content: @Composable (Int) -> Unit) {
+}
+
+@Composable
 fun Item(label: String, content: @Composable (Int) -> Unit = {}) {
+}
+
+@Composable
+fun Many(vararg values: Int) {
 }
 
 fun ordinary(value: Int): Int = value
