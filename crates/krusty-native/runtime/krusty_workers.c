@@ -1,0 +1,329 @@
+/* krusty native runtime: `kotlin.native.concurrent.Worker`, the part the standard library's
+   `@GCUnsafeCall("Kotlin_Worker_*")` entries need to park a thread and wake it again, and the
+   `ExternalRCRef` handles those entries pass jobs through.
+
+   kotlinx.coroutines' `runBlocking` on Native parks its thread with `Worker.park(…, process = true)`
+   and wakes it with `Worker.current.executeAfter(0) {}`; its event loop schedules delayed
+   resumptions the same way. That is the contract implemented here, with Kotlin/Native's semantics
+   (`Worker.cpp`):
+
+   * Every thread that runs Kotlin has one worker, created the first time it asks for it, with the
+     next id from 1. A worker started with `Worker.start` is not supported.
+   * `executeAfter(0)` appends to the worker's queue; a positive delay waits in a list ordered by
+     its due time, and moves to the queue once due. Only `park` moves due jobs; `processQueue`
+     runs one job already in the queue.
+   * `park(timeout, process)` waits until the queue is not empty, the timeout (microseconds, -1 for
+     none) elapsed, or a delayed job came due. With `process` it then runs one queued job and answers
+     whether it did; without it it answers whether a job arrived.
+   * Parking and processing are for the current worker only.
+   * A job's exception ends the process as an exception nothing caught does.
+
+   Everything here runs while holding the mutator lock, so the registry and queues need no lock of
+   their own. Only the wait itself releases it, and a job added meanwhile bumps `wake` before it wakes
+   the futex, so a job added between the check and the sleep is never missed. */
+#include "krusty_internal.h"
+
+/* ---- ExternalRCRef -----------------------------------------------------------------------------
+
+   A handle the runtime keeps a Kotlin reference in, so foreign code can hold a Kotlin object: here a
+   node in raw mapped memory. While a node is allocated its value is a GC root. The count is
+   Kotlin/Native's: `create…` retains once, `retain`/`release` adjust it and `dispose` frees the
+   node. Kotlin/Native's object is only weakly held when the count is zero; this one stays rooted
+   until disposed, which keeps it alive for at least as long. The unretained form, which needs a
+   weak reference, is not supported. */
+typedef struct KExternalRef {
+    KRef value;
+    int64_t count;
+    struct KExternalRef *next_free;
+} KExternalRef;
+
+#define KT_SLAB_BYTES 4096
+static KExternalRef *kt_external_free;
+
+static KExternalRef *kt_external_allocate(void) {
+    if (kt_external_free == NULL) {
+        KExternalRef *slab = (KExternalRef *)kt_map(KT_SLAB_BYTES);
+        size_t nodes = KT_SLAB_BYTES / sizeof(KExternalRef);
+        for (size_t i = 0; i < nodes; i++) {
+            /* The slot is registered once; a freed node's value is NULL, so it roots nothing. */
+            kt_gc_add_global_root((void **)&slab[i].value);
+            slab[i].next_free = kt_external_free;
+            kt_external_free = &slab[i];
+        }
+    }
+    KExternalRef *node = kt_external_free;
+    kt_external_free = node->next_free;
+    node->next_free = NULL;
+    return node;
+}
+
+void *Kotlin_native_internal_ref_createRetainedExternalRCRef(KRef value) {
+    KExternalRef *node = kt_external_allocate();
+    node->value = value;
+    node->count = 1;
+    return node;
+}
+
+KRef Kotlin_native_internal_ref_dereferenceExternalRCRef(void *reference) {
+    return ((KExternalRef *)reference)->value;
+}
+
+KRef Kotlin_native_internal_ref_dereferenceExternalRCRefOrNull(void *reference) {
+    return ((KExternalRef *)reference)->value;
+}
+
+void Kotlin_native_internal_ref_retainExternalRCRef(void *reference) {
+    ((KExternalRef *)reference)->count++;
+}
+
+void Kotlin_native_internal_ref_releaseExternalRCRef(void *reference) {
+    ((KExternalRef *)reference)->count--;
+}
+
+void Kotlin_native_internal_ref_disposeExternalRCRef(void *reference) {
+    KExternalRef *node = (KExternalRef *)reference;
+    node->value = NULL;
+    node->count = 0;
+    node->next_free = kt_external_free;
+    kt_external_free = node;
+}
+
+/* ---- raising -----------------------------------------------------------------------------------
+
+   The exceptions the standard library's `ThrowWorker…` exports raise for the runtime, with the same
+   messages. They are `IllegalStateException`s, which the runtime can make itself. */
+static void kt_worker_fail(const char *message, size_t length) {
+    kt_illegal_state(kt_string_utf8(message, (kt_int)length));
+}
+
+#define KT_WORKER_FAIL(literal) kt_worker_fail(literal, sizeof(literal) - 1)
+
+/* ---- workers ----------------------------------------------------------------------------------- */
+
+typedef struct KWorkerJob {
+    struct KWorkerJob *next;
+    void *operation;
+    int64_t due_us;
+} KWorkerJob;
+
+typedef struct KWorker {
+    struct KWorker *next;
+    int32_t id;
+    bool terminated;
+    KThread *thread;
+    KWorkerJob *queue_head;
+    KWorkerJob *queue_tail;
+    /* Delayed jobs by due time, earliest first. */
+    KWorkerJob *delayed;
+    /* Advanced by every job added, and what a parked thread sleeps on. */
+    uint32_t wake;
+} KWorker;
+
+static KWorker *kt_workers;
+static int32_t kt_next_worker_id = 1;
+static KWorkerJob *kt_job_free;
+
+static KWorkerJob *kt_job_allocate(void) {
+    if (kt_job_free == NULL) {
+        KWorkerJob *slab = (KWorkerJob *)kt_map(KT_SLAB_BYTES);
+        for (size_t i = 0; i < KT_SLAB_BYTES / sizeof(KWorkerJob); i++) {
+            slab[i].next = kt_job_free;
+            kt_job_free = &slab[i];
+        }
+    }
+    KWorkerJob *job = kt_job_free;
+    kt_job_free = job->next;
+    job->next = NULL;
+    return job;
+}
+
+static void kt_job_release(KWorkerJob *job) {
+    job->next = kt_job_free;
+    kt_job_free = job;
+}
+
+static int64_t kt_now_micros(void) {
+    long now[2] = {0, 0};
+    kt_syscall(KT_SYS_CLOCK_GETTIME, 1 /* CLOCK_MONOTONIC */, (long)now, 0, 0, 0, 0);
+    return (int64_t)now[0] * 1000000 + now[1] / 1000;
+}
+
+/* The worker of the calling thread, made on first use. */
+static KWorker *kt_current_worker(void) {
+    KThread *thread = kt_running;
+    for (KWorker *worker = kt_workers; worker != NULL; worker = worker->next) {
+        if (worker->thread == thread && !worker->terminated) {
+            return worker;
+        }
+    }
+    KWorker *worker = (KWorker *)kt_map(sizeof(KWorker));
+    worker->id = kt_next_worker_id++;
+    worker->thread = thread;
+    worker->next = kt_workers;
+    kt_workers = worker;
+    return worker;
+}
+
+static KWorker *kt_worker_by_id(int32_t id) {
+    for (KWorker *worker = kt_workers; worker != NULL; worker = worker->next) {
+        if (worker->id == id && !worker->terminated) {
+            return worker;
+        }
+    }
+    return NULL;
+}
+
+void kt_workers_thread_ended(KThread *thread) {
+    for (KWorker *worker = kt_workers; worker != NULL; worker = worker->next) {
+        if (worker->thread == thread) {
+            worker->terminated = true;
+            worker->thread = NULL;
+        }
+    }
+}
+
+static void kt_worker_wake(KWorker *worker) {
+    __atomic_fetch_add(&worker->wake, 1, __ATOMIC_RELEASE);
+    kt_sys_futex_wake(&worker->wake, 1);
+}
+
+/* Move every delayed job that is due to the end of the queue. */
+static void kt_worker_promote_due(KWorker *worker) {
+    int64_t now = kt_now_micros();
+    while (worker->delayed != NULL && worker->delayed->due_us <= now) {
+        KWorkerJob *job = worker->delayed;
+        worker->delayed = job->next;
+        job->next = NULL;
+        if (worker->queue_tail != NULL) {
+            worker->queue_tail->next = job;
+        } else {
+            worker->queue_head = job;
+        }
+        worker->queue_tail = job;
+    }
+}
+
+/* Take the current worker's id or raise as Kotlin/Native does when `id` is not the caller's. */
+static KWorker *kt_checked_current_worker(int32_t id) {
+    KWorker *worker = kt_current_worker();
+    if (worker->id != id) {
+        KT_WORKER_FAIL("Worker is not current or already terminated");
+        return NULL;
+    }
+    return worker;
+}
+
+/* Run the first queued job. Answers whether there was one. */
+static bool kt_worker_process_one(KWorker *worker) {
+    KWorkerJob *job = worker->queue_head;
+    if (job == NULL) {
+        return false;
+    }
+    worker->queue_head = job->next;
+    if (worker->queue_head == NULL) {
+        worker->queue_tail = NULL;
+    }
+    void *operation = job->operation;
+    kt_job_release(job);
+    /* The library's `WorkerExecuteAfterLaunchpad`: take the function out of its handle, free the
+       handle, and run the function, a `() -> Unit`. */
+    KRef function = Kotlin_native_internal_ref_dereferenceExternalRCRef(operation);
+    Kotlin_native_internal_ref_releaseExternalRCRef(operation);
+    Kotlin_native_internal_ref_disposeExternalRCRef(operation);
+    kt_itf__1_function_0(function);
+    if (kt_pending != NULL) {
+        /* `Worker.start`'s default: an exception nothing caught ends the process. */
+        kt_end_on_uncaught_current();
+    }
+    return true;
+}
+
+int32_t Kotlin_Worker_currentInternal(void) { return kt_current_worker()->id; }
+
+void Kotlin_Worker_executeAfterInternal(int32_t id, void *operation, int64_t after_us) {
+    KWorker *worker = kt_worker_by_id(id);
+    if (worker == NULL) {
+        KT_WORKER_FAIL("Worker is already terminated");
+        return;
+    }
+    KWorkerJob *job = kt_job_allocate();
+    job->operation = operation;
+    if (after_us == 0) {
+        if (worker->queue_tail != NULL) {
+            worker->queue_tail->next = job;
+        } else {
+            worker->queue_head = job;
+        }
+        worker->queue_tail = job;
+    } else {
+        job->due_us = kt_now_micros() + after_us;
+        KWorkerJob **link = &worker->delayed;
+        /* After every job with the same time, as a multiset keeps its insertion order. */
+        while (*link != NULL && (*link)->due_us <= job->due_us) {
+            link = &(*link)->next;
+        }
+        job->next = *link;
+        *link = job;
+    }
+    kt_worker_wake(worker);
+}
+
+bool Kotlin_Worker_processQueueInternal(int32_t id) {
+    KWorker *worker = kt_checked_current_worker(id);
+    return worker != NULL && kt_worker_process_one(worker);
+}
+
+bool Kotlin_Worker_parkInternal(int32_t id, int64_t timeout_us, bool process) {
+    KWorker *worker = kt_checked_current_worker(id);
+    if (worker == NULL) {
+        return false;
+    }
+    int64_t deadline = timeout_us >= 0 ? kt_now_micros() + timeout_us : 0;
+    bool arrived;
+    for (;;) {
+        kt_worker_promote_due(worker);
+        arrived = worker->queue_head != NULL;
+        if (arrived) {
+            break;
+        }
+        /* How long to sleep: until the timeout or the earliest delayed job, whichever is first. */
+        int64_t now = kt_now_micros();
+        int64_t wait = -1;
+        if (timeout_us >= 0) {
+            wait = deadline - now;
+            if (wait <= 0) {
+                break;
+            }
+        }
+        if (worker->delayed != NULL) {
+            int64_t until = worker->delayed->due_us - now;
+            if (until < 0) {
+                until = 0;
+            }
+            if (wait < 0 || until < wait) {
+                wait = until;
+            }
+        }
+        /* Kotlin/Native cuts one wait at 10^13 microseconds; so does this one. */
+        if (wait > 10000000000000LL) {
+            wait = 10000000000000LL;
+        }
+        uint32_t seen = __atomic_load_n(&worker->wake, __ATOMIC_ACQUIRE);
+        KThread *released = kt_native_enter();
+        kt_sys_futex_wait_micros(&worker->wake, seen, wait);
+        kt_native_leave(released);
+    }
+    if (!process) {
+        return arrived;
+    }
+    return arrived && kt_worker_process_one(worker);
+}
+
+/* The worker's name is the default `worker <id>`, which Kotlin/Native reports as a null name. */
+void *Kotlin_Worker_getNameInternal(int32_t id) {
+    if (kt_worker_by_id(id) == NULL) {
+        KT_WORKER_FAIL("Worker is already terminated");
+        return NULL;
+    }
+    return Kotlin_native_internal_ref_createRetainedExternalRCRef(NULL);
+}

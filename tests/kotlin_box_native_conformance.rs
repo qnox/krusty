@@ -671,6 +671,73 @@ fn native_a_collection_keeps_every_reachable_object() {
     assert_eq!(outcome, Outcome::Pass, "nativeGcCollect");
 }
 
+/// PLATFORM-SPECIFIC: `kotlin.native.concurrent.Worker` exists only on Native, so there is no JVM
+/// oracle. kotlinx.coroutines' `runBlocking` parks its thread through `Worker.current`,
+/// `Worker.park` and `executeAfter`, which the standard library binds to the runtime by
+/// `@GCUnsafeCall("Kotlin_Worker_*")`; the answers below are the ones Kotlin/Native gives.
+#[test]
+fn native_a_worker_parks_until_a_job_arrives_and_runs_it() {
+    const SOURCE: &str = r#"
+@file:OptIn(kotlin.native.concurrent.ObsoleteWorkersApi::class, kotlin.experimental.ExperimentalNativeApi::class)
+
+import kotlin.native.concurrent.Worker
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.TimeSource
+
+fun box(): String {
+    val worker = Worker.current
+    if (worker.id != Worker.current.id) return "fail: current worker changes"
+
+    // Nothing is queued: a park with a timeout gives up after it, having run nothing.
+    val before = TimeSource.Monotonic.markNow()
+    if (worker.park(20_000, process = true)) return "fail: parked with an empty queue"
+    if (before.elapsedNow() < 20.milliseconds) return "fail: park returned before its timeout"
+    if (worker.processQueue()) return "fail: processed an empty queue"
+
+    // A job already queued is run by park, once per call, in order.
+    val log = StringBuilder()
+    worker.executeAfter(0) { log.append('a') }
+    worker.executeAfter(0) { log.append('b') }
+    if (!worker.park(0, process = true)) return "fail: first queued job not run"
+    if (log.toString() != "a") return "fail: ran ${log}"
+    if (!worker.processQueue()) return "fail: second queued job not processed"
+    if (log.toString() != "ab") return "fail: ran ${log}"
+
+    // Without `process` park only reports that a job arrived and leaves it queued.
+    worker.executeAfter(0) { log.append('c') }
+    if (!worker.park(0, process = false)) return "fail: arrival not reported"
+    if (log.toString() != "ab") return "fail: park without process ran a job"
+    if (!worker.processQueue() || log.toString() != "abc") return "fail: queued job lost"
+
+    // A delayed job is not queued before it is due, and an unbounded park wakes for it.
+    worker.executeAfter(30_000) { log.append('d') }
+    if (worker.park(0, process = true)) return "fail: delayed job ran early"
+    if (worker.processQueue()) return "fail: delayed job processed through the queue"
+    if (!worker.park(-1, process = true)) return "fail: park did not run the delayed job"
+    if (log.toString() != "abcd") return "fail: ran ${log}"
+
+    // Delayed jobs run in the order they are due, not the order they were scheduled.
+    worker.executeAfter(40_000) { log.append('f') }
+    worker.executeAfter(10_000) { log.append('e') }
+    if (!worker.park(-1, process = true) || !worker.park(-1, process = true)) return "fail: delayed jobs not run"
+    if (log.toString() != "abcdef") return "fail: ran ${log}"
+
+    return "OK"
+}
+"#;
+    let target = host().expect("Native KLIB/runtime is required for this test");
+    let lane = NativeLane {
+        target: Some(target),
+    };
+    let outcome = lane.compile_and_run(
+        &std::env::temp_dir(),
+        "nativeWorkerPark",
+        &[("nativeWorkerPark.kt".to_string(), SOURCE.to_string())],
+        SOURCE,
+    );
+    assert_eq!(outcome, Outcome::Pass, "nativeWorkerPark");
+}
+
 /// PLATFORM-SPECIFIC: Native's collector runs between enum entries, before their owner runs
 /// its block initializers. A reference published by an entry still belongs to the owner.
 #[test]

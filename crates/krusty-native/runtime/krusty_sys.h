@@ -17,6 +17,7 @@
 #define KT_SYS_CLONE 56
 #define KT_SYS_GETTID 186
 #define KT_SYS_FUTEX 202
+#define KT_SYS_CLOCK_GETTIME 228
 #elif defined(__aarch64__) || (defined(__riscv) && __riscv_xlen == 64)
 #define KT_SYS_READ 63
 #define KT_SYS_WRITE 64
@@ -28,6 +29,7 @@
 #define KT_SYS_CLONE 220
 #define KT_SYS_GETTID 178
 #define KT_SYS_FUTEX 98
+#define KT_SYS_CLOCK_GETTIME 113
 #else
 #error "krusty native: unsupported architecture"
 #endif
@@ -160,6 +162,14 @@ static inline long kt_sys_gettid(void) { return kt_syscall(KT_SYS_GETTID, 0, 0, 
 
 static inline void kt_sys_futex_wait(uint32_t *word, uint32_t expected) {
     kt_syscall(KT_SYS_FUTEX, (long)word, KT_FUTEX_WAIT_PRIVATE, (long)expected, 0, 0, 0);
+}
+
+/* The same wait, giving up after `micros` microseconds (a negative count waits without limit).
+   The kernel takes the timeout as a relative `struct timespec`, two longs. */
+static inline void kt_sys_futex_wait_micros(uint32_t *word, uint32_t expected, int64_t micros) {
+    long timeout[2] = {(long)(micros / 1000000), (long)(micros % 1000000) * 1000};
+    kt_syscall(KT_SYS_FUTEX, (long)word, KT_FUTEX_WAIT_PRIVATE, (long)expected,
+               micros < 0 ? 0 : (long)timeout, 0, 0);
 }
 
 /* A wait woken by a SHARED wake, which is the one the kernel makes when a thread it was told to
