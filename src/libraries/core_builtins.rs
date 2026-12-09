@@ -108,6 +108,7 @@ pub(crate) fn add_core_builtin_declarations(classifier: &mut LibraryType, owner:
             *callables = Callables::from_parts(functions, properties);
         }
         let mut getter = LibraryCallable::library(owner, name, Vec::new(), ty, ty, "");
+        getter.declaration_owner = Some(crate::types::SemanticCallableOwner::Classifier(owner));
         getter.compiler_intrinsic = Some(intrinsic);
         getter.semantic_role = role;
         getter.annotations = annotations.to_vec();

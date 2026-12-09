@@ -67,6 +67,13 @@ pub(super) struct LocalClass {
     parameters: Vec<Ty>,
 }
 
+impl LocalClass {
+    /// The enclosing values each construction passes.
+    pub(super) fn captured_symbols(&self) -> impl Iterator<Item = &KlibIrSymbol> {
+        self.captures.iter().map(|capture| &capture.symbol)
+    }
+}
+
 /// The fields an object literal's properties with storage add after its captured values.
 struct ObjectStorage<'a> {
     /// The serialized declaration of the object's class.
@@ -692,16 +699,23 @@ impl<'a> BodyLowering<'a> {
         if !operands.defaults.is_empty() {
             return unsupported("an object literal omitting a superclass constructor argument");
         }
-        // A superclass this library realizes is reached by its constructor's ordinal; one the
-        // target lays out itself, by the provider's constructor, as a source class extending it.
+        // A superclass this library realizes is reached by the constructor place materialization
+        // recorded. One the target lays out itself is reached by the provider's constructor, as a
+        // source class extending it is.
         let (ordinal, external) = match self.ir.class_id_by_name(superclass) {
-            Some(parent) => (
-                super::super::body_unit::superclass_constructor_ordinal(
-                    Some(&self.ir.classes[parent as usize]),
-                    operands.declaration.declared_parameters(),
-                )?,
-                None,
-            ),
+            Some(parent) => {
+                let ordinal = if let Some(target) = operands.materialized {
+                    target.ordinal
+                } else if self.ir.classes[parent as usize].has_primary_ctor {
+                    0
+                } else {
+                    return Err(mismatch(
+                        "a delegation to a superclass without a primary constructor names no \
+                         selected constructor",
+                    ));
+                };
+                (ordinal, None)
+            }
             None => {
                 // The target lays out only a class it represents; any other superclass must be
                 // one a support unit materializes for the object to extend.
@@ -742,13 +756,22 @@ impl<'a> BodyLowering<'a> {
         let mut seen = HashSet::default();
         let mut captures = Vec::new();
         let mut add_captures =
-            |(symbols, constructors): (Vec<&KlibIrSymbol>, Vec<&KlibIrSymbol>)| -> Lowered<()> {
-                // A constructor call forwards the captures required by the local class it builds.
-                for constructor in constructors {
-                    if let Some(local) = self.local_classes.get(&constructor.signature) {
+            |(symbols, callees): (Vec<&KlibIrSymbol>, Vec<&KlibIrSymbol>)| -> Lowered<()> {
+                for callee in callees {
+                    // A constructor call forwards the captures required by the local class it
+                    // builds.
+                    if let Some(local) = self.local_classes.get(&callee.signature) {
                         for capture in &local.captures {
                             if seen.insert(capture.symbol.clone()) {
                                 captures.push(capture.clone());
+                            }
+                        }
+                    }
+                    // A call of a local function passes the values it captures.
+                    if let Some(local) = self.local_functions.get(&callee.signature) {
+                        for symbol in local.captured_symbols() {
+                            if seen.insert(symbol.clone()) {
+                                captures.extend(self.capture(symbol)?);
                             }
                         }
                     }

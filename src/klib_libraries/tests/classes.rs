@@ -1067,7 +1067,7 @@ fn a_friend_classifier_is_not_hidden_by_an_equal_nonfriend_signature() {
         Some("friend"),
         "the classifier and its owned declarations keep one selected origin"
     );
-    let libraries = KlibLibraries::over(std::rc::Rc::new(inventory));
+    let libraries = KlibLibraries::over(std::sync::Arc::new(inventory));
     let platform = &libraries as &dyn crate::libraries::SemanticPlatform;
 
     let token = libraries
@@ -1208,7 +1208,7 @@ fn a_private_constructor_is_found_only_by_its_exact_identity() {
         (private.signature.clone(), "private"),
         (public.signature.clone(), "public"),
     ];
-    let libraries = KlibLibraries::over(std::rc::Rc::new(inventory));
+    let libraries = KlibLibraries::over(std::sync::Arc::new(inventory));
     let published = libraries
         .classifier(type_name("p/Open"))
         .expect("Open is published");

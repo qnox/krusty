@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::kotlin_version::Quirk;
+use crate::libraries::builtin_declaration::IntrinsicPropertyOperation;
 
 /// The diagnostic one non-constant annotation argument earns (kotlinc's `ConstantArgumentKind`).
 #[derive(Clone, Copy)]
@@ -93,10 +94,10 @@ impl<'a> Checker<'a> {
     fn annotation_argument_diagnostic_span(&self, expression: ExprId) -> Span {
         let span = self.span(expression);
         if !self.reports_on_whole_argument()
-            || constant_evaluation::selected_intrinsic_property_role(
+            || constant_evaluation::selected_intrinsic_property_operation(
                 self.checked_constant_context(),
                 expression,
-            ) != Some(crate::types::SemanticCallRole::KotlinCallableReferenceName)
+            ) != Some(IntrinsicPropertyOperation::CallableReferenceName)
         {
             return span;
         }
@@ -202,6 +203,22 @@ impl<'a> Checker<'a> {
         }
     }
 
+    pub(super) fn check_annotation_parameter_default_constness(&mut self, default: ExprId) {
+        use crate::diag::names::ANNOTATION_PARAMETER_DEFAULT_VALUE_MUST_BE_CONSTANT;
+
+        if !self.suppresses_diagnostic(ANNOTATION_PARAMETER_DEFAULT_VALUE_MUST_BE_CONSTANT.as_str())
+            && self
+                .first_non_constant_annotation_argument(default)
+                .is_some_and(|(_, kind)| !matches!(kind, NonConstantArgument::ResolutionError))
+        {
+            self.diags.error_named(
+                self.span(default),
+                ANNOTATION_PARAMETER_DEFAULT_VALUE_MUST_BE_CONSTANT,
+                "Default value of annotation parameter must be a compile-time constant.",
+            );
+        }
+    }
+
     /// A nested annotation selects a constructor or an annotation application. A function
     /// returning an annotation is still an ordinary call, including through a function value.
     pub(super) fn constructs_nested_annotation(&self, call: ExprId) -> bool {
@@ -256,22 +273,21 @@ impl<'a> Checker<'a> {
             return Some((leaf, NonConstantArgument::ResolutionError));
         }
         if let Expr::Member { receiver, .. } = self.file.expr(leaf) {
-            use crate::types::SemanticCallRole;
-            match constant_evaluation::selected_intrinsic_property_role(
+            match constant_evaluation::selected_intrinsic_property_operation(
                 self.checked_constant_context(),
                 leaf,
             ) {
-                Some(SemanticCallRole::KotlinStringLength) => {
+                Some(IntrinsicPropertyOperation::StringLength) => {
                     if self.annotation_scalar_folds(leaf) {
                         return None;
                     }
                     return self
                         .non_constant_argument_for(*receiver, ConstantUse::EmbeddedExpression);
                 }
-                Some(SemanticCallRole::KotlinEnumName) => {
+                Some(IntrinsicPropertyOperation::EnumName) => {
                     return self.non_constant_enum_name(leaf, *receiver);
                 }
-                Some(SemanticCallRole::KotlinCallableReferenceName) => {
+                Some(IntrinsicPropertyOperation::CallableReferenceName) => {
                     return self.non_constant_callable_name(leaf, *receiver);
                 }
                 _ => {}
@@ -357,6 +373,9 @@ impl<'a> Checker<'a> {
         expression: ExprId,
         constant_use: ConstantUse,
     ) -> Option<Located> {
+        if let Some(&receiver) = self.resolved_constant_receivers.get(&expression) {
+            return Some((receiver, NonConstantArgument::NotConst));
+        }
         if self.resolved_constants.contains_key(&expression) {
             return None;
         }

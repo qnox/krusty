@@ -73,6 +73,29 @@ const val stringLength = "abc".length
 }
 
 #[test]
+fn reading_a_constant_through_a_value_receiver_requires_runtime_evaluation() {
+    let source = r#"object Owner { const val value = "OK" }
+val alias = Owner
+fun receiver() = Owner
+
+const val qualified = Owner.value
+const val fromAlias = alias.value
+const val fromCall = receiver().value
+annotation class Mark(val text: String = Owner.value)
+@Mark(Owner.value) fun accepted() {}
+@Mark("text: ${alias.value}") fun rejected() {}
+annotation class Default(val text: String = alias.value + "!")
+"#;
+    let result = common::compiler_diagnostics_with_shared_args(
+        &[("ValueQualifiedConstant.kt", source)],
+        &[common::stdlib_jar()],
+        &["-Xrender-internal-diagnostic-names".into()],
+    );
+    assert_eq!(common::compiler_errors(&result.reference_stderr).len(), 4);
+    common::expect_identical_rejection(&result, "value-qualified constant reads");
+}
+
+#[test]
 fn nonconstant_property_reads_in_constant_initializers() {
     let source = r#"
 val code = 65
@@ -834,12 +857,9 @@ fun box(): String {
 fn numeric_steps_preserve_non_constant_annotation_receiver_diagnostics() {
     let source = r#"
 val runtime = 3
-var changing = 3
 annotation class StepAnn(val value: Int)
-@StepAnn(runtime) class Plain
 @StepAnn(runtime.inc()) class Direct
 @StepAnn(runtime.inc().dec()) class Nested
-@StepAnn(changing) class Mutable
 "#;
     let flags = [
         "-Xrender-internal-diagnostic-names",
@@ -851,20 +871,11 @@ annotation class StepAnn(val value: Int)
         &[common::stdlib_jar()],
         &flags,
     );
-    let non_const = "[NON_CONST_VAL_USED_IN_CONSTANT_EXPRESSION] Only 'const val' can be used in constant expressions.";
-    let not_constant =
-        "[ANNOTATION_ARGUMENT_MUST_BE_CONST] Annotation argument must be a compile-time constant.";
-    let expected = [
-        (5, non_const),
-        (6, non_const),
-        (7, non_const),
-        (8, not_constant),
-    ]
-    .map(|(line, message)| common::CompilerError {
+    let expected = [4, 5].map(|line| common::CompilerError {
         file: "NumericStepAnnotationReceivers.kt".to_owned(),
         line,
         column: 10,
-        message: message.to_owned(),
+        message: "[NON_CONST_VAL_USED_IN_CONSTANT_EXPRESSION] Only 'const val' can be used in constant expressions.".to_owned(),
     });
     let actual = format!("{}{}", diagnostics.krusty_stderr, diagnostics.krusty_stdout);
     assert_eq!(

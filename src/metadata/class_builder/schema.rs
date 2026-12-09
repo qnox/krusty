@@ -564,7 +564,7 @@ pub(crate) fn class_message<'a>(
                 param_defaults: sc.param_defaults,
                 annotation_param_defaults: None,
                 param_tparams: &[],
-                param_annotations: &[],
+                param_annotations: sc.parameter_annotations,
                 vararg_index: sc.vararg_index,
                 annotations: sc.annotations,
                 annotations_in_metadata,

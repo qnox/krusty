@@ -105,6 +105,7 @@ impl<'a, B: Backend> EmissionSession<'a, B> {
             },
             diags,
             super::PassTwoHooks {
+                retains_module: false,
                 writes_dependency_klib_ir: metadata.writes_klib_ir(),
                 before_target: &mut |file, diags| {
                     file.dependency_exports =

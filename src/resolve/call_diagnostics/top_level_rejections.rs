@@ -36,6 +36,11 @@ pub(in crate::resolve) fn report_inapplicable_callable_candidates(
         return true;
     }
     let candidates = most_applicable_rejections(candidates, args, argument_names, trailing_lambda);
+    // kotlinc reports only the rejected declaration that is more specific than every other one.
+    let candidates = match checker.unique_most_specific_rejected(call, args, &candidates) {
+        Some(most_specific) if candidates.len() > 1 => vec![most_specific],
+        _ => candidates,
+    };
     crate::trace_compiler!(
         "resolve",
         "inapplicable callable {name}: candidates={} args={:?} names={argument_names:?}",

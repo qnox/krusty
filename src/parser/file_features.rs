@@ -26,6 +26,8 @@ pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
                  compiler argument '{flag}', but note that no stability guarantees are provided.."
             )
         });
+    file.language.prohibit_static_reference_lhs_qualifiers =
+        features.has("ProhibitCallableReferencesToStaticsWithTypeArgumentsOrNullMarkInLhs");
     file.language.references_to_synthetic_java_properties =
         features.has("ReferencesToSyntheticJavaProperties");
     file.language.prohibit_typealias_callable_imports =
@@ -46,6 +48,9 @@ pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
         "only named arguments are available for Java annotations.",
     );
     file.language.bare_array_class_literal = features.has("BareArrayClassLiteral");
+    file.language
+        .forbid_return_in_inferred_expression_body_edge_cases =
+        features.has("ForbidReturnInExpressionBodyWithoutExplicitTypeEdgeCases");
     file.language.dnn_type_for_unbounded_reified_type_parameters =
         features.has("DnnTypeForUnboundedReifiedTypeParameters");
     file.language

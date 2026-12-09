@@ -12,8 +12,8 @@ use crate::diag::DiagSink;
 
 use super::{
     check_file_at_impl_mode_with_index, AnonymousObjectCapture, CallableReferenceTarget,
-    CaptureDiscovery, ExprLowering, IndexedFileCheck, ResolvedCall, SourceFragmentMode,
-    SymbolTable, TypeInfo,
+    CaptureDiscovery, CheckerDeclarationIndex, ExprLowering, IndexedFileCheck, ResolvedCall,
+    SourceFragmentMode, SymbolTable, TypeInfo,
 };
 
 impl ResolvedCall {
@@ -152,8 +152,7 @@ pub(crate) fn check_preinferred_file_in_source_set_with_index(
             file_index,
             source_files: Some(files),
             syms,
-            resolved_index: Some(index),
-            annotation_declaration_facts: None,
+            declarations: CheckerDeclarationIndex::Streamed(index),
             diags,
             captures: anonymous_captures
                 .map_or(CaptureDiscovery::Published, CaptureDiscovery::Seeded),

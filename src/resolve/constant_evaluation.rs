@@ -11,7 +11,9 @@ use crate::fx_hash::HashMap;
 
 use crate::ast::{BinOp, Expr, ExprId, File, TemplatePart, UnOp};
 use crate::kt_string::{self, KtString, KtStringBuf};
-use crate::libraries::builtin_declaration::BuiltinMemberDeclaration;
+use crate::libraries::builtin_declaration::{
+    builtin_property_operation, BuiltinMemberDeclaration, IntrinsicPropertyOperation,
+};
 use crate::libraries::builtin_member_realization::{
     unsigned_bitwise_combination, UnsignedBitwiseCombination,
 };
@@ -111,6 +113,7 @@ pub(crate) struct CheckedConstantExpression<'a> {
     pub file: &'a File,
     pub expression_types: &'a [Ty],
     pub resolved_constants: &'a HashMap<ExprId, LibraryConst>,
+    pub resolved_constant_receivers: &'a HashMap<ExprId, ExprId>,
     pub resolved_calls: &'a HashMap<ExprId, ResolvedCall>,
     pub resolved_operator_calls: &'a HashMap<(ExprId, SyntheticOperatorCall), ResolvedCall>,
     pub resolved_enum_entries: &'a HashMap<ExprId, ResolvedEnumEntry>,
@@ -183,8 +186,7 @@ impl super::Checker<'_> {
         &self,
         declaration: Option<crate::fir::DeclarationId>,
     ) -> Option<crate::fir::DeclarationFlags> {
-        self.resolved_index
-            .or(self.annotation_declaration_facts)?
+        self.finalized_declaration_facts?
             .declaration_header(declaration?)
             .map(|header| header.flags)
     }
@@ -207,6 +209,7 @@ impl super::Checker<'_> {
             file: self.file,
             expression_types: &self.expr_types,
             resolved_constants: &self.resolved_constants,
+            resolved_constant_receivers: &self.resolved_constant_receivers,
             resolved_calls: &self.resolved_calls,
             resolved_operator_calls: &self.resolved_operator_calls,
             resolved_enum_entries: &self.resolved_enum_entries,
@@ -323,6 +326,11 @@ impl<'a> Evaluator<'a> {
 
     fn evaluate_node(&self, expression: ExprId, requested: Option<Ty>) -> Option<LibraryConst> {
         let ty = self.expression_ty(expression, requested)?;
+        // A value-qualified read still evaluates its receiver at runtime even when the value
+        // read from the selected declaration can be folded.
+        if let Some(&receiver) = self.context.resolved_constant_receivers.get(&expression) {
+            return self.reject(receiver, ConstantFailureKind::NonConstant);
+        }
         if let Some(constant) = self.context.resolved_constants.get(&expression) {
             return retype_constant(constant.clone(), ty);
         }
@@ -401,8 +409,8 @@ impl<'a> Evaluator<'a> {
                 })
             }
             Expr::Member { receiver, .. } => {
-                match selected_intrinsic_property_role(self.context, expression)? {
-                    SemanticCallRole::KotlinStringLength => {
+                match selected_intrinsic_property_operation(self.context, expression)? {
+                    IntrinsicPropertyOperation::StringLength => {
                         let text = self.evaluate(*receiver, None)?;
                         let length = crate::fir::constant_string_length(
                             &crate::fir::library_constant_value(&text),
@@ -412,14 +420,14 @@ impl<'a> Evaluator<'a> {
                             value: LibConst::Int(i32::try_from(length).ok()?),
                         })
                     }
-                    SemanticCallRole::KotlinEnumName => {
+                    IntrinsicPropertyOperation::EnumName => {
                         let entry = intrinsic_const_enum_entry(self.context, *receiver)?;
                         Some(LibraryConst {
                             ty,
                             value: LibConst::Str(KtString::from(entry.name.as_str())),
                         })
                     }
-                    SemanticCallRole::KotlinCallableReferenceName
+                    IntrinsicPropertyOperation::CallableReferenceName
                         if self.context.file.language.intrinsic_const_evaluation =>
                     {
                         let name = self.reference_name(*receiver)?;
@@ -762,21 +770,36 @@ fn is_character_factory(call: &super::ResolvedTopLevelCall) -> bool {
             .is_none_or(|sig| sig.formals.is_empty())
 }
 
-/// The operation encoded by an intrinsic property read. The selected getter's declaration
-/// supplies eligibility. Its role only identifies the operation to evaluate.
-pub(super) fn selected_intrinsic_property_role(
+/// The selected getter must be annotated and match the builtin's exact declaration signature.
+pub(super) fn selected_intrinsic_property_operation(
     context: CheckedConstantExpression<'_>,
     expression: ExprId,
-) -> Option<SemanticCallRole> {
+) -> Option<IntrinsicPropertyOperation> {
     let ExprLowering::MemberPropertyRead {
         accessor: Some(accessor),
+        name,
         ..
     } = context.expr_lowers.get(&expression)?
     else {
         return None;
     };
     is_intrinsic_const(&accessor.annotations).then_some(())?;
-    accessor.semantic_role
+    let SemanticCallableOwner::Classifier(owner) = accessor.declaration_owner? else {
+        return None;
+    };
+    builtin_property_operation(&BuiltinMemberDeclaration {
+        owner,
+        name,
+        params: accessor
+            .declared_params
+            .as_deref()
+            .unwrap_or(&accessor.params),
+        ret: accessor.declared_ret.unwrap_or(accessor.ret),
+        is_property: true,
+        is_operator: false,
+        is_infix: false,
+        annotations: &accessor.annotations,
+    })
 }
 
 pub(super) fn selected_unary_numeric_operation(

@@ -886,19 +886,19 @@ impl JvmLibraries {
                     ..LibraryCallable::library(owner, source_name, params, ret, physical, desc)
                 }
             };
+            let receiver = property_gsig
+                .as_ref()
+                .and_then(|gsig| gsig.receiver)
+                .unwrap_or_else(|| {
+                    property
+                        .receiver_class
+                        .map_or(getter_params[0], Ty::obj_name)
+                });
             let setter = property.setter.as_ref().and_then(|setter_sig| {
                 let setter_public = declared(&setter_sig.name, &setter_sig.desc)?.is_public();
                 let setter_inline = property_accessor_inline(setter_public);
                 let (params, ret) = parse_method_desc(&setter_sig.desc)?;
                 (params.len() == 2 && ret == Ty::Unit).then(|| {
-                    let receiver = property_gsig
-                        .as_ref()
-                        .and_then(|gsig| gsig.receiver)
-                        .unwrap_or_else(|| {
-                            property
-                                .receiver_class
-                                .map_or(getter_params[0], Ty::obj_name)
-                        });
                     let mut setter = accessor(
                         crate::names::property_setter_name(&property.name),
                         &setter_sig.name,
@@ -912,21 +912,23 @@ impl JvmLibraries {
                     setter
                 })
             });
+            let mut getter = accessor(
+                crate::names::property_getter_name(&property.name),
+                &getter_sig.name,
+                &getter_sig.desc,
+                getter_params,
+                property_ty,
+                getter_ret,
+                getter_inline,
+            );
+            getter.result_alias = property.ret_alias;
+            let getter = property.with_intrinsic_getter_annotation(getter);
             props.push(PropertyInfo {
                 stores_backing_field: false,
                 return_value_status: Some(property.return_value_status),
                 name: property.name.clone(),
                 kind: PropKind::Extension,
-                receiver: property_gsig
-                    .as_ref()
-                    .and_then(|gsig| gsig.receiver)
-                    .or_else(|| {
-                        Some(
-                            property
-                                .receiver_class
-                                .map_or(getter_params[0], Ty::obj_name),
-                        )
-                    }),
+                receiver: Some(receiver),
                 associated_classifier: None,
                 associated_access_owner: None,
                 companion_associated: false,
@@ -938,20 +940,7 @@ impl JvmLibraries {
                 context_count: 0,
                 context_param_names: Vec::new(),
                 context_parameter_identities: Vec::new(),
-                getter: property.with_intrinsic_getter_annotation(
-                    crate::libraries::LibraryCallable {
-                        result_alias: property.ret_alias,
-                        ..accessor(
-                            crate::names::property_getter_name(&property.name),
-                            &getter_sig.name,
-                            &getter_sig.desc,
-                            getter_params,
-                            property_ty,
-                            getter_ret,
-                            getter_inline,
-                        )
-                    },
-                ),
+                getter,
                 setter: setter.map(Box::new),
                 setter_visibility: property.visibility,
                 setter_parameter_name: None,
@@ -1603,12 +1592,11 @@ impl JvmLibraries {
                         uses_java_type_semantics
                             .then(|| generic_signatures::JavaGenericMethod::new(&ci, m, nullness)),
                     );
-                    if let Some(params) = (uses_java_type_semantics
+                    if uses_java_type_semantics
                         && !m.is_static()
                         && m.name != "<init>"
-                        && !super::jvm_class_map::is_mapped_collection_face(internal_name))
-                    .then(|| {
-                        self.type_safe_builtin_override_params(
+                        && !super::jvm_class_map::is_mapped_collection_face(internal_name)
+                        && self.apply_type_safe_builtin_override(
                             &ci,
                             &class_bounds,
                             type_safe_builtin_overrides::JavaMethod {
@@ -1616,21 +1604,10 @@ impl JvmLibraries {
                                 descriptor: &m.descriptor,
                                 parameter_nullability: &m.parameter_nullability,
                             },
+                            &mut member,
                         )
-                    })
-                    .flatten()
                     {
-                        member
-                            .generic_sig
-                            .get_or_insert_with(|| GenericSig {
-                                formals: Vec::new(),
-                                formal_bounds: Vec::new(),
-                                receiver: None,
-                                params: Vec::new(),
-                                ret: member.ret,
-                                return_policy: Default::default(),
-                            })
-                            .params = params;
+                        continue;
                     }
                 }
                 let value_arity = member.params.len();

@@ -14,8 +14,11 @@
 //! A producer that does not inline before it serializes also leaves a call of atomicfu's `loop`,
 //! which never completes, at the end of a valued function's body that has no `return` there.
 //!
-//! The programs are the shared `multimodule/atomicfuDependencyFields.kt` and
-//! `multimodule/atomicfuDependencyLoop.kt` regressions, which every lane runs from krusty's own
+//! A read of a nullable reference atomic asserted non-null is the `Any?` field read, cast to
+//! `Any?`, as the operand of a `CHECK_NOT_NULL` whose type argument is the atomic's declared type.
+//!
+//! The programs are the shared `multimodule/atomicfuDependencyFields.kt`,
+//! `multimodule/atomicfuDependencyLoop.kt` and `multimodule/atomicfuDependencyNotNull.kt` regressions, which every lane runs from krusty's own
 //! library. This leaf builds each library with kotlinc-native instead, under each producer
 //! configuration, and runs the consumer against the bodies it serialized; the JVM oracle runs the
 //! program against the atomicfu runtime first.
@@ -26,6 +29,7 @@ use krusty::klib_libraries::{KlibLibraries, KlibLibraryInput, KlibStdlibSemantic
 
 const FIELDS: &str = include_str!("box_regressions/multimodule/atomicfuDependencyFields.kt");
 const LOOP: &str = include_str!("box_regressions/multimodule/atomicfuDependencyLoop.kt");
+const NOT_NULL: &str = include_str!("box_regressions/multimodule/atomicfuDependencyNotNull.kt");
 
 /// The program's library and consumer sources, by file stem.
 fn modules(program: &str) -> [(String, String); 2] {
@@ -76,6 +80,18 @@ fn a_dependency_body_ending_in_an_inlined_loop_runs() {
 #[test]
 fn a_dependency_body_ending_in_a_call_of_loop_runs() {
     atomicfu_consumer_runs(LOOP, &["-Xklib-ir-inliner=disabled"]);
+}
+
+/// `CHECK_NOT_NULL<T0>(arg0: T0?): T0` keeps the atomic's declared type as its type argument
+/// while its operand is the `Any?` field read atomicfu casts to `Any?`.
+#[test]
+fn a_dependency_asserts_its_reference_atomic_read_non_null() {
+    atomicfu_consumer_runs(NOT_NULL, &[]);
+}
+
+#[test]
+fn a_dependency_asserts_its_reference_atomic_read_non_null_in_a_lambda_it_passes() {
+    atomicfu_consumer_runs(NOT_NULL, &["-Xklib-ir-inliner=disabled"]);
 }
 
 /// Produce `program`'s atomicfu library with `producer_arguments`, then compile and run its
