@@ -864,6 +864,20 @@ mod tests {
     }
 
     #[test]
+    fn class_map_keeps_full_destinations_and_wraps_only_the_line_table() {
+        let mut class = SourceMap::new("Main.kt", "MainKt", u16::MAX - 1);
+        let mut method = SourceMap::new("Main.kt", "MainKt", 1);
+        assert_eq!(method.map_line("Lib.kt", "LibKt", 1, 1), Some(2));
+        assert_eq!(method.map_line("Lib.kt", "LibKt", 2, 1), Some(3));
+
+        let mut lines = [(0, 2), (1, 3)];
+        class.copy_method_lines(&method, &[2, 3], &mut lines);
+        assert_eq!(lines, [(0, u16::MAX), (1, 0)]);
+        let rendered = class.render().expect("the dependency adds a mapping");
+        assert!(rendered.lines().any(|row| row == "1#2,2:65535"));
+    }
+
+    #[test]
     fn exhausting_output_lines_does_not_mutate_a_range() {
         let mut map = SourceMap::new("Main.kt", "MainKt", u16::MAX - 1);
         assert_eq!(
