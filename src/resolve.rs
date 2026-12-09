@@ -14367,12 +14367,11 @@ impl<'a> Checker<'a> {
         label: Option<String>,
     ) {
         let target = self.lambda_returns.target(label.as_deref());
-        if self.return_is_prohibited(target) {
-            self.diags.error(
-                self.file.stmt_spans[s.0 as usize],
-                "'return' is prohibited here.",
-            );
-        }
+        self.check_return_target(
+            target,
+            self.file.stmt_spans[s.0 as usize],
+            self.file.return_label_spans.statement(s),
+        );
         let Some(target) = target else {
             crate::trace_compiler!(
                 "resolve",
@@ -14425,7 +14424,7 @@ impl<'a> Checker<'a> {
     /// Type-check a local function declaration (`fun` inside a function body). Non-capturing local
     /// functions are lifted to private static methods; captures become leading parameters.
     fn check_local_fun(&mut self, scope: &CheckerScope<'_>, f: &FunDecl, stmt_id: StmtId) {
-        let enclosing_return_frame = self.lambda_returns.enter_function(Some(f.name.clone()));
+        let enclosing_return_frame = self.lambda_returns.enter_function(f);
         self.suspension_points
             .enter_function(self.expectation_frames.len(), f);
         let enclosing_execution = self.local_function_execution.replace(stmt_id);
@@ -30963,30 +30962,7 @@ impl<'a> Checker<'a> {
                         self.null_branch_narrowings(scope, operand, &mut out, declined);
                     }
                 } else if matches!(op, BinOp::Eq | BinOp::RefEq) != for_else {
-                    // `x == v` holds only when `x` equals a value that cannot be null, so `x` is
-                    // non-null where the equality is known; for a safe-call chain (`x?.p == v`) that
-                    // proves every `?.` receiver non-null.
-                    let never_null = |expression: ExprId| {
-                        self.expr_types
-                            .get(expression.0 as usize)
-                            .is_some_and(|ty| {
-                                !ty.mentions_error()
-                                    && !ty.admits_null()
-                                    && !ty.upper_bound_admits_null()
-                            })
-                    };
-                    if never_null(rhs) {
-                        self.null_check_narrowings(scope, lhs, &mut out, declined);
-                    }
-                    if never_null(lhs) {
-                        self.null_check_narrowings(scope, rhs, &mut out, declined);
-                    }
-                    // When equality is known to hold, the compiler-known bound of the `equals`
-                    // selected for the left operand proves the right operand has that classifier.
-                    // The right operand's own `equals` is never selected, so it narrows nothing.
-                    if let Some(narrowing) = self.equality_bound_narrowing(scope, lhs, rhs, false) {
-                        out.push(narrowing);
-                    }
+                    self.equality_holds_narrowings(scope, lhs, rhs, &mut out, declined);
                 }
             }
             return out;
@@ -31496,7 +31472,7 @@ impl<'a> Checker<'a> {
                     annotation_host_kind::AnnotationHostKind::EnumEntry,
                 );
             }
-            self.check_secondary_constructor_annotations(scope, cl);
+            self.check_secondary_constructor_annotations(scope, cl, &|_| true);
             // Property and primary-constructor annotations are ordinary checked applications. Their
             // selected targets and folded arguments are the same payload handed to lowering.
             for property in cl.body_props.iter() {
@@ -31507,18 +31483,7 @@ impl<'a> Checker<'a> {
                 );
                 self.check_accessor_annotations(scope, property);
             }
-            for parameter in &cl.props {
-                self.check_constructor_parameter_annotations(scope, parameter, cl.is_annotation());
-            }
-            // The primary constructor's own annotations (`class C @Mark constructor(…)`).
-            if let Some(annotations) = &cl.primary_ctor_annotations {
-                self.check_non_property_annotation_applications_in_declaration_scope(
-                    scope,
-                    annotations,
-                    &cl.primary_ctor_annotation_args,
-                    annotation_host_kind::AnnotationHostKind::Constructor,
-                );
-            }
+            self.check_primary_constructor_annotations(scope, cl, &|_| true);
             self.exit_annotation_class_rung(member_rung);
             // Compiler plugins' own class rules read the applications checked just above.
             self.check_plugin_class_rules(scope, cl);
@@ -38241,10 +38206,11 @@ impl<'a> Checker<'a> {
             }
             Expr::Return { value, label } => {
                 let target = self.lambda_returns.target(label.as_deref());
-                if self.return_is_prohibited(target) {
-                    self.diags
-                        .error(self.span(e), "'return' is prohibited here.");
-                }
+                self.check_return_target(
+                    target,
+                    self.span(e),
+                    self.file.return_label_spans.expression(e),
+                );
                 let target = match target {
                     Some(target) => target,
                     None => {
