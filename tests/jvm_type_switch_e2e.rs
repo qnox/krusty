@@ -129,11 +129,19 @@ fn explicit_modes_match_kotlinc_and_preserve_first_match() {
     std::fs::remove_dir_all(dir).expect("remove fixture files");
 }
 
+const WARNING_SOURCE: &str = r#"
+fun describe(value: Any?): String = when (value) {
+    is String -> "text"
+    is Int -> "number"
+    else -> "other"
+}
+"#;
+
 #[test]
 fn indy_mode_below_the_type_switch_target_warns_like_kotlinc() {
     let dir = common::scratch_dir().expect("allocate warning fixture");
-    let source = dir.join("JvmTypeSwitch.kt");
-    std::fs::write(&source, SOURCE).expect("write fixture");
+    let source = dir.join("JvmTypeSwitchWarning.kt");
+    std::fs::write(&source, WARNING_SOURCE).expect("write fixture");
     for target in ["17", "1.8"] {
         let args = [
             "-jvm-target".to_owned(),
