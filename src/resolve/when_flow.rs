@@ -1,6 +1,6 @@
 //! Flow facts and semantic comparison plans carried between `when` conditions.
 
-use super::scope::NarrowPath;
+use super::scope::{NarrowPath, PathRoot};
 use super::{Checker, CheckerScope, DeclinedFlowNarrowing, ReceiverNarrowing};
 use crate::ast::{Expr, ExprId, WhenCondition};
 use crate::fx_hash::HashMap;
@@ -276,30 +276,42 @@ impl Checker<'_> {
         truth: bool,
     ) -> WhenNarrowings {
         if let (Some(subject), WhenCondition::SubjectEquals(candidate)) = (subject, condition) {
-            if let Expr::BoolLit(candidate) = self.file.expr(candidate) {
-                let subject_truth = if truth { *candidate } else { !*candidate };
-                return self.condition_narrowings(scope, subject, subject_truth);
-            }
-            if matches!(self.file.expr(candidate), Expr::NullLit) {
-                let mut casts = Vec::new();
-                let mut declined = Vec::new();
-                if truth {
-                    self.null_branch_narrowings(scope, subject, &mut casts, &mut declined);
-                } else {
-                    self.null_check_narrowings(scope, subject, &mut casts, &mut declined);
+            let (mut casts, mut declined) = match self.file.expr(candidate) {
+                Expr::BoolLit(literal) => {
+                    self.condition_narrowings(scope, subject, *literal == truth)
                 }
-                return (casts, declined);
-            }
-            // The arm's value is compared with the subject, exactly as `subject == value`.
-            let (mut casts, mut declined) = (Vec::new(), Vec::new());
+                Expr::NullLit => {
+                    let (mut casts, mut declined) = (Vec::new(), Vec::new());
+                    if truth {
+                        self.null_branch_narrowings(scope, subject, &mut casts, &mut declined);
+                    } else {
+                        self.null_check_narrowings(scope, subject, &mut casts, &mut declined);
+                    }
+                    return (casts, declined);
+                }
+                _ => (Vec::new(), Vec::new()),
+            };
             if truth {
+                // The arm's value is compared with the subject, exactly as `subject == value`.
+                let (mut equal_casts, mut equal_declined) = (Vec::new(), Vec::new());
                 self.equality_holds_narrowings(
                     scope,
                     subject,
                     candidate,
-                    &mut casts,
-                    &mut declined,
+                    &mut equal_casts,
+                    &mut equal_declined,
                 );
+                // The comparison uses the saved subject. A condition can write to a local after
+                // the subject was read, so this proof applies only to immutable paths.
+                casts.extend(equal_casts.into_iter().filter(|(path, _)| {
+                    match path.root {
+                        PathRoot::Value(identity) => self
+                            .visible_flow_value(scope, identity)
+                            .is_some_and(|(_, local)| !local.is_var),
+                        _ => true,
+                    }
+                }));
+                declined.extend(equal_declined);
             }
             return (casts, declined);
         }
