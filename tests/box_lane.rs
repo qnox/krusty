@@ -141,7 +141,9 @@ pub trait Lane: Sync {
 pub fn ratchet_outcome(outcome: &Outcome) -> box_ratchet::Outcome {
     match outcome {
         Outcome::Pass => box_ratchet::Outcome::Pass,
-        Outcome::SourceExcluded(_) => box_ratchet::Outcome::SourceExcluded,
+        Outcome::SourceExcluded(_) => box_ratchet::Outcome::SourceExcluded {
+            matches_release_source: false,
+        },
         Outcome::NotApplicable(_) => box_ratchet::Outcome::NotApplicable,
         Outcome::Declined(_)
         | Outcome::Frontend(_)
@@ -1794,7 +1796,10 @@ pub fn run(lane: &dyn Lane) {
     );
     for (file, result) in outcomes {
         let relative = relative(file);
-        let observed = checked_outcome(file, &result).expect("fatal outcomes were reported above");
+        let observed = match result {
+            Outcome::SourceExcluded(_) => box_ratchet::source_exclusion(version, &corpus, file),
+            _ => checked_outcome(file, &result).expect("fatal outcomes were reported above"),
+        };
         assert!(
             current.insert(relative.clone(), observed).is_none(),
             "corpus contains the duplicate path {relative:?}"

@@ -44,8 +44,10 @@ pub enum Outcome {
     Pass,
     Fail,
     NotApplicable,
-    /// The pinned corpus explicitly excludes this program from the lane.
-    SourceExcluded,
+    /// A source directive excludes this program. Its release provenance may still be unverified.
+    SourceExcluded {
+        matches_release_source: bool,
+    },
 }
 
 impl Outcome {
@@ -53,8 +55,16 @@ impl Outcome {
         match self {
             Self::Pass => "pass",
             Self::Fail => "fail",
-            Self::NotApplicable | Self::SourceExcluded => "not-applicable",
+            Self::NotApplicable | Self::SourceExcluded { .. } => "not-applicable",
         }
+    }
+}
+
+/// Only the exact stable 2.5.0 upstream sources can establish a new source exclusion.
+pub fn source_exclusion(version: KotlinVersion, corpus: &Path, file: &Path) -> Outcome {
+    Outcome::SourceExcluded {
+        matches_release_source: version == KotlinVersion::V2_5_0
+            && super::box_inventory::matches_kotlin_2_5_0_source(corpus, file),
     }
 }
 
@@ -264,7 +274,7 @@ pub fn recorded_exclusions(
         .iter()
         .filter(|(path, outcome)| match outcome {
             Outcome::NotApplicable => true,
-            Outcome::SourceExcluded => existing.contains(*path),
+            Outcome::SourceExcluded { .. } => existing.contains(*path),
             Outcome::Pass | Outcome::Fail => false,
         })
         .map(|(path, _)| path.clone())
@@ -400,13 +410,20 @@ pub fn compare(
     for (path, &actual) in outcomes {
         let expected_outcome = if expected.failures.contains(path) {
             Outcome::Fail
-        } else if expected.not_applicable.contains(path) || actual == Outcome::SourceExcluded {
+        } else if expected.not_applicable.contains(path)
+            || matches!(
+                actual,
+                Outcome::SourceExcluded {
+                    matches_release_source: true
+                }
+            )
+        {
             Outcome::NotApplicable
         } else {
             Outcome::Pass
         };
         let observed = match actual {
-            Outcome::SourceExcluded => Outcome::NotApplicable,
+            Outcome::SourceExcluded { .. } => Outcome::NotApplicable,
             other => other,
         };
         if observed != expected_outcome {
@@ -496,10 +513,17 @@ mod tests {
             failures: set(&["old-failure.kt"]),
             not_applicable: set(&["old-exclusion.kt", "now-applicable.kt"]),
         };
+        let release_exclusion = Outcome::SourceExcluded {
+            matches_release_source: true,
+        };
+        let unverified_exclusion = Outcome::SourceExcluded {
+            matches_release_source: false,
+        };
         let outcomes = BTreeMap::from([
-            ("new-target-exclusion.kt".into(), Outcome::SourceExcluded),
-            ("old-exclusion.kt".into(), Outcome::SourceExcluded),
-            ("old-failure.kt".into(), Outcome::SourceExcluded),
+            ("new-target-exclusion.kt".into(), release_exclusion),
+            ("old-exclusion.kt".into(), unverified_exclusion),
+            ("old-failure.kt".into(), release_exclusion),
+            ("unverified-exclusion.kt".into(), unverified_exclusion),
             ("now-applicable.kt".into(), Outcome::Pass),
             ("harness-exclusion.kt".into(), Outcome::NotApplicable),
         ]);
@@ -514,6 +538,7 @@ mod tests {
                 "harness-exclusion.kt: expected pass, got not-applicable",
                 "now-applicable.kt: expected not-applicable, got pass",
                 "old-failure.kt: expected fail, got not-applicable",
+                "unverified-exclusion.kt: expected pass, got not-applicable",
             ]
         );
     }
