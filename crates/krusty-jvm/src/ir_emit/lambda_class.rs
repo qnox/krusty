@@ -791,7 +791,9 @@ pub(super) fn sam_bootstrap_descriptors(
     // `(String, String)`, not at the wider types the lambda writes. A parameter read through a
     // contravariant projection (`Comparator<in T>`) has no specialized type to instantiate at,
     // and a suspend implementation's trailing continuation has no specialized counterpart, so
-    // those slots stay the implementation's own.
+    // those slots stay the implementation's own. So does a slot whose specialization erases to
+    // `Object` while the implementation takes a narrower class (`Pair2<Left & Right>` for
+    // written `a: Left, b: Right`): `Object` does not convert to the implementation's parameter.
     let specialized = krusty::jvm::method_descriptors::jvm_tys(&target.parameters);
     let instantiated: Vec<Ty> = if specialized.len() == lam_tys.len() {
         specialized
@@ -799,11 +801,15 @@ pub(super) fn sam_bootstrap_descriptors(
             .zip(lam_tys)
             .enumerate()
             .map(|(index, (&specialized, &own))| {
-                if target
-                    .contravariant_parameters
-                    .get(index)
-                    .copied()
-                    .unwrap_or(false)
+                let erased_wider = is_erased_top(&krusty::jvm::names::type_descriptor(specialized))
+                    && !is_erased_top(&krusty::jvm::names::type_descriptor(own))
+                    && super::descriptor_is_reference(&krusty::jvm::names::type_descriptor(own));
+                if erased_wider
+                    || target
+                        .contravariant_parameters
+                        .get(index)
+                        .copied()
+                        .unwrap_or(false)
                 {
                     own
                 } else {
