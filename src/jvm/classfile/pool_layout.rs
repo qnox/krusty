@@ -171,6 +171,13 @@ impl<'a> Layout<'a> {
         let mut owner_reach = vec![false; count];
         let mut first_named = vec![usize::MAX; count];
         let mut named = Reach::new(read);
+        // The first rewritten method's coarse range can include class-header constants.
+        // Neither the header operands nor their dependencies belong to that method.
+        for slot in read.early_class_slots() {
+            for &index in named.from(read, slot.index) {
+                owner[index] = None;
+            }
+        }
         let code_starts = method_code_starts(read);
         for (position, slot) in read.visit_order().enumerate() {
             let rewritten = match slot.holder {
@@ -179,6 +186,7 @@ impl<'a> Layout<'a> {
                     method
                 }),
                 Holder::Class
+                | Holder::EarlyClass
                 | Holder::AttributeName
                 | Holder::CodeAttribute(_)
                 | Holder::Parameter(_) => None,
@@ -215,13 +223,7 @@ impl<'a> Layout<'a> {
         }
         let orphaned: Vec<bool> = (0..count)
             .map(|index| {
-                owner[index].is_some()
-                    && kept[index]
-                    && !owner_reach[index]
-                    && !leading[index]
-                    // A class signature is visited with the class header by ASM. It may fall into
-                    // the first method's coarse pool range, but that method never owns it.
-                    && !read.early_class_entries.contains(&(index as u16))
+                owner[index].is_some() && kept[index] && !owner_reach[index] && !leading[index]
             })
             .collect();
         let anchored = orphan_anchors(
@@ -372,7 +374,7 @@ fn method_code_starts(read: &ClassSlots) -> HashMap<usize, usize> {
             Holder::CodeAttribute(method) => {
                 attribute.entry(method).or_insert(position);
             }
-            Holder::Class | Holder::AttributeName | Holder::Parameter(_) => {}
+            Holder::Class | Holder::EarlyClass | Holder::AttributeName | Holder::Parameter(_) => {}
         }
     }
     for (method, position) in attribute {

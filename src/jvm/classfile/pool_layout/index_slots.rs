@@ -49,6 +49,8 @@ impl Part {
 /// What holds an index slot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Holder {
+    /// An operand ASM visits with the class header although it lives in a trailing attribute.
+    EarlyClass,
     /// The class, a field, a method's header, or an attribute's contents outside `Code`.
     Class,
     /// An attribute's name, which the writer interns when it writes the attribute.
@@ -80,9 +82,6 @@ pub(super) struct ClassSlots {
     /// Offset of the byte after the pool.
     pub(super) pool_end: usize,
     pub(super) slots: Vec<Slot>,
-    /// Values ASM receives with the class header even though the class file stores their indices in
-    /// a trailing attribute. A first rewritten method must not claim and relocate these entries.
-    pub(super) early_class_entries: Vec<u16>,
     /// The positions in `slots` of the fields' slots.
     fields: Range<usize>,
     /// The position in `slots` where each method's slots start.
@@ -94,6 +93,12 @@ pub(super) struct ClassSlots {
 }
 
 impl ClassSlots {
+    pub(super) fn early_class_slots(&self) -> impl Iterator<Item = &Slot> {
+        self.slots[self.methods_end..]
+            .iter()
+            .filter(|slot| matches!(slot.holder, Holder::EarlyClass))
+    }
+
     /// The slots in the order kotlinc's writer visits what holds them: the class header, the
     /// methods, the fields, then the class attributes. A method's header and attributes precede
     /// its code: kotlinc interns them before it visits the body. Its code is visited part by part
@@ -118,11 +123,15 @@ impl ClassSlots {
                     .filter(move |slot| !is_code(slot))
                     .chain(Part::ASM_ORDER.into_iter().flat_map(code_part))
             });
+        let late_class = slots[self.methods_end..]
+            .iter()
+            .filter(|slot| !matches!(slot.holder, Holder::EarlyClass));
         slots[..self.fields.start]
             .iter()
+            .chain(self.early_class_slots())
             .chain(methods)
             .chain(&slots[self.fields.clone()])
-            .chain(&slots[self.methods_end..])
+            .chain(late_class)
     }
 }
 
@@ -154,7 +163,6 @@ struct Reader<'a> {
     at: usize,
     entries: Vec<Option<Entry>>,
     slots: Vec<Slot>,
-    early_class_entries: Vec<u16>,
     fields: Range<usize>,
     method_starts: Vec<usize>,
     methods_end: usize,
@@ -169,7 +177,6 @@ pub(super) fn read(bytes: &[u8]) -> Result<ClassSlots, Unread> {
         at: 8,
         entries: Vec::new(),
         slots: Vec::new(),
-        early_class_entries: Vec::new(),
         fields: 0..0,
         method_starts: Vec::new(),
         methods_end: 0,
@@ -187,7 +194,6 @@ pub(super) fn read(bytes: &[u8]) -> Result<ClassSlots, Unread> {
         entries: reader.entries,
         pool_end,
         slots: reader.slots,
-        early_class_entries: reader.early_class_entries,
         fields: reader.fields,
         method_starts: reader.method_starts,
         methods_end: reader.methods_end,
@@ -383,15 +389,16 @@ impl Reader<'_> {
             | ("SourceDebugExtension", Scope::Class)
             | ("Deprecated" | "Synthetic", _) => self.skip(len)?,
             ("Signature", Scope::Class) => {
-                let signature = self.index(class)?;
-                self.early_class_entries.push(signature);
+                self.index(Holder::EarlyClass)?;
             }
+            ("PermittedSubclasses", Scope::Class) => self.indices(Holder::EarlyClass)?,
             ("ConstantValue" | "Signature", Scope::Member | Scope::Method(_))
             | ("SourceFile" | "NestHost", Scope::Class) => {
                 self.index(class)?;
             }
-            ("Exceptions", Scope::Method(_))
-            | ("NestMembers" | "PermittedSubclasses", Scope::Class) => self.indices(class)?,
+            ("Exceptions", Scope::Method(_)) | ("NestMembers", Scope::Class) => {
+                self.indices(class)?;
+            }
             ("InnerClasses", Scope::Class) => {
                 self.inner_class_rows = Some(self.at);
                 for _ in 0..self.u2()? {
