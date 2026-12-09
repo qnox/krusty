@@ -364,8 +364,7 @@ void kt_index_out_of_bounds(kt_int index, kt_int size);
 /* `Enum.toString()`: the constant's name, read from the storage `kotlin.Enum` contributes. */
 KRef kt_enum_to_string(KRef self);
 
-/* The `kotlin.Enum` marker every enum class descriptor has as its `super`, whether an object is one
-   of an enum's constants (or an entry body of one), and `Enum.compareTo` over two of them. */
+/* The `kotlin.Enum` marker every enum class descriptor has as its `super`. */
 extern const KType kt_type_enum;
 
 /* An exhaustive `when` none of whose branches matched after all: Kotlin's
@@ -1093,6 +1092,9 @@ KRef kt_hash_map_new(void);
 KRef kt_hash_set_new(void);
 KRef kt_hash_map_with_capacity(kt_int capacity);
 KRef kt_hash_set_with_capacity(kt_int capacity);
+KRef kt_hash_set_build(KRef self);
+kt_boolean kt_set_check_mutable(KRef self);
+KRef kt_hash_map_build(KRef self);
 /* `emptyMap()` and `emptySet()`, and so `mapOf()` and `setOf()`: the one read-only `EmptyMap` and
    `EmptySet`, the same object on every call. Neither is a `MutableMap` or `MutableSet`, so no
    member that writes is ever handed one. */

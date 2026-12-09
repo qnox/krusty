@@ -73,7 +73,6 @@ use cranelift_codegen::ir::{
     types, Block, BlockArg, InstBuilder, Signature, StackSlotData, StackSlotKind, TrapCode,
 };
 use cranelift_codegen::ir::{FuncRef, Inst, Type, Value};
-use cranelift_codegen::isa::CallConv;
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_module::{DataDescription, DataId, FuncId, Linkage, Module};
@@ -685,17 +684,13 @@ struct FileLowering<'a> {
 
 impl<'a> FileLowering<'a> {
     fn signature_of(&self, params: &[Ty], ret: Ty) -> Result<Signature, Unsupported> {
-        let mut signature = Signature::new(CallConv::SystemV);
-        for param in params {
-            match self.carrier(parameter_slot(*param)).abi_param() {
-                Some(abi) => signature.params.push(abi),
-                None => return Err("a `Unit` parameter".into()),
-            }
-        }
-        if let Some(abi) = self.carrier(ret).abi_param() {
-            signature.returns.push(abi);
-        }
-        Ok(signature)
+        carrier::signature(
+            self.module.target_config(),
+            params
+                .iter()
+                .map(|&param| self.carrier(parameter_slot(param))),
+            self.carrier(ret),
+        )
     }
 
     /// The signature of an IR function: a method takes its receiver first.
@@ -1089,6 +1084,9 @@ struct LoopFrame {
     label: Option<String>,
     break_block: Block,
     continue_block: Block,
+    /// Whether the loop's post-test condition is being lowered. kotlinc-native cannot compile a
+    /// `continue` written there, so none is realized.
+    in_condition: bool,
     /// Whether a `break` inside the body took the exit. A loop whose condition is never false and
     /// whose exit nothing jumps to is not left, which is what makes `while (true) { }` a `Nothing`.
     broken: bool,
@@ -1578,6 +1576,9 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             }
             IrExpr::Continue { label } => {
                 let index = self.loop_index(label.as_deref(), "continue")?;
+                if self.loops[index].in_condition {
+                    return Err(declined!("a `continue` in a do/while condition"));
+                }
                 let target = self.loops[index].continue_block;
                 self.run_finallys_for_jump(index)?;
                 if self.terminated {
@@ -1721,6 +1722,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             label,
             break_block: exit,
             continue_block: update_block.unwrap_or(header),
+            in_condition: false,
             broken: false,
         });
         self.continue_in(body_block);
@@ -1736,13 +1738,17 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 self.builder.ins().jump(header, &[]);
             }
         }
-        // Popped BEFORE the post-test condition for the same reason the pre-test one is lowered
-        // before the push: a jump written in a condition leaves the enclosing loop, not this one.
-        let broken = self.loops.pop().is_some_and(|frame| frame.broken);
+        // A post-test condition is still inside its loop: kotlinc resolves a `break` or `continue`
+        // written there to this `do`/`while`, so the frame stays until the condition is lowered. A
+        // pre-test condition was lowered before the push, as it runs before the body does.
         if post_test {
+            if let Some(frame) = self.loops.last_mut() {
+                frame.in_condition = true;
+            }
             self.continue_in(header);
             self.loop_test(cond, always, body_block, exit)?;
         }
+        let broken = self.loops.pop().is_some_and(|frame| frame.broken);
 
         // Nothing branches to the exit of a loop that is never false and never broken, so there is
         // no position after it to continue in.
@@ -2846,9 +2852,16 @@ mod tests {
 
     #[test]
     fn only_a_verified_build_runs_the_cranelift_verifier() {
-        let target = NativeTarget::host().expect("a supported host");
-        assert!(!isa_for(target, false).unwrap().flags().enable_verifier());
-        assert!(isa_for(target, true).unwrap().flags().enable_verifier());
+        for &target in NativeTarget::ALL {
+            assert!(
+                !isa_for(target, false).unwrap().flags().enable_verifier(),
+                "{target}"
+            );
+            assert!(
+                isa_for(target, true).unwrap().flags().enable_verifier(),
+                "{target}"
+            );
+        }
     }
 }
 

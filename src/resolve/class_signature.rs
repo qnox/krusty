@@ -110,6 +110,8 @@ impl ArrayBuiltin {
 
 #[derive(Clone, Debug)]
 pub(super) struct SourceClassHeader {
+    pub(super) source: u32,
+    pub(super) declaration: Option<crate::fir::DeclarationId>,
     pub(super) flags: ClassFlags,
     pub(super) direct_supertypes: crate::types::TypeNameList,
 }
@@ -656,10 +658,9 @@ pub(super) fn generic_member_lambda_params(
     let shape = *plan.method.signature.params.get(parameter)?;
     let target = apply_inference_bindings(shape, &plan.call_bindings);
     let target = packed_vararg_element(target, packed_vararg);
-    match target.non_null().kind() {
-        TyKind::Fun(signature) => Some(signature.params.clone()),
-        _ => crate::symbol_resolver::semantic_sam_signature(source, target).map(|sam| sam.params),
-    }
+    crate::symbol_resolver::function_shape(source, target)
+        .and_then(Ty::fun_params)
+        .map(<[Ty]>::to_vec)
 }
 
 pub(super) fn module_member_lambda_params(
@@ -670,20 +671,20 @@ pub(super) fn module_member_lambda_params(
 ) -> Option<Vec<Ty>> {
     let param = *member.params.get(parameter)?;
     let param = packed_vararg_element(param, packed_vararg);
-    match param.kind() {
-        TyKind::Fun(function) => Some(
-            member
-                .call_sig
-                .lambda_param_types
-                .get(parameter)
-                .cloned()
-                .unwrap_or_else(|| function.params.clone()),
-        ),
-        // A functional-interface parameter contributes its single abstract method's value-parameter
-        // shape. `LibraryMember` is already the federated semantic form, so declaration origin does
-        // not enter this fallback.
-        _ => crate::symbol_resolver::semantic_sam_signature(source, param).map(|sam| sam.params),
-    }
+    let params = crate::symbol_resolver::function_shape(source, param)?
+        .fun_params()?
+        .to_vec();
+    // A function-type parameter keeps the decoded lambda inputs when the library recorded them;
+    // a functional interface's method shape is already the federated semantic form.
+    Some(
+        member
+            .call_sig
+            .lambda_param_types
+            .get(parameter)
+            .filter(|_| param.non_null().is_fun())
+            .cloned()
+            .unwrap_or(params),
+    )
 }
 
 impl ClassSig {

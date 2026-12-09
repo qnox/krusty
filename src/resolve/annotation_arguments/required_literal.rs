@@ -20,10 +20,9 @@ impl Checker<'_> {
         {
             return;
         }
-        let requires_literal = (annotation.matches("kotlin/jvm/JvmName") && parameter == "name")
-            || (annotation.matches("kotlin/SinceKotlin") && parameter == "version")
-            || (annotation.matches("kotlin/DeprecatedSinceKotlin")
-                && matches!(parameter, "warningSince" | "errorSince" | "hiddenSince"));
+        let requires_literal = self
+            .compiler_required_annotation(annotation)
+            .is_some_and(|rule| rule.requires_literal(parameter));
         if !requires_literal
             || self.expr_types[argument.0 as usize] == Ty::Error
             || matches!(

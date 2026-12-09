@@ -562,9 +562,12 @@ impl BodyLowering<'_> {
                             asserted
                         }
                     }
-                    FirTypeOperation::SafeCast(plan) => {
-                        self.safe_cast_expression(operand_id, target.get(), plan.erased)?
-                    }
+                    FirTypeOperation::SafeCast(plan) => self.safe_cast_expression(
+                        operand_id,
+                        target.get(),
+                        plan.erased,
+                        plan.trusts_smart_cast,
+                    )?,
                     FirTypeOperation::Is(plan) => self.type_test(
                         false,
                         operand,
@@ -912,7 +915,7 @@ impl BodyLowering<'_> {
                 )? {
                     expanded
                 } else {
-                    self.ir.add_expr(IrExpr::Checked(Box::new(
+                    let construction = self.ir.add_expr(IrExpr::Checked(Box::new(
                         crate::ir::IrCheckedOperation::RangeConstruction {
                             operation: *operation,
                             start,
@@ -922,7 +925,13 @@ impl BodyLowering<'_> {
                             result: expression.ty.get(),
                             declaration: *declaration,
                         },
-                    )))
+                    )));
+                    // The selected `rangeTo` is an inline declaration (`UInt.rangeTo`) the
+                    // target realizes in place, with the operands as the body reads them.
+                    if *ends_inlined_call {
+                        self.ir.external_inline_expansions.insert(construction);
+                    }
+                    construction
                 }
             }
             FirExprKind::StringTemplate(_) => {
@@ -1635,6 +1644,15 @@ impl BodyLowering<'_> {
     ) -> ExprId {
         if declared.is_none_or(|declared| declared == result) {
             return call;
+        }
+        // A Unit consumer can discard the result coercion and still needs the selected result
+        // of a suspension point. Keep that checked fact on the producer alongside its declared
+        // result, which still determines how the call crosses the coroutine ABI.
+        if result == Ty::Unit {
+            let producer = self.operand_bound_calls.get(&call).copied().unwrap_or(call);
+            if self.ir.suspend_calls.contains_key(&producer) {
+                self.ir.set_logical_type(producer, result);
+            }
         }
         // The conversion remains the same checked source operation. Keep its position on the
         // original producer and on the selected call inside an operand-evaluation block.

@@ -95,7 +95,7 @@ pub use generic_signature::{
 mod coroutine_runtime;
 mod inline_copies;
 mod range_runtime;
-pub use coroutine_runtime::IrCoroutineRuntime;
+pub use coroutine_runtime::{IrCoroutineBase, IrCoroutineRuntime};
 mod inline_return_frame_bodies;
 mod specialized_copies;
 pub use range_runtime::{IrRangeRuntime, IrRuntimeProperty};
@@ -380,6 +380,8 @@ pub struct IrCheckedConstructorBody {
     /// metadata handoff attaches them by stable declaration identity before finalization turns a
     /// secondary constructor into its durable common-IR form.
     pub annotations: DeclarationAnnotations,
+    /// Checked annotations in written value parameter order.
+    pub parameter_annotations: Vec<DeclarationAnnotations>,
     pub parameters: Vec<(String, Ty)>,
     pub defaults: Vec<Option<ExprId>>,
     pub delegation: Option<ExprId>,
@@ -2236,11 +2238,6 @@ pub struct IrFile {
     /// Methods kotlinc marks `ACC_BRIDGE` (0x40) — e.g. a `@Serializable` serializer's
     /// `typeParametersSerializers`. The JVM backend ORs `0x40` for a `FunId` in this set.
     pub bridge_methods: crate::fx_hash::HashSet<u32>,
-    /// Per specialized copy of a member, the parameters whose declared type was a type variable that
-    /// the copy's type arguments now replace (`value: T` with `T := Int`). The replaced type stays
-    /// the Kotlin one; a target whose signature spells a type variable's instantiation by its
-    /// reference form reads this to know the position was generic.
-    pub type_variable_parameters: crate::fx_hash::HashMap<u32, Vec<usize>>,
     /// Per-method `(param index, boxed type)` for DEFAULTED params whose value class's carrier accepts
     /// null: the base method unboxes them; its `$default` stub and call sites keep them boxed (kotlinc).
     pub default_stub_boxed_params: crate::fx_hash::HashMap<u32, Vec<(usize, crate::types::Ty)>>,
@@ -2686,6 +2683,13 @@ impl IrFile {
     pub fn folds_nan_results(&self) -> bool {
         self.reference
             .has(crate::kotlin_version::Quirk::NanResultFoldedToConstant)
+    }
+
+    /// Whether the IR constant folder folds `Char.code` of a constant, as kotlinc before 2.5 does
+    /// ([`crate::kotlin_version::Quirk::CharCodeOfConstantIsFolded`]).
+    pub fn folds_inlined_conversions(&self) -> bool {
+        self.reference
+            .has(crate::kotlin_version::Quirk::CharCodeOfConstantIsFolded)
     }
 
     /// Whether unbound callable references can move into parameter order with stable operands.

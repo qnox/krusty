@@ -602,6 +602,20 @@ fn a_nop_separated_from_both_neighbors_by_labels_is_retained() {
 }
 
 #[test]
+fn a_line_visited_after_its_start_still_separates_a_nop_from_the_previous_instruction() {
+    let mut code = Code::new(&[aload(0), op(NOP), op(ARETURN)]).line(2);
+    let at = code.position(code.labels[1]);
+    code.method.nodes.insert(
+        at + 1,
+        Node::Line {
+            line: 42,
+            start: code.labels[0],
+        },
+    );
+    assert_eq!(code.run(), None);
+}
+
+#[test]
 fn a_safe_call_shape_is_left_for_the_complete_safe_call_transform() {
     let code = Code::new(&[aload(0), jump(IFNONNULL, 3), op(ACONST_NULL), op(ARETURN)]);
     assert_eq!(code.run(), None);

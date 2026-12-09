@@ -172,7 +172,7 @@ fn wrapped_type_variable_parameters<'a>(
     fid: u32,
     parameters: &'a [Ty],
 ) -> std::borrow::Cow<'a, [Ty]> {
-    let Some(positions) = ir.type_variable_parameters.get(&fid) else {
+    let Some(positions) = ir.function_facts.get(fid).type_variable_parameters.as_ref() else {
         return std::borrow::Cow::Borrowed(parameters);
     };
     let mut wrapped = parameters.to_vec();

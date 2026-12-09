@@ -105,32 +105,26 @@ impl Checker<'_> {
     /// its smart-cast type. Any other `==` takes its operands as the `Any?` arguments of `equals`,
     /// at the types they had before smart casts: `n == 8` after `n is Int` with `n: Any?` compares
     /// `Any?` with `Int`, and after `n != null` with `n: Int?` it compares `Int?` with `Int`.
-    pub(super) fn record_unnarrowed_equality_operands(
+    pub(super) fn check_equality_expression(
         &mut self,
         scope: &CheckerScope<'_>,
         equality: ExprId,
+        operator: crate::ast::BinOp,
         operands: [(ExprId, Ty); 2],
-    ) {
+    ) -> Ty {
         self.equality_operand_types.remove(&equality);
         let any = Ty::nullable(Ty::obj("kotlin/Any"));
         let declared = operands.map(|(operand, actual)| {
             self.unnarrowed_read_type(scope, operand, (actual, any), true)
         });
         let actual = operands.map(|(_, actual)| actual);
-        if self.file.language.strict_equality
-            || self.file.language.strict_equality_for_structural_classes
-        {
-            let original = [0, 1].map(|side| declared[side].unwrap_or(actual[side]));
-            // Compatibility uses every type proved for a stable operand. Its emitted read still
-            // uses the ordinary representation selected below.
-            let narrowed = operands.map(|(operand, actual)| {
-                self.receiver_intersection_view(scope, operand)
-                    .unwrap_or(actual)
-            });
-            if !self.check_structural_equality_comparison(scope, equality, original, narrowed) {
-                self.check_equality_bound_comparison(scope, equality, original, narrowed);
-            }
-        }
+        let original = [0, 1].map(|side| declared[side].unwrap_or(actual[side]));
+        // Compatibility uses every type proved for a stable operand. Its emitted read still
+        // uses the ordinary representation selected below.
+        let narrowed = operands.map(|(operand, actual)| {
+            self.receiver_intersection_view(scope, operand)
+                .unwrap_or(actual)
+        });
         let numeric = |ty: Ty| {
             let ty = ty.canonical_semantic();
             ty.nullable_primitive().unwrap_or(ty)
@@ -158,6 +152,7 @@ impl Checker<'_> {
         if classified != actual {
             self.equality_operand_types.insert(equality, classified);
         }
+        self.check_equality_operands(scope, equality, operator, actual, original, narrowed)
     }
 
     /// Records the declared type of a smart-cast stable value read as `argument`, when the
@@ -211,7 +206,7 @@ impl Checker<'_> {
     /// The access path of `read` when it is a bare value read, or also a top-level property read
     /// when `top_level`.
     fn unnarrowed_read_path(&self, read: ExprId, top_level: bool) -> Option<NarrowPath> {
-        self.expr_access_path(read)
+        self.flow_read_path(read)
             .filter(|path| path.segments.is_empty())
             .filter(|path| match path.root {
                 PathRoot::Value(_) => true,

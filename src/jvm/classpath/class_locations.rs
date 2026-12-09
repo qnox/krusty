@@ -268,6 +268,26 @@ impl PackageTree {
     }
 }
 
+impl Classpath {
+    /// Package annotations are a classpath-wide declaration. Avoid interning a synthetic lookup
+    /// name for an unannotated package when the entry catalogs already prove it absent.
+    pub(in crate::jvm) fn java_package_info(
+        &self,
+        package: TypeName,
+    ) -> Option<std::sync::Arc<crate::jvm::classreader::ClassInfo>> {
+        const SEGMENT: &str = "package-info";
+        let tree = self.package_tree();
+        if tree.incomplete_entries.is_empty()
+            && !tree.contains_exact_class(package, SEGMENT)
+            && !crate::types::existing_type_name_child(package, SEGMENT)
+                .is_some_and(|name| self.stub_overlay.borrow().contains_key(&name))
+        {
+            return None;
+        }
+        self.find_name(crate::types::type_name_child(package, SEGMENT))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::test_support::{test_temp_dir, write_test_archive_entries};

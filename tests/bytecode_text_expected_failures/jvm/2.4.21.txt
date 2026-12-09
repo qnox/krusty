@@ -106,4 +106,3 @@ typeAnnotationsOfLocalFunctions.kt
 unsignedTypes/whenByUnsigned.kt
 varargs/doNotCopyImmediatelyCreatedArrays.kt
 when/whenNull.kt
-when/whenZero.kt

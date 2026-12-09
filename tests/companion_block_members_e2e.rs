@@ -1769,6 +1769,50 @@ fn block_and_companion_object_initialization_follow_each_release() {
 }
 
 #[test]
+fn lateinit_block_fields_take_their_setters_visibility_like_kotlinc() {
+    use krusty::kotlin_version::KotlinVersion;
+
+    const SOURCE: &str = r#"
+open class Storage {
+    companion {
+        lateinit var publicField: String
+        internal lateinit var internalField: String
+        protected lateinit var protectedField: String
+        private lateinit var privateField: String
+        lateinit var privateSetter: String
+            private set
+        lateinit var protectedSetter: String
+            protected set
+    }
+}
+"#;
+    let field_access = |bytes: &[u8]| {
+        krusty::jvm::classreader::parse_class(bytes)
+            .expect("parse Storage")
+            .fields
+            .into_iter()
+            .map(|field| (field.name, field.access))
+            .collect::<Vec<_>>()
+    };
+    for (release, features) in [
+        (
+            KotlinVersion::V2_4_21,
+            &["+CompanionBlocksAndExtensions"][..],
+        ),
+        (KotlinVersion::V2_5_0, &["+CompanionBlocks"][..]),
+    ] {
+        let build = ReleaseBuild::new("LateinitBlock", SOURCE, release, features);
+        let reference = field_access(&build.reference_class("Storage"));
+        assert_eq!(reference.len(), 6, "{release}: kotlinc backing fields");
+        assert_eq!(
+            field_access(&build.krusty_class("Storage")),
+            reference,
+            "{release}: backing field visibility"
+        );
+    }
+}
+
+#[test]
 fn interface_storage_initializers_use_the_interfaces_private_call_bridges() {
     let source = include_str!("box_regressions/interfaceBlockStorageCallsPrivateFunctions.kt");
     let build = ReleaseBuild::new(
@@ -1882,6 +1926,29 @@ fn interface_block_storage_follows_kotlinc_2_5() {
         "kotlinc ran the program: {expected}"
     );
     assert_eq!(actual, expected);
+}
+
+/// A block property's initializer runs in the private-fields class that stores it, so a private
+/// block function it calls is reached through the accessor kotlinc gives that function, not
+/// directly: the storage class cannot invoke an interface's private method.
+#[test]
+fn interface_block_initializer_reaches_a_private_block_function() {
+    const SRC: &str =
+        include_str!("box_regressions/interfaceBlockInitializerCallsPrivateBlockFunction.kt");
+    let build = ReleaseBuild::new(
+        "PrivateCallInStorage",
+        SRC,
+        krusty::kotlin_version::KotlinVersion::V2_5_0,
+        &["+CompanionBlocks", "+CompanionExtensions"],
+    );
+    let (expected, actual) = build.box_results();
+    assert_eq!(expected, "OK", "kotlinc ran the program");
+    assert_eq!(actual, expected);
+    assert_eq!(
+        ReleaseBuild::class_files(&build.krusty),
+        ReleaseBuild::class_files(&build.reference),
+        "kotlinc's class files"
+    );
 }
 
 /// An interface's block-property storage keeps every fact of the property's field when it moves to

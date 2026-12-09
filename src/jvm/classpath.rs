@@ -1328,7 +1328,7 @@ pub struct Classpath {
     /// containing a mutable directory stays instance-local; see [`global_plan_cache`].
     shared_inline_plans: Option<PlanCache>,
     /// Open archives are hard-capped because each entry owns a file descriptor.
-    archives: RefCell<crate::lru::LruCache<PathBuf, zip::ZipArchive<File>>>,
+    archives: RefCell<crate::lru::LruCache<PathBuf, crate::archive::FileArchive>>,
     /// Per-entry ext contributions (each cached process-globally by its path), fetched once per
     /// instance. The ext lookups union these per queried name — no composed whole-cp index.
     ext: RefCell<Option<std::rc::Rc<Vec<std::sync::Arc<EntryExt>>>>>,
@@ -1358,6 +1358,9 @@ pub struct Classpath {
     meta_fns: MetaFnsCache,
     /// Cache of each class's `@Metadata` Kotlin-name → `@JvmName` overloads (see [`MetaOverloadCache`]).
     meta_overloads: MetaOverloadCache,
+    /// Each class's method annotation table, read once per class for this classpath; see
+    /// [`declaration_annotations`].
+    method_annotation_tables: declaration_annotations::MethodAnnotationTables,
     /// Cache of resolved `LibraryType`s by global internal-name id. Kept on the reused-per-thread
     /// `Classpath` (NOT the per-compile `JvmLibraries`) so repeated classifier metadata reads — which
     /// asks for the same stdlib types across thousands of snippets — warms across compiles instead of
@@ -1606,6 +1609,7 @@ impl Classpath {
             inline_plans: RefCell::new(PlanMemo::new(META_CAP)),
             meta_fns: RefCell::new(crate::lru::LruCache::new(META_CAP)),
             meta_overloads: RefCell::new(crate::lru::LruCache::new(META_CAP)),
+            method_annotation_tables: RefCell::new(crate::lru::LruCache::new(META_CAP)),
             resolved_types: RefCell::new(HashMap::default()),
             builtins: RefCell::new(HashMap::default()),
             builtins_validated: Cell::new(false),

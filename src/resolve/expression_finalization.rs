@@ -19,5 +19,6 @@ pub(super) fn finalize(
     checker.check_expression_missing_supertypes(expression);
     checker.check_expression_missing_classes(expression, ty);
     checker.record_flexible_value(expression);
+    checker.record_checked_read_intersection(scope, expression);
     checker.record_declined_property_read(scope, expression);
 }
