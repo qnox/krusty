@@ -346,21 +346,22 @@ impl<'a> Checker<'a> {
             Expr::Call { args, .. } if self.constructs_nested_annotation(expression) => args
                 .iter()
                 .find_map(|&argument| self.first_non_constant_annotation_argument(argument)),
-            Expr::Call { .. }
+            Expr::Call { callee, .. }
                 if super::constant_evaluation::selected_numeric_step(
                     self.checked_constant_context(),
                     expression,
                 )
                 .is_some() =>
             {
-                let ty = self.expr_types[expression.0 as usize];
-                super::constant_evaluation::checked_constant_expression(
-                    self.checked_constant_context(),
-                    expression,
-                    ty,
-                )
-                .is_none()
-                .then_some((expression, NonConstantArgument::NotConst))
+                match (
+                    self.file.language.intrinsic_const_evaluation,
+                    self.file.expr(*callee),
+                ) {
+                    (true, Expr::Member { receiver, .. }) => {
+                        self.non_constant_argument_for(*receiver, ConstantUse::EmbeddedExpression)
+                    }
+                    _ => Some((expression, NonConstantArgument::NotConst)),
+                }
             }
             Expr::Call { .. } => (self.resolved_constructors.contains_key(&expression)
                 || matches!(
