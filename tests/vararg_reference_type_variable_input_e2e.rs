@@ -137,3 +137,28 @@ fun box(): String {
         );
     }
 }
+
+#[test]
+fn nested_whole_vararg_reference_arrays_are_cast_at_the_copy_boundary() {
+    let source = r#"fun <T> applyIt(t: T, f: (T) -> Int): Int = f(t)
+fun <E> count(vararg values: E): Int = values.size
+
+fun box(): String {
+    val nested = applyIt(arrayOf(arrayOf("a")), ::count)
+    val flat = applyIt(arrayOf("a"), ::count)
+    return if (nested == 1 && flat == 1) "OK" else "FAIL"
+}
+"#;
+    for class in [
+        "NestedVarargReferenceKt$box$nested$1",
+        "NestedVarargReferenceKt$box$flat$1",
+    ] {
+        let classes =
+            common::ModuleClassPair::compile(&[("NestedVarargReference.kt", source)], class);
+        assert!(
+            classes.kotlinc == classes.krusty,
+            "{}",
+            common::exact_class_difference(class, &classes.kotlinc, &classes.krusty)
+        );
+    }
+}
