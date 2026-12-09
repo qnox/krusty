@@ -556,8 +556,12 @@ pub(super) fn plan(
                 accessor: StaticAccessor::Function(function),
             }),
     );
-    // Uses that lead the other uses of their line: a continuation's, placed at its function's start.
-    let mut leading = HashSet::default();
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum UseOrder {
+        Leading,
+        FacadeContinuation,
+    }
+    let mut use_order = HashMap::default();
     // Where each lifted function's continuation use falls among the others at the end of the
     // container: kotlinc lifts local functions in postfix order, deepest first.
     let mut lifted_rank: HashMap<usize, usize> = HashMap::default();
@@ -604,14 +608,14 @@ pub(super) fn plan(
                         }
                     }
                     // A continuation class has no source position of its own. kotlinc adds a
-                    // declared function's continuation at the start of that function's body, so its
-                    // re-entry accessor leads the uses the body writes. A local function is lifted to
-                    // the end of its container first, so its continuation follows every use the
-                    // source wrote.
+                    // member continuation at the start of its function body. A facade continuation's
+                    // own re-entry request comes after ordinary facade requests. Lifted functions
+                    // keep the postfix order of their enclosing declaration.
                     if let Some(function) = context.class.and_then(|class| {
                         ir.jvm_continuation_functions.get(&(class as u32)).copied()
                     }) {
-                        let line = if ir.lifted_functions.contains_key(&function) {
+                        let lifted = ir.lifted_functions.contains_key(&function);
+                        let line = if lifted {
                             u32::MAX
                         } else {
                             let position = ir.function_position(function);
@@ -620,9 +624,17 @@ pub(super) fn plan(
                         if let Some(&rank) = lifted_order.get(&function) {
                             lifted_rank.extend((first_use..uses.len()).map(|index| (index, rank)));
                         }
-                        leading.extend(first_use..uses.len());
-                        for found in &mut uses[first_use..] {
+                        for (index, found) in uses.iter_mut().enumerate().skip(first_use) {
                             found.line = line;
+                            let order = if !lifted
+                                && found.owner == StaticOwner::Facade
+                                && found.accessor == StaticAccessor::Function(function)
+                            {
+                                UseOrder::FacadeContinuation
+                            } else {
+                                UseOrder::Leading
+                            };
+                            use_order.insert(index, order);
                         }
                     }
                     if context.initializer_roots.contains(&root) {
@@ -638,7 +650,7 @@ pub(super) fn plan(
                 if let Some(member_line) = member_line {
                     for index in initializer_uses {
                         uses[index].line = uses[index].line.min(member_line);
-                        leading.insert(index);
+                        use_order.entry(index).or_insert(UseOrder::Leading);
                     }
                 }
             }
@@ -649,9 +661,11 @@ pub(super) fn plan(
     // setter ahead of unrelated reads elsewhere on the line.
     let mut uses = uses.into_iter().enumerate().collect::<Vec<_>>();
     uses.sort_by_key(|(index, found)| {
+        let order = use_order.get(index).copied();
         (
+            order == Some(UseOrder::FacadeContinuation),
             found.line,
-            !leading.contains(index),
+            order != Some(UseOrder::Leading),
             lifted_rank.get(index).copied(),
         )
     });
