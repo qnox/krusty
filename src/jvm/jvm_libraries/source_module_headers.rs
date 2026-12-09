@@ -74,7 +74,21 @@ impl JvmLibraries {
     pub(super) fn resolve_java_source_constants(&self, files: &[SourceConstantFile<'_>]) -> bool {
         let mut facade_fields = HashMap::default();
         let mut facades = HashSet::default();
+        let mut all_file_classes_available = true;
+        let layout_annotations = [
+            crate::types::type_name("kotlin/jvm/JvmName"),
+            crate::types::type_name("kotlin/jvm/JvmPackageName"),
+            crate::types::type_name("kotlin/jvm/JvmMultifileClass"),
+        ];
         for file in files {
+            if file
+                .pending_annotations
+                .iter()
+                .any(|annotation| layout_annotations.contains(annotation))
+            {
+                all_file_classes_available = false;
+                continue;
+            }
             let (part, facade, package) =
                 crate::jvm::names::checked_file_class_layout(file.file_stem, &file.annotations);
             let name = facade.as_deref().unwrap_or(&part);
@@ -99,15 +113,20 @@ impl JvmLibraries {
         }
         let mut state = self.source_constants.borrow_mut();
         let mut links = std::mem::take(&mut state.links);
-        let mut published = false;
+        let mut published_fields = HashSet::default();
         loop {
             let successes = links.len();
             links.retain(|link| {
-                let Some(value) =
-                    self.java_initializer_value(link, &facades, &facade_fields, &state.values)
-                else {
+                let Some(value) = self.java_initializer_value(
+                    link,
+                    &facades,
+                    &facade_fields,
+                    &state.values,
+                    all_file_classes_available,
+                ) else {
                     return true;
                 };
+                published_fields.insert(link.name.clone());
                 state.values.insert(
                     (
                         link.owner.clone(),
@@ -121,10 +140,14 @@ impl JvmLibraries {
             if successes == links.len() {
                 break;
             }
-            published = true;
         }
         state.links = links;
-        published
+        if published_fields.is_empty() {
+            return false;
+        }
+        self.cp
+            .invalidate_source_constant_symbols(&published_fields);
+        true
     }
 
     fn java_initializer_value(
@@ -133,10 +156,12 @@ impl JvmLibraries {
         facades: &HashSet<String>,
         facade_fields: &FacadeFieldValues<'_>,
         values: &JavaFieldValues,
+        all_file_classes_available: bool,
     ) -> Option<LibConst> {
-        let owner = link.resolve_target(&|candidate| {
-            facades.contains(candidate) || self.cp.class_exists(candidate)
-        })?;
+        let owner = link.resolve_target(
+            &|candidate| facades.contains(candidate) || self.cp.class_exists(candidate),
+            all_file_classes_available,
+        )?;
         let value = match self.cp.find(&owner) {
             Some(class) => {
                 let mut fields = class

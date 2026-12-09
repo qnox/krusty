@@ -540,6 +540,26 @@ public class WildcardImported {
 }
 "#,
         ),
+        ("Root.kt", "const val START = 5"),
+        ("ReadRoot.kt", "const val RESULT = RootEdges.VALUE"),
+        (
+            "RootEdges.java",
+            r#"import q.*;
+
+public class RootEdges {
+    public static final int VALUE = RootKt.START;
+}
+"#,
+        ),
+        (
+            "q/RootKt.java",
+            r#"package q;
+
+public class RootKt {
+    public static final int START = 99;
+}
+"#,
+        ),
     ];
     let classes = common::classes_against_kotlinc_module(&sources);
     let differences = classes.differences();
