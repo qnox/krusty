@@ -680,8 +680,8 @@ impl JvmLibraries {
             setter.context_count = context_count;
             Some(setter)
         });
-        let metadata_constant_read = mp.annotation_method.as_ref().is_some_and(|signature| {
-            self.cp.find_name(getter.owner).is_some_and(|class| {
+        let intrinsic_const_property = mp.annotation_method.as_ref().is_some_and(|signature| {
+            self.cp.find_name(owner).is_some_and(|class| {
                 class
                     .method(&signature.name, &signature.desc)
                     .is_some_and(|method| {
@@ -691,6 +691,11 @@ impl JvmLibraries {
                     })
             })
         });
+        if intrinsic_const_property {
+            getter
+                .annotations
+                .push(crate::types::wk::intrinsic_const_evaluation());
+        }
         let read_stability = self.module_read_stability(mp, owner, &getter);
         let mut property = PropertyInfo {
             stores_backing_field: false,
@@ -720,7 +725,7 @@ impl JvmLibraries {
             is_const: mp.is_const,
             implicit_integer_coercion: false,
             compile_time_constant: None,
-            metadata_constant_read,
+            metadata_constant_read: false,
             deprecated_hidden: self.property_hidden_at_api(mp),
             accessor_availability: Default::default(),
             is_final: mp.is_final,
