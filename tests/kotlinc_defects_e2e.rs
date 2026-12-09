@@ -1322,7 +1322,10 @@ fn plugin_arguments(source: &str) -> Vec<String> {
     krusty::conformance::plugin_corpus::enabled_by(source)
         .flat_map(|corpus| {
             corpus
-                .compiler_arguments(environment_release())
+                .compiler_arguments(
+                    environment_release(),
+                    krusty::compilation_target::CompilationTarget::Jvm,
+                )
                 .unwrap_or_else(|reason| panic!("{reason}"))
         })
         .collect()
