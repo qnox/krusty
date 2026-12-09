@@ -477,7 +477,7 @@ pub(super) fn compile_multifile(
         match javac_first(
             &javac_target(jdk_modules, krusty::conformance::needs_preview(src)),
             &java_blocks,
-            cp_jars,
+            &super::kotlin_diagnostics_jvm_conformance::javac_runtime_classpath(cp_jars),
         ) {
             Some(classes) => {
                 java_classes = classes.shipped;
@@ -578,7 +578,8 @@ fn compile_kotlin_first(
         // (module dependency dirs) stay on javac's classpath.
         let kotlindir = root.join("kotlin");
         write_classes_to_dir(&kotlin_classes, &kotlindir)?;
-        let mut javac_cp = cp_jars.to_vec();
+        let mut javac_cp =
+            super::kotlin_diagnostics_jvm_conformance::javac_runtime_classpath(cp_jars);
         javac_cp.push(kotlindir);
         let (javadir, java_classes) = common::javac_compile_on(
             &javac_target(jdk_modules, krusty::conformance::needs_preview(src)),
