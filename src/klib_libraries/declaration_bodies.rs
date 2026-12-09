@@ -104,6 +104,8 @@ pub struct KlibBodyLibrary {
     module: String,
     dependencies: Vec<String>,
     trees: std::sync::Arc<KlibIrModuleTrees>,
+    /// Functions the library declares in its metadata alone, which its trees do not serialize.
+    metadata_functions: Vec<KlibIrSignature>,
 }
 
 impl KlibBodyLibrary {
@@ -126,7 +128,20 @@ impl KlibBodyLibrary {
             module: manifest.unique_name()?.to_owned(),
             dependencies: manifest.depends().into_iter().map(str::to_owned).collect(),
             trees,
+            metadata_functions: Vec::new(),
         })
+    }
+
+    /// Declare the functions this library publishes in its metadata alone: the C functions of an
+    /// interop library, which a call binds to directly and which no IR serializes. A body calling
+    /// one links to it by its exact signature, as to any declaration the library serializes.
+    pub(crate) fn declaring_metadata_functions(
+        mut self,
+        signatures: impl IntoIterator<Item = KlibPublicIdSignature>,
+    ) -> Self {
+        self.metadata_functions
+            .extend(signatures.into_iter().map(KlibIrSignature::Public));
+        self
     }
 
     /// Add the platform stdlib `module` as a dependency of this library. Every KLIB is compiled
@@ -157,6 +172,7 @@ impl KlibBodyLibrary {
             module,
             dependencies: dependencies.into_iter().collect(),
             trees: std::sync::Arc::new(trees),
+            metadata_functions: Vec::new(),
         }
     }
 }
@@ -255,6 +271,7 @@ struct EmittedBodyInventory<'a> {
     super_callables: Vec<&'a KlibIrSymbol>,
     superclass_delegations: Vec<&'a KlibIrSymbol>,
     inherited_defaults: Vec<(KlibDependencyCallable, Vec<KlibDependencyCallable>)>,
+    inherited_class_bodies: Vec<KlibDependencyCallable>,
 }
 
 impl KlibDeclarationBodies {
@@ -496,7 +513,11 @@ impl KlibDeclarationBodies {
                 .entry(input.module.clone())
                 .or_default()
                 .extend(input.dependencies.iter().cloned());
-            for signature in input.trees.function_signatures() {
+            for signature in input
+                .trees
+                .function_signatures()
+                .chain(&input.metadata_functions)
+            {
                 let identity = (input.module.clone(), signature.clone());
                 if let Some(previous) = owners.insert(identity, library) {
                     return Err(KlibDeclarationBodiesError {
@@ -1476,6 +1497,16 @@ impl KlibDeclarationBodies {
             )
     }
 
+    /// Whether the exact linked member `identity` is declared by a class, not an interface.
+    pub(crate) fn is_class_member(&self, identity: &KlibDependencyCallable) -> bool {
+        matches!(
+            self.member_owner(identity),
+            LocatedMember::One { class, .. }
+                if crate::metadata::semantic::class_kind(class.base.flags)
+                    == crate::libraries::TypeKind::Class
+        )
+    }
+
     /// The class that directly declares the exact linked member `identity`, function or accessor.
     pub(crate) fn member_owner(&self, identity: &KlibDependencyCallable) -> LocatedMember<'_> {
         self.function_owner(&identity.module, &ir_signature(&identity.declaration))
@@ -1483,8 +1514,21 @@ impl KlibDeclarationBodies {
 
     /// Whether the exact serialized declaration intentionally carries an executable body.
     pub(crate) fn function_has_body(&self, identity: &KlibDependencyCallable) -> Option<bool> {
-        self.function(identity)
-            .map(|(_, function)| function.body.is_some())
+        match self.function(identity) {
+            Some((_, function)) => Some(function.body.is_some()),
+            None => self.declares_in_metadata(identity).then_some(false),
+        }
+    }
+
+    /// Whether a library declares `identity` in its metadata alone, serializing no IR for it:
+    /// a C function of an interop library. It has no body, and no declaration to read but the
+    /// provider's.
+    pub(crate) fn declares_in_metadata(&self, identity: &KlibDependencyCallable) -> bool {
+        matches!(identity.declaration, KlibDeclarationSignature::Public(_))
+            && self
+                .owners
+                .contains_key(&(identity.module.clone(), ir_signature(&identity.declaration)))
+            && self.function(identity).is_none()
     }
 
     /// Public classifiers present in the serialized type table of one exact body declaration.
@@ -1608,7 +1652,9 @@ impl KlibDeclarationBodies {
                     KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => None,
                 },
             )
-            .collect();
+            .collect::<Vec<KlibDependencyCallable>>();
+        let mut callables = callables;
+        callables.extend(inventory.inherited_class_bodies);
         let exact = |symbols: Vec<&KlibIrSymbol>| -> Vec<KlibDependencyCallable> {
             symbols
                 .into_iter()
@@ -1820,6 +1866,7 @@ impl KlibDeclarationBodies {
         let mut classes = crate::fx_hash::HashSet::default();
         let mut read_objects = Vec::new();
         let mut inherited_defaults = Vec::new();
+        let mut inherited_class_bodies = Vec::new();
         let mut superclass_delegations = Vec::new();
         let (mut next_symbol, mut next_object) = (0, 0);
         loop {
@@ -1847,11 +1894,16 @@ impl KlibDeclarationBodies {
                 );
                 // A class whose supertypes do not resolve declines where it is materialized.
                 if let Ok(inherited) = self.inherited_implementations(module, class_arena, class) {
-                    inherited_defaults.extend(
-                        inherited
-                            .into_iter()
-                            .filter(|(body, _)| self.is_interface_default(body)),
-                    );
+                    for (body, implemented) in inherited {
+                        if self.is_interface_default(&body) {
+                            inherited_defaults.push((body, implemented));
+                        } else if self.is_class_member(&body) {
+                            // A member a superclass declares is emitted with the class that
+                            // inherits it, though no walked body calls it, as the interface
+                            // declarations it implements dispatch to it.
+                            inherited_class_bodies.push(body);
+                        }
+                    }
                 }
                 let mut roots = class_arena.class_member_roots(class);
                 let delegations = class_arena.class_superclass_delegations(class);
@@ -1879,6 +1931,7 @@ impl KlibDeclarationBodies {
             super_callables: supers,
             superclass_delegations,
             inherited_defaults,
+            inherited_class_bodies,
         }
     }
 
@@ -2631,5 +2684,71 @@ mod tests {
         };
         statements.push(KlibIrStatement::Expression(effect));
         assert!(!inert_constructor(&arena, &executable, &class));
+    }
+
+    #[test]
+    fn a_function_declared_in_metadata_alone_is_a_bodyless_owner_of_its_library() {
+        let package = ["interop".to_owned()];
+        let signature = callable_signature(
+            DeclarationContainer::<KotlinType> {
+                package: &package,
+                classes: &[],
+                native_interop_library: true,
+            },
+            &CallableShape {
+                name: "c_function",
+                contexts: Vec::new(),
+                receiver: None,
+                params: Vec::new(),
+                vararg: None,
+                type_parameters: Vec::new(),
+                expect: false,
+                placement: Placement::Ordinary,
+            },
+        )
+        .expect("a parameterless function is signable");
+        let bodies = KlibDeclarationBodies::from_body_libraries(vec![
+            KlibBodyLibrary::new(
+                "consumer".to_owned(),
+                ["interop".to_owned()],
+                KlibIrModuleTrees::default(),
+            ),
+            KlibBodyLibrary::new(
+                "interop".to_owned(),
+                Vec::<String>::new(),
+                KlibIrModuleTrees::default(),
+            )
+            .declaring_metadata_functions([signature.clone()]),
+            KlibBodyLibrary::new(
+                "unrelated".to_owned(),
+                Vec::<String>::new(),
+                KlibIrModuleTrees::default(),
+            ),
+        ])
+        .expect("the fixture has unique modules");
+        let declaration = KlibDeclarationSignature::Public(signature);
+        let identity = KlibDependencyCallable {
+            module: "interop".to_owned(),
+            declaration: declaration.clone(),
+        };
+        // A body of a library depending on the interop library links to its declaration; a body
+        // of one that does not reaches none.
+        assert!(matches!(
+            bodies.callee_origin("consumer", &declaration),
+            KlibCalleeOrigin::Exact(origin) if origin == identity
+        ));
+        assert!(matches!(
+            bodies.callee_origin("unrelated", &declaration),
+            KlibCalleeOrigin::Missing
+        ));
+        assert!(bodies.declares_in_metadata(&identity));
+        assert!(bodies.function(&identity).is_none());
+        assert_eq!(bodies.function_has_body(&identity), Some(false));
+        let elsewhere = KlibDependencyCallable {
+            module: "unrelated".to_owned(),
+            declaration,
+        };
+        assert!(!bodies.declares_in_metadata(&elsewhere));
+        assert_eq!(bodies.function_has_body(&elsewhere), None);
     }
 }

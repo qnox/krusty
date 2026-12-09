@@ -292,11 +292,9 @@ impl Checker<'_> {
                 }
                 result.unwrap_or(Ty::Unit)
             } else if value_required {
-                let span = self.span(e);
-                self.diags.error_with_editor_span(
-                    span,
+                self.diags.report_error(
                     keyword_span,
-                    Self::non_exhaustive_when_message(missing),
+                    crate::diagnostic_wording::no_else_in_when(missing),
                 );
                 Ty::Error
             } else {
@@ -766,25 +764,6 @@ impl Checker<'_> {
             missing.push("null".to_string());
         }
         Some(missing)
-    }
-
-    pub(super) fn non_exhaustive_when_message(missing: Option<Vec<String>>) -> String {
-        let Some(missing) = missing.filter(|branches| !branches.is_empty()) else {
-            return "'when' expression must be exhaustive. Add an 'else' branch.".to_string();
-        };
-        let branches = missing
-            .iter()
-            .map(|branch| format!("'{branch}'"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let noun = if missing.len() == 1 {
-            "branch"
-        } else {
-            "branches"
-        };
-        format!(
-            "'when' expression must be exhaustive. Add the {branches} {noun} or an 'else' branch."
-        )
     }
 }
 

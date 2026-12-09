@@ -678,6 +678,22 @@ impl PackageInventory {
             .filter(move |function| function.declaration.name == name)
     }
 
+    /// The top-level functions of `module` that call a C function directly. An interop library
+    /// declares them in its metadata alone: it serializes no IR for them, as it has no body to
+    /// give them.
+    pub(super) fn direct_c_function_signatures<'a>(
+        &'a self,
+        module: &'a str,
+    ) -> impl Iterator<Item = &'a KlibPublicIdSignature> {
+        self.functions
+            .values()
+            .flatten()
+            .filter(move |function| {
+                function.direct_c_function.is_some() && function.module.as_deref() == Some(module)
+            })
+            .map(|function| &function.signature)
+    }
+
     /// The published function with this exact module-qualified serialized identity and its
     /// authoritative namespace placement.
     /// This is a reverse identity join for dependency-body linking, not a namespace/name lookup.

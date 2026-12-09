@@ -6,11 +6,17 @@
 cinterop -def direct_call.def -target linux_x64 -o direct_call
 ```
 
-The fixture declares one scalar function and one pointer function used to pin a rejected boxed
-carrier. Kotlin/Native's producer also writes `default/targets/linux_x64/native/cstubs.bc`; krusty
+The fixture declares one scalar function and one pointer function whose `CValuesRef` parameter takes a
+`CPointer` or `null` by address. Kotlin/Native's producer also writes `default/targets/linux_x64/native/cstubs.bc`; krusty
 deliberately consumes only the archive manifest and `linkdata` metadata. The scalar implementation
 is compiled independently by the regression, so the test covers the Native provider/backend
 contract without adding cinterop generation, library discovery, or linker facts to the compiler.
+
+`posix_pthread.def` is the `pthread.h` part of Kotlin/Native's own `platformDef/linux_x64/posix.def`,
+with its package and compiler options. A regression builds it with `krusty cinterop` under the
+platform library's unique name, `org.jetbrains.kotlin.native.platform.posix`, so that a library body
+kotlinc-native compiled against the stock `platform.posix` binds its calls by exact signature to
+krusty's direct-call declarations.
 
 # Platform library stand-in
 

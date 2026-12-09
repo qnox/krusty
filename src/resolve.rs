@@ -7638,7 +7638,7 @@ impl<'a> Checker<'a> {
                             }
                             None => {}
                         }
-                        if call_diagnostics::report_inapplicable_callable_candidates(
+                        if let Some(result) = self.report_inapplicable_candidates(
                             InapplicableTopLevelCall {
                                 call,
                                 name: &name,
@@ -7652,9 +7652,8 @@ impl<'a> Checker<'a> {
                                 explicit_type_args: targs.clone(),
                             },
                             candidates,
-                            self,
                         ) {
-                            return Ty::Error;
+                            return result;
                         }
                     }
                 }
@@ -12558,7 +12557,7 @@ impl<'a> Checker<'a> {
                     _ => None,
                 });
                 if let Some(candidates) = ambiguous {
-                    if !error_argument {
+                    if !error_argument && !self.report_open_formals_of_call_arguments(scope, args) {
                         let message = Self::ambiguous_candidates_message(&fname, &candidates);
                         self.diags
                             .report_error(self.call_callee_name_span(call), message);
@@ -12838,7 +12837,7 @@ impl<'a> Checker<'a> {
                     || !candidates.is_empty()
                     || !local_overloads.is_empty();
                 let explicit_type_args = self.resolved_explicit_type_args(scope, call);
-                if call_diagnostics::report_inapplicable_callable_candidates(
+                if let Some(result) = self.report_inapplicable_candidates(
                     InapplicableTopLevelCall {
                         call,
                         name: &fname,
@@ -12849,9 +12848,8 @@ impl<'a> Checker<'a> {
                         explicit_type_args,
                     },
                     candidates,
-                    self,
                 ) {
-                    return Ty::Error;
+                    return result;
                 }
                 if retained_receiver_call_rejections
                     .as_ref()
@@ -17820,7 +17818,7 @@ fun box(): String {
                     constructors: vec![],
                     hidden_member_properties: Default::default(),
                     hidden_deprecated_callables: Default::default(),
-                    declared_callables,
+                    declared_callables: declared_callables.into(),
                     declared_callable_order: if internal == foo {
                         vec!["prop".to_string()]
                     } else {
@@ -27606,13 +27604,6 @@ impl<'a> Checker<'a> {
         self.module.legacy_symbols().is_some_and(|symbols| {
             symbols.props.contains_key(name) || symbols.context_prop_names.contains(name)
         })
-    }
-
-    fn implicit_receivers(&self, scope: &CheckerScope<'_>) -> Vec<ImplicitReceiver> {
-        let mut receivers = self.declared_implicit_receivers(scope);
-        self.narrow_current_implicit_receiver(scope, &mut receivers);
-        self.capture_implicit_receivers(&mut receivers);
-        receivers
     }
 
     /// The receiver tower with each receiver's declared type.
