@@ -63,6 +63,28 @@ pub(in crate::resolve) fn compact_parser_declaration_stub<'a>(
     headers.stub(*declaration)
 }
 
+/// Excluded signatures do not contribute candidates after actualization. Their written shape
+/// is still checked when it can be validated independently of the resolved class representation.
+pub(in crate::resolve) fn checked_compact_stub<'a>(
+    headers: &'a crate::fir::StreamedHeaderModule,
+    contexts: Option<&[PassOneLocalClassContext]>,
+    source_declaration: (usize, DeclId),
+    file: &File,
+    diags: &mut DiagSink,
+) -> Option<&'a crate::fir::DeclarationStub> {
+    let (source, parser) = source_declaration;
+    let declaration = *contexts?
+        .get(source)?
+        .parser_declaration_identities
+        .get(&parser)?;
+    if headers.declaration_was_excluded(declaration) {
+        super::value_class_declaration::ValueClassDeclaration::check_excluded_primary_constructor(
+            file, parser, diags,
+        );
+    }
+    headers.stub(declaration)
+}
+
 pub(in crate::resolve) fn projected_parser_classifier_identity(
     file: &File,
     headers: Option<&crate::fir::StreamedHeaderModule>,

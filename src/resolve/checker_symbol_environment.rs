@@ -2,6 +2,7 @@
 //! the frozen Pass-2 symbols that outlive it.
 
 use super::symbol_table::{PassTwoSymbols, SymbolTable};
+use crate::compilation_target::CompilationTarget;
 use crate::features::Session;
 use crate::libraries::SemanticPlatform;
 use crate::plugins::registry::NativePlugins;
@@ -11,6 +12,7 @@ pub(super) trait CheckerSymbolEnvironment {
     fn native_plugins(&self) -> &NativePlugins;
     fn session(&self) -> &Session;
     fn compilation_id(&self) -> u64;
+    fn compilation_target(&self) -> CompilationTarget;
     fn pass_one_symbols(&self) -> Option<&SymbolTable>;
     fn pass_one_symbols_mut(&mut self) -> Option<&mut SymbolTable>;
 }
@@ -30,6 +32,10 @@ impl CheckerSymbolEnvironment for SymbolTable {
 
     fn compilation_id(&self) -> u64 {
         self.compilation_id
+    }
+
+    fn compilation_target(&self) -> CompilationTarget {
+        self.compilation_target
     }
 
     fn pass_one_symbols(&self) -> Option<&SymbolTable> {
@@ -56,6 +62,10 @@ impl CheckerSymbolEnvironment for PassTwoSymbols {
 
     fn compilation_id(&self) -> u64 {
         self.compilation_id
+    }
+
+    fn compilation_target(&self) -> CompilationTarget {
+        self.compilation_target
     }
 
     fn pass_one_symbols(&self) -> Option<&SymbolTable> {

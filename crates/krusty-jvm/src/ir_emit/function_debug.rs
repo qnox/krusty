@@ -156,7 +156,7 @@ fn attach_property_annotation_marker_debug(ir: &IrFile, fid: u32, cw: &mut Class
 /// coroutine machine is `transformed`.
 pub(super) fn body_records_locals(ir: &IrFile, fid: u32, transformed: bool) -> bool {
     (ir.function_position(fid).decl_line.is_some()
-        || ir.fn_debug_locals.contains(&fid)
+        || ir.facts(fid).debug_locals
         || ir
             .generated_function_publication(fid)
             .is_some_and(|publication| publication.debug.records_locals()))

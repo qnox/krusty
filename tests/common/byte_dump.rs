@@ -471,7 +471,7 @@ fn store_files(
     reconcile(&path, &mut cache);
     let slot = cache.entry(path).or_insert_with(CacheSlot::empty);
     slot.touched
-        .insert(touched_entry(&module, key, compiler, fingerprint));
+        .insert(touched_entry(module, key, compiler, fingerprint));
     let module = sanitize(module);
     // One test can record two fixtures under one key. Keep each fingerprint's entries; replacing
     // the version slot would drop the earlier fixture and the next run would miss it.
@@ -1140,7 +1140,13 @@ fn ensure_flush_at_exit() {
 extern "C" fn flush_at_exit() {
     // No panic may cross the C ABI boundary. Normal test-time explicit flushes retain their exact
     // diagnostics; process teardown is best-effort and must never abort an otherwise valid run.
-    let _ = std::panic::catch_unwind(|| flush_dirty_archives(prune_requested()));
+    let _ = std::panic::catch_unwind(|| {
+        if prune_requested() {
+            flush_dirty_archives(true);
+        } else {
+            flush_recorded_class_dumps();
+        }
+    });
 }
 
 fn file_stamp(path: &Path) -> Option<Stamp> {

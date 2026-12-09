@@ -230,6 +230,7 @@ fn inline_template_superclasses_are_frozen_in_pass_one() {
     let classes = crate::backend::class_tables::module_classes::ModuleClasses::from_resolved_index(
         index,
         &|_| false,
+        &crate::ir::IdentityRemap::classifiers(&crate::fx_hash::HashMap::default()),
     );
     assert!(classes.is_dependency_class(observable));
     assert!(classes.is_inline_template_superclass(observable));

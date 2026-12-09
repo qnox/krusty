@@ -1617,7 +1617,14 @@ impl Parser<'_> {
         // subject stay in the enclosing mode, so `f(when\n(x) { … })` reads its subject.
         let (arms, end) = self.with_newlines_significant(|parser| parser.parse_when_arms(subject));
         let span = Span::new(start.lo, end.hi);
-        let when_expr = self.file.add_expr(Expr::When { subject, arms }, span);
+        let when_expr = self.file.add_expr(
+            Expr::When {
+                subject,
+                arms,
+                keyword_span: start,
+            },
+            span,
+        );
         match subject_var {
             Some((stmt, _)) => {
                 self.file.when_subject_variables.insert(when_expr.0);

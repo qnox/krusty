@@ -14,7 +14,7 @@ use krusty::backend::{
     DependencyFunctionSignature, DependencyMemberReceiver, KlibDependencyCallable,
     SingletonExtensionUnreadReceiver, SingletonMemberReceiver,
 };
-use krusty::fir::{CallableId, ExternalCallableId, ResolvedFunctionOverrideTarget};
+use krusty::fir::{CallableId, ExternalCallableId, PropertyId, ResolvedFunctionOverrideTarget};
 use krusty::ir::{Callee, ExprId, IrExpr, IrFile, IrSuperCallKind};
 
 use super::super::encode::Module;
@@ -37,6 +37,9 @@ pub(super) fn authenticated_singleton_member_call(
 pub(super) struct CallableRegistry {
     source_module: Option<String>,
     module: HashMap<CallableId, u32>,
+    /// The body of each interface property accessor of the module, by property and whether it is
+    /// the setter.
+    module_accessors: HashMap<(PropertyId, bool), u32>,
     module_defaults: HashMap<CallableId, u32>,
     dependencies: HashMap<KlibDependencyCallable, u32>,
     /// The default entry of each published declaration that declares a default.
@@ -57,6 +60,9 @@ pub(super) struct CallableRegistry {
 
 pub(super) struct FileCallTargets {
     module: HashMap<CallableId, u32>,
+    /// The interface property accessor bodies of other files that a lambda converted to a
+    /// functional interface of this file answers.
+    module_accessors: HashMap<(PropertyId, bool), u32>,
     module_defaults: HashMap<CallableId, u32>,
     external: HashMap<ExternalCallableId, u32>,
     external_defaults: HashMap<ExternalCallableId, u32>,
@@ -82,6 +88,7 @@ impl CallableRegistry {
         if self.source_module.as_deref() != Some(module_name) {
             self.source_module = Some(module_name.to_owned());
             self.module.clear();
+            self.module_accessors.clear();
             self.module_defaults.clear();
         }
     }
@@ -151,6 +158,12 @@ impl CallableRegistry {
             };
             targets.push(callable);
         }
+        let mut accessor_identities = vec![None; ir.functions.len()];
+        for (function, property, setter) in
+            krusty::backend::class_tables::planned_itable::interface_accessor_bodies(ir)
+        {
+            accessor_identities[function as usize] = Some((property, setter));
+        }
         let mut default_identities = vec![Vec::new(); ir.functions.len()];
         for (&declaration, &entry) in &ir.default_entries {
             let Some(targets) = default_identities.get_mut(entry as usize) else {
@@ -163,8 +176,9 @@ impl CallableRegistry {
         identities
             .into_iter()
             .zip(default_identities)
+            .zip(accessor_identities)
             .enumerate()
-            .map(|(function, (targets, default_targets))| {
+            .map(|(function, ((targets, default_targets), accessor))| {
                 if ir
                     .inline_only_fns
                     .contains(&(function as krusty::ir::FunId))
@@ -214,7 +228,8 @@ impl CallableRegistry {
                         default_targets
                             .iter()
                             .filter_map(|target| self.module_defaults.get(target).copied()),
-                    );
+                    )
+                    .chain(accessor.and_then(|key| self.module_accessors.get(&key).copied()));
                 let index = reserved.next().unwrap_or_else(|| wasm.declare());
                 if reserved.any(|other| other != index) {
                     return Err(
@@ -230,6 +245,9 @@ impl CallableRegistry {
                 }
                 for target in default_targets {
                     self.module_defaults.insert(target, index);
+                }
+                if let Some(key) = accessor {
+                    self.module_accessors.insert(key, index);
                 }
                 Ok(Some(index))
             })
@@ -250,6 +268,7 @@ impl CallableRegistry {
     ) -> Result<FileCallTargets, Unsupported> {
         let mut targets = FileCallTargets {
             module: HashMap::default(),
+            module_accessors: HashMap::default(),
             module_defaults: HashMap::default(),
             external: HashMap::default(),
             external_defaults: HashMap::default(),
@@ -336,10 +355,24 @@ impl CallableRegistry {
                     sam: Some(target), ..
                 } => {
                     for frame in &target.default_methods {
-                        if let Some(krusty::ir::IrSamMethod::Module(callable)) = frame.method {
-                            targets
-                                .module
-                                .insert(callable, self.module_index(callable, wasm));
+                        match frame.method {
+                            Some(krusty::ir::IrSamMethod::Module(callable)) => {
+                                targets
+                                    .module
+                                    .insert(callable, self.module_index(callable, wasm));
+                            }
+                            // A dependency interface's default runs through the body its module
+                            // published.
+                            Some(krusty::ir::IrSamMethod::External(declaration)) => {
+                                if let Some(&index) = callables
+                                    .sam_declaration(declaration)
+                                    .and_then(|fact| fact.dependency_callable.as_ref())
+                                    .and_then(|identity| self.dependencies.get(identity))
+                                {
+                                    targets.external.insert(declaration, index);
+                                }
+                            }
+                            _ => {}
                         }
                     }
                     continue;
@@ -795,6 +828,57 @@ impl CallableRegistry {
         Ok(())
     }
 
+    /// Reserve the interface property accessor bodies of other files that a lambda of `ir`
+    /// converted to a functional interface answers, which its object's table holds. Only a lambda in
+    /// an emitted body is lowered to an object, so only those reserve an index.
+    pub(super) fn reserve_lambda_accessors(
+        &mut self,
+        ir: &IrFile,
+        numbers: &krusty::backend::class_tables::module_interfaces::ModuleInterfaces,
+        wasm: &mut Module,
+        targets: &mut FileCallTargets,
+    ) {
+        use krusty::backend::class_tables::lambda_object::{lambda_object, LambdaEntry};
+        for expression in krusty::ir::emitted_body_roots(ir)
+            .into_iter()
+            .flat_map(|root| krusty::ir::value_namespace_expressions(ir, root))
+        {
+            let IrExpr::Lambda {
+                sam: Some(target), ..
+            } = ir.expr(expression)
+            else {
+                continue;
+            };
+            // A target that has no object is reported where its lambda is lowered.
+            let Ok(object) = lambda_object(ir, numbers, target) else {
+                continue;
+            };
+            for (_, entry) in object.entries {
+                if let LambdaEntry::ModuleAccessor { property, setter } = entry {
+                    targets.module_accessors.insert(
+                        (property, setter),
+                        self.module_accessor_index(property, setter, wasm),
+                    );
+                }
+            }
+        }
+    }
+
+    /// The body of the interface property accessor `property` (its setter when `setter`) of this
+    /// source module, reserving its index when the file that declares it has not been lowered
+    /// yet.
+    pub(super) fn module_accessor_index(
+        &mut self,
+        property: PropertyId,
+        setter: bool,
+        wasm: &mut Module,
+    ) -> u32 {
+        *self
+            .module_accessors
+            .entry((property, setter))
+            .or_insert_with(|| wasm.declare())
+    }
+
     /// The function `target` of this source module is, reserving its index when the file that
     /// declares it has not been lowered yet.
     pub(super) fn module_index(&mut self, target: CallableId, wasm: &mut Module) -> u32 {
@@ -822,6 +906,10 @@ impl CallableRegistry {
 impl FileCallTargets {
     pub(super) fn module(&self, target: CallableId) -> Option<u32> {
         self.module.get(&target).copied()
+    }
+
+    pub(super) fn module_accessor(&self, property: PropertyId, setter: bool) -> Option<u32> {
+        self.module_accessors.get(&(property, setter)).copied()
     }
 
     /// The entry answering `instance`, an object, enum constant or enum member another file
@@ -1452,7 +1540,7 @@ mod tests {
         parameters.inherited_default_provider = Some(
             krusty::fir::ResolvedFunctionOverrideTarget::Module(provider),
         );
-        declaration.fn_params.insert(function, parameters);
+        declaration.facts_mut(function).params = Some(parameters);
 
         krusty::backend::default_arguments::realize(
             &mut declaration,
@@ -1606,7 +1694,7 @@ mod tests {
             .insert(provider, function);
         let parameters =
             krusty::ir::FnParamInfo::source_defaults(vec!["value".to_owned()], vec![Some(default)]);
-        declaration.fn_params.insert(function, parameters);
+        declaration.facts_mut(function).params = Some(parameters);
 
         krusty::backend::default_arguments::realize(
             &mut declaration,

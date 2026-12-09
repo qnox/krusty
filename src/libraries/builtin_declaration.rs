@@ -56,6 +56,41 @@ pub(crate) struct BuiltinPropertyDeclaration<'a> {
     pub mutable: bool,
 }
 
+/// The constant operation of a selected intrinsic Kotlin property.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum IntrinsicPropertyOperation {
+    StringLength,
+    EnumName,
+    CallableReferenceName,
+}
+
+pub(crate) fn builtin_property_operation(
+    declaration: &BuiltinMemberDeclaration<'_>,
+) -> Option<IntrinsicPropertyOperation> {
+    if !declaration.is_property
+        || !declaration.params.is_empty()
+        || declaration.is_operator
+        || declaration.is_infix
+    {
+        return None;
+    }
+    use crate::types::wk;
+    match (declaration.name, declaration.ret) {
+        ("length", Ty::Int) if declaration.owner == wk::string() => {
+            Some(IntrinsicPropertyOperation::StringLength)
+        }
+        ("name", Ty::String) if declaration.owner == wk::kotlin_enum() => {
+            Some(IntrinsicPropertyOperation::EnumName)
+        }
+        ("name", Ty::String)
+            if declaration.owner == crate::types::type_name("kotlin/reflect/KCallable") =>
+        {
+            Some(IntrinsicPropertyOperation::CallableReferenceName)
+        }
+        _ => None,
+    }
+}
+
 /// Backend-relevant language role of one exact builtin declaration.
 ///
 /// Providers call this only after decoding the declaration's qualified owner and complete source
@@ -65,32 +100,13 @@ pub(crate) fn semantic_call_role(
     declaration: BuiltinMemberDeclaration<'_>,
 ) -> Option<SemanticCallRole> {
     if declaration.is_property {
-        if declaration.owner == crate::types::type_name("kotlin/reflect/KCallable")
-            && declaration.name == "name"
-            && declaration.params.is_empty()
-            && declaration.ret == Ty::String
-            && !declaration.is_operator
-            && !declaration.is_infix
-        {
-            return Some(SemanticCallRole::KotlinCallableReferenceName);
-        }
-        let plain =
-            declaration.params.is_empty() && !declaration.is_operator && !declaration.is_infix;
-        if plain
-            && declaration.owner == crate::types::wk::string()
-            && declaration.name == "length"
-            && declaration.ret == Ty::Int
-        {
-            return Some(SemanticCallRole::KotlinStringLength);
-        }
-        if plain
-            && declaration.owner == crate::types::wk::kotlin_enum()
-            && declaration.name == "name"
-            && declaration.ret == Ty::String
-        {
-            return Some(SemanticCallRole::KotlinEnumName);
-        }
-        return None;
+        return Some(match builtin_property_operation(&declaration)? {
+            IntrinsicPropertyOperation::StringLength => SemanticCallRole::KotlinStringLength,
+            IntrinsicPropertyOperation::EnumName => SemanticCallRole::KotlinEnumName,
+            IntrinsicPropertyOperation::CallableReferenceName => {
+                SemanticCallRole::KotlinCallableReferenceName
+            }
+        });
     }
     if super::builtin_member_realization::string_compare_intrinsic(&declaration).is_some() {
         return Some(SemanticCallRole::KotlinStringCompareTo);

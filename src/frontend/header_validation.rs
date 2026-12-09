@@ -201,7 +201,7 @@ fn validate_interface_block_members(
         let Decl::Property(property) = file.decl(member.declaration) else {
             continue;
         };
-        if file.language.interface_companion_block_members_are_static {
+        if file.language.companion_blocks_use_static_members {
             if let Some(span) = member.lateinit_modifier {
                 diagnostics.error_named(
                     span,

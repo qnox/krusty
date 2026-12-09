@@ -86,8 +86,9 @@ impl IrFile {
             ),
         };
         let modifiers = self
-            .fn_params
-            .get(&function)
+            .facts(function)
+            .params
+            .as_ref()
             .map(|parameters| parameters.inline_modifiers.as_slice())
             .unwrap_or_default();
         // A declaration that published no contract has no function-typed parameter to inline.

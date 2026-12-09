@@ -127,7 +127,7 @@ fn lower_declaration(ir: &mut IrFile, updater: &FieldUpdater) -> LoweredUpdater 
         member(ir, owner, setter_name, vec![value], Ty::Unit, body)
     };
     for function in [getter, setter] {
-        ir.fn_source_order.insert(function, atomic.source_order);
+        ir.facts_mut(function).source_order = Some(atomic.source_order);
         ir.set_method_visibility(function, atomic.visibility);
         ir.classes[class as usize].methods.push(function);
     }
