@@ -412,6 +412,23 @@ impl<'a> Checker<'a> {
             Expr::Call { args, .. } if self.constructs_nested_annotation(expression) => args
                 .iter()
                 .find_map(|&argument| self.first_non_constant_annotation_argument(argument)),
+            Expr::Call { callee, .. }
+                if super::constant_evaluation::selected_unary_numeric_operation(
+                    self.checked_constant_context(),
+                    expression,
+                )
+                .is_some() =>
+            {
+                match (
+                    self.file.language.intrinsic_const_evaluation,
+                    self.file.expr(*callee),
+                ) {
+                    (true, Expr::Member { receiver, .. }) => {
+                        self.non_constant_argument_for(*receiver, ConstantUse::EmbeddedExpression)
+                    }
+                    _ => Some((expression, NonConstantArgument::NotConst)),
+                }
+            }
             Expr::Call { .. } => (self.resolved_constructors.contains_key(&expression)
                 || matches!(
                     self.expr_lowers.get(&expression),

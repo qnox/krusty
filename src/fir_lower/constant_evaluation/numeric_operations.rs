@@ -11,7 +11,9 @@
 //! (at least `UInt`), and a signed `floorDiv`/`mod` computes at the wider of `Int` and its operands
 //! before converting to its declared result.
 
-use crate::fir::{FirBinaryOperation, FirConstant};
+use crate::fir::{
+    convert_intrinsic_numeric, wrap_integral_constant, FirBinaryOperation, FirConstant,
+};
 use crate::types::{ConstNumericOperation, Ty};
 
 use super::{unsigned, EvaluatedConstant};
@@ -25,7 +27,12 @@ pub(super) fn evaluate(
     result: Ty,
 ) -> Option<EvaluatedConstant> {
     match (operation, arguments) {
-        (ConstNumericOperation::Conversion, []) => convert(receiver, result),
+        (ConstNumericOperation::Increment, []) => step(receiver, result, 1),
+        (ConstNumericOperation::Decrement, []) => step(receiver, result, -1),
+        (ConstNumericOperation::Conversion, []) => {
+            let value = convert_intrinsic_numeric(&receiver.value, receiver.ty, result)?;
+            Some(EvaluatedConstant { value, ty: result })
+        }
         (ConstNumericOperation::CompareTo, [other]) => Some(EvaluatedConstant {
             value: FirConstant::Int(unsigned(receiver)?.cmp(&unsigned(other)?) as i64),
             ty: Ty::Int,
@@ -79,8 +86,17 @@ fn wrapping_integral(operation: ConstNumericOperation, lhs: i128, rhs: i128) -> 
                 remainder
             }
         }
-        ConstNumericOperation::Conversion | ConstNumericOperation::CompareTo => return None,
+        ConstNumericOperation::Conversion
+        | ConstNumericOperation::CompareTo
+        | ConstNumericOperation::Increment
+        | ConstNumericOperation::Decrement => return None,
     })
+}
+
+/// A numeric step wraps at the selected declaration's result width.
+fn step(receiver: &EvaluatedConstant, ty: Ty, delta: i8) -> Option<EvaluatedConstant> {
+    let value = crate::fir::numeric_step(&receiver.value, ty, delta)?;
+    Some(EvaluatedConstant { value, ty })
 }
 
 /// An unsigned `and`/`or`/`xor`/`shl`/`shr` at `ty`'s width; a shift distance is masked to it.
@@ -160,30 +176,6 @@ fn floating_modulo(
     Some(EvaluatedConstant { value, ty: result })
 }
 
-/// A conversion to `result`: integral values wrap, an unsigned value converts to a floating type
-/// through `Double` (as `UInt.toFloat()` and `ULong.toFloat()` do), and a floating value converts
-/// to `UInt`/`ULong` truncating toward zero and saturating, NaN to zero.
-fn convert(value: &EvaluatedConstant, result: Ty) -> Option<EvaluatedConstant> {
-    if let Some(source) = floating(value) {
-        let converted = match result {
-            Ty::UInt => i128::from(source as u32),
-            Ty::ULong => i128::from(source as u64),
-            _ => return None,
-        };
-        return integral_constant(converted, result);
-    }
-    let source = integral(value)?;
-    let converted = match result {
-        Ty::Float => FirConstant::Float(source as f64 as f32),
-        Ty::Double => FirConstant::Double(source as f64),
-        _ => return integral_constant(source, result),
-    };
-    Some(EvaluatedConstant {
-        value: converted,
-        ty: result,
-    })
-}
-
 /// The exact integer a signed or unsigned integral constant denotes.
 fn integral(constant: &EvaluatedConstant) -> Option<i128> {
     match (&constant.value, constant.ty) {
@@ -208,17 +200,7 @@ fn is_floating(ty: Ty) -> bool {
 /// `value` wrapped to the integral type `ty`, in the representation checked FIR gives a literal
 /// of that type.
 fn integral_constant(value: i128, ty: Ty) -> Option<EvaluatedConstant> {
-    let value = match ty {
-        Ty::Byte => FirConstant::Int(i64::from(value as i8)),
-        Ty::Short => FirConstant::Int(i64::from(value as i16)),
-        Ty::Int => FirConstant::Int(i64::from(value as i32)),
-        Ty::Long => FirConstant::Long(value as i64),
-        Ty::UByte => FirConstant::UInt(i64::from(value as u8)),
-        Ty::UShort => FirConstant::UInt(i64::from(value as u16)),
-        Ty::UInt => FirConstant::UInt(i64::from(value as u32)),
-        Ty::ULong => FirConstant::ULong(value as u64 as i64),
-        _ => return None,
-    };
+    let value = wrap_integral_constant(value, ty)?;
     Some(EvaluatedConstant { value, ty })
 }
 

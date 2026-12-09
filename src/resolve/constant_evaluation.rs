@@ -19,7 +19,9 @@ use crate::libraries::builtin_member_realization::{
 };
 use crate::libraries::intrinsic_const_numeric::is_intrinsic_const;
 use crate::libraries::{CompilerIntrinsic, LibConst, LibraryConst, PrimitiveBinaryIntrinsic};
-use crate::types::{ConstStringOperation, SemanticCallRole, SemanticCallableOwner, Ty};
+use crate::types::{
+    ConstNumericOperation, ConstStringOperation, SemanticCallRole, SemanticCallableOwner, Ty,
+};
 
 use super::{ExprLowering, ResolvedCall, ResolvedEnumEntry, SyntheticOperatorCall};
 
@@ -461,6 +463,57 @@ impl<'a> Evaluator<'a> {
                 evaluate_string_operation(operation, &receiver, argument.as_ref(), ty)
             }
             Expr::Call { callee, args } if args.is_empty() => {
+                if let Some(operation) = selected_unary_numeric_operation(self.context, expression)
+                {
+                    let Expr::Member { receiver, .. } = self.context.file.expr(*callee) else {
+                        return None;
+                    };
+                    if !self.context.file.language.intrinsic_const_evaluation {
+                        return self.reject(expression, ConstantFailureKind::NonConstant);
+                    }
+                    let Some(operand) = self.evaluate(*receiver, None) else {
+                        return if self.failure.get().is_none() {
+                            let at = if operation == ConstNumericOperation::Conversion {
+                                *receiver
+                            } else {
+                                expression
+                            };
+                            self.reject(at, ConstantFailureKind::NonConstant)
+                        } else {
+                            None
+                        };
+                    };
+                    let value = crate::fir::library_constant_value(&operand);
+                    let value = match operation {
+                        ConstNumericOperation::Increment => {
+                            crate::fir::numeric_step(&value, operand.ty, 1)
+                        }
+                        ConstNumericOperation::Decrement => {
+                            crate::fir::numeric_step(&value, operand.ty, -1)
+                        }
+                        ConstNumericOperation::Conversion => {
+                            crate::fir::convert_intrinsic_numeric(&value, operand.ty, ty)
+                        }
+                        _ => None,
+                    }?;
+                    let value = match value {
+                        crate::fir::FirConstant::Char(value) => LibConst::Int(i32::from(value)),
+                        crate::fir::FirConstant::Int(value)
+                        | crate::fir::FirConstant::UInt(value) => LibConst::Int(value as i32),
+                        crate::fir::FirConstant::Long(value)
+                        | crate::fir::FirConstant::ULong(value) => LibConst::Long(value),
+                        crate::fir::FirConstant::Float(value) => LibConst::Float(value),
+                        crate::fir::FirConstant::Double(value) => LibConst::Double(value),
+                        _ => return None,
+                    };
+                    return retype_constant(
+                        LibraryConst {
+                            ty: operand.ty,
+                            value,
+                        },
+                        ty,
+                    );
+                }
                 let intrinsic = self
                     .context
                     .resolved_calls
@@ -740,6 +793,25 @@ pub(super) fn selected_intrinsic_property_operation(
         is_infix: false,
         annotations: &accessor.annotations,
     })
+}
+
+pub(super) fn selected_unary_numeric_operation(
+    context: CheckedConstantExpression<'_>,
+    expression: ExprId,
+) -> Option<ConstNumericOperation> {
+    let role = match context.resolved_calls.get(&expression)? {
+        ResolvedCall::Member(call) => call.member.semantic_role,
+        ResolvedCall::Extension(call) => call.callable.semantic_role,
+        _ => None,
+    };
+    match role? {
+        SemanticCallRole::IntrinsicConstNumeric(
+            operation @ (ConstNumericOperation::Increment
+            | ConstNumericOperation::Decrement
+            | ConstNumericOperation::Conversion),
+        ) => Some(operation),
+        _ => None,
+    }
 }
 
 /// The entry `receiver` names directly, when `+IntrinsicConstEvaluation` makes its `name` a
