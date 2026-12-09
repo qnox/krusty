@@ -886,19 +886,19 @@ impl JvmLibraries {
                     ..LibraryCallable::library(owner, source_name, params, ret, physical, desc)
                 }
             };
+            let receiver = property_gsig
+                .as_ref()
+                .and_then(|gsig| gsig.receiver)
+                .unwrap_or_else(|| {
+                    property
+                        .receiver_class
+                        .map_or(getter_params[0], Ty::obj_name)
+                });
             let setter = property.setter.as_ref().and_then(|setter_sig| {
                 let setter_public = declared(&setter_sig.name, &setter_sig.desc)?.is_public();
                 let setter_inline = property_accessor_inline(setter_public);
                 let (params, ret) = parse_method_desc(&setter_sig.desc)?;
                 (params.len() == 2 && ret == Ty::Unit).then(|| {
-                    let receiver = property_gsig
-                        .as_ref()
-                        .and_then(|gsig| gsig.receiver)
-                        .unwrap_or_else(|| {
-                            property
-                                .receiver_class
-                                .map_or(getter_params[0], Ty::obj_name)
-                        });
                     let mut setter = accessor(
                         crate::names::property_setter_name(&property.name),
                         &setter_sig.name,
@@ -928,16 +928,7 @@ impl JvmLibraries {
                 return_value_status: Some(property.return_value_status),
                 name: property.name.clone(),
                 kind: PropKind::Extension,
-                receiver: property_gsig
-                    .as_ref()
-                    .and_then(|gsig| gsig.receiver)
-                    .or_else(|| {
-                        Some(
-                            property
-                                .receiver_class
-                                .map_or(getter_params[0], Ty::obj_name),
-                        )
-                    }),
+                receiver: Some(receiver),
                 associated_classifier: None,
                 associated_access_owner: None,
                 companion_associated: false,
