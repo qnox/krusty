@@ -160,6 +160,29 @@ fn version_wrappers_match_kotlinc() {
 }
 
 #[test]
+fn suspend_version_wrappers_preserve_the_tail_call_frame() {
+    let source = r#"@file:OptIn(ExperimentalVersionOverloading::class)
+package traces
+
+suspend fun versioned(value: Int, @IntroducedAt("1") suffix: String = "K"): String = "$value$suffix"
+
+class Holder {
+    suspend fun member(value: Long, @IntroducedAt("1") suffix: String = "K"): String = "$value$suffix"
+
+    @JvmOverloads
+    suspend fun ordinary(value: Int, suffix: String = "K"): String = "$value$suffix"
+}
+
+suspend fun String.extension(@IntroducedAt("1") suffix: Long = 2L): String = this + suffix
+"#;
+    common::assert_classes_identical_to_kotlinc(
+        "SuspendOverloadTraces",
+        source,
+        &["traces/SuspendOverloadTracesKt", "traces/Holder"],
+    );
+}
+
+#[test]
 fn versioned_primary_constructors_match_kotlinc() {
     let source = r#"@file:OptIn(ExperimentalVersionOverloading::class)
 package p
