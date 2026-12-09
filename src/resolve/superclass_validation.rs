@@ -4,14 +4,20 @@ use super::abstract_obligations::UnimplementedDeclaration;
 use super::{class_declaration_label, declaration_rendering, Checker};
 use crate::ast::{ClassDecl, Decl, DeclId, File};
 use crate::diag::Span;
-use crate::types::TypeName;
+use crate::fir::{DeclarationFlags, DeclarationId, StreamedModuleSymbols};
+use crate::symbol_source::CompositeSource;
+use crate::types::{Ty, TypeName};
 
 const SUPERTYPE_WITHOUT_PRIMARY: &str =
     "supertype initialization is impossible without a primary constructor.";
 
 impl Checker<'_> {
     /// Report mixed function supertypes from the checked types of the written parent references.
-    pub(super) fn check_class_function_supertypes(&mut self, class: &ClassDecl) {
+    pub(super) fn check_class_function_supertypes(
+        &mut self,
+        class: &ClassDecl,
+        declaration: Option<DeclarationId>,
+    ) {
         if self.discover_anonymous_captures || self.signature_defaults_only {
             return;
         }
@@ -34,7 +40,35 @@ impl Checker<'_> {
             let ty = self.resolved_type_tys.get(&key).copied()?;
             (!ty.mentions_error()).then_some(ty)
         });
-        if mixes_function_supertypes(self, parents) {
+        // Expect declarations keep the common hierarchy. Platform diagnostics on every other
+        // declaration see the leaf's actualized hierarchy, including classes written in common.
+        let leaf = self.resolved_index.and_then(|index| {
+            let is_expect = declaration
+                .and_then(|declaration| index.declaration_header(declaration))
+                .is_some_and(|header| header.flags.has(DeclarationFlags::EXPECT));
+            let source = index.source_fragments().compiled_leaf_source()?;
+            (!is_expect).then(|| StreamedModuleSymbols::for_file(index, source))
+        });
+        let mixed = if let Some(leaf) = &leaf {
+            let source = CompositeSource::new(vec![leaf, self.libraries]);
+            let project = |parent: Ty| {
+                parent
+                    .kotlin_class_internal()
+                    .and_then(|owner| leaf.expect_actual_alias(owner))
+                    .and_then(|alias| alias.apply(parent.type_args()))
+                    .unwrap_or(parent)
+            };
+            mixes_function_supertypes(parents.map(project), |applied| {
+                let mut parents = self.body_local_supertypes(applied);
+                parents.extend(crate::symbol_resolver::direct_supertypes(&source, applied));
+                parents.into_iter().map(project).collect()
+            })
+        } else {
+            mixes_function_supertypes(parents, |applied| {
+                crate::assignable::TypeOracle::direct_supertypes(self, applied)
+            })
+        };
+        if mixed {
             self.diags.error_named(
                 span,
                 crate::diag::names::MIXING_SUSPEND_AND_NON_SUSPEND_SUPERTYPES,
@@ -283,8 +317,8 @@ fn header_constructor_call_without_primary(file: &File, class: &ClassDecl) -> Op
 /// Whether the checked supertypes inherit both suspend and non-suspend function classifiers.
 /// Nominal parents and expanded type aliases contribute through the same hierarchy.
 fn mixes_function_supertypes(
-    oracle: &dyn crate::assignable::TypeOracle,
-    parents: impl Iterator<Item = crate::types::Ty>,
+    parents: impl Iterator<Item = Ty>,
+    direct_supertypes: impl Fn(Ty) -> Vec<Ty>,
 ) -> bool {
     use crate::libraries::function_classifiers::{classifier, supertype_classifier};
 
@@ -292,7 +326,10 @@ fn mixes_function_supertypes(
     for parent in parents {
         let root = supertype_classifier(parent.non_null());
         for (identity, _, _) in crate::assignable::applied_hierarchy_through(root, |_, applied| {
-            oracle.direct_supertypes(applied)
+            direct_supertypes(applied)
+                .into_iter()
+                .map(|parent| supertype_classifier(parent.non_null()))
+                .collect()
         }) {
             if let Some(function) = classifier(identity) {
                 kinds[usize::from(function.is_suspend())] = true;

@@ -40,6 +40,25 @@ pub struct AliasExpansion {
     pub expansion_spelling: crate::spelling::Spelled,
 }
 
+impl AliasExpansion {
+    /// Apply this selected declaration's template to the checked type arguments.
+    pub(crate) fn apply(&self, arguments: &[Ty]) -> Option<Ty> {
+        if self.formals.len() != arguments.len() {
+            return None;
+        }
+        let bindings = self
+            .formals
+            .iter()
+            .map(crate::types::TyParamName::from)
+            .zip(arguments.iter().copied())
+            .collect::<crate::types::TyParamBindings>();
+        Some(crate::types::ty_subst_alias_expansion(
+            self.expansion,
+            &bindings,
+        ))
+    }
+}
+
 /// A provider may normalize an ordinary platform declaration onto a common semantic classifier
 /// (for example a JVM class onto its Kotlin classifier). That is distinct from a source typealias:
 /// consumers use this tagged provenance instead of inferring alias-ness from differing declaration
