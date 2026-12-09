@@ -29,6 +29,17 @@ pub(crate) enum IntegerConstantOp {
 }
 
 impl IntegerConstant {
+    /// The signed value a leading sign gives an unsuffixed literal magnitude: `-` negates, `+`
+    /// keeps it, and no other operator folds. Kotlin treats the signed constant as the literal for
+    /// expected-type narrowing, so every site that does so reads it here.
+    pub(crate) fn signed_unary(operator: crate::ast::UnOp, magnitude: i64) -> Option<i128> {
+        match operator {
+            crate::ast::UnOp::Neg => Some(-i128::from(magnitude)),
+            crate::ast::UnOp::Plus => Some(i128::from(magnitude)),
+            crate::ast::UnOp::Not => None,
+        }
+    }
+
     pub(crate) fn is_unsigned(self) -> bool {
         matches!(self, Self::Unsigned(_))
     }

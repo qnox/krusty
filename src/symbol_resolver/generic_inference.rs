@@ -855,7 +855,7 @@ pub(crate) fn expected_result_equality_formals(
     expected: Ty,
     expected_bindings: &GSigBinds,
 ) -> crate::fx_hash::HashSet<crate::types::TyParamName> {
-    let Some(declared) = return_shape_at_expected_owner(source, signature.ret, expected) else {
+    let Some((declared, expected)) = matched_result_shapes(source, signature.ret, expected) else {
         return crate::fx_hash::HashSet::default();
     };
     signature
@@ -952,7 +952,7 @@ pub(crate) fn unprojected_expected_result_formals(
     expected: Ty,
     expected_bindings: &GSigBinds,
 ) -> crate::fx_hash::HashSet<crate::types::TyParamName> {
-    let Some(declared) = return_shape_at_expected_owner(source, signature.ret, expected) else {
+    let Some((declared, expected)) = matched_result_shapes(source, signature.ret, expected) else {
         return crate::fx_hash::HashSet::default();
     };
     signature
@@ -986,7 +986,7 @@ pub(crate) fn expected_constrained_result_formals(
     signature: &GenericSig,
     expected: Ty,
 ) -> crate::fx_hash::HashSet<crate::types::TyParamName> {
-    let Some(declared) = return_shape_at_expected_owner(source, signature.ret, expected) else {
+    let Some((declared, expected)) = matched_result_shapes(source, signature.ret, expected) else {
         return crate::fx_hash::HashSet::default();
     };
     signature
@@ -1578,6 +1578,9 @@ pub(crate) fn merge_inferred_ty_from_symbols(
 ) -> Ty {
     let current = current.projection_inner().unwrap_or(current);
     let actual = actual.projection_inner().unwrap_or(actual);
+    if current == actual {
+        return current;
+    }
     // Nullable-formal inference carries the caller's original nullable bound in
     // `DefinitelyNotNull`, while an ordinary/source `T & Any` uses the established compact
     // `TyParam(T, tightened_bound)` representation. They are the same DNN occurrence only when the
@@ -2327,17 +2330,10 @@ pub(crate) fn infer_generic_return_bindings_from_symbols(
     let expected = expected.written_face();
     // A Java collection expectation is mutability-flexible (`(Mutable)Map<K!, V!>!`): a declared
     // read-only result (`emptyMap(): Map<K, V>`) relates through the read-only face.
-    let (declared, expected) =
-        match return_shape_at_expected_owner(source, generic_sig.ret, expected) {
-            Some(declared) => (declared, expected),
-            None => {
-                let read_only = platform_flexible_upper_bound(Some(source), expected)?;
-                (
-                    return_shape_at_expected_owner(source, generic_sig.ret, read_only)?,
-                    read_only,
-                )
-            }
-        };
+    let (declared, expected) = matched_result_shapes(source, generic_sig.ret, expected)?;
+    if declared == generic_sig.ret {
+        return infer_generic_return_bindings_impl(Some(source), generic_sig, expected, admits);
+    }
     let mut projected = generic_sig.clone();
     projected.ret = declared;
     infer_generic_return_bindings_impl(Some(source), &projected, expected, admits)
@@ -2414,16 +2410,39 @@ fn platform_argument_shape(source: &dyn SymbolSource, shape: Ty, actual: Ty) -> 
     }
 }
 
-/// The provider-declared upper face of a platform type, preserving the platform nullability marker.
+/// The provider-declared upper face, preserving the type's original nullability and flexibility.
 fn platform_flexible_upper_bound(source: Option<&dyn SymbolSource>, ty: Ty) -> Option<Ty> {
-    let (Some(source), TyKind::PlatformNullable(lower)) = (source, ty.kind()) else {
-        return None;
+    let (lower, wrap): (Ty, fn(Ty) -> Ty) = match ty.kind() {
+        TyKind::Nullable(inner) => {
+            return platform_flexible_upper_bound(source, inner).map(Ty::nullable);
+        }
+        TyKind::PlatformNullable(lower) => (lower, Ty::platform_nullable),
+        TyKind::MutabilityFlexible(lower) => (lower, Ty::mutability_flexible),
+        _ => return None,
     };
     let upper = crate::assignable::TypeOracle::platform_flexible_upper_bound(
-        &crate::symbol_resolver::SourceOracle(source),
+        &crate::symbol_resolver::SourceOracle(source?),
         lower,
     );
-    (upper != lower).then(|| Ty::platform_nullable(upper))
+    (upper != lower).then(|| wrap(upper))
+}
+
+/// Pair the declared result with the face of the expectation it reaches. Binding and occurrence
+/// classification use the same pair so a real constraint from a Java collection's read-only
+/// face does not disappear when the selected call commits its result.
+fn matched_result_shapes(
+    source: &dyn SymbolSource,
+    declared: Ty,
+    expected: Ty,
+) -> Option<(Ty, Ty)> {
+    if let Some(declared) = return_shape_at_expected_owner(source, declared, expected) {
+        return Some((declared, expected));
+    }
+    let upper = platform_flexible_upper_bound(Some(source), expected)?;
+    Some((
+        return_shape_at_expected_owner(source, declared, upper)?,
+        upper,
+    ))
 }
 
 /// The declared return restated at the expected type's own constructor. `MutableReply<T>` used where
@@ -2478,7 +2497,7 @@ pub(crate) fn widen_invariant_expected_bindings(
     expected: Ty,
     mut admits: impl FnMut(Ty, Ty) -> bool,
 ) {
-    let Some(declared) = return_shape_at_expected_owner(source, signature.ret, expected) else {
+    let Some((declared, expected)) = matched_result_shapes(source, signature.ret, expected) else {
         return;
     };
     // Declaration order, not map order: a widening is accepted against the bindings the earlier

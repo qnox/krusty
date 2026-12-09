@@ -1121,7 +1121,10 @@ impl Emitter<'_> {
         stmts.iter().any(|&statement| {
             matches!(
                 self.ir.debug_local_provenance(statement),
-                Some(IrDebugLocalProvenance::FunctionFrameMarker)
+                Some(
+                    IrDebugLocalProvenance::FunctionFrameMarker
+                        | IrDebugLocalProvenance::AccessorFrameMarker { .. }
+                )
             )
         })
     }
@@ -1191,6 +1194,7 @@ impl Emitter<'_> {
             self.ir.debug_local_provenance(statement),
             Some(
                 IrDebugLocalProvenance::FunctionFrameMarker
+                    | IrDebugLocalProvenance::AccessorFrameMarker { .. }
                     | IrDebugLocalProvenance::DeadDefaultBranch
                     | IrDebugLocalProvenance::InlineValue {
                         role: IrInlineLocalRole::DefaultedValue,
@@ -1297,12 +1301,19 @@ impl Emitter<'_> {
                 self.ir.debug_local_provenance(statement),
                 Some(
                     IrDebugLocalProvenance::FunctionFrameMarker
+                        | IrDebugLocalProvenance::AccessorFrameMarker { .. }
                         | IrDebugLocalProvenance::LambdaFrameMarker { .. }
                 )
             )
         })?;
         let marker = self.ir.debug_local_provenance(stmts[marker_index]);
-        let binds_operands = marker == Some(IrDebugLocalProvenance::FunctionFrameMarker);
+        let binds_operands = matches!(
+            marker,
+            Some(
+                IrDebugLocalProvenance::FunctionFrameMarker
+                    | IrDebugLocalProvenance::AccessorFrameMarker { .. }
+            )
+        );
         let receiver_anchor = marker_index.checked_sub(1).filter(|&index| {
             let Some(IrDebugLocalProvenance::LambdaFrameMarker { implementation, .. }) = marker
             else {
@@ -2473,7 +2484,10 @@ impl StackFrameMarker {
                 Some(IrDebugLocalProvenance::LambdaFrameMarker { .. })
             ) | (
                 Self::Function,
-                Some(IrDebugLocalProvenance::FunctionFrameMarker)
+                Some(
+                    IrDebugLocalProvenance::FunctionFrameMarker
+                        | IrDebugLocalProvenance::AccessorFrameMarker { .. }
+                )
             )
         )
     }

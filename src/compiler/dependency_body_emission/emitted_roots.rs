@@ -232,6 +232,7 @@ pub(super) fn declarations(
         // A private member of a materialized class has no provider declaration; the member calling it
         // authenticates its class, and it is emitted as that member is.
         if let Some(class) = member_class
+            .clone()
             .filter(|_| {
                 platform
                     .external_callable_by_dependency(&identity)
@@ -632,6 +633,22 @@ pub(super) fn declarations(
                     .callables
                     .into_iter()
                     .map(|callee| (callee, member_class.clone())),
+            );
+        }
+        // An abstract member a materialized class dispatches to is a slot without a body, but its
+        // parameter defaults are emitted with the class, for the entry a call leaving them out
+        // goes through: the callables they call are reached as a body's are.
+        else if let (Some(class), true) = (
+            member_class.as_ref().filter(|class| class.emits_members()),
+            selected.kind() == ExternalCallableKind::Member
+                && bodies.function_has_body(&identity) == Some(false),
+        ) {
+            let emitted = crate::klib_lowering::emitted_body(bodies, &identity);
+            state.pending.extend(
+                emitted
+                    .callables
+                    .into_iter()
+                    .map(|callee| (callee, Some(class.clone()))),
             );
         }
         if !state

@@ -3,6 +3,7 @@
 use super::super::alias_projection::{star_projected_alias_type, AliasArguments};
 use super::super::source_type_resolution::bound_function_type_annotations;
 use super::*;
+use crate::fir::SignatureScope;
 
 impl ProductionSignatureSemantics<'_> {
     /// The classifier a call spelling constructs: `lexical` when a nearer rung bound it, else the
@@ -141,10 +142,7 @@ impl ProductionSignatureSemantics<'_> {
             self.record_type_spelling_projection(selected_site, resolved);
             return Some(resolved);
         }
-        // Arrow syntax is already a complete semantic function type. Its parser-internal `<fun>`
-        // spelling is not a classifier lookup key: rebinding it through the normalized FunctionN
-        // inventory erases receiver, context, and suspend shape. Resolve the components in the
-        // same lexical scope before considering aliases or classifiers.
+        // Arrow syntax is a function type; its `<fun>` spelling is not a FunctionN lookup key.
         if super::super::function_type_ref_shape(reference).is_some() {
             for component in reference
                 .fun_params
@@ -608,23 +606,25 @@ impl ProductionSignatureSemantics<'_> {
         Some(crate::types::ty_subst_alias_expansion(expansion, &bindings))
     }
 
-    /// Resolve a source type-alias lookup spelling to its declaration-owned expansion. This is a
-    /// scope operation, not semantic identity: callers immediately use the qualified alias record
-    /// and the expanded `Ty`, and neither value survives signature-graph evaluation.
+    /// Whether `reference` or a nested part names an alias whose expansion is already an error.
+    pub(super) fn diagnosed_alias(&self, scope: SignatureScope, reference: &TypeRef) -> bool {
+        super::super::signature_collection::reference_waits_for_alias(reference, &mut |name| {
+            self.signature_source_alias_expansion(scope, name)
+                .is_some_and(|(_, _, expansion)| expansion.mentions_error())
+        })
+    }
+
+    /// The alias expansion recorded for `spelling`, including a nested alias. Callers use the
+    /// record immediately; it does not survive signature-graph evaluation.
     pub(super) fn signature_source_alias_expansion(
         &self,
         scope: crate::fir::SignatureScope,
         spelling: &str,
     ) -> Option<(crate::types::TypeName, Vec<String>, Ty)> {
-        // The classifier and optional alias come from one scope-tower operation. Looking up alias
-        // declarations separately would let a lower star-imported alias attach itself to a winning
-        // same-package class whenever both normalize to the same target classifier.
-        self.with_resolver(scope, |resolver| {
-            resolver
-                .qualified_type_alias_expansion(spelling)
-                .map(|alias| (alias.identity, alias.formals, alias.expansion))
-        })
-        .ok()
+        self.qualified_type_scoped_classifier_binding(scope, spelling, true)
+            .0
+            .and_then(|path| path.selected.alias)
+            .map(|alias| (alias.identity, alias.formals, alias.expansion))
     }
 
     pub(super) fn qualified_classifier(

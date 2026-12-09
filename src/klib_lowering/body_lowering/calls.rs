@@ -67,6 +67,9 @@ impl BodyLowering<'_> {
             | KlibIrSignature::Accessor(_)
             | KlibIrSignature::FileLocal { .. }
             | KlibIrSignature::TypeParameter { .. } => {
+                if let Some(local) = self.local_functions.get(signature).cloned() {
+                    return self.local_function_call(&local, access, ty);
+                }
                 let linked = match self.object_members.get(signature) {
                     Some(member) => member.linked(),
                     None => self.linker.link_local_function(self.ir, signature)?,
@@ -406,21 +409,34 @@ impl BodyLowering<'_> {
 
     /// `operand!!`, lowered as checked FIR lowers the source assertion: the operand, checked for
     /// `null`, typed as its non-null type.
+    ///
+    /// The intrinsic is `CHECK_NOT_NULL<T0 : Any>(arg0: T0?): T0`: the call is typed by its type
+    /// argument, and its operand is an argument of `T0?`, converted as any call's argument is. A
+    /// compiler plugin may rewrite the operand after the type argument was inferred, as atomicfu
+    /// replaces a reference atomic's read with the `Any?` read of its field.
     fn not_null_assertion(&mut self, access: &KlibIrMemberAccess, ty: Ty) -> Lowered<ExprId> {
-        let (&[Some(operand)], 1) = (arguments(access).as_slice(), access.type_arguments.len())
-        else {
+        let (&[Some(operand)], &[Some(asserted)]) = (
+            arguments(access).as_slice(),
+            access.type_arguments.as_slice(),
+        ) else {
             return Err(mismatch(
                 "`CHECK_NOT_NULL` is called with another shape than its declaration's",
             ));
         };
-        let operand = self.expression(operand)?;
+        let asserted = self.semantic(asserted)?;
+        let operand = self.operand(operand, Ty::nullable(asserted))?;
+        if asserted != ty {
+            return Err(mismatch(
+                "`CHECK_NOT_NULL` is typed apart from its type argument",
+            ));
+        }
         // A type parameter whose bound admits null asserts to the intersection `T & Any`, which
         // keeps the parameter's identity; any other operand to its non-null type.
-        let asserted = self
+        let non_null = self
             .lowered_type(operand)
             .non_null()
             .marked_definitely_not_null();
-        if asserted != ty || ty.is_nullable() {
+        if non_null != ty || ty.is_nullable() {
             return Err(mismatch(
                 "`CHECK_NOT_NULL` is typed apart from its operand's non-null type",
             ));
@@ -883,7 +899,42 @@ impl BodyLowering<'_> {
         access: &KlibIrMemberAccess,
         ty: Ty,
     ) -> Lowered<ExprId> {
-        let linked = self.linker.link(self.ir, callee)?;
+        let mut linked = self.linker.link(self.ir, callee)?;
+        // An override inherits the defaults of the declaration it overrides: a call leaving one
+        // out takes the default entry of the declaration that declares it.
+        let leaves_undeclared = arguments(access)
+            .into_iter()
+            .skip(usize::from(linked.receiver.is_some()))
+            .enumerate()
+            .any(|(index, argument)| {
+                argument.is_none() && linked.parameter_defaults.get(index).copied() != Some(true)
+            });
+        if leaves_undeclared {
+            if let Some(supplier) = self.linker.defaults_supplier(callee)? {
+                let supplied = self.linker.link(self.ir, &supplier)?;
+                // The override keeps its own parameters and result; the supplier only provides
+                // the default entry the omitted arguments go through.
+                match (&mut linked.callee, &supplied.callee) {
+                    (
+                        Callee::External {
+                            default_provider, ..
+                        },
+                        Callee::External { target, .. },
+                    ) => {
+                        *default_provider = Some(*target);
+                        linked.parameter_defaults = supplied.parameter_defaults;
+                    }
+                    // A supplier the unit declares is a member of a class it materializes. Its
+                    // entry fills the defaults and dispatches through its slot, which the
+                    // override implements, as kotlinc's `$default` entry of that declaration does.
+                    (Callee::Local(_), &Callee::Local(provider)) => {
+                        linked.callee = Callee::Local(provider);
+                        linked.parameter_defaults = supplied.parameter_defaults;
+                    }
+                    _ => {}
+                }
+            }
+        }
         self.linked_call(linked, access, ty)
     }
 
@@ -1077,6 +1128,41 @@ impl BodyLowering<'_> {
                 .insert(call, classifier);
         }
         Ok(self.local_result(call, declared_ret, operands.ret))
+    }
+
+    /// A call of the local function `local`: the arguments the call passes, with the values the
+    /// function captures, read in this frame, among them where its lifted declaration takes them.
+    fn local_function_call(
+        &mut self,
+        local: &super::local_functions::LocalFunction,
+        access: &KlibIrMemberAccess,
+        ty: Ty,
+    ) -> Lowered<ExprId> {
+        if !access.type_arguments.is_empty() {
+            return Err(mismatch("a local function is called with type arguments"));
+        }
+        let mut operands = self.call_operands(
+            access,
+            ty,
+            CalleeShape {
+                receiver: None,
+                params: &local.params,
+                ret: local.ret,
+                context_count: local.context_count,
+                class_type_parameters: &[],
+                parameter_defaults: &[],
+                declaration: None,
+            },
+        )?;
+        let captures = self.local_function_captures(local)?;
+        let start = local.capture_start;
+        operands.args.splice(start..start, captures);
+        let call = self.ir.add_expr(IrExpr::Call {
+            callee: Box::new(Callee::Local(local.fun)),
+            dispatch_receiver: None,
+            args: operands.args,
+        });
+        Ok(self.local_result(call, Some(local.ret), operands.ret))
     }
 
     /// The value of a `call` of a function of this unit, whose declared result is `declared`, at
@@ -1831,7 +1917,7 @@ impl BodyLowering<'_> {
                 continue;
             }
             for (slot, (formal, &projected)) in formals.iter().zip(actuals).enumerate() {
-                let (TyKind::TyParam(name, bound), TyKind::OutProjection(read)) =
+                let (TyKind::TyParam(name, _), TyKind::OutProjection(read)) =
                     (formal.kind(), projected.kind())
                 else {
                     continue;
@@ -1884,8 +1970,7 @@ impl BodyLowering<'_> {
                     && !linked
                         .receiver
                         .is_some_and(|receiver| names(receiver, name))
-                    && !names(bound, name)
-                    && self.bounds_admit_capture(linked, name, &captured_upper_bounds);
+                    && self.bounds_admit_capture(linked, access, name, projected);
                 if !sole {
                     return Err(mismatch(
                         "a call captures a projection its other operands or bounds also constrain",
@@ -1900,16 +1985,37 @@ impl BodyLowering<'_> {
 impl BodyLowering<'_> {
     /// Whether the selected declaration's complete authenticated bound ledger, not only the
     /// first bound a type-parameter type carries, admits the captured type for its type parameter
-    /// `name`, a subtype of each of `captured`: every bound of `name` names no type parameter and
-    /// is a supertype of one of `captured`, and no bound of any other type parameter names
+    /// `name`, the capture of `projection`: every bound of `name`, read at the capture itself
+    /// (`T : Comparable<T>` reads `Comparable<CapturedType(out String)>`, `T : S` reads at `S`'s
+    /// serialized type argument) is a supertype of the capture, and no bound of any other type
+    /// parameter names
     /// `name`, since that peer would constrain the capture too. A selection with no complete
     /// ledger is no proof.
     fn bounds_admit_capture(
         &self,
         linked: &LinkedCallee,
+        access: &KlibIrMemberAccess,
         name: crate::types::TyParamName,
-        captured: &[Ty],
+        projection: Ty,
     ) -> bool {
+        let capture = Ty::captured(
+            crate::types::CaptureId(0),
+            projection,
+            Ty::nullable(Ty::obj("kotlin/Any")),
+        );
+        // A bound naming a peer formal reads at the peer's serialized type argument, as the
+        // producer inferred it (`reduce`'s `T : S`), and the captured formal at its capture.
+        let mut own = crate::fx_hash::HashMap::default();
+        for (parameter, argument) in linked.type_parameters.iter().zip(&access.type_arguments) {
+            let Some(argument) = argument else {
+                return false;
+            };
+            let Ok(value) = self.semantic(*argument) else {
+                return false;
+            };
+            own.insert(*parameter, value);
+        }
+        own.insert(name, capture);
         let Some(ledger) = linked
             .type_parameter_bounds
             .as_ref()
@@ -1926,11 +2032,11 @@ impl BodyLowering<'_> {
                     return bounds.iter().all(|&bound| !names(bound, name));
                 }
                 bounds.iter().all(|&bound| {
+                    let bound = crate::types::ty_subst(bound, &own);
                     !bound.mentions_ty_param()
-                        && captured.iter().any(|&upper| {
-                            self.linker
-                                .is_subtype(self.header.type_parameters(), upper, bound)
-                        })
+                        && self
+                            .linker
+                            .is_subtype(self.header.type_parameters(), capture, bound)
                 })
             })
     }

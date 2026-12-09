@@ -1,8 +1,9 @@
 //! Relative classfile order of constructor and static accessors.
 //!
 //! A companion's synthetic marker constructor splits its ordinary property/static accessors from
-//! companion-instance accessors. Other classes emit all static accessors together, while a hidden
-//! value-class primary can still place its marker constructor after them. kotlinc's accessor
+//! companion-instance accessors and initializer-only private call bridges. Other classes emit all static
+//! accessors together, while a hidden value-class primary can place its marker constructor after
+//! them. kotlinc's accessor
 //! lowering adds a serializable class's `access$get$childSerializers$cp` (a sealed class's
 //! `access$get$cachedSerializer$delegate$cp`) after that primary marker and before a secondary
 //! constructor's.
@@ -70,9 +71,9 @@ pub(super) fn emit(
             writer,
         );
     }
-    // A companion's marker constructor follows property/static accessors but precedes a
-    // companion-instance accessor. A class hiding a value-class primary places the marker after
-    // all of its static accessors.
+    // A companion's marker constructor follows property/static accessors and precedes
+    // companion-instance accessors and initializer-only private call bridges. A class hiding a value-class
+    // primary places the marker after all of its static accessors.
     if marker_accessor {
         let physical_parameters = class_ctor_jvm_tys(ir, class);
         let parameter_identities = crate::method_parameters::primary_constructor_identities(

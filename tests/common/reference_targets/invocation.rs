@@ -19,6 +19,15 @@ pub fn run_live(
     program: bool,
 ) -> Option<(Reference, PathBuf)> {
     let out = work.join("reference-out");
+    // `-libraries` among the arguments of a KLIB compiler names KLIBs it reads after the standard
+    // library; the compiler keeps only the last `-libraries` it is given, so they join its own.
+    let (extra_libraries, own_arguments) = match target {
+        CompilationTarget::Js | CompilationTarget::WasmJs | CompilationTarget::WasmWasi => {
+            split_libraries(args)
+        }
+        _ => (Vec::new(), args.to_vec()),
+    };
+    let args = own_arguments.as_slice();
     let mut command = match target {
         CompilationTarget::Jvm => {
             panic!("the JVM reference compiler runs through `reference_compiler_run`")
@@ -68,11 +77,20 @@ pub fn run_live(
             };
             let stdlib = krusty::toolchain::kotlin_stdlib_klib(target)
                 .expect("the exact target's Kotlin stdlib is provisioned");
+            let libraries = std::env::join_paths(
+                std::iter::once(stdlib.into_os_string()).chain(
+                    extra_libraries
+                        .iter()
+                        .flat_map(std::env::split_paths)
+                        .map(PathBuf::into_os_string),
+                ),
+            )
+            .expect("join the KLIB paths");
             let mut command = Command::new(bin.join(compiler));
             command
                 .args(flags)
                 .args(["-Xir-produce-klib-dir", "-libraries"])
-                .arg(stdlib)
+                .arg(libraries)
                 .arg("-ir-output-dir")
                 .arg(&out)
                 .args(["-ir-output-name", "reference"]);
@@ -102,4 +120,24 @@ pub fn run_live(
         },
         out,
     ))
+}
+
+/// The `-libraries` values among `args`, and the other arguments in order.
+fn split_libraries(args: &[String]) -> (Vec<String>, Vec<String>) {
+    let mut libraries = Vec::new();
+    let mut rest = Vec::with_capacity(args.len());
+    let mut arguments = args.iter();
+    while let Some(argument) = arguments.next() {
+        if argument == "-libraries" {
+            libraries.push(
+                arguments
+                    .next()
+                    .expect("`-libraries` names its KLIBs")
+                    .clone(),
+            );
+        } else {
+            rest.push(argument.clone());
+        }
+    }
+    (libraries, rest)
 }
