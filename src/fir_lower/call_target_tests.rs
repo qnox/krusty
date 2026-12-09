@@ -385,5 +385,5 @@ fn uncalled_override_retains_the_exact_cross_file_default_provider() {
     assert_eq!(provider.owner, Some(type_name("Base")));
     assert_eq!(&*provider.name, "value");
     assert_eq!(&*provider.default_parameters, &[0]);
-    assert!(ir.param_defaults(function).is_none());
+    assert!(ir.declared_param_defaults(function).is_none());
 }

@@ -313,6 +313,46 @@ class ValueChild : ValueBase() {
 }
 
 #[test]
+fn versioned_overrides_adapt_value_classes_to_inherited_generic_stubs() {
+    let parents = r#"package p
+open class Base<T> {
+    open fun roundTrip(value: T, suffix: String = "K"): T = value
+    open fun roundTripNullable(value: T?, suffix: String = "K"): T? = value
+}
+interface Token
+open class TokenBase<T : Token> {
+    open fun roundTrip(value: T, suffix: String = "K"): T = value
+}
+"#;
+    let children = r#"@file:OptIn(ExperimentalVersionOverloading::class)
+package p
+@JvmInline value class Count(val value: Int)
+@JvmInline value class Text(val value: String)
+@JvmInline value class WrappedToken(val value: Token) : Token
+class CountChild : Base<Count>() {
+    override fun roundTrip(value: Count, @IntroducedAt("1") suffix: String): Count = Count(value.value + suffix.length)
+}
+class TextChild : Base<Text>() {
+    override fun roundTrip(value: Text, @IntroducedAt("1") suffix: String): Text = Text(value.value + suffix)
+    override fun roundTripNullable(value: Text?, @IntroducedAt("1") suffix: String): Text? = value
+}
+class TokenChild : TokenBase<WrappedToken>() {
+    override fun roundTrip(value: WrappedToken, @IntroducedAt("1") suffix: String): WrappedToken = value
+}
+"#;
+    let classes = &["p/CountChild", "p/TextChild", "p/TokenChild"];
+    assert_source_set_classes_identical_on_2_5(
+        &[("GenericDefaults.kt", parents), ("Children.kt", children)],
+        classes,
+    );
+    assert_source_set_classes_with_dependency(
+        &[("Children.kt", children)],
+        Some(("GenericDefaults.kt", parents)),
+        classes,
+    );
+}
+
+#[test]
 fn an_erasure_bridge_copies_the_target_parameter_annotations() {
     let source = r#"package p
 @Target(AnnotationTarget.VALUE_PARAMETER)

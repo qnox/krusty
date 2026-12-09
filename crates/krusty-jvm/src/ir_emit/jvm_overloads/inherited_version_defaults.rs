@@ -6,7 +6,8 @@ use super::super::method_defaults::{default_stub_params, emit_omitted_default_pl
 use super::super::*;
 use super::{omitted_masks, FunctionOverloads};
 use crate::value_classes::{
-    module_member_carrier, module_member_default_stub_name, provider_default_stub_value_class_box,
+    boxed_value_class_carrier, module_member_carrier, module_member_default_stub_name,
+    provider_default_stub_value_class_box,
 };
 use krusty::fir::{CallableId, ResolvedFunctionOverrideTarget};
 use krusty::jvm::jvm_libraries::parse_method_desc;
@@ -17,7 +18,9 @@ pub(super) struct DefaultStub {
     name: String,
     descriptor: String,
     parameters: Vec<Ty>,
+    declared_parameters: Vec<Ty>,
     result: Ty,
+    declared_result: Ty,
     masks: usize,
     interface: bool,
 }
@@ -41,7 +44,13 @@ impl DefaultStub {
                     name: default.name.clone(),
                     descriptor: default.descriptor.clone(),
                     parameters,
+                    declared_parameters: callable
+                        .declared_params
+                        .as_deref()
+                        .unwrap_or(&callable.params)
+                        .to_vec(),
                     result,
+                    declared_result: callable.declared_ret.unwrap_or(callable.ret),
                     masks: default.mask_count,
                     interface: callable.owner_is_interface
                         && default.owner == callable.physical_owner,
@@ -144,7 +153,9 @@ impl DefaultStub {
             name: format!("{name}$default"),
             descriptor: method_descriptor(&parameters, result),
             parameters,
+            declared_parameters: declaration.parameters.clone(),
             result,
+            declared_result: declaration.result,
             masks,
             interface: interface && !holder,
         })
@@ -161,6 +172,7 @@ impl DefaultStub {
         let FunctionOverloads {
             ir, fid, params, ..
         } = *overloads;
+        let value_class_signature = ir.vc_declared_sigs.get(&fid);
         let receiver = self.parameters[0];
         code.aload(0);
         if let Some(receiver) = checkcast_internal(receiver) {
@@ -169,7 +181,22 @@ impl DefaultStub {
         for (index, (&real, &stub)) in params.iter().zip(&self.parameters[1..]).enumerate() {
             if let Some(position) = kept.iter().position(|&parameter| parameter == index) {
                 load(real, slots[position], code);
-                if let Some(value_class) =
+                let specialized = self
+                    .declared_parameters
+                    .get(index)
+                    .zip(value_class_signature.and_then(|signature| signature.1.get(index)));
+                if let Some((value_class, nullable)) =
+                    specialized.and_then(|(&provider, &value)| {
+                        if !provider.non_null().is_ty_param()
+                            && value.kotlin_class_internal() != stub.kotlin_class_internal()
+                        {
+                            return None;
+                        }
+                        specialized_value_class(ir, provider, value, real, stub)
+                    })
+                {
+                    emit_value_class_box_adapter(cw, code, value_class, real, nullable);
+                } else if let Some(value_class) =
                     crate::default_parameter_representation::scalar_stub_value_class(ir, real, stub)
                 {
                     emit_box_impl(ir, cw, &Ty::obj_name(value_class), code);
@@ -202,4 +229,48 @@ impl DefaultStub {
             result: self.result,
         }
     }
+
+    pub(super) fn adapt_result(
+        &self,
+        ir: &IrFile,
+        fid: u32,
+        result: Ty,
+        cw: &mut ClassWriter,
+        code: &mut CodeBuilder,
+    ) {
+        let value_class = if ir.suspend_funs.contains(&fid) {
+            None
+        } else {
+            ir.vc_declared_sigs.get(&fid).and_then(|signature| {
+                specialized_value_class(ir, self.declared_result, signature.2, result, self.result)
+            })
+        };
+        if let Some((value_class, nullable)) = value_class {
+            emit_value_class_unbox_adapter(cw, code, value_class, result, nullable);
+        } else if type_descriptor(self.result) != type_descriptor(result) {
+            adapt_inherited_result(cw, code, self.result, result);
+        }
+    }
+}
+
+/// A default stub can exchange the checked value-class box across a generic parameter or
+/// covariant result boundary while the wrapper itself carries the underlying value.
+fn specialized_value_class(
+    ir: &IrFile,
+    provider: Ty,
+    value: Ty,
+    real: Ty,
+    stub: Ty,
+) -> Option<(TypeName, bool)> {
+    let classifier = value.kotlin_class_internal()?;
+    if !stub.is_reference()
+        || (provider.kotlin_class_internal() == Some(classifier)
+            && stub.kotlin_class_internal() != Some(classifier))
+        || real.kotlin_class_internal() == Some(classifier)
+    {
+        return None;
+    }
+    let carrier = boxed_value_class_carrier(ir, classifier)?;
+    (type_descriptor(real) == type_descriptor(carrier))
+        .then_some((classifier, value.is_nullable() && real.is_reference()))
 }

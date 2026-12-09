@@ -9,7 +9,6 @@
 //! reference parameters, and forwards to the declaration's default-argument wrapper with a zero
 //! placeholder for each omitted parameter, the mask words and a null marker.
 
-use super::bridge_emission::adapt_inherited_result;
 use super::method_defaults::{
     default_stub_boxed_parameters, default_stub_params, emit_omitted_default_placeholder,
     emit_primitive_box_if_needed, static_default_stub_params, stub_parameter_type,
@@ -368,8 +367,8 @@ impl FunctionOverloads<'_> {
             code.suspend_marker(SuspendMarker::AfterSuspend as i32, cw);
             code.inline_call_marker(false);
         }
-        if inherited.is_some() && type_descriptor(call.result) != type_descriptor(ret) {
-            adapt_inherited_result(cw, &mut code, call.result, ret);
+        if let Some(stub) = inherited {
+            stub.adapt_result(ir, fid, ret, cw, &mut code);
         }
         emit_return(ret, &mut code);
         self.record_locals(kept, &kept_tys, &slots, &mut code);

@@ -327,8 +327,12 @@ pub(crate) fn overload_name(
         return ir.functions[function as usize].name.clone();
     }
     let (source_name, parameters, result) = &ir.vc_declared_sigs[&function];
+    let suspend = ir.suspend_funs.contains(&function);
+    // The continuation participates in the JVM wrapper, while `vc_mangle` adds its semantic
+    // mangling slot separately from the source parameters.
     let kept_parameters = kept
         .iter()
+        .filter(|&&index| !(suspend && index == parameters.len()))
         .map(|&index| parameters[index])
         .collect::<Vec<_>>();
     vc_mangle(
@@ -337,7 +341,7 @@ pub(crate) fn overload_name(
         result,
         ir,
         file_class,
-        ir.suspend_funs.contains(&function),
+        suspend,
     )
 }
 
