@@ -21,9 +21,17 @@ struct Published {
     scheme: Option<Box<str>>,
 }
 
+fn pre_2_4_fixture() -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/klib_compose/composable_pre24.klib")
+}
+
 fn published_in(name: &str) -> Published {
-    let libraries =
-        KlibLibraries::open(&[KlibLibraryInput::dependency(fixture())]).expect("the fixture opens");
+    published_from(&fixture(), name)
+}
+
+fn published_from(library: &Path, name: &str) -> Published {
+    let libraries = KlibLibraries::open(&[KlibLibraryInput::dependency(library.to_path_buf())])
+        .expect("the fixture opens");
     let symbols = libraries.symbols(SymbolNamespace::Package(type_name("fixture/compose")), name);
     let [function] = symbols.callables.functions() else {
         panic!("one {name}");
@@ -230,4 +238,41 @@ fn a_function_only_metadata_declares_keeps_its_own_signature() {
         .ok()
         .expect("no IR function of that name is left to be its compiled entry");
     assert!(entries[0].is_none());
+}
+
+/// Compiled by Kotlin 2.3.20 and its Compose plugin against Compose runtime 1.9.0, which serialize
+/// an annotation's arguments split by receiver and value, where Kotlin 2.4 writes one flat list.
+#[test]
+fn a_pre_2_4_library_publishes_the_same_pairing_and_applier_scheme() {
+    let library = pre_2_4_fixture();
+    assert_eq!(
+        &*published_from(&library, "Plain").synthetic,
+        &[composer(), Ty::Int]
+    );
+    assert_eq!(
+        published_from(&library, "Targeted").scheme.as_deref(),
+        Some("[x]")
+    );
+    assert_eq!(
+        published_from(&library, "Host").scheme.as_deref(),
+        Some("[0[0]]")
+    );
+    assert_eq!(published_from(&library, "Plain").scheme, None);
+    let trees = read_declaration_trees(&KlibArchive::open(&library).expect("open"))
+        .expect("the fixture's IR decodes");
+    let KlibDeclarationSignature::Public(signature) =
+        published_from(&library, "Targeted").signature
+    else {
+        panic!("a public signature");
+    };
+    let (_, function) = trees
+        .function(&KlibIrSignature::Public(signature))
+        .expect("the IR declares Targeted");
+    assert!(
+        function.base.annotations.iter().any(|annotation| matches!(
+            annotation.access.arguments,
+            crate::metadata::klib_ir::tree::KlibIrArguments::Split { .. }
+        )),
+        "the fixture uses the split argument layout"
+    );
 }
