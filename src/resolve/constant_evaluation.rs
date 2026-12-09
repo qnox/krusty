@@ -111,6 +111,7 @@ pub(crate) struct CheckedConstantExpression<'a> {
     pub file: &'a File,
     pub expression_types: &'a [Ty],
     pub resolved_constants: &'a HashMap<ExprId, LibraryConst>,
+    pub resolved_constant_receivers: &'a HashMap<ExprId, ExprId>,
     pub resolved_calls: &'a HashMap<ExprId, ResolvedCall>,
     pub resolved_operator_calls: &'a HashMap<(ExprId, SyntheticOperatorCall), ResolvedCall>,
     pub resolved_enum_entries: &'a HashMap<ExprId, ResolvedEnumEntry>,
@@ -207,6 +208,7 @@ impl super::Checker<'_> {
             file: self.file,
             expression_types: &self.expr_types,
             resolved_constants: &self.resolved_constants,
+            resolved_constant_receivers: &self.resolved_constant_receivers,
             resolved_calls: &self.resolved_calls,
             resolved_operator_calls: &self.resolved_operator_calls,
             resolved_enum_entries: &self.resolved_enum_entries,
@@ -323,6 +325,11 @@ impl<'a> Evaluator<'a> {
 
     fn evaluate_node(&self, expression: ExprId, requested: Option<Ty>) -> Option<LibraryConst> {
         let ty = self.expression_ty(expression, requested)?;
+        // A value-qualified read still evaluates its receiver at runtime even when the value
+        // read from the selected declaration can be folded.
+        if let Some(&receiver) = self.context.resolved_constant_receivers.get(&expression) {
+            return self.reject(receiver, ConstantFailureKind::NonConstant);
+        }
         if let Some(constant) = self.context.resolved_constants.get(&expression) {
             return retype_constant(constant.clone(), ty);
         }
