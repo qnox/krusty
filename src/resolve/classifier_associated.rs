@@ -366,13 +366,13 @@ impl Checker<'_> {
             candidates,
             self,
         );
-        if !reported {
+        if reported.is_none() {
             self.diags.error(
                 self.call_callee_name_span(call),
                 INAPPLICABLE_OVERLOAD_PREFIX.to_string(),
             );
         }
-        Some(Ty::Error)
+        Some(reported.unwrap_or(Ty::Error))
     }
 
     /// The associated rung of `classifier`'s static scope for an unqualified call: the selected

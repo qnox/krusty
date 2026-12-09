@@ -7634,23 +7634,25 @@ impl<'a> Checker<'a> {
                             }
                             None => {}
                         }
-                        if call_diagnostics::report_inapplicable_callable_candidates(
-                            InapplicableTopLevelCall {
-                                call,
-                                name: &name,
-                                args,
-                                argument_names: arg_names.as_deref(),
-                                trailing_lambda: self
-                                    .file
-                                    .call_has_trailing_lambda
-                                    .contains(&call.0),
-                                mapping_error_reported: false,
-                                explicit_type_args: targs.clone(),
-                            },
-                            candidates,
-                            self,
-                        ) {
-                            return Ty::Error;
+                        if let Some(result) =
+                            call_diagnostics::report_inapplicable_callable_candidates(
+                                InapplicableTopLevelCall {
+                                    call,
+                                    name: &name,
+                                    args,
+                                    argument_names: arg_names.as_deref(),
+                                    trailing_lambda: self
+                                        .file
+                                        .call_has_trailing_lambda
+                                        .contains(&call.0),
+                                    mapping_error_reported: false,
+                                    explicit_type_args: targs.clone(),
+                                },
+                                candidates,
+                                self,
+                            )
+                        {
+                            return result;
                         }
                     }
                 }
@@ -12836,7 +12838,7 @@ impl<'a> Checker<'a> {
                     || !candidates.is_empty()
                     || !local_overloads.is_empty();
                 let explicit_type_args = self.resolved_explicit_type_args(scope, call);
-                if call_diagnostics::report_inapplicable_callable_candidates(
+                if let Some(result) = call_diagnostics::report_inapplicable_callable_candidates(
                     InapplicableTopLevelCall {
                         call,
                         name: &fname,
@@ -12849,7 +12851,7 @@ impl<'a> Checker<'a> {
                     candidates,
                     self,
                 ) {
-                    return Ty::Error;
+                    return result;
                 }
                 if retained_receiver_call_rejections
                     .as_ref()

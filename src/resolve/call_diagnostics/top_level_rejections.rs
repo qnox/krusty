@@ -6,7 +6,7 @@ pub(in crate::resolve) fn report_inapplicable_callable_candidates(
     site: InapplicableTopLevelCall<'_>,
     candidates: Vec<crate::libraries::FunctionInfo>,
     checker: &mut Checker<'_>,
-) -> bool {
+) -> Option<Ty> {
     let InapplicableTopLevelCall {
         call,
         name,
@@ -19,7 +19,7 @@ pub(in crate::resolve) fn report_inapplicable_callable_candidates(
     // An argument that is already an error explains a candidate that does not apply. It does
     // not explain a callee that names nothing: that is still an unresolved reference.
     if checker.call_has_error_argument(args) && !candidates.is_empty() {
-        return true;
+        return Some(Ty::Error);
     }
     let inaccessible_private = candidates
         .iter()
@@ -33,7 +33,7 @@ pub(in crate::resolve) fn report_inapplicable_callable_candidates(
             checker.call_callee_name_span(call),
             format!("cannot access '{name}': it is private in its file"),
         );
-        return true;
+        return Some(Ty::Error);
     }
     let candidates = most_applicable_rejections(candidates, args, argument_names, trailing_lambda);
     crate::trace_compiler!(
@@ -64,7 +64,7 @@ pub(in crate::resolve) fn report_inapplicable_callable_candidates(
             trailing_lambda,
             explicit_type_args.len(),
         ) {
-            return true;
+            return Some(Ty::Error);
         }
         if checker.report_rejected_explicit_type_argument_bounds(
             call,
@@ -72,7 +72,7 @@ pub(in crate::resolve) fn report_inapplicable_callable_candidates(
             !args.is_empty(),
             &explicit_type_args,
         ) {
-            return true;
+            return Some(Ty::Error);
         }
         let mut generic_binding = None;
         let mut argument_contradiction = None;
@@ -151,7 +151,7 @@ pub(in crate::resolve) fn report_inapplicable_callable_candidates(
                                 crate::types::type_parameter_source_name(formal),
                             ),
                         );
-                        return true;
+                        return Some(Ty::Error);
                     }
                     if bindings.contains_key(formal.as_str()) {
                         continue;
@@ -193,7 +193,7 @@ pub(in crate::resolve) fn report_inapplicable_callable_candidates(
                     },
                     error,
                 );
-                return true;
+                return Some(Ty::Error);
             }
             Ok(_) => {
                 let before = checker.diags.diags.len();
@@ -211,7 +211,7 @@ pub(in crate::resolve) fn report_inapplicable_callable_candidates(
                             contradictions: argument_contradiction.take(),
                         },
                     ) {
-                        return true;
+                        return Some(Ty::Error);
                     }
                 }
                 for (source, &parameter) in argument_parameters.iter().flatten().enumerate() {
@@ -286,14 +286,24 @@ pub(in crate::resolve) fn report_inapplicable_callable_candidates(
                                 checker.expr_types[argument.0 as usize],
                             )
                         });
-                return checker.diags.diags.len() != before || sam_arity_explains;
+                let reported = checker.diags.diags.len() != before || sam_arity_explains;
+                // kotlinc keeps the lone rejected declaration's result type, so the call still
+                // meets its expected type (`val x: Int = f(rejected)` reports both).
+                return reported.then(|| {
+                    if candidate.generic_sig.is_some() || candidate.callable.ret.mentions_pending()
+                    {
+                        Ty::Error
+                    } else {
+                        candidate.callable.ret
+                    }
+                });
             }
             Err(_) => {}
         }
-        return false;
+        return None;
     }
     if candidates.is_empty() {
-        return false;
+        return None;
     }
     let mut seen_keys = crate::fx_hash::HashSet::default();
     let legacy_symbols = checker.module.legacy_symbols();
@@ -436,7 +446,7 @@ pub(in crate::resolve) fn report_inapplicable_callable_candidates(
         }
     }
     if displays.is_empty() {
-        return reported_mapping_error;
+        return reported_mapping_error.then_some(Ty::Error);
     }
     if let Some(message) = explicit_bound_lambda_rejection(
         checker,
@@ -450,7 +460,7 @@ pub(in crate::resolve) fn report_inapplicable_callable_candidates(
         checker
             .diags
             .error(checker.call_callee_name_span(call), message);
-        return true;
+        return Some(Ty::Error);
     }
     displays.sort_unstable();
     let mut message = String::with_capacity(prefix.len() + display_bytes);
@@ -462,7 +472,7 @@ pub(in crate::resolve) fn report_inapplicable_callable_candidates(
     checker
         .diags
         .error(checker.call_callee_name_span(call), message);
-    true
+    Some(Ty::Error)
 }
 
 /// A call whose selection lacks a context argument while several rejected candidates map its
