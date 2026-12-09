@@ -400,6 +400,17 @@ quirks! {
         kind: Output,
         platforms: [Jvm],
     }
+    /// The JVM backend of kotlinc 2.4 cannot lower a callable reference that binds more than one
+    /// value into its carrier: two or more context arguments, or a bound receiver together with a
+    /// context argument. `FunctionReferenceLowering` and `PropertyReferenceLowering` fail with an
+    /// internal error, and a single context compiles. From 2.5 the carrier records bound contexts
+    /// in an array.
+    JvmContextualReferenceBindingSeveralValuesCrashes {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Defect,
+        platforms: [Jvm],
+    }
     /// A JVM function reference constructor calls its bound receiver `receiver0` through 2.4.
     /// From 2.5 kotlinc names that parameter `receiver`.
     BoundFunctionReferenceNumbersReceiver {
