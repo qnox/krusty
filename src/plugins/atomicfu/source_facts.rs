@@ -490,7 +490,19 @@ fn handler_function(
     if !value.is_numeric() && !REFERENCE_OPERATIONS.contains(&(name, arguments)) {
         return None;
     }
-    let (function, params, ret) = updater_function(name, arguments, value.updater_operand())?;
+    let operand = value.updater_operand();
+    let (function, params, mut ret) = updater_function(name, arguments, operand)?;
+    if value.is_reference() && ret == operand {
+        // A reference handler's class declares the value it returns as its own type variable
+        // (`AtomicReferenceFieldUpdater<T, V>` and `AtomicReference<V>` return `V`,
+        // `AtomicReferenceArray<E>` returns `E`); its parameters are the erased `Any!`.
+        let variable = if handler == ExtensionHandler::Array {
+            "E"
+        } else {
+            "V"
+        };
+        ret = Ty::platform_nullable(Ty::ty_param(variable, Ty::nullable(Ty::obj("kotlin/Any"))));
+    }
     let selector = handler.selector().map(|(_, ty)| ty);
     Some(RuntimeFunction {
         declaration: RuntimeDeclaration::Member(handler.class(value)),
