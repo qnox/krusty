@@ -492,6 +492,8 @@ pub struct TypeAliasDecl {
     pub declaration_span: Span,
     /// Declared visibility. A nested alias records it in `@Metadata`; a local alias does not.
     pub visibility: Visibility,
+    /// Whether this alias explicitly wrote the `actual` modifier.
+    pub is_actual: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -1661,10 +1663,6 @@ pub struct File {
     /// An `actual` is otherwise inert; this records it so an `actual` with no `expect` to actualize
     /// can be rejected, which is an error in Kotlin.
     pub actual_decls: Vec<DeclId>,
-    /// Indices into [`Self::type_alias_decls`] for aliases carrying `actual`. A `typealias` is not
-    /// a `Decl`, so it cannot ride [`Self::actual_decls`] — and `actual typealias S = String` is
-    /// exactly how an `expect class` is actualized, so it must be covered.
-    pub actual_type_aliases: Vec<usize>,
     /// Every `expect` or `actual` MODIFIER keyword this file writes, with its own span — members
     /// included, since the two are legal only in a multiplatform project and the diagnostic points
     /// at the keyword rather than at the declaration it precedes.

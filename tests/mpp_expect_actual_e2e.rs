@@ -112,6 +112,49 @@ actual typealias InvariantAlias<T> = Invariant<T>
     );
 }
 
+#[test]
+fn nested_actual_typealias_checks_the_same_target_variance_as_a_top_level_alias() {
+    // This test checks the target variance independently of pairing a nested actual alias.
+    let source = r#"@file:Suppress("ACTUAL_WITHOUT_EXPECT")
+class Covariant<out T>
+class Invariant<T>
+class Outer {
+    typealias Ordinary<T> = Covariant<T>
+    actual typealias CovariantAlias<T> = Covariant<T>
+    actual typealias InvariantAlias<T> = Invariant<T>
+}
+"#;
+    let flags = [
+        "-Xmulti-platform",
+        "-XXLanguage:+MultiPlatformProjects",
+        "-XXLanguage:+NestedTypeAliases",
+        "-Xrender-internal-diagnostic-names",
+    ]
+    .map(str::to_owned);
+    let diagnostics = common::compiler_diagnostics_with_shared_args(
+        &[("NestedActualTypeAliases.kt", source)],
+        &[common::stdlib_jar()],
+        &flags,
+    );
+    let expected = vec![common::CompilerError {
+        file: "NestedActualTypeAliases.kt".to_owned(),
+        line: 6,
+        column: 5,
+        message: "[ACTUAL_TYPE_ALIAS_TO_CLASS_WITH_DECLARATION_SITE_VARIANCE] Aliased class cannot have type parameters with declaration-site variance.".to_owned(),
+    }];
+    assert_eq!(
+        common::compiler_errors(&diagnostics.reference_stderr),
+        expected
+    );
+    assert_eq!(
+        common::compiler_errors(&format!(
+            "{}{}",
+            diagnostics.krusty_stderr, diagnostics.krusty_stdout
+        )),
+        expected,
+    );
+}
+
 /// Overloaded expect funs match by arity.
 #[test]
 fn expect_overloads_match_by_arity() {

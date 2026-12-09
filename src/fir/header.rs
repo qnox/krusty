@@ -1328,7 +1328,7 @@ fn extract_file_stub_inventory(
                 initialization_order: None,
                 kind: DeclarationKind::TypeAlias,
                 visibility: alias.visibility,
-                flags: DeclarationFlags::default(),
+                flags: DeclarationFlags::default().with(DeclarationFlags::ACTUAL, alias.is_actual),
             });
         }
         for (entry_index, entry) in class.enum_entries.iter().enumerate() {
@@ -1588,10 +1588,7 @@ fn extract_file_stub_inventory(
             visibility: alias.visibility,
             // `actual typealias S = String` is how an `expect class` is actualized, so the alias
             // carries the same flag every other implementation does.
-            flags: DeclarationFlags::default().with(
-                DeclarationFlags::ACTUAL,
-                file.actual_type_aliases.contains(&index),
-            ),
+            flags: DeclarationFlags::default().with(DeclarationFlags::ACTUAL, alias.is_actual),
         });
     }
     let mut body_local = stubs

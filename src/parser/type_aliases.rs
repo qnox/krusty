@@ -23,11 +23,13 @@ impl Parser<'_> {
         self.expect(TokenKind::Eq, "'='");
         let target = self.parse_type();
         let end = self.t[self.i.saturating_sub(1)].span;
-        let declaration_start = self
-            .file
-            .declaration_prefixes
-            .at(start.lo)
-            .map_or(start.lo, |prefix| prefix.declaration_start);
+        let prefix = self.file.declaration_prefixes.at(start.lo);
+        let declaration_start = prefix.map_or(start.lo, |prefix| prefix.declaration_start);
+        let is_actual = prefix.is_some_and(|prefix| {
+            prefix
+                .modifiers
+                .contains(crate::ast::ModifierKeyword::Actual)
+        });
         crate::ast::TypeAliasDecl {
             name,
             annotations,
@@ -39,6 +41,7 @@ impl Parser<'_> {
             name_span,
             declaration_span: Span::new(declaration_start, end.hi),
             visibility,
+            is_actual,
         }
     }
 }

@@ -1213,11 +1213,6 @@ impl<'a> Parser<'a> {
                             .type_aliases
                             .push((declaration.name.clone(), declaration.target.name.clone()));
                     }
-                    if is_actual {
-                        self.file
-                            .actual_type_aliases
-                            .push(self.file.type_alias_decls.len());
-                    }
                     self.file.type_alias_decls.push(declaration.clone());
                     // The alias's declared visibility survives into `@Metadata`, including aliases
                     // whose target is a function type and therefore has no legacy classifier edge.

@@ -576,10 +576,12 @@ pub(super) fn collect(
                 target,
             });
         }
-        for &alias in &file.actual_type_aliases {
-            let Some(declaration) = file.type_alias_decls.get(alias) else {
-                continue;
-            };
+        for (alias, declaration) in file
+            .type_alias_decls
+            .iter()
+            .enumerate()
+            .filter(|(_, declaration)| declaration.is_actual)
+        {
             unmatched.push(UnmatchedActual {
                 file: index as u32,
                 name: declaration.name_span,

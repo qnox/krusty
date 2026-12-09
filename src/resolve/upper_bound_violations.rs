@@ -102,52 +102,7 @@ pub(crate) fn check_finalized_top_level_type_alias_bounds(
         );
         checker.push_file_policies(index.file_lexical_policies(source));
         for (syntax, header) in declarations {
-            let depth = checker.push_declaration_policies(
-                &CheckerScope::root(),
-                &syntax.annotations,
-                &syntax.annotation_args,
-            );
-            let directly_names_target = header.expansion_spelling.alias.is_none();
-            if directly_names_target
-                && !header.expansion.get().mentions_error()
-                && index
-                    .declaration_header(header.declaration)
-                    .is_some_and(|declaration| {
-                        declaration.flags.has(crate::fir::DeclarationFlags::ACTUAL)
-                    })
-                && checker
-                    .resolver()
-                    .classifier(header.target)
-                    .is_some_and(|target| {
-                        target
-                            .type_param_variances()
-                            .iter()
-                            .any(|variance| *variance != crate::types::TypeVariance::Invariant)
-                    })
-            {
-                checker.diags.error_named(
-                    syntax.declaration_span,
-                    crate::diag::names::ACTUAL_TYPE_ALIAS_TO_CLASS_WITH_DECLARATION_SITE_VARIANCE,
-                    "Aliased class cannot have type parameters with declaration-site variance.",
-                );
-            }
-            checker.check_type_alias_annotation_target(
-                syntax,
-                header.expansion.get(),
-                directly_names_target,
-            );
-            checker.check_type_alias_exposure(
-                header.declaration_name.as_ref(),
-                syntax.visibility,
-                syntax.name_span,
-                header.expansion.get(),
-            );
-            checker.check_type_alias_declaration_bounds(
-                &syntax.target,
-                header.expansion.get(),
-                &header.expansion_spelling,
-            );
-            checker.active_lexical_policies.truncate(depth);
+            checker.check_finalized_type_alias(&CheckerScope::root(), syntax, header);
         }
     }
 }
@@ -754,26 +709,55 @@ impl<'a> Checker<'a> {
             })
             .collect::<Vec<_>>();
         for (syntax, header) in aliases {
-            let depth =
-                self.push_declaration_policies(scope, &syntax.annotations, &syntax.annotation_args);
-            self.check_type_alias_annotation_target(
-                &syntax,
-                header.expansion.get(),
-                header.expansion_spelling.alias.is_none(),
-            );
-            self.check_type_alias_exposure(
-                header.declaration_name.as_ref(),
-                syntax.visibility,
-                syntax.name_span,
-                header.expansion.get(),
-            );
-            self.check_type_alias_declaration_bounds(
-                &syntax.target,
-                header.expansion.get(),
-                &header.expansion_spelling,
-            );
-            self.active_lexical_policies.truncate(depth);
+            self.check_finalized_type_alias(scope, &syntax, &header);
         }
+    }
+
+    fn check_finalized_type_alias(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        syntax: &crate::ast::TypeAliasDecl,
+        header: &crate::fir::ResolvedTypeAliasHeader,
+    ) {
+        let depth =
+            self.push_declaration_policies(scope, &syntax.annotations, &syntax.annotation_args);
+        let directly_names_target = header.expansion_spelling.alias.is_none();
+        if directly_names_target
+            && !header.expansion.get().mentions_error()
+            && syntax.is_actual
+            && self
+                .resolver()
+                .classifier(header.target)
+                .is_some_and(|target| {
+                    target
+                        .type_param_variances()
+                        .iter()
+                        .any(|variance| *variance != crate::types::TypeVariance::Invariant)
+                })
+        {
+            self.diags.error_named(
+                syntax.declaration_span,
+                crate::diag::names::ACTUAL_TYPE_ALIAS_TO_CLASS_WITH_DECLARATION_SITE_VARIANCE,
+                "Aliased class cannot have type parameters with declaration-site variance.",
+            );
+        }
+        self.check_type_alias_annotation_target(
+            syntax,
+            header.expansion.get(),
+            directly_names_target,
+        );
+        self.check_type_alias_exposure(
+            header.declaration_name.as_ref(),
+            syntax.visibility,
+            syntax.name_span,
+            header.expansion.get(),
+        );
+        self.check_type_alias_declaration_bounds(
+            &syntax.target,
+            header.expansion.get(),
+            &header.expansion_spelling,
+        );
+        self.active_lexical_policies.truncate(depth);
     }
 
     /// Check the supertypes of `class`, which Pass 1 finalized in the header of `declaration`.
