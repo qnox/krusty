@@ -15,6 +15,7 @@ use super::method_defaults::{
 };
 use super::*;
 use crate::method_parameters::OwnerConstructorPrefix;
+use krusty::jvm::bytecode_passes::coroutines::markers::SuspendMarker;
 use krusty::jvm::classfile::{
     ACC_BRIDGE, ACC_FINAL, ACC_STRICT, ACC_SYNCHRONIZED, ACC_SYNTHETIC, ACC_VARARGS,
 };
@@ -197,7 +198,7 @@ pub(super) fn emit_function_overloads(
                 .map(|parameter| defaults.get(parameter).is_some_and(Option::is_some))
                 .collect::<Vec<_>>();
             for kept in kept_parameters(&has_default) {
-                overloads.emit(&kept, annotations, None, None, cw);
+                overloads.emit(&kept, annotations, None, false, None, cw);
             }
         }
         version_wrappers::emit(&overloads, &versions, defaults, None, cw);
@@ -230,6 +231,13 @@ struct FunctionOverloads<'a> {
     env: &'a EmitEnv<'a>,
 }
 
+/// A default stub whose call arguments have already been loaded.
+struct DefaultStubCall {
+    method: u16,
+    argument_words: i32,
+    result: Ty,
+}
+
 impl FunctionOverloads<'_> {
     /// The overload keeping `kept`, which carries `annotations`.
     fn emit(
@@ -237,6 +245,7 @@ impl FunctionOverloads<'_> {
         kept: &[usize],
         annotations: &krusty::ir::DeclarationAnnotations,
         inherited: Option<&inherited_version_defaults::DefaultStub>,
+        wrap_continuation: bool,
         version_defaults: Option<&[Option<ExprId>]>,
         cw: &mut ClassWriter,
     ) {
@@ -339,11 +348,32 @@ impl FunctionOverloads<'_> {
         let copied_inline = version_defaults.is_some_and(|defaults| {
             version_wrappers::emit_short_inline_body(self, name, kept, defaults, ret, cw, &mut code)
         });
+        let completion_slot = (!copied_inline && wrap_continuation).then(|| {
+            debug_assert_eq!(kept.last().copied(), params.len().checked_sub(1));
+            code.inline_call_marker(true);
+            *slots
+                .last()
+                .expect("a suspend overload keeps its continuation")
+        });
         if !copied_inline {
+            let call = match inherited {
+                Some(stub) => stub.prepare_call(self, kept, &slots, cw, &mut code),
+                None => self.prepare_own_default_call(kept, &slots, ret, cw, &mut code),
+            };
+            if wrap_continuation {
+                code.suspend_marker(SuspendMarker::BeforeSuspend as i32, cw);
+            }
+            code.invokestatic(
+                call.method,
+                call.argument_words,
+                physical_call_result_words(call.result),
+            );
+            if wrap_continuation {
+                code.suspend_marker(SuspendMarker::AfterSuspend as i32, cw);
+                code.inline_call_marker(false);
+            }
             if let Some(stub) = inherited {
-                stub.emit(self, kept, &slots, ret, cw, &mut code);
-            } else {
-                self.emit_own_default_call(kept, &slots, ret, cw, &mut code);
+                stub.adapt_result(ir, fid, ret, cw, &mut code);
             }
             emit_return(ret, &mut code);
         }
@@ -355,6 +385,9 @@ impl FunctionOverloads<'_> {
         if copied_inline {
             cw.set_method_lines(name, &descriptor, &[]);
             cw.omit_method_lines(name, &descriptor);
+        }
+        if let Some(completion_slot) = completion_slot {
+            cw.request_tail_call_transform(name, &descriptor, completion_slot);
         }
         cw.set_method_parameters(name, &descriptor, &method_parameters);
         if nullability_annotated
@@ -373,14 +406,14 @@ impl FunctionOverloads<'_> {
         function_annotations::emit_declared(cw, annotations, name, &descriptor);
     }
 
-    fn emit_own_default_call(
+    fn prepare_own_default_call(
         &self,
         kept: &[usize],
         slots: &[u16],
         ret: Ty,
         cw: &mut ClassWriter,
         code: &mut CodeBuilder,
-    ) {
+    ) -> DefaultStubCall {
         let Self {
             ir,
             fid,
@@ -432,12 +465,16 @@ impl FunctionOverloads<'_> {
             .iter()
             .map(|ty| i32::from(slot_words(*ty)))
             .sum();
-        let stub = cw.methodref(
+        let method = cw.methodref(
             owner,
             &format!("{}$default", f.name),
             &method_descriptor(&stub_parameters, jvm_declared_ty(&f.ret)),
         );
-        code.invokestatic(stub, argument_words, physical_call_result_words(ret));
+        DefaultStubCall {
+            method,
+            argument_words,
+            result: ret,
+        }
     }
 
     /// `Intrinsics.checkNotNullParameter` for each kept parameter the declaration guards.

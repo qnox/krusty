@@ -104,12 +104,15 @@ pub(super) fn emit(
     cw: &mut ClassWriter,
 ) {
     let spelled = versions.iter().map(Option::as_deref).collect::<Vec<_>>();
+    let wrap_continuation = overloads.ir.wraps_tail_call_continuations
+        && overloads.ir.suspend_funs.contains(&overloads.fid);
     for VersionOverload { version, kept } in plan(&spelled) {
         let annotations = wrapper_annotations(overloads.annotations, version.as_deref());
         overloads.emit(
             &kept,
             &annotations,
             inherited,
+            wrap_continuation,
             inherited.is_none().then_some(defaults),
             cw,
         );
