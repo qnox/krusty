@@ -16,6 +16,8 @@ use std::path::{Path, PathBuf};
 
 use krusty_download as maven_download;
 
+pub mod native_sysroot;
+
 /// Locate the kotlin-stdlib jar from the dist or standard local caches, mirroring how a drop-in
 /// `kotlinc` user supplies it via `-classpath`. Each source names the exact reference release's
 /// artifact, and downloads are published atomically, so the jar is selected without reading it:
@@ -633,6 +635,20 @@ impl MavenFile<'_> {
     }
 }
 
+/// krusty's dependency cache: `KRUSTY_DEPS_CACHE`, else `~/.cache/krusty-deps`.
+fn deps_cache() -> Result<PathBuf, String> {
+    std::env::var("KRUSTY_DEPS_CACHE")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var("HOME")
+                .ok()
+                .map(|h| PathBuf::from(h).join(".cache/krusty-deps"))
+        })
+        .ok_or_else(|| "neither KRUSTY_DEPS_CACHE nor HOME is set".to_string())
+}
+
 fn fetch_repository_file(
     repository: &str,
     group: &str,
@@ -655,16 +671,7 @@ fn fetch_repository_file(
     if extension.is_empty() || !file_part_is_valid(extension) {
         return Err(format!("{extension:?} is not a file extension"));
     }
-    let cache = std::env::var("KRUSTY_DEPS_CACHE")
-        .ok()
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var("HOME")
-                .ok()
-                .map(|h| PathBuf::from(h).join(".cache/krusty-deps"))
-        })
-        .ok_or_else(|| "neither KRUSTY_DEPS_CACHE nor HOME is set".to_string())?;
+    let cache = deps_cache()?;
     let _ = std::fs::create_dir_all(&cache);
     let file_name = maven_file.file_name();
     let file = cache.join(&file_name);

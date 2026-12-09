@@ -4,13 +4,12 @@
 //! The library is the one [`super::library`] builds, in Kotlin/Native's direct-call format, plus
 //! the link facts of the C libraries the `.def` file's `linkerOpts` name ([`super::link_facts`]),
 //! so that a Native program built against it later links with nothing but its libraries. The
-//! headers are read below the target's own sysroot: the toolchain dependency the Kotlin/Native
-//! distribution's `konan.properties` names, not the build machine's root.
+//! headers are read below the target's own sysroot, a pinned C library archive that krusty
+//! downloads and caches, not the build machine's root.
 
 use std::path::{Path, PathBuf};
 
 use super::def_file::DefFile;
-use super::konan_properties;
 use super::library::{interop_library, CinteropError, InteropRequest};
 use super::link_facts::{self, LinkerOptions};
 use super::preprocessor::IncludeDir;
@@ -69,28 +68,21 @@ impl CinteropOptions {
 
 /// Build the interop library `options` describe and write it; returns where it was written.
 pub fn build_interop_library(options: &CinteropOptions) -> Result<PathBuf, CinteropError> {
-    let sysroot = target_sysroot(options.target, options.release)?;
+    let sysroot = target_sysroot(options.target)?;
     build_below_sysroot(options, sysroot)
 }
 
-/// The sysroot of `target` in the Kotlin/Native `release` distribution: the toolchain dependency
-/// its `konan.properties` names, below Kotlin/Native's dependencies directory. Absent, it is
-/// refused by name.
-pub fn target_sysroot(
-    target: NativeTarget,
-    release: KotlinVersion,
-) -> Result<PathBuf, CinteropError> {
+/// The sysroot of `target`: the C library archive krusty pins for the target
+/// (`src/native_sysroots.tsv`), downloaded into its dependency cache on first use. It is the
+/// toolchain dependency Kotlin/Native builds the target against, but krusty reads no Kotlin/Native
+/// distribution to find it.
+pub fn target_sysroot(target: NativeTarget) -> Result<PathBuf, CinteropError> {
     let konan_target = target.konan_name().ok_or_else(|| {
         CinteropError(format!(
             "Kotlin/Native has no interop library format for {target}"
         ))
     })?;
-    let distribution = krusty::toolchain::kotlin_native_distribution_for_release(release)
-        .map_err(CinteropError)?;
-    let properties = distribution.join("konan/konan.properties");
-    let text = std::fs::read_to_string(&properties)
-        .map_err(|error| CinteropError(format!("cannot read {}: {error}", properties.display())))?;
-    konan_properties::target_sysroot(&text, konan_target, &konan_properties::dependencies_dir()?)
+    krusty::toolchain::native_sysroot::native_sysroot(konan_target).map_err(CinteropError)
 }
 
 /// [`build_interop_library`] reading the target's headers below `sysroot`.

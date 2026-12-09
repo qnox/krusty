@@ -9,7 +9,6 @@
 mod compiler_headers;
 mod declarations;
 mod def_file;
-mod konan_properties;
 mod layout;
 mod lexer;
 mod library;

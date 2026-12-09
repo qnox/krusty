@@ -515,7 +515,6 @@ jobs:
         run: |
           root=$(just kotlin-native "$(just max-version)")
           echo "KRUSTY_KOTLIN_NATIVE=$root" >> "$GITHUB_ENV"
-          just kotlin-native-sysroot linux_x64 >/dev/null
       # Coverage measures these same suites, instrumented, every night (.github/workflows/coverage.yml).
       - name: own test suites
         id: own-tests
@@ -798,7 +797,6 @@ jobs:
           just kotlinc "$version" >/dev/null
           just box-corpus "$version" >/dev/null
           echo "KRUSTY_KOTLIN_NATIVE=$(just kotlin-native "$version")" >> "$GITHUB_ENV"
-          just kotlin-native-sysroot linux_x64 "$version" >/dev/null
       # native_runtime_e2e runs the thread drivers on every other architecture and fails in CI
       # without their emulators, linker and glibc headers; not every runner this job lands on ships
       # them, so it installs them like the job that builds the binary.

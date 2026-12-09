@@ -697,16 +697,15 @@ fn a_call_of_a_variadic_c_function_declines_exactly_while_its_library_stays_usab
     );
 }
 
-/// Whether `krusty cinterop` can read `target`'s headers: the Kotlin/Native sysroot is installed.
-/// Without it the test is skipped, unless `KRUSTY_REQUIRE_KOTLIN_NATIVE` demands it.
+/// Whether `krusty cinterop` can read `target`'s headers: its pinned sysroot is installed or can
+/// be downloaded. Without it the test is skipped, unless `KRUSTY_REQUIRE_KOTLIN_NATIVE` demands it.
 fn native_sysroot_installed(target: NativeTarget) -> bool {
-    let release = krusty::kotlin_version::environment_release();
-    match krusty_native::cinterop::target_sysroot(target, release) {
+    match krusty_native::cinterop::target_sysroot(target) {
         Ok(_) => true,
         Err(error) => {
             assert!(
                 std::env::var_os("KRUSTY_REQUIRE_KOTLIN_NATIVE").is_none(),
-                "the Kotlin/Native sysroot is required: {error}"
+                "the pinned Native sysroot is required: {error}"
             );
             false
         }
@@ -715,7 +714,9 @@ fn native_sysroot_installed(target: NativeTarget) -> bool {
 
 /// `krusty cinterop` builds the stock `posix.def` header set from Kotlin/Native's own sysroot, so
 /// every header it records is a sysroot header the stock library records too: none comes from the
-/// build machine's own C library.
+/// build machine's own C library. The pinned sysroot is also the toolchain dependency the
+/// distribution's `konan.properties` names for the target, so a Kotlin/Native release that moves
+/// to another one fails here until the pin is reviewed.
 #[test]
 fn posix_headers_are_read_from_the_kotlin_native_sysroot() {
     let Some(target) = NativeTarget::host().filter(|target| target.arch == Arch::X86_64) else {
@@ -727,6 +728,18 @@ fn posix_headers_are_read_from_the_kotlin_native_sysroot() {
     let release = krusty::kotlin_version::environment_release();
     let distribution = krusty::toolchain::kotlin_native_distribution_for_release(release)
         .expect("the Kotlin/Native distribution");
+    let properties = std::fs::read_to_string(distribution.join("konan/konan.properties"))
+        .expect("the distribution's konan.properties");
+    let named = properties
+        .lines()
+        .find_map(|line| line.strip_prefix("toolchainDependency.linux_x64 = "))
+        .expect("konan.properties names the linux_x64 toolchain dependency");
+    assert_eq!(
+        krusty::toolchain::native_sysroot::pinned("linux_x64")
+            .expect("a pinned sysroot")
+            .dependency,
+        named
+    );
     let scratch = Scratch::new();
     // The stock definition without its `linkerOpts`, which name glibc itself.
     let stock_def =

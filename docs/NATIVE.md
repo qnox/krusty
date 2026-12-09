@@ -334,11 +334,12 @@ unchanged.
   particular, `-Xccall-mode both` is refused because the library has no indirect-call bridges.
   It writes a packed `.klib` named after `-o` (a directory with `-nopack`), whose package is
   `-pkg`, else the `.def` file's `package`, else the `.def` file's name, as Kotlin/Native chooses
-  it. Headers are read below the target's own sysroot: the toolchain dependency that the
-  Kotlin/Native distribution's `konan/konan.properties` names (`targetSysRoot.<target>`), found
-  under `$KONAN_DATA_DIR/dependencies` (`~/.konan/dependencies`), never the build machine's `/`.
-  A sysroot that is not installed is refused by name; krusty does not download it. The manifest's
-  `includedHeaders` name sysroot headers relative to it (`usr/include/…`), as Kotlin/Native's do.
+  it. Headers are read below the target's own sysroot, never the build machine's `/`. The sysroot
+  is the glibc archive that Kotlin/Native builds the target against, pinned by URL and SHA-256 in
+  `src/native_sysroots.tsv`, downloaded into krusty's dependency cache on first use
+  (`KRUSTY_NATIVE_SYSROOT_MIRROR` names another base URL for the same file). krusty reads no
+  Kotlin/Native distribution or `~/.konan` to find it. The manifest's `includedHeaders` name
+  sysroot headers relative to it (`usr/include/…`), as Kotlin/Native's do.
 - **Link facts travel with the library.** The `-l`/`-L` options of `linkerOpts` (and of
   `-linker-option`) are resolved when the library is made: each `lib<name>.so` is found in the
   `-L` directories, then the target's multiarch and common library directories, and read into an
