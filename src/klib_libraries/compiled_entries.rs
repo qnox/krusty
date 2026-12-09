@@ -17,8 +17,8 @@ use crate::fx_hash::HashMap;
 use crate::metadata::id_signature::KlibPublicIdSignature;
 use crate::metadata::klib_ir::semantic_types::annotation_classifier;
 use crate::metadata::klib_ir::tree::{
-    KlibIrArena, KlibIrArguments, KlibIrExprKind, KlibIrFunction, KlibIrNullability, KlibIrType,
-    KlibIrTypeArgument, KlibIrTypeId, KlibIrVariance,
+    KlibIrArena, KlibIrArguments, KlibIrExprId, KlibIrExprKind, KlibIrFunction, KlibIrNullability,
+    KlibIrType, KlibIrTypeArgument, KlibIrTypeId, KlibIrVariance,
 };
 use crate::metadata::klib_ir::{
     KlibIrConstant, KlibIrModuleTrees, KlibIrSignature, KlibIrSymbolKind,
@@ -275,16 +275,59 @@ fn target_scheme(arena: &KlibIrArena, function: &KlibIrFunction) -> Option<Box<s
                 return None;
             }
             // Each annotation of a scheme has one parameter, which is a string.
-            let KlibIrArguments::Flat(arguments) = &annotation.access.arguments else {
-                return None;
-            };
-            let [Some(argument)] = arguments.as_slice() else {
-                return None;
-            };
-            match &arena.expr(*argument).kind {
+            let argument = single_argument(&annotation.access.arguments)?;
+            match &arena.expr(argument).kind {
                 KlibIrExprKind::Const(KlibIrConstant::String(text)) => Some(text.clone()),
                 _ => None,
             }
         })
     })
+}
+
+/// The one argument an annotation with a single parameter supplies, in either argument layout.
+fn single_argument(arguments: &KlibIrArguments) -> Option<KlibIrExprId> {
+    match arguments {
+        KlibIrArguments::Flat(arguments) => match arguments.as_slice() {
+            [Some(argument)] => Some(*argument),
+            _ => None,
+        },
+        KlibIrArguments::Split {
+            dispatch_receiver: None,
+            extension_receiver: None,
+            values,
+        } => match values.as_slice() {
+            [Some(argument)] => Some(*argument),
+            _ => None,
+        },
+        KlibIrArguments::Split { .. } => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::single_argument;
+    use crate::metadata::klib_ir::tree::{KlibIrArena, KlibIrArguments, KlibIrExprKind};
+
+    #[test]
+    fn a_single_argument_is_read_from_either_layout() {
+        let mut arena = KlibIrArena::default();
+        let argument = arena.push_expr(
+            None,
+            KlibIrExprKind::Const(crate::metadata::klib_ir::KlibIrConstant::Null),
+        );
+        assert_eq!(
+            single_argument(&KlibIrArguments::Flat(vec![Some(argument)])),
+            Some(argument)
+        );
+        assert_eq!(
+            single_argument(&KlibIrArguments::Split {
+                dispatch_receiver: None,
+                extension_receiver: None,
+                values: vec![Some(argument)],
+            }),
+            Some(argument)
+        );
+        assert_eq!(single_argument(&KlibIrArguments::Flat(vec![None])), None);
+        assert_eq!(single_argument(&KlibIrArguments::Flat(Vec::new())), None);
+    }
 }

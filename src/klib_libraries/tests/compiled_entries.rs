@@ -53,7 +53,7 @@ fn composer() -> Ty {
 fn a_composable_is_published_under_the_signature_its_ir_declares() {
     let trees = read_declaration_trees(&KlibArchive::open(&fixture()).expect("open"))
         .expect("the fixture's IR decodes");
-    for name in ["Greeting", "Plain", "Host", "Item", "ordinary"] {
+    for name in ["Greeting", "Plain", "Host", "Item", "Scoped", "ordinary"] {
         let (KlibDeclarationSignature::Public(signature), _) = published(name) else {
             panic!("{name} has a public signature");
         };
@@ -87,6 +87,8 @@ fn a_function_the_plugin_left_alone_appends_nothing() {
 fn a_composable_function_typed_parameter_is_published_as_composable() {
     assert_eq!(published_in("Host").composable, [true]);
     assert_eq!(published_in("Item").composable, [false, true]);
+    // The flags follow the callee's parameter index, which counts context parameters first.
+    assert_eq!(published_in("Scoped").composable, [false, true]);
     assert!(published_in("Plain").composable.iter().all(|flag| !flag));
 }
 

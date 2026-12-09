@@ -25,3 +25,8 @@ fun ordinary(value: Int): Int = value
 @androidx.compose.runtime.ComposableTarget("x")
 fun Targeted() {
 }
+
+context(label: String)
+@Composable
+fun Scoped(content: @Composable () -> Unit) {
+}

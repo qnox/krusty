@@ -239,8 +239,11 @@ pub(super) fn published_function(
         enclosing,
     );
     function.default_values = signed.defaults.clone();
-    function.call_sig.composable_params = signed.declaration.params
-        [signed.declaration.context_count..]
+    // Over every logical parameter, context parameters first, as the callee's parameter index
+    // counts them.
+    function.call_sig.composable_params = signed
+        .declaration
+        .params
         .iter()
         .map(|parameter| {
             matches!(
