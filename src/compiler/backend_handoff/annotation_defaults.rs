@@ -2,7 +2,8 @@
 
 use crate::diag::kotlinc_offsets::Utf16Offsets;
 use crate::fir::{
-    DeclarationId, DefaultArgumentStore, OriginStore, ResolvedModuleIndex, SourceFileId,
+    DeclarationId, DefaultArgumentStore, InlineBodyStore, OriginStore, ResolvedModuleIndex,
+    SourceFileId,
 };
 use crate::fx_hash::HashMap;
 use crate::ir::IrFile;
@@ -20,11 +21,30 @@ pub(in crate::compiler) struct SourceAnnotationDefaults {
 impl SourceAnnotationDefaults {
     pub(in crate::compiler) fn collect<'a>(
         index: &ResolvedModuleIndex,
-        defaults: &DefaultArgumentStore,
+        defaults: &mut DefaultArgumentStore,
+        inline_bodies: &mut InlineBodyStore,
         origins: &OriginStore,
         source_text: impl Fn(SourceFileId) -> Option<&'a str>,
     ) -> Self {
         let mut source_offsets = HashMap::default();
+        let mut line_at = |origin, destination, byte| {
+            let text =
+                |source| source_text(source).expect("a copied default's file has source text");
+            let unit = source_offsets
+                .entry(origin)
+                .or_insert_with(|| Utf16Offsets::new(text(origin)))
+                .unit(byte);
+            let destination_offsets = source_offsets
+                .entry(destination)
+                .or_insert_with(|| Utf16Offsets::new(text(destination)));
+            copied_line(destination_offsets, unit)
+        };
+        for body in defaults
+            .default_bodies_mut()
+            .chain(inline_bodies.default_bodies_mut())
+        {
+            body.place_copied_debug_lines(&mut line_at);
+        }
         let values = index
             .annotation_constructor_callables()
             .into_iter()
@@ -89,8 +109,13 @@ impl SourceAnnotationDefaults {
         if !positions.is_empty() {
             let offsets = Utf16Offsets::new(text);
             for (value, unit) in positions {
-                ir.set_source_line(value, offsets.line_for_unit(unit) + 1);
+                ir.set_source_line(value, copied_line(&offsets, unit));
             }
         }
     }
+}
+
+/// Kotlin reinterprets the copied UTF-16 position in the file emitting the default.
+fn copied_line(destination: &Utf16Offsets, unit: u32) -> u32 {
+    destination.line_for_unit(unit) + 1
 }

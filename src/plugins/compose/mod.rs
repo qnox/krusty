@@ -21,6 +21,7 @@
 //! ([`class_stability`]).
 
 mod applier_targets;
+mod branch_groups;
 mod class_stability;
 mod durable_keys;
 mod options;

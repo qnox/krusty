@@ -137,7 +137,9 @@ pub(super) fn function(
 fn function_parameter_flags(role: IrParameterRole, moved_receivers: bool) -> u16 {
     match role {
         IrParameterRole::Generated(
-            IrGeneratedParameterRole::HolderReceiver | IrGeneratedParameterRole::ValueClassCarrier,
+            IrGeneratedParameterRole::HolderReceiver
+            | IrGeneratedParameterRole::ValueClassCarrier
+            | IrGeneratedParameterRole::SamAdapterCapture { .. },
         )
         | IrParameterRole::CapturedValue { .. }
         | IrParameterRole::CapturedReceiver { .. } => SYNTHETIC,

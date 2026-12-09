@@ -1327,7 +1327,7 @@ fn extract_file_stub_inventory(
                 signature_inference: None,
                 initialization_order: None,
                 kind: DeclarationKind::TypeAlias,
-                visibility: Visibility::Public,
+                visibility: alias.visibility,
                 flags: DeclarationFlags::default(),
             });
         }
@@ -1585,11 +1585,7 @@ fn extract_file_stub_inventory(
             signature_inference: None,
             initialization_order: None,
             kind: DeclarationKind::TypeAlias,
-            visibility: file
-                .type_alias_visibility
-                .get(&alias.name)
-                .copied()
-                .unwrap_or(Visibility::Public),
+            visibility: alias.visibility,
             // `actual typealias S = String` is how an `expect class` is actualized, so the alias
             // carries the same flag every other implementation does.
             flags: DeclarationFlags::default().with(

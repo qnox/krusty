@@ -271,6 +271,7 @@ impl KlibBackend {
                 classifier,
             )
         };
+        let declaration_names = |key| file.classifiers.classifier_declaration_name(key);
         let approximate =
             |ty| crate::metadata::declaration_approximation::approximate(&file.classifiers, ty);
         let tails = records
@@ -287,6 +288,7 @@ impl KlibBackend {
                         intersection: Some(&approximate),
                         classifier_applications: &classifier_application,
                         primary_ctor_annotations: None,
+                        declaration_names: Some(&declaration_names),
                     },
                     secondary,
                     nested,
@@ -339,8 +341,12 @@ impl KlibBackend {
             &declarations,
             self.annotations_in_metadata,
             ir.reference,
-            &classifier_application,
-            Some(&approximate),
+            crate::metadata::MetadataTypeLookups {
+                declaration_names: Some(&declaration_names),
+                intersection_approximation: Some(&approximate),
+                classifier_applications: &classifier_application,
+                ..crate::metadata::MetadataTypeLookups::default()
+            },
         ) {
             Ok(fragment) => fragment,
             Err(error) => {
@@ -1616,19 +1622,15 @@ fn library_classes(ir: &IrFile) -> Result<Vec<&IrClass>, crate::metadata::class_
         .rev()
         .map(|(_, class)| class)
         .collect::<Vec<_>>();
+    let nested = crate::metadata::class_declarations::NestedClassifierInventory::new(ir);
     while let Some(class) = pending.pop() {
         ordered.push(class);
-        pending.extend(
-            crate::metadata::class_declarations::nested_classifiers(ir, class)
-                .iter()
-                .rev()
-                .map(|segment| {
-                    let id = ir
-                        .class_id_by_name(class.fq_name.nested_child(segment))
-                        .expect("a listed nested classifier is declared in its owner's file");
-                    &ir.classes[id as usize]
-                }),
-        );
+        pending.extend(nested.names(class).into_iter().rev().map(|segment| {
+            let id = ir
+                .class_id_by_name(class.fq_name.nested_child(segment))
+                .expect("a listed nested classifier is declared in its owner's file");
+            &ir.classes[id as usize]
+        }));
     }
     Ok(ordered)
 }

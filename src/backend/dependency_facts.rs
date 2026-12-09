@@ -10,6 +10,7 @@
 //! separate from executable body roots. There is no lookup by name, owner, or signature.
 
 mod references;
+mod source_function;
 
 #[cfg(test)]
 mod declaration_identity_tests;

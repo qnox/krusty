@@ -94,6 +94,13 @@ impl Emitter<'_> {
             true,
             code,
         );
+        let mut discard_after_frame = discard_after_frame;
+        if discard_after_frame.is_some() && self.active_safe_call_selector_contains(block) {
+            // The guard restores the caller's line after the copied selector discards its result.
+            if let Some(words) = discard_after_frame.take() {
+                discard_stack_words(words, code);
+            }
+        }
         let mut anchored = false;
         if !self.ir.callable_scopes.contains(&block) {
             self.close_external_inline_frame(block, code);
@@ -1114,7 +1121,10 @@ impl Emitter<'_> {
         stmts.iter().any(|&statement| {
             matches!(
                 self.ir.debug_local_provenance(statement),
-                Some(IrDebugLocalProvenance::FunctionFrameMarker)
+                Some(
+                    IrDebugLocalProvenance::FunctionFrameMarker
+                        | IrDebugLocalProvenance::AccessorFrameMarker { .. }
+                )
             )
         })
     }
@@ -1184,6 +1194,7 @@ impl Emitter<'_> {
             self.ir.debug_local_provenance(statement),
             Some(
                 IrDebugLocalProvenance::FunctionFrameMarker
+                    | IrDebugLocalProvenance::AccessorFrameMarker { .. }
                     | IrDebugLocalProvenance::DeadDefaultBranch
                     | IrDebugLocalProvenance::InlineValue {
                         role: IrInlineLocalRole::DefaultedValue,
@@ -1290,13 +1301,17 @@ impl Emitter<'_> {
                 self.ir.debug_local_provenance(statement),
                 Some(
                     IrDebugLocalProvenance::FunctionFrameMarker
+                        | IrDebugLocalProvenance::AccessorFrameMarker { .. }
                         | IrDebugLocalProvenance::LambdaFrameMarker { .. }
                 )
             )
         })?;
         let binds_operands = matches!(
             self.ir.debug_local_provenance(stmts[marker_index]),
-            Some(IrDebugLocalProvenance::FunctionFrameMarker)
+            Some(
+                IrDebugLocalProvenance::FunctionFrameMarker
+                    | IrDebugLocalProvenance::AccessorFrameMarker { .. }
+            )
         );
         Some(InlineBodyOpening {
             block,
@@ -2431,7 +2446,10 @@ impl StackFrameMarker {
                 Some(IrDebugLocalProvenance::LambdaFrameMarker { .. })
             ) | (
                 Self::Function,
-                Some(IrDebugLocalProvenance::FunctionFrameMarker)
+                Some(
+                    IrDebugLocalProvenance::FunctionFrameMarker
+                        | IrDebugLocalProvenance::AccessorFrameMarker { .. }
+                )
             )
         )
     }
