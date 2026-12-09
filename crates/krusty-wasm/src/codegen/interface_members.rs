@@ -38,7 +38,9 @@ use super::super::interface_dispatch::{ClassRef, InterfaceDispatch, MemberRef};
 use super::super::objects::REFERENCE;
 use super::super::runtime::Runtime;
 use super::callable_registry::CallableRegistry;
-use super::classes::{accessor_function, field_carrier, Accessor, FileClasses};
+use super::classes::{
+    accessor_function, field_carrier, Accessor, BridgedMember, FileClasses, OverrideBridge,
+};
 use super::laid_out_classes::{
     BridgeRejection, DependencyImplementation, ResultAdapter, SignatureAdapters,
 };
@@ -1171,6 +1173,52 @@ impl FileRecorder<'_, '_, '_> {
                         if collection.has_special_bridge(&edge.name)
                 )
             });
+        // An override whose parameter erases differently from the member's is entered through a
+        // bridge that checks the argument, as kotlinc's casts it: a foreign argument throws
+        // `ClassCastException` instead of reaching the narrower body. A collection's special
+        // bridge answers one neutrally instead.
+        let checked = edge
+            .implementation_function
+            .or_else(|| {
+                implementation
+                    .and_then(|callable| ir.checked_callable_functions.get(&callable).copied())
+            })
+            .filter(|&function| {
+                !special_bridge
+                    && !edge.suspend
+                    && edge
+                        .declared_parameters
+                        .iter()
+                        .zip(&edge.implementation_parameters)
+                        .any(|(&declared, &implementation)| {
+                            ir.override_bridge_check(
+                                self.recording.classifiers,
+                                function,
+                                declared,
+                                implementation,
+                            )
+                            .is_some()
+                        })
+            });
+        if let Some(target) = checked {
+            let member = BridgedMember::CheckedDependencyMethod {
+                parameters: declaration.0.into(),
+                implemented: edge.implementation_parameters.as_slice().into(),
+                result: declaration.1,
+                target_slot: slot,
+                target,
+            };
+            let placed = (self.checked_bridge(member, &declared), declared.clone());
+            // A subclass inherits the bridge itself: it dispatches through the override's slot,
+            // whose function takes the override's own carriers rather than the member's.
+            return Ok(Some(Carried {
+                placed,
+                slot: None,
+                adapters: SignatureAdapters::none(declared.0.len()),
+                implemented: declared.clone(),
+                declared,
+            }));
+        }
         let adapters = self.adapters_for_placed(
             declaration,
             (&implemented_parameters, implemented_result),
@@ -1186,6 +1234,28 @@ impl FileRecorder<'_, '_, '_> {
             implemented,
             adapters,
         }))
+    }
+
+    /// The function of the bridge `member` of this class, declared once; the lowering of the
+    /// file's bridges defines its body.
+    fn checked_bridge(&mut self, member: BridgedMember, signature: &Signature) -> u32 {
+        let bridge = OverrideBridge {
+            class: self.id,
+            member,
+        };
+        if let Some((_, function, _)) = self
+            .classes
+            .bridges
+            .iter()
+            .find(|(known, ..)| *known == bridge)
+        {
+            return *function;
+        }
+        let module = &mut *self.program.module;
+        let ty = module.func_type(signature.0.clone(), signature.1.clone());
+        let function = module.declare();
+        self.classes.bridges.push((bridge, function, ty));
+        function
     }
 
     /// A final member of a superclass whose layout the runtime owns is emitted as a function

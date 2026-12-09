@@ -298,7 +298,7 @@ fn a_friend_top_level_alias_is_not_hidden_by_an_equal_nonfriend_identity() {
         ),
     ])
     .expect("equal aliases from distinct modules remain signable");
-    let libraries = KlibLibraries::over(Rc::new(inventory));
+    let libraries = KlibLibraries::over(std::sync::Arc::new(inventory));
 
     assert_eq!(
         <KlibLibraries as crate::libraries::SemanticPlatform>::type_alias_expansion(
@@ -523,7 +523,7 @@ fn internal_friend_access_follows_the_selected_archive_not_the_package() {
         ),
     ])
     .expect("both package fragments are signable");
-    let libraries = KlibLibraries::over(Rc::new(inventory));
+    let libraries = KlibLibraries::over(std::sync::Arc::new(inventory));
 
     let friend = single_function(&libraries, "shared", "friendOnly");
     let ordinary = single_function(&libraries, "shared", "ordinaryOnly");
@@ -1549,6 +1549,7 @@ mod implementation_inventory;
 mod properties;
 mod serialized_references;
 mod shared_inline_trees;
+mod shared_libraries;
 mod top_level_storage;
 
 /// Kotlin/Wasm imports `kotlin.js.*` into every file on both targets, so `JsAny` resolves
