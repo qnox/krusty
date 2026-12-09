@@ -453,6 +453,9 @@ const val FINISH = Edges.FROM_RENAMED_FACADE + Edges.SIMPLE_CHAIN
 
 fun readRuntime(): Int = Edges.RUNTIME
 fun readShadowed(): Int = Shadowed.RUNTIME
+fun readInherited(): Int = Inherited.RUNTIME
+fun readEnclosing(): Int = Shadowed.Nested.RUNTIME
+fun readImported(): Int = Imported.RUNTIME
 "#,
         ),
         (
@@ -486,6 +489,29 @@ public class Shadowed {
         public final int MID = 19;
     }
     public static final Holder Custom = new Holder();
+    public static final int RUNTIME = Custom.MID;
+    public static final class Nested {
+        public static final int RUNTIME = Custom.MID;
+    }
+}
+"#,
+        ),
+        (
+            "p/Inherited.java",
+            r#"package p;
+
+public class Inherited extends Shadowed {
+    public static final int RUNTIME = Custom.MID;
+}
+"#,
+        ),
+        (
+            "p/Imported.java",
+            r#"package p;
+
+import static p.Shadowed.Custom;
+
+public class Imported {
     public static final int RUNTIME = Custom.MID;
 }
 "#,
