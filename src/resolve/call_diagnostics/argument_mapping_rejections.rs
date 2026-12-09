@@ -80,7 +80,10 @@ impl Checker<'_> {
             self.diags.error_named(
                 site.callee_name,
                 crate::diag::names::NONE_APPLICABLE,
-                self.inapplicable_member_candidates_message(name, candidates),
+                Self::render_member_candidates(
+                    INAPPLICABLE_OVERLOAD_PREFIX,
+                    self.member_candidate_displays_in_order(name, candidates),
+                ),
             );
             self.report_argument_mapping_errors(
                 &site,

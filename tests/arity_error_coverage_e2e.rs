@@ -82,13 +82,19 @@ class Required {
     fun f(b: String, a: Int) = a to b
 }
 
+class Reverse {
+    fun f(b: String = "", a: Int) = a to b
+    fun f(a: Int, b: String = "") = a to b
+}
+
 fun String.extension(a: Int, b: String = "") = a to b
 fun String.extension(b: String = "", a: Int) = a to b
 
-fun reject(receiver: Receiver, required: Required, text: String) {
+fun reject(receiver: Receiver, required: Required, reverse: Reverse, text: String) {
     receiver.f(a = 1, a = 2)
     receiver.f(a = 1, z = 2)
     required.f(a = 1)
+    reverse.f(a = 1, a = 2)
     receiver.f(a = 1, a = 2, z = 3)
     text.extension(a = 1, a = 2, z = 3)
 }
