@@ -5808,7 +5808,7 @@ impl<'a> Checker<'a> {
         let explicit_type_args = self.resolved_explicit_type_args(scope, call);
         let trailing_lambda = self.file.call_has_trailing_lambda.contains(&call.0);
         let module_members = |receiver| {
-            crate::symbol_resolver::members_in_hierarchy(&self.module, receiver, name)
+            self.module_members_in_hierarchy(receiver, name)
                 .functions()
                 .iter()
                 .filter(|candidate| candidate.kind == crate::libraries::FnKind::Member)
@@ -5924,7 +5924,8 @@ impl<'a> Checker<'a> {
         // `select_instance_member` at the call site (by argument fit); querying the federated members here
         // would arity-bind a Java member (`Iterable.forEach(Consumer)`) and reject the Kotlin lambda,
         // shadowing the extension the classpath selectors pick.
-        let all_members = crate::symbol_resolver::members_in_hierarchy(&self.module, rt, name)
+        let all_members = self
+            .module_members_in_hierarchy(rt, name)
             .functions()
             .iter()
             .filter(|candidate| candidate.kind == crate::libraries::FnKind::Member)
@@ -23014,6 +23015,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         stable_callable_shape_cache: Default::default(),
         stable_federated_symbol_cache: Default::default(),
         tower_facts: Default::default(),
+        stable_module_symbol_cache: Default::default(),
         module: resolved_index.map_or_else(
             || {
                 CheckerModuleSymbols::Legacy(crate::module_symbols::ModuleSymbols::for_file(
@@ -24956,6 +24958,10 @@ struct Checker<'a> {
     stable_federated_symbol_cache: SymbolQueryCache,
     /// Receiver-tower facts derived from one classifier of the stable source, keyed by it.
     tower_facts: tower_facts::TowerFacts,
+    /// The same records read through the current module alone, for the queries that deliberately
+    /// leave classpath declarations out. A module-only view answers differently from the
+    /// federation, so it publishes its member families into a memo of its own.
+    stable_module_symbol_cache: SymbolQueryCache,
     /// Whether the declaration being typed may not read this name AT ALL. An eager initializer runs
     /// in declaration order, so a module property declared later in the same file has no value yet;
     /// kotlinc rejects `val eager = later` with "Variable 'later' must be initialized". The symbol

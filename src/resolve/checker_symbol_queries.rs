@@ -92,6 +92,26 @@ impl Checker<'_> {
         )
     }
 
+    /// The member family of `receiver.name` among the current module's own declarations only: a
+    /// classpath receiver answers empty here, so lambda typing never arity-binds a Java member.
+    /// Once the declaration index is finalized the family is read through the module-only memo;
+    /// before that the module is still being built and is read directly.
+    pub(super) fn module_members_in_hierarchy(
+        &self,
+        receiver: Ty,
+        name: &str,
+    ) -> crate::libraries::Callables {
+        if self.resolved_index.is_some() {
+            let source = CachedCompositeSource::new(
+                vec![&self.module as &dyn SymbolSource],
+                &self.stable_module_symbol_cache,
+            );
+            crate::symbol_resolver::members_in_hierarchy(&source, receiver, name)
+        } else {
+            crate::symbol_resolver::members_in_hierarchy(&self.module, receiver, name)
+        }
+    }
+
     /// Receiver declarations from the finalized module and dependency providers. Body-local
     /// classifier overlays are deliberately unioned by their owning selectors after this query, so
     /// publishing a later local method cannot invalidate the stable portion cached here.
