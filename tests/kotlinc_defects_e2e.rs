@@ -282,6 +282,44 @@ const FLOATING_POINT_TEMPLATE_TEXT: &str =
 const INTEGER_DIVISION_BY_ZERO_MESSAGE: &str =
     include_str!("kotlinc_defects/integerDivisionByZeroMessage.kt");
 
+/// `WhileBreakPublishesFalseEdge`: `while (x !is String) break` then `(x as? String)`.
+const WHILE_BREAK_FALSE_EDGE: &str = "fun afterBreak(x: Any): String {\n\
+    while (x !is String) break\n\
+    return (x as? String) ?: \"kept\"\n\
+}\n\
+fun afterReassign(x: Any): String {\n\
+    var y = x\n\
+    while (y !is String) break\n\
+    y = 2\n\
+    return (y as? String) ?: \"kept\"\n\
+}\n\
+fun afterJoin(x: Any): String {\n\
+    var y = x\n\
+    if (y == x) {\n\
+        while (y !is String) break\n\
+    }\n\
+    return (y as? String) ?: \"kept\"\n\
+}\n\
+fun afterInner(x: Any): String {\n\
+    while (x !is String) break\n\
+    fun inner(): String = (x as? String) ?: \"kept\"\n\
+    return inner()\n\
+}\n\
+fun afterClosure(x: Any): String {\n\
+    var y: Any = x\n\
+    while (y !is String) break\n\
+    val g = { y = 2 }\n\
+    g()\n\
+    return (y as? String) ?: \"kept\"\n\
+}\n\
+fun box(): String {\n\
+    if (afterReassign(1) != \"kept\") return \"reassign\"\n\
+    if (afterJoin(1) != \"kept\") return \"join\"\n\
+    if (afterInner(1) != \"kept\") return \"inner\"\n\
+    if (afterClosure(1) != \"kept\") return \"closure\"\n\
+    return afterBreak(1)\n\
+}\n";
+
 /// `LinkBindsASignatureToTheLastLibraryDeclaringIt`: two libraries each declare `shared.answer`,
 /// under different parameter names, and each of two others calls its own dependency's by name.
 /// kotlinc-native orders the final module's libraries `first, viaFirst, second, viaSecond`, so
@@ -782,6 +820,20 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             wasm: None,
             otherwise: &[],
         }),
+        Quirk::WhileBreakPublishesFalseEdge => Some(Defect {
+            fixed_on: &[
+                KotlincPlatform::Jvm,
+                KotlincPlatform::WasmJs,
+                KotlincPlatform::WasmWasi,
+            ],
+            source: WHILE_BREAK_FALSE_EDGE,
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Answer("1".to_string()),
+            fixed: Outcome::Answer("kept".to_string()),
+            wasm: None,
+            otherwise: &[],
+        }),
         Quirk::FunctionReferenceEqualityAsksItsReceiver => Some(Defect {
             fixed_on: &[
                 KotlincPlatform::Jvm,
@@ -859,6 +911,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         | Quirk::FeaturePreReleaseBoundIsInclusive
         | Quirk::ConstantGotoNotThreadedToComparison
         | Quirk::NanResultFoldedToConstant
+        | Quirk::StableDelegateCastReceiversAreInlined
         | Quirk::NanOperandFoldedToConstant => None,
     }
 }
