@@ -34,6 +34,17 @@ fun Many(vararg values: Int) {
 fun ordinary(value: Int): Int = value
 
 @Composable
+fun Later(work: suspend () -> Unit) {
+}
+
+@Composable
+fun Later(work: suspend (Int) -> Unit) {
+}
+
+fun Run(content: @Composable () -> Unit) {
+}
+
+@Composable
 @androidx.compose.runtime.ComposableTarget("x")
 fun Targeted() {
 }

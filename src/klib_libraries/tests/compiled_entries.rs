@@ -6,6 +6,7 @@ use std::path::Path;
 use super::*;
 use crate::klib::KlibArchive;
 use crate::libraries::KlibDeclarationSignature;
+use crate::metadata::id_signature::MetadataContainer;
 use crate::metadata::klib_ir::{read_declaration_trees, KlibIrSignature};
 use crate::types::Ty;
 
@@ -101,6 +102,11 @@ fn a_function_typed_parameter_the_plugin_rewrote_is_still_paired() {
 }
 
 #[test]
+fn a_function_taking_a_composable_callback_is_paired_without_appended_parameters() {
+    assert!(published("Run").1.is_empty());
+}
+
+#[test]
 fn a_function_the_plugin_left_alone_appends_nothing() {
     assert!(published("ordinary").1.is_empty());
 }
@@ -144,4 +150,67 @@ fn callbacks_of_different_shapes_pair_with_their_own_compiled_entry() {
 #[test]
 fn a_vararg_composable_is_paired() {
     assert_eq!(&*published("Many").1, &[composer(), Ty::Int]);
+}
+
+#[test]
+fn suspend_callbacks_of_different_shapes_pair_with_their_own_compiled_entry() {
+    let trees = read_declaration_trees(&KlibArchive::open(&fixture()).expect("open"))
+        .expect("the fixture's IR decodes");
+    let overloads = published_all("Later");
+    assert_eq!(overloads.len(), 2);
+    let mut identities = Vec::new();
+    for (signature, synthetic) in overloads {
+        assert_eq!(&*synthetic, &[composer(), Ty::Int]);
+        let KlibDeclarationSignature::Public(signature) = signature else {
+            panic!("a public signature");
+        };
+        assert!(trees
+            .function(&KlibIrSignature::Public(signature.clone()))
+            .is_some());
+        identities.push(signature);
+    }
+    assert_ne!(identities[0], identities[1]);
+}
+
+#[test]
+fn a_function_the_library_does_not_declare_has_no_compiled_entry() {
+    let archive = KlibArchive::open(&fixture()).expect("open");
+    let trees = read_declaration_trees(&archive).expect("the fixture's IR decodes");
+    let compiled = super::super::compiled_entries::CompiledEntries::of(std::sync::Arc::new(trees));
+    let package = vec!["fixture".to_owned(), "compose".to_owned()];
+    let container = MetadataContainer {
+        package: &package,
+        classes: &[],
+        native_interop_library: false,
+    };
+    let declared = function("Plain", None, vec![KotlinType::class("kotlin/Int")]);
+    let undeclared = function("Plain", None, vec![KotlinType::class("kotlin/String")]);
+    let error = compiled
+        .pair(container, &[declared, undeclared])
+        .err()
+        .expect("the String overload is not in the library");
+    assert_eq!(error.index, 1);
+    assert_eq!(
+        error.detail,
+        "no function the library's IR declares is its compiled entry"
+    );
+}
+
+#[test]
+fn a_function_only_metadata_declares_keeps_its_own_signature() {
+    let archive = KlibArchive::open(&fixture()).expect("open");
+    let trees = read_declaration_trees(&archive).expect("the fixture's IR decodes");
+    let compiled = super::super::compiled_entries::CompiledEntries::of(std::sync::Arc::new(trees));
+    let package = vec!["fixture".to_owned(), "compose".to_owned()];
+    let container = MetadataContainer {
+        package: &package,
+        classes: &[],
+        native_interop_library: false,
+    };
+    let absent = function("Absent", None, vec![KotlinType::class("kotlin/Int")]);
+    let entries = compiled
+        .pair(container, &[absent])
+        .ok()
+        .expect("no IR function of that name is left to be its compiled entry");
+    assert!(entries[0].is_none());
 }

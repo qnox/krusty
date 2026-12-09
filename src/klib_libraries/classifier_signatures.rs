@@ -269,10 +269,13 @@ pub(super) fn sign_package_classes(
         }
         let mut functions = Vec::new();
         let mut associated_functions = Vec::new();
-        for declaration in std::mem::take(&mut class.functions) {
-            if declaration.visibility == Visibility::Private {
-                continue;
-            }
+        let public_functions: Vec<_> = std::mem::take(&mut class.functions)
+            .into_iter()
+            .filter(|declaration| declaration.visibility != Visibility::Private)
+            .collect();
+        let entries =
+            super::declaration_signatures::pair_functions(inside, &public_functions, compiled)?;
+        for (declaration, entry) in public_functions.into_iter().zip(entries) {
             let path = format!("{local}.{}", declaration.name);
             let mut signed = sign_function(
                 inside,
@@ -280,7 +283,7 @@ pub(super) fn sign_package_classes(
                 declaration,
                 Some(type_parameters.identities()),
                 internal_friend,
-                compiled,
+                entry,
             )?;
             signed.compiler_builtin_owner = compiler_builtin_owner;
             signed.module = module.map(str::to_owned);

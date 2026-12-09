@@ -140,6 +140,36 @@ impl std::fmt::Display for KlibLibraryError {
 
 impl std::error::Error for KlibLibraryError {}
 
+/// The compiled entry of each of `declarations`, which sit together in `container`: `None` for
+/// one its library declares under the identity its metadata mangles to.
+pub(super) fn pair_functions(
+    container: MetadataContainer<'_>,
+    declarations: &[KotlinFunction],
+    compiled: &CompiledEntries,
+) -> Result<Vec<Option<CompiledEntry>>, KlibLibraryError> {
+    compiled.pair(container, declarations).map_err(|error| {
+        unsignable(
+            container.package,
+            &declarations[error.index].name,
+            error.detail,
+        )
+    })
+}
+
+/// [`pair_functions`] for top-level functions of the package with exactly these segments.
+pub(super) fn pair_package_functions(
+    package: &[String],
+    native_interop_library: bool,
+    declarations: &[KotlinFunction],
+    compiled: &CompiledEntries,
+) -> Result<Vec<Option<CompiledEntry>>, KlibLibraryError> {
+    pair_functions(
+        top_level(package, native_interop_library),
+        declarations,
+        compiled,
+    )
+}
+
 /// Sign one top-level function of the package with exactly these segments and validate its
 /// parameter identities.
 pub(super) fn sign_package_function(
@@ -148,7 +178,7 @@ pub(super) fn sign_package_function(
     internal_friend: bool,
     module: Option<&str>,
     native_interop_library: bool,
-    compiled: &CompiledEntries,
+    compiled: Option<CompiledEntry>,
 ) -> Result<SignedFunction, KlibLibraryError> {
     let path = declaration.name.clone();
     let mut signed = sign_function(
@@ -203,18 +233,21 @@ pub(super) fn sign_function(
     declaration: KotlinFunction,
     enclosing: Option<&TypeParameterIdentities>,
     internal_friend: bool,
-    compiled: &CompiledEntries,
+    compiled: Option<CompiledEntry>,
 ) -> Result<SignedFunction, KlibLibraryError> {
     let package = container.package;
     let signature = package_function_signature(container, &declaration)
         .map_err(|error| unsignable(package, path, error))?;
     // The identity a call links to is the compiled entry's, which a plugin's appended parameters
     // change; the metadata's own signature stays what the source wrote.
-    let CompiledEntry {
-        signature,
-        synthetic_parameters,
-        target_scheme,
-    } = compiled.resolve(&declaration, signature);
+    let (signature, synthetic_parameters, target_scheme) = match compiled {
+        Some(CompiledEntry {
+            signature,
+            synthetic_parameters,
+            target_scheme,
+        }) => (signature, synthetic_parameters, target_scheme),
+        None => (signature, Box::default(), None),
+    };
     let parameters = if declaration.is_static {
         associated_function_parameter_identities(&declaration)
     } else {
