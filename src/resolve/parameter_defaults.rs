@@ -360,6 +360,8 @@ impl Checker<'_> {
                         ty,
                     ) {
                         self.resolved_constants.insert(default, constant);
+                    } else {
+                        self.check_annotation_parameter_default_constness(default);
                     }
                 }
                 self.default_parameter_checks
