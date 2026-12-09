@@ -69,3 +69,26 @@ fun test() {
         2
     );
 }
+
+#[test]
+fn reordered_overloads_report_a_shared_duplicate_argument() {
+    let source = r#"class Receiver {
+    fun f(a: Int, b: String = "") = a to b
+    fun f(b: String = "", a: Int) = a to b
+}
+
+fun reject(receiver: Receiver) {
+    receiver.f(a = 1, a = 2)
+}
+"#;
+    let result = common::compiler_diagnostics_with_shared_args(
+        &[("DuplicateOverloads.kt", source)],
+        &[common::stdlib_jar()],
+        &["-Xrender-internal-diagnostic-names".to_owned()],
+    );
+    common::expect_identical_rejection(&result, "reordered overload duplicate argument");
+    assert_eq!(
+        common::reference_error_blocks_from(&result.krusty_stderr),
+        common::reference_error_blocks_from(&result.reference_stderr)
+    );
+}
