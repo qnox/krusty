@@ -478,18 +478,23 @@ impl<'a> Checker<'a> {
             constant_evaluation::ordinary_property_declaration(lowering).or_else(|| {
                 // A Java field can contribute HAS_CONSTANT to a Kotlin property's metadata while
                 // having no constant value usable as an annotation argument.
-                matches!(
-                    lowering,
+                let metadata_only_field = match lowering {
+                    ExprLowering::TopLevelPropertyGet(access) => {
+                        access.property.producer == crate::libraries::PropertyProducer::Field
+                            && access.property.metadata_constant_read
+                    }
                     ExprLowering::MemberPropertyRead {
                         producer: crate::libraries::PropertyProducer::Field,
                         metadata_constant_read: true,
                         ..
-                    } | ExprLowering::AssociatedPropertyRead {
+                    }
+                    | ExprLowering::AssociatedPropertyRead {
                         metadata_constant_read: true,
                         ..
-                    }
-                )
-                .then_some(None)
+                    } => true,
+                    _ => false,
+                };
+                metadata_only_field.then_some(None)
             })?;
         let ty = self.expr_types[expression.0 as usize];
         if ty.kotlin_class_internal() == Some(crate::types::wk::kclass()) {
