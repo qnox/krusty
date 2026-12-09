@@ -29,3 +29,28 @@ fn a_bound_reference_converted_to_a_fun_interface_is_one_class() {
         ],
     );
 }
+
+/// PLATFORM-SPECIFIC: on the JVM a fused conversion of an unsigned bound receiver equals the same
+/// reference stored in a variable and converted, because the delegate boxes the receiver as its
+/// value class (`kotlin.UInt`), not as the `Integer` of its carrier. kotlinc-native answers
+/// otherwise, so the program is not a shared box regression.
+#[test]
+fn a_fused_conversion_of_an_unsigned_receiver_equals_a_stored_reference() {
+    common::expect_box_ok_with_stdlib(
+        "fun interface Num {\n\
+         \x20   fun num(): Int\n\
+         }\n\
+         fun num(f: Num): Num = f\n\
+         fun box(): String {\n\
+         \x20   val u = 7u\n\
+         \x20   val fused = num(u::hashCode)\n\
+         \x20   if (fused.num() != 7) return \"FAIL invoke ${fused.num()}\"\n\
+         \x20   val stored = u::hashCode\n\
+         \x20   val converted: Num = num(stored)\n\
+         \x20   if (fused != converted) return \"FAIL fused differs from a stored reference\"\n\
+         \x20   if (fused.hashCode() != converted.hashCode()) return \"FAIL hashes differ\"\n\
+         \x20   return \"OK\"\n\
+         }\n",
+        "FusedUnsignedReceiver",
+    );
+}
