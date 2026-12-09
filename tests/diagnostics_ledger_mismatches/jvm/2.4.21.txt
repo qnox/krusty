@@ -2304,7 +2304,6 @@ compiler/testData/diagnostics/tests/generics/projectionsScope/varargs.kt
 compiler/testData/diagnostics/tests/generics/protectedSuperCall.kt
 compiler/testData/diagnostics/tests/generics/starProjections/invalid.kt
 compiler/testData/diagnostics/tests/generics/tpAsReified/CapturedAsReified.kt
-compiler/testData/diagnostics/tests/generics/tpAsReified/ClassDereference.kt
 compiler/testData/diagnostics/tests/generics/tpAsReified/DeprecationWarnings.kt
 compiler/testData/diagnostics/tests/generics/tpAsReified/GenericArrayAsReifiedArgument.kt
 compiler/testData/diagnostics/tests/generics/tpAsReified/InConstructor.kt
