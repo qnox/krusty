@@ -1007,6 +1007,9 @@ impl SignatureConstraintExtractor {
                 )
             }
             Expr::Unary { op, operand } => {
+                if let Some(literal) = self.signed_unary_integer_literal(*op, file.expr(*operand)) {
+                    return Ok(literal);
+                }
                 let receiver = self.expression(file, *operand, scope, origin)?;
                 let spelling = match op {
                     UnOp::Neg => "unaryMinus",

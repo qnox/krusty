@@ -1117,17 +1117,17 @@ fun box(): String {{
 }
 
 #[test]
-fn wasm_start_coroutine_unintercepted_with_receiver_runs() {
-    let source = include_str!("box_regressions/StartCoroutineUninterceptedOrReturnWithReceiver.kt");
-    expect_reference_box(source, "wasmStartCoroutineUninterceptedWithReceiver");
-    expect_wasm_box(source, "wasmStartCoroutineUninterceptedWithReceiver");
-}
-
-#[test]
 fn wasm_continuation_interceptor_lookup_in_a_suspension_runs() {
     let source = include_str!("box_regressions/ContinuationInterceptorLookupInSuspension.kt");
     expect_reference_box(source, "wasmContinuationInterceptorLookup");
     expect_wasm_box(source, "wasmContinuationInterceptorLookup");
+}
+
+#[test]
+fn wasm_start_coroutine_unintercepted_with_receiver_runs() {
+    let source = include_str!("box_regressions/StartCoroutineUninterceptedOrReturnWithReceiver.kt");
+    expect_reference_box(source, "wasmStartCoroutineUninterceptedWithReceiver");
+    expect_wasm_box(source, "wasmStartCoroutineUninterceptedWithReceiver");
 }
 
 /// Run `src` directly against both Wasm targets' KLIBs and runtimes; every target must answer `OK`.

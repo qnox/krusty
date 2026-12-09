@@ -869,6 +869,23 @@ fn java_parameters_names_a_companion_property_bridge_parameter() {
 }
 
 #[test]
+fn sam_adapters_mark_the_captured_function_value_synthetic() {
+    assert_parameter_parity(
+        "SamAdapterParameters",
+        r#"
+import java.util.concurrent.Callable
+import java.util.function.IntUnaryOperator
+
+fun call(action: Callable<String>): String = action.call()
+fun apply(action: IntUnaryOperator): Int = action.applyAsInt(4)
+fun supply(block: () -> String): String = call(block)
+fun transform(block: (Int) -> Int): Int = apply(block)
+"#,
+        &["SamAdapterParametersKt"],
+    );
+}
+
+#[test]
 fn java_parameters_skips_a_reified_inline_declaration() {
     assert_byte_parity(
         "ReifiedParameter",
