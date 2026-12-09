@@ -1509,8 +1509,8 @@ pub(super) fn realize(
                 *reference,
             )?
             .expect("a fused reference returns its identity");
-            if let Some((implementation, _, arity)) = template {
-                fuse_conversion(ir, conversion, raw, implementation, arity);
+            if let Some((implementation, captures, arity)) = template {
+                fuse_conversion(ir, conversion, raw, implementation, captures, arity);
                 // The class the source naming walk gave the reference is the conversion's.
                 ir.callable_reference_names
                     .insert(conversion as u32, internal);
@@ -1582,9 +1582,14 @@ fn fusable_conversions(ir: &IrFile) -> krusty::fx_hash::HashMap<usize, usize> {
             && !target.source_suspend
             && !target.nullable
             && function_target
-            && candidate.captures.is_empty()
-            && candidate.bound_receiver.is_none()
-            && candidate.bound_contexts == 0
+            // The bound values a fused class stores are the contexts, or the receiver, alone.
+            && candidate.captures.len() == candidate.bound_contexts as usize
+            && (candidate.bound_contexts == 0 || candidate.bound_receiver.is_none())
+            && !context_uses_receiver_slot(
+                ir,
+                candidate.bound_contexts as usize,
+                candidate.bound_receiver.is_some(),
+            )
             && !candidate.declaration_suspend
             && ir.callable_reference_inline_template(*reference).is_some()
         {
@@ -1601,6 +1606,7 @@ fn fuse_conversion(
     conversion: usize,
     reference: usize,
     implementation: krusty::ir::FunId,
+    captures: Vec<ExprId>,
     arity: usize,
 ) {
     let IrExpr::Lambda { sam, .. } = ir.exprs[conversion].clone() else {
@@ -1616,7 +1622,7 @@ fn fuse_conversion(
     ir.exprs[conversion] = IrExpr::Lambda {
         impl_fn: implementation,
         arity,
-        captures: Vec::new(),
+        captures,
         sam: Some(target),
         inline_body: None,
     };

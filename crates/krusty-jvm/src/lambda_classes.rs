@@ -1260,6 +1260,12 @@ fn captures(ir: &IrFile, fid: FunId, body: ExprId, site: &Site) -> Option<Vec<Ca
                         parameter_info.captured_receivers.get(ordinal as usize)?;
                         krusty::ir::IrLambdaCapture::Receiver(ordinal)
                     }
+                    IrParameterRole::Generated(
+                        krusty::ir::IrGeneratedParameterRole::SamAdapterCapture { ordinal },
+                    ) => krusty::ir::IrLambdaCapture::Value {
+                        source_name: format!("tmp{ordinal}").into(),
+                        inlined: false,
+                    },
                     _ => return None,
                 }
             };

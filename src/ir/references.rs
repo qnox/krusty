@@ -480,6 +480,32 @@ impl IrFile {
         let (implementation, captures, _, arity) =
             self.callable_reference_inline_template(expression)?;
         let parameters = u8::try_from(arity).ok()?;
+        // A reference that binds values stores them as fields of the class the conversion fuses
+        // it into, named for their position.
+        if !captures.is_empty() {
+            let bound = u32::try_from(captures.len()).ok()?;
+            let identities = (0..bound)
+                .map(|ordinal| {
+                    crate::ir::IrParameterIdentity::generated(
+                        crate::ir::IrGeneratedParameterRole::SamAdapterCapture { ordinal },
+                        None,
+                    )
+                })
+                .chain((0..u32::from(parameters)).map(|ordinal| {
+                    crate::ir::IrParameterIdentity::generated(
+                        crate::ir::IrGeneratedParameterRole::ReferenceInvokeValue { ordinal },
+                        None,
+                    )
+                }))
+                .collect();
+            self.facts_mut(implementation).params =
+                Some(crate::ir::FnParamInfo::identities(identities));
+            self.lambda_own_params_from.insert(implementation, bound);
+            self.record_lambda_class_provenance(
+                implementation,
+                crate::ir::type_reflection::LambdaClassProvenance::SynthesizedAdapter,
+            );
+        }
         // A capture-free reference has a complete generated parameter frame; it can use the
         // same typed SAM-class realization as a source lambda without inventing capture names.
         if captures.is_empty() {

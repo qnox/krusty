@@ -312,7 +312,18 @@ pub(super) fn emit_lambda_class(
             &target.classifier.render(),
             false,
             |cw, code| {
-                function_reference_class::emit_reference_delegate(ir, delegate, facade, code, cw)
+                let bound = captures
+                    .iter()
+                    .map(|capture| function_reference_class::BoundField {
+                        class: &class,
+                        name: &capture.names.field,
+                        descriptor: &capture.descriptor,
+                        ty: capture.ty,
+                    })
+                    .collect::<Vec<_>>();
+                function_reference_class::emit_reference_delegate(
+                    ir, delegate, &bound, facade, code, cw,
+                )
             },
         );
     }
