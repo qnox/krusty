@@ -4,19 +4,10 @@
 use super::common;
 use krusty::compilation_target::CompilationTarget;
 
+// PLATFORM-SPECIFIC: JVM inline frame markers, source lines, and Kotlin metadata flags.
 #[test]
 fn inline_property_accessors_match_stock_frames_and_metadata() {
-    let source = r#"var backing = "before"
-inline var value: String
-    get() = backing
-    set(new) {
-        backing = new
-    }
-fun box(): String {
-    value = "OK"
-    return value
-}
-"#;
+    let source = include_str!("box_regressions/OrdinaryInlineAccessor.kt");
     let classes = common::classes_against_kotlinc_module(&[("OrdinaryInlineAccessor.kt", source)]);
     let differences = classes.differences();
     assert!(differences.is_empty(), "{}", differences.join("\n"));
