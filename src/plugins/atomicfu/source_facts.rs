@@ -195,6 +195,9 @@ pub(super) struct UpdaterOperation {
     pub(super) arguments: Vec<ExprId>,
     /// The updater function the operation calls.
     pub(super) function: BoundRuntimeFunction,
+    /// The class whose member the operation is: the atomic's class, or a class nested in it,
+    /// which reaches the updater through the atomic's class's `access$` accessor.
+    pub(super) caller: ClassId,
 }
 
 /// The value an atomic holds.
@@ -953,6 +956,19 @@ refusal: false,
         }
     }
 
+    /// Whether `inner` is declared inside `outer`, at any depth.
+    fn nested_in(&self, inner: ClassId, outer: ClassId) -> bool {
+        let outer = self.ir.classes[outer as usize].fq_name;
+        let mut owner = self.ir.classes[inner as usize].fq_name.exact_nested_owner();
+        while let Some(name) = owner {
+            if name == outer {
+                return true;
+            }
+            owner = name.exact_nested_owner();
+        }
+        false
+    }
+
     /// Every operation on a lowered atomic. An atomic read anywhere but as the receiver of an
     /// operation in a body of its own class is rejected, as is any operation this implementation
     /// does not lower.
@@ -1030,13 +1046,15 @@ refusal: false,
             } else {
                 self.updaters[updater].class
             };
-            if owner_of[expression as usize] != Some(class) {
+            let caller = owner_of[expression as usize]
+                .filter(|&caller| caller == class || self.nested_in(caller, class));
+            let Some(caller) = caller else {
                 self.reject(
                     span,
                     "an atomic operation outside a member function of the atomic's class",
                 );
                 continue;
-            }
+            };
             if self.direct_representation.is_some() {
                 let Some(op) = direct_operation(&name, arguments.len()) else {
                     self.reject(span, &format!("the atomic operation `{name}`"));
@@ -1074,6 +1092,7 @@ refusal: false,
                 instance,
                 arguments,
                 function: bound,
+                caller,
             });
         }
         self.extension_calls(&owner_of, &live, &mut receivers);

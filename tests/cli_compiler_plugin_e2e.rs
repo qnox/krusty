@@ -1085,13 +1085,6 @@ fn the_atomicfu_pass_rejects_what_it_does_not_cover() {
          yet",
         20,
     );
-    assert_atomicfu_rejects(
-        "atomicfu-inner",
-        "class Counter {\nprivate val hits = atomic(0)\ninner class Probe { fun next() = hits.incrementAndGet() }\n}\n",
-        "5:34: error: krusty's atomicfu compiler plugin does not support an atomic operation \
-         outside a member function of the atomic's class yet",
-        22,
-    );
 }
 
 /// The line an error names, and a run of `width` carets under it, as kotlinc's renderer prints a
