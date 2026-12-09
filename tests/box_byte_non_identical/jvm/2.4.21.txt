@@ -1824,7 +1824,6 @@ typeMapping/nullNothing.kt
 typeMapping/nullableNothing.kt
 typealias/abbreviationWithCapturedType.kt
 typealias/localTypeAliases.kt
-typealias/nestedTypeAliasesAndStaticScope.kt
 typealias/nestedTypeAliasesAndTypeArguments.kt
 typealias/typeAliasInAnonymousObjectType.kt
 unit/kt3634.kt
