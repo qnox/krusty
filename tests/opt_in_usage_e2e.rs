@@ -561,3 +561,37 @@ fn the_marker_needs_opt_in_without_collection_literals() {
         &allow_kotlin_package,
     );
 }
+
+#[test]
+fn annotation_applications_check_the_annotation_classifiers_opt_in() {
+    let uses = r#"@Experimental fun directMarker() {}
+@RequiresMarker class ClassUse
+@RequiresMarker fun functionUse() {}
+fun typeUse(): @RequiresMarker String = ""
+fun localUse() {
+    @RequiresMarker val value = ""
+}
+@OptIn(Experimental::class)
+@RequiresMarker class ScopeOptedIn
+@Suppress("OPT_IN_USAGE_ERROR")
+@RequiresMarker class ScopeSuppressed
+"#;
+    let opted_in = r#"@file:OptIn(Experimental::class)
+@RequiresMarker class FileOptedIn
+"#;
+    let declarations = r#"@RequiresOptIn
+annotation class Experimental
+
+@Experimental
+@Target(AnnotationTarget.CLASS, AnnotationTarget.FUNCTION, AnnotationTarget.TYPE, AnnotationTarget.LOCAL_VARIABLE)
+annotation class RequiresMarker
+"#;
+    common::assert_errors_match_kotlinc(
+        &[
+            ("Uses.kt", uses),
+            ("OptedIn.kt", opted_in),
+            ("Declarations.kt", declarations),
+        ],
+        &[],
+    );
+}
