@@ -9,6 +9,23 @@
 use super::IrFile;
 use crate::types::{Ty, TyKind, TypeName};
 
+/// The parameter names a cast target's function types were written with, mirroring the target
+/// type's argument tree node for node (`(a: Int) -> Unit` names the `Int` occurrence `a`). The
+/// checker records it from the written type; the message renderer prints each name as
+/// `@[ParameterName(name = "a")]` before its occurrence, as kotlinc's IR renderer does.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CastParameterNames {
+    pub name: Option<Box<str>>,
+    pub args: Vec<CastParameterNames>,
+}
+
+impl CastParameterNames {
+    /// Whether no occurrence at or below this node carries a name.
+    pub fn is_empty(&self) -> bool {
+        self.name.is_none() && self.args.iter().all(Self::is_empty)
+    }
+}
+
 impl IrFile {
     /// Render `ty` for a null-cast message. `top_level_owner` names the owner of a function that
     /// has no dispatch receiver, and `None` leaves such a function unqualified.
@@ -16,13 +33,25 @@ impl IrFile {
     pub fn rendered_cast_target(
         &self,
         ty: Ty,
+        names: Option<&CastParameterNames>,
         top_level_owner: &dyn Fn(u32) -> Option<TypeName>,
         qualify_root_classifier: bool,
     ) -> String {
+        let child = |position: usize| names.and_then(|names| names.args.get(position));
         let arguments = |arguments: &mut dyn Iterator<Item = Ty>| {
             let rendered: Vec<String> = arguments
-                .map(|argument| {
-                    self.rendered_cast_target(argument, top_level_owner, qualify_root_classifier)
+                .enumerate()
+                .map(|(position, argument)| {
+                    let rendered = self.rendered_cast_target(
+                        argument,
+                        child(position),
+                        top_level_owner,
+                        qualify_root_classifier,
+                    );
+                    match child(position).and_then(|names| names.name.as_deref()) {
+                        Some(name) => format!("@[ParameterName(name = \"{name}\")] {rendered}"),
+                        None => rendered,
+                    }
                 })
                 .collect();
             if rendered.is_empty() {
@@ -44,46 +73,54 @@ impl IrFile {
             ),
             TyKind::Nullable(inner) => format!(
                 "{}?",
-                self.rendered_cast_target(inner, top_level_owner, qualify_root_classifier)
+                self.rendered_cast_target(inner, names, top_level_owner, qualify_root_classifier)
             ),
             TyKind::PlatformNullable(inner) | TyKind::MutabilityFlexible(inner) => {
-                self.rendered_cast_target(inner, top_level_owner, qualify_root_classifier)
+                self.rendered_cast_target(inner, names, top_level_owner, qualify_root_classifier)
             }
             TyKind::InProjection(inner) => format!(
                 "in {}",
-                self.rendered_cast_target(inner, top_level_owner, qualify_root_classifier)
+                self.rendered_cast_target(inner, names, top_level_owner, qualify_root_classifier)
             ),
             TyKind::OutProjection(inner) => format!(
                 "out {}",
-                self.rendered_cast_target(inner, top_level_owner, qualify_root_classifier)
+                self.rendered_cast_target(inner, names, top_level_owner, qualify_root_classifier)
             ),
             TyKind::StarProjection(_) => "*".to_string(),
             // IR spells a raw Java occurrence by its lower bound, whose argument is the erasure.
             TyKind::RawProjection(inner) => {
-                self.rendered_cast_target(inner, top_level_owner, qualify_root_classifier)
+                self.rendered_cast_target(inner, names, top_level_owner, qualify_root_classifier)
             }
             TyKind::DefinitelyNotNull(inner) => format!(
                 "{} & Any",
-                self.rendered_cast_target(inner, top_level_owner, qualify_root_classifier)
+                self.rendered_cast_target(inner, names, top_level_owner, qualify_root_classifier)
             ),
             TyKind::Intersection(parts) => parts
                 .iter()
                 .map(|part| {
-                    self.rendered_cast_target(*part, top_level_owner, qualify_root_classifier)
+                    self.rendered_cast_target(*part, None, top_level_owner, qualify_root_classifier)
                 })
                 .collect::<Vec<_>>()
                 .join(" & "),
             // A cast never names a capture: it checks against the bound the capture erases to.
-            TyKind::Captured(_, bounds) => {
-                self.rendered_cast_target(bounds.upper, top_level_owner, qualify_root_classifier)
-            }
+            TyKind::Captured(_, bounds) => self.rendered_cast_target(
+                bounds.upper,
+                None,
+                top_level_owner,
+                qualify_root_classifier,
+            ),
             TyKind::TyParam(name, _) => self.rendered_type_parameter(
                 name.as_str(),
                 top_level_owner,
                 qualify_root_classifier,
             ),
             TyKind::Fun(signature) => format!(
-                "{}{}{}",
+                "{}{}{}{}",
+                if signature.has_receiver {
+                    "@[ExtensionFunctionType] "
+                } else {
+                    ""
+                },
                 if signature.suspend {
                     "kotlin.coroutines.SuspendFunction"
                 } else {
