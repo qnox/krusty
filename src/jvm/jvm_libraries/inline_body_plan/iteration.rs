@@ -118,11 +118,35 @@ impl JvmLibraries {
         // Every recognized iteration template requires the declaration's own function-marker
         // store (`instructions[6..8]`), so these are never `@InlineOnly` bodies. The loop starts
         // right after that store; the frame closes on the body's final return.
-        let element = body
+        let name = body
             .locals
             .iter()
             .find(|local| local.slot == element_slot)
             .map(|local| local.name.as_str().into());
+        // An iterator's `next()` is erased. The element local keeps its declared type, erased as
+        // kotlinc erases type parameters: `Map.forEach` stores a `Map.Entry`, `Iterable.forEach`
+        // a `T` that is the same `Any?` the traversal returns.
+        let (iterator_store, ty) = match &traversal {
+            InlineIterationTraversal::Iterator { next, .. } => {
+                let store = instructions
+                    .iter()
+                    .enumerate()
+                    .skip(9)
+                    .find(|(_, instruction)| stored_reference_local(instruction).is_some())
+                    .map(|(index, _)| index);
+                let declared = match callable.params.get(1).map(|action| action.kind()) {
+                    Some(TyKind::Fun(action)) => action.params.last().copied(),
+                    _ => None,
+                };
+                let erased = declared
+                    .and_then(crate::ir::erased_occurrence)
+                    .filter(|&erased| erased != next.physical_ret);
+                (store, erased)
+            }
+            InlineIterationTraversal::Array | InlineIterationTraversal::Counted { .. } => {
+                (None, None)
+            }
+        };
         let frame = crate::libraries::InlineBodyFrame {
             callee: callable.name.as_str().into(),
             inline_only: false,
@@ -131,7 +155,8 @@ impl JvmLibraries {
                 &instructions,
                 8,
                 instructions.len() - 1,
-                element,
+                iterator_store,
+                super::RecognizedElement { name, ty },
             ),
         };
         Some(InlineBodyPlan::Iteration {

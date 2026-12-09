@@ -716,6 +716,17 @@ impl Emitter<'_> {
             Some(frame) => {
                 let line = self.map_external_frame_line(&frame);
                 code.mark_line(line);
+                // A line the body's table opens again at the store is copied with it, as the
+                // inliner copies every entry of the body it splices.
+                if let Some(store_line) = frame.store_line {
+                    let restated = krusty::ir::IrExternalFrameLine {
+                        line: store_line,
+                        store_line: None,
+                        ..frame
+                    };
+                    let line = self.map_external_frame_line(&restated);
+                    code.inlined_line(u16::try_from(line).unwrap_or(u16::MAX));
+                }
             }
             None => {
                 if let Some(line) = self.ir.source_line(declaration) {

@@ -101,6 +101,10 @@ pub struct FirInlineBodySource {
     pub close_line: u16,
     /// Source name of the body's iteration element local, when it declares one.
     pub element: Option<Box<str>>,
+    /// That element local's type where it is narrower than the traversal's erased result.
+    pub element_ty: Option<ResolvedTy>,
+    /// Resolved line the body opens again at the store of its prepared iterator.
+    pub iterator_store_line: Option<u16>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -199,6 +203,8 @@ impl From<&crate::libraries::InlineBodyFrame> for FirInlineBodyFrame {
                 invoke_line: source.invoke_line,
                 close_line: source.close_line,
                 element: source.element.clone(),
+                element_ty: source.element_ty.and_then(|ty| ResolvedTy::new(ty).ok()),
+                iterator_store_line: source.iterator_store_line,
             }),
         }
     }
