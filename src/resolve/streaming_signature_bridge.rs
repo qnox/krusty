@@ -4150,6 +4150,11 @@ pub(crate) fn finalized_streamed_signature_index(
             );
             skip_classifier!(stub.id);
         }
+        index.publish_checked_classifier_parents(
+            stub.id,
+            parents.source_superclass,
+            source_supertypes,
+        );
         if let Some(name) = &classifier.declaration_name {
             index.publish_classifier_declaration_name(stub.id, name.clone());
         }
