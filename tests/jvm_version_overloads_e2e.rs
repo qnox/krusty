@@ -313,6 +313,26 @@ class ValueChild : ValueBase() {
 }
 
 #[test]
+fn suspend_version_wrappers_keep_annotations_on_erased_bridges() {
+    let parents = r#"package p
+open class Base<T> {
+    open suspend fun render(value: T, suffix: String = "K"): String = error("wrong owner")
+}
+"#;
+    let children = r#"@file:OptIn(ExperimentalVersionOverloading::class)
+package p
+@JvmInline value class Count(val value: Int)
+class Child : Base<Count>() {
+    override suspend fun render(value: Count, @IntroducedAt("1") suffix: String): String = "${value.value}$suffix"
+}
+"#;
+    assert_source_set_classes_identical_on_2_5(
+        &[("GenericDefaults.kt", parents), ("Child.kt", children)],
+        &["p/Child"],
+    );
+}
+
+#[test]
 fn versioned_overrides_adapt_value_classes_to_inherited_generic_stubs() {
     let parents = r#"package p
 open class Base<T> {
