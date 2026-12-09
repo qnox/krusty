@@ -934,7 +934,7 @@ mod tests {
                     constructors: vec![],
                     hidden_member_properties: Default::default(),
                     hidden_deprecated_callables: Default::default(),
-                    declared_callables,
+                    declared_callables: declared_callables.into(),
                     declared_callable_order: Vec::new(),
                     members: vec![],
                     methods_as_declarations: false,

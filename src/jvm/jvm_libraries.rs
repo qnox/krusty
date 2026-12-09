@@ -2341,7 +2341,7 @@ impl JvmLibraries {
                 constructors,
                 hidden_member_properties,
                 hidden_deprecated_callables,
-                declared_callables: crate::fx_hash::HashMap::default(),
+                declared_callables: Default::default(),
                 declared_callable_order: Vec::new(),
                 members,
                 methods_as_declarations: false,
