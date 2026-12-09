@@ -1754,7 +1754,6 @@ regressions/listIteratorPastItsEnds.kt
 regressions/localInnerSuperclassProjection.kt
 regressions/localObjectExtensionReceiver.kt
 regressions/loneCarriageReturnLineBreaks.kt
-regressions/longConstStringConcat.kt
 regressions/memberExtensionContextPropertyAcrossModules.kt
 regressions/memberLocalFunctions.kt
 regressions/multimodule/dependencyArrayView.kt
