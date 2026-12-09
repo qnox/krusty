@@ -1864,6 +1864,8 @@ fn native_links_a_library_function_that_reads_an_object_from_its_klib() {
 fn shared_strict_equality_library_bound_runs_with_the_pinned_native_stdlib() {
     let source = include_str!("box_regressions/multimodule/strictEqualsLibraryBound.kt");
     let stem = "strictEqualsLibraryBound";
+    super::box_reference_classes::check_box_if_applicable(source, stem)
+        .expect("compatible pinned kotlinc must run the complete equality-bound module graph");
     let modules = krusty::conformance::split_modules(source).expect("valid equality-bound fixture");
     let units = krusty::conformance::module_units(&modules);
     let target = host().expect("the equality-bound regression requires a Native target");
