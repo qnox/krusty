@@ -573,6 +573,12 @@ fun localUse() {
 }
 @OptIn(Experimental::class)
 @RequiresMarker class ScopeOptedIn
+@RequiresMarker
+@OptIn(Experimental::class)
+class ScopeOptedInAfterUse
+@RequiresMarker
+@Suppress("OPT_IN_USAGE_ERROR")
+class ScopeSuppressedAfterUse
 @Suppress("OPT_IN_USAGE_ERROR")
 @RequiresMarker class ScopeSuppressed
 "#;
@@ -594,4 +600,95 @@ annotation class RequiresMarker
         ],
         &[],
     );
+}
+
+#[test]
+fn annotation_opt_in_respects_constructor_parameter_and_accessor_scopes() {
+    let source = r#"@RequiresOptIn
+annotation class Experimental
+
+@Experimental
+@Target(AnnotationTarget.VALUE_PARAMETER, AnnotationTarget.PROPERTY_GETTER, AnnotationTarget.PROPERTY_SETTER)
+annotation class RequiresMarker
+
+class Primary @OptIn(Experimental::class) constructor(@RequiresMarker value: Int)
+
+class Secondary {
+    @OptIn(Experimental::class)
+    constructor(@RequiresMarker value: Int)
+}
+
+class PrimaryParam(@RequiresMarker @OptIn(Experimental::class) value: Int)
+
+class SecondaryParam {
+    constructor(@RequiresMarker @OptIn(Experimental::class) value: Int)
+}
+
+fun parameter(@RequiresMarker @OptIn(Experimental::class) value: Int) = value
+
+fun functionOpted(@RequiresMarker value: Int) = value
+@OptIn(Experimental::class)
+fun functionCoversParameter(@RequiresMarker value: Int) = value
+
+@get:RequiresMarker
+@get:OptIn(Experimental::class)
+val propertySite: Int get() = 0
+
+@set:RequiresMarker
+@set:OptIn(Experimental::class)
+var setterSite: Int = 0
+
+@setparam:RequiresMarker
+@set:OptIn(Experimental::class)
+var setterParamSite: Int = 0
+
+var directSetter: Int = 0
+    @RequiresMarker
+    @OptIn(Experimental::class)
+    set(@RequiresMarker value) { field = value }
+
+var isolatedGetter: Int = 0
+    @RequiresMarker
+    get() = field
+    @OptIn(Experimental::class)
+    set(value) { field = value }
+"#;
+    common::assert_errors_match_kotlinc(&[("Extra.kt", source)], &[]);
+}
+
+#[test]
+fn type_annotation_opt_in_respects_its_host_and_type_use_policies() {
+    let source = r#"@RequiresOptIn
+annotation class Experimental
+
+@Experimental
+@Target(AnnotationTarget.TYPE)
+annotation class RequiresMarker
+
+@OptIn(Experimental::class)
+fun top(): @RequiresMarker String = ""
+
+fun rejected(): @RequiresMarker String = ""
+
+@OptIn(Experimental::class)
+val property: @RequiresMarker String = ""
+
+class Member {
+    @OptIn(Experimental::class)
+    fun method(): @RequiresMarker String = ""
+
+    @OptIn(Experimental::class)
+    val field: @RequiresMarker String = ""
+}
+
+class Primary @OptIn(Experimental::class) constructor(value: @RequiresMarker Int)
+
+class Secondary {
+    @OptIn(Experimental::class)
+    constructor(value: @RequiresMarker Int)
+}
+
+fun nested(): @RequiresMarker @Suppress("OPT_IN_USAGE_ERROR") String = ""
+"#;
+    common::assert_errors_match_kotlinc(&[("TypeScopes.kt", source)], &[]);
 }
