@@ -395,6 +395,41 @@ fn native_dependency_interface_aliases_join_by_identity() {
 }
 
 #[test]
+fn native_lambdas_converted_to_a_dependency_fun_interface_answer_by_identity() {
+    let source = include_str!("box_regressions/multimodule/dependencyFunInterfaceLambda.kt");
+    super::box_reference_classes::checked_box(source, "dependencyFunInterfaceLambda")
+        .expect("pinned kotlinc must run the exact KLIB module graph");
+    assert_eq!(
+        run_native_abi_case(source, "dependencyFunInterfaceLambda"),
+        Outcome::Pass,
+        "a lambda converted to a dependency's fun interface must answer the dependency's calls"
+    );
+}
+
+#[test]
+fn native_a_lambda_converted_to_a_dependency_fun_interface_inherits_its_defaults() {
+    let programs = [
+        (
+            "dependencyFunInterfaceDefaultProperty",
+            include_str!("box_regressions/multimodule/dependencyFunInterfaceDefaultProperty.kt"),
+        ),
+        (
+            "dependencyFunInterfaceDefaultVarSetter",
+            include_str!("box_regressions/multimodule/dependencyFunInterfaceDefaultVarSetter.kt"),
+        ),
+    ];
+    for (stem, source) in programs {
+        super::box_reference_classes::checked_box(source, stem)
+            .expect("pinned kotlinc must run the exact KLIB module graph");
+        assert_eq!(
+            run_native_abi_case(source, stem),
+            Outcome::Pass,
+            "{stem}: a converted object must answer a dependency interface's inherited defaults"
+        );
+    }
+}
+
+#[test]
 fn native_library_object_values_preserve_identity() {
     let source = include_str!("box_regressions/libraryObjectValues.kt");
     expect_native_klib_box(source, "nativeLibraryObjectValues");
@@ -941,6 +976,28 @@ fn native_official_dependency_file_private_class_inherited_property_runs() {
     run_native_against_official_producer(
         include_str!("box_regressions/multimodule/dependencyFilePrivateClassInheritedProperty.kt"),
         "dependencyFilePrivateClassInheritedProperty",
+    );
+}
+
+// PLATFORM-SPECIFIC: official Kotlin/Native KLIB production and linking, as above. The complete
+// portable Kotlin input is the shared multi-module regression.
+//
+/// A library lambda destructures its parameter: each named component is a local of the lambda.
+#[test]
+fn native_official_dependency_lambda_destructures_its_parameter() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyBodyDestructuresLambdaParameter.kt"),
+        "DependencyBodyDestructuresLambdaParameter",
+    );
+}
+
+/// A library's private class implements an interface member with a member it inherits, and no body
+/// calls that member.
+#[test]
+fn native_official_dependency_inherited_implementation_nothing_calls() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/inheritedInterfaceImplementationNeverCalled.kt"),
+        "inheritedInterfaceImplementationNeverCalled",
     );
 }
 
@@ -1864,5 +1921,23 @@ fn native_links_a_library_function_that_reads_an_object_from_its_klib() {
     expect_native_klib_route(
         include_str!("box_regressions/multimodule/libraryObjectRead.kt"),
         "nativeLibraryObjectRead",
+    );
+}
+
+#[test]
+fn shared_strict_equality_library_bound_runs_with_the_pinned_native_stdlib() {
+    let source = include_str!("box_regressions/multimodule/strictEqualsLibraryBound.kt");
+    let stem = "strictEqualsLibraryBound";
+    super::box_reference_classes::check_box_if_applicable(source, stem)
+        .expect("compatible pinned kotlinc must run the complete equality-bound module graph");
+    let modules = krusty::conformance::split_modules(source).expect("valid equality-bound fixture");
+    let units = krusty::conformance::module_units(&modules);
+    let target = host().expect("the equality-bound regression requires a Native target");
+    let lane = NativeLane {
+        target: Some(target),
+    };
+    assert_eq!(
+        lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
+        Outcome::Pass,
     );
 }

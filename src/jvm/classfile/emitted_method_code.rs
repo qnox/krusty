@@ -8,6 +8,7 @@
 
 use std::sync::Arc;
 
+use super::bytecode_analysis::{entry_locals, VerificationType};
 use super::{ClassWriter, Const};
 use crate::jvm::bytecode_passes::{descriptors, local_slots};
 use crate::jvm::classreader::{ExcEntry, MethodCode, MethodLocal, C};
@@ -117,15 +118,66 @@ impl ClassWriter {
         if !local_slots::compact(&mut node, &(0..parameters).collect()) {
             return Some(emitted);
         }
+        let body = self.reassemble_inline_method(&node, &emitted.body, None)?;
+        Some(EmittedMethod { body, ..emitted })
+    }
+
+    /// Assemble a changed inline body with this writer's pool while retaining its source identity.
+    /// The caller can use a scratch writer to relocate the body without changing the caller's pool.
+    pub fn reassemble_inline_method(
+        &mut self,
+        node: &MethodNode,
+        origin: &MethodCode,
+        omitted: Option<&[usize]>,
+    ) -> Option<MethodCode> {
         let assembled = node.assemble(self).ok()?;
-        let body = MethodCode {
+        let stackmap = if let Some(omitted) = omitted {
+            let frame_body = super::stack_maps::Body {
+                access: node.access,
+                name: &node.name,
+                descriptor: &node.desc,
+                code: &assembled.code,
+                exceptions: &assembled.exception_table,
+                labels: Vec::new(),
+            };
+            let mut entry =
+                entry_locals(node.access, &node.name, &node.desc, &self.internal_name).ok()?;
+            let mut slot = usize::from(node.access & 0x0008 == 0);
+            for (index, parameter) in descriptors::argument_types(&node.desc)?
+                .into_iter()
+                .enumerate()
+            {
+                let width = descriptors::size(parameter);
+                if omitted.contains(&index) {
+                    entry
+                        .get_mut(slot..slot + width)?
+                        .fill(VerificationType::Top);
+                }
+                slot += width;
+                if let Some(name) = parameter
+                    .strip_prefix('L')
+                    .and_then(|name| name.strip_suffix(';'))
+                {
+                    self.class_ref(name);
+                } else if parameter.starts_with('[') {
+                    self.class_ref(parameter);
+                }
+            }
+            let frames = self.compute_frames_from(&frame_body, Some(entry)).ok()?;
+            self.encode_frames(&frame_body, &frames)
+        } else {
+            None
+        };
+        Some(MethodCode {
+            max_stack: assembled.max_stack,
             max_locals: assembled.max_locals,
             code: assembled.code,
             source_cp: self.reader_pool().into(),
+            stackmap,
             handlers: assembled
                 .exception_table
-                .iter()
-                .map(|&(start_pc, end_pc, handler_pc, catch_type)| ExcEntry {
+                .into_iter()
+                .map(|(start_pc, end_pc, handler_pc, catch_type)| ExcEntry {
                     start_pc,
                     end_pc,
                     handler_pc,
@@ -144,9 +196,11 @@ impl ClassWriter {
                 })
                 .collect(),
             lines: assembled.line_numbers,
-            ..emitted.body
-        };
-        Some(EmittedMethod { body, ..emitted })
+            source_file: origin.source_file.clone(),
+            defining_class: origin.defining_class.clone(),
+            dependency_source_map: origin.dependency_source_map.clone(),
+            bootstrap_methods: self.bootstrap_methods.clone(),
+        })
     }
 }
 

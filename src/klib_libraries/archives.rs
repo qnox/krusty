@@ -322,15 +322,59 @@ impl<'a> OpenedKlibLibraries<'a> {
     }
 
     /// Decode and publish the common KLIB provider from these exact opened records.
+    ///
+    /// The declarations, bodies and reference bindings are a function of the archives' content and
+    /// the roles this input assembly gave them, so every open of the same input set shares one
+    /// build. Only the identities and lookups a compilation interns are its own.
     pub fn into_libraries(self) -> Result<KlibLibraries, KlibLibrariesOpenError> {
+        let key = self.shared_key()?;
+        let parts = super::shared_libraries::SharedLibraries::process()
+            .get_or_build(key, || self.build_shared_parts())?;
+        // Before publishing those facts, prove that the selected paths still name the generation
+        // they were built from. A later module makes the same check independently and the
+        // session snapshot joins the two fingerprints.
+        for record in &self.records {
+            validate_current_generation(record)?;
+        }
+        Ok(KlibLibraries::from_shared(&parts))
+    }
+
+    /// The identity of everything [`build_shared_parts`](Self::build_shared_parts) reads: each
+    /// archive's exact generation and role, and how the inputs link.
+    fn shared_key(
+        &self,
+    ) -> Result<super::shared_libraries::SharedLibrariesKey, KlibLibrariesOpenError> {
+        let records = self
+            .records
+            .iter()
+            .map(|record| {
+                Ok(super::shared_libraries::RecordKey {
+                    provider: body_provider_snapshot(record)?,
+                    module: record.module.clone(),
+                    compiler_builtin_owner: record.compiler_builtin_owner,
+                    internal_friend: record.internal_friend,
+                    intrinsic_platform: record.intrinsic_platform,
+                    native_interop_library: record.native_interop_library,
+                })
+            })
+            .collect::<Result<_, KlibLibrariesOpenError>>()?;
+        Ok(super::shared_libraries::SharedLibrariesKey {
+            records,
+            platform_module: self.platform_module.clone(),
+            signature_link: self.signature_link,
+        })
+    }
+
+    fn build_shared_parts(&self) -> Result<super::SharedKlibParts, KlibLibrariesOpenError> {
         let Self {
             records,
             platform_module,
             input_modules: _,
             signature_link,
         } = self;
+        let signature_link = *signature_link;
         let mut packages = Vec::new();
-        for record in &records {
+        for record in records {
             packages.extend(package_fragments(
                 &record.input.path,
                 &record.archive,
@@ -350,7 +394,7 @@ impl<'a> OpenedKlibLibraries<'a> {
         let mut body_libraries = Vec::new();
         let mut inline_body_libraries = Vec::new();
         let mut body_provider_snapshots = Vec::new();
-        for record in &records {
+        for record in records {
             let library = &record.input.path;
             let body_provider = body_provider_snapshot(record)?;
             let manifest = record
@@ -462,8 +506,8 @@ impl<'a> OpenedKlibLibraries<'a> {
         let inline_bodies = KlibDeclarationBodies::from_body_libraries(inline_body_libraries)
             .map_err(KlibLibrariesOpenError::Bodies)?
             .linked_by(signature_link);
-        let body_snapshot = platform_module.map(|platform_module| {
-            let reachable = bodies.body_provider_modules(&platform_module);
+        let body_snapshot = platform_module.as_ref().map(|platform_module| {
+            let reachable = bodies.body_provider_modules(platform_module);
             crate::libraries::DependencyBodySnapshot::new(
                 body_provider_snapshots
                     .into_iter()
@@ -473,21 +517,13 @@ impl<'a> OpenedKlibLibraries<'a> {
                     .collect(),
             )
         });
-        let libraries = KlibLibraries::over_with_bodies_and_snapshot(
-            std::rc::Rc::new(inventory),
+        Ok(KlibLibraries::over_with_bodies_and_snapshot(
+            std::sync::Arc::new(inventory),
             bodies,
-            std::rc::Rc::new(inline_bodies),
+            std::sync::Arc::new(inline_bodies),
             body_snapshot,
-        );
-        // Decoders and reference normalization read the immutable bytes frozen by
-        // `KlibArchive::open`, so they cannot combine channels from two generations. Before
-        // publishing those decoded facts, prove that the
-        // selected path still names that same consumed generation. A later module will make the
-        // same check independently and the session snapshot will join the two fingerprints.
-        for record in &records {
-            validate_current_generation(record)?;
-        }
-        Ok(libraries)
+        )
+        .into_shared())
     }
 }
 

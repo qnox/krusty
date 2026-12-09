@@ -133,7 +133,7 @@ impl ClassWriter {
 
     /// [`Self::compute_frames`], entered with `entry` (one local per slot) instead of the method's
     /// arguments when it is given.
-    fn compute_frames_from(
+    pub(super) fn compute_frames_from(
         &self,
         body: &Body<'_>,
         entry: Option<Vec<VerificationType>>,

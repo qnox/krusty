@@ -164,6 +164,10 @@ impl InlineBodyStore {
             .flat_map(|(_, dependencies)| dependencies.iter().copied())
     }
 
+    pub(crate) fn default_bodies_mut(&mut self) -> impl Iterator<Item = &mut FirBody> {
+        self.defaults.values_mut().flatten()
+    }
+
     pub(crate) fn defaults(&self, callable: CallableId) -> Option<&[FirBody]> {
         self.defaults.get(&callable).map(Vec::as_slice)
     }
@@ -249,6 +253,10 @@ impl DefaultArgumentStore {
         Box<[crate::fir::BuiltinImplementation]>,
     > {
         &self.builtin_implementations
+    }
+
+    pub(crate) fn default_bodies_mut(&mut self) -> impl Iterator<Item = &mut FirBody> {
+        self.bodies.values_mut().flatten()
     }
 
     pub(crate) fn bodies(&self, callable: CallableId) -> impl Iterator<Item = &FirBody> {

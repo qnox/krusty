@@ -1136,6 +1136,9 @@ static kt_boolean kt_collection_add_all(KRef self, KRef elements, kt_boolean rea
         kt_list_append_all(self, elements, read_first);
         return !kt_raised() && kt_list_size(self) != before;
     }
+    if (!kt_set_check_mutable(self)) {
+        return false;
+    }
     kt_boolean changed = false;
     KRef iterator = kt_iterable_iterator(elements);
     while (kt_more(iterator)) {

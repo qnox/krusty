@@ -244,20 +244,6 @@ impl SymbolResolver<'_> {
         (CandidateSelection::None, Some(first.to_string()))
     }
 
-    /// The typealias on the same winning type path as
-    /// [`Self::qualified_type_classifier_binding_in_scope`]. An ordinary classifier completion
-    /// returns `None`; the caller then builds that classifier. A disputed alias on one classifier
-    /// is also `None`, so a later phase does not apply one provider's template to another's class.
-    pub(crate) fn qualified_type_alias_expansion(
-        &self,
-        spelling: &str,
-    ) -> Option<crate::libraries::AliasExpansion> {
-        match self.qualified_type_classifier_binding_in_scope(spelling).0 {
-            CandidateSelectionWithTies::Selected(path) => path.selected.alias,
-            CandidateSelectionWithTies::Ambiguous(_) | CandidateSelectionWithTies::None => None,
-        }
-    }
-
     /// Bind a type path by testing complete candidates at each classifier-scope rung. Selection
     /// happens only after the whole candidate path is applicable, so an incomplete same-named root
     /// does not hide a complete explicit-import or package path. Every completed path carries the
