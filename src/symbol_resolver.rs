@@ -2743,7 +2743,7 @@ mod tests {
     };
     use crate::symbol_source::SymbolSource;
     use crate::types::type_name;
-
+    mod ground_subtype_memo;
     mod sam_signatures;
 
     struct EmptySource;
