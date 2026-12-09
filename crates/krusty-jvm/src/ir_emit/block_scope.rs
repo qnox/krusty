@@ -339,7 +339,7 @@ impl Emitter<'_> {
                             self.release_reserved_inline_stack(reserved_inline_stack);
                             self.statement_line = enclosing_statement_line;
                             self.leave_external_operand_scope(enclosing_operands);
-                            self.leave_copied_function_body(copied_caller, false, code);
+                            self.leave_copied_value_body(block, copied_caller, false, code);
                             return;
                         }
                     }
@@ -470,7 +470,7 @@ impl Emitter<'_> {
         self.release_reserved_inline_stack(reserved_inline_stack);
         self.statement_line = enclosing_statement_line;
         self.leave_external_operand_scope(enclosing_operands);
-        self.leave_copied_function_body(copied_caller, anchored, code);
+        self.leave_copied_value_body(block, copied_caller, anchored, code);
     }
 
     /// A copied inline-function frame result the caller physically adapts after the frame's
@@ -1260,6 +1260,18 @@ impl Emitter<'_> {
         }
     }
 
+    fn leave_copied_value_body(
+        &mut self,
+        block: u32,
+        caller: Option<CopiedFunctionCaller>,
+        anchored: bool,
+        code: &mut CodeBuilder,
+    ) {
+        self.copied_caller_line = self
+            .leave_copied_function_body(caller, anchored, code)
+            .map(|line| super::debug_lines::CopiedCallerLine::at(block, line, code));
+    }
+
     /// kotlinc's `markLineNumberAfterInlineIfNeeded` after a same-module inline expansion: inside a
     /// condition the caller's line is written again for the jump that follows. Elsewhere the
     /// expansion's frame closing already places the caller's next line, and a frame that anchored
@@ -1269,18 +1281,16 @@ impl Emitter<'_> {
         caller: Option<CopiedFunctionCaller>,
         anchored: bool,
         code: &mut CodeBuilder,
-    ) {
-        let Some(caller) = caller else {
-            return;
-        };
+    ) -> Option<u16> {
+        let caller = caller?;
         self.inside_condition = caller.inside_condition;
         self.copied_operand_binding = caller.operand_binding;
-        if anchored || code.is_dead() {
-            return;
+        if anchored || code.is_dead() || !caller.inside_condition {
+            return None;
         }
-        if let Some(line) = caller.line.filter(|_| caller.inside_condition) {
-            code.inlined_line(line);
-        }
+        let line = caller.line?;
+        code.inlined_line(line);
+        Some(line)
     }
 
     /// kotlinc's `InlineCodegen` starts every inlined body with a `nop` on the call's line, after
