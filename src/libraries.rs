@@ -647,6 +647,12 @@ pub trait SemanticPlatform: crate::symbol_source::SymbolSource {
         false
     }
 
+    /// Whether this platform's kotlinc publishes the false edge of a `while` that exits through
+    /// `break`. Kotlin/Native does; the JVM does not.
+    fn while_break_publishes_false_edge(&self) -> bool {
+        false
+    }
+
     /// Normalize a semantic type to the identity used when comparing source call arguments against
     /// compiled-library signatures. This is not an emit descriptor; it is a semantic compatibility key.
     /// Implementations that do not need library-name normalization return the type unchanged.

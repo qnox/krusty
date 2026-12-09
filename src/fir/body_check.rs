@@ -1601,9 +1601,11 @@ impl BodyFirChecker<'_> {
                     let plan = match self.info.expr_lowers.get(&expression) {
                         Some(ExprLowering::RuntimeCast {
                             erased,
+                            trusts_smart_cast,
                             same_erased_upper_bound,
                         }) => FirCastPlan {
                             erased: *erased,
+                            trusts_smart_cast: *trusts_smart_cast,
                             same_erased_upper_bound: *same_erased_upper_bound,
                         },
                         _ => FirCastPlan::default(),
