@@ -93,7 +93,7 @@ pub(super) struct ClassSlots {
 }
 
 impl ClassSlots {
-    pub(super) fn early_class_slots(&self) -> impl Iterator<Item = &Slot> {
+    fn early_class_slots(&self) -> impl Iterator<Item = &Slot> {
         self.slots[self.methods_end..]
             .iter()
             .filter(|slot| matches!(slot.holder, Holder::EarlyClass))

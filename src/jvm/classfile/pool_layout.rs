@@ -171,13 +171,6 @@ impl<'a> Layout<'a> {
         let mut owner_reach = vec![false; count];
         let mut first_named = vec![usize::MAX; count];
         let mut named = Reach::new(read);
-        // The first rewritten method's coarse range can include class-header constants.
-        // Neither the header operands nor their dependencies belong to that method.
-        for slot in read.early_class_slots() {
-            for &index in named.from(read, slot.index) {
-                owner[index] = None;
-            }
-        }
         let code_starts = method_code_starts(read);
         for (position, slot) in read.visit_order().enumerate() {
             let rewritten = match slot.holder {
@@ -191,7 +184,13 @@ impl<'a> Layout<'a> {
                 | Holder::CodeAttribute(_)
                 | Holder::Parameter(_) => None,
             };
+            let early_class = matches!(slot.holder, Holder::EarlyClass);
             for &index in named.from(read, slot.index) {
+                // Class-header operands and their dependencies precede rewritten code and
+                // do not belong to the first method, even if its coarse range includes them.
+                if early_class {
+                    owner[index] = None;
+                }
                 kept[index] = true;
                 if let Some(method) = rewritten {
                     owner_reach[index] |= owner[index] == Some(method);
