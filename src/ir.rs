@@ -18,6 +18,8 @@ use crate::kt_string::KtString;
 use crate::types::{Ty, TypeName, TypeNameList};
 
 mod checked_klib_facts;
+mod function_facts;
+pub use function_facts::{FunctionFactColumn, FunctionFacts};
 mod checked_klib_sam;
 pub(crate) use checked_klib_facts::{CheckedKlibDependencyFacts, CheckedKlibTypeFacts};
 pub(crate) use checked_klib_sam::{CheckedKlibSamDeclaration, KlibSamKey};
@@ -74,6 +76,7 @@ mod fresh_values;
 mod host_imports;
 pub use host_imports::IrHostImport;
 mod expect_actualization;
+pub(crate) use expect_actualization::actualized_classifier_identities;
 mod expression_copy;
 pub(crate) use expression_copy::{
     rebind_declaration_argument_boundaries, truncate_expression_facts,
@@ -92,7 +95,7 @@ pub use generic_signature::{
 mod coroutine_runtime;
 mod inline_copies;
 mod range_runtime;
-pub use coroutine_runtime::IrCoroutineRuntime;
+pub use coroutine_runtime::{IrCoroutineBase, IrCoroutineRuntime};
 mod inline_return_frame_bodies;
 mod specialized_copies;
 pub use range_runtime::{IrRangeRuntime, IrRuntimeProperty};
@@ -102,7 +105,7 @@ pub use suspension_points::{IrIntrinsicSuspensionPoint, IrValueClassSuspendResul
 mod body_constant_folding;
 mod intrinsic;
 mod klib_checks;
-pub use klib_checks::{IrKlibChecks, IrTypeCheck};
+pub use klib_checks::{IrKlibChecks, IrTypeCheck, NullablePrimitiveUnbox};
 mod jvm_accessor_names;
 pub use jvm_accessor_names::{JvmAccessorNames, JvmAccessorSide};
 mod jvm_delegate_realization;
@@ -111,6 +114,7 @@ mod lambda_classes;
 pub(crate) mod lambda_exits;
 mod lifting_sequences;
 mod local_class_names;
+pub(crate) use local_class_names::{ty as remap_type, IdentityRemap};
 mod local_delegates;
 mod loop_exits;
 mod site_class_names;
@@ -118,6 +122,7 @@ pub use local_delegates::IrLocalDelegateAccess;
 pub use local_delegates::{IrInlineDeclaration, IrLocalDelegateAccessorPlan, IrLocalDelegatePlan};
 mod declared_parameters;
 pub use declared_parameters::IrDeclaredParameters;
+mod function_bridge_parameters;
 mod function_positions;
 pub use function_positions::IrFunctionPosition;
 pub mod local_property_references;
@@ -151,6 +156,7 @@ pub(crate) use source_debug::SourceDebug;
 mod static_properties;
 mod type_check_role;
 mod type_parameter_declarations;
+pub use type_parameter_declarations::TypeParameterDeclaration;
 pub mod type_reflection;
 mod value_class_constructors;
 mod value_class_facts;
@@ -230,9 +236,9 @@ pub use properties::{
 };
 pub use property_layouts::IrLocalPropertyLayout;
 pub use references::{
-    BoundContextUnbox, FuncRef, IrCallableReference, IrCallableReferenceTarget,
-    IrClassifierCallable, IrConstructorReferenceDeclaration, IrPropertyFunctionReference,
-    IrReferencedProperty, PropRef, ReflectedCallable,
+    record_reflective_classifiers, BoundContextUnbox, FuncRef, IrCallableReference,
+    IrCallableReferenceTarget, IrClassifierCallable, IrConstructorReferenceDeclaration,
+    IrPropertyFunctionReference, IrReferencedProperty, PropRef, ReflectedCallable,
 };
 pub use sam_target::{
     IrSamMethod, IrSamMethodFrame, IrSamPlacement, IrSamTarget, IrSamTypeParameter,
@@ -319,6 +325,24 @@ pub struct IrCheckedSubstitution {
 }
 
 impl IrCheckedSubstitution {
+    /// The common-IR form of checked FIR type arguments.
+    pub fn lower(values: &[crate::fir::FirTypeSubstitution]) -> Vec<Self> {
+        values
+            .iter()
+            .map(|substitution| Self {
+                parameter: substitution.parameter,
+                reified: substitution.reified,
+                value: substitution.value.get(),
+                reified_runtime: substitution.reified_runtime.get(),
+                additional_bounds: substitution
+                    .additional_bounds
+                    .iter()
+                    .map(|bound| bound.get())
+                    .collect(),
+            })
+            .collect()
+    }
+
     /// This substitution for the same-ordinal type parameter of `callable`, when it binds a type
     /// parameter of a dependency function: a call rewritten to another generic dependency function
     /// that declares its parameters in the same order.
@@ -356,6 +380,8 @@ pub struct IrCheckedConstructorBody {
     /// metadata handoff attaches them by stable declaration identity before finalization turns a
     /// secondary constructor into its durable common-IR form.
     pub annotations: DeclarationAnnotations,
+    /// Checked annotations in written value parameter order.
+    pub parameter_annotations: Vec<DeclarationAnnotations>,
     pub parameters: Vec<(String, Ty)>,
     pub defaults: Vec<Option<ExprId>>,
     pub delegation: Option<ExprId>,
@@ -370,7 +396,7 @@ pub struct IrCheckedClassInitializer {
     pub declaration: crate::fir::DeclarationId,
     pub initialization_order: u32,
     /// The declaration's source position, the key properties (`IrStatic::source_order`,
-    /// `IrCheckedProperty::source_order`) and functions (`IrFile::fn_source_order`) order by.
+    /// `IrCheckedProperty::source_order`) and functions (`FunctionFacts::source_order`) order by.
     pub source_order: u32,
     pub class: ClassId,
     pub body: ExprId,
@@ -517,6 +543,9 @@ pub enum IrExpr {
         erased: Option<Ty>,
         /// A subtype operand the KLIB already accepts directly, coerced for execution.
         klib_operand_coercion: bool,
+        /// A cast whose operand type and target erase to one classifier, as the checker planned:
+        /// it changes only type arguments or nullability. `false` for every other operation.
+        same_erased_upper_bound: bool,
         /// What the operation checks on each KLIB platform, recorded by
         /// [`IrFile::record_klib_checks`].
         klib: IrKlibChecks<IrTypeCheck>,
@@ -1440,18 +1469,6 @@ pub struct IrValueClassTypeOperation {
     pub role: IrValueClassTypeRole,
 }
 
-/// A line of an external inline declaration's own body, attributed at a lowered expression: the
-/// dependency's source file and the path its lines map under, the line there, and the call-site
-/// line the expansion answers to. A target maps it through the class's source map (the JVM
-/// records a JSR-045 range) rather than writing the raw number.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct IrExternalFrameLine {
-    pub file: Box<str>,
-    pub path: Box<str>,
-    pub line: u32,
-    pub call_line: u32,
-}
-
 /// Where an inline callee's body places one of the lambdas a call passes it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InlineLambdaPlacement {
@@ -1508,6 +1525,8 @@ pub struct IrFile {
     /// Guards the active-unit metadata handoff when a source is checked in several body groups.
     pub(crate) file_annotations_attached: bool,
     pub functions: Vec<IrFunction>,
+    /// Per-parameter runtime types checked at the erased entry to a function-value adapter.
+    pub(crate) function_bridge_parameters: crate::fx_hash::HashMap<FunId, Box<[Option<Ty>]>>,
     /// Target-neutral selected-call templates for local delegated properties. These are semantic
     /// plans, not function declarations: a backend may realize them without repeating resolution.
     pub local_delegate_plans: Vec<IrLocalDelegatePlan>,
@@ -1997,28 +2016,18 @@ pub struct IrFile {
     /// Each exported overridable member's dispatching entry, by the member's `FunId`: the function
     /// another module's call reaches it through, which dispatches on the receiver.
     pub(crate) dispatch_entries: crate::fx_hash::HashMap<FunId, FunId>,
+    /// Each function a library binds to the Native runtime: a bodyless one to the runtime symbol
+    /// it calls, one with a body to the symbol the runtime calls it back through.
+    pub runtime_bindings: crate::fx_hash::HashMap<FunId, RuntimeBinding>,
     /// Each enum class's initializer, which builds its constants and then its companion, once a
     /// target's shared enum lowering ([`crate::backend::enums`]) has realized it as an ordinary
     /// function of this file. A target whose companion getter runs first calls it before building
     /// the companion, so touching the companion builds the constants first.
     pub(crate) enum_initializers: crate::fx_hash::HashMap<ClassId, FunId>,
-    /// `FunId` → source parameter names and, when present, default-value expressions.
-    pub fn_params: crate::fx_hash::HashMap<u32, FnParamInfo>,
-    /// How SOURCE spelled a member's declared types, by `FunId` — see [`crate::spelling`].
-    ///
-    /// Class `@Metadata` is built from the IR alone (no AST, no `FrontendSymbols`), so a declared
-    /// type's `typealias` spelling reaches it the same way a parameter's declared `?` does: on a
-    /// side table filled at lowering, where the AST member is still in hand. Only members that
-    /// actually spell an alias get an entry.
-    pub fn_declared_spellings: crate::fx_hash::HashMap<u32, crate::spelling::DeclaredSpellings>,
-    /// Exact source declaration name for every checked function realization. Common lowering
-    /// publishes it while the stable declaration identity is live; a backend may then replace
-    /// [`IrFunction::name`] with a physical spelling such as JVM `@JvmName` or a value-class mangle.
-    /// Metadata, reflection, and receiver-name projection consume this semantic name and never
-    /// recover it from the realized function spelling.
-    pub fn_source_names: crate::fx_hash::HashMap<u32, String>,
     /// Bodyless dependency functions the target imports from its host ([`IrHostImport`]).
     pub host_imports: crate::fx_hash::HashMap<FunId, IrHostImport>,
+    /// Compiler-generated functions that guard and run dependency files' top-level initialization.
+    pub dependency_file_initializers: crate::fx_hash::HashSet<FunId>,
     /// The same, for a CLASS HEADER (supertypes, primary-constructor parameters, type-parameter
     /// bounds), keyed by the class's fully-qualified name.
     pub class_declared_spellings:
@@ -2162,8 +2171,6 @@ pub struct IrFile {
     /// exact static storage that will own them.
     pub(crate) companion_block_field_annotations:
         crate::fx_hash::HashMap<crate::fir::PropertyId, DeclarationAnnotations>,
-    /// Function id → checked non-default Kotlin return-value status, which Kotlin metadata records.
-    pub fn_return_value_statuses: crate::fx_hash::HashMap<u32, crate::types::ReturnValueStatus>,
     /// Class identity → per-primary-constructor-parameter checked default expression (`None` =
     /// required). This is the target-neutral constructor contract. A target backend consumes it when
     /// choosing that class's physical default-argument ABI; common lowering does not distinguish value
@@ -2424,30 +2431,10 @@ pub struct IrFile {
     pub prop_decl_lines: crate::fx_hash::HashMap<(TypeName, String), u32>,
     /// The source position of every function declaration (`src/ir/function_positions.rs`).
     pub(crate) function_positions: function_positions::IrFunctionPositions,
+    /// The declaration facts of every function, by [`FunId`] (`src/ir/function_facts.rs`).
+    pub function_facts: FunctionFactColumn,
     /// The declared parameter facts of every function (`src/ir/declared_parameters.rs`).
     pub(crate) declared_parameters: declared_parameters::IrDeclaredParameterColumn,
-    /// Functions whose debug representation retains receiver/parameter bindings even when the body
-    /// deliberately has no executable source line. Generated declarations use this explicit
-    /// source/debug contract instead of inventing a line merely to retain their binding names.
-    pub fn_debug_locals: crate::fx_hash::HashSet<FunId>,
-    /// FunId → the SOURCE BYTE OFFSET of the declaration a class member realizes (a property's
-    /// accessors carry the property's offset). kotlinc emits class members in DECLARATION order,
-    /// interleaving property accessors among functions; lowering groups them by kind, so the JVM
-    /// emitter re-sorts its emission (only) by this key. A method with no entry (a data-class
-    /// synthetic, an appended lambda impl, an access bridge) keeps its position after the declared
-    /// members. Resolution-facing indexes never see the sorted order.
-    pub fn_source_order: crate::fx_hash::HashMap<u32, u32>,
-    /// FunId → the position this `suspend` function's continuation class takes in the
-    /// generated-class sequence its enclosing scope numbers, 1-based in declaration order.
-    ///
-    /// That sequence is shared with the anonymous objects those bodies declare, and the pass that
-    /// names them is the only one that can say which positions it left free. This is that answer,
-    /// carried as provenance; the JVM backend is where it becomes a class name. A suspend function
-    /// with no entry has no source declaration behind it.
-    pub fn_continuation_ordinal: crate::fx_hash::HashMap<u32, u32>,
-    /// The declared `contract { … }` of a member function, a Kotlin declaration fact the class's
-    /// metadata records. A package function carries its own on [`IrPackageFunction`].
-    pub fn_contracts: crate::fx_hash::HashMap<u32, crate::contracts::ResolvedContract>,
     /// Class fq-internal-name → its generic-signature SHAPE (type parameters + bounds), for a generic
     /// class. The JVM backend formats it into the class `Signature` attribute.
     class_signatures: crate::fx_hash::HashMap<TypeName, IrGenericSig>,
@@ -2561,6 +2548,9 @@ pub struct IrFile {
     /// `get` declares the type parameter `E`, which remains a type-parameter identity rather than
     /// classifying as a value class. Only NON-NULL declared returns are recorded: a nullable value
     /// class really is boxed.
+    ///
+    /// A property read with no getter call (a checked read or a `GetField`) is recorded the same
+    /// way, so the declaration's result type survives where a target's storage type differs.
     pub call_declared_ret: crate::fx_hash::HashMap<u32, Ty>,
     /// The `ImplicitCoercion`s FIR lowering places between a call's or property read's declared
     /// result and its use-site substitution (`fun <T> f(): T` read as `Int`). Which coercion a node is comes from
@@ -2589,6 +2579,9 @@ pub struct IrFile {
     /// stay the Kotlin types; this plan is only the physical slot a selected argument edge is
     /// adapted to. Mask and marker operands are not entries.
     pub physical_call_parameters: crate::fx_hash::HashMap<ExprId, Box<[Ty]>>,
+    /// Realized suspend dependency call `ExprId` → the type its selected declaration gives the
+    /// physical continuation parameter. A call with no entry takes the standard `Continuation`.
+    pub continuation_parameter_types: crate::fx_hash::HashMap<ExprId, Ty>,
     /// Construction `ExprId` → the selected module constructor.
     pub construction_targets: crate::fx_hash::HashMap<ExprId, IrConstructorTarget>,
     /// Realized static call `ExprId` → the operand index its extension receiver was placed at. A
@@ -2695,6 +2688,13 @@ impl IrFile {
     pub fn folds_nan_results(&self) -> bool {
         self.reference
             .has(crate::kotlin_version::Quirk::NanResultFoldedToConstant)
+    }
+
+    /// Whether the IR constant folder folds `Char.code` of a constant, as kotlinc before 2.5 does
+    /// ([`crate::kotlin_version::Quirk::CharCodeOfConstantIsFolded`]).
+    pub fn folds_inlined_conversions(&self) -> bool {
+        self.reference
+            .has(crate::kotlin_version::Quirk::CharCodeOfConstantIsFolded)
     }
 
     /// Whether unbound callable references can move into parameter order with stable operands.
@@ -2864,7 +2864,7 @@ impl IrFile {
     }
 
     pub fn param_defaults(&self, fid: u32) -> Option<&Vec<Option<ExprId>>> {
-        self.fn_params.get(&fid)?.defaults.as_ref()
+        self.function_facts.param_defaults(fid)
     }
     pub fn has_param_defaults(&self, fid: u32) -> bool {
         self.param_defaults(fid).is_some()
@@ -2872,7 +2872,10 @@ impl IrFile {
     /// Whether `fid`'s registered defaults are STUB-ONLY (see [`FnParamInfo::stub_only`]): call-site
     /// routing that would evaluate or delegate to them outside the `$default` stub must decline.
     pub fn param_defaults_stub_only(&self, fid: u32) -> bool {
-        self.fn_params.get(&fid).is_some_and(|info| info.stub_only)
+        self.facts(fid)
+            .params
+            .as_ref()
+            .is_some_and(|info| info.stub_only)
     }
     pub fn expr(&self, id: ExprId) -> &IrExpr {
         &self.exprs[id as usize]
@@ -2911,6 +2914,27 @@ impl IrFile {
         self.exprs.push(e);
         id
     }
+    /// The declaration facts of function `function`.
+    pub fn facts(&self, function: FunId) -> &FunctionFacts {
+        self.function_facts.get(function)
+    }
+    pub fn facts_mut(&mut self, function: FunId) -> &mut FunctionFacts {
+        self.function_facts.get_mut(function)
+    }
+    /// Every function with its exact source declaration name, in declaration order.
+    pub fn source_named_functions(&self) -> impl Iterator<Item = (FunId, &String)> {
+        self.function_facts
+            .iter()
+            .filter_map(|(function, facts)| Some((function, facts.source_name.as_ref()?)))
+    }
+    /// Every function whose declared types spell a `typealias`, in declaration order.
+    pub fn declared_spelling_functions(
+        &self,
+    ) -> impl Iterator<Item = (FunId, &crate::spelling::DeclaredSpellings)> {
+        self.function_facts
+            .iter()
+            .filter_map(|(function, facts)| Some((function, facts.declared_spellings.as_ref()?)))
+    }
     pub fn add_fun(&mut self, f: IrFunction) -> FunId {
         let id = self.functions.len() as u32;
         self.functions.push(f);
@@ -2928,6 +2952,7 @@ pub use class_declaration_facts::IrDeclarationlessVisibility;
 mod class_skeletons;
 mod data_class_members;
 mod debug_lines;
+pub use debug_lines::IrExternalFrameLine;
 mod debug_locals;
 mod external_builtin_implementations;
 mod external_overrides;
@@ -2947,6 +2972,7 @@ mod checked_operation;
 pub use checked_operation::{IrAtomicFieldStorage, IrCheckedOperation};
 mod construction_entries;
 mod exported_entries;
+pub use exported_entries::RuntimeBinding;
 mod function_parameters;
 mod value_class_constructions;
 pub use function_parameters::*;

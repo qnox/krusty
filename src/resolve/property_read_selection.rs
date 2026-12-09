@@ -341,7 +341,14 @@ impl Checker<'_> {
                         stable_declaration: local.stable_declaration,
                         access: Some((local.visibility, local.owner)),
                         shadowing_kotlin_property: None,
-                        read_stability: PropertyPathStability::Unstable,
+                        read_stability: PropertyPathStability::for_read(
+                            local.read_stability,
+                            receiver
+                                .obj_internal()
+                                .and_then(|owner| self.resolver().classifier(owner))
+                                .is_some_and(|class| class.is_final()),
+                            self.file.language.smart_cast_value_class_components,
+                        ),
                     },
                 ))));
             }
@@ -435,7 +442,9 @@ impl Checker<'_> {
                     (None, None)
                 };
                 let member = PropertyReadSelection::Member(Box::new(PropertyReadMemberSelection {
-                    name: name.to_string(),
+                    name: selected_property
+                        .as_ref()
+                        .map_or_else(|| name.to_owned(), |declaration| declaration.name.clone()),
                     ty,
                     owner,
                     interface: selected.interface,
@@ -544,11 +553,10 @@ impl Checker<'_> {
             let context_args = if property.context_count == 0 {
                 Vec::new()
             } else {
-                let start = usize::from(property.receiver.is_some());
                 let context_types = property
                     .getter
                     .params
-                    .get(start..start + property.context_count)
+                    .get(..property.context_count)
                     .ok_or(PropertyReadAmbiguity::MissingContext)?;
                 self.select_context_arguments(scope, context_types)
                     .ok_or(PropertyReadAmbiguity::MissingContext)?

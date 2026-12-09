@@ -788,16 +788,9 @@ fn copy_function_implementation_facts(
     }
 
     ir.set_method_visibility(target, ir.method_visibility(source));
-    copy_map!(fn_source_names);
-    copy_map!(fn_params);
-    copy_map!(fn_declared_spellings);
-    copy_map!(fn_return_value_statuses);
+    ir.inherit_function_facts(source, target);
     ir.copy_function_position(source, target);
     ir.copy_declared_parameters(source, target);
-    copy_map!(fn_source_order);
-    copy_map!(fn_continuation_ordinal);
-    copy_map!(fn_contracts);
-    copy_set!(fn_debug_locals);
     copy_map!(lambda_own_params_from);
     if let Some(result) = ir.lambda_inferred_results.get(&source).copied() {
         ir.lambda_inferred_results

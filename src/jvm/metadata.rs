@@ -944,6 +944,19 @@ pub struct MetaConstructor {
 }
 
 impl MetaProp {
+    /// The property-target intrinsic marker applies to reads through its getter.
+    pub(crate) fn with_intrinsic_getter_annotation(
+        &self,
+        mut getter: crate::libraries::LibraryCallable,
+    ) -> crate::libraries::LibraryCallable {
+        if self.intrinsic_const_evaluation {
+            getter
+                .annotations
+                .push(crate::types::wk::intrinsic_const_evaluation());
+        }
+        getter
+    }
+
     pub fn context_parameter_identities(&self) -> Vec<crate::fir::ResolvedParameterIdentity> {
         assert_eq!(
             self.context_params.len(),
@@ -1002,6 +1015,7 @@ pub struct KotlinMeta {
     pub is_companion_object: bool,
     /// `Flags.IS_DATA` from the Kotlin `Class.flags` word: a `data class` or `data object`.
     pub is_data: bool,
+    pub is_value: bool,
     /// `Class.type_parameter` and `Class.supertype`/`supertype_id`, decoded in source terms. These
     /// define the semantic class graph for a Kotlin class; the classfile's superclass/interfaces are
     /// only its JVM realization and must never be unioned into this list.
@@ -1198,6 +1212,7 @@ pub fn decode_metadata_within(
         is_fun_interface: class_flags.is_some_and(|flags| flags & (1u64 << 14) != 0),
         is_companion_object: class_flags.is_some_and(|flags| (flags >> 6) & 0x7 == 6),
         is_data: class_flags.is_some_and(crate::metadata::semantic::class_is_data),
+        is_value: class_flags.is_some_and(crate::metadata::semantic::class_is_value),
         class_type_parameters: crate::types::TypeParameters::new(
             class_type_params,
             class_type_param_bounds,

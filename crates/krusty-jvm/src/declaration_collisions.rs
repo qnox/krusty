@@ -123,11 +123,32 @@ pub(super) fn validate(
         | report_jvm_field_enum_entry_clashes(ir, diags)
         | report_jvm_field_companion_block_const_clashes(ir, diags)
         | report_delegated_property_array_clashes(ir, delegated_arrays, diags);
-    for class in &ir.classes {
+    let mut constructor_diagnostics = Vec::new();
+    for (class_id, class) in ir.classes.iter().enumerate() {
+        let mut reported = krusty::fx_hash::HashSet::default();
+        for clash in crate::ir_emit::jvm_overloads::constructor_version_clashes(ir, class) {
+            let primary = ir
+                .primary_constructor_diagnostic_span(class_id as krusty::ir::ClassId)
+                .or_else(|| class_clash_span(ir, class_id as krusty::ir::ClassId))
+                .unwrap_or_else(|| Span::new(0, 0));
+            let (spans, message) = constructor_version_clash_diagnostic(class, primary, clash);
+            // The constructor's first occupied slot supplies its diagnostic. Several shortened
+            // wrappers may clash at the same declaration, including those from @JvmOverloads.
+            for span in spans {
+                if reported.insert((span.lo, span.hi)) {
+                    constructor_diagnostics.push((span, message.clone()));
+                }
+            }
+        }
         if let Err(message) = reject_duplicate_constructors(ir, class) {
             report_clash(diags, Span::new(0, 0), message);
             return Err(());
         }
+    }
+    let constructor_clash = !constructor_diagnostics.is_empty();
+    constructor_diagnostics.sort_by_key(|(span, _)| (span.lo, span.hi));
+    for (span, message) in constructor_diagnostics {
+        report_clash(diags, span, message);
     }
     let package_clashes = match package_method_diagnostics::report(ir, override_results) {
         Ok(clashes) => clashes,
@@ -155,7 +176,7 @@ pub(super) fn validate(
     for (span, message) in local_function_clashes {
         report_clash(diags, span, message);
     }
-    if platform_clash || package_clash || local_function_clash {
+    if platform_clash || package_clash || local_function_clash || constructor_clash {
         Err(())
     } else {
         Ok(())
@@ -567,7 +588,12 @@ fn report_platform_declaration_clashes(
                 MemberMethodDeclaration::InPlaceDelegate {
                     offset: class_clash_span(ir, class_id as u32).map_or(0, |span| span.lo),
                     function: method,
-                    source_order: ir.fn_source_order.get(&getter).copied().unwrap_or(u32::MAX),
+                    source_order: ir
+                        .facts(getter)
+                        .source_order
+                        .as_ref()
+                        .copied()
+                        .unwrap_or(u32::MAX),
                 }
             } else if member_method_is_inventoried(ir, class_id as u32, class, method) {
                 // A property accessor or annotation marker is inserted below with its semantic
@@ -1438,6 +1464,85 @@ fn semantic_function_parameters(ir: &IrFile, function: FunId) -> &[krusty::types
         .unwrap_or(&ir.functions[function as usize].params)
 }
 
+fn constructor_version_clash_diagnostic(
+    class: &krusty::ir::IrClass,
+    primary: Span,
+    clash: crate::ir_emit::jvm_overloads::ConstructorVersionClash,
+) -> (Vec<Span>, String) {
+    use crate::ir_emit::jvm_overloads::{ConstructorSlotKind, ConstructorSlotOwner};
+
+    let owner = class.fq_name().replace('/', ".");
+    let short_name = owner.rsplit(['.', '$']).next().unwrap_or(&owner);
+    let params = &class.ctor_args[class.constructor_prefix_count as usize..];
+    let mut spans = Vec::new();
+    let mut declarations = Vec::new();
+    for slot in clash.slots {
+        let versioned = slot.kind == ConstructorSlotKind::Versioned;
+        let renders_defaults = slot.kind != ConstructorSlotKind::JvmOverload;
+        match slot.owner {
+            ConstructorSlotOwner::Primary => {
+                let parameters = slot.kept.iter().map(|&index| {
+                    let argument = &params[index];
+                    (
+                        argument.name.as_deref().unwrap_or("_"),
+                        argument.declared_ty.unwrap_or(argument.ty),
+                        renders_defaults && argument.has_default,
+                    )
+                });
+                spans.push(primary);
+                declarations.push((
+                    !versioned,
+                    render_constructor(short_name, &owner, parameters),
+                ));
+            }
+            ConstructorSlotOwner::Secondary(ordinal) => {
+                let constructor = &class.secondary_ctors[ordinal];
+                let parameters = slot.kept.iter().map(|&index| {
+                    let (name, ty) = &constructor.named_params[index];
+                    let default = renders_defaults
+                        && constructor.defaults.get(index).is_some_and(Option::is_some);
+                    (name.as_str(), *ty, default)
+                });
+                spans.extend(constructor.lines.signature_span);
+                declarations.push((
+                    !versioned,
+                    render_constructor(short_name, &owner, parameters),
+                ));
+            }
+        }
+    }
+    if spans.is_empty() {
+        spans.push(primary);
+    }
+    declarations.sort();
+    let declarations = declarations
+        .into_iter()
+        .map(|(_, text)| text)
+        .collect::<Vec<_>>();
+    (
+        spans,
+        clash_message("<init>", &clash.descriptor, &declarations),
+    )
+}
+
+fn render_constructor<'a>(
+    name: &str,
+    owner: &str,
+    parameters: impl IntoIterator<Item = (&'a str, krusty::types::Ty, bool)>,
+) -> String {
+    let parameters = parameters
+        .into_iter()
+        .map(|(name, ty, default)| {
+            let name = rendered_callable_name(name);
+            let ty = ty.source_name();
+            let default = if default { " = ..." } else { "" };
+            format!("{name}: {ty}{default}")
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("constructor {name}({parameters}) defined in {owner}")
+}
+
 fn reject_duplicate_constructors(ir: &IrFile, class: &krusty::ir::IrClass) -> Result<(), String> {
     let mut descriptors = krusty::fx_hash::HashSet::default();
     if class.has_primary_ctor {
@@ -1906,13 +2011,12 @@ mod tests {
         let comparable = krusty::types::Ty::obj_args("kotlin/Comparable", &[parameter]);
         delegated.ret = bound;
         let delegated = ir.add_fun(delegated);
-        ir.fn_params.insert(
-            delegated,
-            krusty::ir::FnParamInfo::identities(vec![krusty::ir::IrParameterIdentity::generated(
+        ir.facts_mut(delegated).params = Some(krusty::ir::FnParamInfo::identities(vec![
+            krusty::ir::IrParameterIdentity::generated(
                 krusty::ir::IrGeneratedParameterRole::InterfaceDelegationValue { ordinal: 0 },
                 None,
-            )]),
-        );
+            ),
+        ]));
         ir.signatures.insert(
             delegated,
             krusty::ir::IrGenericSig {
@@ -1974,26 +2078,20 @@ mod tests {
         delegated.ret = erased_result;
         let delegated = ir.add_fun(delegated);
         ir.function_position_mut(source).signature_offset = Some(11);
-        ir.fn_params.insert(
-            source,
-            krusty::ir::FnParamInfo::source_names(vec![
-                "value".to_string(),
-                "continuation".to_string(),
-            ]),
-        );
-        ir.fn_params.insert(
-            delegated,
-            krusty::ir::FnParamInfo::identities(vec![
-                krusty::ir::IrParameterIdentity::generated(
-                    krusty::ir::IrGeneratedParameterRole::InterfaceDelegationValue { ordinal: 0 },
-                    None,
-                ),
-                krusty::ir::IrParameterIdentity::generated(
-                    krusty::ir::IrGeneratedParameterRole::Continuation,
-                    None,
-                ),
-            ]),
-        );
+        ir.facts_mut(source).params = Some(krusty::ir::FnParamInfo::source_names(vec![
+            "value".to_string(),
+            "continuation".to_string(),
+        ]));
+        ir.facts_mut(delegated).params = Some(krusty::ir::FnParamInfo::identities(vec![
+            krusty::ir::IrParameterIdentity::generated(
+                krusty::ir::IrGeneratedParameterRole::InterfaceDelegationValue { ordinal: 0 },
+                None,
+            ),
+            krusty::ir::IrParameterIdentity::generated(
+                krusty::ir::IrGeneratedParameterRole::Continuation,
+                None,
+            ),
+        ]));
         ir.interface_delegation_forwarders.insert(delegated);
 
         let mut class = krusty::ir::IrClass::synthetic(owner);

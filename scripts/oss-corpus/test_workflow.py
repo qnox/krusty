@@ -49,6 +49,23 @@ class Workflow(unittest.TestCase):
                  "reason": "its job uploaded no logs: it stopped before a build ran, or the artifact is missing"}])
             self.assertIn("| ghost | its job uploaded no logs", (root / "summary.md").read_text())
 
+    def project_job(self):
+        workflow = (ROOT / ".github/workflows/oss-corpus.yml").read_text()
+        return workflow.split("\n  project:\n", 1)[1].split("\n  summary:\n", 1)[0]
+
+    def test_project_jobs_reuse_downloads_before_the_warm_up_build(self):
+        job = self.project_job()
+        restore = job.index("actions/cache/restore@")
+        build = job.index("scripts/oss-corpus/run.sh")
+        self.assertLess(restore, build)
+        self.assertIn("corpus-gradle-${{ matrix.project }}-", job)
+
+    def test_only_master_saves_a_projects_gradle_downloads(self):
+        job = self.project_job()
+        save = job.split("actions/cache/save@", 1)[0].rsplit("      - name:", 1)[1]
+        self.assertIn("github.ref == 'refs/heads/master'", save)
+        self.assertLess(job.index("scripts/oss-corpus/run.sh"), job.index("actions/cache/save@"))
+
     def check_step(self, document):
         workflow = (ROOT / ".github/workflows/oss-corpus.yml").read_text()
         step = workflow.split("      - name: fail when a project was not measured\n", 1)[1].split("\n      - ", 1)[0]

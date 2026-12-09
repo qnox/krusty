@@ -916,6 +916,27 @@ fn imported_class_literal_annotation_argument_matches_kotlinc() {
 }
 
 #[test]
+fn unsigned_class_literal_annotation_arguments_match_kotlinc() {
+    require_identical_class(
+        "unsigned_class_literal_arguments",
+        "UnsignedClassFileArguments.kt",
+        "q/UnsignedClassFileArgumentsKt",
+        r#"@file:OptIn(kotlin.ExperimentalUnsignedTypes::class)
+@file:ClassValue(UInt::class, UIntArray::class)
+
+package q
+
+import kotlin.reflect.KClass
+
+@Target(AnnotationTarget.FILE)
+annotation class ClassValue(val scalar: KClass<*>, val array: KClass<*>)
+
+fun marker(): Int = 0
+"#,
+    );
+}
+
+#[test]
 fn argument_bearing_function_annotation_round_trips_through_krusty_metadata() {
     const LIB: &str = "package lib\n\
         import kotlin.jvm.JvmName\n\

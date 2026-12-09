@@ -16,7 +16,8 @@
 //!
 //! An operation on the receiver becomes the handler's own (`value` reads
 //! `handler$atomicfu.get(obj$atomicfu)`), and `counter.advance(2)` on an atomic property calls the
-//! field-updater function with the property's updater and instance. Each function keeps the
+//! field-updater function with the property's updater and instance, as `slots[i].advance(2)` on an
+//! atomic array's element calls the array function with the array and the index. Each function keeps the
 //! declaration's visibility (a private extension's above; an `internal` one's are public on the
 //! JVM). The declaration stays in the file's Kotlin metadata, as kotlinc's does, while the class
 //! file only has the three functions.
@@ -43,27 +44,28 @@ pub(super) fn lower(
                 .collect::<Vec<_>>();
             // Only the specializations are compiled; the declaration keeps its metadata record.
             ir.inline_only_fns.insert(extension.function);
-            functions[0]
+            functions
         })
         .collect::<Vec<_>>();
     for extension_call in calls {
         let updater = &updaters[extension_call.updater];
-        let owner = ir.classes[updater.class as usize].fq_name;
-        ir.exprs[extension_call.read as usize] = IrExpr::Call {
-            callee: Box::new(Callee::ClassStatic {
-                owner,
-                function: updater.getter,
-            }),
-            dispatch_receiver: None,
-            args: vec![],
-        };
+        let selector = updater.read_handler(
+            ir,
+            extension_call.read,
+            extension_call.instance,
+            extension_call.index,
+        );
         let IrExpr::Call { callee, args, .. } = &mut ir.exprs[extension_call.expression as usize]
         else {
             unreachable!("a recorded atomic extension call is a call");
         };
-        let replacement = replacements[extension_call.extension];
+        let handler = EXTENSION_HANDLERS
+            .iter()
+            .position(|&handler| handler == updater.handler)
+            .expect("an atomic's handler is one an extension is specialized for");
+        let replacement = replacements[extension_call.extension][handler];
         **callee = Callee::Local(replacement);
-        args.insert(1, extension_call.instance);
+        args.insert(1, selector);
         // A call the backend inlines from a compiled body now inlines the specialization's.
         if ir.compiled_inline_call(extension_call.expression).is_some() {
             ir.record_compiled_inline_call(extension_call.expression, replacement);
@@ -155,7 +157,7 @@ fn specialize(
     let function = crate::ir::clone_class_method(ir, source, shape, &HashMap::default());
     // The copy is inlined like the declaration, and follows the file's declarations.
     ir.inline_fns.insert(function);
-    ir.fn_source_order.remove(&function);
+    ir.facts_mut(function).source_order.take();
     if let Some(signature) = ir.signatures.get_mut(&function) {
         signature.params = std::iter::once(handler_ty)
             .chain(selector.map(|(_, ty)| ty))
@@ -164,7 +166,7 @@ fn specialize(
     }
     ir.extension_receiver_fns.remove(&function);
     ir.synthetic_methods.insert(function);
-    if let Some(parameters) = ir.fn_params.get_mut(&function) {
+    if let Some(parameters) = ir.facts_mut(function).params.as_mut() {
         let declared = parameters
             .identities
             .split_off(1.min(parameters.identities.len()));

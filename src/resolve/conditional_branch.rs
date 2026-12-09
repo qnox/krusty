@@ -120,6 +120,12 @@ pub(super) fn adapted_try_result(
         .unwrap_or(provisional)
 }
 
+/// The single common-supertype join for two values that reach one program point: conditional
+/// branch results and the alternatives of a smart cast (`is A, is B`) both use it.
+pub(super) fn common_value_supertype(checker: &Checker<'_>, left: Ty, right: Ty) -> Option<Ty> {
+    checker.semantic_common_supertype(left, right)
+}
+
 /// Join the values produced by two conditional branches.
 ///
 /// A fixed outer expectation is a representable upper bound when both branches satisfy it. This
@@ -134,7 +140,7 @@ pub(super) fn join_types(
     expression: ExprId,
 ) -> Ty {
     let span = checker.span(expression);
-    let semantic_join = checker.semantic_common_supertype(left, right);
+    let semantic_join = common_value_supertype(checker, left, right);
     if left != Ty::Nothing && right != Ty::Nothing {
         if let Some(expected) = usable_expected(scope, expected) {
             if semantic_join.is_some_and(|joined| checker.receiver_is_assignable(joined, expected))
@@ -207,9 +213,7 @@ pub(super) fn try_branch_join(
         (_, TyKind::Nothing) => left,
         (TyKind::Obj(a, _), TyKind::Obj(b, _)) if a == b => Ty::obj_name(a),
         _ if value_required => Ty::Unit,
-        _ => checker
-            .semantic_common_supertype(left, right)
-            .unwrap_or(Ty::Unit),
+        _ => common_value_supertype(checker, left, right).unwrap_or(Ty::Unit),
     }
 }
 
@@ -583,37 +587,27 @@ impl Checker<'_> {
             return;
         }
         let branch = branch_value_expression(self.file, branch);
-        let Some(signature) = self
+        let result_formal = self
             .unbound_call_result_signature(branch)
-            .map(std::borrow::Cow::into_owned)
-        else {
-            return;
-        };
-        let actual = self.expr_types[branch.0 as usize];
-        let symbolic = !Self::type_is_lexically_fixed(scope, actual);
-        let Some(formal) = signature
-            .formals
-            .iter()
-            .enumerate()
-            .find(|(index, formal)| {
-                let formal = std::slice::from_ref(*formal);
-                if crate::types::ty_mentions_param(actual, formal) {
-                    symbolic
-                } else {
-                    crate::types::ty_mentions_param(signature.ret, formal)
-                        && self.recorded_solution_is_absent(branch, *index, &formal[0])
-                }
-            })
-            .map(|(_, formal)| formal)
-        else {
-            return;
-        };
-        self.diags.report_error(
-            self.call_callee_name_span(branch),
-            crate::diagnostic_wording::cannot_infer_parameter_type(
-                crate::types::type_parameter_source_name(formal),
-            ),
-        );
+            .and_then(|signature| {
+                let actual = self.expr_types[branch.0 as usize];
+                let symbolic = !Self::type_is_lexically_fixed(scope, actual);
+                signature
+                    .formals
+                    .iter()
+                    .copied()
+                    .enumerate()
+                    .find(|(index, formal)| {
+                        let formal = std::slice::from_ref(formal);
+                        if crate::types::ty_mentions_param(actual, formal) {
+                            symbolic
+                        } else {
+                            crate::types::ty_mentions_param(signature.ret, formal)
+                                && self.recorded_solution_is_absent(branch, *index, &formal[0])
+                        }
+                    })
+            });
+        self.report_ordered_open_call_formals(branch, result_formal, true);
     }
 
     /// The outer expectation that fixes each branch's own generic result, so a sibling branch
@@ -658,6 +652,27 @@ impl Checker<'_> {
         // A lambda converted to a SAM type is checked without consuming the mark.
         self.expected_declared = false;
         checked
+    }
+
+    /// Whether the expectation `call` is checked against comes from a declaration: its own, or one
+    /// inherited unchanged through the arguments of the generic calls enclosing it.
+    pub(super) fn result_expectation_is_declared(&self, call: ExprId) -> bool {
+        let mut frames = self
+            .expectation_frames
+            .iter()
+            .rev()
+            .skip_while(|frame| frame.expression() != call);
+        frames
+            .find_map(|frame| {
+                if frame.is_declared() {
+                    Some(true)
+                } else if matches!(self.file.expr(frame.expression()), Expr::Call { .. }) {
+                    None
+                } else {
+                    Some(false)
+                }
+            })
+            .unwrap_or(false)
     }
 
     /// Whether a block being checked against a declared expectation forwards it to its result
@@ -735,6 +750,10 @@ pub(super) struct ExpectationFrame {
 impl ExpectationFrame {
     pub(super) fn expression(&self) -> ExprId {
         self.expression
+    }
+
+    pub(super) fn is_declared(&self) -> bool {
+        self.declared
     }
 
     pub(super) fn new(expression: ExprId, declared: bool) -> Self {

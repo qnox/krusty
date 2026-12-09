@@ -29,12 +29,20 @@ use crate::types::{EqualityMode, Ty, TyKind};
 use super::super::decline::KlibBodyDeclineReason;
 
 /// How a call of a member reaches its implementation.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 enum CallDispatch {
     /// Through the receiver's dispatch table when a subclass may override the member.
     Virtual,
     /// To the declared implementation itself: a `super` call through the qualifier.
-    Direct(crate::types::TypeName),
+    Direct(DirectCall),
+}
+
+/// The `super` call a [`CallDispatch::Direct`] call is: its qualifier, and the simple name of
+/// the function it names, which a call realized outside the unit carries to its target.
+#[derive(Clone, PartialEq, Eq)]
+struct DirectCall {
+    qualifier: crate::types::TypeName,
+    function: Option<String>,
 }
 
 impl BodyLowering<'_> {
@@ -59,6 +67,9 @@ impl BodyLowering<'_> {
             | KlibIrSignature::Accessor(_)
             | KlibIrSignature::FileLocal { .. }
             | KlibIrSignature::TypeParameter { .. } => {
+                if let Some(local) = self.local_functions.get(signature).cloned() {
+                    return self.local_function_call(&local, access, ty);
+                }
                 let linked = match self.object_members.get(signature) {
                     Some(member) => member.linked(),
                     None => self.linker.link_local_function(self.ir, signature)?,
@@ -398,21 +409,34 @@ impl BodyLowering<'_> {
 
     /// `operand!!`, lowered as checked FIR lowers the source assertion: the operand, checked for
     /// `null`, typed as its non-null type.
+    ///
+    /// The intrinsic is `CHECK_NOT_NULL<T0 : Any>(arg0: T0?): T0`: the call is typed by its type
+    /// argument, and its operand is an argument of `T0?`, converted as any call's argument is. A
+    /// compiler plugin may rewrite the operand after the type argument was inferred, as atomicfu
+    /// replaces a reference atomic's read with the `Any?` read of its field.
     fn not_null_assertion(&mut self, access: &KlibIrMemberAccess, ty: Ty) -> Lowered<ExprId> {
-        let (&[Some(operand)], 1) = (arguments(access).as_slice(), access.type_arguments.len())
-        else {
+        let (&[Some(operand)], &[Some(asserted)]) = (
+            arguments(access).as_slice(),
+            access.type_arguments.as_slice(),
+        ) else {
             return Err(mismatch(
                 "`CHECK_NOT_NULL` is called with another shape than its declaration's",
             ));
         };
-        let operand = self.expression(operand)?;
+        let asserted = self.semantic(asserted)?;
+        let operand = self.operand(operand, Ty::nullable(asserted))?;
+        if asserted != ty {
+            return Err(mismatch(
+                "`CHECK_NOT_NULL` is typed apart from its type argument",
+            ));
+        }
         // A type parameter whose bound admits null asserts to the intersection `T & Any`, which
         // keeps the parameter's identity; any other operand to its non-null type.
-        let asserted = self
+        let non_null = self
             .lowered_type(operand)
             .non_null()
             .marked_definitely_not_null();
-        if asserted != ty || ty.is_nullable() {
+        if non_null != ty || ty.is_nullable() {
             return Err(mismatch(
                 "`CHECK_NOT_NULL` is typed apart from its operand's non-null type",
             ));
@@ -763,17 +787,27 @@ impl BodyLowering<'_> {
                 return unsupported("a `super` call of a member without a public signature")
             }
         };
-        if !matches!(linked.callee, Callee::Local(_)) {
-            return unsupported("a `super` call of a member this unit does not implement");
-        }
+        // A function the unit realizes outside it, as a runtime base's, is the dependency
+        // declaration the target runs for the qualifier without dispatch; the target owns its
+        // implementation, which the KLIB that names it already proved concrete.
+        let function = match (&linked.callee, &member) {
+            (Callee::Local(_), _) => None,
+            (Callee::External { .. }, KlibDeclarationSignature::Public(callee)) => {
+                callee.declaration().segments().last().cloned()
+            }
+            _ => return unsupported("a `super` call of a member this unit does not implement"),
+        };
         if linked.receiver.is_none() {
             return Err(mismatch("a `super` call names a member without a receiver"));
         }
-        if !self.linker.declares_implementation(&member)? {
+        if function.is_none() && !self.linker.declares_implementation(&member)? {
             return Err(mismatch("a `super` call names an abstract member"));
         }
-        let qualifier = classifier_name(qualifier)?;
-        self.linked_call_with(linked, access, ty, CallDispatch::Direct(qualifier))
+        let direct = DirectCall {
+            qualifier: classifier_name(qualifier)?,
+            function,
+        };
+        self.linked_call_with(linked, access, ty, CallDispatch::Direct(direct))
     }
 
     /// The call without dispatch of `function`, the method this unit emits for the `qualifier`'s
@@ -821,6 +855,43 @@ impl BodyLowering<'_> {
         })
     }
 
+    /// The call without dispatch of the dependency member `target`, which the unit realizes
+    /// outside it, through `direct`'s qualifier on `receiver`: a target runs the implementation
+    /// the qualifier has for it, as it does for a source `super` call of the same declaration.
+    fn external_super_callee(
+        &self,
+        target: crate::fir::ExternalCallableId,
+        direct: &DirectCall,
+        params: &[Ty],
+        ret: Ty,
+        receiver: ExprId,
+    ) -> Lowered<Callee> {
+        let name = direct
+            .function
+            .clone()
+            .ok_or_else(|| mismatch("a `super` call of a dependency member names no function"))?;
+        let dispatch_owner = self
+            .lowered_type(receiver)
+            .kotlin_class_internal()
+            .ok_or_else(|| mismatch("a `super` call's receiver is not a class instance"))?;
+        Ok(Callee::Super {
+            qualifier: direct.qualifier,
+            owner: direct.qualifier,
+            dispatch_owner,
+            enclosing_dispatch: false,
+            kind: crate::ir::IrSuperCallKind::Function,
+            name,
+            params: params.to_vec(),
+            ret,
+            interface: false,
+            realization: crate::libraries::MemberRealization::Dispatch,
+            descriptor: String::new(),
+            declaration: Some(crate::fir::ResolvedFunctionOverrideTarget::External(target)),
+            defaults: Vec::new(),
+            source_member: None,
+        })
+    }
+
     /// A call of a dependency function, which the unit lowers too.
     fn dependency_call(
         &mut self,
@@ -828,7 +899,33 @@ impl BodyLowering<'_> {
         access: &KlibIrMemberAccess,
         ty: Ty,
     ) -> Lowered<ExprId> {
-        let linked = self.linker.link(self.ir, callee)?;
+        let mut linked = self.linker.link(self.ir, callee)?;
+        // An override inherits the defaults of the declaration it overrides: a call leaving one
+        // out takes the default entry of the declaration that declares it.
+        let leaves_undeclared = arguments(access)
+            .into_iter()
+            .skip(usize::from(linked.receiver.is_some()))
+            .enumerate()
+            .any(|(index, argument)| {
+                argument.is_none() && linked.parameter_defaults.get(index).copied() != Some(true)
+            });
+        if leaves_undeclared {
+            if let Some(supplier) = self.linker.defaults_supplier(callee)? {
+                let supplied = self.linker.link(self.ir, &supplier)?;
+                // The override stays the selected callee, with its own result and parameters;
+                // the supplier only provides the default entry the omitted arguments go through.
+                if let (
+                    Callee::External {
+                        default_provider, ..
+                    },
+                    Callee::External { target, .. },
+                ) = (&mut linked.callee, &supplied.callee)
+                {
+                    *default_provider = Some(*target);
+                    linked.parameter_defaults = supplied.parameter_defaults;
+                }
+            }
+        }
         self.linked_call(linked, access, ty)
     }
 
@@ -922,14 +1019,27 @@ impl BodyLowering<'_> {
             }
         }
         let (dispatch_receiver, args) = (operands.receiver, operands.args);
+        // The dependency declaration keeps what it overrides, also when a `super` call runs it.
+        let external = match &callee {
+            Callee::External { target, .. } => Some(*target),
+            _ => None,
+        };
         // A backend calls a method with a dispatch slot through it, so a `super` call of one
         // names the dependency member the method implements, which is called without dispatch.
-        if let (CallDispatch::Direct(qualifier), Callee::Local(function), Some(receiver)) =
-            (dispatch, &callee, dispatch_receiver)
-        {
-            let function = *function;
-            if self.ir.overridable_method(function).is_some() {
-                callee = self.super_callee(function, qualifier, receiver)?;
+        if let (CallDispatch::Direct(direct), Some(receiver)) = (&dispatch, dispatch_receiver) {
+            match &callee {
+                Callee::Local(function) if self.ir.overridable_method(*function).is_some() => {
+                    callee = self.super_callee(*function, direct.qualifier, receiver)?;
+                }
+                Callee::External {
+                    target,
+                    params,
+                    ret,
+                    ..
+                } => {
+                    callee = self.external_super_callee(*target, direct, params, *ret, receiver)?;
+                }
+                _ => {}
             }
         }
         let singleton_dispatch = linked.singleton_dispatch;
@@ -937,10 +1047,6 @@ impl BodyLowering<'_> {
             Callee::Local(function) if self.ir.inline_only_fns.contains(function) => {
                 Some(*function)
             }
-            _ => None,
-        };
-        let external = match &callee {
-            Callee::External { target, .. } => Some(*target),
             _ => None,
         };
         // A member dispatch reaches on an instance of a class this unit materializes, which a
@@ -1013,6 +1119,41 @@ impl BodyLowering<'_> {
                 .insert(call, classifier);
         }
         Ok(self.local_result(call, declared_ret, operands.ret))
+    }
+
+    /// A call of the local function `local`: the arguments the call passes, with the values the
+    /// function captures, read in this frame, among them where its lifted declaration takes them.
+    fn local_function_call(
+        &mut self,
+        local: &super::local_functions::LocalFunction,
+        access: &KlibIrMemberAccess,
+        ty: Ty,
+    ) -> Lowered<ExprId> {
+        if !access.type_arguments.is_empty() {
+            return Err(mismatch("a local function is called with type arguments"));
+        }
+        let mut operands = self.call_operands(
+            access,
+            ty,
+            CalleeShape {
+                receiver: None,
+                params: &local.params,
+                ret: local.ret,
+                context_count: local.context_count,
+                class_type_parameters: &[],
+                parameter_defaults: &[],
+                declaration: None,
+            },
+        )?;
+        let captures = self.local_function_captures(local)?;
+        let start = local.capture_start;
+        operands.args.splice(start..start, captures);
+        let call = self.ir.add_expr(IrExpr::Call {
+            callee: Box::new(Callee::Local(local.fun)),
+            dispatch_receiver: None,
+            args: operands.args,
+        });
+        Ok(self.local_result(call, Some(local.ret), operands.ret))
     }
 
     /// The value of a `call` of a function of this unit, whose declared result is `declared`, at
@@ -1767,7 +1908,7 @@ impl BodyLowering<'_> {
                 continue;
             }
             for (slot, (formal, &projected)) in formals.iter().zip(actuals).enumerate() {
-                let (TyKind::TyParam(name, bound), TyKind::OutProjection(read)) =
+                let (TyKind::TyParam(name, _), TyKind::OutProjection(read)) =
                     (formal.kind(), projected.kind())
                 else {
                     continue;
@@ -1820,8 +1961,7 @@ impl BodyLowering<'_> {
                     && !linked
                         .receiver
                         .is_some_and(|receiver| names(receiver, name))
-                    && !names(bound, name)
-                    && self.bounds_admit_capture(linked, name, &captured_upper_bounds);
+                    && self.bounds_admit_capture(linked, access, name, projected);
                 if !sole {
                     return Err(mismatch(
                         "a call captures a projection its other operands or bounds also constrain",
@@ -1836,16 +1976,37 @@ impl BodyLowering<'_> {
 impl BodyLowering<'_> {
     /// Whether the selected declaration's complete authenticated bound ledger, not only the
     /// first bound a type-parameter type carries, admits the captured type for its type parameter
-    /// `name`, a subtype of each of `captured`: every bound of `name` names no type parameter and
-    /// is a supertype of one of `captured`, and no bound of any other type parameter names
+    /// `name`, the capture of `projection`: every bound of `name`, read at the capture itself
+    /// (`T : Comparable<T>` reads `Comparable<CapturedType(out String)>`, `T : S` reads at `S`'s
+    /// serialized type argument) is a supertype of the capture, and no bound of any other type
+    /// parameter names
     /// `name`, since that peer would constrain the capture too. A selection with no complete
     /// ledger is no proof.
     fn bounds_admit_capture(
         &self,
         linked: &LinkedCallee,
+        access: &KlibIrMemberAccess,
         name: crate::types::TyParamName,
-        captured: &[Ty],
+        projection: Ty,
     ) -> bool {
+        let capture = Ty::captured(
+            crate::types::CaptureId(0),
+            projection,
+            Ty::nullable(Ty::obj("kotlin/Any")),
+        );
+        // A bound naming a peer formal reads at the peer's serialized type argument, as the
+        // producer inferred it (`reduce`'s `T : S`), and the captured formal at its capture.
+        let mut own = crate::fx_hash::HashMap::default();
+        for (parameter, argument) in linked.type_parameters.iter().zip(&access.type_arguments) {
+            let Some(argument) = argument else {
+                return false;
+            };
+            let Ok(value) = self.semantic(*argument) else {
+                return false;
+            };
+            own.insert(*parameter, value);
+        }
+        own.insert(name, capture);
         let Some(ledger) = linked
             .type_parameter_bounds
             .as_ref()
@@ -1862,11 +2023,11 @@ impl BodyLowering<'_> {
                     return bounds.iter().all(|&bound| !names(bound, name));
                 }
                 bounds.iter().all(|&bound| {
+                    let bound = crate::types::ty_subst(bound, &own);
                     !bound.mentions_ty_param()
-                        && captured.iter().any(|&upper| {
-                            self.linker
-                                .is_subtype(self.header.type_parameters(), upper, bound)
-                        })
+                        && self
+                            .linker
+                            .is_subtype(self.header.type_parameters(), capture, bound)
                 })
             })
     }

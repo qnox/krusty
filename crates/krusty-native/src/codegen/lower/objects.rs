@@ -117,7 +117,7 @@ pub(super) fn any_member(symbol: &str) -> Option<(Vec<Ty>, Ty)> {
         // A callable reference's own `equals`/`hashCode`: same shapes as `kotlin.Any`'s, different
         // answers. See the note beside them in `krusty_rt.h`.
         "kt_reference_equals" => (vec![any(), any()], Ty::Boolean),
-        "kt_reference_hash_code" => (vec![any()], Ty::Int),
+        "kt_reference_hash_code" | "kt_reference_declaration_hash_code" => (vec![any()], Ty::Int),
         // `Throwable.toString()`, which every class declared under one of the runtime's exception
         // types inherits — the qualified name, and `: message` after it when there is one.
         "kt_throwable_to_string" => (vec![any()], any()),
@@ -800,6 +800,9 @@ impl<'a> FileLowering<'a> {
                 },
                 Slot::Abstract => self.import("kt_abstract_method_called", &[], Ty::Unit)?,
                 Slot::ModuleFunction(callable) => self.interface_default_import(*callable)?,
+                Slot::ModuleAccessor { property, setter } => {
+                    self.interface_accessor_import(*property, *setter)?
+                }
                 Slot::Inherited { slot } => self.inherited_entry(laid_out, Some(*slot), None)?,
                 Slot::InheritedInterface { number } => {
                     self.inherited_entry(laid_out, None, Some(*number))?
@@ -835,6 +838,40 @@ impl<'a> FileLowering<'a> {
         params.extend_from_slice(parameters);
         let symbol =
             super::super::super::symbols::module_function_symbol(self.module_name, callable);
+        self.import(&symbol, &params, result)
+    }
+
+    /// The body of an interface property accessor another file of the module declares, under the
+    /// accessor's module symbol, which that file exports: it takes the receiver as an object and
+    /// the member's accessor operands, then (for a setter) the value.
+    fn interface_accessor_import(
+        &mut self,
+        property: krusty::fir::PropertyId,
+        setter: bool,
+    ) -> Result<FuncId, Unsupported> {
+        use krusty::backend::class_tables::module_slots::PlanKey;
+        let (operands, value) = self
+            .slot_plan
+            .interfaces()
+            .property_carriers(if setter {
+                PlanKey::Setter(property)
+            } else {
+                PlanKey::Getter(property)
+            })
+            .ok_or("an interface property default with no module-wide carriers")?;
+        let mut params = vec![any()];
+        params.extend_from_slice(operands);
+        let result = if setter {
+            params.push(value);
+            Ty::Unit
+        } else {
+            value
+        };
+        let symbol = super::super::super::symbols::module_property_accessor_symbol(
+            self.module_name,
+            property,
+            setter,
+        );
         self.import(&symbol, &params, result)
     }
 
@@ -1421,6 +1458,7 @@ impl<'a> FileLowering<'a> {
                 (parameters, *result),
                 (&forwarded, forwarded_ret),
                 super::object_entries::BridgeTarget::Slot(*target_slot),
+                &[],
                 &format!("bridge to `{}`", self.ir.functions[*target as usize].name),
                 id,
             );

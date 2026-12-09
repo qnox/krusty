@@ -81,6 +81,8 @@ pub struct IrSecondaryCtor {
     /// analogue of [`IrFile::function_annotations`] (a secondary constructor is not an
     /// [`IrFunction`], so it carries them directly).
     pub annotations: DeclarationAnnotations,
+    /// Checked annotations in source parameter order, excluding synthetic prefixes.
+    pub parameter_annotations: Vec<DeclarationAnnotations>,
     /// Stable source byte offset of a declared constructor. Generated constructors use
     /// `u32::MAX`; their producer records any later placement rule by exact identity.
     pub source_order: u32,
@@ -146,15 +148,16 @@ pub struct IrSecondaryCtor {
 pub struct IrSecondaryCtorLines {
     /// The `constructor` keyword — where the synthetic default overload enters.
     pub decl_line: u32,
-    /// The `this`/`super` keyword this constructor delegates through.
+    /// The written delegation keyword or the signature's closing parenthesis for an implicit call.
     pub delegation_line: u32,
     /// The declaration's last line — its delegation's closing `)` or its block's `}`.
     pub decl_end_line: u32,
+    /// The written signature from the constructor keyword through its parameter list.
+    pub signature_span: Option<crate::diag::Span>,
 }
 
 impl IrSecondaryCtorLines {
-    /// The line kotlinc builds the delegating call at: the `this`/`super` keyword, or the
-    /// `constructor` keyword when the delegation is implicit.
+    /// The delegation's recorded line, falling back to the declaration for generated code.
     pub fn delegation_call_line(&self) -> Option<u32> {
         [self.delegation_line, self.decl_line]
             .into_iter()
