@@ -796,6 +796,10 @@ impl Emitter<'_> {
         let mut captures = Vec::new();
         let mut lambda_bindings = HashMap::default();
         let checkpoint = self.cw.checkpoint();
+        if matches!(placement, LambdaPlacement::Invokes) {
+            self.cw
+                .start_inline_lambda_source_map(self.claimable_lines());
+        }
         for (index, &argument) in args.iter().enumerate() {
             if !self.is_inlined_literal(
                 call_expression,
@@ -2002,7 +2006,8 @@ impl inliner::SourceLines for CallLines<'_, '_, '_, '_> {
 
     fn lambda(&mut self, line: u16) -> Option<u16> {
         let map = self.emitter.cw.source_map_for_inlining(self.claimable)?;
-        self.lambda_line_copier.map(map, self.lambda_lines, line)
+        let mapped = self.lambda_line_copier.map(map, self.lambda_lines, line)?;
+        u16::try_from(mapped).ok()
     }
 
     fn default_lambda(&mut self, class: &str, invoke_desc: &str, line: u16) -> Option<u16> {

@@ -360,3 +360,111 @@ suspend fun ordinary(value: String) = submit {
         source_map(&classes.reference["ClientKt"]),
     );
 }
+
+#[test]
+fn repeated_scratch_lambdas_keep_continuation_lines_and_class_source_map() {
+    const TYPE: &str = r#"package library
+import kotlin.reflect.typeOf
+class Tag(val classifier: Any, val type: Any?)
+inline fun <reified T> typeOrNull(): Any? = try {
+    typeOf<T>()
+} catch (_: Throwable) {
+    null
+}
+inline fun <reified T> tag() = Tag(T::class, typeOrNull<T>())
+"#;
+    const STORE: &str = r#"package library
+abstract class Special
+class Builder {
+    var payload: Any? = null
+    var type: Any? = null
+}
+inline fun <reified T> Builder.store(value: T) {
+    when (value) {
+        null -> {
+            payload = null
+            type = tag<T>()
+        }
+        is Special -> {
+            payload = value
+            type = null
+        }
+        else -> {
+            payload = value
+            type = tag<T>()
+        }
+    }
+}
+"#;
+    const SUBMIT: &str = r#"package library
+suspend fun gate(): String = "gate"
+suspend inline fun submit(block: Builder.() -> Unit): String {
+    val builder = Builder()
+    builder.block()
+    return gate()
+}
+suspend inline fun submitAgain(block: Builder.() -> Unit): String {
+    val builder = Builder()
+    builder.block()
+    return gate()
+}
+"#;
+    const CLIENT: &str = r#"package sample
+import library.gate
+import library.store
+import library.submit
+import library.submitAgain
+
+suspend fun branched(mode: Int, value: String): String {
+    val head = gate()
+    val result = when (mode) {
+        0 -> submit { }
+        1 -> submit {
+            store(value)
+        }
+        2 -> submitAgain {
+            store(value)
+        }
+        else -> submitAgain { }
+    }
+    return head + result + gate()
+}
+
+suspend fun repeated(value: String): String {
+    val head = submit { store(value) }
+    val tail = submit { store(value) }
+    return head + tail + gate()
+}
+
+suspend fun single(value: String): String {
+    val head = submit { store(value) }
+    return head + gate()
+}
+"#;
+    let classes = common::classes_against_kotlinc_lib(
+        "Client",
+        &[
+            ("Type.kt", TYPE),
+            ("Store.kt", STORE),
+            ("Submit.kt", SUBMIT),
+        ],
+        CLIENT,
+    )
+    .expect("reference kotlinc is provisioned");
+    let source_map = |bytes: &[u8]| {
+        krusty::jvm::classreader::source_debug_extension(bytes)
+            .expect("read source map attribute")
+            .expect("source map attribute")
+    };
+    assert_eq!(
+        source_map(&classes.krusty["sample/ClientKt"]),
+        source_map(&classes.reference["sample/ClientKt"]),
+    );
+    for name in ["branched", "repeated", "single"] {
+        let class = format!("sample/ClientKt${name}$1");
+        assert!(
+            classes.krusty[&class] == classes.reference[&class],
+            "continuation class {class} differs from kotlinc",
+        );
+    }
+}
