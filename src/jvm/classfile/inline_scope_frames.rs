@@ -199,6 +199,7 @@ impl CodeBuilder {
             // declaration's name, and is appended after the original table entries.
             let parts = match placement {
                 LocalEntryPlacement::FrameMarker(frame)
+                | LocalEntryPlacement::FrameBeforeMarker(frame)
                 | LocalEntryPlacement::FrameLocal(frame, _) => {
                     self.split_inline_local(*frame, &entry)
                 }
@@ -207,12 +208,13 @@ impl CodeBuilder {
             if let Some(parts) = parts {
                 let mut parts = parts.into_iter();
                 entries.extend(parts.next());
-                resumed.extend(parts);
+                resumed.extend(parts.map(|part| (entry.0, part)));
             } else {
                 entries.push(entry);
             }
         }
-        entries.extend(resumed);
+        resumed.sort_by_key(|(original_start, entry)| (entry.0, *original_start));
+        entries.extend(resumed.into_iter().map(|(_, entry)| entry));
         Cow::Owned(entries)
     }
 }
