@@ -177,7 +177,7 @@ fn publish_platform_source_constants(
                     .iter()
                     .filter_map(|(annotation, _)| {
                         let key = (annotation.span.lo, annotation.span.hi);
-                        if checker.applied_annotations.contains_key(&key) {
+                        if checker.applied_annotations.get(&key).is_some() {
                             return None;
                         }
                         checker
