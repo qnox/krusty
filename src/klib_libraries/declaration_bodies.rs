@@ -1202,6 +1202,9 @@ impl KlibDeclarationBodies {
         };
         self.module_local_function(&identity.module, &signature)
             .is_some()
+            || self
+                .module_inherited_file_private_function(&identity.module, &signature)
+                .is_some()
             || self.is_private_member(identity)
     }
 
@@ -1234,6 +1237,38 @@ impl KlibDeclarationBodies {
                     && crate::metadata::semantic::declaration_visibility(function.base.flags)
                         == crate::types::Visibility::Internal
             })
+    }
+
+    /// The file-local signature of the function `module` declares for the identity that the
+    /// file-private `signature` scopes: for a fake override of a member of a class private to
+    /// its file, the declaration it inherits.
+    pub(crate) fn module_inherited_file_private_function(
+        &self,
+        module: &str,
+        signature: &KlibIrSignature,
+    ) -> Option<KlibIrSignature> {
+        let library = &self.libraries[*self.modules.get(module)?];
+        let identity = match signature {
+            KlibIrSignature::FileLocal { file, slot } => {
+                let fake_override = KlibDeclarationSignature::FileLocal {
+                    file: *file,
+                    slot: *slot,
+                };
+                // The declaration a fake override inherits is the one declaration its
+                // supertypes serialize under that identity.
+                let found = self.overridden_declarations(module, &fake_override);
+                match found.ok()?.as_slice() {
+                    [inherited] => inherited.declaration.clone(),
+                    _ => return None,
+                }
+            }
+            KlibIrSignature::Public(public) => KlibDeclarationSignature::Public(public.clone()),
+            KlibIrSignature::Accessor(accessor) => {
+                KlibDeclarationSignature::Accessor(accessor.clone())
+            }
+            KlibIrSignature::TypeParameter { .. } => return None,
+        };
+        library.file_private_function_signature(&identity).cloned()
     }
 
     /// The class in `module` that declares the file-local function `signature` directly.
