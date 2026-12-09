@@ -344,3 +344,52 @@ fn a_declaration_of_a_local_class_is_mangled_after_its_enclosing_function() {
         10_815_387_604_584_279_588
     );
 }
+
+#[test]
+fn a_full_name_is_the_qualified_declaration_then_its_signature_then_its_result() {
+    // Kotlin/Native names the owner of a function's type parameters this way. The text was read
+    // off `KTypeParameter.hashCode` of kotlinc-native 2.4.21, which hashes it: `ident` in
+    // package `demo.sub` and `Box.map`, whose result names the declaration's own parameter.
+    let package = vec!["demo".to_owned(), "sub".to_owned()];
+    let element = Model::Parameter(0);
+    let list = Model::Class("kotlin.collections.List", vec![Model::Parameter(0)]);
+    let ident = function("ident", vec![&element], vec![unbounded(0)]);
+    assert_eq!(
+        callable_full_name(top_level(&package), &ident, &element).unwrap(),
+        "demo.sub.ident(0:0){0§<kotlin.Any?>}0:0"
+    );
+    let classes = [ClassScope {
+        name: "Box",
+        type_parameters: vec![unbounded(1)],
+        expect: false,
+    }];
+    let member = DeclarationContainer {
+        package: &package,
+        classes: &classes,
+        native_interop_library: false,
+    };
+    let map = function("map", vec![&element], vec![unbounded(0)]);
+    assert_eq!(
+        callable_full_name(member, &map, &list).unwrap(),
+        "demo.sub.Box.map(0:0){0§<kotlin.Any?>}kotlin.collections.List<0:0>"
+    );
+}
+
+#[test]
+fn a_getter_full_name_carries_the_receiver_before_its_empty_parameter_list() {
+    let package = vec!["demo".to_owned(), "sub".to_owned()];
+    let element = Model::Parameter(0);
+    let list = Model::Class("kotlin.collections.List", vec![Model::Parameter(0)]);
+    let property = PropertyShape {
+        name: "firstOrNull2",
+        contexts: Vec::new(),
+        receiver: Some(&list),
+        type_parameters: vec![unbounded(0)],
+        expect: false,
+        placement: Placement::Ordinary,
+    };
+    assert_eq!(
+        getter_full_name(top_level(&package), &property, &element).unwrap(),
+        "demo.sub.<get-firstOrNull2>@kotlin.collections.List<0:0>(){0§<kotlin.Any?>}0:0"
+    );
+}

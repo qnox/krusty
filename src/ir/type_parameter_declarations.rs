@@ -39,6 +39,37 @@ impl IrFile {
             .find(|record| record.semantic_name == identity.as_str())
     }
 
+    /// The text naming the declaration that owns a type parameter, which `KTypeParameter`
+    /// equality and hashing include: a referenced declaration or the class declaring it.
+    pub fn type_parameter_container(
+        &self,
+        identity: TyParamName,
+    ) -> Result<Option<String>, super::reflected_type_parameters::UnreflectableTypeParameters> {
+        use super::reflected_type_parameters::{
+            module_callable_type_parameters, module_property_type_parameters,
+        };
+        let declares = |parameters: &[super::IrCallableTypeParameter],
+                        owner: &[super::IrCallableTypeParameter]| {
+            parameters
+                .iter()
+                .chain(owner)
+                .any(|parameter| parameter.semantic_name == identity.as_str())
+        };
+        for callable in self.referenced_module_callables.values() {
+            if declares(&callable.type_parameters, &callable.owner_type_parameters) {
+                let scope = module_callable_type_parameters(callable)?;
+                return Ok(scope.container(identity.as_str()).map(str::to_owned));
+            }
+        }
+        for property in self.referenced_module_properties.values() {
+            if declares(&property.type_parameters, &property.owner_type_parameters) {
+                let scope = module_property_type_parameters(property)?;
+                return Ok(scope.container(identity.as_str()).map(str::to_owned));
+            }
+        }
+        Ok(None)
+    }
+
     fn type_parameter_records(&self) -> impl Iterator<Item = TypeParameterDeclaration<'_>> {
         let declared = self
             .signatures

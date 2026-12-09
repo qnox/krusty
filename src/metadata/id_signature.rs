@@ -9,14 +9,17 @@ use super::decode::{field, require_wire, Cursor, PackageFragmentDecodeError};
 
 mod city_hash;
 mod mangling;
+mod mangling_types;
 mod metadata_declarations;
 
 pub use mangling::{
-    accessor_mangled, accessor_signature, callable_mangled, callable_signature, class_signature,
-    enclosing_callable_mangled, enum_entry_signature, mangled_id, property_mangled,
-    property_signature, Accessor, CallableShape, ClassScope, DeclarationContainer, ManglingError,
-    Placement, PropertyShape, SignatureType, TypeParameterShape, TypeView,
+    accessor_mangled, accessor_signature, callable_full_name, callable_mangled, callable_signature,
+    class_signature, enclosing_callable_mangled, enum_entry_signature, getter_full_name,
+    mangled_id, property_mangled, property_signature, Accessor, CallableShape, ClassScope,
+    DeclarationContainer, ManglingError, Placement, PropertyShape, SignatureType,
+    TypeParameterShape, TypeView,
 };
+pub use mangling_types::{kotlin_class_path, kotlin_qualified_name, ManglingType};
 pub use metadata_declarations::{
     constructor_signature, enum_class_member_signatures, member_property_accessor_signature,
     member_signature, metadata_class_signature, metadata_enum_entry_signature,
