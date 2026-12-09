@@ -1651,6 +1651,10 @@ pub(crate) fn resolve_internal_name_with_depth(
         if let Some(candidate) = classifier_path(&candidate, exists) {
             return Some(candidate);
         }
+    } else if tail.is_none() {
+        if let Some(candidate) = classifier_path(name, exists) {
+            return Some(candidate);
+        }
     }
 
     let wildcard = imports

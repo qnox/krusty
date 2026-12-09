@@ -446,10 +446,15 @@ fn java_source_constants_resolve_across_kotlin_file_class_names() {
     let sources = [
         (
             "Main.kt",
-            r#"package p
+            r#"@file:Label(Names.FACADE)
+
+package p
+
+@Target(AnnotationTarget.FILE)
+annotation class Label(val value: String)
 
 const val START = 3
-const val FINISH = Edges.FROM_RENAMED_FACADE + Edges.SIMPLE_CHAIN
+const val FINISH = Edges.FROM_RENAMED_FACADE + Edges.SIMPLE_CHAIN + Edges.EXPLICIT_JAVA
 
 fun readRuntime(): Int = Edges.RUNTIME
 fun readShadowed(): Int = Shadowed.RUNTIME
@@ -472,12 +477,34 @@ const val MID = Edges.FROM_DEFAULT_FACADE + 4
             "p/Edges.java",
             r#"package p;
 
+import q.*;
+
 public class Edges {
     public static final int FROM_DEFAULT_FACADE = MainKt.START;
     public static final int SIMPLE_CHAIN = FROM_DEFAULT_FACADE;
+    public static final int EXPLICIT_JAVA = q.MainKt.START;
     public static final int FROM_RENAMED_FACADE = Custom.MID;
     public static int MUTABLE = 17;
     public static final int RUNTIME = MUTABLE;
+}
+"#,
+        ),
+        (
+            "q/MainKt.java",
+            r#"package q;
+
+public class MainKt {
+    public static final int START = 99;
+}
+"#,
+        ),
+        (
+            "p/Names.java",
+            r#"package p;
+
+public class Names {
+    public static final String NAME = "MainKt";
+    public static final String FACADE = NAME;
 }
 "#,
         ),
@@ -525,6 +552,26 @@ import static p.Shadowed.*;
 
 public class WildcardImported {
     public static final int RUNTIME = Custom.MID;
+}
+"#,
+        ),
+        ("Root.kt", "const val START = 5"),
+        ("ReadRoot.kt", "const val RESULT = RootEdges.VALUE"),
+        (
+            "RootEdges.java",
+            r#"import q.*;
+
+public class RootEdges {
+    public static final int VALUE = RootKt.START;
+}
+"#,
+        ),
+        (
+            "q/RootKt.java",
+            r#"package q;
+
+public class RootKt {
+    public static final int START = 99;
 }
 "#,
         ),

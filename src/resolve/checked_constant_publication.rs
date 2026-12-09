@@ -170,8 +170,8 @@ fn publish_platform_source_constants(
                     )
                 })
                 .collect::<Vec<_>>();
-            let annotations = if file.file_annotations.is_empty() {
-                Box::new([])
+            let (annotations, pending_annotations) = if file.file_annotations.is_empty() {
+                (Box::new([]) as Box<[_]>, Box::new([]) as Box<[_]>)
             } else {
                 let mut diagnostics = DiagSink::new();
                 let mut checker = make_checker(
@@ -181,19 +181,30 @@ fn publish_platform_source_constants(
                     table,
                     &mut diagnostics,
                 );
-                let _ = checker.file_annotation_policies(&CheckerScope::root());
+                let scope = CheckerScope::root();
+                let _ = checker.file_annotation_policies(&scope);
                 let annotations = super::lexical_policies::checked_file_applications(&checker);
-                if annotations.len() != file.file_annotations.len() {
-                    // In particular, a file with an unresolved JvmName must not claim its default
-                    // facade while another constant could still supply its actual name.
-                    return None;
-                }
-                annotations
+                let pending = file
+                    .file_annotations
+                    .iter()
+                    .filter_map(|(annotation, _)| {
+                        let key = (annotation.span.lo, annotation.span.hi);
+                        if checker.applied_annotations.get(&key).is_some() {
+                            return None;
+                        }
+                        checker
+                            .select_type_classifier_binding(&scope, &annotation.name)
+                            .0
+                            .found()
+                    })
+                    .collect();
+                (annotations, pending)
             };
             Some(crate::libraries::SourceConstantFile {
                 file_stem,
                 package: file.package.as_deref(),
                 annotations,
+                pending_annotations,
                 properties,
             })
         })

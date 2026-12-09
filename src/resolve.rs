@@ -27917,10 +27917,7 @@ impl<'a> Checker<'a> {
         expression: Option<ExprId>,
         property: &crate::libraries::PropertyInfo,
     ) -> Option<Ty> {
-        let constant = property
-            .compile_time_constant
-            .clone()
-            .or_else(|| self.libraries.source_property_constant(property))?;
+        let constant = property.compile_time_constant.clone()?;
         let ty = constant.ty;
         if let Some(expression) = expression {
             if let Some(declaration) = property.stable_declaration {

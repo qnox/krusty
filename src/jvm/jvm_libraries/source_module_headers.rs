@@ -3,10 +3,8 @@
 
 use super::JvmLibraries;
 use crate::fx_hash::{HashMap, HashSet};
-use crate::jvm::java_stub::{JavaConstantQualifier, JavaSourceConstantLink};
-use crate::libraries::{
-    LibConst, LibraryConst, PropertyInfo, PropertyProducer, SourceConstantFile,
-};
+use crate::jvm::java_stub::JavaSourceConstantLink;
+use crate::libraries::{LibConst, LibraryConst, SourceConstantFile};
 use crate::types::{Ty, TypeName, Visibility};
 
 type JavaFieldValues = HashMap<(String, String, String), LibConst>;
@@ -76,7 +74,21 @@ impl JvmLibraries {
     pub(super) fn resolve_java_source_constants(&self, files: &[SourceConstantFile<'_>]) -> bool {
         let mut facade_fields = HashMap::default();
         let mut facades = HashSet::default();
+        let mut all_file_classes_available = true;
+        let layout_annotations = [
+            crate::types::type_name("kotlin/jvm/JvmName"),
+            crate::types::type_name("kotlin/jvm/JvmPackageName"),
+            crate::types::type_name("kotlin/jvm/JvmMultifileClass"),
+        ];
         for file in files {
+            if file
+                .pending_annotations
+                .iter()
+                .any(|annotation| layout_annotations.contains(annotation))
+            {
+                all_file_classes_available = false;
+                continue;
+            }
             let (part, facade, package) =
                 crate::jvm::names::checked_file_class_layout(file.file_stem, &file.annotations);
             let name = facade.as_deref().unwrap_or(&part);
@@ -101,15 +113,20 @@ impl JvmLibraries {
         }
         let mut state = self.source_constants.borrow_mut();
         let mut links = std::mem::take(&mut state.links);
-        let mut published = false;
+        let mut published_fields = HashSet::default();
         loop {
             let successes = links.len();
             links.retain(|link| {
-                let Some(value) =
-                    self.java_initializer_value(link, &facades, &facade_fields, &state.values)
-                else {
+                let Some(value) = self.java_initializer_value(
+                    link,
+                    &facades,
+                    &facade_fields,
+                    &state.values,
+                    all_file_classes_available,
+                ) else {
                     return true;
                 };
+                published_fields.insert(link.name.clone());
                 state.values.insert(
                     (
                         link.owner.clone(),
@@ -123,10 +140,14 @@ impl JvmLibraries {
             if successes == links.len() {
                 break;
             }
-            published = true;
         }
         state.links = links;
-        published
+        if published_fields.is_empty() {
+            return false;
+        }
+        self.cp
+            .invalidate_source_constant_symbols(&published_fields);
+        true
     }
 
     fn java_initializer_value(
@@ -135,10 +156,14 @@ impl JvmLibraries {
         facades: &HashSet<String>,
         facade_fields: &FacadeFieldValues<'_>,
         values: &JavaFieldValues,
+        all_file_classes_available: bool,
     ) -> Option<LibConst> {
-        let value = match &link.target_owner {
-            JavaConstantQualifier::Resolved(owner) => {
-                let class = self.cp.find(owner)?;
+        let owner = link.resolve_target(
+            &|candidate| facades.contains(candidate) || self.cp.class_exists(candidate),
+            all_file_classes_available,
+        )?;
+        let value = match self.cp.find(&owner) {
+            Some(class) => {
                 let mut fields = class
                     .fields
                     .iter()
@@ -147,7 +172,7 @@ impl JvmLibraries {
                 use crate::jvm::classfile::{ACC_FINAL, ACC_PRIVATE, ACC_PUBLIC, ACC_STATIC};
                 if fields.next().is_some()
                     || field.access & (ACC_STATIC | ACC_FINAL) != (ACC_STATIC | ACC_FINAL)
-                    || (owner != &link.owner
+                    || (owner != link.owner
                         && field.access & ACC_PUBLIC == 0
                         && (field.access & ACC_PRIVATE != 0
                             || owner.rsplit_once('/').map(|(package, _)| package)
@@ -164,38 +189,29 @@ impl JvmLibraries {
                     value,
                 }
             }
-            qualifier @ JavaConstantQualifier::FileClass { .. } => {
-                let owner = qualifier.resolve_file_class(&|candidate| {
-                    facades.contains(candidate) || self.cp.class_exists(candidate)
-                })?;
-                if self.cp.class_exists(&owner) {
-                    return None;
-                }
-                (*facade_fields.get(&(owner, link.target.clone()))?).cloned()?
-            }
+            None => (*facade_fields.get(&(owner, link.target.clone()))?).cloned()?,
         };
         link.convert_value(&value)
     }
 
-    pub(super) fn java_source_property_constant(
+    pub(super) fn source_field_constant(
         &self,
-        property: &PropertyInfo,
+        owner: TypeName,
+        name: &str,
+        descriptor: &str,
+        ty: Ty,
     ) -> Option<LibraryConst> {
-        if property.producer != PropertyProducer::Field {
-            return None;
-        }
         let state = self.source_constants.borrow();
         if state.values.is_empty() {
             return None;
         }
-        let getter = &property.getter;
         let key = (
-            getter.owner.jvm_binary_name(),
-            getter.physical_name().to_owned(),
-            getter.descriptor.clone(),
+            owner.jvm_binary_name(),
+            name.to_owned(),
+            descriptor.to_owned(),
         );
         Some(LibraryConst {
-            ty: property.ty,
+            ty,
             value: state.values.get(&key)?.clone(),
         })
     }

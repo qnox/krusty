@@ -483,6 +483,7 @@ pub struct SourceConstantFile<'a> {
     pub file_stem: &'a str,
     pub package: Option<&'a str>,
     pub annotations: Box<[crate::types::ResolvedAnnotation]>,
+    pub pending_annotations: Box<[TypeName]>,
     pub properties: Vec<(&'a str, Visibility, Option<LibraryConst>)>,
 }
 
@@ -495,11 +496,6 @@ pub trait SemanticPlatform: crate::symbol_source::SymbolSource {
     /// Publish any foreign source constant whose initializer now has a proved value.
     fn advance_source_constants(&self, _files: &[SourceConstantFile<'_>]) -> bool {
         false
-    }
-
-    /// A proved value for the exact external property already selected by the checker.
-    fn source_property_constant(&self, _property: &PropertyInfo) -> Option<LibraryConst> {
-        None
     }
 
     fn klib_dependency_body_facts(&self) -> Option<DependencyBodyFacts<'_>> {

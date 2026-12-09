@@ -26,16 +26,17 @@ use super::classfile::{
 };
 use crate::fx_hash::{HashMap, HashSet};
 use crate::java_source::{
-    lex_java, parse_raw_file, primitive_desc, resolve_internal_name,
-    resolve_internal_name_with_depth, DeclKind, FileCtx, JavaConstant, JavaFieldInitializer,
-    Member, RawDecl, ResolvedJavaName, SrcType, SrcWildcard, STUB_DEFAULT,
+    lex_java, parse_raw_file, primitive_desc, resolve_internal_name_with_depth, DeclKind, FileCtx,
+    JavaFieldInitializer, Member, RawDecl, ResolvedJavaName, SrcType, SrcWildcard, STUB_DEFAULT,
 };
-use crate::libraries::{LibConst, LibraryConst};
 
 #[cfg(test)]
 use crate::java_source::parse_source_file;
 
+mod constant_links;
 mod member_types;
+
+pub(crate) use constant_links::JavaSourceConstantLink;
 
 pub use member_types::{
     EmittedClassesHeaderWorld, JavaHeaderWorld, JavaMemberType, SourceModuleHeaderWorld,
@@ -104,39 +105,6 @@ enum JavaTypeLookup {
     Unresolved,
     /// More than one member type is visible. Not a license to pick a same-spelled root class.
     Ambiguous,
-}
-
-/// One checked Java header field initialized by a direct reference to another field. The
-/// destination uses its physical descriptor. The qualifier retains its lexical import scope only
-/// if the target might be a Kotlin file class which has not been published yet.
-pub(crate) struct JavaSourceConstantLink {
-    pub(crate) owner: String,
-    pub(crate) name: String,
-    pub(crate) descriptor: String,
-    pub(crate) target_owner: JavaConstantQualifier,
-    pub(crate) target: String,
-}
-
-impl JavaSourceConstantLink {
-    pub(crate) fn convert_value(&self, value: &LibraryConst) -> Option<LibConst> {
-        JavaConstant::from_library_constant(value)?
-            .field_constant(&self.descriptor)
-            .and_then(JavaConstant::library_value)
-    }
-}
-
-pub(crate) enum JavaConstantQualifier {
-    Resolved(String),
-    FileClass { context: FileCtx, name: String },
-}
-
-impl JavaConstantQualifier {
-    pub(crate) fn resolve_file_class(&self, exists: &impl Fn(&str) -> bool) -> Option<String> {
-        let Self::FileClass { context, name } = self else {
-            return None;
-        };
-        resolve_internal_name(&context.package, &context.imports, name, exists)
-    }
 }
 
 pub(crate) struct JavaStubHeaders {
@@ -578,101 +546,6 @@ impl Resolver<'_> {
         } else {
             written
         }
-    }
-
-    fn constant_links(
-        &self,
-        declaration: &RawDecl,
-        type_variables: &TypeVariables<'_>,
-    ) -> Vec<JavaSourceConstantLink> {
-        declaration
-            .fields
-            .iter()
-            .enumerate()
-            .filter_map(|(index, (name, ty, access, initializer))| {
-                let Some(JavaFieldInitializer::FieldReference {
-                    qualifier,
-                    name: target,
-                }) = initializer
-                else {
-                    return None;
-                };
-                if !declaration.is_interface()
-                    && access & (ACC_STATIC | ACC_FINAL) != (ACC_STATIC | ACC_FINAL)
-                {
-                    return None;
-                }
-                if declaration
-                    .fields
-                    .iter()
-                    .filter(|(candidate, ..)| candidate == name)
-                    .nth(1)
-                    .is_some()
-                {
-                    return None;
-                }
-                let descriptor = self.desc(ty, type_variables)?;
-                if !matches!(
-                    descriptor.as_str(),
-                    "Z" | "B" | "S" | "C" | "I" | "J" | "F" | "D" | "Ljava/lang/String;"
-                ) {
-                    return None;
-                }
-                let target_owner = match qualifier {
-                    None => {
-                        // A simple name referring to a later field in the same class is an illegal
-                        // forward reference. Leave inherited and statically imported names to the
-                        // full Java name resolver rather than guessing their owner.
-                        declaration.fields[..index]
-                            .iter()
-                            .any(|(name, ..)| name == target)
-                            .then(|| {
-                                JavaConstantQualifier::Resolved(declaration.internal.clone())
-                            })?
-                    }
-                    Some(qualifier) => {
-                        let head = qualifier.split('.').next()?;
-                        // This header pass can rule out a value qualifier only when it can
-                        // account for every visible field with this spelling.
-                        if type_variables.contains(head)
-                            || declaration.fields.iter().any(|(name, ..)| name == head)
-                            || declaration.enum_constants.iter().any(|name| name == head)
-                            || declaration
-                                .record_components
-                                .iter()
-                                .any(|(name, ..)| name == head)
-                            || declaration.superclass.is_some()
-                            || !declaration.interfaces.is_empty()
-                            || declaration.outer_internal.is_some()
-                            || self.ctx.imports.iter().any(|import| {
-                                import.is_static
-                                    && (import.wildcard
-                                        || import.path.rsplit('.').next() == Some(head))
-                            })
-                        {
-                            return None;
-                        }
-                        match self.lookup_type(qualifier) {
-                            JavaTypeLookup::Resolved(owner) => {
-                                JavaConstantQualifier::Resolved(owner)
-                            }
-                            JavaTypeLookup::Unresolved => JavaConstantQualifier::FileClass {
-                                context: self.ctx.clone(),
-                                name: qualifier.clone(),
-                            },
-                            JavaTypeLookup::Ambiguous => return None,
-                        }
-                    }
-                };
-                Some(JavaSourceConstantLink {
-                    owner: declaration.internal.clone(),
-                    name: name.clone(),
-                    descriptor,
-                    target_owner,
-                    target: target.clone(),
-                })
-            })
-            .collect()
     }
 
     fn lookup_type(&self, name: &str) -> JavaTypeLookup {
