@@ -204,13 +204,16 @@ impl<'a> Checker<'a> {
     }
 
     pub(super) fn check_annotation_parameter_default_constness(&mut self, default: ExprId) {
-        if self
-            .first_non_constant_annotation_argument(default)
-            .is_some_and(|(_, kind)| !matches!(kind, NonConstantArgument::ResolutionError))
+        use crate::diag::names::ANNOTATION_PARAMETER_DEFAULT_VALUE_MUST_BE_CONSTANT;
+
+        if !self.suppresses_diagnostic(ANNOTATION_PARAMETER_DEFAULT_VALUE_MUST_BE_CONSTANT.as_str())
+            && self
+                .first_non_constant_annotation_argument(default)
+                .is_some_and(|(_, kind)| !matches!(kind, NonConstantArgument::ResolutionError))
         {
             self.diags.error_named(
                 self.span(default),
-                crate::diag::names::ANNOTATION_PARAMETER_DEFAULT_VALUE_MUST_BE_CONSTANT,
+                ANNOTATION_PARAMETER_DEFAULT_VALUE_MUST_BE_CONSTANT,
                 "Default value of annotation parameter must be a compile-time constant.",
             );
         }
