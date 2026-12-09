@@ -12556,7 +12556,9 @@ impl<'a> Checker<'a> {
                     _ => None,
                 });
                 if let Some(candidates) = ambiguous {
-                    if !error_argument {
+                    // Candidates that differ only where a generic call argument leaves its own type
+                    // parameter open are not ambiguous: kotlinc reports the open parameter.
+                    if !error_argument && !self.report_open_formals_of_call_arguments(scope, args) {
                         let message = Self::ambiguous_candidates_message(&fname, &candidates);
                         self.diags
                             .report_error(self.call_callee_name_span(call), message);
