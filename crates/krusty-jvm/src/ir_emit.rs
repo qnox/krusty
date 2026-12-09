@@ -1461,23 +1461,6 @@ fn return_primitive(code: &mut CodeBuilder, ty: Ty) {
     }
 }
 
-/// `(name, descriptor)` of a property's synthetic `$annotations` marker, read from the emitted
-/// function so a value-class-mangled getter's marker is named as the class file spells it.
-fn property_marker_signature(
-    ir: &IrFile,
-    c: &krusty::ir::IrClass,
-    source_order: u32,
-) -> Option<(String, String)> {
-    let marker = ir
-        .property_annotation_markers
-        .get(&(c.fq_name_id(), source_order))?;
-    let function = ir.functions.get(*marker as usize)?;
-    Some((
-        function.name.clone(),
-        ir_method_desc(&function.params, &function.ret),
-    ))
-}
-
 fn apply_enum_entry_annotations(cw: &mut ClassWriter, c: &krusty::ir::IrClass, field: &str) {
     if let Some(annotations) = c.field_annotations.iter().find(|a| a.field == field) {
         cw.set_last_late_field_annotations(&annotations.annotations);

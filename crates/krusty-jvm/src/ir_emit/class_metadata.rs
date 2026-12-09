@@ -45,6 +45,23 @@ pub(super) fn value_class_metadata_shape_admitted(ir: &IrFile, c: &krusty::ir::I
         && !ir.has_value_param_ctor(&c.fq_name())
 }
 
+/// `(name, descriptor)` of a property's synthetic `$annotations` marker, read from the emitted
+/// function so a value-class-mangled getter's marker is named as the class file spells it.
+pub(super) fn property_marker_signature(
+    ir: &IrFile,
+    c: &krusty::ir::IrClass,
+    source_order: u32,
+) -> Option<(String, String)> {
+    let marker = ir
+        .property_annotation_markers
+        .get(&(c.fq_name_id(), source_order))?;
+    let function = ir.functions.get(*marker as usize)?;
+    Some((
+        function.name.clone(),
+        ir_method_desc(&function.params, &function.ret),
+    ))
+}
+
 /// Compute a class's `@kotlin.Metadata` from its IR: the class's declaration record and its JVM
 /// signatures. Returns `None` for a shape the record cannot describe yet, so that class emits no
 /// `@Metadata`.
