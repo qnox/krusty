@@ -535,6 +535,8 @@ pub(super) struct EmitEnv<'a> {
     local_delegate_access: &'a crate::local_delegate_accessors::HelperAccess,
     /// Per-call JVM placeholder/mask/marker plans produced during default-call realization.
     default_call_operands: &'a crate::default_call_operands::DefaultCallOperands,
+    /// Metadata's direct declaration inventory, using this IR's realized class identities.
+    nested_classifiers: krusty::metadata::class_declarations::NestedClassifierInventory<'a>,
     /// File-wide `InnerClasses` candidates prepared once from stable classifier identities.
     inner_classes: crate::inner_classes::InnerClasses,
     /// `-java-parameters`: name each declared parameter in a `MethodParameters` attribute.
@@ -1457,23 +1459,6 @@ fn return_primitive(code: &mut CodeBuilder, ty: Ty) {
         Ty::Unit => code.ret_void(),
         _ => code.ireturn(),
     }
-}
-
-/// `(name, descriptor)` of a property's synthetic `$annotations` marker, read from the emitted
-/// function so a value-class-mangled getter's marker is named as the class file spells it.
-fn property_marker_signature(
-    ir: &IrFile,
-    c: &krusty::ir::IrClass,
-    source_order: u32,
-) -> Option<(String, String)> {
-    let marker = ir
-        .property_annotation_markers
-        .get(&(c.fq_name_id(), source_order))?;
-    let function = ir.functions.get(*marker as usize)?;
-    Some((
-        function.name.clone(),
-        ir_method_desc(&function.params, &function.ret),
-    ))
 }
 
 fn apply_enum_entry_annotations(cw: &mut ClassWriter, c: &krusty::ir::IrClass, field: &str) {
