@@ -1648,6 +1648,46 @@ fn interface_block_property_is_read_through_an_interface_method() {
     assert_eq!(run_interface_block_program(SRC, "I"), "OK");
 }
 
+#[test]
+fn companion_block_constants_are_used_in_bodies_and_annotations() {
+    let source = r#"
+interface I {
+    companion {
+        const val PREFIX = "O"
+        const val TEXT = PREFIX + "K"
+        internal val tail = "K"
+        fun read() = PREFIX + tail
+    }
+}
+class C {
+    companion {
+        const val PREFIX = "C"
+        const val TEXT = PREFIX + "X"
+    }
+}
+annotation class Mark(val text: String)
+@Mark(I.TEXT + C.TEXT)
+class Annotated
+fun box(): String {
+    if (I.read() != "OK") return "getter"
+    if (Annotated::class.java.getAnnotation(Mark::class.java).text != "OKCX") return "annotation"
+    return "OK"
+}
+"#;
+    let build = ReleaseBuild::new(
+        "CompanionBlockConstants",
+        source,
+        krusty::kotlin_version::KotlinVersion::V2_5_0,
+        &["+CompanionBlocks", "+CompanionExtensions"],
+    );
+    assert_eq!(build.box_results(), ("OK".into(), "OK".into()));
+    assert_eq!(build.krusty_class("I"), build.reference_class("I"));
+    assert_eq!(
+        build.krusty_class("Annotated"),
+        build.reference_class("Annotated")
+    );
+}
+
 /// Delegated block properties stay on the classifiers that declare them. Two `var a by …`
 /// members, one on a class and one on an interface, would otherwise both publish `getA` on the
 /// file facade.
