@@ -40,3 +40,6 @@ fun Later(work: suspend () -> Unit) {
 @Composable
 fun Later(work: suspend (Int) -> Unit) {
 }
+
+fun Run(content: @Composable () -> Unit) {
+}

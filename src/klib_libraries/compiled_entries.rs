@@ -116,18 +116,18 @@ impl CompiledEntries {
             .zip(&settled)
             .filter_map(|(source, declared)| declared.then_some(source))
             .collect();
-        let mut candidates: Vec<Vec<CompiledEntry>> = declarations
+        let (unclaimed, mut candidates): (Vec<usize>, Vec<Vec<CompiledEntry>>) = declarations
             .iter()
             .zip(&sources)
             .zip(&settled)
             .map(|((declaration, source), declared)| {
                 if *declared {
-                    Vec::new()
+                    (0, Vec::new())
                 } else {
                     library.candidates(container, declaration, source, &taken)
                 }
             })
-            .collect();
+            .unzip();
         let mut entries: Vec<Option<CompiledEntry>> = declarations.iter().map(|_| None).collect();
         // A candidate only one declaration can be is that declaration's; the others give it up.
         while let Some(index) =
@@ -142,7 +142,10 @@ impl CompiledEntries {
             settled[index] = true;
             entries[index] = Some(entry);
         }
-        match settled.iter().position(|settled| !settled) {
+        // A function with no IR function of its name left to be its compiled entry is declared by
+        // metadata alone, which is what it was published as before a plugin was involved.
+        let undeclared = |index: usize| !settled[index] && unclaimed[index] == 0;
+        match (0..settled.len()).find(|&index| !settled[index] && !undeclared(index)) {
             None => Ok(entries),
             Some(index) => Err(PairingError {
                 index,
@@ -176,26 +179,31 @@ impl Library {
         })
     }
 
-    /// The IR functions of `declaration`'s package and name, other than those a metadata
-    /// declaration owns, that are its compiled entry.
+    /// The IR functions of `declaration`'s package and name that no metadata declaration owns, how
+    /// many there are, and those of them that are its compiled entry.
     fn candidates(
         &self,
         container: MetadataContainer<'_>,
         declaration: &KotlinFunction,
         source: &KlibPublicIdSignature,
         taken: &HashSet<&KlibPublicIdSignature>,
-    ) -> Vec<CompiledEntry> {
+    ) -> (usize, Vec<CompiledEntry>) {
         let key = (
             source.package().segments().into(),
             source.declaration().segments().into(),
         );
-        self.by_path()
+        let unclaimed: Vec<_> = self
+            .by_path()
             .get(&key)
             .into_iter()
             .flatten()
             .filter(|candidate| !taken.contains(candidate))
+            .collect();
+        let entries = unclaimed
+            .iter()
             .filter_map(|candidate| self.entry(container, declaration, candidate))
-            .collect()
+            .collect();
+        (unclaimed.len(), entries)
     }
 
     /// `candidate` as the compiled entry of `declaration`: the function's metadata mangled with the
@@ -226,8 +234,8 @@ struct CompiledTypes {
 }
 
 /// The types `function` has, where `declaration` has a type of its own, and the ones it takes after
-/// them. `None` when `function` is not a function of `declaration`'s shape followed by parameters
-/// the plugin appended.
+/// them. `None` when `function` is not a function of `declaration`'s shape followed by any parameters
+/// the plugin appended (a function that only takes a composable callback gains none).
 fn compiled_types(
     declaration: &KotlinFunction,
     arena: &KlibIrArena,
@@ -242,9 +250,6 @@ fn compiled_types(
     }
     let (contexts, values) = declaration.params.split_at(declaration.context_count);
     let (own, appended) = function.regular_parameters.split_at_checked(values.len())?;
-    if appended.is_empty() {
-        return None;
-    }
     let receiver = match (&declaration.receiver, &function.extension_receiver) {
         (Some(meta), Some(parameter)) => Some(expected(meta, false, arena, parameter.ty)?),
         _ => None,
