@@ -101,6 +101,39 @@ impl<'a> SymbolResolver<'a> {
         }
     }
 
+    /// Parameter expectations while the receiver call still has postponed references. Use the
+    /// selected call's inputs, but let each unresolved covariant reference result contribute its
+    /// own lower bound before the call result is finalized.
+    pub(crate) fn receiver_parameter_expectations(
+        &self,
+        receiver: Ty,
+        name: &str,
+        arguments: FamilyArguments<'_>,
+        type_arguments: &[Ty],
+        callables: &Callables,
+        reference_slots: impl Iterator<Item = usize>,
+    ) -> CandidateSelection<Vec<Ty>> {
+        let mut reference_slots = reference_slots.peekable();
+        let reference_slots = reference_slots
+            .peek()
+            .is_some()
+            .then_some(&mut reference_slots as &mut dyn Iterator<Item = usize>);
+        match self.apply_receiver_function(
+            receiver,
+            name,
+            arguments,
+            type_arguments,
+            callables,
+            (None, reference_slots),
+        ) {
+            ReceiverFunctionSelection::Selected(selected) => {
+                CandidateSelection::Selected(selected.params)
+            }
+            ReceiverFunctionSelection::None => CandidateSelection::None,
+            ReceiverFunctionSelection::Ambiguous(_) => CandidateSelection::Ambiguous,
+        }
+    }
+
     /// Delegate conventions additionally need the receiver application inferred by their ordinary
     /// value arguments. For example, `D("K")` may initially have the raw type `D<>`, while
     /// `getValue(thisRef: R, ...)` fixes the owning `D<R>` to `D<String>`. Keep that application
@@ -114,6 +147,25 @@ impl<'a> SymbolResolver<'a> {
         type_args: &[Ty],
         callables: &Callables,
         expected_result: Option<Ty>,
+    ) -> ReceiverFunctionSelection {
+        self.apply_receiver_function(
+            receiver,
+            name,
+            arguments,
+            type_args,
+            callables,
+            (expected_result, None),
+        )
+    }
+
+    fn apply_receiver_function(
+        &self,
+        receiver: Ty,
+        name: &str,
+        arguments: FamilyArguments<'_>,
+        type_args: &[Ty],
+        callables: &Callables,
+        (expected_result, reference_slots): (Option<Ty>, Option<&mut dyn Iterator<Item = usize>>),
     ) -> ReceiverFunctionSelection {
         // The selected declaration is applied to its own arguments, in its parameter order.
         let (selection, args) = match arguments {
@@ -269,7 +321,7 @@ impl<'a> SymbolResolver<'a> {
             "fir",
             "receiver call application receiver={receiver:?} name={name} semantic={semantic:?} bindings={bindings:?}",
         );
-        let params = value_params
+        let mut params = value_params
             .iter()
             .map(|parameter| {
                 instantiate_slot(
@@ -282,6 +334,32 @@ impl<'a> SymbolResolver<'a> {
                 )
             })
             .collect::<Vec<_>>();
+        if let Some(reference_slots) = reference_slots.filter(|_| selected.generic_sig.is_some()) {
+            // Bindings from the receiver and written type arguments are already fixed.
+            // Only the bounds collected from earlier arguments can be reopened in a reference.
+            let fixed = receiver_bindings.keys().copied().collect();
+            for slot in reference_slots {
+                let Some(&declared) = value_params.get(slot) else {
+                    continue;
+                };
+                let expected_bindings = callable_reference_expected_bindings(
+                    &self.src,
+                    &semantic,
+                    selected.context_count + slot,
+                    type_args,
+                    &bindings,
+                    &fixed,
+                );
+                params[slot] = instantiate_slot(
+                    &self.src,
+                    Some(&semantic),
+                    declared,
+                    &expected_bindings,
+                    TypePosition::In,
+                    UnboundSpecialization::Preserve,
+                );
+            }
+        }
         let applied_receiver = match receiver.non_null().kind() {
             TyKind::Obj(owner, arguments) => self
                 .src

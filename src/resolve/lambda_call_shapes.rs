@@ -458,6 +458,23 @@ impl Checker<'_> {
                 binds.entry(formal).or_insert(actual);
             }
         }
+        let is_packed = |index: usize, parameter| {
+            is_packed_vararg_argument(
+                candidate.call_sig.vararg_index,
+                parameter,
+                arg_names,
+                index,
+                self.file.is_spread_arg(args[index]),
+            )
+        };
+        let references = super::lambda_expectation::MemberReferenceShape::from_member(
+            &semantic,
+            &binds,
+            argument_parameters,
+            is_packed,
+            self.file,
+            args,
+        );
         let expectations: Vec<_> = argument_parameters
             .iter()
             .copied()
@@ -476,13 +493,7 @@ impl Checker<'_> {
                     .and_then(|inputs| inputs.signature.params.get(parameter_index))
                     .copied()
                     .unwrap_or(parameter);
-                let packed = is_packed_vararg_argument(
-                    candidate.call_sig.vararg_index,
-                    parameter_index,
-                    arg_names,
-                    source_index,
-                    self.file.is_spread_arg(args[source_index]),
-                );
+                let packed = is_packed(source_index, parameter_index);
                 let specialized = crate::symbol_resolver::ty_subst_keep_unbound(parameter, &binds);
                 let param = packed_vararg_element(specialized, packed);
                 let param = if matches!(self.file.expr(args[source_index]), Expr::Lambda { .. })
@@ -529,6 +540,7 @@ impl Checker<'_> {
             .then_some(ProviderLambdaShape {
                 expectations,
                 selected_parameters,
+                references,
                 accepted,
             })
     }
@@ -2294,6 +2306,7 @@ pub(super) fn unfixed_parameter(
 
 /// The shape a provider member family gives a call's functional arguments.
 pub(super) struct ProviderLambdaShape {
+    pub(super) references: Option<super::lambda_expectation::MemberReferenceShape>,
     pub(super) expectations: Vec<Option<FunctionalArgumentExpectation>>,
     /// Per source argument, the selected candidate's parameter for a lambda literal, with the
     /// bindings already known applied. A lambda whose parameter is a bare type variable has no
@@ -2318,6 +2331,7 @@ pub(super) struct ProviderLambdaShape {
 /// empty slot is never filled from a different provider's candidate, because two candidates that
 /// cannot both be selected must not contribute expectations to one call.
 pub(super) struct CallLambdaShaping {
+    pub(super) references: Option<super::lambda_expectation::MemberReferenceShape>,
     /// The selected module member's shape, when a member was selected at all.
     pub(super) module: Option<MemberLambdaShape>,
     /// A member extension's, else an extension's.
@@ -2357,7 +2371,7 @@ impl Checker<'_> {
         } = untyped;
         let method_sig = module_member.map(|(member, _)| member);
         let generic_member = module_member.and_then(|(_, plan)| plan);
-        let module = method_sig.and_then(|member| {
+        let mut module = method_sig.and_then(|member| {
             let contextual = self.contextual_call_shape(
                 scope,
                 &member.params,
@@ -2376,7 +2390,7 @@ impl Checker<'_> {
         // A member normally supplies the call's lambda shape. A member that needs lambda-to-SAM
         // conversion does not suppress a conversion-free extension, because the overload selector
         // applies that same preference before member precedence.
-        let provider_candidate = method_sig
+        let mut provider_candidate = method_sig
             .is_none()
             .then(|| {
                 self.provider_member_lambda_expectations(
@@ -2396,6 +2410,9 @@ impl Checker<'_> {
             .as_ref()
             .filter(|shape| shape.accepted)
             .map(|shape| shape.selected_parameters.clone());
+        let provider_references = provider_candidate
+            .as_mut()
+            .and_then(|shape| shape.references.take());
         let provider_shape =
             provider_candidate.filter(|shape| shape.expectations.iter().any(Option::is_some));
         let (provider, reported_against) = match provider_shape {
@@ -2481,7 +2498,18 @@ impl Checker<'_> {
         let provider_parameters = (module.is_none() && extension.is_none() && !extension_claimed)
             .then_some(provider_parameters)
             .flatten();
+        let references = module
+            .as_mut()
+            .and_then(|module| module.references.take())
+            .or_else(|| {
+                if provider.is_some() && extension.is_none() {
+                    provider_references
+                } else {
+                    None
+                }
+            });
         CallLambdaShaping {
+            references,
             module,
             extension,
             provider,

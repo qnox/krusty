@@ -209,15 +209,15 @@ impl ProductionSignatureSemantics<'_> {
             let all_typed = arguments
                 .iter()
                 .all(crate::fir::SigCallArgumentProbe::is_typed);
-            let parameters = match resolver.select_receiver_function_with_params_tracking(
+            let parameters = match resolver.receiver_parameter_expectations(
                 receiver,
                 spelling,
                 crate::symbol_resolver::FamilyArguments::Shared(projected.arguments()),
                 type_arguments,
                 projected.callables(),
-                None,
+                Self::postponed_reference_slots(arguments, &slots),
             ) {
-                CandidateSelection::Selected((_, parameters, _)) => parameters,
+                CandidateSelection::Selected(parameters) => parameters,
                 // Typed arguments need no shape: an ambiguous family leaves a nested call open.
                 CandidateSelection::Ambiguous if all_typed => return Some(Default::default()),
                 _ => self.common_postponed_parameters(
@@ -247,6 +247,19 @@ impl ProductionSignatureSemantics<'_> {
             })
             .collect();
         Some((parameters, slots))
+    }
+
+    fn postponed_reference_slots<'a>(
+        arguments: &'a [crate::fir::SigCallArgumentProbe<'_>],
+        slots: &'a [Option<usize>],
+    ) -> impl Iterator<Item = usize> + 'a {
+        slots.iter().enumerate().filter_map(|(slot, source)| {
+            matches!(
+                source.map(|source| &arguments[source]),
+                Some(crate::fir::SigCallArgumentProbe::PostponedCallableReference { .. })
+            )
+            .then_some(slot)
+        })
     }
 
     fn common_candidate_mapped_parameters(
@@ -335,15 +348,16 @@ impl ProductionSignatureSemantics<'_> {
                         callables,
                         crate::symbol_resolver::FamilyArguments::Shared(&kinds),
                     );
-                let parameters = match resolver.select_receiver_function_with_params(
+                let parameters = match resolver.receiver_parameter_expectations(
                     receiver,
                     spelling,
-                    projected.arguments(),
+                    crate::symbol_resolver::FamilyArguments::Shared(projected.arguments()),
                     type_arguments,
                     projected.callables(),
+                    Self::postponed_reference_slots(arguments, &slots),
                 ) {
-                    Some((_, parameters)) => parameters,
-                    None => {
+                    crate::symbol_resolver::CandidateSelection::Selected(parameters) => parameters,
+                    _ => {
                         let mut shapes = resolver.receiver_function_parameter_shapes(
                             receiver,
                             projected.arguments(),

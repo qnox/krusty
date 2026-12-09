@@ -15,22 +15,33 @@ use super::*;
 pub(super) struct ExplicitReceiverPostponed<'a> {
     call: ExprId,
     shape: Option<&'a crate::symbol_resolver::LambdaCallShape>,
+    references: Option<&'a lambda_expectation::MemberReferenceShape>,
     label: Option<&'a str>,
     known: crate::symbol_resolver::GSigBinds,
     aggregate: PostponedCallConstraints,
+}
+
+pub(super) struct MemberReferenceContext<'a> {
+    pub(super) explicit_type_args: &'a [Ty],
+    pub(super) expected_result: Option<Ty>,
 }
 
 impl<'a> ExplicitReceiverPostponed<'a> {
     pub(super) fn new(
         call: ExprId,
         shape: Option<&'a crate::symbol_resolver::LambdaCallShape>,
+        references: Option<&'a lambda_expectation::MemberReferenceShape>,
         label: Option<&'a str>,
     ) -> Self {
         let mut known = crate::symbol_resolver::GSigBinds::default();
-        lambda_call_shapes::seed_fixed_input_bindings(shape, &mut known);
+        lambda_call_shapes::seed_fixed_input_bindings(
+            shape.or(references.map(|references| &references.postponed)),
+            &mut known,
+        );
         Self {
             call,
             shape,
+            references,
             label,
             known,
             aggregate: PostponedCallConstraints::default(),
@@ -42,6 +53,76 @@ impl<'a> ExplicitReceiverPostponed<'a> {
             known: &mut self.known,
             aggregate: &mut self.aggregate,
         }
+    }
+
+    /// A fixed member shape supplies inputs, while its unfixed covariant outputs are inferred
+    /// from the selected reference's return type.
+    pub(super) fn check_member_reference(
+        &mut self,
+        checker: &mut Checker<'_>,
+        scope: &CheckerScope<'_>,
+        (argument, index): (ExprId, usize),
+        context: MemberReferenceContext<'_>,
+    ) -> Option<Ty> {
+        let shape = self.references?;
+        let signature = &shape.signature;
+        let parameter = *shape.parameter_indices.get(index)?;
+        let declared = *shape.postponed.argument_parameters.get(index)?;
+        if !declared.non_null().is_fun() {
+            return None;
+        }
+        let source = checker.fed_source();
+        let fixed = context
+            .expected_result
+            .map_or_else(Default::default, |expected| {
+                crate::symbol_resolver::expected_result_equality_formals(
+                    &source,
+                    signature,
+                    expected,
+                    &self.known,
+                )
+            });
+        // Earlier references provide lower bounds. They can supply input types for this
+        // reference, while a covariant result remains open for its own contribution.
+        let bindings = crate::symbol_resolver::callable_reference_expected_bindings(
+            &source,
+            signature,
+            parameter,
+            context.explicit_type_args,
+            &self.known,
+            &fixed,
+        );
+        let expect = shape.parameter_type(index, &bindings)?;
+        let expected = expect.non_null();
+        let open = signature
+            .formals
+            .iter()
+            .copied()
+            .filter(|formal| !bindings.contains_key(formal.as_str()))
+            .collect::<Vec<_>>();
+        if !ty_mentions_param(expected, &open) {
+            let original = shape.parameter_type(index, &shape.postponed.fixed_input_bindings)?;
+            if original == expect {
+                return None;
+            }
+            checker.record_reference_type_variable_inputs(argument, declared);
+            return Some(checker.expr_expected(scope, argument, expect));
+        }
+        checker.record_reference_type_variable_inputs(argument, declared);
+        let (nominal, function) = checker.check_postponed_reference_argument(
+            scope,
+            (self.call, argument),
+            &open,
+            expected,
+            &mut self.aggregate,
+        );
+        checker.record_reference_argument_bindings(
+            (signature, parameter, declared),
+            context.explicit_type_args,
+            CallArgKind::CallableReference { nominal, function },
+            (&mut self.known, None),
+        );
+        Some(function)
     }
 
     /// Check the lambda `argument` (the call's `index`th) under the call's inference variables, or
@@ -148,7 +229,7 @@ impl<'a> ExplicitReceiverPostponed<'a> {
                 name,
                 label: Some(name),
                 arguments: &args,
-                shape,
+                shape: shape.or(self.references.map(|references| &references.postponed)),
                 known_signature: None,
                 parameter_by_argument: None,
                 declared: shape.map(|shape| DeclaredLambdaParameters {
