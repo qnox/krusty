@@ -56,7 +56,24 @@ impl Emitter<'_> {
         else {
             return false;
         };
-        if self.is_transformed_block(block) {
+        let mut tail = *value;
+        while let IrExpr::TypeOp {
+            op: krusty::ir::IrTypeOp::ImplicitCoercion,
+            arg,
+            ..
+        } = self.ir.expr(tail)
+        {
+            tail = *arg;
+        }
+        // A suspension point owns its result's discard at the resumption join.
+        // A copied inline body closes its own frame around its result.
+        if matches!(self.ir.expr(tail), IrExpr::Block { .. })
+            || self.machine_suspensions.contains_key(&tail)
+            || self.transformed_result(tail).is_some()
+            || self.is_transformed_block(block)
+            || matches!(self.value_ty(*value), Ty::Unit | Ty::Nothing)
+            || self.ends_in_polymorphic_call(*value)
+        {
             return false;
         }
         let block = OpenBlock {
@@ -1929,8 +1946,39 @@ impl Emitter<'_> {
                     && !matches!(self.value_ty(value), Ty::Unit | Ty::Nothing)
                     && !self.ends_in_polymorphic_call(value)
                 {
-                    let physical = self.emit_consumed_operand(value, code);
-                    if !code.is_dead() {
+                    let mut return_without_pending_discard = false;
+                    let physical = match self.ir.expr(value).clone() {
+                        // A generic call's erased result is popped as it is: narrowing it to the
+                        // substituted type exists only for a consumer.
+                        IrExpr::TypeOp {
+                            op: krusty::ir::IrTypeOp::ImplicitCoercion,
+                            arg,
+                            ..
+                        } if self.is_call_result_boundary(value, arg)
+                            && !self.diverges(arg)
+                            && self.transformed_result(arg).is_none() =>
+                        {
+                            let before = code.stack_height();
+                            self.emit_value(arg, code);
+                            match code.stack_height() - before {
+                                2 => Ty::Long,
+                                _ => Ty::obj("java/lang/Object"),
+                            }
+                        }
+                        // A suspension point the coroutine transformer closes discards its erased
+                        // result at the resumption join.
+                        IrExpr::TypeOp {
+                            op: krusty::ir::IrTypeOp::ImplicitCoercion,
+                            arg,
+                            ..
+                        } if self.transformed_result(arg).is_some() => {
+                            self.emit_discarding(value, code);
+                            return_without_pending_discard = true;
+                            Ty::Unit
+                        }
+                        _ => self.emit_consumed_operand(value, code),
+                    };
+                    if !code.is_dead() && !return_without_pending_discard {
                         discard_after_scope = Some(physical);
                     }
                 } else {
