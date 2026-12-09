@@ -772,6 +772,12 @@ const val big = Long.MAX_VALUE.inc()
 const val floats = Float.NaN.inc()
 const val unsigned = UInt.MAX_VALUE.inc()
 const val smallUnsigned = UByte.MIN_VALUE.dec()
+const val narrowUnsigned = 255u.toUByte().inc()
+const val narrowShortUnsigned = 1u.toUShort().dec().dec()
+const val unsignedToLong = UInt.MAX_VALUE.toLong()
+const val unsignedToULong = UInt.MAX_VALUE.toULong()
+const val unsignedToDouble = ULong.MAX_VALUE.toDouble()
+const val floatingToUnsigned = Double.POSITIVE_INFINITY.toUInt()
 annotation class StepAnn(val value: Int)
 @StepAnn(2.dec()) class Annotated
 "#;
@@ -794,7 +800,7 @@ annotation class StepAnn(val value: Int)
         let actual = format!("{}{}", result.krusty_stderr, result.krusty_stdout);
         assert_eq!(
             reference.len(),
-            if enabled { 0 } else { 7 },
+            if enabled { 0 } else { 13 },
             "{}",
             result.reference_stderr,
         );
