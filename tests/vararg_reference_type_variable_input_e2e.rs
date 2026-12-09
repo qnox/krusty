@@ -61,6 +61,41 @@ fn expected(element: bool, nullable: bool) -> String {
 }
 
 #[test]
+fn constructor_and_classpath_references_keep_the_selected_whole_vararg_array() {
+    let library = common::kotlinc_lib_out(&[(
+        "Library.kt",
+        "package fixtures
+fun libraryCount(vararg values: Any?): Int = values.size",
+    )])
+    .expect("compile the classpath fixture");
+    let source = r#"import fixtures.libraryCount
+fun <T, R> applyIt(value: T, f: (T) -> R): R = f(value)
+class Counter(vararg values: Any?) { val size = values.size }
+fun box(): String {
+    val array = arrayOf("a", "b")
+    val external = applyIt(array, ::libraryCount)
+    val constructor = applyIt(array, ::Counter)
+    return if (external == 2 && constructor.size == 2) "OK" else "FAIL"
+}
+"#;
+    for name in [
+        "WholeVarargTargetsKt$box$external$1",
+        "WholeVarargTargetsKt$box$constructor$1",
+    ] {
+        let classes = common::ModuleClassPair::compile_with_classpath(
+            &[("WholeVarargTargets.kt", source)],
+            std::slice::from_ref(&library),
+            name,
+        );
+        assert!(
+            classes.kotlinc == classes.krusty,
+            "{}",
+            common::exact_class_difference(name, &classes.kotlinc, &classes.krusty)
+        );
+    }
+}
+
+#[test]
 fn a_type_variable_input_binds_the_vararg_as_the_reference_release_does() {
     assert_reference_binding(PORTABLE, false);
 }
@@ -109,4 +144,31 @@ fn assert_reference_binding(program: &str, nullable: bool) {
         Some(jdk.as_path()),
     );
     assert_eq!(krusty.as_deref(), Some(reference.as_str()), "krusty");
+}
+
+#[test]
+fn the_whole_vararg_reference_invokes_with_its_selected_declaration_array() {
+    let source = r#"fun <T> applyIt(t: T, f: (T) -> Int): Int = f(t)
+fun count(vararg values: Any?): Int = values.size
+fun <E> countGeneric(vararg values: E): Int = values.size
+
+fun box(): String {
+    val array = arrayOf("a", "b")
+    val concrete = applyIt(array, ::count)
+    val generic = applyIt(array, ::countGeneric)
+    return if (concrete == 2 && generic in 1..2) "OK" else "FAIL"
+}
+"#;
+    for name in [
+        "WholeVarargReferenceKt$box$concrete$1",
+        "WholeVarargReferenceKt$box$generic$1",
+    ] {
+        let classes =
+            common::ModuleClassPair::compile(&[("WholeVarargReference.kt", source)], name);
+        assert!(
+            classes.kotlinc == classes.krusty,
+            "{}",
+            common::exact_class_difference(name, &classes.kotlinc, &classes.krusty)
+        );
+    }
 }
