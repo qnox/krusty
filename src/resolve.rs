@@ -27606,13 +27606,6 @@ impl<'a> Checker<'a> {
         })
     }
 
-    fn implicit_receivers(&self, scope: &CheckerScope<'_>) -> Vec<ImplicitReceiver> {
-        let mut receivers = self.declared_implicit_receivers(scope);
-        self.narrow_current_implicit_receiver(scope, &mut receivers);
-        self.capture_implicit_receivers(&mut receivers);
-        receivers
-    }
-
     /// The receiver tower with each receiver's declared type.
     fn declared_implicit_receivers(&self, scope: &CheckerScope<'_>) -> Vec<ImplicitReceiver> {
         receiver_tower::declared_receivers(self, scope)
