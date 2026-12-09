@@ -32,6 +32,7 @@ struct PublishedDeclaration<'a> {
     module: Option<&'a str>,
     body: BodyContract,
     direct_c_function: Option<crate::libraries::DirectCFunction>,
+    struct_member: Option<crate::libraries::CStructMember>,
 }
 
 /// One identity per exact declaration signature. The signature, not a spelling or a parameter
@@ -92,6 +93,7 @@ impl ExternalIdentities {
             declaration_signature: None,
             dependency_callable: None,
             direct_c_function: None,
+            struct_member: None,
             klib_body_companion_receiver: None,
             klib_body_type_parameters: Box::new([]),
             klib_body_declaration_modifiers: None,
@@ -150,6 +152,7 @@ impl ExternalIdentities {
                     ),
                 },
                 direct_c_function: signed.direct_c_function.clone(),
+                struct_member: None,
             },
             &mut function.callable,
         );
@@ -191,6 +194,7 @@ impl ExternalIdentities {
                     ),
                 },
                 direct_c_function: None,
+                struct_member: signed.getter_member,
             },
             &mut property.getter,
         );
@@ -226,6 +230,7 @@ impl ExternalIdentities {
                         ),
                     },
                     direct_c_function: None,
+                    struct_member: signed.setter_member,
                 },
                 setter,
             );
@@ -287,6 +292,7 @@ impl ExternalIdentities {
                     ..Default::default()
                 },
                 direct_c_function: None,
+                struct_member: None,
             },
             &mut callable,
         );
@@ -317,6 +323,7 @@ impl ExternalIdentities {
                 module,
                 body: BodyContract::default(),
                 direct_c_function: None,
+                struct_member: None,
             },
             &mut callable,
         );
@@ -370,6 +377,7 @@ impl ExternalIdentities {
             module,
             body,
             direct_c_function,
+            struct_member,
         } = published;
         let key = (module.map(str::to_owned), signature.clone());
         if let Some(identity) = self.by_signature.borrow().get(&key).copied() {
@@ -403,6 +411,7 @@ impl ExternalIdentities {
                 declaration: signature,
             }),
             direct_c_function,
+            struct_member,
             klib_body_companion_receiver: body.companion_receiver,
             klib_body_type_parameters: body.type_parameters,
             klib_body_declaration_modifiers: body.declaration_modifiers,

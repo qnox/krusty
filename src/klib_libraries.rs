@@ -27,6 +27,7 @@ mod serialized_references;
 mod shared_libraries;
 mod shared_signed;
 mod shared_trees;
+mod struct_members;
 mod target_intrinsics;
 #[cfg(test)]
 mod tests;

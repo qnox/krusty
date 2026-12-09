@@ -320,3 +320,89 @@ fn an_official_library_body_calling_an_undeclared_interop_function_declines_exac
          its declaration)\nimport lib.process\n^\n"
     );
 }
+
+const RECORD_PRODUCER: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+package lib
+
+import fixture.structs.krusty_fixture_record
+import fixture.structs.krusty_record
+import kotlinx.cinterop.pointed
+
+fun describe(): String {
+    val record = krusty_fixture_record()!!.pointed
+    val before = \"${record.tag},${record.small},${record.count},${record.wide},${record.ratio}\"
+    record.count = 77
+    record.wide = 5000000000L
+    record.ratio = 0.5
+    return \"$before;${record.count},${record.wide},${record.ratio}\"
+}
+
+fun chained(): Int = krusty_fixture_record()!!.pointed.next!!.pointed.count
+";
+
+const RECORD_CONSUMER: &str = "\
+import lib.chained
+import lib.describe
+
+fun box(): String {
+    val text = describe()
+    if (text != \"-3,12,40,9000000000,2.5;77,5000000000,0.5\") return \"wrong: $text\"
+    return if (chained() == 77) \"OK\" else \"wrong chained: ${chained()}\"
+}
+";
+
+/// The C records `krusty_fixture_record` answers: one whose `next` is itself.
+const RECORD_IMPLEMENTATION: &str = "\
+struct krusty_record {
+    signed char tag;
+    short small;
+    int count;
+    long long wide;
+    double ratio;
+    struct krusty_record *next;
+};
+static struct krusty_record record = {-3, 12, 40, 9000000000LL, 2.5, 0};
+struct krusty_record *krusty_fixture_record(void) {
+    record.next = &record;
+    return &record;
+}
+";
+
+#[test]
+fn an_official_library_body_reads_and_writes_the_fields_of_an_interop_struct() {
+    let Some(target) = host() else { return };
+    let Some(stdlib) = stdlib() else {
+        return require("the Native stdlib KLIB");
+    };
+    let scratch = Scratch::new();
+    let structs = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/native_cinterop/struct_fields.klib");
+    let Some(library) = official_library(
+        &scratch.0,
+        RECORD_PRODUCER,
+        &["-l".to_owned(), structs.display().to_string()],
+    ) else {
+        return require("the Kotlin/Native distribution");
+    };
+    let mut objects = compile_consumer(
+        target,
+        &[
+            stdlib,
+            KlibLibraryInput::dependency(structs),
+            KlibLibraryInput::dependency(library),
+        ],
+        RECORD_CONSUMER,
+    )
+    .unwrap_or_else(|diagnostics| panic!("{diagnostics}"));
+    objects.push(c_object(
+        &c_compiler().expect("a host C compiler"),
+        &scratch.0,
+        RECORD_IMPLEMENTATION,
+    ));
+    assert_eq!(
+        run_static(target, &scratch.0, &objects),
+        format!("{}OK", krusty_native::BOX_RESULT_FRAME),
+        "the library body reads and writes the C record in place"
+    );
+}
