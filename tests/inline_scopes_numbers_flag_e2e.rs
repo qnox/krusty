@@ -107,22 +107,59 @@ fn the_cli_numbers_inline_scopes_like_kotlinc() {
 }
 
 #[test]
-fn a_resumed_inline_range_keeps_its_lexical_scope_number() {
-    assert_classfiles(
-        "FinalizerScopes.kt",
-        r#"fun sideEffect(n: Int) { if (n < 0) error("$n") }
+fn resumed_inline_locals_keep_their_lexical_scope_numbers_and_table_order() {
+    let source = r#"fun effect(n: Int) { if (n < 0) error("$n") }
 
-fun split(flag: Boolean): String {
+fun multiple(x: Int): String {
     try {
         run {
-            if (flag) return "body"
-            val resumed = 2
-            sideEffect(resumed)
+            val value = x + 1
+            if (value == 1) return "a"
+            effect(value)
+            if (value == 2) return "b"
+            val resumed = value + 1
+            effect(resumed)
         }
-    } finally { return "outer" }
+    } finally { return "end" }
 }
-"#,
-    );
+
+fun catchInside(flag: Boolean): String {
+    try {
+        run {
+            try { effect(-1) }
+            catch (e: Exception) {
+                if (flag) return "caught"
+                effect(e.hashCode())
+            }
+        }
+    } finally { return "end" }
+}
+"#;
+    let work = common::scratch_dir().expect("allocate numbered finalizer fixture");
+    let file = work.join("NestedSplit.kt");
+    std::fs::write(&file, source).expect("write numbered finalizer fixture");
+    let krusty = compile_krusty(&work, &file);
+    let reference = compile_reference(&work, &file);
+    let _ = std::fs::remove_dir_all(work);
+    let locals = |classes: Vec<(String, Vec<u8>)>| {
+        let (_, bytes) = classes
+            .into_iter()
+            .find(|(name, _)| name == "NestedSplitKt")
+            .expect("find the enclosing class");
+        let bodies = krusty::jvm::classreader::ClassBodies::parse(std::sync::Arc::new(bytes))
+            .expect("read the enclosing class");
+        [
+            ("multiple", "(I)Ljava/lang/String;"),
+            ("catchInside", "(Z)Ljava/lang/String;"),
+        ]
+        .map(|(name, descriptor)| {
+            bodies
+                .method_code(name, descriptor)
+                .expect("read the inline method")
+                .locals
+        })
+    };
+    assert_eq!(locals(krusty), locals(reference));
 }
 
 #[test]

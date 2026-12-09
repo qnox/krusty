@@ -196,7 +196,7 @@ impl CodeBuilder {
                 entry.3 = name;
             }
             // Number the complete lexical table first. A resumed range keeps the lexical
-            // declaration's name, and is appended after the original table entries.
+            // declaration's name. Resumed rows follow the original body locals.
             let parts = match placement {
                 LocalEntryPlacement::FrameMarker(frame)
                 | LocalEntryPlacement::FrameBeforeMarker(frame)
@@ -214,7 +214,14 @@ impl CodeBuilder {
             }
         }
         resumed.sort_by_key(|(original_start, entry)| (entry.0, *original_start));
-        entries.extend(resumed.into_iter().map(|(_, entry)| entry));
+        let body_end = entries
+            .iter()
+            .rposition(|entry| entry.0 != 0 || entry.1.is_some())
+            .map_or(0, |last| last + 1);
+        entries.splice(
+            body_end..body_end,
+            resumed.into_iter().map(|(_, entry)| entry),
+        );
         Cow::Owned(entries)
     }
 }
