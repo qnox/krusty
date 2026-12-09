@@ -14,7 +14,7 @@ name: ci
 # queue branch restores (a branch's own cache entries are visible to that branch alone).
 on:
   push:
-    branches: ['mq/**']
+    branches: ['mq/**', 'validation/kotlin-250-constant-value-dependencies']
   # The queue dispatches a master run after each batch it lands, which saves the caches. Starting
   # one by hand with `release` on also builds the release on every platform and publishes it, once
   # the whole suite passed on that commit.
@@ -645,7 +645,7 @@ jobs:
         run: cargo build --profile gate -p krusty-cli --bin krusty
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: companion-block-validation-compiler
+          name: constant-value-validation-compiler
           path: target/gate/krusty
           if-no-files-found: error
       # Last, so the jobs this releases are placed on the queues as they are the moment they become
