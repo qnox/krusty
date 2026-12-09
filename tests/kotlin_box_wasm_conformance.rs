@@ -1123,6 +1123,13 @@ fn wasm_start_coroutine_unintercepted_with_receiver_runs() {
     expect_wasm_box(source, "wasmStartCoroutineUninterceptedWithReceiver");
 }
 
+#[test]
+fn wasm_continuation_interceptor_lookup_in_a_suspension_runs() {
+    let source = include_str!("box_regressions/ContinuationInterceptorLookupInSuspension.kt");
+    expect_reference_box(source, "wasmContinuationInterceptorLookup");
+    expect_wasm_box(source, "wasmContinuationInterceptorLookup");
+}
+
 /// Run `src` directly against both Wasm targets' KLIBs and runtimes; every target must answer `OK`.
 /// Skips only where a directly invoked lane cannot run; target-owned harness passes require it.
 fn expect_wasm_box(src: &str, stem: &str) {
