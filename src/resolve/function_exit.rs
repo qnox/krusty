@@ -48,8 +48,7 @@ impl Checker<'_> {
                 );
             }
             FunBody::Block(body) => {
-                let _ = self.expr_statement(scope, *body);
-                self.report_missing_return(self.ret_ty, *body);
+                self.check_block_body(scope, *body, self.ret_ty);
             }
             FunBody::None => {}
         }
@@ -58,6 +57,13 @@ impl Checker<'_> {
         {
             self.finish_executable_root(*body);
         }
+    }
+
+    /// Checks a function's block body, then reports a block that can reach its end where `result`
+    /// needs a value.
+    pub(super) fn check_block_body(&mut self, scope: &CheckerScope<'_>, body: ExprId, result: Ty) {
+        let _ = self.expr_statement(scope, body);
+        self.report_missing_return(result, body);
     }
 
     /// A block body that can reach its end where `result` needs a value: kotlinc reports it at the

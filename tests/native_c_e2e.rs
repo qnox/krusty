@@ -6,6 +6,8 @@ use super::common;
 mod abi;
 #[path = "native_c_e2e/interop.rs"]
 mod interop;
+#[path = "native_c_e2e/target_c_library.rs"]
+mod target_c_library;
 
 #[path = "native_c_e2e/integer_conversion.rs"]
 mod integer_conversion;

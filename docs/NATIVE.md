@@ -335,10 +335,20 @@ unchanged.
 - **Link facts travel with the library.** The `-l`/`-L` options of `linkerOpts` (and of
   `-linker-option`) are resolved when the library is made: each `lib<name>.so` is found in the
   `-L` directories, then the target's multiarch and common library directories, and read into an
-  `ImportLibrary`. The facts are written to `default/targets/<target>/imports` as text: a
+  `ImportLibrary`. A `lib<name>.so` that is a GNU ld script is read as ld reads it: the inputs its
+  `GROUP`, `INPUT` and `AS_NEEDED` lists name are found in turn, an absolute path below the
+  sysroot and a `-l` like any other. A static archive among them is refused, as is any other
+  script command. The facts are written to `default/targets/<target>/imports` as text: a
   `library <soname>` line, then `function <name> [<version>]` or `data <name> [<version>]` per
   export. Any other linker option is refused. So the libraries are read on the machine that
   makes the interop library, and a program built against it later needs only the klib.
+- **The target's C library is not captured.** A `-l` naming one of its libraries
+  (`NativeTarget::c_library_names`: glibc's `c`, `m`, `pthread`, `rt`, `resolv` and the rest) is
+  the program's C library, not a C library the interop library adds. Kotlin/Native's `posix.def`
+  names only those (`-lresolv -lm -lpthread -lutil -lcrypt -lrt`), so a program against
+  `platform.posix` links no C library and stays static: the runtime serves its calls, as Go's
+  split has it. A program in cgo mode takes the C library's facts from those krusty ships for the
+  target, never from an interop library.
 - **A program links the libraries its interop klibs name.** `native::NativeKlibInputs` opens the
   program's typed KLIB inputs once and derives both the ordinary semantic provider and the Native
   import list from that one frozen archive generation. The `imports` entry is part of the snapshot
