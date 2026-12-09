@@ -727,6 +727,26 @@ fun nullable(e: E?): Int = when (e) { E.A -> 1; E.B -> 2; E.C -> 3 }
                 "Exhaustive.kt:9:28: error: [NO_ELSE_IN_WHEN] 'when' expression must be exhaustive. Add the 'null' branch or an 'else' branch.",
             ],
         },
+        // A runtime type test whose target's arguments the operand does not prove.
+        Case {
+            file: "Erased.kt",
+            source: "\
+fun f(a: Any, l: List<String>) {
+    a is List<String>
+    a as? List<Int>
+    l is MutableList<String>
+    a is Array<String>
+}
+class G<T>
+fun g(a: Any) { a is G<Int> }
+",
+            arguments: &[],
+            diagnostics: &[
+                "Erased.kt:2:10: error: [CANNOT_CHECK_FOR_ERASED] Cannot check for instance of erased type 'List<String>'.",
+                "Erased.kt:5:10: error: [CANNOT_CHECK_FOR_ERASED] Cannot check for instance of erased type 'Array<String>'.",
+                "Erased.kt:8:22: error: [CANNOT_CHECK_FOR_ERASED] Cannot check for instance of erased type 'G<Int>'.",
+            ],
+        },
         Case {
             file: "Forbidden.kt",
             source: "\

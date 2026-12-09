@@ -234,6 +234,15 @@ pub fn abstract_super_call() -> NamedMessage {
     }
 }
 
+/// `CANNOT_CHECK_FOR_ERASED`: a runtime type test whose target's arguments the operand's type does
+/// not prove.
+pub(crate) fn cannot_check_for_erased(rendered: &str) -> NamedMessage {
+    NamedMessage {
+        name: names::CANNOT_CHECK_FOR_ERASED,
+        message: format!("Cannot check for instance of erased type '{rendered}'."),
+    }
+}
+
 /// `NO_VALUE_FOR_PARAMETER`: a call that passes no argument to a parameter without a default.
 pub fn no_value_for_parameter(parameter: &str) -> NamedMessage {
     NamedMessage {
