@@ -3678,10 +3678,6 @@ impl crate::libraries::SemanticPlatform for JvmLibraries {
         self.resolve_java_source_constants(files)
     }
 
-    fn source_property_constant(&self, property: &PropertyInfo) -> Option<LibraryConst> {
-        self.java_source_property_constant(property)
-    }
-
     fn install_source_module_headers(
         &self,
         sources: &[crate::libraries::PlatformSourceHeaderInput<'_>],

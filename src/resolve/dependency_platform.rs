@@ -538,13 +538,6 @@ impl SemanticPlatform for DependencyPlatform {
         self.platform.advance_source_constants(files)
     }
 
-    fn source_property_constant(
-        &self,
-        property: &PropertyInfo,
-    ) -> Option<crate::libraries::LibraryConst> {
-        self.platform.source_property_constant(property)
-    }
-
     fn klib_dependency_body_facts(&self) -> Option<crate::libraries::DependencyBodyFacts<'_>> {
         self.platform.klib_dependency_body_facts()
     }

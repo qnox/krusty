@@ -245,10 +245,14 @@ impl JvmLibraries {
                         self.java_nullness_scope(&ci),
                     )
                 };
-                let constant = f.const_value.as_ref().map(|value| LibraryConst {
-                    ty,
-                    value: Self::library_const(value),
-                });
+                let constant = f
+                    .const_value
+                    .as_ref()
+                    .map(|value| LibraryConst {
+                        ty,
+                        value: Self::library_const(value),
+                    })
+                    .or_else(|| self.source_field_constant(cur, &f.name, &f.descriptor, ty));
                 let mut field = JvmStaticField {
                     external_identity: None,
                     owner: cur,
