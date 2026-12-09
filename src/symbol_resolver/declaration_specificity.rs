@@ -150,20 +150,12 @@ fn classifier_at_least_as_specific(src: &dyn SymbolSource, left: Ty, right: Ty) 
         || builtin_numeric_is_more_specific(left.canonical_semantic(), right.canonical_semantic())
 }
 
-/// kotlinc compares builtin numeric declarations even when neither type is a subtype.
-/// The literal's default integer type wins over the types the same literal can adapt to.
+/// kotlinc compares builtin numeric declarations even when neither type is a subtype. The literal's
+/// default integer type wins over the types the same literal can adapt to; the rest is the order
+/// call-argument specificity uses.
 fn builtin_numeric_is_more_specific(left: Ty, right: Ty) -> bool {
     super::call_argument::integer_literal_type_adapts_to(left, right)
-        || matches!(
-            (left, right),
-            (Ty::Short, Ty::Byte)
-                | (Ty::UShort, Ty::UByte)
-                | (Ty::Double, Ty::Float)
-                | (
-                    Ty::Byte | Ty::Short | Ty::Int | Ty::Long,
-                    Ty::UByte | Ty::UShort | Ty::UInt | Ty::ULong
-                )
-        )
+        || super::overload_selection::numeric_parameter_at_least_as_specific(left, right)
 }
 
 /// Whether two declarations are each at least as specific as the other, the only relation in
