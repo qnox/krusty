@@ -198,7 +198,7 @@ pub(super) fn emit_function_overloads(
                 .map(|parameter| defaults.get(parameter).is_some_and(Option::is_some))
                 .collect::<Vec<_>>();
             for kept in kept_parameters(&has_default) {
-                overloads.emit(&kept, annotations, None, false, cw);
+                overloads.emit(&kept, annotations, None, false, None, cw);
             }
         }
         version_wrappers::emit(&overloads, &versions, defaults, None, cw);
@@ -246,6 +246,7 @@ impl FunctionOverloads<'_> {
         annotations: &krusty::ir::DeclarationAnnotations,
         inherited: Option<&inherited_version_defaults::DefaultStub>,
         wrap_continuation: bool,
+        version_defaults: Option<&[Option<ExprId>]>,
         cw: &mut ClassWriter,
     ) {
         let Self {
@@ -344,38 +345,47 @@ impl FunctionOverloads<'_> {
         }
         let mut code = CodeBuilder::new(next);
         self.emit_parameter_checks(kept, &slots, cw, &mut code);
-        let completion_slot = wrap_continuation.then(|| {
+        let copied_inline = version_defaults.is_some_and(|defaults| {
+            version_wrappers::emit_short_inline_body(self, name, kept, defaults, ret, cw, &mut code)
+        });
+        let completion_slot = (!copied_inline && wrap_continuation).then(|| {
             debug_assert_eq!(kept.last().copied(), params.len().checked_sub(1));
             code.inline_call_marker(true);
             *slots
                 .last()
                 .expect("a suspend overload keeps its continuation")
         });
-        let call = match inherited {
-            Some(stub) => stub.prepare_call(self, kept, &slots, cw, &mut code),
-            None => self.prepare_own_default_call(kept, &slots, ret, cw, &mut code),
-        };
-        if wrap_continuation {
-            code.suspend_marker(SuspendMarker::BeforeSuspend as i32, cw);
+        if !copied_inline {
+            let call = match inherited {
+                Some(stub) => stub.prepare_call(self, kept, &slots, cw, &mut code),
+                None => self.prepare_own_default_call(kept, &slots, ret, cw, &mut code),
+            };
+            if wrap_continuation {
+                code.suspend_marker(SuspendMarker::BeforeSuspend as i32, cw);
+            }
+            code.invokestatic(
+                call.method,
+                call.argument_words,
+                physical_call_result_words(call.result),
+            );
+            if wrap_continuation {
+                code.suspend_marker(SuspendMarker::AfterSuspend as i32, cw);
+                code.inline_call_marker(false);
+            }
+            if let Some(stub) = inherited {
+                stub.adapt_result(ir, fid, ret, cw, &mut code);
+            }
+            emit_return(ret, &mut code);
         }
-        code.invokestatic(
-            call.method,
-            call.argument_words,
-            physical_call_result_words(call.result),
-        );
-        if wrap_continuation {
-            code.suspend_marker(SuspendMarker::AfterSuspend as i32, cw);
-            code.inline_call_marker(false);
-        }
-        if let Some(stub) = inherited {
-            stub.adapt_result(ir, fid, ret, cw, &mut code);
-        }
-        emit_return(ret, &mut code);
         self.record_locals(kept, &kept_tys, &slots, &mut code);
         code.ensure_locals(next);
         code.link();
 
         cw.add_method_sig(access, name, &descriptor, &code, signature.as_deref());
+        if copied_inline {
+            cw.set_method_lines(name, &descriptor, &[]);
+            cw.omit_method_lines(name, &descriptor);
+        }
         if let Some(completion_slot) = completion_slot {
             cw.request_tail_call_transform(name, &descriptor, completion_slot);
         }
