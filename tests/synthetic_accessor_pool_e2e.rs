@@ -47,3 +47,22 @@ fn synthetic_accessors_keep_kotlinc_pool_order() {
         assert!(pair.krusty == pair.kotlinc, "{class} differs from kotlinc");
     }
 }
+
+#[test]
+fn facade_continuation_accessors_keep_kotlinc_order() {
+    let program = include_str!("box_regressions/FacadeContinuationAccessorOrder.kt");
+    let (kotlin, java) = krusty::conformance::split_files(program).expect("a valid Kotlin program");
+    assert!(java.is_empty());
+    let files: Vec<_> = kotlin
+        .into_iter()
+        .map(|(stem, text)| (format!("{stem}.kt"), text))
+        .collect();
+    let sources: Vec<_> = files
+        .iter()
+        .map(|(name, text)| (name.as_str(), text.as_str()))
+        .collect();
+    let classes = super::common::classes_against_kotlinc_module(&sources);
+    assert_eq!(classes.reference.len(), 11);
+    let differences = classes.differences();
+    assert!(differences.is_empty(), "{}", differences.join("\n"));
+}
