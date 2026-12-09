@@ -523,17 +523,17 @@ fn protected_property_parameter_names(
     names
 }
 
-/// Plan every access bridge and static accessor the file needs and hand them to the emit run.
+/// Plan the private and protected member bridges and hand them to the emit run.
 ///
-/// Both emission passes read the same IR, and the plans depend on neither dead nor rescued lambdas,
-/// so only the discovery pass computes them; the final pass reuses what the run already holds.
-pub(super) fn plan_emission_access(
+/// Both emission passes read the same IR and the bridges depend on neither dead nor rescued
+/// lambdas, so only the discovery pass computes them. The static accessors do depend on which
+/// lambda implementations are emitted, so [`static_accessors::replan`] runs on every pass.
+pub(super) fn plan_member_bridges(
     ir: &IrFile,
     facade: &str,
     env: &EmitEnv,
     opts: &EmitOptions,
     contexts: &[static_accessors::EmissionContext],
-    class_member_fids: &krusty::fx_hash::HashSet<u32>,
 ) {
     let private_calls = cross_owner_member_calls(
         ir,
@@ -543,8 +543,7 @@ pub(super) fn plan_emission_access(
         env.property_realizations,
     )
     .publish(env.run);
-    *env.run.static_accessor_plan.borrow_mut() =
-        static_accessors::plan(ir, env, contexts, class_member_fids, &private_calls);
+    *env.run.private_member_bridge_calls.borrow_mut() = private_calls;
 }
 
 /// Find private instance calls whose caller and declaration are different JVM classes, and

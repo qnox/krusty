@@ -340,6 +340,9 @@ pub(crate) struct EmitRun {
     /// lexical nesting, while Java 8 bytecode does not; the declaring class owns one synthetic
     /// static access bridge and every cross-owner call targets it.
     private_member_access_bridges: std::cell::RefCell<krusty::fx_hash::HashSet<u32>>,
+    /// Each call that reaches a bridged private member, with that member's class and function.
+    private_member_bridge_calls:
+        std::cell::RefCell<krusty::fx_hash::HashMap<krusty::ir::ExprId, (u32, u32)>>,
     /// Protected member calls emitted outside the checked receiver subclass that grants access.
     /// The selected declaration and semantic receiver determine the bridge; emission performs no
     /// name lookup or subtype reconstruction.
@@ -1100,8 +1103,9 @@ fn emit_pass(
     let contexts = static_accessors::emission_contexts(ir, &class_member_fids);
     when_mappings::seed(ir, facade, &contexts, env.run);
     if matches!(pass, EmissionPass::Discovery) {
-        access_bridges::plan_emission_access(ir, facade, env, opts, &contexts, &class_member_fids);
+        access_bridges::plan_member_bridges(ir, facade, env, opts, &contexts);
     }
+    static_accessors::replan(ir, env, &contexts, &class_member_fids);
     drop(contexts);
     bytecode_inline_call::compile_inline_callees(ir, facade, env, opts, class_meta);
     let mut cw = new_writer(facade, "java/lang/Object", opts);

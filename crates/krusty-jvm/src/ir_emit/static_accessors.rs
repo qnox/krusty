@@ -479,6 +479,24 @@ pub(super) fn static_methodref(
     }
 }
 
+/// Plan the file's static accessors for the lambda implementations this pass emits and publish
+/// them to the emit run, reading the private bridge calls the discovery pass recorded.
+pub(super) fn replan(
+    ir: &IrFile,
+    env: &EmitEnv,
+    contexts: &[EmissionContext],
+    class_member_fids: &HashSet<u32>,
+) {
+    let plan = plan(
+        ir,
+        env,
+        contexts,
+        class_member_fids,
+        &env.run.private_member_bridge_calls.borrow(),
+    );
+    *env.run.static_accessor_plan.borrow_mut() = plan;
+}
+
 /// Find every accessor the file's code needs, ordered by the source position of its first use,
 /// the order kotlinc's lowering meets them in. A reference carrier's uses count where the
 /// reference is written, since that is where kotlinc lowers its body.
