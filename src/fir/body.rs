@@ -793,7 +793,7 @@ pub enum FirCallableReferenceTarget {
     Module {
         callable: CallableId,
         /// The selected vararg array when its element is specialized by a bound receiver's
-        /// classifier. The referenced declaration retains its own JVM signature.
+        /// classifier's applied type arguments.
         bound_member_vararg: Option<ResolvedTy>,
     },
     /// Reference to an exact compiler-supplied Kotlin array-factory declaration. The provider tag

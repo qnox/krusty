@@ -456,7 +456,7 @@ impl BodyLowering<'_> {
                 .callable_parameter(callable.id, parameter)
                 .is_some_and(|parameter| parameter.flags().is_vararg())
         });
-        let adapter_target = |declared: Ty, whole_vararg: bool| {
+        let adapter_target = |declared: crate::types::Ty, whole_vararg: bool| {
             if whole_vararg {
                 bound_member_vararg.map_or(declared, crate::fir::ResolvedTy::get)
             } else {
