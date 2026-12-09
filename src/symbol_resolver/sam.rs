@@ -133,6 +133,22 @@ impl SamSignature {
         self
     }
 
+    /// This signature with each enhanced input also rigid where `declaration`, the callee's own
+    /// parameter type, wrote it as a type argument.
+    pub(crate) fn with_rigid_inputs(mut self, declaration: Ty) -> Self {
+        self.rigid_inputs = self
+            .params
+            .iter()
+            .enumerate()
+            .map(|(index, &parameter)| {
+                self.rigid_inputs.get(index).copied().unwrap_or(false)
+                    || parameter.spells_enhanced_flexible()
+                        && applies_type_argument(declaration, parameter)
+            })
+            .collect();
+        self
+    }
+
     /// The inputs a lambda body binds at an ordinary argument boundary: an enhanced input the
     /// target's type arguments wrote is its rigid lower bound, as kotlinc binds it.
     pub(crate) fn argument_parameters(&self) -> Vec<Ty> {
