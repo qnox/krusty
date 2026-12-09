@@ -1315,7 +1315,9 @@ jobs:
           && matrix.target == 'jvm' && matrix.version == needs.build-tool-bins.outputs.max
         env:
           KRUSTY_DIAGNOSTICS_TIMEOUT_SECONDS: "10800"
-        run: just diagnostics-conformance "$PWD/conformance-bin" "${{ matrix.version }}"
+        run: |
+          chmod +x conformance-bin
+          just diagnostics-conformance "$PWD/conformance-bin" "${{ matrix.version }}"
       # Entries no run read for a week (removed or edited cases, an old salt) go before saving, so
       # the cache follows the suite instead of growing with every input it ever compiled. Entries
       # a cut-short run never reached stay until they have gone a week unread.
