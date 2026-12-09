@@ -23,6 +23,8 @@ use krusty::jvm::classfile::{
 mod inherited_version_defaults;
 mod version_wrappers;
 
+pub(crate) use version_wrappers::read_singleton_receivers_directly;
+
 const JVM_OVERLOADS: &str = "kotlin/jvm/JvmOverloads";
 
 /// Whether a declaration with `annotations` asks for overloads.
@@ -198,7 +200,7 @@ pub(super) fn emit_function_overloads(
                 .map(|parameter| defaults.get(parameter).is_some_and(Option::is_some))
                 .collect::<Vec<_>>();
             for kept in kept_parameters(&has_default) {
-                overloads.emit(&kept, annotations, None, false, None, cw);
+                overloads.emit(&kept, annotations, None, false, false, cw);
             }
         }
         version_wrappers::emit(&overloads, &versions, defaults, None, cw);
@@ -246,7 +248,7 @@ impl FunctionOverloads<'_> {
         annotations: &krusty::ir::DeclarationAnnotations,
         inherited: Option<&inherited_version_defaults::DefaultStub>,
         wrap_continuation: bool,
-        version_defaults: Option<&[Option<ExprId>]>,
+        expand_inline_body: bool,
         cw: &mut ClassWriter,
     ) {
         let Self {
@@ -345,9 +347,8 @@ impl FunctionOverloads<'_> {
         }
         let mut code = CodeBuilder::new(next);
         self.emit_parameter_checks(kept, &slots, cw, &mut code);
-        let copied_inline = version_defaults.is_some_and(|defaults| {
-            version_wrappers::emit_inline_body(self, name, kept, defaults, ret, cw, &mut code)
-        });
+        let copied_inline = expand_inline_body
+            && version_wrappers::emit_inline_body(self, name, kept, ret, cw, &mut code);
         let completion_slot = (!copied_inline && wrap_continuation).then(|| {
             debug_assert_eq!(kept.last().copied(), params.len().checked_sub(1));
             code.inline_call_marker(true);
@@ -684,7 +685,7 @@ fn constructor_versions<'a>(
     annotations: impl Iterator<Item = Option<&'a krusty::ir::DeclarationAnnotations>>,
 ) -> Vec<krusty::ir::version_overloads::VersionOverload> {
     let versions = annotations
-        .map(|parameter| parameter.and_then(version_wrappers::parameter_version))
+        .map(|parameter| parameter.and_then(krusty::ir::version_overloads::parameter_version))
         .collect::<Vec<_>>();
     let versions = versions.iter().map(Option::as_deref).collect::<Vec<_>>();
     krusty::ir::version_overloads::plan(&versions)
