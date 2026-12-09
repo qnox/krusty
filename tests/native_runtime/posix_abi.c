@@ -120,3 +120,37 @@ SAME(KT_SYS_ARCH_PRCTL, SYS_arch_prctl);
 #endif
 
 void kt_program_entry(void) { driver_say("OK\n"); }
+
+/* Where glibc keeps a condition variable's clock has moved between releases, so each layout is
+   written down and each header set is checked against the table for its own version: 2.19 keeps
+   it in `__nwaiters` at byte 40 (bit 0), 2.25 to 2.42 in `__wrefs` at byte 36 (bit 1), and 2.43,
+   which dropped `__g_refs`, at byte 28 (bit 1). A release the table does not know fails the build.
+   The runtime pins the layout of the Kotlin/Native sysroot of each target: glibc 2.19 on x86_64,
+   the `__wrefs` layout elsewhere. Where the headers are of that family the runtime's offset is
+   checked against them directly. */
+#include <pthread.h>
+#include <stddef.h>
+
+#if __GLIBC_PREREQ(2, 43)
+_Static_assert(offsetof(pthread_cond_t, __data.__wrefs) == 28, "glibc 2.43 pthread_cond_t");
+#elif __GLIBC_PREREQ(2, 25)
+_Static_assert(offsetof(pthread_cond_t, __data.__wrefs) == 36, "glibc 2.25 pthread_cond_t");
+#else
+_Static_assert(offsetof(pthread_cond_t, __data.__nwaiters) == 40, "glibc 2.19 pthread_cond_t");
+#endif
+
+#if defined(__x86_64__)
+_Static_assert(KT_COND_CLOCK_WORD_BYTE == 40 && KT_COND_CLOCK_SHIFT == 0,
+               "the runtime pins glibc 2.19's __nwaiters on x86_64");
+#if !__GLIBC_PREREQ(2, 25)
+_Static_assert(KT_COND_CLOCK_WORD_BYTE == offsetof(pthread_cond_t, __data.__nwaiters),
+               "the runtime's condition clock is not where this glibc keeps it");
+#endif
+#else
+_Static_assert(KT_COND_CLOCK_WORD_BYTE == 36 && KT_COND_CLOCK_SHIFT == 1,
+               "the runtime pins glibc 2.25's __wrefs elsewhere");
+#if __GLIBC_PREREQ(2, 25) && !__GLIBC_PREREQ(2, 43)
+_Static_assert(KT_COND_CLOCK_WORD_BYTE == offsetof(pthread_cond_t, __data.__wrefs),
+               "the runtime's condition clock is not where this glibc keeps it");
+#endif
+#endif

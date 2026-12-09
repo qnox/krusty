@@ -14,9 +14,6 @@ _Static_assert(__builtin_offsetof(pthread_mutex_t, __data.__count) == 4, "mutex 
 _Static_assert(__builtin_offsetof(pthread_mutex_t, __data.__owner) == 8, "mutex owner");
 _Static_assert(__builtin_offsetof(pthread_mutex_t, __data.__nusers) == 12, "mutex users");
 _Static_assert(__builtin_offsetof(pthread_mutex_t, __data.__kind) == 16, "mutex kind");
-/* Where glibc keeps a condition variable's clock is not stable: 2.43 dropped `__g_refs`, which moved
-   `__wrefs` from byte 36 to 28. Only the runtime reads the clock back, and the all-zero static
-   initialiser is REALTIME under every layout, so only the size is pinned. */
 _Static_assert(sizeof(pthread_cond_t) == 48, "condition size");
 
 static long long now_nanos(int clock) {

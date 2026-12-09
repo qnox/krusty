@@ -204,6 +204,16 @@ static inline long kt_posix_result(long answer) {
 #define KT_EINVAL 22
 #define KT_EBUSY 16
 #define KT_ETIMEDOUT 110
+/* Where `pthread_cond_t` keeps the clock the layer reads back (see krusty_posix_thread.c): the
+   layout of the Kotlin/Native sysroot of each target, not of the build host's glibc. */
+#if defined(__x86_64__)
+#define KT_COND_CLOCK_WORD_BYTE 40
+#define KT_COND_CLOCK_SHIFT 0
+#else
+#define KT_COND_CLOCK_WORD_BYTE 36
+#define KT_COND_CLOCK_SHIFT 1
+#endif
+
 #define KT_CLOCK_REALTIME_ID 0
 #define KT_CLOCK_MONOTONIC_ID 1
 #define KT_EDEADLK 35

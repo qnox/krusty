@@ -387,27 +387,35 @@ int pthread_mutex_unlock(KMutex *mutex) {
 
 /* ---- condition variables -----------------------------------------------------------------------
 
-   glibc's pthread_cond_t, of which the layer reads two words. The first, zeroed by
+   glibc's pthread_cond_t (48 bytes), of which the layer reads two words. The first, zeroed by
    PTHREAD_COND_INITIALIZER, is a sequence number every signal advances: a waiter reads it before it
    releases the mutex and sleeps only while it is unchanged, so a signal between the two is never
-   lost. Waking can be spurious, which POSIX allows: the caller re-checks its predicate. The word
-   at byte 36 is `__wrefs` in glibc 2.25 to 2.42 (2.43 moved it to byte 28 when it dropped
-   `__g_refs`): its bit 1 is the clock `pthread_condattr_setclock` chose (0 REALTIME, 1 MONOTONIC),
-   the clock `pthread_cond_timedwait`'s deadline is on. Only this layer reads it back and the zero
-   initialiser is REALTIME in every layout, so the offset is the layer's own, fixed at 36. */
+   lost. Waking can be spurious, which POSIX allows: the caller re-checks its predicate.
+
+   The other word holds the clock `pthread_condattr_setclock` chose (0 REALTIME, 1 MONOTONIC), the
+   clock `pthread_cond_timedwait`'s deadline is on. glibc has moved it between releases, so the
+   layer pins the layout of the Kotlin/Native sysroot of each target instead of the build host's:
+
+   - x86_64, glibc 2.19: `__nwaiters`, byte 40, the clock in bit 0 and the waiter count above it.
+   - aarch64 (glibc 2.25) and riscv64 (a later glibc, the same layout until 2.42): `__wrefs`, byte
+     36, the clock in bit 1.
+
+   Only this layer reads it back, and the zero initialiser is REALTIME in every layout. */
+
+/* The attribute (`pthread_condattr_t`) keeps the clock in bit 1 in every glibc. */
+#define KT_COND_ATTRIBUTE_CLOCK_SHIFT 1
+#define KT_COND_CLOCK_MASK 1
 
 typedef struct {
     uint32_t sequence;
-    uint32_t unused_head[8];
-    uint32_t references;
-    uint32_t unused_tail[2];
+    uint32_t words[11];
 } KCondition;
 
-_Static_assert(__builtin_offsetof(KCondition, references) == 36, "glibc's __wrefs");
 _Static_assert(sizeof(KCondition) == 48, "glibc's pthread_cond_t");
 
-#define KT_COND_CLOCK_SHIFT 1
-#define KT_COND_CLOCK_MASK 1
+static uint32_t *kt_condition_clock_word(KCondition *condition) {
+    return (uint32_t *)((char *)condition + KT_COND_CLOCK_WORD_BYTE);
+}
 
 int pthread_condattr_init(int *attributes) {
     *attributes = 0;
@@ -423,21 +431,21 @@ int pthread_condattr_setclock(int *attributes, int clock) {
     if (clock != KT_CLOCK_REALTIME_ID && clock != KT_CLOCK_MONOTONIC_ID) {
         return KT_EINVAL;
     }
-    *attributes = (*attributes & ~(KT_COND_CLOCK_MASK << KT_COND_CLOCK_SHIFT)) |
-                  (clock << KT_COND_CLOCK_SHIFT);
+    *attributes = (*attributes & ~(KT_COND_CLOCK_MASK << KT_COND_ATTRIBUTE_CLOCK_SHIFT)) |
+                  (clock << KT_COND_ATTRIBUTE_CLOCK_SHIFT);
     return 0;
 }
 
 int pthread_condattr_getclock(const int *attributes, int *clock) {
-    *clock = (*attributes >> KT_COND_CLOCK_SHIFT) & KT_COND_CLOCK_MASK;
+    *clock = (*attributes >> KT_COND_ATTRIBUTE_CLOCK_SHIFT) & KT_COND_CLOCK_MASK;
     return 0;
 }
 
 int pthread_cond_init(KCondition *condition, const int *attributes) {
     *condition = (KCondition){0};
     if (attributes != NULL) {
-        condition->references = (uint32_t)(((*attributes >> KT_COND_CLOCK_SHIFT) & KT_COND_CLOCK_MASK)
-                                           << KT_COND_CLOCK_SHIFT);
+        uint32_t clock = (uint32_t)((*attributes >> KT_COND_ATTRIBUTE_CLOCK_SHIFT) & KT_COND_CLOCK_MASK);
+        *kt_condition_clock_word(condition) = clock << KT_COND_CLOCK_SHIFT;
     }
     return 0;
 }
@@ -447,8 +455,8 @@ int pthread_cond_destroy(KCondition *condition) {
     return 0;
 }
 
-static int kt_condition_clock(const KCondition *condition) {
-    return (int)(condition->references >> KT_COND_CLOCK_SHIFT) & KT_COND_CLOCK_MASK;
+static int kt_condition_clock(KCondition *condition) {
+    return (int)(*kt_condition_clock_word(condition) >> KT_COND_CLOCK_SHIFT) & KT_COND_CLOCK_MASK;
 }
 
 /* The wait both entry points share. `deadline` is absolute on the condition's clock, or NULL for
