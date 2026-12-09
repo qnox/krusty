@@ -11,7 +11,9 @@ type JavaFieldValues = HashMap<(String, String, String), LibConst>;
 type FacadeFieldValues<'a> = HashMap<(String, String), Option<&'a LibraryConst>>;
 
 #[derive(Default)]
-pub(super) struct SourceConstants {
+pub(super) struct SourceModuleHeaders {
+    /// Owns the normalized Java headers and restores any outer overlay when the provider drops.
+    overlay: Option<crate::jvm::classpath::StubOverlayGuard>,
     pub(super) links: Vec<JavaSourceConstantLink>,
     values: JavaFieldValues,
 }
@@ -38,7 +40,7 @@ impl JvmLibraries {
         if java.is_empty() {
             return Ok(());
         }
-        if self.source_headers.borrow().is_some() {
+        if self.source_headers.borrow().overlay.is_some() {
             return Err(crate::libraries::SourceHeaderError {
                 source: java[0].0,
                 message: "JVM source-module headers were installed more than once".into(),
@@ -64,8 +66,9 @@ impl JvmLibraries {
             &world,
         )
         .expect("lenient Java header stubbing keeps every source set");
-        *self.source_headers.borrow_mut() = Some(self.cp.push_stub_overlay(headers.classes));
-        self.source_constants.borrow_mut().links = headers.constant_links;
+        let mut state = self.source_headers.borrow_mut();
+        state.overlay = Some(self.cp.push_stub_overlay(headers.classes));
+        state.links = headers.constant_links;
         Ok(())
     }
 }
@@ -75,11 +78,7 @@ impl JvmLibraries {
         let mut facade_fields = HashMap::default();
         let mut facades = HashSet::default();
         let mut all_file_classes_available = true;
-        let layout_annotations = [
-            crate::types::type_name("kotlin/jvm/JvmName"),
-            crate::types::type_name("kotlin/jvm/JvmPackageName"),
-            crate::types::type_name("kotlin/jvm/JvmMultifileClass"),
-        ];
+        let layout_annotations = crate::jvm::names::file_class_layout_annotations();
         for file in files {
             if file
                 .pending_annotations
@@ -111,7 +110,7 @@ impl JvmLibraries {
                     .or_insert(value.as_ref());
             }
         }
-        let mut state = self.source_constants.borrow_mut();
+        let mut state = self.source_headers.borrow_mut();
         let mut links = std::mem::take(&mut state.links);
         let mut published_fields = HashSet::default();
         loop {
@@ -201,7 +200,7 @@ impl JvmLibraries {
         descriptor: &str,
         ty: Ty,
     ) -> Option<LibraryConst> {
-        let state = self.source_constants.borrow();
+        let state = self.source_headers.borrow();
         if state.values.is_empty() {
             return None;
         }

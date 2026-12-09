@@ -59,6 +59,15 @@ pub fn file_class_name(file_stem: &str, package: Option<&str>) -> String {
     }
 }
 
+/// The checked annotation identities that can change a file's JVM class layout.
+pub(crate) fn file_class_layout_annotations() -> [crate::types::TypeName; 3] {
+    [
+        crate::types::type_name("kotlin/jvm/JvmName"),
+        crate::types::type_name("kotlin/jvm/JvmPackageName"),
+        crate::types::type_name("kotlin/jvm/JvmMultifileClass"),
+    ]
+}
+
 /// The JVM package part, public multifile facade, and package computed from checked file
 /// annotations. Both external source references and backend emission use this naming rule.
 pub fn checked_file_class_layout(
@@ -67,9 +76,8 @@ pub fn checked_file_class_layout(
 ) -> (String, Option<String>, Option<String>) {
     fn annotation_string(
         annotations: &[crate::types::ResolvedAnnotation],
-        name: &str,
+        annotation: crate::types::TypeName,
     ) -> Option<String> {
-        let annotation = crate::types::type_name(name);
         annotations.iter().find_map(|application| {
             if application.annotation != annotation {
                 return None;
@@ -82,9 +90,9 @@ pub fn checked_file_class_layout(
     }
 
     let segment = crate::names::file_part_short_name(file_stem);
-    let name = annotation_string(annotations, "kotlin/jvm/JvmName");
-    let package = annotation_string(annotations, "kotlin/jvm/JvmPackageName");
-    let multifile = crate::types::type_name("kotlin/jvm/JvmMultifileClass");
+    let [name, package, multifile] = file_class_layout_annotations();
+    let name = annotation_string(annotations, name);
+    let package = annotation_string(annotations, package);
     match name {
         Some(facade)
             if annotations

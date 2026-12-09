@@ -27909,6 +27909,9 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Attach the declaration-owned payload of an already-selected constant to this read.
+    /// Selection has finished, so checked FIR can inline the value without reopening the
+    /// property table.
     fn record_top_level_source_constant(
         &mut self,
         expression: ExprId,

@@ -10,6 +10,71 @@ use super::*;
 use crate::libraries::LibConst;
 
 impl JvmLibraries {
+    fn metadata_static_companion_consts_for_class(
+        &self,
+        ci: &crate::jvm::classreader::ClassInfo,
+    ) -> crate::fx_hash::HashMap<String, LibraryConst> {
+        let Some(companion) = self
+            .cp
+            .find_nested_class(ci.this_class, crate::names::COMPANION_OBJECT_NAME)
+        else {
+            return crate::fx_hash::HashMap::default();
+        };
+        let prop_rets: crate::fx_hash::HashMap<_, _> = self
+            .cp
+            .class_members(&companion)
+            .class_properties
+            .iter()
+            .filter_map(|p| p.ret_class.map(|ret| (p.name.clone(), ret)))
+            .collect();
+        Self::const_fields(&ci.fields, |f| {
+            prop_rets
+                .get(&f.name)
+                .map(|&ret| kotlin_type_name_to_ty(ret))
+        })
+    }
+
+    pub(super) fn constants_for_class(
+        &self,
+        semantic: TypeName,
+        ci: &crate::jvm::classreader::ClassInfo,
+    ) -> crate::fx_hash::HashMap<String, LibraryConst> {
+        if let Some(owner) = semantic.nested_owner() {
+            if self
+                .cp
+                .builtin_companion_object(owner)
+                .is_some_and(|(_, companion)| companion == semantic)
+            {
+                return Self::const_fields(&ci.fields, |field| {
+                    Some(declared_desc_to_ty(&field.descriptor))
+                });
+            }
+            if let Some(outer) = self.cp.find_name(owner) {
+                let is_companion = super::metadata::class_companion_name(&outer)
+                    .and_then(|name| crate::types::existing_type_name_nested_child(owner, &name))
+                    == Some(semantic);
+                if is_companion {
+                    return self.metadata_static_companion_consts_for_class(&outer);
+                }
+            }
+        }
+        let declared: crate::fx_hash::HashMap<_, _> = self
+            .cp
+            .class_members(ci)
+            .class_properties
+            .iter()
+            .filter(|property| property.is_const)
+            .filter_map(|property| {
+                property
+                    .ret_class
+                    .map(|ty| (property.name.as_str(), kotlin_type_name_to_ty(ty)))
+            })
+            .collect();
+        Self::const_fields(&ci.fields, |field| {
+            declared.get(field.name.as_str()).copied()
+        })
+    }
+
     /// Metadata declaration realized by one exact JVM field. The field name and descriptor are a
     /// single provider-boundary identity; source spelling alone is not enough because companion and
     /// facade storage may share a class with unrelated fields.
