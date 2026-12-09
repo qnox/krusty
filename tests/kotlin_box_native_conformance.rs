@@ -1072,6 +1072,18 @@ fn native_official_dependency_inherited_implementation_nothing_calls() {
     );
 }
 
+/// A library body calls an override and leaves out an argument whose default the overridden
+/// declaration declares: the call goes through that declaration's default.
+#[test]
+fn native_official_dependency_override_call_takes_the_inherited_default() {
+    run_native_against_official_producer(
+        include_str!(
+            "box_regressions/multimodule/DependencyBodyCallsOverrideWithInheritedDefault.kt"
+        ),
+        "DependencyBodyCallsOverrideWithInheritedDefault",
+    );
+}
+
 /// Run the shared two-module program's consumer against the library the pinned kotlinc-native
 /// produces, after kotlinc has established the program's result.
 fn run_native_against_official_producer(source: &str, stem: &str) {
