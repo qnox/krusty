@@ -297,6 +297,10 @@ fn emit_analyzed_into<B: Backend>(
         )
     };
     let mut retained = target_emission::RetainedFiles::default();
+    // Pass 1 is complete: every source file checks its bodies against this module and publishes
+    // its body-local declarations into its own fork, never into the module another file reads.
+    index.freeze();
+    let module_index = index;
     for (raw_source, source) in reparse_sources.iter().enumerate() {
         // Java declaration headers participated in Pass 1 through the platform provider. Java
         // executable bodies belong to javac and are never reparsed or lowered as Kotlin units.
@@ -305,6 +309,7 @@ fn emit_analyzed_into<B: Backend>(
         }
         let source_id = crate::fir::SourceFileId::from_raw(raw_source as u32);
         diags.set_file(raw_source as u32);
+        let mut index = module_index.fork();
         let streamed_cache = crate::fir::StreamedModuleProjectionCache::default();
         let mut declaration_cursor = crate::fir::ActiveSourceCursor::new(source_id, &index);
         let mut body_session = crate::fir::BodyCheckSession::default();
