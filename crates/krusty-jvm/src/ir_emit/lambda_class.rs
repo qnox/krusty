@@ -786,7 +786,35 @@ pub(super) fn sam_bootstrap_descriptors(
     if sam_params.len() != lam_tys.len() {
         return Err("selected SAM descriptor has the wrong parameter count");
     }
-    let params: String = lam_tys
+    // The instantiated method type is the interface method specialized to the converted type:
+    // `Comparator<String> { a: CharSequence, b: CharSequence -> … }` is instantiated at
+    // `(String, String)`, not at the wider types the lambda writes. A parameter read through a
+    // contravariant projection (`Comparator<in T>`) has no specialized type to instantiate at,
+    // and a suspend implementation's trailing continuation has no specialized counterpart, so
+    // those slots stay the implementation's own.
+    let specialized = krusty::jvm::method_descriptors::jvm_tys(&target.parameters);
+    let instantiated: Vec<Ty> = if specialized.len() == lam_tys.len() {
+        specialized
+            .iter()
+            .zip(lam_tys)
+            .enumerate()
+            .map(|(index, (&specialized, &own))| {
+                if target
+                    .contravariant_parameters
+                    .get(index)
+                    .copied()
+                    .unwrap_or(false)
+                {
+                    own
+                } else {
+                    specialized
+                }
+            })
+            .collect()
+    } else {
+        lam_tys.to_vec()
+    };
+    let params: String = instantiated
         .iter()
         .zip(sam_params)
         .map(|(&logical, physical)| {
