@@ -1030,6 +1030,27 @@ impl Emitter<'_> {
         if code.is_dead() || !self.closes_copied_function_frame(block) {
             return false;
         }
+        // A setter already brought its closing-line instruction from its own body. When that
+        // statement is copied into another accessor, the containing accessor's next debug point
+        // follows the retained close directly.
+        if let IrExpr::Block {
+            value: Some(unit), ..
+        } = self.ir.expr(block)
+        {
+            if self.has_retained_mapped_inline_unit_line(*unit)
+                && self
+                    .ir
+                    .inline_copy_provenance(block)
+                    .is_some_and(|frames| frames.iter().all(|frame| frame.property_accessor))
+                && self
+                    .ir
+                    .inline_copy_provenance(*unit)
+                    .and_then(|frames| frames.first())
+                    .is_some_and(|frame| frame.property_accessor)
+            {
+                return false;
+            }
+        }
         let Some(line) = self.ir.source_line(block).filter(|line| *line != 0) else {
             return false;
         };
