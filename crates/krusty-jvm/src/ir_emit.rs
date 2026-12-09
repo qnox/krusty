@@ -221,6 +221,7 @@ mod primary_super_call;
 mod secondary_constructor;
 mod static_accessors;
 mod static_fields;
+mod storage_kind;
 mod string_concatenation;
 mod supertype_markers;
 mod synth_debug_tables;
@@ -273,54 +274,10 @@ use scalar_coercion::{
     unbox_prim_from, unbox_prim_from_descriptor, wrapper_owner_primitive,
 };
 use secondary_constructor::SecondaryConstructorEmitter;
-
-/// kotlinc realizes a NAMED `object` declaration's property backing fields as STATIC fields on the
-/// object class: accessors read/write `getstatic`/`putstatic`, initializers run in `<clinit>` after
-/// the `INSTANCE` store, and `<init>` is a bare `super()` call. Companions hoist their fields to the
-/// OUTER class instead (not modeled yet), and local/anonymous objects keep instance fields.
-fn object_static_storage(c: &IrClass) -> bool {
-    c.is_object && !c.is_companion && !c.is_local_class && !c.is_enum_entry
-}
-
-/// Kotlin interfaces and annotation classes are both JVM interfaces. Common IR keeps their source
-/// kinds distinct because annotation construction and validation differ; JVM storage decisions use
-/// this combined target classification.
-fn is_jvm_interface(c: &IrClass) -> bool {
-    c.is_interface || c.is_annotation
-}
-
-fn declared_jvm_interface(ir: &IrFile, owner: TypeName) -> bool {
-    ir.classes
-        .iter()
-        .any(|class| class.fq_name_id() == owner && is_jvm_interface(class))
-}
-
-/// A companion of an INTERFACE uses OBJECT-style static storage (kotlinc's interface-companion
-/// layout): its instance lives in a `static final $$INSTANCE` on the companion itself, and its
-/// properties back `static` fields there. A public or internal `const val` is also copied onto the
-/// interface as `public static final` (the only field shape an interface admits). A private const
-/// cannot be an interface field, so it stays on the companion only. The interface's `Companion`
-/// field aliases `$$INSTANCE`.
-fn companion_of_interface(ir: &IrFile, c: &IrClass) -> bool {
-    if !c.is_companion {
-        return false;
-    }
-    ir.classes.iter().any(|candidate| {
-        is_jvm_interface(candidate) && candidate.companion_class == Some(c.fq_name)
-    })
-}
-
-/// [`object_static_storage`] plus the interface-companion case — the storage rule emission keys on.
-fn static_storage(ir: &IrFile, c: &IrClass) -> bool {
-    object_static_storage(c) || companion_of_interface(ir, c)
-}
-
-/// Whether field `field_index` of `c` is a static field. A named object's property backing fields
-/// are static, but an interface delegate (`$$delegate_N`) stays a per-instance field the
-/// constructor stores, as in kotlinc.
-fn field_in_static_storage(ir: &IrFile, c: &IrClass, field_index: usize) -> bool {
-    static_storage(ir, c) && !c.fields[field_index].is_interface_delegate()
-}
+use storage_kind::{
+    companion_of_interface, declared_jvm_interface, field_in_static_storage, is_jvm_interface,
+    object_static_storage, static_storage,
+};
 
 fn has_ctor_marker_accessor(ir: &IrFile, class: &IrClass) -> bool {
     // An INTERFACE's companion self-constructs in its own `<clinit>` (no cross-class construction),
@@ -1143,17 +1100,7 @@ fn emit_pass(
     let contexts = static_accessors::emission_contexts(ir, &class_member_fids);
     when_mappings::seed(ir, facade, &contexts, env.run);
     if matches!(pass, EmissionPass::Discovery) {
-        // Access planning reads the same IR on both passes. Only emission state is reset.
-        let private_calls = access_bridges::cross_owner_member_calls(
-            ir,
-            facade,
-            &contexts,
-            opts.jvm_default != JvmDefaultMode::Disable,
-            env.property_realizations,
-        )
-        .publish(env.run);
-        *env.run.static_accessor_plan.borrow_mut() =
-            static_accessors::plan(ir, env, &contexts, &class_member_fids, &private_calls);
+        access_bridges::plan_emission_access(ir, facade, env, opts, &contexts, &class_member_fids);
     }
     drop(contexts);
     bytecode_inline_call::compile_inline_callees(ir, facade, env, opts, class_meta);
