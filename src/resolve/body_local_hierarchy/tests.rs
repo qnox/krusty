@@ -198,3 +198,26 @@ fn a_representable_local_header_is_published_before_ordinary_body_checking() {
     );
     assert!(index.classifier_header(declaration).is_some());
 }
+
+#[test]
+fn local_classifier_without_declared_supertype_inherits_any() {
+    let mut diagnostics = DiagSink::new();
+    let tokens = crate::lexer::lex("", &mut diagnostics);
+    let file = crate::parser::parse("", &tokens, &mut diagnostics);
+    let owner = type_name("hierarchy/Plain");
+    let mut class = LibraryType::declaration_header();
+    class.own_type_parameter_count = 0;
+    let symbols = SymbolTable {
+        libraries: Box::new(SelectedOwner {
+            owner,
+            class: Arc::new(class),
+        }),
+        ..Default::default()
+    };
+    let mut checker = make_checker(&file, 0, None, &symbols, &mut diagnostics);
+    checker.record_checked_body_local_supertypes(Some(owner), &[]);
+    assert_eq!(
+        checker.body_local_supertypes(Ty::obj_name(owner)),
+        [Ty::obj_name(crate::types::wk::any())]
+    );
+}
