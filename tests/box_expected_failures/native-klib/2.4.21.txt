@@ -22,7 +22,6 @@ basics/unchecked_cast6.kt
 basics/unchecked_cast6x.kt
 basics/unchecked_cast8.kt
 boxing/kt84727_if.kt
-bridges/delegationComplexWithList.kt
 bridges/internalMethodOverrideInFriendModule.kt
 bridges/internalMethodOverrideMultipleInheritance.kt
 bridges/internalMethodOverridePublishedApi.kt
@@ -157,8 +156,6 @@ inlineClasses/inlineClassCollection/inlineCollectionOfInlineClass.kt
 inlineClasses/inlineClassCollection/inlineCollectionOfInlineClassGeneric.kt
 inlineClasses/inlineClassCollection/inlineListOfInlineClass.kt
 inlineClasses/inlineClassCollection/inlineListOfInlineClassGeneric.kt
-inlineClasses/inlineClassCollection/inlineMapOfInlineClass.kt
-inlineClasses/inlineClassCollection/inlineMapOfInlineClassGeneric.kt
 inlineClasses/inlineClassCollection/inlineMutableCollectionBulkAdd.kt
 inlineClasses/interfaceDelegation/kt38337.kt
 inlineClasses/interfaceDelegation/kt38337Generic.kt
