@@ -13,7 +13,7 @@ use crate::plugins::runtime_declarations::{
     BoundRuntimeFunction, RuntimeDeclaration, RuntimeFunction, RuntimeRequirement,
 };
 use crate::symbol_source::{SymbolNamespace, SymbolSource};
-use crate::types::{Ty, TypeName};
+use crate::types::{Ty, TyKind, TypeName};
 use std::collections::HashMap;
 
 /// The runtime function each requirement selected among the provider's declarations, or why none
@@ -136,18 +136,51 @@ fn declared_result(candidate: &FunctionInfo) -> Ty {
 
 /// Whether two declarations name the same type; type-use annotations do not distinguish types.
 /// A type variable the provider declares is spelled by an identity of its own, so a required
-/// variable names the declared one by its bound alone.
+/// variable names the declared one by its bound alone, wherever it occurs: as the type, as a type
+/// argument, or inside a function type's parameters and result.
 fn same_declared_type(declared: Ty, required: Ty) -> bool {
-    declared == required
-        || crate::types::ty_without_type_use_annotations(declared)
-            == crate::types::ty_without_type_use_annotations(required)
-        || match (declared.ty_param_bound(), required.ty_param_bound()) {
-            (Some(declared_bound), Some(required_bound)) => {
-                declared.is_nullable() == required.is_nullable()
-                    && same_declared_type(declared_bound, required_bound)
-            }
-            _ => false,
+    if declared == required {
+        return true;
+    }
+    let (declared, required) = (
+        crate::types::ty_without_type_use_annotations(declared),
+        crate::types::ty_without_type_use_annotations(required),
+    );
+    if declared == required {
+        return true;
+    }
+    if let (Some(declared_bound), Some(required_bound)) =
+        (declared.ty_param_bound(), required.ty_param_bound())
+    {
+        return declared.is_nullable() == required.is_nullable()
+            && same_declared_type(declared_bound, required_bound);
+    }
+    match (declared.kind(), required.kind()) {
+        (TyKind::Fun(declared), TyKind::Fun(required)) => {
+            declared.params.len() == required.params.len()
+                && declared.context_count == required.context_count
+                && declared.has_receiver == required.has_receiver
+                && declared.suspend == required.suspend
+                && declared
+                    .params
+                    .iter()
+                    .zip(&required.params)
+                    .all(|(declared, required)| same_declared_type(*declared, *required))
+                && same_declared_type(declared.ret, required.ret)
         }
+        (TyKind::Nullable(declared), TyKind::Nullable(required)) => {
+            same_declared_type(declared, required)
+        }
+        (TyKind::Obj(declared, declared_args), TyKind::Obj(required, required_args)) => {
+            declared == required
+                && declared_args.len() == required_args.len()
+                && declared_args
+                    .iter()
+                    .zip(required_args.iter())
+                    .all(|(declared, required)| same_declared_type(*declared, *required))
+        }
+        _ => false,
+    }
 }
 
 /// The getters of the member properties `owner` declares under `name`.
@@ -332,6 +365,29 @@ mod tests {
             ret: variable,
             return_policy: Default::default(),
         });
+        let inventory = PluginRuntimeInventory::freeze(&declared, &[runtime.requirement()]);
+        assert_eq!(
+            inventory.select(&runtime).unwrap().target,
+            ExternalCallableId::from_raw(7)
+        );
+    }
+
+    #[test]
+    fn a_type_variable_inside_a_function_type_is_selected_by_its_bound() {
+        let owner = type_name("example/Runtime");
+        let required = Ty::ty_param("T", Ty::nullable(Ty::obj("kotlin/Any")));
+        // A KLIB spells the variable it declares by an identity of its own.
+        let declared_variable =
+            Ty::ty_param("\0metadata-tp:4", Ty::nullable(Ty::obj("kotlin/Any")));
+        let function = |variable| Ty::fun_with_shape(Vec::new(), variable, 0, false, false);
+        let (mut declared, mut runtime) = runtime(owner);
+        runtime.params = vec![function(required)];
+        runtime.ret = required;
+        let Callables::Functions(functions) = &mut declared.symbols.callables else {
+            unreachable!()
+        };
+        functions.overloads[0].callable.params = vec![function(declared_variable)];
+        functions.overloads[0].callable.ret = declared_variable;
         let inventory = PluginRuntimeInventory::freeze(&declared, &[runtime.requirement()]);
         assert_eq!(
             inventory.select(&runtime).unwrap().target,
