@@ -142,8 +142,8 @@ impl SamSignature {
             .enumerate()
             .map(|(index, &parameter)| {
                 self.rigid_inputs.get(index).copied().unwrap_or(false)
-                    || parameter.spells_enhanced_flexible()
-                        && applies_type_argument(declaration, parameter)
+                    || parameter.is_platform_nullable()
+                        && writes_enhanced_argument(declaration, parameter)
             })
             .collect();
         self
@@ -186,6 +186,22 @@ fn applies_type_argument(target: Ty, argument: Ty) -> bool {
     arguments.iter().any(|&applied| match applied.kind() {
         TyKind::InProjection(inner) | TyKind::OutProjection(inner) => inner == argument,
         _ => applied == argument,
+    })
+}
+
+/// Whether `declaration` writes an enhanced (annotated not-null) type argument whose lower bound
+/// is `parameter`'s, through a projection.
+fn writes_enhanced_argument(declaration: Ty, parameter: Ty) -> bool {
+    let TyKind::Obj(_, arguments) = declaration.non_null().kind() else {
+        return false;
+    };
+    arguments.iter().any(|&applied| {
+        let applied = match applied.kind() {
+            TyKind::InProjection(inner) | TyKind::OutProjection(inner) => inner,
+            _ => applied,
+        };
+        applied.spells_enhanced_flexible()
+            && applied.platform_lower_bound() == parameter.platform_lower_bound()
     })
 }
 
