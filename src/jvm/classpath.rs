@@ -1385,7 +1385,7 @@ pub struct Classpath {
     package_facades_memo: RefCell<HashMap<TypeName, Vec<TypeName>>>,
     /// The normalized library records built over this classpath composition: resolved types,
     /// symbol memos and the external declaration identities FIR carries.
-    records: std::rc::Rc<library_records::LibraryRecords>,
+    records: RefCell<std::rc::Rc<library_records::LibraryRecords>>,
     /// Process-unique identity for this `Classpath`, assigned at construction. Caches keyed by a
     /// `Classpath` (e.g. the per-classpath library seed) MUST key on this — NOT on the `Rc<Classpath>`
     /// pointer address, which a freed-then-reallocated `Classpath` can reuse, yielding a false cache hit
@@ -1568,6 +1568,10 @@ impl Classpath {
                 Entry::Jimage(_) | Entry::CtSym { .. } | Entry::Dir(_) => None,
             })
             .collect();
+        let records = RefCell::new(match shared_inline_plans {
+            Some(_) if !cache_key.is_empty() => library_records::shared(&cache_key),
+            _ => Default::default(),
+        });
         Classpath {
             entries,
             friend_entries,
@@ -1600,7 +1604,7 @@ impl Classpath {
             ext_candidates: global_ext_candidates(&cache_key),
             facade_statics_memo: RefCell::new(crate::lru::LruCache::new(META_CAP)),
             package_facades_memo: RefCell::new(HashMap::default()),
-            records: Default::default(),
+            records,
             id,
             stub_overlay: RefCell::new(HashMap::default()),
         }
@@ -4884,6 +4888,34 @@ mod fq_tests {
     }
 
     #[test]
+    fn archive_compositions_share_library_records_until_a_stub_overlay() {
+        let dir =
+            std::env::temp_dir().join(format!("krusty-shared-records-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let jar = dir.join("lib.jar");
+        std::fs::write(&jar, b"PK\x05\x06\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0").unwrap();
+        let first = Classpath::new(vec![jar.clone()]);
+        let second = Classpath::new(vec![jar.clone()]);
+        assert!(std::rc::Rc::ptr_eq(&first.records(), &second.records()));
+        let with_directory = Classpath::new(vec![jar.clone(), dir.clone()]);
+        let other_directory = Classpath::new(vec![jar.clone(), dir.clone()]);
+        assert!(!std::rc::Rc::ptr_eq(
+            &with_directory.records(),
+            &other_directory.records()
+        ));
+        assert!(!std::rc::Rc::ptr_eq(
+            &first.records(),
+            &with_directory.records()
+        ));
+        first.set_stub_overlay(Vec::new());
+        assert!(!std::rc::Rc::ptr_eq(&first.records(), &second.records()));
+        std::fs::write(&jar, b"PK\x05\x06\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0").unwrap();
+        let edited = Classpath::new(vec![jar]);
+        assert!(!std::rc::Rc::ptr_eq(&second.records(), &edited.records()));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
     fn missing_output_is_an_authoritative_empty_snapshot() {
         let parent = test_temp_dir("missing-class-output");
         let output = parent.join("not-built-yet");
@@ -6031,7 +6063,7 @@ mod fq_tests {
         let cp = Classpath::new(vec![]);
         let kotlin = SymbolNamespace::Package(type_name("kotlin"));
         let package_p = SymbolNamespace::Package(type_name("p"));
-        let api: ClassView = LanguageVersion::default().into();
+        let api: versioned_records::ClassView = LanguageVersion::default().into();
         let warm_symbols = cp.memoize_symbols(
             api,
             kotlin,
