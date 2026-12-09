@@ -104,7 +104,7 @@ actual typealias InvariantAlias<T> = Invariant<T>
         ("Common.kt", common_source),
         ("Platform.kt", platform_source),
     ];
-    let diagnostics = common::source_set_diagnostics(sources, 1);
+    let diagnostics = common::source_set_compile::source_set_diagnostics(sources, 1);
     let message = "Aliased class cannot have type parameters with declaration-site variance.";
     assert_eq!(
         diagnostics,
