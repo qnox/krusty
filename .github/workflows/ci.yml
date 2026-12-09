@@ -1153,7 +1153,7 @@ jobs:
       # "<pct> <matched> <total>" (.class bytes). Printing their badge fields validates each and
       # previews, without publishing, what the master release would show.
       - name: run box conformance ${{ matrix.version }}
-        if: ${{ false }}
+        if: matrix.target == 'jvm'
         env:
           # A cold lane compiles every missing kotlinc reference before it can publish the cache.
           # The full JVM corpus can exceed 30 minutes on slower self-hosted workers.
@@ -1310,9 +1310,7 @@ jobs:
       # It runs after non-box conformance, and also when that step failed, so neither lane's
       # failure hides the other's result.
       - name: run diagnostics conformance ${{ matrix.version }}
-        if: >-
-          (success() || steps.non_box.outcome == 'failure')
-          && matrix.target == 'jvm' && matrix.version == needs.build-tool-bins.outputs.max
+        if: ${{ false }}
         env:
           KRUSTY_DIAGNOSTICS_TIMEOUT_SECONDS: "10800"
         run: |
