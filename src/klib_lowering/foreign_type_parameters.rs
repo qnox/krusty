@@ -1,10 +1,14 @@
 //! Type parameters a serialized body names but none of its declarations declares.
 //!
-//! A compiler plugin may write a type that names another public class's own type parameter, as
-//! atomicfu's `AtomicArray<T>` field types name `kotlin.concurrent.AtomicArray`'s `T`. Kotlin
-//! links such a symbol to that class's declaration like any other. It is that class's formal,
-//! with the bounds the class declares for it; it is substituted nowhere, so a body only carries
-//! it.
+//! A compiler plugin may write a type that names another public declaration's own type parameter.
+//! Kotlin 2.2.0's atomicfu Native transformation did so wherever it built a type from a
+//! declaration it never substituted: kotlinx-coroutines 1.11.0 types an `atomicArrayOfNulls`
+//! field `AtomicArray<T>` with `kotlin.concurrent.AtomicArray`'s own `T`, and the
+//! `arrayOfNulls<Any?>` call that fills it `Array<T?>` with `kotlin.arrayOfNulls`'s own `T`.
+//! kotlinc-native links such a symbol to that declaration like any other and never substitutes
+//! it; its backend reads every type through its erasure, so such a type parameter means nothing
+//! but its declared bound erased. It is read as that erasure here: the field above is an
+//! `AtomicArray<Any?>`, the type Kotlin 2.4.21's transformation writes for it.
 
 use std::sync::{Mutex, OnceLock};
 
@@ -17,14 +21,16 @@ use crate::metadata::klib_ir::tree::KlibIrArena;
 use crate::metadata::klib_ir::{KlibIrSignature, KlibIrSymbol, KlibIrSymbolKind};
 use crate::types::Ty;
 
-/// The formal identity minted for each (class, ordinal), as a provider mints one per declaration.
+/// The formal identity minted for each (declaration, ordinal), as a provider mints one per
+/// declaration. It only reads the declaration's bounds, which may name its formals.
 type MintedFormals = HashMap<(KlibPublicIdSignature, u32), &'static str>;
 
 static FOREIGN_FORMALS: OnceLock<Mutex<MintedFormals>> = OnceLock::new();
 
-/// `types` with every class type parameter the types of `arena` name that `types` leaves unbound
-/// bound to that class's formal. A type parameter of a declaration other than a public class is
-/// left unbound, so its first use still declines.
+/// `types` with every type parameter the types of `arena` name that no declaration of `arena`
+/// declares and `types` leaves unbound, bound to its erasure as its public class or function
+/// declares it. A type parameter of another declaration, or one whose bounds name a formal of an
+/// enclosing declaration, is left unbound, so its first use still declines.
 pub(super) fn bind(
     types: &mut KlibTypeParameters,
     arena: &KlibIrArena,
@@ -35,67 +41,82 @@ pub(super) fn bind(
         let KlibIrSignature::TypeParameter { owner, index } = signature else {
             continue;
         };
-        let symbol = KlibIrSymbol {
-            kind: KlibIrSymbolKind::TypeParameter,
-            signature: signature.clone(),
-        };
-        if types.binds(&symbol) {
+        let symbol = type_parameter(owner, *index);
+        if types.binds(&symbol) || arena.declares_type_parameter(&symbol) {
             continue;
         }
-        let Some((owner_arena, parameter)) =
-            bodies.public_class_type_parameter(module, owner, *index)
+        let Some((owner_arena, parameters)) = bodies.public_type_parameters(module, owner) else {
+            continue;
+        };
+        let Some(ordinal) = usize::try_from(*index)
+            .ok()
+            .filter(|&ordinal| ordinal < parameters.len())
         else {
             continue;
         };
-        if parameter.base.symbol != symbol {
-            return Err(KlibBodyDeclineReason::SignatureMismatch(
-                "a class type parameter is serialized under another identity".to_owned(),
-            ));
-        }
-        let name = *FOREIGN_FORMALS
-            .get_or_init(|| Mutex::new(HashMap::default()))
-            .lock()
-            .unwrap()
-            .entry((owner.clone(), *index))
-            .or_insert_with(|| crate::types::metadata_type_parameter(&parameter.name));
-        // The bounds are read with only this formal in scope, so an F-bound such as `Enum`'s
-        // `E : Enum<E>` reads; a bound naming another formal of its owner leaves this one
-        // unbound, and only a use of it declines.
+        // The bounds are read with every formal of the owner in scope, so an F-bound such as
+        // `Enum`'s `E : Enum<E>` reads and erases to `Enum<*>`.
         let mut scope = KlibTypeParameters::default();
-        scope.bind(
-            &symbol,
-            Ty::ty_param(name, Ty::nullable(Ty::obj("kotlin/Any"))),
-        );
-        let Ok(mut bounds) = parameter
-            .supertypes
+        let mut formals = Vec::with_capacity(parameters.len());
+        for (position, parameter) in (0u32..).zip(parameters) {
+            if parameter.base.symbol != type_parameter(owner, position) {
+                return Err(KlibBodyDeclineReason::SignatureMismatch(
+                    "a type parameter is serialized under another identity".to_owned(),
+                ));
+            }
+            let name = *FOREIGN_FORMALS
+                .get_or_init(|| Mutex::new(HashMap::default()))
+                .lock()
+                .unwrap()
+                .entry((owner.clone(), position))
+                .or_insert_with(|| crate::types::metadata_type_parameter(&parameter.name));
+            scope.bind(
+                &parameter.base.symbol,
+                Ty::ty_param(name, Ty::nullable(Ty::obj("kotlin/Any"))),
+            );
+            formals.push(name.to_owned());
+        }
+        let Ok(bounds) = parameters
             .iter()
-            .map(|bound| semantic_type(owner_arena, &scope, *bound))
+            .map(|parameter| {
+                parameter
+                    .supertypes
+                    .iter()
+                    .map(|bound| semantic_type(owner_arena, &scope, *bound))
+                    .collect::<Result<Vec<_>, _>>()
+            })
             .collect::<Result<Vec<_>, _>>()
         else {
             continue;
         };
-        if bounds.is_empty() {
-            bounds.push(Ty::nullable(Ty::obj("kotlin/Any")));
-        }
-        let formal = Ty::ty_param(name, bounds[0]);
-        if !types.bind(&symbol, formal) || !types.record_bounds(formal, bounds) {
+        let erasure = crate::types::formal_erasures(&formals, &bounds)[ordinal];
+        if !types.bind(&symbol, erasure) {
             return Err(KlibBodyDeclineReason::SignatureMismatch(
-                "a class type parameter is bound twice".to_owned(),
+                "a type parameter is bound twice".to_owned(),
             ));
         }
     }
     Ok(())
 }
 
+fn type_parameter(owner: &KlibPublicIdSignature, index: u32) -> KlibIrSymbol {
+    KlibIrSymbol {
+        kind: KlibIrSymbolKind::TypeParameter,
+        signature: KlibIrSignature::TypeParameter {
+            owner: owner.clone(),
+            index,
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::metadata::klib_ir::tree::{
-        KlibIrClass, KlibIrDeclarationBase, KlibIrMember, KlibIrNullability, KlibIrType,
-        KlibIrTypeArgument, KlibIrTypeId, KlibIrTypeParameter, KlibIrVariance,
+        KlibIrClass, KlibIrDeclarationBase, KlibIrFunction, KlibIrMember, KlibIrNullability,
+        KlibIrType, KlibIrTypeArgument, KlibIrTypeId, KlibIrTypeParameter, KlibIrVariance,
     };
     use crate::metadata::klib_ir::{KlibIrDeclarationTree, KlibIrModuleTrees};
-    use crate::types::TyKind;
 
     fn atomic_array() -> KlibPublicIdSignature {
         KlibPublicIdSignature::classifier(crate::types::type_name("kotlin/concurrent/AtomicArray"))
@@ -187,6 +208,52 @@ mod tests {
             .expect("one module")
     }
 
+    fn holder() -> KlibPublicIdSignature {
+        KlibPublicIdSignature::classifier(crate::types::type_name("fixture/Holder"))
+    }
+
+    /// A library declaring only the function `signature`, `fun <T : Number> fill(): T`.
+    fn generic_function(signature: KlibPublicIdSignature) -> KlibDeclarationBodies {
+        let mut arena = KlibIrArena::default();
+        let number = KlibIrSymbol {
+            kind: KlibIrSymbolKind::Class,
+            signature: KlibIrSignature::Public(KlibPublicIdSignature::classifier(
+                crate::types::type_name("kotlin/Number"),
+            )),
+        };
+        let bound = simple(&mut arena, number, Vec::new());
+        let result = simple(&mut arena, parameter(signature.clone(), 0), Vec::new());
+        let function = arena.push_function(KlibIrFunction {
+            base: base(KlibIrSymbol {
+                kind: KlibIrSymbolKind::Function,
+                signature: KlibIrSignature::Public(signature.clone()),
+            }),
+            name: "fill".to_owned(),
+            constructor: false,
+            type_parameters: vec![KlibIrTypeParameter {
+                base: base(parameter(signature, 0)),
+                name: "T".to_owned(),
+                supertypes: vec![bound],
+            }],
+            dispatch_receiver: None,
+            context_parameters: Vec::new(),
+            extension_receiver: None,
+            regular_parameters: Vec::new(),
+            return_type: result,
+            overridden: Vec::new(),
+            companion_extension_class: None,
+            prepared_inline_file: None,
+            body: None,
+        });
+        let trees = KlibIrModuleTrees::from_trees(vec![KlibIrDeclarationTree {
+            arena,
+            declaration: KlibIrMember::Function(function),
+        }])
+        .expect("one function");
+        KlibDeclarationBodies::from_libraries(vec![("stdlib".to_owned(), trees)])
+            .expect("one module")
+    }
+
     /// A consumer body's `AtomicArray<T>` whose argument is the class's own `T`, as atomicfu
     /// writes the type of a field it generates.
     fn consumer(owner: KlibPublicIdSignature) -> (KlibIrArena, KlibIrTypeId) {
@@ -216,50 +283,80 @@ mod tests {
     }
 
     #[test]
-    fn a_foreign_class_type_parameter_is_that_class_formal_with_its_declared_bound() {
+    fn a_foreign_class_type_parameter_reads_as_its_erasure() {
         let bodies = stdlib();
         let (arena, application) = consumer(atomic_array());
         let mut types = KlibTypeParameters::default();
-        bind(&mut types, &arena, &bodies, "stdlib").expect("binds the foreign formal");
-        let ty = semantic_type(&arena, &types, application).expect("a class application");
-        let TyKind::Obj(name, arguments) = ty.kind() else {
-            panic!("an application of AtomicArray, not {ty:?}");
-        };
+        bind(&mut types, &arena, &bodies, "stdlib").expect("binds the foreign type parameter");
         assert_eq!(
-            name,
-            crate::types::type_name("kotlin/concurrent/AtomicArray")
+            semantic_type(&arena, &types, application),
+            Ok(Ty::obj_args(
+                "kotlin/concurrent/AtomicArray",
+                &[Ty::nullable(Ty::obj("kotlin/Any"))]
+            ))
         );
-        let [argument] = arguments.as_slice() else {
-            panic!("one type argument, not {arguments:?}");
-        };
-        let TyKind::TyParam(_, bound) = argument.kind() else {
-            panic!("the class formal, not {argument:?}");
-        };
-        assert_eq!(bound, Ty::nullable(Ty::obj("kotlin/Any")));
-        // A second body naming the same formal names the same identity.
-        let mut again = KlibTypeParameters::default();
-        bind(&mut again, &arena, &bodies, "stdlib").expect("binds the foreign formal");
-        assert_eq!(semantic_type(&arena, &again, application), Ok(ty));
     }
 
     #[test]
-    fn a_self_bounded_foreign_formal_reads_its_bound_with_itself_in_scope() {
+    fn a_self_bounded_foreign_type_parameter_erases_its_bound_with_a_star() {
         let ordered = KlibPublicIdSignature::classifier(crate::types::type_name("fixture/Ordered"));
         let bodies = library(ordered.clone(), "Ordered", true);
         let (arena, application) = application_of(ordered.clone(), ordered);
         let mut types = KlibTypeParameters::default();
-        bind(&mut types, &arena, &bodies, "stdlib").expect("binds the foreign formal");
-        let ty = semantic_type(&arena, &types, application).expect("a class application");
-        let TyKind::Obj(_, arguments) = ty.kind() else {
-            panic!("an application of Ordered, not {ty:?}");
-        };
-        let TyKind::TyParam(_, bound) = arguments[0].kind() else {
-            panic!("the class formal, not {:?}", arguments[0]);
-        };
-        let TyKind::Obj(name, _) = bound.kind() else {
-            panic!("an `Ordered` bound, not {bound:?}");
-        };
-        assert_eq!(name, crate::types::type_name("fixture/Ordered"));
+        bind(&mut types, &arena, &bodies, "stdlib").expect("binds the foreign type parameter");
+        let star = Ty::obj_args(
+            "fixture/Ordered",
+            &[Ty::star_projection(Ty::nullable(Ty::obj("kotlin/Any")))],
+        );
+        assert_eq!(
+            semantic_type(&arena, &types, application),
+            Ok(Ty::obj_args("fixture/Ordered", &[star]))
+        );
+    }
+
+    #[test]
+    fn a_foreign_function_type_parameter_reads_as_its_erasure() {
+        let fill = holder().member_function("fill", "fill(){0§<kotlin.Number>}");
+        let bodies = generic_function(fill.clone());
+        let (arena, application) = application_of(holder(), fill);
+        let mut types = KlibTypeParameters::default();
+        bind(&mut types, &arena, &bodies, "stdlib").expect("binds the foreign type parameter");
+        assert_eq!(
+            semantic_type(&arena, &types, application),
+            Ok(Ty::obj_args("fixture/Holder", &[Ty::obj("kotlin/Number")]))
+        );
+    }
+
+    #[test]
+    fn a_type_parameter_its_own_arena_declares_is_left_to_its_declaration() {
+        let bodies = stdlib();
+        let (mut arena, application) = consumer(atomic_array());
+        arena.push_class(KlibIrClass {
+            base: base(KlibIrSymbol {
+                kind: KlibIrSymbolKind::Class,
+                signature: KlibIrSignature::Public(atomic_array()),
+            }),
+            name: "AtomicArray".to_owned(),
+            this_receiver: None,
+            type_parameters: vec![KlibIrTypeParameter {
+                base: base(parameter(atomic_array(), 0)),
+                name: "T".to_owned(),
+                supertypes: Vec::new(),
+            }],
+            supertypes: Vec::new(),
+            members: Vec::new(),
+            value_class_representation: None,
+            sealed_subclasses: Vec::new(),
+        });
+        let mut types = KlibTypeParameters::default();
+        bind(&mut types, &arena, &bodies, "stdlib").expect("leaves it to its declaration");
+        assert!(!types.binds(&parameter(atomic_array(), 0)));
+        assert_eq!(
+            semantic_type(&arena, &types, application),
+            Err(KlibBodyDeclineReason::UnsupportedType(
+                "a type parameter its declaration does not bind"
+            ))
+        );
     }
 
     #[test]
