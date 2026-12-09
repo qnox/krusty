@@ -174,6 +174,15 @@ impl IrFile {
         self.compiled_inline_calls.expansions.get(&region).copied()
     }
 
+    /// Whether any region of this file was expanded in IR from `function`'s template. A rewrite of
+    /// `function`'s body after that point would leave those expansions holding the old body.
+    pub fn inline_template_was_expanded(&self, function: FunId) -> bool {
+        self.compiled_inline_calls
+            .expansions
+            .values()
+            .any(|&expanded| expanded == function)
+    }
+
     /// Every call of this file inlined from a compiled body, with the function it inlines.
     pub fn compiled_inline_calls(&self) -> impl Iterator<Item = (ExprId, FunId)> + '_ {
         self.compiled_inline_calls

@@ -20,11 +20,20 @@ pub struct ModuleFile<'a> {
     pub callables: &'a mut CheckedBackendCallables,
 }
 
+impl ModuleFile<'_> {
+    /// Whether a caller in this file was expanded from `function`'s body, so that rewriting the
+    /// body now would leave that caller holding the old one. A transform refuses such a function.
+    pub fn inline_body_was_expanded(&self, function: crate::ir::FunId) -> bool {
+        self.ir.inline_template_was_expanded(function)
+    }
+}
+
 /// Rewrites the checked IR of a module. A failure is reported to `diags`, and then nothing of the
 /// module is lowered.
 ///
 /// The transform runs after Pass 2 has expanded same-module inline calls, so it must not rewrite
-/// the body of an inline function: its callers already hold the body it replaces.
+/// the body of an inline function a caller expanded ([`ModuleFile::inline_body_was_expanded`]):
+/// that caller already holds the body it replaces.
 pub trait CheckedModuleTransform {
     fn transform(&mut self, files: &mut [ModuleFile<'_>], diags: &mut DiagSink);
 }
@@ -160,5 +169,49 @@ mod tests {
             run(false),
             ["lowered One".to_string(), "lowered Two".to_string()]
         );
+    }
+
+    struct ExpandedBodies<'e> {
+        found: &'e RefCell<Vec<String>>,
+    }
+
+    impl CheckedModuleTransform for ExpandedBodies<'_> {
+        fn transform(&mut self, files: &mut [ModuleFile<'_>], _diags: &mut DiagSink) {
+            for file in files.iter() {
+                for (function, declared) in file.ir.functions.iter().enumerate() {
+                    if file.inline_body_was_expanded(function as crate::ir::FunId) {
+                        self.found.borrow_mut().push(declared.name.to_string());
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_transform_sees_which_inline_bodies_a_caller_already_expanded() {
+        let sources = [
+            (
+                "Callee",
+                "package demo\ninline fun used(): Int = 1\ninline fun unused(): Int = 2",
+            ),
+            ("Caller", "package demo\nfun call(): Int = used()"),
+        ];
+        let events = RefCell::new(Vec::new());
+        let found = RefCell::new(Vec::new());
+        let backend = RecordingTarget { events: &events };
+        let mut diags = DiagSink::new();
+        let analysis = analysis(&sources, &mut diags);
+        let stems = sources.map(|(stem, _)| stem.to_string()).to_vec();
+        let mut transform = ExpandedBodies { found: &found };
+        super::super::emit_analyzed_transforming(
+            analysis,
+            &stems,
+            &backend,
+            Some(&mut transform),
+            &mut diags,
+            &mut |_, _| {},
+        );
+        assert!(diags.diags.is_empty(), "{:#?}", diags.diags);
+        assert_eq!(found.into_inner(), ["used".to_string()]);
     }
 }
