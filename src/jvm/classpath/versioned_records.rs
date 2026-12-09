@@ -80,8 +80,8 @@ impl super::Classpath {
             cache_stat!(resolved_types, false);
             return None;
         }
-        // Deliberately per instance: a LibraryType embeds facts from the whole classpath
-        // composition, so no entry-keyed process-global layer can serve it safely.
+        // A LibraryType embeds facts from the whole classpath composition, so these records are
+        // shared only between classpaths over the identical composition (see `library_records`).
         let hit = self
             .records()
             .resolved_types

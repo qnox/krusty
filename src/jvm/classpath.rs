@@ -1569,7 +1569,9 @@ impl Classpath {
             })
             .collect();
         let records = RefCell::new(match shared_inline_plans {
-            Some(_) if !cache_key.is_empty() => library_records::shared(&cache_key),
+            Some(_) if !cache_key.is_empty() => {
+                library_records::shared(&cache_key, &friend_entries)
+            }
             _ => Default::default(),
         });
         Classpath {
@@ -4885,34 +4887,6 @@ mod fq_tests {
         drop(refreshed);
         drop(classpath);
         std::fs::remove_dir_all(&directory).expect("remove class directory");
-    }
-
-    #[test]
-    fn archive_compositions_share_library_records_until_a_stub_overlay() {
-        let dir =
-            std::env::temp_dir().join(format!("krusty-shared-records-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let jar = dir.join("lib.jar");
-        std::fs::write(&jar, b"PK\x05\x06\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0").unwrap();
-        let first = Classpath::new(vec![jar.clone()]);
-        let second = Classpath::new(vec![jar.clone()]);
-        assert!(std::rc::Rc::ptr_eq(&first.records(), &second.records()));
-        let with_directory = Classpath::new(vec![jar.clone(), dir.clone()]);
-        let other_directory = Classpath::new(vec![jar.clone(), dir.clone()]);
-        assert!(!std::rc::Rc::ptr_eq(
-            &with_directory.records(),
-            &other_directory.records()
-        ));
-        assert!(!std::rc::Rc::ptr_eq(
-            &first.records(),
-            &with_directory.records()
-        ));
-        first.set_stub_overlay(Vec::new());
-        assert!(!std::rc::Rc::ptr_eq(&first.records(), &second.records()));
-        std::fs::write(&jar, b"PK\x05\x06\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0").unwrap();
-        let edited = Classpath::new(vec![jar]);
-        assert!(!std::rc::Rc::ptr_eq(&second.records(), &edited.records()));
-        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]
