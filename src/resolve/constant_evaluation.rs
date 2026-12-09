@@ -275,7 +275,10 @@ impl<'a> Evaluator<'a> {
     }
 
     fn selected_role(&self, expression: ExprId) -> Option<SemanticCallRole> {
-        selected_member_role(self.context, expression)
+        match self.context.resolved_calls.get(&expression)? {
+            ResolvedCall::Member(member) => member.member.semantic_role,
+            _ => None,
+        }
     }
 
     fn selected_intrinsic(
@@ -390,35 +393,37 @@ impl<'a> Evaluator<'a> {
                     value: LibConst::Str(output.finish()),
                 })
             }
-            Expr::Member { receiver, .. } => match self.selected_role(expression)? {
-                SemanticCallRole::KotlinStringLength => {
-                    let text = self.evaluate(*receiver, None)?;
-                    let length = crate::fir::constant_string_length(
-                        &crate::fir::library_constant_value(&text),
-                    )?;
-                    Some(LibraryConst {
-                        ty,
-                        value: LibConst::Int(i32::try_from(length).ok()?),
-                    })
+            Expr::Member { receiver, .. } => {
+                match selected_intrinsic_property_role(self.context, expression)? {
+                    SemanticCallRole::KotlinStringLength => {
+                        let text = self.evaluate(*receiver, None)?;
+                        let length = crate::fir::constant_string_length(
+                            &crate::fir::library_constant_value(&text),
+                        )?;
+                        Some(LibraryConst {
+                            ty,
+                            value: LibConst::Int(i32::try_from(length).ok()?),
+                        })
+                    }
+                    SemanticCallRole::KotlinEnumName => {
+                        let entry = intrinsic_const_enum_entry(self.context, *receiver)?;
+                        Some(LibraryConst {
+                            ty,
+                            value: LibConst::Str(KtString::from(entry.name.as_str())),
+                        })
+                    }
+                    SemanticCallRole::KotlinCallableReferenceName
+                        if self.context.file.language.intrinsic_const_evaluation =>
+                    {
+                        let name = self.reference_name(*receiver)?;
+                        Some(LibraryConst {
+                            ty,
+                            value: LibConst::Str(KtString::from(name)),
+                        })
+                    }
+                    _ => None,
                 }
-                SemanticCallRole::KotlinEnumName => {
-                    let entry = intrinsic_const_enum_entry(self.context, *receiver)?;
-                    Some(LibraryConst {
-                        ty,
-                        value: LibConst::Str(KtString::from(entry.name.as_str())),
-                    })
-                }
-                SemanticCallRole::KotlinCallableReferenceName
-                    if self.context.file.language.intrinsic_const_evaluation =>
-                {
-                    let name = self.reference_name(*receiver)?;
-                    Some(LibraryConst {
-                        ty,
-                        value: LibConst::Str(KtString::from(name)),
-                    })
-                }
-                _ => None,
-            },
+            }
             Expr::Call { callee, args }
                 if args.is_empty()
                     && self.selected_role(expression)
@@ -657,18 +662,7 @@ pub(super) fn ordinary_property_declaration(
         ExprLowering::MemberPropertyRead {
             accessor: Some(accessor),
             ..
-        } if is_intrinsic_const(&accessor.annotations)
-            || matches!(
-                accessor.semantic_role,
-                Some(
-                    SemanticCallRole::KotlinStringLength
-                        | SemanticCallRole::KotlinEnumName
-                        | SemanticCallRole::KotlinCallableReferenceName
-                )
-            ) =>
-        {
-            None
-        }
+        } if is_intrinsic_const(&accessor.annotations) => None,
         ExprLowering::MemberPropertyRead {
             metadata_constant_read: true,
             ..
@@ -710,23 +704,21 @@ fn is_character_factory(call: &super::ResolvedTopLevelCall) -> bool {
             .is_none_or(|sig| sig.formals.is_empty())
 }
 
-/// The language role of the member declaration selected at `expression`: a property read's
-/// selected accessor, as checked FIR takes it, else the selected member call's declaration.
-pub(super) fn selected_member_role(
+/// The operation encoded by an intrinsic property read. The selected getter's declaration
+/// supplies eligibility. Its role only identifies the operation to evaluate.
+pub(super) fn selected_intrinsic_property_role(
     context: CheckedConstantExpression<'_>,
     expression: ExprId,
 ) -> Option<SemanticCallRole> {
-    if let Some(ExprLowering::MemberPropertyRead {
+    let ExprLowering::MemberPropertyRead {
         accessor: Some(accessor),
         ..
-    }) = context.expr_lowers.get(&expression)
-    {
-        return accessor.semantic_role;
-    }
-    match context.resolved_calls.get(&expression)? {
-        ResolvedCall::Member(member) => member.member.semantic_role,
-        _ => None,
-    }
+    } = context.expr_lowers.get(&expression)?
+    else {
+        return None;
+    };
+    is_intrinsic_const(&accessor.annotations).then_some(())?;
+    accessor.semantic_role
 }
 
 /// The entry `receiver` names directly, when `+IntrinsicConstEvaluation` makes its `name` a

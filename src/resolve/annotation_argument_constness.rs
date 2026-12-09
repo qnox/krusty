@@ -225,7 +225,14 @@ impl<'a> Checker<'a> {
         }
         if let Expr::Member { receiver, .. } = self.file.expr(leaf) {
             use crate::types::SemanticCallRole;
-            match constant_evaluation::selected_member_role(self.checked_constant_context(), leaf) {
+            match constant_evaluation::selected_intrinsic_property_role(
+                self.checked_constant_context(),
+                leaf,
+            ) {
+                Some(SemanticCallRole::KotlinStringLength) => {
+                    return self
+                        .non_constant_argument_for(*receiver, ConstantUse::EmbeddedExpression);
+                }
                 Some(SemanticCallRole::KotlinEnumName) => {
                     return self.non_constant_enum_name(leaf, *receiver);
                 }
