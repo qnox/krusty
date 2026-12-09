@@ -256,14 +256,15 @@ impl<'a> Checker<'a> {
         {
             return None;
         }
-        let at = match self.file.expr(receiver) {
+        Some(match self.file.expr(receiver) {
             Expr::CallableRef {
                 receiver: Some(bound),
                 ..
-            } => *bound,
-            _ => receiver,
-        };
-        Some((at, NonConstantArgument::NotConst))
+            } => self
+                .non_constant_argument_for(*bound, ConstantUse::DirectAnnotationValue)
+                .unwrap_or((*bound, NonConstantArgument::NotConst)),
+            _ => (receiver, NonConstantArgument::NotConst),
+        })
     }
 
     /// Without `+IntrinsicConstEvaluation`, `Enum.name` is an ordinary non-constant read. With it,
