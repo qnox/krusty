@@ -9,6 +9,15 @@
 //! `super::objects`.
 
 use super::*;
+
+/// What the checker recorded about a cast, beside its operand and target.
+#[derive(Clone, Copy, Default)]
+pub(super) struct CastFacts {
+    /// The erasure a cast to a type parameter checks.
+    pub(super) erased: Option<Ty>,
+    /// The operand's type and the target erase to one classifier.
+    pub(super) same_erased_upper_bound: bool,
+}
 use krusty::ir::TypeCheckRole;
 use krusty::types::TypeName;
 
@@ -106,15 +115,33 @@ impl<'a> FileLowering<'a> {
         Ok((descriptor, Some(symbol)))
     }
 
+    /// The descriptor of the class of this file that `target` names. An unsigned array names none:
+    /// its instances are the runtime's views, which wear the runtime's descriptor even when this
+    /// file declares the class to lower the library's members of it.
+    pub(super) fn declared_class_descriptor(&self, target: Ty) -> Option<DataId> {
+        if target.is_unsigned_array() {
+            return None;
+        }
+        let class = target
+            .obj_internal()
+            .and_then(|name| self.ir.class_id_by_name(name))?;
+        Some(self.classes[class as usize].descriptor)
+    }
+
     /// The runtime descriptor for a represented type: a class of this file or of another file of
     /// the module, or a built-in.
     pub(super) fn type_descriptor(&mut self, ty: Ty) -> Result<Option<DataId>, Unsupported> {
         let target = ty.non_null();
-        if let Some(class) = target
+        // A materialized KLIB body can declare helpers of a class whose box is still owned by
+        // the runtime. Type checks must name the descriptor the runtime put on the object.
+        if let Some(runtime) = target
             .obj_internal()
-            .and_then(|name| self.ir.class_id_by_name(name))
+            .and_then(|name| super::representation::runtime_value_box(self.classifiers, name))
         {
-            return Ok(Some(self.classes[class as usize].descriptor));
+            return self.import_data(runtime.descriptor).map(Some);
+        }
+        if let Some(descriptor) = self.declared_class_descriptor(target) {
+            return Ok(Some(descriptor));
         }
         // A named class another file of the module declares: that file defines its descriptor
         // under the module symbol.
@@ -146,6 +173,19 @@ impl<'a> FileLowering<'a> {
         {
             return self.import_data(symbol).map(Some);
         }
+        if let Some(classifier) = target
+            .obj_internal()
+            .and_then(krusty::libraries::function_classifiers::classifier)
+            .filter(|classifier| classifier.is_reflective())
+        {
+            return match super::classifier_shapes::reflective_function_symbol(
+                classifier.arity(),
+                classifier.is_suspend(),
+            ) {
+                Some(symbol) => self.import_data(&symbol).map(Some),
+                None => Ok(None),
+            };
+        }
         let symbol = match target {
             Ty::String => "kt_type_string",
             Ty::Boolean => "kt_type_boolean",
@@ -171,28 +211,6 @@ impl<'a> FileLowering<'a> {
                 .is_some_and(super::classifier_shapes::is_number) =>
             {
                 "kt_type_number"
-            }
-            _ if target
-                .obj_internal()
-                .is_some_and(super::classifier_shapes::is_comparable) =>
-            {
-                "kt_type_comparable"
-            }
-            // `CharSequence` is a third of the same kind: no instances of its own, and both the
-            // string and the builder point at it.
-            _ if target
-                .obj_internal()
-                .is_some_and(super::classifier_shapes::is_char_sequence) =>
-            {
-                "kt_type_char_sequence"
-            }
-            // `EnumEntries` is sealed, so the runtime's `EnumEntriesList` is every instance there
-            // is, and it names this descriptor among its interfaces.
-            _ if target
-                .obj_internal()
-                .is_some_and(super::classifier_shapes::is_enum_entries) =>
-            {
-                "kt_type_enum_entries_interface"
             }
             // `Unit` reaches a type check spelled as the object it is rather than as the carrier
             // `Ty::Unit` names, and it is one type either way.
@@ -240,7 +258,7 @@ impl<'a> FileLowering<'a> {
                     .and_then(|internal| self.function_type_descriptor(internal))
                     .expect("just matched")
             }
-            // A read-only collection interface (`List`, `Collection`, `Iterable`, ...). The
+            // A mapped collection interface (`List`, `MutableCollection`, `Iterable`, ...). The
             // runtime's collections are of kinds a check names none of, so each wears the
             // interface's marker, as a class of the program implementing it does (its descriptor
             // flattens the markers of its dependency interfaces), and that is what this compares
@@ -268,7 +286,7 @@ impl<'a> FileLowering<'a> {
                     .and_then(super::super::super::intrinsics::reflection_type_descriptor)
                     .expect("just matched")
             }
-            _ => return Ok(None),
+            _ => return self.nominal_descriptor(target),
         };
         self.import_data(symbol).map(Some)
     }
@@ -382,13 +400,8 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             };
             return self.file.import_data(symbol).map(Some);
         }
-        if let Some(class) = target
-            .obj_internal()
-            .and_then(|name| self.file.ir.class_id_by_name(name))
-        {
-            return Ok(Some(self.file.classes[class as usize].descriptor));
-        }
-        if self.carrier(target) != Carrier::Ref {
+        let local_class = self.file.declared_class_descriptor(target).is_some();
+        if self.carrier(target) != Carrier::Ref && !local_class {
             return Ok(None);
         }
         self.file.type_descriptor(target)
@@ -424,6 +437,28 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         else {
             return Ok(value);
         };
+        self.checked_reference(value, ty, descriptor)
+    }
+
+    /// Check the argument a boxed function invocation gives to its typed body. The argument
+    /// stays boxed here so that the ordinary carrier conversion can also read a primitive.
+    pub(super) fn check_function_argument(
+        &mut self,
+        value: Value,
+        tested: Ty,
+    ) -> Result<Value, Unsupported> {
+        let Some(descriptor) = self.instance_check_descriptor(tested)? else {
+            return Ok(value);
+        };
+        self.checked_reference(value, tested, descriptor)
+    }
+
+    fn checked_reference(
+        &mut self,
+        value: Value,
+        ty: Ty,
+        descriptor: DataId,
+    ) -> Result<Value, Unsupported> {
         // The bound of a type parameter keeps its own nullability: `T : CharSequence?` admits null
         // although the bare `T` does not say so.
         let helper = if ty.is_nullable() {
@@ -536,12 +571,12 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         op: IrTypeOp,
         arg: u32,
         type_operand: Ty,
-        erased: Option<Ty>,
+        facts: CastFacts,
         declaration_result: bool,
         function_interface: Option<TypeCheckRole>,
     ) -> Result<Option<Value>, Unsupported> {
-        // This exact coercion was placed between a call's declared result and the substitution
-        // selected at the call site. A bare type parameter physically returns a reference, but
+        // This coercion converts a declaration result to its selected use-site type. A getter
+        // read records its declaration type like a call does. A bare type parameter returns a reference, but
         // the operation that reads it depends on the selected result. Kotlin discards a `Unit`
         // result, reads a non-null number through `Number.toX`, and checks every other concrete
         // result against its own runtime type before adapting the representation. A nullable
@@ -569,11 +604,15 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 IrTypeOp::Cast,
                 arg,
                 type_operand,
-                None,
+                CastFacts::default(),
                 false,
                 function_interface,
             );
         }
+        let CastFacts {
+            erased,
+            same_erased_upper_bound,
+        } = facts;
         match op {
             IrTypeOp::InstanceOf | IrTypeOp::NotInstanceOf => {
                 // Two of Kotlin's types answer without asking the object anything, because their
@@ -625,13 +664,25 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             // to anything else is a representation change, and the coercion is its whole
             // realization.
             IrTypeOp::Cast | IrTypeOp::CastNonNull => {
-                // A cast whose TARGET is a primitive but whose SOURCE is a reference is still a
-                // question about the object: `(1 as Any) as Byte` is a `ClassCastException` in
-                // Kotlin, because a boxed `Int` is not a `Byte` — the widths are convertible and
-                // the TYPES are not. Unboxing first and converting would answer `1` to a program
-                // Kotlin refuses, so the descriptor is asked before anything is read out. It is
-                // the same `kt_cast`, against the value type's own descriptor, which is exactly
-                // what those descriptors exist for.
+                // A cast the checker planned as erasing to its operand's classifier changes only
+                // type arguments or nullability. Where that classifier is a value class carried as
+                // its value (`CPointer<*>?` to `CPointer<T>`), the arguments are erased, so no
+                // runtime question remains and asking one would box the value only to read it
+                // back. Only `null` can fail, into a non-null target.
+                if same_erased_upper_bound {
+                    if let Some(source) = self
+                        .checked_type(arg)
+                        .filter(|source| self.file.values.unboxed(*source).is_some())
+                    {
+                        let Some(value) = self.coerce(arg, type_operand)? else {
+                            return Ok(None);
+                        };
+                        if self.terminated || type_operand.is_nullable() || !source.is_nullable() {
+                            return Ok(Some(value));
+                        }
+                        return self.erased_non_null_cast(value, type_operand);
+                    }
+                }
                 let target = type_operand.non_null();
                 // A cast whose TARGET is a primitive is still a question about the object whenever
                 // the source is not already that same primitive. Two sources reach here:
@@ -744,20 +795,46 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         }
     }
 
-    /// The declaration result attached to the terminal call beneath a result-boundary wrapper.
-    /// Blocks are transparent because argument ordering may have wrapped a checked call in its
-    /// evaluation statements; no other shape is reinterpreted as a call.
+    /// The declaration result a result-boundary wrapper has to check.
+    ///
+    /// A call or property read carries that type on itself. Blocks are transparent because
+    /// argument ordering may have wrapped the producer in its evaluation statements. An inlined
+    /// function whose result is an unreified type parameter records that parameter on the frame
+    /// instead: the copied body may already be the template's own result coercion, or a producer
+    /// whose recorded type was specialized, and neither of those still says the result is erased.
     fn declared_call_result(&self, mut expression: u32) -> Option<Ty> {
+        let mut erased_inline = None;
         loop {
+            if erased_inline.is_none() {
+                erased_inline = self.file.ir.erased_inline_declaration_type(expression);
+            }
             match self.file.ir.expr(expression) {
-                IrExpr::Call { .. } | IrExpr::MethodCall { .. } => {
-                    return self.file.ir.call_declared_ret.get(&expression).copied();
+                IrExpr::Call { .. }
+                | IrExpr::MethodCall { .. }
+                | IrExpr::GetField { .. }
+                | IrExpr::PropertyRead { .. } => {
+                    return self.erased_or_recorded(expression, erased_inline);
+                }
+                IrExpr::Checked(operation)
+                    if matches!(**operation, IrCheckedOperation::PropertyRead { .. }) =>
+                {
+                    return self.erased_or_recorded(expression, erased_inline);
                 }
                 IrExpr::Block {
                     value: Some(value), ..
                 } => expression = *value,
-                _ => return None,
+                _ => return erased_inline,
             }
+        }
+    }
+
+    /// A recorded type parameter is the declaration result. Once specialization has replaced it
+    /// with the call's substitution, the frame's erased parameter is the one the check still uses.
+    fn erased_or_recorded(&self, expression: u32, erased_inline: Option<Ty>) -> Option<Ty> {
+        let recorded = self.file.ir.call_declared_ret.get(&expression).copied();
+        match recorded {
+            Some(recorded) if recorded.non_null().is_ty_param() => Some(recorded),
+            _ => erased_inline.or(recorded),
         }
     }
 
@@ -906,7 +983,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         // A `Throwable` the RUNTIME provides. These classes are declared in no file either, but they do carry state — the
         // message — so the runtime allocates and fills one rather than the generator doing it.
         if let Some(descriptor) = super::super::super::intrinsics::throwable_descriptor(internal) {
-            return self.runtime_throwable(descriptor, &name, args, selected);
+            return self.runtime_throwable(internal, descriptor, args, selected);
         }
         // `Pair(a, b)`, the runtime's two-field carrier. Declared in no file either, and the
         // runtime already builds one for every `a to b` and for each step of a `withIndex` walk —
@@ -981,7 +1058,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         // Declared in no file either, for the reason the list above is not. The empty form and the
         // initial-capacity one are realized: the capacity is a hint, but a negative one throws as
         // Kotlin's does. The load-factor overload and a copy constructor, which takes a collection
-        // whose walk would have to be the map's own, decline with what they were passed in sight.
+        // whose walk would have to be the collection's own, decline with what they were passed in sight.
         if let Some(kind) = self
             .file
             .standard_collection_implementation(internal)
@@ -1054,6 +1131,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
     /// the caller pick the entry point. `Ok(None)` means the lowering left.
     pub(super) fn throwable_operands(
         &mut self,
+        owner: TypeName,
         name: &str,
         args: &[u32],
         selected: Option<&[Ty]>,
@@ -1065,6 +1143,33 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 .is_some()
         };
         match (args, selected) {
+            ([argument], Some([only]))
+                if krusty::libraries::RuntimeExceptionKind::of(owner)
+                    .is_some_and(|kind| kind.takes_object_message(*only)) =>
+            {
+                let object = self.coerce(*argument, Ty::nullable(Ty::obj("kotlin/Any")))?;
+                if self.terminated {
+                    return Ok(None);
+                }
+                let object = object.ok_or_else(|| declined!("a `Unit` message for `{name}`"))?;
+                let render = if krusty::libraries::null_assertion_message_is_absent(
+                    self.file.ir.reference,
+                ) {
+                    "kt_throwable_render_message"
+                } else {
+                    "kt_to_string"
+                };
+                let message = self.runtime_call(render, &[any()], any(), &[object])?;
+                if self.terminated {
+                    return Ok(None);
+                }
+                let cause =
+                    self.runtime_call("kt_throwable_cause_of_message", &[any()], any(), &[object])?;
+                Ok(Some(ThrowableOperands::MessageAndCause {
+                    message: message.expect("the renderer returns a nullable reference"),
+                    cause: cause.expect("the cast returns a nullable reference"),
+                }))
+            }
             // `Throwable(cause)`: the runtime fills the message from it.
             ([argument], Some([only])) if cause_operand(only) => {
                 let Some(cause) =
@@ -1158,12 +1263,13 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
     /// constructors, each reaching the runtime entry point that fills what it was given.
     fn runtime_throwable(
         &mut self,
+        owner: TypeName,
         descriptor: &str,
-        name: &str,
         args: &[u32],
         selected: Option<&[Ty]>,
     ) -> Result<Option<Value>, Unsupported> {
-        let Some(operands) = self.throwable_operands(name, args, selected)? else {
+        let Some(operands) = self.throwable_operands(owner, &owner.render(), args, selected)?
+        else {
             return Ok(None);
         };
         if self.terminated {

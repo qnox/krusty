@@ -279,6 +279,7 @@ fn a_foreign_alias_cannot_change_the_stdlib_list_storage_plan() {
         visibility: crate::types::Visibility::Public,
         expansion_spelling: Default::default(),
         decl_order: 0,
+        nested: false,
     };
     let (d1, d2) = crate::metadata::builder::build_package(&[], &[], &[alias], (None, &[]), true);
     let internal = "kotlin/collections/ForeignAliasesKt";
@@ -385,31 +386,6 @@ fn required_closed_range_contains_roles(
     .collect()
 }
 
-/// The role of the stdlib's one generic `rangeTo`, `<T : Comparable<T>> T.rangeTo(that: T)`.
-fn comparable_range_to_role(
-    libraries: &JvmLibraries,
-) -> Option<crate::libraries::CompilerIntrinsic> {
-    let symbols = libraries.symbols(
-        SymbolNamespace::Package(type_name("kotlin/ranges")),
-        "rangeTo",
-    );
-    let generic = symbols
-        .callables
-        .functions()
-        .iter()
-        .filter(|function| {
-            function
-                .generic_sig
-                .as_ref()
-                .is_some_and(|signature| signature.formals.len() == 1)
-        })
-        .collect::<Vec<_>>();
-    let [range_to] = generic[..] else {
-        panic!("expected one generic rangeTo, found {}", generic.len());
-    };
-    range_to.callable.compiler_intrinsic
-}
-
 /// The role of the builtin `String?.plus(Any?)` extension.
 fn nullable_string_plus_role(
     libraries: &JvmLibraries,
@@ -469,11 +445,6 @@ fn selected_stdlib_builtins_publish_range_contains_but_an_earlier_copy_does_not(
         "the exact mixed numeric stdlib overloads carry the intrinsic role"
     );
     assert_eq!(
-        comparable_range_to_role(&trusted),
-        Some(crate::libraries::CompilerIntrinsic::ComparableRangeTo),
-        "the selected stdlib's Comparable rangeTo carries the intrinsic role"
-    );
-    assert_eq!(
         nullable_string_plus_role(&trusted),
         Some(crate::libraries::CompilerIntrinsic::StringPlus)
     );
@@ -513,11 +484,6 @@ fn selected_stdlib_builtins_publish_range_contains_but_an_earlier_copy_does_not(
         required_closed_range_contains_roles(&shadowed),
         vec![None; 4],
         "an earlier full stdlib copy has identical declarations but no selected-stdlib authority"
-    );
-    assert_eq!(
-        comparable_range_to_role(&shadowed),
-        None,
-        "an earlier stdlib copy's identical Comparable rangeTo has no selected-stdlib authority"
     );
     assert_eq!(
         nullable_string_plus_role(&shadowed),
@@ -810,8 +776,8 @@ fn comparable_compare_to_publishes_its_semantic_role() {
     };
     assert_eq!(overloads.len(), 1);
     assert_eq!(
-        overloads[0].callable.semantic_role,
-        Some(crate::types::SemanticCallRole::KotlinComparableCompareTo)
+        overloads[0].callable.semantic_role, None,
+        "Comparable's operation is known by its declaration, not by a role"
     );
 }
 

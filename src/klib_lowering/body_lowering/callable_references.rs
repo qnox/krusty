@@ -158,7 +158,9 @@ impl BodyLowering<'_> {
                 declaration_result,
                 declaration_suspend: false,
                 adaptation: None,
+                adapter_input_types: Box::default(),
                 reflection_owner: None,
+                reflective_classifiers: None,
             }))))
     }
 }

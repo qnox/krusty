@@ -177,12 +177,15 @@ impl Checker<'_> {
                 candidates,
                 class_name,
             } => {
+                let site = self.call_mapping_site(call, args);
+                let trailing_lambda = self.file.call_has_trailing_lambda.contains(&call.0);
                 if !self.report_source_constructor_mapping_error(
-                    call,
+                    &site,
                     args,
                     &arguments,
                     &candidates,
                     &class_name,
+                    trailing_lambda,
                 ) && !self.call_already_has_argument_diagnostic(call, args)
                 {
                     self.diags

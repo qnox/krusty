@@ -41,8 +41,10 @@ impl<'a> SymbolResolver<'a> {
             access_package: None,
             access_file: None,
             visibility_suppressed: false,
+            inherits_protected_companion_block_access: false,
             type_variables: &[],
             eager_lambda_results: false,
+            companion_extensions: false,
             callable_access: None,
         }
     }
@@ -58,8 +60,10 @@ impl<'a> SymbolResolver<'a> {
             access_package: None,
             access_file: None,
             visibility_suppressed: false,
+            inherits_protected_companion_block_access: false,
             type_variables: &[],
             eager_lambda_results: false,
+            companion_extensions: false,
             callable_access: None,
         }
     }
@@ -79,8 +83,10 @@ impl<'a> SymbolResolver<'a> {
             access_package: None,
             access_file: None,
             visibility_suppressed: false,
+            inherits_protected_companion_block_access: false,
             type_variables: &[],
             eager_lambda_results: false,
+            companion_extensions: false,
             callable_access: None,
         }
     }
@@ -99,8 +105,10 @@ impl<'a> SymbolResolver<'a> {
             access_package: None,
             access_file: None,
             visibility_suppressed: false,
+            inherits_protected_companion_block_access: false,
             type_variables: &[],
             eager_lambda_results: false,
+            companion_extensions: false,
             callable_access: None,
         }
     }
@@ -130,6 +138,16 @@ impl SymbolSource for ResolverSource<'_> {
         match self {
             Self::Direct(source) => source.actualized_expect(internal),
             Self::Memoized(source) => source.actualized_expect(internal),
+        }
+    }
+
+    fn classifier_for_hierarchy(
+        &self,
+        internal: TypeName,
+    ) -> Option<std::sync::Arc<crate::libraries::LibraryType>> {
+        match self {
+            Self::Direct(source) => source.classifier_for_hierarchy(internal),
+            Self::Memoized(source) => source.classifier_for_hierarchy(internal),
         }
     }
 
@@ -185,7 +203,7 @@ impl SymbolSource for ResolverSource<'_> {
         }
     }
 
-    fn type_variable_bounds(&self, name: &str) -> Vec<Ty> {
+    fn type_variable_bounds(&self, name: &str) -> Option<Vec<Ty>> {
         match self {
             Self::Direct(source) => source.type_variable_bounds(name),
             Self::Memoized(source) => source.type_variable_bounds(name),

@@ -79,6 +79,7 @@ pub(super) fn predeclare_constructors(
                         class,
                         ordinal: anchor.sibling,
                         annotations: Default::default(),
+                        parameter_annotations: Vec::new(),
                         defaults: vec![None; parameters.len()],
                         parameters,
                         delegation: None,
@@ -848,18 +849,21 @@ fn push_no_arg_constructors(index: &ResolvedModuleIndex, ir: &mut IrFile) {
         // A selected constructor with parameters defaults every one; kotlinc calls it with all
         // of them omitted, through its defaults constructor.
         let (target, target_params, external_target) = match superclass_constructor {
-            crate::fir::NoArgSuperConstructor::Declared(constructor) => (
-                module_constructor_target(index, constructor)
-                    .expect("a selected source constructor has a published header"),
-                index
-                    .signature(constructor)
-                    .expect("a selected source constructor has a published signature")
-                    .parameters
-                    .iter()
-                    .map(|parameter| parameter.get())
-                    .collect::<Vec<_>>(),
-                None,
-            ),
+            crate::fir::NoArgSuperConstructor::Declared(constructor) => {
+                let constructor = index.realized_declaration(constructor);
+                (
+                    module_constructor_target(index, constructor)
+                        .expect("a selected source constructor has a published header"),
+                    index
+                        .signature(constructor)
+                        .expect("a selected source constructor has a published signature")
+                        .parameters
+                        .iter()
+                        .map(|parameter| parameter.get())
+                        .collect::<Vec<_>>(),
+                    None,
+                )
+            }
             crate::fir::NoArgSuperConstructor::External {
                 declaration,
                 parameters,
@@ -948,6 +952,7 @@ fn push_no_arg_constructors(index: &ResolvedModuleIndex, ir: &mut IrFile) {
             .secondary_ctors
             .push(crate::ir::IrSecondaryCtor {
                 annotations: crate::ir::DeclarationAnnotations::new(vec![deprecated]),
+                parameter_annotations: Vec::new(),
                 source_order,
                 lines: crate::ir::IrSecondaryCtorLines::default(),
                 prefix_params: Vec::new(),
@@ -1069,6 +1074,7 @@ fn push_secondary_constructor(
         .secondary_ctors
         .push(crate::ir::IrSecondaryCtor {
             annotations: constructor.annotations,
+            parameter_annotations: constructor.parameter_annotations,
             source_order: index
                 .source_order(declaration)
                 .ok_or(FirFileLoweringFailure::MissingSourceOrder(declaration))?,
@@ -1286,16 +1292,15 @@ pub(super) fn finalize_constructor_field_indices(
         }
         argument.field_index = Some(field);
         ir.classes[class as usize].fields[field as usize].default = default;
-        // A full value class initializes constructor properties before `super(…)`. A superclass
-        // `init` block and an overridden member it calls (including `toString`) then read the
-        // values the subclass constructor received. Abstract and sealed value classes cannot
-        // declare those properties, so only a class that published `FULL_VALUE` records them.
+        // A full value subclass initializes constructor properties before invoking its value
+        // superclass, whose initializer can dispatch to overrides that read those properties.
+        // A class that extends `Any` uses ordinary constructor-property ordering.
         let full_value = index
             .declaration_anchor(declaration)
             .and_then(|anchor| anchor.owner)
             .and_then(|owner| index.declaration_header(owner))
             .is_some_and(|header| header.flags.has(crate::fir::DeclarationFlags::FULL_VALUE));
-        if full_value {
+        if full_value && ir.classes[class as usize].superclass != crate::types::wk::any() {
             pre_super.push((class, parameter, field));
         }
     }

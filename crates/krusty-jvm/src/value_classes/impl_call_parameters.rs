@@ -38,3 +38,15 @@ pub(super) fn align(
             .collect(),
     );
 }
+
+/// The static default stub takes its checked value-class parameters as boxes.
+pub(super) fn box_stub_slots(ir: &mut IrFile, call: ExprId, boxed: &[(usize, Ty)]) {
+    let Some(parameters) = ir.call_declared_params.get_mut(&call) else {
+        return;
+    };
+    for &(index, ty) in boxed {
+        if let Some(parameter) = parameters.get_mut(index) {
+            *parameter = Ty::nullable(ty);
+        }
+    }
+}

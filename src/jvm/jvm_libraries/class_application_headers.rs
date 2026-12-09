@@ -216,11 +216,12 @@ fn own_parameters(
     if let Some(builtin) = builtin_parameters(libraries, identity)? {
         return Ok(builtin.parameters);
     }
-    let Some(signature) = class.signature.as_deref() else {
+    if class.signature.is_none() {
         return Ok(TypeParameters::default());
-    };
-    let (names, bounds, supers) =
-        parse_class_gsig(signature).ok_or(ClassHeaderError::InvalidSignature(identity))?;
+    }
+    let (names, bounds, supers) = libraries
+        .java_class_signature(class, libraries.java_nullness_scope(class))
+        .ok_or(ClassHeaderError::InvalidSignature(identity))?;
     if supers.is_empty() || names.len() != bounds.len() {
         return Err(ClassHeaderError::InvalidSignature(identity));
     }
@@ -487,11 +488,11 @@ mod tests {
         );
         assert!(source
             .cp
-            .cached_library_type_name(source.api_version, type_name("header/A"))
+            .cached_library_type_name(source.class_view(), type_name("header/A"))
             .is_none());
         assert!(source
             .cp
-            .cached_library_type_name(source.api_version, type_name("header/B"))
+            .cached_library_type_name(source.class_view(), type_name("header/B"))
             .is_none());
     }
 

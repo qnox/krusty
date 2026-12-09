@@ -6,6 +6,7 @@
 fun earlierUse(): String {
     Counter.total = 4
     Counter.total += 1
+    Counter.count += 4
     return "${Counter.total},${Counter.label},${Counter(2).doubled}"
 }
 
@@ -20,6 +21,8 @@ companion var Counter.total: Int
         stored = next
     }
 
+companion var Counter.count: Int = 2
+
 companion val Counter.label: String
     get() = "counter$stored"
 
@@ -33,6 +36,9 @@ fun box(): String {
     Counter.total *= 3
     if (Counter.total != 15) return "total: ${Counter.total}"
     if (Counter.label != "counter15") return "label: ${Counter.label}"
+    if (Counter.count != 6) return "count: ${Counter.count}"
+    Counter.count = 8
+    if (Counter.count != 8) return "count after write: ${Counter.count}"
     if (Counter(5).doubled != 10) return "doubled"
     return "OK"
 }

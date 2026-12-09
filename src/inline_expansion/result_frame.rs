@@ -95,6 +95,18 @@ pub(crate) fn produce_sole_tail_return(
     true
 }
 
+/// Record the end line of a sole tail `return`'s value. kotlinc's inliner ends the expansion on a
+/// `nop` at the line of the returned expression's last token; a value that starts on the same line
+/// shares it and needs no entry of its own.
+pub(crate) fn record_returned_result_end(ir: &mut IrFile, result: ExprId) {
+    if let Some(line) = ir
+        .end_line(result)
+        .filter(|line| *line != 0 && ir.source_line(result).is_some_and(|start| start != *line))
+    {
+        ir.mark_evaluated_result_end_line(result, line);
+    }
+}
+
 /// The statement blocks from `block` down to `tail`, outermost first — the ones that must become
 /// value-producing for `tail`'s value to reach `block`.
 ///

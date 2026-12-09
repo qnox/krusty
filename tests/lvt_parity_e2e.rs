@@ -249,3 +249,45 @@ fn a_counted_loop_keeps_its_variable_through_its_condition() {
          fun bounded(n: Int): Int { var s = 0; for (i in 1..n) s += i; return s }\n",
     );
 }
+
+#[test]
+fn dependency_inline_lambda_lists_destructured_parameters_after_its_marker() {
+    common::assert_classes_identical_to_kotlinc(
+        "DestructuredMapLambda",
+        r#"
+fun read(input: Map<String, String?>): List<String> =
+    input.mapNotNull { (name, value) ->
+        val text = value ?: return@mapNotNull null
+        "$name=$text"
+    }
+fun ignored(input: List<Pair<String, String>>): List<String> =
+    input.map { (_, _) ->
+        val text = "okay"
+        "a$text"
+    }
+"#,
+        &["DestructuredMapLambdaKt"],
+    );
+}
+
+#[test]
+fn source_inline_lambda_lists_destructured_parameters_after_its_marker() {
+    common::assert_classes_identical_to_kotlinc(
+        "DestructuredSourceLambda",
+        r#"
+inline fun use(x: Pair<String, Any>, block: (Pair<String, Any>) -> String): String = block(x)
+fun custom(x: Pair<String, Any>): String = use(x) { (name, value) ->
+    val v = value.toString()
+    val job = v.trim()
+    "$name:$job"
+}
+inline fun useWithSuffix(x: Pair<String, Any>, suffix: String, block: (Pair<String, Any>, String) -> String): String =
+    block(x, suffix)
+fun mixed(x: Pair<String, Any>, suffix: String): String = useWithSuffix(x, suffix) { (name, value), tail ->
+    val v = value.toString()
+    "$name:$v:$tail"
+}
+"#,
+        &["DestructuredSourceLambdaKt"],
+    );
+}

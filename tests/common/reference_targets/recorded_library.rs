@@ -79,7 +79,8 @@ pub fn run_reference(
 const STATUS: &str = "@status";
 const STDERR: &str = "@stderr";
 
-fn collect_files(root: &Path, dir: &Path, files: &mut BTreeMap<String, Vec<u8>>) {
+/// Every file under `dir`, by its `/`-separated path relative to `root`, into `files`.
+pub(crate) fn collect_files(root: &Path, dir: &Path, files: &mut BTreeMap<String, Vec<u8>>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };

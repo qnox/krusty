@@ -268,6 +268,51 @@ impl<'a> KlibBodyCallable<'a> {
         self.semantic_role
     }
 
+    /// The serialized enum declaration whose instances this implicit enum member reads.
+    pub(crate) fn implicit_enum_instance_class(
+        self,
+        source: &dyn crate::symbol_source::SymbolSource,
+    ) -> Option<super::KlibBodyClassContract> {
+        let Some(SemanticCallableOwner::Classifier(owner)) = self.declaration_owner() else {
+            return None;
+        };
+        if self.kind != ExternalCallableKind::TopLevel
+            || self.context_count != 0
+            || self.generic_signature.is_some()
+        {
+            return None;
+        }
+        let enum_type = Ty::obj_name(owner);
+        let class_signature =
+            crate::metadata::id_signature::KlibPublicIdSignature::classifier(owner);
+        let owner_path = Some(class_signature.declaration_path());
+        let exact = match (self.name, self.params, self.signature()) {
+            ("values", [], KlibDeclarationSignature::Public(signature)) => {
+                signature.owner_path() == owner_path && self.ret == Ty::array(enum_type)
+            }
+            ("valueOf", [name], KlibDeclarationSignature::Public(signature)) => {
+                signature.owner_path() == owner_path && *name == Ty::String && self.ret == enum_type
+            }
+            ("<get-entries>", [], KlibDeclarationSignature::Accessor(signature)) => {
+                let property = signature.property();
+                property.owner_path() == owner_path
+                    && property
+                        .declaration()
+                        .segments()
+                        .last()
+                        .is_some_and(|name| name == "entries")
+                    && self.ret == Ty::obj_args("kotlin/enums/EnumEntries", &[enum_type])
+            }
+            _ => false,
+        };
+        if !exact {
+            return None;
+        }
+        source.klib_body_class_contract(owner).filter(|class| {
+            class.kind == super::TypeKind::Enum && class.module == self.identity.module
+        })
+    }
+
     pub(crate) fn params(self) -> &'a [Ty] {
         self.params
     }
@@ -407,6 +452,18 @@ impl<'a> KlibBodyCallable<'a> {
         self.companion_receiver
     }
 
+    /// The declared signature a target recognizes its own runtime's declarations by.
+    pub(crate) fn declared_signature(self) -> Option<super::DependencyCallableSignature<'a>> {
+        Some(super::DependencyCallableSignature {
+            owner: self.declaration_owner?,
+            name: self.name,
+            kind: self.kind,
+            parameters: self.params,
+            result: self.ret,
+            declaration: Some(self.signature()),
+        })
+    }
+
     pub(crate) fn declaration_owner(self) -> Option<crate::types::SemanticCallableOwner> {
         self.declaration_owner
     }
@@ -457,8 +514,14 @@ pub struct ExternalCallableRealization {
     pub klib_body_parameter_defaults: Option<crate::libraries::ParamFlags>,
     /// Whether a source parameter declares a default value, as the provider's declaration says.
     pub declares_parameter_defaults: bool,
+    /// Per logical parameter, whether it declares a default value, as the provider's declaration says.
+    pub default_parameters: crate::libraries::ParamFlags,
     /// Per logical parameter, whether its declared type is a function type annotated `@Composable`.
     pub composable_parameters: crate::libraries::ParamFlags,
+    /// The applier scheme a Compose compiler recorded on the compiled declaration
+    /// (`@ComposableInferredTarget`'s scheme, or `@ComposableTarget`'s applier as a one-applier
+    /// scheme), which a caller's applier inference reads. `None` when it recorded none.
+    pub target_scheme: Option<Box<str>>,
 }
 
 impl ExternalCallableRealization {
@@ -580,6 +643,7 @@ impl LibraryCallable {
             deprecation: None,
             external_identity: None,
             annotations: Vec::new(),
+            annotation_applications: Vec::new(),
             signature_polymorphic: false,
             external_default_provider: None,
             external_property_identity: None,

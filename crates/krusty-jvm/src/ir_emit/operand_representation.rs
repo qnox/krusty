@@ -272,7 +272,7 @@ impl Emitter<'_> {
     /// Emit a deferred coercion's producer in the coercion's place. The coercion still owns its
     /// debug lines: the line it starts on, and the end line its evaluated result marks, exactly
     /// as emitting the coercion itself would record them.
-    fn emit_deferred_coercion(
+    pub(super) fn emit_deferred_coercion(
         &mut self,
         coercion: krusty::ir::ExprId,
         producer: krusty::ir::ExprId,
@@ -296,6 +296,9 @@ impl Emitter<'_> {
         &self,
         expression: krusty::ir::ExprId,
     ) -> Option<ErasedResult> {
+        if self.ir.jvm_storage_coercions.contains(&expression) {
+            return None;
+        }
         let narrows = |slot: Ty, target: Ty| {
             ir_ty_to_jvm(&slot).is_reference()
                 && ir_ty_to_jvm(&target).is_reference()
@@ -508,6 +511,9 @@ impl Emitter<'_> {
         if !ir_ty_to_jvm(&slot).is_reference() {
             return None;
         }
+        if let Some(boxed) = self.emit_boxed_scalar_read(expression, code) {
+            return Some(boxed);
+        }
         let (call, erased) = self.erased_scalar_result(expression)?;
         self.emit_value(call, code);
         Some(erased)
@@ -528,7 +534,33 @@ impl Emitter<'_> {
             && [lhs, rhs].into_iter().any(|operand| {
                 self.erased_scalar_result(operand).is_some()
                     && self.erased_wrapper_property_coercion(operand)
+                    || self.wide_function_invocation_result(operand)
             })
+    }
+
+    /// Whether `expression` reads, through implicit coercions alone, the result of invoking a
+    /// function value wider than `Function22`. kotlinc compares that `FunctionN.invoke` result as
+    /// the wrapper it returned (`Intrinsics.areEqual`), where a numbered function's result is
+    /// unboxed first.
+    pub(super) fn wide_function_invocation_result(
+        &self,
+        mut expression: krusty::ir::ExprId,
+    ) -> bool {
+        loop {
+            match self.ir.expr(expression) {
+                IrExpr::TypeOp {
+                    op: krusty::ir::IrTypeOp::ImplicitCoercion,
+                    arg,
+                    ..
+                } => expression = *arg,
+                // A suspension the coroutine transformer closes is already unboxed at its result.
+                IrExpr::InvokeFunction { args, .. } => {
+                    return krusty::jvm::names::uses_function_n(args.len())
+                        && self.transformed_result(expression).is_none();
+                }
+                _ => return false,
+            }
+        }
     }
 
     /// Whether an implicit-coercion chain contains the exact generic-property read that retained
@@ -787,12 +819,7 @@ impl Emitter<'_> {
         if !from.is_reference() || !to.is_reference() || from_descriptor == to_descriptor {
             return ReferenceCoercion::Unchanged;
         }
-        // Between arrays of the same dimension count, an `Object` element needs no cast.
-        let dimensions = |descriptor: &str| descriptor.bytes().take_while(|&b| b == b'[').count();
-        if dimensions(&from_descriptor) > 0
-            && dimensions(&from_descriptor) == dimensions(&to_descriptor)
-            && to_descriptor[dimensions(&to_descriptor)..] == *"Ljava/lang/Object;"
-        {
+        if is_array_widening_to_object_elements(&from_descriptor, &to_descriptor) {
             return ReferenceCoercion::Unchanged;
         }
         let internal = krusty::jvm::names::instanceof_internal_name(to);
@@ -816,6 +843,47 @@ impl Emitter<'_> {
                 None => return false,
             }
         }
+    }
+
+    /// kotlinc's `castForReified`: a result join materializes each branch at its own type, and a branch
+    /// whose class already is that type still casts to it when the branch's type names a reified
+    /// type parameter (`PromisedValue.materializeAt`). A call that inlines the body specializes the
+    /// branch's own cast to the type argument, and the join still sees the erasure in every branch.
+    /// `StackValue.coerce` casts to no `Object`, and the redundant-cast pass keeps these casts only
+    /// in a method that still holds a reified-operation marker, as kotlinc's does.
+    pub(super) fn cast_reified_branch(
+        &mut self,
+        branch: u32,
+        result_ty: Ty,
+        code: &mut CodeBuilder,
+    ) {
+        if code.is_dead() || !result_ty.is_reference() {
+            return;
+        }
+        let reified = self
+            .ir
+            .logical_type(branch)
+            .is_some_and(|ty| crate::reified_operations::names_reified_type_parameter(self.ir, ty));
+        let class = krusty::jvm::names::instanceof_internal_name(result_ty);
+        let branch_class = krusty::jvm::names::instanceof_internal_name(self.uncoerced_ty(branch));
+        if reified && class != "java/lang/Object" && class == branch_class {
+            let class = self.cw.class_ref(&class);
+            code.checkcast(class);
+        }
+    }
+
+    /// The class `expression` leaves before the coercion from a generic call's erased result to
+    /// its substituted type, which kotlinc materializes as a branch's own `coerce`.
+    fn uncoerced_ty(&self, expression: u32) -> Ty {
+        match self.ir.expr(expression) {
+            IrExpr::TypeOp {
+                op: IrTypeOp::ImplicitCoercion,
+                arg,
+                ..
+            } => self.ir.physical_type(*arg),
+            _ => None,
+        }
+        .unwrap_or_else(|| self.value_ty(expression))
     }
 
     pub(super) fn adapt_physical_operand_for(
@@ -907,4 +975,13 @@ impl Emitter<'_> {
 /// against its bound instead.
 fn declared_generic_shape(declared: Ty) -> bool {
     !declared.non_null().is_ty_param() && krusty::types::ty_mentions_any_param(declared)
+}
+
+/// Between arrays of the same dimension count, an `Object` element needs no cast: the value
+/// already is an array of references, as kotlinc's `StackValue.coerce` leaves it.
+pub(super) fn is_array_widening_to_object_elements(from: &str, to: &str) -> bool {
+    let dimensions = |descriptor: &str| descriptor.bytes().take_while(|&b| b == b'[').count();
+    dimensions(from) > 0
+        && dimensions(from) == dimensions(to)
+        && to[dimensions(to)..] == *"Ljava/lang/Object;"
 }

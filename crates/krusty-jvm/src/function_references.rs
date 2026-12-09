@@ -10,6 +10,8 @@ use krusty::ir::{ExprId, FrDispatch, FuncRef, IrClass, IrExpr, IrFile};
 use krusty::jvm::classpath::ExternalCallableKind;
 use krusty::types::{type_name, Ty, TyKind};
 
+mod projected_sam;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum FunctionReferenceRealizationTarget {
     External(ExternalCallableId),
@@ -93,7 +95,8 @@ pub(super) fn reference_class_name(
 
 /// What a carrier reflects for a dependency target: kotlinc names the declaration's physical
 /// owner and JVM signature, except that a member is owned by the classifier it was referenced on.
-/// A top-level or extension function is flagged top-level, as its owner is a file facade. A package
+/// A top-level or extension function is flagged top-level, as its owner is a file facade; a static
+/// function a classifier declares, such as a Java static method, is not. A package
 /// builtin the compiler implements has no facade: kotlinc reflects it on `Intrinsics.Kotlin`, not
 /// top-level, with the JVM signature its declaration maps to.
 fn external_reflection(
@@ -152,9 +155,15 @@ fn external_reflection(
                 false,
             )
         }
-        ExternalCallableKind::TopLevel | ExternalCallableKind::Extension => {
-            (Some(callable.physical_owner), physical_name.as_str(), true)
-        }
+        // A Java static method is owned by its class, not by a file facade.
+        ExternalCallableKind::TopLevel | ExternalCallableKind::Extension => (
+            Some(callable.physical_owner),
+            physical_name.as_str(),
+            !matches!(
+                callable.declaration_owner,
+                Some(krusty::types::SemanticCallableOwner::Classifier(_))
+            ),
+        ),
         ExternalCallableKind::Member => (
             receiver.and_then(Ty::kotlin_class_internal),
             krusty::jvm::names::mapped_builtin_virtual_name(
@@ -196,6 +205,9 @@ struct AdapterSite {
     expression: usize,
     adapter_owner: Option<krusty::types::TypeName>,
     own_invoke: bool,
+    /// The reference is the whole of a Kotlin fun interface conversion, so no carrier class is
+    /// written: its identity is returned for the converting class to reflect.
+    fuse: bool,
 }
 
 /// Parameter contracts and receiver evaluation of a carrier's specialized `invoke`.
@@ -269,6 +281,7 @@ impl OwnInvokeParameters {
                         matches!(declared.kind(), TyKind::PlatformNullable(_))
                     })
                 });
+                let ty = reference.adapter_input_types.get(index).unwrap_or(ty);
                 (!signature.suspend
                     && !platform_parameter
                     && ty.is_reference()
@@ -312,11 +325,12 @@ fn realize_adapter_reference(
     site: AdapterSite,
     carriers: &mut CarrierClasses,
     reference: krusty::ir::IrCallableReference,
-) -> Result<(), FunctionReferenceRealizationTarget> {
+) -> Result<Option<(krusty::types::TypeName, FuncRef)>, FunctionReferenceRealizationTarget> {
     let AdapterSite {
         expression,
         adapter_owner,
         own_invoke,
+        fuse,
     } = site;
     // Nodes that carry one source reference's name are copies of it (an inline splice copies the
     // node and its adapter, and a lambda keeps a template beside its implementation). They are one
@@ -350,7 +364,7 @@ fn realize_adapter_reference(
             reference.bound_receiver,
         );
         install_carrier(ir, expression, carrier, name);
-        return Ok(());
+        return Ok(None);
     }
     let function = ir
         .functions
@@ -381,7 +395,7 @@ fn realize_adapter_reference(
             FunctionReferenceRealizationTarget::Adapter(reference.adapter),
         )?,
     );
-    if adapter_owner.is_some() {
+    if adapter_owner.is_some() && !fuse {
         // The carrier is a separate JVM class. A class-owned common adapter therefore crosses a
         // classfile access boundary even though both artifacts represent one Kotlin lexical scope.
         // The adapter has no source declaration or metadata entry, so expose it only physically and
@@ -389,7 +403,7 @@ fn realize_adapter_reference(
         ir.set_method_visibility(reference.adapter, krusty::types::Visibility::Public);
         ir.synthetic_methods.insert(reference.adapter);
     }
-    let adaptation_flags = i32::from(reference.adaptation_flags());
+    let adaptation_flags = i32::from(reference.adaptation_flags(ir.reference));
     let adapted = reference.is_adapted();
     let constructor = reference.constructs();
     let capture_fields = local_capture_fields(ir, &reference).unwrap_or_else(|| {
@@ -635,6 +649,13 @@ fn realize_adapter_reference(
             reflected_function,
             invoke_renamed: false,
         });
+        if fuse {
+            let func_ref = class
+                .func_ref
+                .take()
+                .expect("a reference's identity was just recorded");
+            return Ok(Some((internal, func_ref)));
+        }
         let class = ir.add_generated_class(class);
         if let Some(parameters) = own_invoke_parameters {
             realize_own_invoke(
@@ -673,7 +694,16 @@ fn realize_adapter_reference(
         reference.bound_receiver,
     );
     install_carrier(ir, expression, carrier, internal);
-    Ok(())
+    Ok(None)
+}
+
+/// The JVM 2.4 carrier has one object slot, shared with the ordinary bound receiver.
+pub(crate) fn context_uses_receiver_slot(ir: &IrFile, contexts: usize, bound: bool) -> bool {
+    contexts == 1
+        && !bound
+        && ir
+            .reference
+            .has(krusty::kotlin_version::Quirk::ContextualFunctionReferenceUsesReceiverSlot)
 }
 
 /// What instantiating a reference's carrier class takes.
@@ -702,7 +732,17 @@ fn carrier_expression(
         bound_contexts,
     } = shape;
     let mut constructor_arguments = captures;
-    if bound_contexts > 0 {
+    if context_uses_receiver_slot(ir, bound_contexts, bound) {
+        let any = Ty::nullable(Ty::obj("kotlin/Any"));
+        let capture = constructor_arguments.remove(0);
+        constructor_arguments.push(ir.add_expr(IrExpr::type_op(
+            krusty::ir::IrTypeOp::ImplicitCoercion,
+            capture,
+            any,
+        )));
+        capture_types.remove(0);
+        capture_types.push(any);
+    } else if bound_contexts > 0 {
         // The carrier takes the bound context values as one `Object[]`, each boxed as the array
         // holds it: `new Object[] { c0, c1 }`.
         let any = Ty::nullable(Ty::obj("kotlin/Any"));
@@ -811,12 +851,10 @@ fn local_capture_fields(
     let krusty::ir::IrCallableReferenceTarget::Local { function, .. } = reference.target else {
         return None;
     };
-    let identities = ir.function_parameter_identities(function)?;
+    let captures = lifted_capture_identities(ir, function)?;
     (skip..reference.captures.len())
         .map(|capture| {
-            // The lifted function declares its captured values first, and the reference's own
-            // vector puts the bound contexts ahead of them.
-            let identity = identities.get(capture - skip)?;
+            let identity = captures.get(capture - skip)?;
             matches!(
                 identity.role,
                 krusty::ir::IrParameterRole::CapturedValue { .. }
@@ -825,6 +863,27 @@ fn local_capture_fields(
             .flatten()
         })
         .collect()
+}
+
+/// The capture parameters of the lifted local `function`, in the order a reference to it holds
+/// them after its bound contexts. A local function takes them after its own context parameters
+/// and extension receiver, so they are found by their role rather than at the front.
+fn lifted_capture_identities(
+    ir: &IrFile,
+    function: krusty::ir::FunId,
+) -> Option<Vec<&krusty::ir::IrParameterIdentity>> {
+    Some(
+        ir.function_parameter_identities(function)?
+            .iter()
+            .filter(|identity| {
+                matches!(
+                    identity.role,
+                    krusty::ir::IrParameterRole::CapturedValue { .. }
+                        | krusty::ir::IrParameterRole::CapturedReceiver { .. }
+                )
+            })
+            .collect(),
+    )
 }
 
 /// Whether a structural reference's adapter can become the carrier's own `invoke`.
@@ -870,10 +929,33 @@ fn realize_own_invoke(
         .map(|reference| reference.capture_fields.clone())
         .unwrap_or_default();
     // The values bound for context parameters come first, read from the base class's array.
-    let bound_contexts = ir.classes[class as usize]
-        .func_ref
-        .as_ref()
-        .map_or(0, |reference| reference.bound_contexts as usize);
+    let carrier = ir.classes[class as usize].func_ref.as_ref();
+    let bound_contexts = carrier.map_or(0, |reference| reference.bound_contexts as usize);
+    // A dispatch receiver precedes the context arguments in the JVM call descriptor. Keep the
+    // context array reads ahead of that receiver, as the reference adapter's declaration order
+    // specifies, by saving them before the call evaluates its operands.
+    let reads_bound_context = |argument| {
+        krusty::ir::value_namespace_expressions(ir, argument)
+            .into_iter()
+            .any(|value| {
+                matches!(ir.expr(value), IrExpr::GetValue(slot) if (*slot as usize) < bound_contexts)
+            })
+    };
+    let spill_contexts = bound_contexts != 0
+        && expressions
+            .iter()
+            .any(|&expression| match ir.expr(expression) {
+                IrExpr::MethodCall { args, .. } => {
+                    args.iter().flatten().copied().any(reads_bound_context)
+                }
+                IrExpr::Call {
+                    dispatch_receiver: Some(_),
+                    args,
+                    ..
+                } => args.iter().copied().any(reads_bound_context),
+                _ => false,
+            });
+    let mut context_reads = vec![Vec::new(); bound_contexts];
     let stored = bound_contexts + capture_fields.len() + usize::from(bound);
     let stored_reads = expressions
         .iter()
@@ -902,18 +984,25 @@ fn realize_own_invoke(
     }
     let mut fields = Vec::with_capacity(stored);
     // The inherited `boundContextArguments` array holds the values bound for context parameters.
-    let context_array = (bound_contexts > 0).then(|| {
-        let array_ty = Ty::array(Ty::nullable(Ty::obj("kotlin/Any")));
+    let context_receiver = context_uses_receiver_slot(ir, bound_contexts, bound);
+    let context_storage = (bound_contexts > 0).then(|| {
+        let any = Ty::nullable(Ty::obj("kotlin/Any"));
+        let (name, storage_ty) = if context_receiver {
+            ("receiver", any)
+        } else {
+            ("boundContextArguments", Ty::array(any))
+        };
         let index = ir.classes[class as usize].fields.len();
         ir.classes[class as usize].fields.push(krusty::ir::IrField {
-            name: "boundContextArguments".to_string(),
-            ty: array_ty,
+            name: name.to_string(),
+            ty: storage_ty,
             constructor_store_line: 0,
+            source_order: None,
             type_param: None,
             default: None,
             flags: krusty::ir::IrfFlags::default(),
         });
-        (index, array_ty)
+        (index, storage_ty)
     });
     let context_types = ir.functions[adapter as usize].params[..bound_contexts].to_vec();
     for (capture, name) in capture_fields.into_iter().enumerate() {
@@ -930,6 +1019,7 @@ fn realize_own_invoke(
             name,
             ty,
             constructor_store_line: 0,
+            source_order: None,
             type_param: None,
             default: None,
             flags: krusty::ir::IrfFlags::default(),
@@ -942,6 +1032,7 @@ fn realize_own_invoke(
             name: "receiver".to_string(),
             ty: Ty::nullable(Ty::obj("kotlin/Any")),
             constructor_store_line: 0,
+            source_order: None,
             type_param: None,
             default: None,
             flags: krusty::ir::IrfFlags::default(),
@@ -949,31 +1040,39 @@ fn realize_own_invoke(
     }
     let mut captured_reads = Vec::new();
     for (current, value) in stored_reads {
-        if let (Some((array_field, array_ty)), true) = (context_array, value < bound_contexts) {
-            // `(T) this.boundContextArguments[value]`
+        if let (Some((field, storage_ty)), true) = (context_storage, value < bound_contexts) {
             let this = ir.add_expr(IrExpr::GetValue(0));
-            let array = ir.add_expr(IrExpr::GetField {
+            let storage = ir.add_expr(IrExpr::GetField {
                 receiver: this,
                 class,
-                index: u32::try_from(array_field).expect("a reference carrier has few fields"),
+                index: u32::try_from(field).expect("a reference carrier has few fields"),
             });
-            ir.set_logical_type(array, array_ty);
-            let index = ir.add_expr(IrExpr::Const(krusty::ir::IrConst::Int(value as i32)));
-            let any = Ty::nullable(Ty::obj("kotlin/Any"));
-            let element = ir.add_expr(IrExpr::Call {
-                callee: Box::new(krusty::ir::Callee::Intrinsic {
-                    operation: krusty::ir::IrIntrinsic::array_get(),
-                    ret: any,
-                }),
-                dispatch_receiver: Some(array),
-                args: vec![index],
-            });
-            ir.set_logical_type(element, any);
+            ir.set_logical_type(storage, storage_ty);
+            let element = if context_receiver {
+                storage
+            } else {
+                let index = ir.add_expr(IrExpr::Const(krusty::ir::IrConst::Int(value as i32)));
+                let any = Ty::nullable(Ty::obj("kotlin/Any"));
+                let element = ir.add_expr(IrExpr::Call {
+                    callee: Box::new(krusty::ir::Callee::Intrinsic {
+                        operation: krusty::ir::IrIntrinsic::array_get(),
+                        ret: any,
+                    }),
+                    dispatch_receiver: Some(storage),
+                    args: vec![index],
+                });
+                ir.set_logical_type(element, any);
+                element
+            };
             ir.exprs[current as usize] = IrExpr::type_op(
                 krusty::ir::IrTypeOp::ImplicitCoercion,
                 element,
                 context_types[value],
             );
+            ir.jvm_storage_coercions.insert(current);
+            if spill_contexts {
+                context_reads[value].push(current);
+            }
             continue;
         }
         let (field, coerced) = fields[value - bound_contexts];
@@ -999,6 +1098,9 @@ fn realize_own_invoke(
     if let Some((receiver, ty)) = outer_receiver {
         spill_constructor_outer_receiver(ir, body, receiver, ty);
     }
+    if spill_contexts {
+        spill_reference_context_arguments(ir, body, context_reads, context_types);
+    }
     // kotlinc attributes the whole body to the reference's line, entered where the call's own
     // operands begin: at each parameter, temporary or captured value read, or at a constructed
     // object's `new`. Every other node enters it only at its dispatch, so a bound receiver's read
@@ -1006,6 +1108,9 @@ fn realize_own_invoke(
     if let Some(line) = ir.source_line(expression as u32) {
         // The bridge maps its whole body to the same line.
         ir.function_position_mut(adapter).decl_line = Some(line);
+        let positions_return = ir
+            .reference
+            .has(krusty::kotlin_version::Quirk::JvmCallableReferenceAdapterReturnHasSourceLine);
         for &current in &expressions {
             // An inlined callee's own code keeps the callee's lines; only the adapter's own nodes
             // take the reference's line.
@@ -1020,12 +1125,31 @@ fn realize_own_invoke(
                 IrExpr::GetValue(value) => *value >= 1,
                 IrExpr::GetField { .. } => captured_reads.contains(&current),
                 IrExpr::New { .. } => true,
+                // A call with no parameter among its operands has no read to enter the line at:
+                // kotlinc marks it where the call itself starts, after its bound receiver.
+                IrExpr::Call {
+                    callee,
+                    dispatch_receiver,
+                    args,
+                } if matches!(**callee, krusty::ir::Callee::External { .. })
+                    && !dispatch_receiver
+                        .iter()
+                        .chain(args)
+                        .any(|&operand| reads_adapter_parameter(ir, operand)) =>
+                {
+                    true
+                }
                 // An array factory's adapter builds the array itself: its first instruction.
                 IrExpr::Vararg { .. } => true,
                 // The array constructor's loop starts at its zero index, the first instruction.
                 IrExpr::Const(_) => builds_array,
-                // The return marks the line after its value, which an inlined body made the line
-                // mapper forget: kotlinc restores the reference's line there.
+                // Kotlin's rich-reference adapter gives its generated return no source offsets.
+                // Keep the line of the inlined callee through the return on that path.
+                IrExpr::Return(_) if !positions_return => {
+                    ir.take_source_line(current);
+                    continue;
+                }
+                // The older adapter restores the reference's line after computing its result.
                 IrExpr::Return(_) => true,
                 _ => false,
             };
@@ -1082,8 +1206,7 @@ fn realize_own_invoke(
             )
         })
         .collect();
-    ir.fn_params
-        .insert(adapter, krusty::ir::FnParamInfo::identities(identities));
+    ir.facts_mut(adapter).params = Some(krusty::ir::FnParamInfo::identities(identities));
     // The reference's function type, not the erased target, is what the specialized `invoke` is
     // generic over: kotlinc signs it with the type parameters those types name.
     ir.signatures.insert(
@@ -1106,7 +1229,7 @@ fn realize_own_invoke(
     ir.synthetic_methods.remove(&adapter);
     ir.class_static_local_functions.remove(&adapter);
     ir.lambda_own_params_from.remove(&adapter);
-    ir.fn_debug_locals.insert(adapter);
+    ir.facts_mut(adapter).debug_locals = true;
     // kotlinc writes no nullability annotations on a reference carrier's `invoke`.
     ir.jvm_nullability_unannotated_methods.insert(adapter);
     if let Some(owner) = adapter_owner {
@@ -1126,6 +1249,41 @@ fn realize_own_invoke(
         .expect("the carrier was just built as a function reference");
     reference.local_target = None;
     reference.invoke = Some(adapter);
+}
+
+/// Evaluate captured context operands once, ahead of the member dispatch receiver.
+fn spill_reference_context_arguments(
+    ir: &mut IrFile,
+    body: ExprId,
+    context_reads: Vec<Vec<ExprId>>,
+    context_types: Vec<Ty>,
+) {
+    let mut declarations = Vec::new();
+    for (reads, ty) in context_reads.into_iter().zip(context_types) {
+        let Some(&read) = reads.first() else {
+            continue;
+        };
+        let slot = ir.next_value_slot();
+        let init = ir.add_expr(ir.expr(read).clone());
+        ir.set_logical_type(init, ty);
+        ir.jvm_storage_coercions.insert(init);
+        declarations.push(ir.add_expr(IrExpr::Variable {
+            index: slot,
+            ty,
+            init: Some(init),
+            named: false,
+        }));
+        for read in reads {
+            ir.jvm_storage_coercions.remove(&read);
+            ir.exprs[read as usize] = IrExpr::GetValue(slot);
+        }
+    }
+    if !declarations.is_empty() {
+        let IrExpr::Block { stmts, .. } = &mut ir.exprs[body as usize] else {
+            unreachable!("callable reference adapter has a block body");
+        };
+        stmts.splice(..0, declarations);
+    }
 }
 
 /// A bound inner constructor reads and casts its captured outer instance before allocation. The
@@ -1150,7 +1308,13 @@ pub(super) fn realize(
     ir: &mut IrFile,
     callables: &krusty::backend::CheckedBackendCallables,
     facades: Facades<'_>,
-) -> Result<super::property_references::SplicedGetters, FunctionReferenceRealizationTarget> {
+) -> Result<
+    (
+        super::property_references::SplicedGetters,
+        FunInterfaceDelegates,
+    ),
+    FunctionReferenceRealizationTarget,
+> {
     // Join each dependency inline call with the exact selected declaration while its argument
     // vector is still semantic. This publishes consumption once; carrier planning below does not
     // scan expression parents or infer inline-parameter roles from syntax.
@@ -1184,20 +1348,23 @@ pub(super) fn realize(
                             })
                     })
                     .collect::<Vec<_>>();
-                (inline_parameters, args)
+                (inline_parameters, args.clone())
             }
             // A same-module call the backend inlines from its callee's compiled body carries its
-            // declaration's parameter types and modifiers on the call.
-            IrExpr::Call { args, .. } if ir.compiled_inline_call(call).is_some() => {
-                let inline_parameters = (0..args.len())
+            // declaration's parameter types and modifiers on the call, whether it is a static or a
+            // member call.
+            _ => {
+                let Some(operands) = ir.compiled_inline_operands(call) else {
+                    continue;
+                };
+                let inline_parameters = (0..operands.arguments.len())
                     .map(|parameter| {
                         crate::inline_parameters::is_inline_parameter(ir, call, parameter)
                             == Some(true)
                     })
                     .collect::<Vec<_>>();
-                (inline_parameters, args)
+                (inline_parameters, operands.arguments)
             }
-            _ => continue,
         };
         for (&argument, inline) in args.iter().zip(inline_parameters) {
             if inline
@@ -1267,6 +1434,9 @@ pub(super) fn realize(
         }
     }
     let mut spliced_getters = super::property_references::SplicedGetters::default();
+    let fused = fusable_conversions(ir);
+    let projected = projected_sam::conversions(ir);
+    let mut fused_delegates = FunInterfaceDelegates::default();
     let mut carriers = krusty::fx_hash::HashMap::default();
     for raw in 0..expression_count {
         let IrExpr::CallableReference(reference) = ir.exprs[raw].clone() else {
@@ -1318,6 +1488,43 @@ pub(super) fn realize(
             continue;
         }
         let adapter_owner = adapter_owners.get(&reference.adapter).copied();
+        if let Some(&conversion) = projected.get(&(raw as ExprId)).filter(|_| sole) {
+            if projected_sam::realize(ir, callables, raw as ExprId, conversion, &reference) {
+                continue;
+            }
+        }
+        if let Some(&conversion) = fused.get(&raw).filter(|_| sole) {
+            let template = ir.reference_as_lambda_implementation(raw as ExprId);
+            let (internal, func_ref) = realize_adapter_reference(
+                ir,
+                callables,
+                facades,
+                AdapterSite {
+                    expression: raw,
+                    adapter_owner,
+                    own_invoke: false,
+                    fuse: true,
+                },
+                &mut carriers,
+                *reference,
+            )?
+            .expect("a fused reference returns its identity");
+            if let Some((implementation, _, arity)) = template {
+                fuse_conversion(ir, conversion, raw, implementation, arity);
+                // The class the source naming walk gave the reference is the conversion's.
+                ir.callable_reference_names
+                    .insert(conversion as u32, internal);
+                if let Some(enclosure) =
+                    ir.callable_reference_enclosures.get(&(raw as u32)).copied()
+                {
+                    ir.callable_reference_enclosures
+                        .insert(conversion as u32, enclosure);
+                }
+                fused_delegates.insert(implementation, func_ref);
+                continue;
+            }
+            unreachable!("a fusable reference has an inline template");
+        }
         let own_invoke = sole && own_invoke_realizable(ir, &reference);
         realize_adapter_reference(
             ir,
@@ -1327,12 +1534,103 @@ pub(super) fn realize(
                 expression: raw,
                 adapter_owner,
                 own_invoke,
+                fuse: false,
             },
             &mut carriers,
             *reference,
         )?;
     }
-    Ok(spliced_getters)
+    Ok((spliced_getters, fused_delegates))
+}
+
+/// The runtime reference each fused fun interface conversion's class reflects as its
+/// `FunctionAdapter` delegate, by the implementation that class realizes.
+pub(super) type FunInterfaceDelegates = krusty::fx_hash::HashMap<krusty::ir::FunId, FuncRef>;
+
+/// The callable references that are the whole of a Kotlin fun interface conversion, each with the
+/// conversion's lambda: kotlinc writes one class for both, which implements the interface and
+/// `FunctionAdapter` and calls the target itself. Only a reference that captures nothing and binds
+/// no receiver qualifies, and a property or constructor reference is a different carrier.
+fn fusable_conversions(ir: &IrFile) -> krusty::fx_hash::HashMap<usize, usize> {
+    let mut fused = krusty::fx_hash::HashMap::default();
+    for (conversion, expression) in ir.exprs.iter().enumerate() {
+        let IrExpr::Lambda {
+            captures,
+            sam: Some(target),
+            ..
+        } = expression
+        else {
+            continue;
+        };
+        let [reference] = captures.as_slice() else {
+            continue;
+        };
+        let IrExpr::CallableReference(candidate) = ir.expr(*reference) else {
+            continue;
+        };
+        let function_target = matches!(
+            candidate.target,
+            krusty::ir::IrCallableReferenceTarget::Module(_)
+                | krusty::ir::IrCallableReferenceTarget::External { .. }
+        );
+        if target.function_adapter
+            && !target
+                .contravariant_parameters
+                .iter()
+                .any(|parameter| *parameter)
+            && !target.suspend
+            && !target.source_suspend
+            && !target.nullable
+            && function_target
+            && candidate.captures.is_empty()
+            && candidate.bound_receiver.is_none()
+            && candidate.bound_contexts == 0
+            && !candidate.declaration_suspend
+            && ir.callable_reference_inline_template(*reference).is_some()
+        {
+            fused.insert(*reference as usize, conversion);
+        }
+    }
+    fused
+}
+
+/// Make the conversion at `conversion` the class of the reference it converts: the reference's
+/// adapter is the interface method, and nothing is captured.
+fn fuse_conversion(
+    ir: &mut IrFile,
+    conversion: usize,
+    reference: usize,
+    implementation: krusty::ir::FunId,
+    arity: usize,
+) {
+    let IrExpr::Lambda { sam, .. } = ir.exprs[conversion].clone() else {
+        unreachable!("a fusable conversion is a lambda");
+    };
+    let mut target = sam.expect("a fusable conversion has its SAM target");
+    target.wraps_function_value = false;
+    let arity = u8::try_from(arity).expect("a fused reference has few parameters");
+    ir.lambda_sam_signature.insert(
+        implementation,
+        (target.declared_parameters.clone(), target.declared_result),
+    );
+    ir.exprs[conversion] = IrExpr::Lambda {
+        impl_fn: implementation,
+        arity,
+        captures: Vec::new(),
+        sam: Some(target),
+        inline_body: None,
+    };
+    // The reference is now part of the class, not a value of its own.
+    ir.exprs[reference] = IrExpr::UnitInstance;
+}
+
+/// Whether `operand`, through its representation coercions, reads one of the adapter's parameters.
+fn reads_adapter_parameter(ir: &IrFile, operand: ExprId) -> bool {
+    match &ir.exprs[operand as usize] {
+        IrExpr::GetValue(value) => *value >= 1,
+        IrExpr::TypeOp { arg, .. } => reads_adapter_parameter(ir, *arg),
+        _ => false,
+    }
 }
 
 #[cfg(test)]
@@ -1382,8 +1680,7 @@ mod tests {
                 (0..signature.params.len())
                     .map(|index| krusty::ir::IrParameterIdentity::source(format!("value{index}"))),
             );
-            ir.fn_params
-                .insert(adapter, krusty::ir::FnParamInfo::identities(identities));
+            ir.facts_mut(adapter).params = Some(krusty::ir::FnParamInfo::identities(identities));
         }
         let captures = if matches!(capture, Capture::None) {
             Vec::new()
@@ -1405,7 +1702,9 @@ mod tests {
             declaration_result: signature.ret,
             declaration_suspend,
             adaptation: None,
+            adapter_input_types: Box::default(),
             reflection_owner: None,
+            reflective_classifiers: None,
         };
         own_invoke_realizable(&ir, &reference)
     }

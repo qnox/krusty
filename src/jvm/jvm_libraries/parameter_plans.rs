@@ -12,7 +12,8 @@ pub(super) fn source_only(callable: &mut LibraryCallable) {
     );
 }
 
-/// Keep the declaration's own `declared` parameters of a compiled accessor entry's `physical` ones.
+/// Keep the declaration's own `declared` parameters of a compiled accessor or member entry's
+/// `physical` ones.
 /// A compiler plugin may append parameters to the entry, as Compose gives a `@Composable` getter
 /// the composer and `$changed`: those are a synthetic tail, the declaration's parameters are the
 /// accessor's physical ones, and the descriptor still spells the whole entry, as for a function.
@@ -82,9 +83,25 @@ fn descriptor_from_parts(parameters: &[&str], result: &str) -> String {
 
 /// Publish the explicit ABI roles established by metadata/classfile alignment.
 ///
+/// `declared` says a Kotlin declaration was aligned with the entry. A compiler plugin may append
+/// parameters to such an entry, as Compose gives a `@Composable` member the composer and
+/// `$changed`: they are a synthetic tail, so the physical parameters are the declaration's own,
+/// as for a top-level function.
+///
 /// An inconsistent declaration remains a candidate with no plan. If selected, realization reports
 /// that exact invariant failure instead of resolution pretending the declaration did not exist.
-pub(super) fn member(member: &mut LibraryMember, dispatch: bool, continuation: bool) {
+pub(super) fn member(
+    member: &mut LibraryMember,
+    dispatch: bool,
+    continuation: bool,
+    declared: bool,
+) {
+    if declared {
+        declared_prefix(
+            &mut member.physical_params,
+            usize::from(dispatch) + member.params.len() + usize::from(continuation),
+        );
+    }
     match crate::libraries::physical_parameter_plan::parameter_plan(
         member.params.len(),
         member.physical_params.len(),

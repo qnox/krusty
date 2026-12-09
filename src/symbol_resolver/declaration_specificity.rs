@@ -145,7 +145,25 @@ fn classifier_shape(receiver: Option<Ty>, parameters: &[Ty]) -> Vec<Ty> {
 }
 
 fn classifier_at_least_as_specific(src: &dyn SymbolSource, left: Ty, right: Ty) -> bool {
-    left == right || super::resolution_subtype(src, left, right)
+    left == right
+        || super::resolution_subtype(src, left, right)
+        || builtin_numeric_is_more_specific(left.canonical_semantic(), right.canonical_semantic())
+}
+
+/// kotlinc compares builtin numeric declarations even when neither type is a subtype.
+/// The literal's default integer type wins over the types the same literal can adapt to.
+fn builtin_numeric_is_more_specific(left: Ty, right: Ty) -> bool {
+    super::call_argument::integer_literal_type_adapts_to(left, right)
+        || matches!(
+            (left, right),
+            (Ty::Short, Ty::Byte)
+                | (Ty::UShort, Ty::UByte)
+                | (Ty::Double, Ty::Float)
+                | (
+                    Ty::Byte | Ty::Short | Ty::Int | Ty::Long,
+                    Ty::UByte | Ty::UShort | Ty::UInt | Ty::ULong
+                )
+        )
 }
 
 /// Whether two declarations are each at least as specific as the other, the only relation in
@@ -178,6 +196,25 @@ pub(crate) fn declarations_equally_specific(
             .iter()
             .zip(&right)
             .all(|(&l, &r)| at_least_as_specific(l, r) && at_least_as_specific(r, l))
+}
+
+/// Whether `left` strictly beats `right` in the shape tie-break that follows parameter specificity.
+///
+/// A fixed arity beats a vararg even when the fixed declaration omits more defaults. Fewer omitted
+/// defaults then choose between declarations with the same vararg status. Callers apply this only
+/// when the two declarations are equally specific, so a more specific parameter type is never
+/// discarded for omitting a default or for being a vararg.
+pub(crate) fn fixed_arity_then_fewer_omitted_defaults(
+    left_fixed: bool,
+    left_omitted: usize,
+    right_fixed: bool,
+    right_omitted: usize,
+) -> bool {
+    match (left_fixed, right_fixed) {
+        (true, false) => true,
+        (false, true) => false,
+        _ => left_omitted < right_omitted,
+    }
 }
 
 /// Retain declarations after semantic specificity, then apply non-genericity only as a tiebreaker.

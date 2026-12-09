@@ -22,7 +22,14 @@ pub(in crate::ir_emit) fn emit(
         debug_lines::enters_nested_copied_lambda_frame(emitter.ir, expression, value);
 
     // A value that cannot carry the operand stack (`msg = try {…} finally {}`) can't run with the
-    // holder on it. Spill it first, as shared-cell declaration does.
+    // holder on it. Spill it first, as shared-cell declaration does. An `ObjectRef` stores the
+    // reference without the variable-class coercion; peel that before the spill so the temporary
+    // keeps the operand's class.
+    let value = if ir_ty_to_jvm(&elem).is_reference() {
+        emitter.object_cell_stored_reference(value)
+    } else {
+        value
+    };
     if emitter.spills_operand_prefix(value) {
         let temps = emitter.spill_to_temps(&[value], code);
         emitter.emit_value(holder, code);

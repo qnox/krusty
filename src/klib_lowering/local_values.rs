@@ -33,6 +33,9 @@ pub(super) struct LocalValue {
     pub(super) index: u32,
     pub(super) ty: Ty,
     pub(super) mutable: bool,
+    /// A closure or local declaration nested in the body captures this `var`, so it lives in a
+    /// shared cell whose element the body and its captures read and write.
+    pub(super) shared: bool,
 }
 
 impl LocalValue {
@@ -96,6 +99,7 @@ impl LocalValues {
             index: self.next,
             ty,
             mutable: flags & IS_VAR != 0,
+            shared: false,
         })
     }
 
@@ -134,6 +138,7 @@ impl LocalValues {
             index: self.next,
             ty,
             mutable: false,
+            shared: false,
         })
     }
 
@@ -165,6 +170,7 @@ impl LocalValues {
             index: self.next,
             ty,
             mutable,
+            shared: false,
         };
         self.declare(symbol, value)?;
         Ok(value)

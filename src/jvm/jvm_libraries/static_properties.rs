@@ -222,28 +222,28 @@ impl JvmLibraries {
                     // here made a valid subclass read indistinguishable from a missing property.
                     && f.access & 0x0002 == 0
             }) {
+                let erased_ty = declared_desc_to_ty(&f.descriptor);
                 let metadata = self.metadata_property_for_field(cur, &f.name, &f.descriptor);
-                let ty = metadata
-                    .as_ref()
-                    .and_then(|property| declared_property_ty(property, None))
-                    .or_else(|| {
-                        f.signature
-                            .as_deref()
-                            .and_then(|signature| {
-                                parse_concrete_field_gsig(signature, &f.descriptor)
-                            })
-                            .map(|ty| self.semanticize_jvm_type(ty))
-                    })
-                    .unwrap_or_else(|| declared_desc_to_ty(&f.descriptor));
                 let ty = if ci.meta.is_present() {
-                    ty
+                    let semantic = f
+                        .signature
+                        .as_deref()
+                        .and_then(|signature| parse_concrete_field_gsig(signature, &f.descriptor))
+                        .map(|ty| self.semanticize_jvm_type(ty))
+                        .unwrap_or(erased_ty);
+                    metadata
+                        .as_ref()
+                        .and_then(|property| declared_property_ty(property, None))
+                        .unwrap_or(semantic)
                 } else {
-                    self.java_raw_occurrences(super::java_nullability::java_field_type(
-                        ty,
-                        f.access,
-                        f.nullability,
-                        &f.type_argument_nullability,
-                    ))
+                    self.java_field_declared_type(
+                        f.signature.as_deref().and_then(|signature| {
+                            parse_declared_concrete_field_gsig(signature, &f.descriptor)
+                        }),
+                        erased_ty,
+                        f,
+                        self.java_nullness_scope(&ci),
+                    )
                 };
                 let constant = f.const_value.as_ref().map(|value| LibraryConst {
                     ty,
@@ -406,6 +406,7 @@ impl JvmLibraries {
         let companion_storage =
             self.companion_declaring_field(field.owner, &field.name, &field.descriptor);
         let mut property = PropertyInfo {
+            stores_backing_field: false,
             return_value_status: None,
             name: field.name,
             kind: PropKind::TopLevel,
@@ -679,7 +680,9 @@ impl JvmLibraries {
             setter.context_count = context_count;
             Some(setter)
         });
+        let read_stability = self.module_read_stability(mp, owner, &getter);
         let mut property = PropertyInfo {
+            stores_backing_field: false,
             return_value_status: Some(mp.return_value_status),
             name: name.to_string(),
             kind: property_kind,
@@ -720,7 +723,7 @@ impl JvmLibraries {
             setter_declaration: None,
             source_member: None,
             producer: crate::libraries::PropertyProducer::KotlinAccessor,
-            read_stability: self.module_read_stability(mp, owner),
+            read_stability,
         };
         self.publish_kotlin_property_deprecation(Some(&mut property), mp);
         Some(property)
@@ -733,12 +736,23 @@ impl JvmLibraries {
         &self,
         mp: &super::metadata::MetaProp,
         owner: TypeName,
+        getter: &LibraryCallable,
     ) -> crate::libraries::PropertyReadStability {
+        let inside = mp.read_stability;
+        let outside = inside.across_modules(mp.is_value_class_component);
+        if self.cp.has_source_friend_scopes() {
+            self.scoped_property_stability.borrow_mut().insert(
+                (owner, getter.name.clone(), getter.descriptor.clone()),
+                PropertyStabilityByModule {
+                    within_module: inside,
+                    across_modules: outside,
+                },
+            );
+        }
         if self.cp.grants_internal_access(owner) {
-            mp.read_stability
+            inside
         } else {
-            mp.read_stability
-                .across_modules(mp.is_value_class_component)
+            outside
         }
     }
 }

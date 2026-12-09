@@ -27,8 +27,7 @@ impl BodyFirChecker<'_> {
         let call = match kind {
             FirExprKind::Call(call)
             | FirExprKind::ComparisonCall { call, .. }
-            | FirExprKind::ContainmentCall { call, .. }
-            | FirExprKind::ComparableRangeContainment { lower: call, .. } => call,
+            | FirExprKind::ContainmentCall { call, .. } => call,
             _ => return Ok(()),
         };
         super::inline_body_plan::finalize(&self.body, call).map_err(|_| {
@@ -490,7 +489,7 @@ impl BodyFirChecker<'_> {
                     && result_ty.get().is_reference())
                 .then_some(FirConversion {
                     origin,
-                    kind: FirConversionKind::SmartCast { to: result_ty },
+                    kind: super::arguments::checked_smart_cast(storage_ty, result_ty),
                 })
             });
         let Some(conversion) = conversion else {

@@ -35,6 +35,8 @@
 
 #[cfg(test)]
 mod constructor_prefix_tests;
+#[cfg(test)]
+mod inline_argument_tests;
 
 mod factory_adaptation;
 mod inline_scope;
@@ -102,6 +104,21 @@ struct ClassRole {
     sam: Option<Box<krusty::ir::IrSamTarget>>,
     /// A checked callable-reference adapter implements the SAM directly in explicit class mode.
     sam_reference: bool,
+    /// `-Xlambdas=class` is the strategy: a function type wider than `Function22` then still
+    /// extends `kotlin.jvm.internal.Lambda`, which `indy` leaves to a plain `Object` subclass.
+    class_lambdas: bool,
+}
+
+/// Whether a source lambda class extends `kotlin.jvm.internal.Lambda`. kotlinc's lambda for a
+/// function type wider than `Function22` (a `FunctionN`) extends `Object` instead, except under
+/// an explicit `-Xlambdas=class`; a SAM-converted lambda always extends `Object`.
+pub(crate) fn extends_kotlin_lambda(
+    has_source_origin: bool,
+    is_sam: bool,
+    arity: usize,
+    class_lambdas: bool,
+) -> bool {
+    has_source_origin && !is_sam && (class_lambdas || !krusty::jvm::names::uses_function_n(arity))
 }
 
 #[derive(Clone, Copy)]
@@ -205,6 +222,118 @@ fn type_requires_reification(ir: &IrFile, owner: FunId, function_type: Ty) -> bo
         .map(|parameter| parameter.semantic_name.clone())
         .collect::<Vec<_>>();
     krusty::types::ty_mentions_param(function_type, &reified)
+}
+
+/// Whether the lambda value `node` is a class written with kotlinc's reification marker. Once the
+/// lambda is realized, its node's type is its class, which keeps the answer.
+fn node_requires_reification(ir: &IrFile, owner: FunId, node: ExprId) -> bool {
+    let Some(function_type) = ir.logical_type(node) else {
+        return false;
+    };
+    type_requires_reification(ir, owner, function_type)
+        || function_type
+            .nominal_classifier()
+            .and_then(|class| ir.class_id_by_name(class))
+            .and_then(|class| ir.classes[class as usize].lambda.as_ref())
+            .is_some_and(|lambda| lambda.requires_reification)
+}
+
+/// Whether the body of `fid` builds a lambda class that requires reification, at any depth. kotlinc
+/// marks the class that constructs such a lambda in the same way: it is the class a call site
+/// regenerates, and its declaration must not be constructed unspecialized.
+fn builds_reifying_lambda(
+    ir: &IrFile,
+    owner: FunId,
+    fid: FunId,
+    seen: &mut krusty::fx_hash::HashSet<FunId>,
+) -> bool {
+    let Some(body) = ir.functions[fid as usize].body else {
+        return false;
+    };
+    if !seen.insert(fid) {
+        return false;
+    }
+    let mut pending = vec![body];
+    let mut visited = krusty::fx_hash::HashSet::default();
+    while let Some(expression) = pending.pop() {
+        if !visited.insert(expression) {
+            continue;
+        }
+        if let IrExpr::Lambda {
+            impl_fn,
+            captures,
+            inline_body,
+            ..
+        } = &ir.exprs[expression as usize]
+        {
+            // A lambda an inline call splices is no class, so its type marks nothing; the lambdas
+            // its body builds still do.
+            if (node_requires_reification(ir, owner, expression)
+                && !inline_call_argument(ir, expression))
+                || builds_reifying_lambda(ir, owner, *impl_fn, seen)
+            {
+                return true;
+            }
+            // An inline call's spliced lambda keeps a copy of its body, which is where the
+            // lambdas it builds are found once the call has consumed the implementation.
+            pending.extend(captures.iter().copied().chain(*inline_body));
+        } else {
+            if constructs_reifying_class(ir, expression) {
+                return true;
+            }
+            krusty::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
+        }
+    }
+    false
+}
+
+/// Whether `expression` constructs, or loads the instance of, a lambda class, a suspend lambda
+/// class included, that is already realized and requires reification.
+fn constructs_reifying_class(ir: &IrFile, expression: ExprId) -> bool {
+    let class = match &ir.exprs[expression as usize] {
+        IrExpr::New { internal, .. } => ir.class_id_by_name(*internal),
+        IrExpr::StaticInstance { ty, .. } => Some(*ty),
+        IrExpr::SingletonValue { classifier } => ir.class_id_by_name(*classifier),
+        IrExpr::ExternalStaticInstance { ty, .. } => ir.class_id_by_name(*ty),
+        _ => None,
+    };
+    // A suspend lambda class has no lambda payload: its mark is its membership in the reified
+    // declarations.
+    class.is_some_and(|class| {
+        ir.classes[class as usize]
+            .lambda
+            .as_ref()
+            .is_some_and(|lambda| lambda.requires_reification)
+            || ir.reified_anonymous_declarations.contains(&class)
+    })
+}
+
+/// Whether the class of the suspend lambda `fid`, written in an inline function, is constructed
+/// behind kotlinc's reification marker: its own function type, or a lambda its body builds, names
+/// one of the inline function's reified parameters.
+pub(super) fn suspend_site_requires_reification(ir: &IrFile, fid: FunId, site: &Site) -> bool {
+    // Only a file that declares a reified parameter has a class to mark.
+    if !ir.signatures.values().any(|signature| {
+        signature
+            .type_params
+            .iter()
+            .any(|parameter| parameter.reified)
+    }) {
+        return false;
+    }
+    let scopes = inline_scope::InlineScopes::new(ir);
+    let Some(scope) = scopes.inline_scope(ir, fid).filter(|scope| !scope.foreign) else {
+        krusty::trace_compiler!("suspend", "suspend lambda fid={fid}: no inline scope");
+        return false;
+    };
+    let own = type_requires_reification(ir, scope.owner, site.function_type);
+    let nested = builds_reifying_lambda(ir, scope.owner, fid, &mut Default::default());
+    krusty::trace_compiler!(
+        "suspend",
+        "suspend lambda fid={fid} owner={} own={own} nested={nested}",
+        scope.owner
+    );
+    own || nested
 }
 
 impl LambdaMethods {
@@ -345,11 +474,9 @@ fn site_in_roots(
     })
 }
 
-/// The values of `fid`'s lambda when every one is an argument an inline call splices: no code
-/// calls the lambda, each call places its body.
-pub(super) fn spliced_values(ir: &IrFile, fid: FunId) -> Option<Vec<ExprId>> {
-    let nodes = reachable_lambdas(ir, fid, true);
-    (!nodes.is_empty() && nodes.iter().all(|&node| inline_call_argument(ir, node))).then_some(nodes)
+/// Whether every reachable value is consumed by an inline call.
+pub(super) fn values_are_spliced(ir: &IrFile, nodes: &[ExprId]) -> bool {
+    !nodes.is_empty() && nodes.iter().all(|&node| inline_call_argument(ir, node))
 }
 
 /// The `Lambda` nodes building `fid`'s value that some emitted root still reaches. Earlier passes
@@ -403,18 +530,29 @@ fn reachable_lambda_index(
     every_emitted_root: bool,
 ) -> krusty::fx_hash::HashMap<FunId, Vec<ExprId>> {
     let mut index = krusty::fx_hash::HashMap::<FunId, Vec<ExprId>>::default();
-    for root in emitted_roots(ir, every_emitted_root) {
-        for node in krusty::ir::value_namespace_expressions(ir, root) {
-            if let IrExpr::Lambda { impl_fn, .. } = ir.exprs[node as usize] {
-                index.entry(impl_fn).or_default().push(node);
-            }
+    visit_emitted_values(ir, every_emitted_root, |node| {
+        if let IrExpr::Lambda { impl_fn, .. } = ir.exprs[node as usize] {
+            index.entry(impl_fn).or_default().push(node);
         }
-    }
+    });
     for nodes in index.values_mut() {
         nodes.sort_unstable();
         nodes.dedup();
     }
     index
+}
+
+/// Visit values reachable without entering a lambda's inline template namespace.
+pub(super) fn visit_emitted_values(
+    ir: &IrFile,
+    every_emitted_root: bool,
+    mut visit: impl FnMut(ExprId),
+) {
+    for root in emitted_roots(ir, every_emitted_root) {
+        krusty::ir::value_namespace_expressions(ir, root)
+            .into_iter()
+            .for_each(&mut visit);
+    }
 }
 
 /// The `Lambda` nodes building `fid`'s value inside the `inline_body` template of a lambda that
@@ -462,8 +600,9 @@ pub(super) fn emitted_roots(ir: &IrFile, every_emitted_root: bool) -> Vec<ExprId
     for (function, declaration) in ir.functions.iter().enumerate() {
         roots.extend(declaration.body);
         if let Some(defaults) = ir
-            .fn_params
-            .get(&(function as FunId))
+            .facts(function as FunId)
+            .params
+            .as_ref()
             .and_then(|parameters| parameters.defaults.as_ref())
         {
             roots.extend(defaults.iter().flatten().copied());
@@ -525,7 +664,8 @@ pub(crate) fn inline_default_owner(ir: &IrFile, fid: FunId) -> Option<FunId> {
 
 /// The function whose default argument `fid` implements, inline or not.
 fn default_argument_owner(ir: &IrFile, fid: FunId) -> Option<FunId> {
-    ir.fn_params.iter().find_map(|(function, info)| {
+    ir.function_facts.iter().find_map(|(function, facts)| {
+        let info = facts.params.as_ref()?;
         info.defaults
             .as_ref()
             .is_some_and(|defaults| {
@@ -534,7 +674,7 @@ fn default_argument_owner(ir: &IrFile, fid: FunId) -> Option<FunId> {
                     .flatten()
                     .any(|&expression| default_expression_lambda(ir, expression) == Some(fid))
             })
-            .then_some(*function)
+            .then_some(function)
     })
 }
 
@@ -549,32 +689,40 @@ fn default_expression_lambda(ir: &IrFile, expression: ExprId) -> Option<FunId> {
 /// Whether `node` is an argument of a call to an inline declaration, whose splice consumes the
 /// lambda's body in place of its value.
 fn inline_call_argument(ir: &IrFile, node: ExprId) -> bool {
-    ir.exprs.iter().enumerate().any(|(call, expression)| {
-        let call = ExprId::try_from(call).expect("IR expression index exceeds ExprId");
-        if let Some(operands) = ir.compiled_inline_operands(call) {
-            // A `noinline` literal of a call inlined from a compiled body is a value the body
-            // receives, so it keeps its class.
-            return operands
-                .arguments
+    let parameter_is_inline =
+        |call, parameter| crate::inline_parameters::is_inline_parameter(ir, call, parameter);
+    ir.compiled_inline_calls().any(|(call, _)| {
+        let takes_body = |parameter| parameter_is_inline(call, parameter) == Some(true);
+        match ir.exprs.get(call as usize) {
+            Some(IrExpr::Call { args, .. }) => args
                 .iter()
                 .enumerate()
-                .any(|(parameter, &argument)| {
-                    argument == node
-                        && crate::inline_parameters::is_inline_parameter(ir, call, parameter)
-                            == Some(true)
-                });
+                .any(|(parameter, &argument)| argument == node && takes_body(parameter)),
+            Some(IrExpr::MethodCall { args, .. }) => {
+                let mut found = false;
+                for (parameter, &argument) in args.iter().enumerate() {
+                    let argument = argument
+                        .expect("a call inlined from a compiled body supplies every argument");
+                    found |= argument == node && takes_body(parameter);
+                }
+                found
+            }
+            _ => false,
         }
-        let IrExpr::Call { args, .. } = expression else {
-            return false;
-        };
-        // So is one of a classpath call whose published modifiers mark it `noinline`.
-        (ir.inline_call_sites.contains(&call) || ir.module_inline_calls.contains(&call))
-            && args.iter().enumerate().any(|(parameter, &argument)| {
-                argument == node
-                    && crate::inline_parameters::is_inline_parameter(ir, call, parameter)
-                        != Some(false)
+    }) || ir
+        .inline_call_sites
+        .iter()
+        .chain(&ir.module_inline_calls)
+        .copied()
+        .filter(|&call| ir.compiled_inline_call(call).is_none())
+        .any(|call| {
+            let Some(IrExpr::Call { args, .. }) = ir.exprs.get(call as usize) else {
+                return false;
+            };
+            args.iter().enumerate().any(|(parameter, &argument)| {
+                argument == node && parameter_is_inline(call, parameter) != Some(false)
             })
-    })
+        })
 }
 
 /// A captured value's field.
@@ -583,6 +731,27 @@ struct Capture {
     ty: Ty,
     /// The exact runtime holder identity when this field stores a shared mutable cell.
     shared_holder: Option<TypeName>,
+}
+
+/// Give each class a fused fun interface conversion realized the reference it reflects as its
+/// `FunctionAdapter` delegate, found by the implementation that class's method is.
+pub(super) fn attach_function_delegates(
+    ir: &mut IrFile,
+    delegates: super::function_references::FunInterfaceDelegates,
+) {
+    for (implementation, identity) in delegates {
+        let class = ir
+            .classes
+            .iter_mut()
+            .find_map(|class| {
+                class
+                    .lambda
+                    .as_mut()
+                    .filter(|lambda| lambda.invoke == implementation)
+            })
+            .expect("a fused fun interface conversion is realized as a lambda class");
+        class.function_delegate = Some(Box::new(identity));
+    }
 }
 
 /// Realize every lambda whose function type needs a class, including `FunctionN`'s packed bridge
@@ -597,6 +766,7 @@ pub(super) fn realize(
     delegates: &super::local_delegate_closures::Requirements,
     current_source: krusty::ir::IrModuleSource,
     modes: crate::ir_emit::LambdaModes,
+    fun_interface_delegates: super::function_references::FunInterfaceDelegates,
 ) -> Result<LambdaMethods, ()> {
     // Under `indy` a lambda is a class only where the runtime factory cannot build it; under
     // `class` every Kotlin function lambda is one, extending `kotlin.jvm.internal.Lambda`.
@@ -609,7 +779,8 @@ pub(super) fn realize(
         .iter()
         .filter_map(|expression| match expression {
             IrExpr::Lambda { impl_fn, sam, .. }
-                if sam.as_deref().is_none_or(factory_adaptation::sam_candidate) =>
+                if sam.as_deref().is_none_or(factory_adaptation::sam_candidate)
+                    || fun_interface_delegates.contains_key(impl_fn) =>
             {
                 Some(*impl_fn)
             }
@@ -647,8 +818,12 @@ pub(super) fn realize(
         // lambda origin: widening their root inventory would reclassify their already-selected ABI.
         // Runtime-reified copies keep the wide inventory too even if a preceding transform moved
         // their origin record.
-        let every_emitted_root =
-            ir.lambda_origins.contains_key(&fid) || runtime_reified || inline_anonymous;
+        // A fused fun interface conversion is new class realization of its own, which every
+        // initializer's reference reaches.
+        let every_emitted_root = ir.lambda_origins.contains_key(&fid)
+            || runtime_reified
+            || inline_anonymous
+            || fun_interface_delegates.contains_key(&fid);
         let values = reachable.reachable(ir, fid, every_emitted_root);
         let sam = values
             .first()
@@ -669,22 +844,28 @@ pub(super) fn realize(
                         .get_or_insert_with(|| crate::reified_operations::ReifiedBodies::new(ir))
                         .executes_in(ir, body)
                 });
-            let sam_reference = modes.sam_conversions == crate::ir_emit::LambdaMode::Class
-                && !target.function_adapter
+            let sam_reference = (modes.sam_conversions == crate::ir_emit::LambdaMode::Class
+                || fun_interface_delegates.contains_key(&fid))
+                && (!target.function_adapter || fun_interface_delegates.contains_key(&fid))
                 && !target.wraps_function_value
                 && ir.lambda_class_provenance(fid)
                     == Some(krusty::ir::type_reflection::LambdaClassProvenance::SynthesizedAdapter);
             // A SAM conversion is a class exactly where `LambdaMetafactory` cannot adapt the
             // lambda to the interface method. Lambdas an inline function or a delegate owns keep
             // their own realization.
+            // A fused conversion in an inline function is that function's class, which its
+            // inlined copies share.
+            let fused_in_inline = inline_scoped && fun_interface_delegates.contains_key(&fid);
             if !reified_class
                 && (delegate_source.is_some()
                     || inline_default.is_some()
-                    || inline_scoped
+                    || (inline_scoped && !fused_in_inline)
                     || runtime_reified
                     || inline_anonymous
                     || (!ir.lambda_origins.contains_key(&fid) && !sam_reference)
                     || (modes.sam_conversions == crate::ir_emit::LambdaMode::Indy
+                        && !target.suspend
+                        && !fun_interface_delegates.contains_key(&fid)
                         && !factory_adaptation::sam_conflict(ir, classifiers, &target)))
             {
                 continue;
@@ -695,7 +876,8 @@ pub(super) fn realize(
                 ret: target.result,
                 context_count: target.context_count as usize,
                 has_receiver: target.has_receiver,
-                suspend: false,
+                suspend: target.suspend,
+                annotations: Vec::new(),
             };
             let lambda_origin = if modes.sam_conversions == crate::ir_emit::LambdaMode::Class {
                 ir.lambda_origins.get(&fid).cloned()
@@ -707,7 +889,7 @@ pub(super) fn realize(
                 fid,
                 every_emitted_root,
                 inline_scope
-                    .filter(|_| reified_class)
+                    .filter(|_| reified_class || fused_in_inline)
                     .map(|scope| scope.node),
                 reified_class,
                 None,
@@ -725,7 +907,7 @@ pub(super) fn realize(
                         lambda_origin,
                         sam_reference,
                         sam: Some(target),
-                        scope: inline_scope.filter(|_| reified_class),
+                        scope: inline_scope.filter(|_| reified_class || fused_in_inline),
                         ..ClassRole::default()
                     },
                 ),
@@ -895,6 +1077,7 @@ pub(super) fn realize(
                         lambda_origin: kotlin_lambda,
                         sam: None,
                         sam_reference: false,
+                        class_lambdas,
                     },
                 );
             }
@@ -908,6 +1091,7 @@ pub(super) fn realize(
         }
     }
     enclose_in_lambda_classes(ir, &kotlin_lambda_sites);
+    attach_function_delegates(ir, fun_interface_delegates);
     Ok(methods)
 }
 
@@ -998,6 +1182,19 @@ fn implementation_result(ir: &IrFile, fid: FunId, signature: &krusty::types::FnS
         .unwrap_or(signature.ret)
 }
 
+/// The result an inline template's lambda declares in terms of the template's type parameter, for a
+/// call-site copy of that lambda. kotlinc regenerates the copy from the template class, so the
+/// method keeps the template's erased result while the generic `Signature` names the substituted
+/// one.
+pub(crate) fn template_result(ir: &IrFile, fid: FunId) -> Option<Ty> {
+    let source = specialization_source(ir, fid);
+    if source == fid {
+        return None;
+    }
+    let declared = ir.functions[source as usize].ret;
+    declared.mentions_ty_param().then_some(declared)
+}
+
 /// Whether the class's `FunctionN` supertype is written raw, without the generic `Signature`.
 /// kotlinc's `IrTypeMapper.writeGenericType` skips the generics when
 /// `hasNothingInNonContravariantPosition(supertype)` holds (`KotlinTypeMapper.kt`): an argument
@@ -1031,7 +1228,7 @@ fn is_primitive(ty: Ty) -> bool {
 /// body never assigns one.
 fn captures(ir: &IrFile, fid: FunId, body: ExprId, site: &Site) -> Option<Vec<Capture>> {
     let function = &ir.functions[fid as usize];
-    let parameter_info = ir.fn_params.get(&fid)?;
+    let parameter_info = ir.facts(fid).params.as_ref()?;
     let identities = &parameter_info.identities;
     let own_from = site.captures.len();
     if ir.lambda_own_params_from.get(&fid).copied() != Some(own_from as u32)
@@ -1135,15 +1332,17 @@ fn realize_class(
     // method's). A value class stays its carrier, which the bridge boxes. kotlinc types it by the
     // body's INFERRED result, which a `Nothing`/`Nothing?` body pins to `Void` even when the
     // selected function type's return is wider.
-    let result = match implementation_result(ir, fid, signature) {
-        inferred if matches!(inferred.non_null(), Ty::Nothing | Ty::Null) => {
+    let template_result = template_result(ir, fid);
+    let result = match (template_result, implementation_result(ir, fid, signature)) {
+        (Some(template), _) => template,
+        (None, inferred) if matches!(inferred.non_null(), Ty::Nothing | Ty::Null) => {
             if inferred.admits_null() {
                 Ty::nullable(Ty::Nothing)
             } else {
                 Ty::Nothing
             }
         }
-        _ => match signature.ret {
+        (None, _) => match signature.ret {
             ret if sam.as_deref().is_some_and(|target| {
                 std::iter::once(target.declared_result)
                     .chain(target.overridden_results.iter().copied())
@@ -1193,6 +1392,7 @@ fn realize_class(
                 value,
                 result,
             ));
+            ir.copy_position(expression, boxed);
             ir.exprs[expression as usize] = IrExpr::Return(Some(boxed));
         }
     }
@@ -1200,7 +1400,7 @@ fn realize_class(
         .as_deref()
         .map_or_else(|| "invoke".to_string(), |target| target.method.clone());
     become_invoke(ir, fid, class, captures.len(), result, method);
-    if site.function_type.mentions_ty_param() {
+    if site.function_type.mentions_ty_param() || template_result.is_some() {
         // The class captures the enclosing declaration's type parameters; its specialized
         // `invoke` does not redeclare them, but its method Signature still names those exact
         // identities.
@@ -1275,7 +1475,7 @@ fn construct(ir: &mut IrFile, site: &Site, constructor: Option<Vec<Ty>>, fresh_i
         let singleton = captures.is_empty() && !fresh_instance;
         let sam_type = sam
             .as_deref()
-            .filter(|target| singleton && !target.nullable)
+            .filter(|target| !target.nullable)
             .map(|target| Ty::obj_name(target.classifier));
         let instance = if singleton {
             IrExpr::ExternalStaticInstance {
@@ -1330,21 +1530,35 @@ fn declare_class(
         lambda_origin,
         sam,
         sam_reference,
+        class_lambdas,
     } = role;
     let mut class = krusty::ir::IrClass::synthetic(site.class);
-    class.superclass = krusty::types::type_name(if lambda_origin.is_some() && sam.is_none() {
-        "kotlin/jvm/internal/Lambda"
-    } else {
-        "java/lang/Object"
-    });
+    class.superclass = krusty::types::type_name(
+        if extends_kotlin_lambda(
+            lambda_origin.is_some(),
+            sam.is_some(),
+            signature.params.len(),
+            class_lambdas,
+        ) {
+            "kotlin/jvm/internal/Lambda"
+        } else {
+            "java/lang/Object"
+        },
+    );
     // The value is built by the inline function's `$default` stub, so that stub is the
     // enclosing method. A lambda nested in another lambda of an inline function is enclosed by that
-    // lambda's `invoke`. A lambda the source names directly keeps its recorded scope.
+    // lambda's `invoke`. A lambda the source names directly keeps its recorded scope; a copy an
+    // expansion wrote directly into an inline function is enclosed by that function.
     class.enclosure = inline_default
         .and_then(|context| context.direct_owner.or(context.parent_lambda))
         .or(inline_scope.and_then(|scope| scope.parent_lambda))
         .map(krusty::ir::IrEnclosure::Function)
-        .or_else(|| ir.callable_reference_enclosures.get(&site.node).copied());
+        .or_else(|| ir.callable_reference_enclosures.get(&site.node).copied())
+        .or_else(|| {
+            inline_scope
+                .filter(|scope| scope.direct)
+                .map(|scope| krusty::ir::IrEnclosure::Function(scope.owner))
+        });
     match &sam {
         Some(target) => class.interfaces.push_name(target.classifier),
         None => class
@@ -1405,8 +1619,10 @@ fn declare_class(
     let public_inline = inline_owner.is_some();
     let public_inline_abi = !ir.specialized_functions.contains_key(&fid)
         && inline_owner.is_some_and(|owner| !ir.method_visibility(owner).is_private());
-    let requires_reification =
-        inline_owner.is_some_and(|owner| type_requires_reification(ir, owner, site.function_type));
+    let requires_reification = inline_owner.is_some_and(|owner| {
+        type_requires_reification(ir, owner, site.function_type)
+            || builds_reifying_lambda(ir, owner, fid, &mut Default::default())
+    });
     let extension_receiver_label = ir
         .lambda_origins
         .get(&fid)
@@ -1443,8 +1659,9 @@ fn declare_class(
             })
             .collect(),
         captured_receivers: ir
-            .fn_params
-            .get(&fid)
+            .facts(fid)
+            .params
+            .as_ref()
             .expect("a realized lambda's captures were read from its parameter record")
             .captured_receivers
             .clone(),
@@ -1454,6 +1671,7 @@ fn declare_class(
         lambda_origin,
         sam,
         sam_reference,
+        function_delegate: None,
     });
     ir.add_generated_class(class)
 }
@@ -1484,9 +1702,13 @@ pub(super) fn rename_specialized_lambda_classes(
         .collect::<Vec<_>>();
     let mut all_names = krusty::fx_hash::HashMap::default();
     for (function, from) in pending {
-        let name =
-            crate::ir_emit::lambda_class_names::specialized_name(ir, function, facade, modes)
-                .expect("a specialized reified lambda retains complete caller provenance");
+        let name = crate::ir_emit::lambda_class_names::specialized_name(
+            ir,
+            function,
+            facade,
+            crate::ir_emit::LambdaClassLookup::Lowering(modes),
+        )
+        .expect("a specialized reified lambda retains complete caller provenance");
         let names = krusty::fx_hash::HashMap::from_iter([(from, krusty::types::type_name(&name))]);
         ir.remap_classifier_identities(&names);
         all_names.extend(names);
@@ -1521,7 +1743,7 @@ fn become_invoke(
     method: String,
 ) {
     let internal = ir.classes[class as usize].fq_name;
-    if let Some(parameters) = ir.fn_params.get_mut(&fid) {
+    if let Some(parameters) = ir.facts_mut(fid).params.as_mut() {
         parameters.identities.drain(..captured);
     }
     for owner in &mut ir.classes {
@@ -1550,7 +1772,7 @@ fn become_invoke(
     ir.lambda_origins.remove(&fid);
     ir.shared_capture_parameters
         .retain(|&(function, _), _| function != fid);
-    ir.fn_debug_locals.insert(fid);
+    ir.facts_mut(fid).debug_locals = true;
     // kotlinc writes no nullability annotations on a lambda class's members.
     ir.jvm_nullability_unannotated_methods.insert(fid);
     ir.classes[class as usize].methods.push(fid);
@@ -1634,6 +1856,7 @@ mod method_domain_tests {
             lambda_origin: None,
             sam: None,
             sam_reference: false,
+            function_delegate: None,
         });
         closure.methods = vec![3, 4];
         ir.classes.push(closure);

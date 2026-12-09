@@ -29,6 +29,7 @@ mod target_intrinsics;
 #[cfg(test)]
 mod tests;
 
+use crate::language_version::LanguageVersion;
 use crate::metadata::semantic::KotlinPackage;
 use crate::symbol_source::{SymbolNamespace, SymbolSource};
 use crate::types::TypeName;
@@ -46,7 +47,9 @@ pub use declaration_signatures::KlibLibraryError;
 pub use serialized_references::{
     KlibReferenceBinding, KlibReferenceBindings, KlibReferenceDispatch, KlibReferenceOrigin,
 };
-pub(crate) use target_intrinsics::{is_runtime_entry_ir, wasm_import};
+pub(crate) use target_intrinsics::{
+    is_runtime_entry_ir, runtime_entry_symbol, runtime_export_symbol, wasm_import,
+};
 pub use target_intrinsics::{KlibIntrinsicCallable, KlibIntrinsicFacts};
 
 /// Declarations of a set of KLIB libraries, published as one symbol source.
@@ -63,9 +66,36 @@ pub struct KlibLibraries {
     body_snapshot: Option<crate::libraries::DependencyBodySnapshot>,
     identities: external_identities::ExternalIdentities,
     lookups: lookup::SymbolLookups,
+    /// `-api-version` for this compilation. It withholds `@SinceKotlin` properties newer than
+    /// this level. The signed inventory stays shared; each compilation's identities carry the level
+    /// its own lookups publish against.
+    api_version: LanguageVersion,
 }
 
 impl KlibLibraries {
+    /// The identity the inventory holds for the declaration the program links `linked` to: the
+    /// declaration of the same signature in the library the checker bound it to, which is the one
+    /// class the inventory keeps for the name.
+    pub(crate) fn bound_dependency(
+        &self,
+        linked: &crate::libraries::KlibDependencyCallable,
+    ) -> crate::libraries::KlibDependencyCallable {
+        if self.inventory.declares_dependency(linked) {
+            return linked.clone();
+        }
+        self.bodies
+            .module_names()
+            .map(|module| crate::libraries::KlibDependencyCallable {
+                module: module.to_owned(),
+                declaration: linked.declaration.clone(),
+            })
+            .find(|bound| {
+                self.inventory.declares_dependency(bound)
+                    && self.bodies.linked(bound.clone()) == *linked
+            })
+            .unwrap_or_else(|| linked.clone())
+    }
+
     /// Build the provider from decoded package fragments, each paired with its package's exact
     /// segments. Fragments of one package, from one library or several, are merged. Every
     /// declaration is signed here; a declaration that cannot be signed rejects the whole set.
@@ -110,9 +140,22 @@ impl KlibLibraries {
             inline_bodies: std::rc::Rc::clone(&self.inline_bodies),
             references: std::rc::Rc::clone(&self.references),
             body_snapshot: self.body_snapshot.clone(),
-            identities: external_identities::ExternalIdentities::default(),
+            identities: {
+                let mut identities = external_identities::ExternalIdentities::default();
+                identities.set_api_version(self.api_version);
+                identities
+            },
             lookups: lookup::SymbolLookups::default(),
+            api_version: self.api_version,
         }
+    }
+
+    /// Select which `@SinceKotlin` properties this compilation may call.
+    pub fn with_api_version(mut self, api_version: LanguageVersion) -> Self {
+        self.api_version = api_version;
+        self.identities.set_api_version(api_version);
+        self.lookups = lookup::SymbolLookups::default();
+        self
     }
 
     fn over(inventory: std::rc::Rc<inventory::PackageInventory>) -> Self {
@@ -145,6 +188,7 @@ impl KlibLibraries {
             body_snapshot,
             identities: external_identities::ExternalIdentities::default(),
             lookups: lookup::SymbolLookups::default(),
+            api_version: LanguageVersion::default(),
         };
         libraries.references = std::rc::Rc::new(KlibReferenceBindings::freeze(&libraries));
         libraries
@@ -219,7 +263,13 @@ impl SymbolSource for KlibLibraries {
         &self,
         classifier: crate::types::TypeName,
     ) -> Option<crate::libraries::KlibBodyClassContract> {
-        self.inventory.class_body_contract(classifier)
+        let mut contract = self.inventory.class_body_contract(classifier)?;
+        // The checker bound the class its module sees; the program's link decides which
+        // library's declaration of it every body reads.
+        contract.module = self
+            .bodies
+            .linked_class_module(&contract.module, &contract.signature);
+        Some(contract)
     }
 
     fn external_callable(
@@ -227,18 +277,15 @@ impl SymbolSource for KlibLibraries {
         identity: crate::fir::ExternalCallableId,
     ) -> Option<crate::libraries::ExternalCallableRealization> {
         let mut realization = self.identities.realization(identity)?;
-        // The checker bound the declaration it sees; the program's link decides which library's
-        // declaration of that signature the call reaches.
-        realization.dependency_callable = realization
-            .dependency_callable
-            .map(|identity| self.bodies.linked(identity));
-        if let Some((owner, class)) = realization
-            .dependency_callable
-            .as_ref()
-            .and_then(|identity| self.inventory.dependency_declaring_class(identity))
-        {
+        let Some(bound) = realization.dependency_callable.as_ref() else {
+            return Some(realization);
+        };
+        let linked = self.bodies.linked(bound.clone());
+        // The class and its callable signatures link independently. The selected callable's
+        // header must be authenticated against the class that serializes it.
+        if let Some((owner, class)) = self.inventory.dependency_declaring_class(bound) {
             realization.klib_body_class_contract = Some(crate::libraries::KlibBodyClassContract {
-                module: class.module.clone()?,
+                module: linked.module.clone(),
                 signature: class.signature.clone(),
                 classifier: owner,
                 parameters: class.type_parameters.klib_body_parameters(),
@@ -250,16 +297,24 @@ impl SymbolSource for KlibLibraries {
                 primary_constructor: class.primary_constructor.clone(),
             });
         }
+        realization.dependency_callable = Some(linked);
         Some(realization)
     }
 
     fn external_callable_by_dependency(
         &self,
-        identity: &crate::libraries::KlibDependencyCallable,
+        linked: &crate::libraries::KlibDependencyCallable,
     ) -> Option<(
         crate::fir::ExternalCallableId,
         crate::libraries::ExternalCallableRealization,
     )> {
+        let bound = self.bound_dependency(linked);
+        // A file-private intrinsic is published under the public identity its metadata declares.
+        let identity = self
+            .inventory
+            .intrinsic_facts()
+            .file_private_public_identity(&bound)
+            .unwrap_or(&bound);
         // A serialized identity names one declaration: a function, a property accessor or a
         // constructor.
         let external =
@@ -310,12 +365,12 @@ impl SymbolSource for KlibLibraries {
                     .filter_map(|(_, member)| member.external_identity)
                     .find(|&external| {
                         self.external_callable(external).is_some_and(|realization| {
-                            realization.dependency_callable.as_ref() == Some(identity)
+                            realization.dependency_callable.as_ref() == Some(linked)
                         })
                     })?
             };
         let realization = self.external_callable(external)?;
-        (realization.dependency_callable.as_ref() == Some(identity))
+        (realization.dependency_callable.as_ref() == Some(linked))
             .then_some((external, realization))
     }
 

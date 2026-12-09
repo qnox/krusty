@@ -2,7 +2,7 @@
 
 /// Bit-packed boolean flags for an [`IrField`], collapsing `has_default`/`is_final`/`is_private`/
 /// `is_lateinit` into one byte. Read through the `IrField` accessors of the same names; built with the
-/// `with_*` chain. One flag bit remains.
+/// `with_*` chain. Every flag bit is in use.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct IrfFlags(u8);
 
@@ -18,6 +18,9 @@ impl IrfFlags {
     pub(super) const PROPERTY_DELEGATE: u8 = 1 << 5;
     /// An integer field every access reads and writes atomically. Set for a Native atomicfu value.
     pub(super) const IS_ATOMIC: u8 = 1 << 6;
+    /// An interface delegation's `$$delegate_N`: kotlinc keeps it a per-instance field set by the
+    /// constructor, even on a named object whose property fields are static.
+    pub(super) const INTERFACE_DELEGATE: u8 = 1 << 7;
 
     #[inline]
     const fn with(mut self, mask: u8, on: bool) -> Self {
@@ -61,6 +64,10 @@ impl IrfFlags {
     pub const fn with_is_atomic(self, on: bool) -> Self {
         self.with(Self::IS_ATOMIC, on)
     }
+    #[inline]
+    pub const fn with_interface_delegate(self, on: bool) -> Self {
+        self.with(Self::INTERFACE_DELEGATE, on)
+    }
 }
 
 impl super::IrField {
@@ -92,6 +99,16 @@ impl super::IrField {
     #[inline]
     pub fn with_is_atomic(mut self, on: bool) -> Self {
         self.flags = self.flags.with_is_atomic(on);
+        self
+    }
+    /// See [`IrfFlags::INTERFACE_DELEGATE`].
+    #[inline]
+    pub fn is_interface_delegate(&self) -> bool {
+        self.flags.has(IrfFlags::INTERFACE_DELEGATE)
+    }
+    #[inline]
+    pub fn with_interface_delegate(mut self, on: bool) -> Self {
+        self.flags = self.flags.with_interface_delegate(on);
         self
     }
 }

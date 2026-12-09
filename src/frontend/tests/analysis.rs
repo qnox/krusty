@@ -73,6 +73,7 @@ impl ExistingLibrary {
                     "marker".to_string(),
                     Callables::Properties(PropertySet {
                         overloads: vec![PropertyInfo {
+                            stores_backing_field: false,
                             return_value_status: None,
                             name: "marker".to_string(),
                             kind: PropKind::Member,
@@ -179,6 +180,7 @@ impl ExistingLibrary {
                 declaration_name: None,
                 is_kotlin: true,
                 is_data: false,
+                is_full_value: false,
                 access: crate::libraries::ClassifierAccess::Public,
                 source_file: None,
                 stable_declaration: None,
@@ -261,6 +263,7 @@ impl crate::symbol_source::SymbolSource for ExistingLibrary {
             return std::rc::Rc::new(ResolvedSymbols {
                 callables: Callables::Properties(PropertySet {
                     overloads: vec![PropertyInfo {
+                        stores_backing_field: false,
                         return_value_status: None,
                         name: name.to_string(),
                         kind: PropKind::TopLevel,
@@ -360,6 +363,7 @@ impl crate::symbol_source::SymbolSource for ExistingLibrary {
             return_policy: Default::default(),
         });
         std::rc::Rc::new(ResolvedSymbols {
+            companion_extensions: crate::libraries::Callables::None,
             builtin_classifier: false,
             classifier_declaration: classifier
                 .as_ref()
@@ -390,6 +394,7 @@ impl ExistingLibrary {
         (internal.matches("fixture/CollisionEnum") && name == "ANY").then(|| {
             let ty = Ty::obj_name(internal);
             crate::libraries::PropertyInfo {
+                stores_backing_field: false,
                 return_value_status: None,
                 name: name.to_string(),
                 kind: crate::libraries::PropKind::TopLevel,
@@ -483,8 +488,8 @@ fn standalone_analysis_preserves_parse_and_signature_failure_results() {
             .collect::<Vec<_>>(),
         [
             "expected extension function name",
-            "syntax error: Expecting '('.",
-            "syntax error: Expecting ')'.",
+            "Syntax error: Expecting '('.",
+            "Syntax error: Expecting ')'.",
         ]
     );
     assert!(symbols.is_none());

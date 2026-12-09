@@ -8,7 +8,14 @@ pub(super) enum LocalEntryPlacement {
     Plain,
     FrameMarker(u64),
     FrameBeforeMarker(u64),
-    FrameLocal(u64),
+    FrameLocal(u64, FrameLocalRole),
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum FrameLocalRole {
+    Body,
+    DestructuredParameterComponent,
+    Operand,
 }
 
 /// Exclusive end of a recorded local range. An open-ended range runs through the method.
@@ -51,7 +58,7 @@ impl CodeBuilder {
         {
             let inline_frame = matches!(
                 placement,
-                LocalEntryPlacement::FrameLocal(_) | LocalEntryPlacement::FrameMarker(_)
+                LocalEntryPlacement::FrameLocal(..) | LocalEntryPlacement::FrameMarker(_)
             );
             let Some(length) = entry.1 else {
                 continue;
@@ -67,6 +74,26 @@ impl CodeBuilder {
         frame: u64,
         entry: (u16, Option<u16>, u16, String, String),
     ) {
+        self.add_frame_local(frame, FrameLocalRole::Body, entry);
+    }
+
+    pub fn add_inline_frame_parameter_component(
+        &mut self,
+        frame: u64,
+        entry: (u16, Option<u16>, u16, String, String),
+    ) {
+        self.add_frame_local(frame, FrameLocalRole::DestructuredParameterComponent, entry);
+    }
+
+    pub fn add_inline_frame_operand(
+        &mut self,
+        frame: u64,
+        entry: (u16, Option<u16>, u16, String, String),
+    ) {
+        self.add_frame_local(frame, FrameLocalRole::Operand, entry);
+    }
+
+    fn add_frame_local(&mut self, frame: u64, role: FrameLocalRole, entry: LocalEntry) {
         let position = self
             .local_entry_placements
             .iter()
@@ -82,7 +109,37 @@ impl CodeBuilder {
             .unwrap_or(self.local_entries.len());
         self.local_entries.insert(position, entry);
         self.local_entry_placements
-            .insert(position, LocalEntryPlacement::FrameLocal(frame));
+            .insert(position, LocalEntryPlacement::FrameLocal(frame, role));
+    }
+
+    /// Reorder the rows of a lambda with destructured parameters, preserving every other row.
+    pub fn order_destructured_lambda_locals(&mut self, frame: u64) {
+        let rank = |placement: LocalEntryPlacement| match placement {
+            LocalEntryPlacement::FrameLocal(owner, role) if owner == frame => Some(match role {
+                FrameLocalRole::Body => 0,
+                FrameLocalRole::DestructuredParameterComponent => 2,
+                FrameLocalRole::Operand => 3,
+            }),
+            LocalEntryPlacement::FrameMarker(owner) if owner == frame => Some(1),
+            _ => None,
+        };
+        let mut positions = Vec::new();
+        let mut rows = Vec::new();
+        for (index, &placement) in self.local_entry_placements.iter().enumerate() {
+            if let Some(rank) = rank(placement) {
+                positions.push(index);
+                rows.push((
+                    rank,
+                    placement,
+                    std::mem::take(&mut self.local_entries[index]),
+                ));
+            }
+        }
+        rows.sort_by_key(|row| row.0);
+        for (index, (_, placement, entry)) in positions.into_iter().zip(rows) {
+            self.local_entry_placements[index] = placement;
+            self.local_entries[index] = entry;
+        }
     }
 
     /// Record an inline frame marker.
@@ -102,7 +159,7 @@ impl CodeBuilder {
         let marker_end = range_end(entry.0, entry.1);
         let position = if precede_recorded_locals {
             let first_local = self.local_entry_placements.iter().position(|placement| {
-                matches!(placement, LocalEntryPlacement::FrameLocal(owner) if *owner == frame)
+                matches!(placement, LocalEntryPlacement::FrameLocal(owner, _) if *owner == frame)
             });
             first_local.unwrap_or_else(|| {
                 self.local_entry_placements
@@ -136,7 +193,7 @@ impl CodeBuilder {
             .iter()
             .zip(self.local_entry_placements.iter())
             .position(|(recorded, placement)| {
-                matches!(placement, LocalEntryPlacement::FrameLocal(owner) if *owner == frame)
+                matches!(placement, LocalEntryPlacement::FrameLocal(owner, _) if *owner == frame)
                     && stays_with_marker(range_end(recorded.0, recorded.1))
             });
         let search_end = first_following.unwrap_or(self.local_entries.len());
@@ -145,7 +202,7 @@ impl CodeBuilder {
             .zip(self.local_entry_placements[..search_end].iter())
             .rposition(|(recorded, placement)| match placement {
                 LocalEntryPlacement::FrameBeforeMarker(owner) if *owner == frame => true,
-                LocalEntryPlacement::FrameLocal(owner) if *owner == frame => {
+                LocalEntryPlacement::FrameLocal(owner, _) if *owner == frame => {
                     !stays_with_marker(range_end(recorded.0, recorded.1))
                 }
                 _ => false,
@@ -278,6 +335,19 @@ impl ClassWriter {
     /// so without this reservation a parameter whose class appears NOWHERE else in the class file
     /// (the serialization constructor's marker) lands ahead of the local names instead of behind
     /// them.
+    /// Declare a method's `LocalVariableTable` rows ahead of its emission, for a method whose table
+    /// is attached after the method is added: `add_method_sig` interns them where kotlinc's
+    /// `visitLocalVariable` does, before the frame classes.
+    pub fn expect_method_locals(
+        &mut self,
+        name: &str,
+        descriptor: &str,
+        locals: Vec<super::LocalRow>,
+    ) {
+        self.expected_method_locals
+            .insert((name.to_string(), descriptor.to_string()), locals);
+    }
+
     pub fn reserve_method_lvt(&mut self, locals: &[(String, String, u16)]) {
         for (name, descriptor, _) in locals {
             self.cp.utf8(name);

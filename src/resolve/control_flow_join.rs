@@ -117,6 +117,16 @@ impl Checker<'_> {
             if block.declared_here(&name, Ns::Value) || ty == Ty::Error || ty.mentions_pending() {
                 continue;
             }
+            // A nested frame may record the declared type after a join that lost a proof.
+            // That type is wider than an enclosing smart cast. Publishing it would erase a
+            // cast the nested block never assigned; a real write already removed the cast
+            // from the enclosing frame, so this guard does not keep a stale one.
+            if parent
+                .local_narrowing(&name)
+                .is_some_and(|enclosing| !self.receiver_is_assignable(ty, enclosing))
+            {
+                continue;
+            }
             parent.record_local_flow_fact(&name, ty);
         }
     }
@@ -222,13 +232,19 @@ impl Checker<'_> {
                     local.name,
                 );
                 scope.record_local_flow_fact(&local.name, ty);
-            } else if entry_ty != local.declared {
-                crate::trace_compiler!(
-                    "smartcast",
-                    "join local {} dropped entry {entry_ty:?}; edges disagree",
-                    local.name,
-                );
-                self.record_local_read_fact(scope, &local.name, None);
+            } else if entry_ty != local.declared
+                && entry_ty != Ty::Error
+                && !entry_ty.mentions_pending()
+                && scope
+                    .local_narrowing(&local.name)
+                    .is_none_or(|surviving| !self.receiver_is_assignable(surviving, entry_ty))
+            {
+                // The edges do not share the entry proof, and the joined flow no longer
+                // carries it. A smart-cast binding still has that proof, so this frame
+                // records the declared type and later reads lose the cast. Clearing the
+                // ancestor chain as well erased a cast that a nested `if` never wrote:
+                // `restore_common_flow` already dropped a fact an edge assigned away.
+                scope.record_local_flow_fact(&local.name, local.declared);
             }
             // A denotable primary view can equal the declaration while another incomparable
             // common facet is still new information. Publish the complete intersection even when

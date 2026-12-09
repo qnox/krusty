@@ -554,6 +554,24 @@ impl ProductionSignatureSemantics<'_> {
             .map_err(|_| Self::failure())
     }
 
+    /// The nested classifier `Outer.spelling` selects through the ordinary nested-classifier lookup.
+    pub(super) fn selected_nested_classifier(
+        &self,
+        scope: crate::fir::SignatureScope,
+        receiver: Ty,
+        spelling: &str,
+    ) -> Result<crate::types::TypeName, crate::fir::DiagnosticId> {
+        self.with_resolver(scope, |resolver| {
+            match resolver.nested_classifier(receiver, spelling) {
+                crate::symbol_resolver::CandidateSelection::Selected(classifier) => {
+                    Some(classifier)
+                }
+                crate::symbol_resolver::CandidateSelection::Ambiguous
+                | crate::symbol_resolver::CandidateSelection::None => None,
+            }
+        })
+    }
+
     /// `C.name` naming `classifier`'s own associated property.
     pub(super) fn select_qualified_associated_property(
         &self,

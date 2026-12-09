@@ -32,6 +32,7 @@ mod laid_out_classes;
 mod linker;
 mod prebuilt;
 mod runtime;
+mod runtime_quirks;
 mod symbols;
 
 #[cfg(feature = "test-support")]
@@ -47,6 +48,14 @@ pub use linker::{
     ImportLibrary, ProgramLinkError,
 };
 pub use prebuilt::{prebuilt_available, runtime_objects};
+#[cfg(feature = "test-support")]
+pub use runtime_quirks::library_quirks;
+
+/// Whether the Native compiler implements a requested `-Xbinary` setting.
+pub fn supports_binary_option(name: &str, value: &str) -> bool {
+    // Native lowering always checks the generic boundaries of calls through erased bridges.
+    matches!((name, value), ("genericSafeCasts", "true"))
+}
 
 /// The C compiler the build script built the embedded runtime with (`KRUSTY_RUNTIME_CC`, else
 /// clang), for tests that compile against the runtime's headers.

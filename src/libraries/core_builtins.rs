@@ -110,6 +110,7 @@ pub(crate) fn add_core_builtin_declarations(classifier: &mut LibraryType, owner:
         getter.compiler_intrinsic = Some(intrinsic);
         getter.semantic_role = role;
         let property = PropertyInfo {
+            stores_backing_field: false,
             return_value_status: None,
             name: name.to_string(),
             kind: PropKind::Member,
@@ -377,6 +378,7 @@ impl EmptySymbolSource {
             classifier_declaration: Some(ClassifierDeclaration::Ordinary(internal)),
             classifier: Some(std::sync::Arc::new(classifier)),
             callables,
+            companion_extensions: crate::libraries::Callables::None,
             importable_declaration: false,
         })
     }
@@ -579,6 +581,7 @@ impl EmptySymbolSource {
                     "",
                 );
                 let mut property = PropertyInfo {
+                    stores_backing_field: false,
                     return_value_status: None,
                     name: name.to_string(),
                     kind: PropKind::Extension,
@@ -714,6 +717,7 @@ impl EmptySymbolSource {
             "()Ljava/lang/Object;",
         );
         let mut property = PropertyInfo {
+            stores_backing_field: false,
             return_value_status: None,
             name: name.to_string(),
             kind: PropKind::TopLevel,

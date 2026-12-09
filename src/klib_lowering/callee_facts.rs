@@ -288,7 +288,6 @@ impl<'a> KlibCalleeFacts<'a> {
         self.class_type_oracle
     }
 
-    #[cfg(test)]
     pub(crate) fn with_type_oracle(
         mut self,
         oracle: &'a dyn crate::assignable::TypeOracle,
@@ -348,14 +347,6 @@ impl<'a> KlibCalleeFacts<'a> {
         bound: crate::types::Ty,
     ) -> bool {
         super::type_evidence::satisfies(self.class_type_oracle, parameters, argument, bound)
-    }
-
-    pub(super) fn classifier_parameter_bounds(
-        &self,
-        owner: crate::types::TypeName,
-        index: usize,
-    ) -> Vec<crate::types::Ty> {
-        super::type_evidence::classifier_parameter_bounds(self.class_type_oracle, owner, index)
     }
 
     pub(super) fn same_type(&self, left: crate::types::Ty, right: crate::types::Ty) -> bool {
@@ -444,6 +435,40 @@ impl<'a> KlibCalleeFacts<'a> {
             bodies,
             self,
         )
+    }
+
+    /// The edges of the statements every caller of the constructor `identity` of a class the
+    /// target lays out runs after its delegation within the class.
+    pub(crate) fn target_class_constructor_callees(
+        &self,
+        identity: &KlibDependencyCallable,
+        bodies: &crate::klib_libraries::KlibDeclarationBodies,
+    ) -> Result<Option<Vec<KlibDependencyCallable>>, super::decline::KlibBodyDeclineReason> {
+        super::class_initialization::target_class_delegation_callees(
+            self.initialized_class_member(identity)?,
+            bodies,
+            self,
+        )
+    }
+
+    /// Declines, as the body unit's linker does, when a local class delegates to the constructor
+    /// `identity` of a class the target lays out whose callers run its own statements.
+    pub(crate) fn check_superclass_delegation(
+        &self,
+        identity: &KlibDependencyCallable,
+        bodies: &crate::klib_libraries::KlibDeclarationBodies,
+    ) -> Result<(), super::decline::KlibBodyDeclineReason> {
+        let Some(selected) = self.selected_constructor(identity)? else {
+            return Ok(());
+        };
+        let represents = |classifier| self.target_represents(classifier);
+        super::class_initialization::linked_constructor_expansion(
+            selected,
+            bodies,
+            super::class_initialization::ConstructorExpansionTarget::dependency_unit(&represents),
+            super::body_lowering::ConstructorRole::Delegation,
+        )
+        .map(|_| ())
     }
 
     /// The library objects the initialization of the class `identity` constructs reads as values.
@@ -684,6 +709,41 @@ impl<'a> KlibCalleeFacts<'a> {
         Ok(Some(operation))
     }
 
+    /// Authenticate a declaration the target recognizes by its exact declared signature and
+    /// implements without lowering its serialized body.
+    pub(crate) fn target_callable(
+        &self,
+        identity: &KlibDependencyCallable,
+        bodies: &crate::klib_libraries::KlibDeclarationBodies,
+        supports: &dyn Fn(crate::libraries::DependencyCallableSignature<'_>) -> bool,
+    ) -> Result<bool, super::decline::KlibBodyDeclineReason> {
+        use super::decline::KlibBodyDeclineReason;
+        use super::function_lowering::{selected_function_header, HeaderPurpose};
+        let selected = match self.get(identity) {
+            Some(KlibCalleeFact::Ambiguous) => {
+                return Err(KlibBodyDeclineReason::SignatureMismatch(
+                    "conflicting provider contracts for a target declaration".to_owned(),
+                ));
+            }
+            Some(KlibCalleeFact::Selected(callables)) => callables[0],
+            None => return Ok(false),
+        };
+        if !selected.declared_signature().is_some_and(supports) {
+            return Ok(false);
+        }
+        let (arena, declaration) = bodies
+            .function(identity)
+            .ok_or(KlibBodyDeclineReason::Unjoined)?;
+        selected_function_header(
+            selected,
+            HeaderPurpose::External,
+            arena,
+            declaration,
+            Some(bodies),
+        )?;
+        Ok(true)
+    }
+
     pub(crate) fn with_declaration(&self, declaration: KlibBodyCallable<'a>) -> Self {
         let mut facts = self.clone();
         facts.add_declaration(declaration);
@@ -759,6 +819,29 @@ impl<'a> KlibCalleeFacts<'a> {
         }))
     }
 
+    /// The range operator `identity` is, on a target that does not lay out the range class: body
+    /// lowering calls the declaration to build the range, and records the call as the range
+    /// construction it is, as checked FIR lowers a source `start..end` on that target.
+    pub(crate) fn called_range_construction(
+        &self,
+        identity: &KlibDependencyCallable,
+        bodies: &crate::klib_libraries::KlibDeclarationBodies,
+    ) -> Result<Option<crate::fir::FirRangeOperation>, super::decline::KlibBodyDeclineReason> {
+        Ok(self
+            .primitive(identity, bodies)?
+            .and_then(|primitive| match primitive.operation {
+                super::primitive_calls::CommonPrimitive::RangeConstruction(operation)
+                    if !primitive
+                        .ret
+                        .kotlin_class_internal()
+                        .is_some_and(|class| self.target_represents(class)) =>
+                {
+                    Some(operation)
+                }
+                _ => None,
+            }))
+    }
+
     /// The continuation intrinsic `identity` is, which body lowering realizes as the suspension
     /// point it stands for: no declaration of it is emitted or called.
     pub(crate) fn continuation_intrinsic(
@@ -777,6 +860,34 @@ impl<'a> KlibCalleeFacts<'a> {
         }
     }
 
+    /// The `suspendCoroutineUninterceptedOrReturn` call shape `identity` is, authenticated against
+    /// its serialized declaration; `None` for any other declaration.
+    pub(super) fn unintercepted_suspension(
+        &self,
+        identity: &KlibDependencyCallable,
+        bodies: &crate::klib_libraries::KlibDeclarationBodies,
+    ) -> Result<
+        Option<super::body_lowering::UninterceptedSuspensionCall>,
+        super::decline::KlibBodyDeclineReason,
+    > {
+        // Two selected declarations prove no intrinsic; the call's own linking reports them.
+        let Some(KlibCalleeFact::Selected(callables)) = self.get(identity) else {
+            return Ok(None);
+        };
+        let selected = callables[0];
+        if super::continuation_intrinsics::unintercepted_suspension(selected).is_none() {
+            return Ok(None);
+        }
+        let (arena, declaration) = bodies
+            .function(identity)
+            .ok_or(super::decline::KlibBodyDeclineReason::Unjoined)?;
+        super::continuation_intrinsics::authenticate_unintercepted_suspension(
+            selected,
+            arena,
+            declaration,
+        )
+    }
+
     /// The continuation interception `identity` is, which body lowering expands to the coroutine
     /// class's own interception: no declaration of it is emitted or called.
     pub(crate) fn intercepted_continuation(
@@ -793,24 +904,6 @@ impl<'a> KlibCalleeFacts<'a> {
             }
             Some(KlibCalleeFact::Ambiguous) | None => Ok(None),
         }
-    }
-
-    /// The range construction `identity` performs, whatever the target lays out. A membership in
-    /// a range literal compares against its bounds, as kotlinc folds it, so it builds no range.
-    pub(crate) fn range_literal_bounds(
-        &self,
-        identity: &KlibDependencyCallable,
-        bodies: &crate::klib_libraries::KlibDeclarationBodies,
-    ) -> Result<
-        Option<super::primitive_calls::CommonPrimitiveCall>,
-        super::decline::KlibBodyDeclineReason,
-    > {
-        Ok(self.primitive(identity, bodies)?.filter(|primitive| {
-            matches!(
-                primitive.operation,
-                super::primitive_calls::CommonPrimitive::RangeConstruction(_)
-            )
-        }))
     }
 
     fn primitive(

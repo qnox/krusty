@@ -101,6 +101,7 @@ pub(super) fn add_cached_descriptor(
         source_order: u32::MAX,
         property_delegate: false,
         deferred: false,
+        phase: crate::ir::IrStaticPhases::default(),
     });
     index
 }
@@ -345,6 +346,7 @@ pub(super) fn declare_deserialization_constructor(
             // Generated: its debug identity is `generated_debug`, not a source line.
             lines: crate::ir::IrSecondaryCtorLines::default(),
             annotations: DeclarationAnnotations::default(),
+            parameter_annotations: Vec::new(),
             source_order: u32::MAX,
             prefix_params: Vec::new(),
             vararg_index: None,

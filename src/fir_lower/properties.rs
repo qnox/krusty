@@ -87,7 +87,7 @@ pub(super) fn set_accessor_parameter_identities(
         let source_name = index
             .declaration_name(property)
             .ok_or(FirFileLoweringFailure::MissingCallable(property))?;
-        ir.fn_source_names.insert(function, source_name.to_owned());
+        ir.facts_mut(function).source_name = Some(source_name.to_owned());
         let receiver_position = property_header.context_parameter_count as usize;
         if receiver_position > identities.len() {
             return Err(FirFileLoweringFailure::MissingProperty(property));
@@ -106,8 +106,7 @@ pub(super) fn set_accessor_parameter_identities(
     if ir.functions[function as usize].params.len() != identities.len() {
         return Err(FirFileLoweringFailure::MissingProperty(property));
     }
-    ir.fn_params
-        .insert(function, crate::ir::FnParamInfo::identities(identities));
+    ir.facts_mut(function).params = Some(crate::ir::FnParamInfo::identities(identities));
     Ok(())
 }
 
@@ -634,7 +633,7 @@ fn materialize_member_extension_property(
     );
     let type_params = declaration_type_parameters(index, property.declaration);
     for function in std::iter::once(getter).chain(setter) {
-        ir.fn_source_order.insert(function, source_order);
+        ir.facts_mut(function).source_order = Some(source_order);
         ir.fresh_method_decls.push(function);
         if property.flags.has(DeclarationFlags::OPEN)
             || property.flags.has(DeclarationFlags::ABSTRACT)
@@ -667,6 +666,7 @@ fn materialize_member_extension_property(
         .or_default()
         .push(crate::ir::MemberExtProp {
             name: property.name.clone(),
+            declaration_span: property.declaration_source.map(|source| source.declaration),
             diagnostic_span: property.diagnostic_span,
             getter_diagnostic_span: property.getter_diagnostic_span,
             setter_diagnostic_span: property.setter_diagnostic_span,
@@ -705,6 +705,8 @@ fn materialize_member_extension_property(
             receiver,
             ty: property.ty,
             context_parameters,
+            dispatched: member_property_modifiers(property.flags, interface)
+                .dispatches(ir.classes[class_id as usize].is_value, property.visibility),
         },
     );
     Ok(())
@@ -766,8 +768,7 @@ fn materialize_top_level_property(
             init,
             is_var: property.flags.has(DeclarationFlags::MUTABLE),
             is_const: property.flags.has(DeclarationFlags::CONST),
-            is_lateinit: companion_block_owner.is_none()
-                && property.flags.has(DeclarationFlags::LATEINIT),
+            is_lateinit: property.flags.has(DeclarationFlags::LATEINIT),
             owner: companion_block_owner.map(|class| ir.classes[class as usize].fq_name_id()),
             visibility: property.visibility,
             erased_declared_ty: None,
@@ -777,6 +778,7 @@ fn materialize_top_level_property(
             source_order,
             property_delegate: false,
             deferred: false,
+            phase: crate::ir::IrStaticPhases::default(),
         });
         if companion_block_owner.is_some() {
             ir.companion_blocks.mark_storage(storage_index);
@@ -804,7 +806,7 @@ fn materialize_top_level_property(
             )
         });
         for accessor in getter.into_iter().chain(setter) {
-            ir.fn_source_order.insert(accessor, source_order);
+            ir.facts_mut(accessor).source_order = Some(source_order);
         }
         if let Some(getter) = getter {
             set_accessor_parameter_identities(index, property.declaration, false, getter, ir)?;
@@ -904,7 +906,7 @@ fn materialize_top_level_property(
         });
     }
     for accessor in std::iter::once(getter).chain(setter) {
-        ir.fn_source_order.insert(accessor, source_order);
+        ir.facts_mut(accessor).source_order = Some(source_order);
     }
     set_accessor_parameter_identities(index, declaration, false, getter, ir)?;
     if let Some(setter) = setter {
@@ -1011,6 +1013,7 @@ pub(super) fn record_companion_block_property(
         .record_property(crate::ir::IrCompanionBlockProperty {
             class,
             name: property.name.clone(),
+            declaration_span: property.declaration_source.map(|source| source.declaration),
             diagnostic_span: property.diagnostic_span,
             getter_diagnostic_span: property.getter_diagnostic_span,
             setter_diagnostic_span: property.setter_diagnostic_span,
@@ -1190,6 +1193,7 @@ fn materialize_member_property(
             source_order,
             property_delegate: false,
             deferred: false,
+            phase: crate::ir::IrStaticPhases::default(),
         });
         ir.declared_class_statics
             .entry(owner)
@@ -1338,6 +1342,7 @@ fn materialize_member_property(
                 name: property.name.clone(),
                 ty: storage_ty,
                 constructor_store_line: 0,
+                source_order: Some(property.source_order),
                 type_param: field_type_parameter,
                 default: None,
                 flags: IrfFlags::default()
@@ -1391,6 +1396,42 @@ fn materialize_member_property(
         ir.classes[class_id as usize].methods.push(function);
         function
     });
+    // A virtual read is typed as the property. An explicit backing field may be narrower
+    // (`override val x: Int? field = 0` stores an `Int`), and a field getter that answers with
+    // that carrier returns the zero a fresh object already holds where a reference is required.
+    let storage_differs = property
+        .storage_ty
+        .is_some_and(|storage| storage != property.ty);
+    let dispatches =
+        member_property_modifiers(property.flags, class_flags.has(DeclarationFlags::INTERFACE))
+            .dispatches(ir.classes[class_id as usize].is_value, property.visibility);
+    if let Some(field) = backing_field.filter(|_| getter.is_none() && storage_differs && dispatches)
+    {
+        let receiver = ir.add_expr(IrExpr::GetValue(0));
+        let read = ir.add_expr(IrExpr::GetField {
+            receiver,
+            class: class_id,
+            index: field,
+        });
+        let value = ir.add_expr(IrExpr::type_op(
+            crate::ir::IrTypeOp::ImplicitCoercion,
+            read,
+            property.ty,
+        ));
+        let function = add_accessor_function(
+            ir,
+            AccessorFunctionInput::getter(
+                crate::names::property_getter_name(&property.name),
+                context_parameters.clone(),
+                property.ty,
+                value,
+                AccessorResult::AsDeclared,
+            )
+            .with_dispatch_receiver(owner),
+        );
+        ir.classes[class_id as usize].methods.push(function);
+        getter = Some(function);
+    }
     // An abstract property has no FIR body and no backing field, but its accessor declarations are
     // still part of the class ABI. Publish those methods explicitly in common IR so every backend
     // sees the same checked declaration shape; a backend must not infer them from a property name.
@@ -1478,7 +1519,7 @@ fn materialize_member_property(
     // position is the property's position. Publish that stable order on every concrete accessor so
     // targets can interleave properties and functions without consulting syntax or names.
     for function in getter.iter().chain(setter.iter()) {
-        ir.fn_source_order.insert(*function, source_order);
+        ir.facts_mut(*function).source_order = Some(source_order);
     }
     record_accessor_visibilities(
         index,
@@ -1507,6 +1548,9 @@ fn materialize_member_property(
         attach_accessor_type_parameters(ir, function, &type_params);
     }
     let property_index = ir.classes[class_id as usize].properties.len() as u32;
+    let dispatched =
+        member_property_modifiers(property.flags, class_flags.has(DeclarationFlags::INTERFACE))
+            .dispatches(ir.classes[class_id as usize].is_value, property.visibility);
     ir.classes[class_id as usize].properties.push(IrProperty {
         origin: if property.flags.has(DeclarationFlags::CAPTURE_STORAGE) {
             crate::ir::IrPropertyOrigin::CaptureStorage
@@ -1514,6 +1558,7 @@ fn materialize_member_property(
             crate::ir::IrPropertyOrigin::Declaration
         },
         name: property.name.clone(),
+        declaration_span: property.declaration_source.map(|source| source.declaration),
         diagnostic_span: property.diagnostic_span,
         getter_diagnostic_span: property.getter_diagnostic_span,
         setter_diagnostic_span: property.setter_diagnostic_span,
@@ -1534,6 +1579,7 @@ fn materialize_member_property(
         backing_field,
         is_var: property.flags.has(DeclarationFlags::MUTABLE),
         is_open: property.flags.has(DeclarationFlags::OPEN),
+        dispatched,
         modifiers: member_property_modifiers(
             property.flags,
             class_flags.has(DeclarationFlags::INTERFACE),
@@ -1714,23 +1760,20 @@ pub(super) fn add_accessor_function(ir: &mut IrFile, input: AccessorFunctionInpu
         dispatch_receiver,
         param_checks: vec![None; parameter_count],
     });
-    ir.fn_source_names.insert(function, name);
-    ir.fn_params.insert(
-        function,
-        crate::ir::FnParamInfo::identities(
-            (0..parameter_count)
-                .map(|ordinal| {
-                    crate::ir::IrParameterIdentity::generated(
-                        crate::ir::IrGeneratedParameterRole::AccessorValue {
-                            ordinal: u32::try_from(ordinal)
-                                .expect("too many generated accessor parameters"),
-                        },
-                        None,
-                    )
-                })
-                .collect(),
-        ),
-    );
+    ir.facts_mut(function).source_name = Some(name);
+    ir.facts_mut(function).params = Some(crate::ir::FnParamInfo::identities(
+        (0..parameter_count)
+            .map(|ordinal| {
+                crate::ir::IrParameterIdentity::generated(
+                    crate::ir::IrGeneratedParameterRole::AccessorValue {
+                        ordinal: u32::try_from(ordinal)
+                            .expect("too many generated accessor parameters"),
+                    },
+                    None,
+                )
+            })
+            .collect(),
+    ));
     function
 }
 
@@ -1751,23 +1794,20 @@ fn add_abstract_accessor_function(
         dispatch_receiver: Some(owner),
         param_checks: vec![None; parameter_count],
     });
-    ir.fn_source_names.insert(function, name);
-    ir.fn_params.insert(
-        function,
-        crate::ir::FnParamInfo::identities(
-            (0..parameter_count)
-                .map(|ordinal| {
-                    crate::ir::IrParameterIdentity::generated(
-                        crate::ir::IrGeneratedParameterRole::AccessorValue {
-                            ordinal: u32::try_from(ordinal)
-                                .expect("too many generated accessor parameters"),
-                        },
-                        None,
-                    )
-                })
-                .collect(),
-        ),
-    );
+    ir.facts_mut(function).source_name = Some(name);
+    ir.facts_mut(function).params = Some(crate::ir::FnParamInfo::identities(
+        (0..parameter_count)
+            .map(|ordinal| {
+                crate::ir::IrParameterIdentity::generated(
+                    crate::ir::IrGeneratedParameterRole::AccessorValue {
+                        ordinal: u32::try_from(ordinal)
+                            .expect("too many generated accessor parameters"),
+                    },
+                    None,
+                )
+            })
+            .collect(),
+    ));
     function
 }
 
@@ -1776,27 +1816,7 @@ pub(super) fn member_property_modifiers(
     flags: crate::fir::DeclarationFlags,
     in_interface: bool,
 ) -> crate::ir::IrPropertyModifiers {
-    use crate::ir::IrPropertyModality;
-    let delegated = flags.has(DeclarationFlags::DELEGATED);
-    let declared_getter = flags.has(DeclarationFlags::CUSTOM_GETTER) || delegated;
-    let modality = if flags.has(DeclarationFlags::ABSTRACT) || (in_interface && !declared_getter) {
-        IrPropertyModality::Abstract
-    } else if flags.has(DeclarationFlags::OPEN) || in_interface {
-        IrPropertyModality::Open
-    } else {
-        IrPropertyModality::Final
-    };
-    crate::ir::IrPropertyModifiers {
-        modality,
-        declared_getter,
-        declared_setter: flags.has(DeclarationFlags::SETTER_HAS_BODY)
-            || (delegated && flags.has(DeclarationFlags::MUTABLE)),
-        delegated,
-        lateinit: flags.has(DeclarationFlags::LATEINIT),
-        member_kind: crate::ir::IrMemberKind::Declaration,
-        getter_inline: false,
-        setter_inline: false,
-    }
+    crate::ir::IrPropertyModifiers::from_declaration_flags(flags, in_interface)
 }
 
 /// The setter declaration source wrote for `declaration`, if any.

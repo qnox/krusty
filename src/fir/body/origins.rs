@@ -31,6 +31,11 @@ pub enum SyntheticOriginKind {
     /// kotlinc reaches private declarations from such a body through accessors wherever the body
     /// runs, so the origin outlives every copy of the node.
     CrossinlineLiteralBody,
+    /// An inline call's binding of a parameter to a plain local argument that nothing writes
+    /// during the call. Reading the binding or the local is the same value, so a backend may give
+    /// the binding the local's own storage. The parameter's declared type is the binding's
+    /// recorded inline declaration type. The origin outlives every copy of the node.
+    InlineLocalOperand,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

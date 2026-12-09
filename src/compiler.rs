@@ -7,12 +7,14 @@ mod capture_storage;
 mod checked_body_observer;
 mod declaration_metadata;
 mod dependency_body_emission;
+mod dependency_inline_serialization;
 mod dependency_inline_templates;
 mod diagnostic_recovery;
 mod emission_session;
 mod local_visibility;
 mod lowering_failure;
 mod metadata_handoff;
+mod module_transform;
 #[cfg(test)]
 mod streaming_tests;
 mod target_emission;
@@ -27,6 +29,7 @@ pub(crate) use checked_body_observer::{
 };
 use diagnostic_recovery::recover_pass_two_diagnostics;
 pub use emission_session::{EmissionSession, EmittedDependencyModule};
+pub use module_transform::{CheckedModuleTransform, ModuleFile};
 
 /// Consume the production source-set analysis and require its finalized streaming Pass-1 product
 /// before any backend lowering starts.
@@ -71,6 +74,20 @@ pub fn emit_analyzed_with_origins_to<B: Backend>(
     diags: &mut DiagSink,
     sink: &mut dyn FnMut(ArtifactOrigin, Artifact),
 ) {
+    emit_analyzed_transforming(analysis, stems, backend, None, diags, sink);
+}
+
+/// [`emit_analyzed_with_origins_to`] with `transform`, when there is one, run once over every
+/// checked file of the module before any of it is lowered for the target, as kotlinc runs an IR
+/// plugin. Without one, each file is lowered as it is checked.
+pub fn emit_analyzed_transforming<B: Backend>(
+    analysis: impl Into<StreamingSourceSetAnalysis>,
+    stems: &[String],
+    backend: &B,
+    transform: Option<&mut dyn CheckedModuleTransform>,
+    diags: &mut DiagSink,
+    sink: &mut dyn FnMut(ArtifactOrigin, Artifact),
+) {
     let analysis = analysis.into();
     let module_name = analysis.session().module_name().to_owned();
     let mut state = B::State::default();
@@ -86,13 +103,20 @@ pub fn emit_analyzed_with_origins_to<B: Backend>(
         &mut target,
         diags,
         PassTwoHooks {
+            writes_dependency_klib_ir: false,
+            retains_module: transform.is_some(),
             before_target: &mut |_, _| {},
             checked_bodies: &mut NoObserver,
             artifacts: &mut *sink,
         },
     );
-    if let Some(module) = checked.filter(|_| !diags.has_errors()) {
-        target_emission::emit_program(vec![module], &mut target, diags, sink);
+    if let Some(mut module) = checked.filter(|_| !diags.has_errors()) {
+        if let Some(transform) = transform {
+            module.transform(transform, diags);
+        }
+        if !diags.has_errors() {
+            target_emission::emit_program(vec![module], &mut target, diags, sink);
+        }
     }
     if !diags.has_errors() {
         backend.check_module(&state, diags);
@@ -115,12 +139,17 @@ struct TargetEmission<'a, B: Backend> {
 /// Only the successful complete-source path below creates this handoff value. Header-only or
 /// manually unfinished IR cannot enter the storage-retirement handoff API.
 struct CompletedSourceIr {
+    checked_parameters: crate::fx_hash::HashMap<Span, crate::types::Ty>,
     local_storage_owners: crate::fx_hash::HashSet<crate::ir::ClassId>,
     ir: crate::ir::IrFile,
 }
 
 /// What a caller of [`emit_analyzed_into`] sees of Pass 2.
 struct PassTwoHooks<'a> {
+    writes_dependency_klib_ir: bool,
+    /// Keep every checked file for the whole-module transform instead of lowering each as it is
+    /// checked, whether or not the target emits dependency support.
+    retains_module: bool,
     /// Observes each immutable checked file and may attach dependency-export facts before target
     /// representation consumes it.
     before_target: &'a mut dyn FnMut(&mut CheckedIrFile<'_>, &mut DiagSink),
@@ -143,6 +172,8 @@ fn emit_analyzed_into<B: Backend>(
 ) -> Option<target_emission::CheckedModule> {
     let backend = emission.backend;
     let PassTwoHooks {
+        writes_dependency_klib_ir,
+        retains_module,
         before_target,
         checked_bodies,
         artifacts,
@@ -201,10 +232,31 @@ fn emit_analyzed_into<B: Backend>(
         return None;
     }
     let (mut index, mut inline_bodies, mut default_arguments, mut source_map) = module.into_parts();
+    let common_expect_aliases = index
+        .source_fragments()
+        .actual_declarations()
+        .filter_map(|actual| index.type_alias_header(actual).map(|alias| alias.identity))
+        .collect();
+    let source_annotation_defaults = (target == crate::compilation_target::CompilationTarget::Jvm)
+        .then(|| {
+            backend_handoff::SourceAnnotationDefaults::collect(
+                &index,
+                &mut default_arguments,
+                &mut inline_bodies,
+                source_map.origins(),
+                |id| {
+                    reparse_sources
+                        .get(id.raw() as usize)
+                        .map(|source| source.text())
+                },
+            )
+        });
     let dispatched_classes = backend.dispatched_dependency_classes();
     let backend_module_facts = match crate::backend::BackendModuleFacts::from_resolved_index(&index)
     {
-        Ok(facts) if backend.numbers_slots() => facts.with_classes(&index),
+        Ok(facts) if backend.numbers_slots() => facts.with_classes(&index, &|classifier| {
+            backend.represents_dependency_classifier(classifier)
+        }),
         Ok(facts) => facts,
         Err(error) => {
             diags.error(
@@ -234,6 +286,16 @@ fn emit_analyzed_into<B: Backend>(
         source_map: &source_map,
         sources: &observed_sources,
     });
+    let dependency_platform = symbols.shared_semantic_platform();
+    let dependency_plugins = symbols.native_plugins().host(&module_name);
+    let prepare_dependency_bodies = |file: &crate::ir::IrFile, roots: &[crate::ir::ExprId]| {
+        dependency_inline_serialization::for_roots(
+            file,
+            roots,
+            dependency_platform.as_ref(),
+            &dependency_plugins,
+        )
+    };
     let mut retained = target_emission::RetainedFiles::default();
     for (raw_source, source) in reparse_sources.iter().enumerate() {
         // Java declaration headers participated in Pass 1 through the platform provider. Java
@@ -263,7 +325,15 @@ fn emit_analyzed_into<B: Backend>(
         // The same per-source features the parser projected onto the file's language policy.
         let features = reparse_sources.features().for_source(source.text());
         ir.recursive_type_of = features.has("JvmSupportRecursiveTypeOf");
+        ir.wraps_tail_call_continuations = features.has("WrapContinuationForTailCallFunctions");
+        // `CompanionBlocks` is a feature of its own only from the release that split it from
+        // `CompanionBlocksAndExtensions`; kotlinc-native's order follows the feature, not the
+        // combined one an older release has.
+        ir.companion_blocks_enabled =
+            features.table().get("CompanionBlocks").is_some() && features.has("CompanionBlocks");
         ir.reference = features.reference();
+        ir.source_language = features.language_version();
+        ir.record_body_constant_folding(target);
         ir.source_debug =
             crate::ir::SourceDebug::from_map(&source_map, source_id, &source_line_counts);
         let mut sink = match crate::fir_lower::CommonIrBodySink::new(&index, source_id, &mut ir) {
@@ -286,6 +356,8 @@ fn emit_analyzed_into<B: Backend>(
         if backend.same_module_inlining() == crate::ir::SameModuleInlining::ExpandInIr {
             if let Some(templates) = dependency_inline_templates::KlibInlineTemplates::of(
                 symbols.shared_semantic_platform(),
+                symbols.native_plugins().host(&module_name),
+                backend.expands_dependency_inline_calls(),
             ) {
                 sink.provide_dependency_templates(std::rc::Rc::new(templates));
             } else {
@@ -321,6 +393,8 @@ fn emit_analyzed_into<B: Backend>(
         }
         let mut source_failed = false;
         let mut source_rejected = false;
+        let mut checked_parameters = default_arguments.checked_parameters.take(source_id);
+        checked_parameters.extend(inline_bodies.checked_parameters.take(source_id));
         source.visit_declaration_units(reparse_sources.features(), diags, |active_file, diags| {
             if source_failed {
                 return;
@@ -380,6 +454,7 @@ fn emit_analyzed_into<B: Backend>(
                         session: &mut body_session,
                         sink: &mut sink,
                         observer: &mut *checked_bodies,
+                        checked_parameters: &mut checked_parameters,
                         diags,
                     },
                 ) {
@@ -472,6 +547,7 @@ fn emit_analyzed_into<B: Backend>(
             CompletedSourceIr {
                 local_storage_owners: capture_storage::source_owners(&ir, &index, source_id),
                 ir,
+                checked_parameters,
             },
             source_id,
             &backend_module_facts,
@@ -481,15 +557,29 @@ fn emit_analyzed_into<B: Backend>(
                 text: source.text(),
                 stems,
                 origins: source_map.origins(),
+                source_annotation_defaults: source_annotation_defaults.as_ref(),
+                common_expect_aliases: source.is_common().then_some(&common_expect_aliases),
                 common_ir_coroutines: common_ir_preparation.is_some(),
                 dispatched_classes: &dispatched_classes,
                 appends_char_sequences_by_index: backend.appends_char_sequences_by_index(),
+                klib_first_stage_inlining: features
+                    .has("IrIntraModuleInlinerBeforeKlibSerialization"),
             },
             diags,
         ) else {
             continue;
         };
+        let writes_target_klib_ir = backend.writes_klib_ir();
+        if file.klib_first_stage_inlining
+            && features.has("IrCrossModuleInlinerBeforeKlibSerialization")
+            && (writes_target_klib_ir || writes_dependency_klib_ir)
+        {
+            file.klib_dependency_inline_bodies = Some(&prepare_dependency_bodies);
+        }
         before_target(&mut file, diags);
+        if !writes_target_klib_ir {
+            file.klib_dependency_inline_bodies = None;
+        }
         if diags.has_errors() {
             continue;
         }
@@ -508,7 +598,7 @@ fn emit_analyzed_into<B: Backend>(
         }
         // A target emitting library bodies emits each file once the whole program is checked, so
         // its dependency support closes over every file's uses.
-        if backend.emits_dependency_support() {
+        if backend.emits_dependency_support() || retains_module {
             retained.retain(raw_source, file);
         } else {
             target_emission::emit_file(raw_source, file, emission, diags, artifacts);
@@ -518,7 +608,7 @@ fn emit_analyzed_into<B: Backend>(
         default_arguments.is_empty(),
         "Pass 2 must consume every checked signature default"
     );
-    backend.emits_dependency_support().then(|| {
+    (backend.emits_dependency_support() || retains_module).then(|| {
         retained.into_module(
             &module_name,
             stems,
@@ -592,6 +682,8 @@ pub(crate) fn lower_analyzed_observing(
         },
         diags,
         PassTwoHooks {
+            writes_dependency_klib_ir: false,
+            retains_module: false,
             before_target: &mut |_, _| {},
             checked_bodies: observer,
             artifacts: &mut |_, _| {
@@ -1001,6 +1093,7 @@ struct BodyGroupConsumers<'a, 'ir> {
     session: &'a mut crate::fir::BodyCheckSession,
     sink: &'a mut crate::fir_lower::CommonIrBodySink<'ir>,
     observer: &'a mut dyn CheckedBodyObserver,
+    checked_parameters: &'a mut crate::fx_hash::HashMap<Span, crate::types::Ty>,
     diags: &'a mut DiagSink,
 }
 
@@ -1024,6 +1117,7 @@ fn consume_body_group(
         session: body_session,
         sink,
         observer,
+        checked_parameters,
         diags,
     } = consumers;
     let Some(info) = check_body_group(
@@ -1041,6 +1135,7 @@ fn consume_body_group(
     ) else {
         return false;
     };
+    checked_parameters.extend(info.checked_parameter_types(active_file));
     if let Err(identity) = sink
         .ir_mut()
         .record_external_builtin_implementations(&info.builtin_implementations)

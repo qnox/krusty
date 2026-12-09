@@ -11,19 +11,18 @@
 //! members, constructors — once each shape's signature construction takes an explicit context
 //! instead of reaching for those locals. Do not add another declaration shape to it in place.
 
+use super::declaration_validation::BODYLESS_PROPERTY_DECLARATION;
 use super::*;
+use crate::fir::DeclarationFlags;
+use crate::resolve::class_signature::stored_in;
 use crate::resolve::local_class_scope::inner_class_enclosing_type_parameters;
 
 /// Stub positions grouped by source file. Signature collection used to scan every stub in the
 /// module once per classifier; a file only needs its own declarations.
 fn stub_positions_by_source(headers: &crate::fir::StreamedHeaderModule) -> Vec<Vec<usize>> {
-    let mut by_source = Vec::new();
+    let mut by_source = vec![Vec::new(); headers.sources.len()];
     for (position, stub) in headers.stubs.iter().enumerate() {
-        let source = stub.source.raw() as usize;
-        if by_source.len() <= source {
-            by_source.resize(source + 1, Vec::new());
-        }
-        by_source[source].push(position);
+        by_source[stub.source.raw() as usize].push(position);
     }
     by_source
 }
@@ -33,26 +32,22 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
     libraries: Box<dyn SemanticPlatform>,
     frontend_plugins: &crate::plugins::PluginHost,
     diags: &mut DiagSink,
-    compact_headers: Option<&crate::fir::StreamedHeaderModule>,
-    compact_local_contexts: Option<&[PassOneLocalClassContext]>,
+    pass_one: Option<PassOneHeaders<'_>>,
     target: crate::compilation_target::CompilationTarget,
 ) -> SymbolTable {
+    let compact_headers = pass_one.map(|pass_one| pass_one.headers);
+    let compact_local_contexts = pass_one.map(|pass_one| pass_one.local_contexts);
+    let replaced_expects = pass_one.map_or(&[][..], |pass_one| pass_one.replaced_expects);
     let stubs_by_source = compact_headers.map(stub_positions_by_source);
-    let (universe, mut generated_classifiers) = plugin_source_type_universe(
-        files,
-        &*libraries,
-        diags,
-        compact_headers,
-        compact_local_contexts,
-        frontend_plugins,
-    );
+    let (universe, mut generated_classifiers) =
+        plugin_source_type_universe(files, &*libraries, diags, pass_one, frontend_plugins);
     let SourceTypeUniverse {
         file_type_aliases,
         source_packages,
         source_package_ids,
         source_imports,
         class_names,
-        file_class_names,
+        mut file_class_names,
         user_defined,
         user_base_classes,
     } = universe;
@@ -70,7 +65,6 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
         &file_class_names,
         &user_defined,
     );
-
     let ty_of_ref = |r: &TypeRef, classes: &ClassNames, tparams: &TParams, diags: &mut DiagSink| {
         ty_of_ref_with(r, classes, tparams, diags)
     };
@@ -80,12 +74,10 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
     };
 
     // Pass 2: resolve signatures/properties against the now-complete type universe.
-    let mut table = SymbolTable {
-        source_fragments: crate::source::SourceFragments::new(
-            files.iter().map(|file| file.fragment),
-        ),
-        ..SymbolTable::default()
-    };
+    let mut table = SymbolTable::for_sources(files.iter().map(|file| file.fragment), target);
+    table
+        .source_fragments
+        .publish_replaced_expects(replaced_expects.iter().copied());
     table
         .source_fragments
         .publish_alias_sources(file_type_aliases.iter().enumerate().flat_map(
@@ -198,6 +190,7 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
         );
             common || !optional
         });
+    type_use_binding::bind(&mut file_class_names, &table, files, compact_headers);
     // Register every source annotation class with the default retention. A declared `@Retention`
     // replaces it once the classifier-annotation pass has checked the application and selected its
     // enum entry; the header never reads the argument's spelling.
@@ -260,54 +253,13 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
             }
         }
     }
-    // Pre-seed identity-keyed declaration headers from ALL files so lightweight initializer
-    // inference is independent of declaration order. These are the exact flags later moved onto
-    // each canonical `ClassSig`, not a parallel simple-name object index.
-    if let Some(headers) = compact_headers {
-        publish_compact_parser_classifier_identities(
-            compact_local_contexts,
-            files.len(),
-            &mut table,
-        );
-        for stub in headers
-            .stubs
-            .iter()
-            .filter(|stub| stub.kind == crate::fir::DeclarationKind::Classifier)
-        {
-            let (_, internal) = compact_classifier_identity(headers, stub)
-                .expect("a compact classifier must retain its stable identity");
-            table.source_class_headers.insert(
-                internal,
-                SourceClassHeader {
-                    flags: streamed_source_class_flags(headers, stub),
-                    direct_supertypes: source_direct_supertypes
-                        .get(&internal)
-                        .cloned()
-                        .unwrap_or_default()
-                        .into(),
-                },
-            );
-        }
-    } else {
-        for file in files {
-            for &declaration in &file.decls {
-                if let Decl::Class(class) = file.decl(declaration) {
-                    let internal = type_name(&class_internal(file, &class.name));
-                    table.source_class_headers.insert(
-                        internal,
-                        SourceClassHeader {
-                            flags: source_class_flags(class),
-                            direct_supertypes: source_direct_supertypes
-                                .get(&internal)
-                                .cloned()
-                                .unwrap_or_default()
-                                .into(),
-                        },
-                    );
-                }
-            }
-        }
-    }
+    publish_source_classifier_headers(
+        &mut table,
+        files,
+        compact_headers,
+        compact_local_contexts,
+        &source_direct_supertypes,
+    );
     // Same-name top-level functions are kept as overloads; a real "conflicting declarations" clash
     // is a same-*package* same-erasure duplicate. Keyed by (package, name, erased params) so a
     // cross-package homonym (a star-imported function shadowed by a local one) is not a conflict.
@@ -349,7 +301,7 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
         };
         for &d in &file.decls {
             let compact_declaration = compact_headers.and_then(|headers| {
-                compact_parser_declaration_stub(headers, compact_local_contexts, i, d)
+                checked_compact_stub(headers, compact_local_contexts, (i, d), file, diags)
             });
             if compact_headers.is_some() && compact_declaration.is_none() {
                 continue;
@@ -1266,15 +1218,15 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                     let copy_annotations = DataCopyAnnotations::of(&table, i as u32, c);
                     let respects_ctor_visibility = file.language.data_copy_respects_ctor_visibility;
                     copy_annotations.check(classifier_is_data, respects_ctor_visibility, diags);
-                    let value_representation = c.value_class_keyword(file).map(|keyword| {
-                        ValueClassDeclaration {
-                            keyword,
-                            parameters: c.primary_constructor_parameters_span,
-                            parameter_count: classifier_header.primary_parameters.len(),
-                            jvm_inline: has_jvm_inline,
-                            final_class: classifier_flags.has(ClassFlags::FINAL),
-                        }
-                        .representation(
+                    let value_representation = ValueClassDeclaration::of(
+                        c,
+                        file,
+                        classifier_header.primary_parameters.len(),
+                        has_jvm_inline,
+                        (classifier_flags, classifier_declaration_flags),
+                    )
+                    .map(|declaration| {
+                        declaration.representation(
                             target,
                             file.language.unsupported_full_value_classes.as_ref(),
                             diags,
@@ -1526,6 +1478,7 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                             (
                                 header.name.clone(),
                                 DeclaredPropertySig {
+                                    stores_backing_field: true,
                                     ty,
                                     storage_ty: None,
                                     visibility: header.visibility,
@@ -1989,6 +1942,22 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                     let body_property_count = compact_body_properties
                         .as_ref()
                         .map_or(c.body_props.len(), Vec::len);
+                    let owner_is_interface = classifier_flags.has(ClassFlags::INTERFACE);
+                    // A member of an expect class receives its accessor from the actual
+                    // class even when the member declaration has no explicit expect modifier.
+                    let owner_allows_bodyless_accessor = owner_is_interface
+                        || classifier_declaration_flags.map_or_else(
+                            || {
+                                file.declaration_prefixes
+                                    .at(c.name_span.lo)
+                                    .is_some_and(|prefix| {
+                                        prefix
+                                            .modifiers
+                                            .contains(crate::ast::ModifierKeyword::Expect)
+                                    })
+                            },
+                            |flags| flags.has(DeclarationFlags::EXPECT),
+                        );
                     for body_property_index in 0..body_property_count {
                         let bp = compact_headers
                             .is_none()
@@ -2020,7 +1989,6 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                         };
                         if compact_headers.is_some() {
                             let flags = property_header.flags;
-                            let owner_is_interface = classifier_flags.has(ClassFlags::INTERFACE);
                             validate_member_property_shape(
                                 property_header.span,
                                 owner_is_interface,
@@ -2045,15 +2013,15 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                                 flags.has(crate::fir::DeclarationFlags::LATEINIT),
                                 flags.has(crate::fir::DeclarationFlags::CONST),
                                 flags.has(crate::fir::DeclarationFlags::GETTER_READS_BACKING_FIELD),
-                                owner_is_interface
-                                    || flags.has(crate::fir::DeclarationFlags::ABSTRACT),
+                                owner_allows_bodyless_accessor
+                                    || flags.has(BODYLESS_PROPERTY_DECLARATION),
                                 diags,
                             );
                             validate_explicit_backing_field_shape(
                                 property_header.span,
                                 flags.has(crate::fir::DeclarationFlags::EXPLICIT_BACKING_FIELD),
                                 property_header.mutable,
-                                flags.has(crate::fir::DeclarationFlags::OPEN),
+                                backing_field_is_open(flags, classifier_flags),
                                 flags.has(crate::fir::DeclarationFlags::CUSTOM_GETTER),
                                 flags.has(crate::fir::DeclarationFlags::CUSTOM_SETTER),
                                 flags.has(crate::fir::DeclarationFlags::DELEGATED),
@@ -2069,12 +2037,8 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                                 classifier_flags.has(ClassFlags::INTERFACE),
                                 diags,
                             );
-                            validate_context_property(
-                                bp,
-                                classifier_flags.has(ClassFlags::INTERFACE) || bp.is_abstract,
-                                diags,
-                            );
-                            validate_explicit_backing_field(bp, diags);
+                            validate_context_property(bp, owner_allows_bodyless_accessor, diags);
+                            validate_explicit_backing_field(bp, classifier_flags, diags);
                         }
                         let resolve = |name: &str| class_names.get(name);
                         let btp = ctp.extended_with(
@@ -2425,13 +2389,15 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                             ));
                         }
                         let declared_property = DeclaredPropertySig {
+                            stores_backing_field: stored_in(
+                                classifier_flags.has(ClassFlags::INTERFACE),
+                                property_header.flags,
+                            ),
                             ty: property_ty,
                             storage_ty,
                             visibility: property_header.visibility,
                             source_visible: true,
-                            is_const: property_header
-                                .flags
-                                .has(crate::fir::DeclarationFlags::CONST),
+                            is_const: property_header.flags.has(DeclarationFlags::CONST),
                             annotations: declaration_annotation_identities(
                                 compact_headers,
                                 property_header.declaration,
@@ -2453,21 +2419,13 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                                 .then_some(property_header.setter_visibility),
                             has_custom_getter: property_header
                                 .flags
-                                .has(crate::fir::DeclarationFlags::CUSTOM_GETTER)
-                                || property_header
-                                    .flags
-                                    .has(crate::fir::DeclarationFlags::DELEGATED),
-                            is_abstract: property_header
-                                .flags
-                                .has(crate::fir::DeclarationFlags::ABSTRACT),
+                                .has(DeclarationFlags::CUSTOM_GETTER)
+                                || property_header.flags.has(DeclarationFlags::DELEGATED),
+                            is_abstract: property_header.flags.has(DeclarationFlags::ABSTRACT),
                             // An abstract property is necessarily overridable even when its
                             // source omitted the redundant `open` modifier.
-                            is_open: property_header
-                                .flags
-                                .has(crate::fir::DeclarationFlags::OPEN)
-                                || property_header
-                                    .flags
-                                    .has(crate::fir::DeclarationFlags::ABSTRACT),
+                            is_open: property_header.flags.has(DeclarationFlags::OPEN)
+                                || property_header.flags.has(DeclarationFlags::ABSTRACT),
                             context_params,
                             context_param_names: property_header
                                 .context_parameters
@@ -2744,74 +2702,16 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                         || ((full_value || unboxed_value_class)
                             && classifier_flags.has(ClassFlags::FINAL))
                     {
-                        for (name, params, ret) in [
-                            ("toString", Vec::new(), Ty::String),
-                            ("hashCode", Vec::new(), Ty::Int),
-                            (
-                                "equals",
-                                vec![Ty::nullable(Ty::obj("kotlin/Any"))],
-                                Ty::Boolean,
-                            ),
-                        ] {
-                            let already_declared = methods.get(name).is_some_and(|overloads| {
-                                overloads.iter().any(|signature| {
-                                    signature.is_override()
-                                        && signature.params.len() == params.len()
-                                })
-                            });
-                            if already_declared {
-                                continue;
-                            }
-                            if !declared_callable_order
-                                .iter()
-                                .any(|declared| declared == name)
-                            {
-                                declared_callable_order.push(name.to_string());
-                            }
-                            let parameter_count = params.len();
-                            methods.entry(name.into()).or_default().push(Signature {
-                                params,
-                                ret,
-                                generic_sig: None,
-                                projected_return_hazard: false,
-                                flags: SigFlags::default()
-                                    .with_is_operator(name == "equals")
-                                    .with_is_override(true)
-                                    .with_is_final(true),
-                                annotations: Vec::new(),
-                                equality_bound: None,
-                                vararg_index: None,
-                                required: parameter_count,
-                                param_defaults: vec![false; parameter_count].into(),
-                                exact_params: vec![false; parameter_count].into(),
-                                no_infer_params: vec![false; parameter_count].into(),
-                                implicit_integer_coercion: vec![false; parameter_count].into(),
-                                param_default_values: vec![None; parameter_count],
-                                param_names: if name == "equals" {
-                                    vec!["other".into()]
-                                } else {
-                                    Vec::new()
-                                },
-                                parameter_identities: Vec::new(),
-                                lambda_param_types: vec![Vec::new(); parameter_count],
-                                lambda_recv: vec![false; parameter_count].into(),
-                                inline_modifiers: Vec::new(),
-                                visibility: Visibility::Public,
-                                context_count: 0,
-                                source_decl: None,
-                                stable_declaration: compact_generated_member_declaration(
-                                    compact_headers,
-                                    compact_classifier.map(|stub| stub.id),
-                                    name,
-                                ),
-                                source_file: None,
-                                source_member: None,
-                                source_receiver: None,
-                                package: TypeName::ROOT,
-                                contract: None,
-                                plugin_expression: None,
-                            });
-                        }
+                        publish_generated_any_overrides(
+                            &mut methods,
+                            &mut declared_callable_order,
+                            &GeneratedAnyOverrides {
+                                owner: internal,
+                                equality_bound: file.language.structural_equality_bound,
+                                compact_headers,
+                                compact_owner: compact_classifier.map(|stub| stub.id),
+                            },
+                        );
                     }
                     // Only a `data class` synthesizes componentN/copy. A `data object` has no
                     // destructurable constructor state and Kotlin deliberately declares neither;
@@ -2919,6 +2819,20 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                             .or_default()
                             .push(copy.signature());
                     }
+                    let written = split_written(file, c, &classifier_header, diags, |supertype| {
+                        declared_supertype_name(
+                            c,
+                            &supertype.name,
+                            &header_class_names,
+                            &lexical_inheritors,
+                        )
+                        .is_some_and(|internal| {
+                            user_base_classes.contains(&internal)
+                                || libraries
+                                    .classifier(internal)
+                                    .is_some_and(|ty| !ty.is_interface() && !ty.is_object())
+                        })
+                    });
                     let mut resolve_super = |s: &str| -> String {
                         let resolved =
                             declared_supertype_name(c, s, &header_class_names, &lexical_inheritors)
@@ -2940,20 +2854,6 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                             }
                         }
                     };
-                    let written = WrittenSupertypes::split(c, &classifier_header, |supertype| {
-                        declared_supertype_name(
-                            c,
-                            &supertype.name,
-                            &header_class_names,
-                            &lexical_inheritors,
-                        )
-                        .is_some_and(|internal| {
-                            user_base_classes.contains(&internal)
-                                || libraries
-                                    .classifier(internal)
-                                    .is_some_and(|ty| !ty.is_interface() && !ty.is_object())
-                        })
-                    });
                     let mut interfaces: Vec<String> = written
                         .interfaces
                         .iter()
@@ -3599,7 +3499,7 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                             is_lateinit,
                             is_const,
                             getter_reads_field,
-                            false,
+                            is_abstract || is_external || is_expect,
                             diags,
                         );
                     } else {
@@ -3829,20 +3729,12 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                                 ),
                                 stable_declaration: compact_property.map(|stub| stub.id),
                             };
-                            let overloads = table.ext_props.entry(key).or_default();
-                            if overloads.iter().any(|existing| {
-                                existing.package == signature.package
-                                    && extension_property_headers_alpha_equivalent(
-                                        existing, &signature,
-                                    )
-                                    && !(existing.visibility.is_private()
-                                        && signature.visibility.is_private()
-                                        && existing.source.0 != i as u32)
-                            }) {
-                                diags.error(property_span, format!("krusty: conflicting extension property '{}' (same erased receiver)", property_name));
-                            } else {
-                                overloads.push(signature);
-                            }
+                            table.register_top_level_extension_property(
+                                key,
+                                signature,
+                                property_span,
+                                diags,
+                            );
                         }
                         continue;
                     }
@@ -4084,7 +3976,9 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                             visibility: property_visibility,
                             setter_visibility: property_header.setter_visibility,
                             setter_parameter_name: property_header.setter_parameter_name.clone(),
-                            read_stability: if property_header.mutable
+                            read_stability: if is_lateinit {
+                                crate::libraries::PropertyReadStability::Mutable
+                            } else if property_header.mutable
                                 || has_custom_getter
                                 || is_delegated
                                 || is_external
@@ -4135,10 +4029,10 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
     // than after resolution for the same reason `libraries` is — a table the checker reads
     // must be complete before the checker runs.
 
-    // Retain source aliases as per-file name-resolution edges. A copied `ClassSig` under a simple
-    // alias key would violate the class table's internal-name invariant and make hierarchy walks,
-    // module providers, and direct lookups disagree about the same table.
+    // Per-file alias edges. The walk above leaves the diagnostic sink on the last file, so each
+    // alias's right-hand side is reported against the file that declares it.
     for file_index in 0..source_packages.len() {
+        diags.set_file(file_index as u32);
         for (alias, _, _) in &file_type_aliases[file_index] {
             if let Some(internal) = file_class_names[file_index]
                 .get_class(alias)
@@ -4163,33 +4057,23 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
             },
             file_index,
         );
-        // Compact headers carry the checked type-use annotations of every compiled source. Only
-        // the editor's declaration-only support sources arrive without headers: they are a
-        // dependency module's API, never emitted, so no `@Metadata` consumes their spellings.
-        let annotations = compact_headers
-            .map(|headers| {
-                let source = crate::fir::SourceFileId::from_raw(file_index as u32);
-                compact_source_type_annotations(&table, headers, source)
-            })
-            .unwrap_or_default();
-        for (alias, formals, target) in &file_type_aliases[file_index] {
-            let alias = SourceAlias {
-                identity: crate::types::type_name_child(package, alias),
-                declaration_name: crate::types::ClassifierDeclarationName::TopLevel {
-                    package,
-                    name: alias.as_str().into(),
-                },
-                nested_in: None,
-                formals,
-                target,
-            };
-            let scope = SourceAliasScope {
-                visible_aliases: &visible_aliases,
-                names: &file_class_names[file_index],
-                annotations: &annotations,
-            };
-            publish_source_alias(&mut table, alias, scope, diags);
-        }
+        let source = crate::fir::SourceFileId::from_raw(file_index as u32);
+        let inventory = match compact_headers {
+            Some(headers) => TopLevelSourceAliases::Compact {
+                headers,
+                source,
+                positions: &stubs_by_source.as_ref().expect("compact stub positions")[file_index],
+            },
+            None => TopLevelSourceAliases::Parsed(&files[file_index]),
+        };
+        publish_top_level_source_aliases(
+            &mut table,
+            package,
+            inventory,
+            &visible_aliases,
+            &file_class_names[file_index],
+            diags,
+        );
         // Nested aliases inhabit their declaring classifier's lexical namespace. Their semantic
         // identity follows the slash-separated path recorded by an explicit import; the expansion,
         // not that namespace coordinate, supplies the classifier used by construction and type use.
@@ -4199,13 +4083,14 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                 headers,
                 compact_local_contexts,
                 &file_class_names,
-                crate::fir::SourceFileId::from_raw(file_index as u32),
+                source,
                 &visible_aliases,
                 diags,
             );
             continue;
         }
         let file = &files[file_index];
+        let annotations = crate::spelling::RecordedTypeAnnotations::default();
         for (class_declaration, class) in file
             .decls
             .iter()
@@ -4274,13 +4159,17 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                     nested_in: Some((alias_owner, &alias.name)),
                     formals: &alias.type_params,
                     target: &alias.target,
+                    declaration_annotations: resolved_annotation_identities(
+                        &alias.annotations,
+                        &nested_names,
+                    ),
                 };
                 let scope = SourceAliasScope {
                     visible_aliases: &nested_visible,
                     names: &nested_names,
                     annotations: &annotations,
                 };
-                publish_source_alias(&mut table, source_alias, scope, diags);
+                publish_source_alias(&mut table, source_alias, &scope, diags);
             }
         }
     }

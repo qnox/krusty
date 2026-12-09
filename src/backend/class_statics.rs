@@ -15,19 +15,36 @@
 
 use std::collections::HashMap;
 
-use crate::ir::{ClassId, FunId, IrClassActivationStep, IrFile};
+use crate::ir::{ClassId, FunId, IrClassActivationStep, IrFile, IrStaticPhase};
 use crate::types::TypeName;
+
+/// The target a plan is made for, which orders a class's statics by its own release's rule.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ClassStaticTarget {
+    Native,
+    Wasm,
+}
+
+/// Kotlin 2.5 preserves a failed class or file initializer and reports it on subsequent activation.
+/// Earlier KLIB targets raised the platform's underlying initializer failure.
+pub fn remembers_initialization_failure(ir: &IrFile) -> bool {
+    ir.remembers_klib_initializer_failures()
+}
 
 /// The statics one class runs when it is initialized.
 #[derive(Debug)]
 pub struct ClassStatics {
     pub class: ClassId,
-    /// Indexes into `IrFile::statics`, in declaration order.
+    /// Indexes into `IrFile::statics`, in declaration order: the ones the
+    /// [`IrClassActivationStep::OwnStatics`] step runs.
     pub statics: Box<[u32]>,
+    /// The ones the [`IrClassActivationStep::OwnStaticsAfterCompanion`] step runs, when the
+    /// class's activation records it.
+    pub after_companion: Option<Box<[u32]>>,
 }
 
 /// A class owns a static whose initialization this plan cannot order with the rest of the class:
-/// an enum, an object, or a value class.
+/// an object or a value class.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UnorderedClassStatic {
     pub owner: TypeName,
@@ -43,16 +60,21 @@ pub struct ClassStaticPlan {
 }
 
 impl ClassStaticPlan {
-    pub fn new(ir: &IrFile) -> Result<Self, UnorderedClassStatic> {
-        let mut groups: HashMap<ClassId, Vec<u32>> = HashMap::new();
+    pub fn new(ir: &IrFile, target: ClassStaticTarget) -> Result<Self, UnorderedClassStatic> {
+        let mut groups: HashMap<ClassId, (Vec<u32>, Option<Vec<u32>>)> = HashMap::new();
         for (position, declaration) in ir.classes.iter().enumerate() {
             let class = ClassId::try_from(position).expect("class ids fit in u32");
-            if declaration
-                .activation
-                .steps
-                .contains(&IrClassActivationStep::OwnStatics(declaration.fq_name))
-            {
-                groups.insert(class, Vec::new());
+            let steps = match target {
+                ClassStaticTarget::Native => &declaration.activation.native_steps,
+                ClassStaticTarget::Wasm => &declaration.activation.steps,
+            };
+            if steps.contains(&IrClassActivationStep::OwnStatics(declaration.fq_name)) {
+                let after = steps
+                    .contains(&IrClassActivationStep::OwnStaticsAfterCompanion(
+                        declaration.fq_name,
+                    ))
+                    .then(Vec::new);
+                groups.insert(class, (Vec::new(), after));
             }
         }
         let mut owners = HashMap::new();
@@ -66,23 +88,29 @@ impl ClassStaticPlan {
             let unordered = UnorderedClassStatic { owner };
             let class = ir.class_id_by_name(owner).ok_or(unordered)?;
             let class_declaration = &ir.classes[class as usize];
-            // A class's or an interface's companion object is initialized by the activation step
-            // that follows its statics; an object, an enum and a value class have initialization
-            // parts of their own this plan does not order.
-            if class_declaration.is_object
-                || class_declaration.is_value
-                || class_declaration.is_enum
-            {
+            // Enum initialization uses these same static phases after building the entries.
+            if class_declaration.is_object || class_declaration.is_value {
                 return Err(unordered);
             }
-            groups.get_mut(&class).ok_or(unordered)?.push(index as u32);
+            let (before, after) = groups.get_mut(&class).ok_or(unordered)?;
+            let phase = match target {
+                ClassStaticTarget::Native => declaration.phase.native,
+                ClassStaticTarget::Wasm => declaration.phase.wasm,
+            };
+            if phase == IrStaticPhase::AfterCompanion {
+                // The activation recorded no step to run it after the companion.
+                after.as_mut().ok_or(unordered)?.push(index as u32);
+            } else {
+                before.push(index as u32);
+            }
             owners.insert(index as u32, class);
         }
         let mut classes: Vec<ClassStatics> = groups
             .into_iter()
-            .map(|(class, statics)| ClassStatics {
+            .map(|(class, (statics, after_companion))| ClassStatics {
                 class,
                 statics: statics.into_boxed_slice(),
+                after_companion: after_companion.map(Vec::into_boxed_slice),
             })
             .collect();
         classes.sort_unstable_by_key(|group| group.class);
@@ -104,6 +132,30 @@ impl ClassStaticPlan {
         self.classes
             .binary_search_by_key(&class, |group| group.class)
             .is_ok()
+    }
+
+    /// Whether this target runs the owner's statics before its companion is published.
+    pub fn own_statics_precede_companion(
+        &self,
+        ir: &IrFile,
+        class: ClassId,
+        target: ClassStaticTarget,
+    ) -> bool {
+        if !self.has_statics(class) {
+            return false;
+        }
+        let owner = &ir.classes[class as usize];
+        let steps = match target {
+            ClassStaticTarget::Native if ir.enum_initializers().contains_key(&class) => {
+                &owner.activation.native.on_static_use
+            }
+            ClassStaticTarget::Native => &owner.activation.native.before_companion,
+            ClassStaticTarget::Wasm => &owner.activation.steps,
+        };
+        steps
+            .iter()
+            .take_while(|&&step| step != IrClassActivationStep::Companion(owner.fq_name))
+            .any(|&step| step == IrClassActivationStep::OwnStatics(owner.fq_name))
     }
 
     /// The class to activate before static `index` is read or written.

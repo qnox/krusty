@@ -16,6 +16,8 @@ pub(super) trait EmittedShape {
     fn plain_invoke(&self, call: u32) -> bool;
     /// A source `==`/`!=` keeps both operands on the stack: its realization stores neither.
     fn plain_equality(&self, equality: u32) -> bool;
+    /// A type operation is written as its operand and its check or cast, with no temporary.
+    fn plain_type_operation(&self, operation: u32) -> bool;
 }
 
 impl EmittedShape for Emitter<'_> {
@@ -27,6 +29,21 @@ impl EmittedShape for Emitter<'_> {
 
     fn plain_equality(&self, equality: u32) -> bool {
         !self.equality_stores_operand(equality)
+    }
+
+    /// A non-null cast of anything but a stable local checks it through kotlinc's temporary.
+    fn plain_type_operation(&self, operation: u32) -> bool {
+        match self.ir.expr(operation) {
+            IrExpr::TypeOp {
+                op: IrTypeOp::CastNonNull,
+                arg,
+                ..
+            } => {
+                self.non_null_cast_check(*arg, self.value_ty(*arg))
+                    != super::type_operation_emission::NonNullCastCheck::Temporary
+            }
+            _ => true,
+        }
     }
 
     fn plain_invoke(&self, call: u32) -> bool {
@@ -45,11 +62,63 @@ impl EmittedShape for Emitter<'_> {
                 let function = self.ir.classes[*class as usize].methods[*index as usize];
                 args.iter().all(Option::is_some) && !self.ir.suspend_funs.contains(&function)
             }
-            IrExpr::Call { callee, .. } => match &**callee {
+            IrExpr::Call {
+                callee,
+                dispatch_receiver,
+                args,
+                ..
+            } => match &**callee {
                 Callee::Local(function) | Callee::ClassStatic { function, .. } => {
                     !self.ir.suspend_funs.contains(function)
                 }
-                Callee::Static { inline, .. } => *inline == InlineKind::None,
+                Callee::Static {
+                    inline: InlineKind::None,
+                    ..
+                } => true,
+                Callee::Static {
+                    owner,
+                    name,
+                    descriptor,
+                    inline,
+                } => {
+                    // Kotlin evaluates nested in-place arguments before deciding whether the
+                    // enclosing argument contains any local stores. A mandatory classpath splice
+                    // can move with the argument when neither its operand transport nor its body
+                    // writes a local.
+                    if dispatch_receiver.is_some()
+                        || self.default_call_operands.contains(call)
+                        || args.iter().any(|&argument| {
+                            self.ir
+                                .logical_type(argument)
+                                .unwrap_or_else(|| self.value_ty(argument))
+                                .non_null()
+                                .is_fun()
+                        })
+                    {
+                        return false;
+                    }
+                    let owner = owner.render();
+                    if !super::bytecode_inline_call::declaration_is_inline_only(
+                        self.bodies,
+                        &owner,
+                        name,
+                        descriptor,
+                        *inline,
+                    ) {
+                        return false;
+                    }
+                    self.bodies
+                        .body(&owner, name, descriptor)
+                        .and_then(|body| {
+                            krusty::jvm::method_node::MethodNode::read(
+                                0x0008, name, descriptor, &body,
+                            )
+                            .ok()
+                        })
+                        .is_some_and(|body| {
+                            krusty::jvm::inliner::inline_only_body_moves_with_its_arguments(&body)
+                        })
+                }
                 // A sibling file's function is one `invokestatic`, and a member of a sibling-file
                 // or classpath class one `invokevirtual`/`invokeinterface` (or the `invokestatic`
                 // of a `@JvmStatic` or access bridge) over its sequenced operands.
@@ -77,7 +146,7 @@ fn straight_line_intrinsic(operation: &IrIntrinsic) -> bool {
             | IrIntrinsic::StringLength
             | IrIntrinsic::EnumOrdinal
             | IrIntrinsic::EnumName
-            | IrIntrinsic::NullableAnyToString
+            | IrIntrinsic::NullableAnyToString { .. }
             | IrIntrinsic::PrimitiveCompare { .. }
             | IrIntrinsic::UnsignedCompare { .. }
             | IrIntrinsic::UnsignedToString { .. }
@@ -173,11 +242,15 @@ fn evaluates_without_local_writes(ir: &IrFile, expression: u32, shape: &dyn Emit
         IrExpr::PropertyRead { receiver, .. } => {
             receiver.is_none_or(|receiver| evaluates_without_local_writes(ir, receiver, shape))
         }
-        IrExpr::TypeOp {
-            op: IrTypeOp::Cast | IrTypeOp::ImplicitCoercion,
-            arg,
-            ..
-        } => evaluates_without_local_writes(ir, *arg, shape),
+        // A type operation is its operand and a `checkcast`, an `instanceof` or a `TypeIntrinsics`
+        // invoke, and an `is T?` branches only within the argument: kotlinc's
+        // `sb.appendLine(x as Any)` and `sb.appendLine(x is CharSequence)` stay in place. A
+        // non-null cast that checks a value other than a stable local stores it first. An `as?`
+        // reaches common IR as its expansion: a `when` over the check, inside a `Block` that
+        // declares a temporary for an operand it cannot read twice.
+        IrExpr::TypeOp { arg, .. } if shape.plain_type_operation(expression) => {
+            evaluates_without_local_writes(ir, *arg, shape)
+        }
         // An empty vararg is `iconst_0; anewarray` (or `newarray`). Nothing is stored, so an
         // `@InlineOnly` body that loads the parameter twice can duplicate the array on the stack.
         // An element makes the builder store the array, and that call keeps its parameter slots.
@@ -203,6 +276,9 @@ mod tests {
             true
         }
         fn plain_equality(&self, _: u32) -> bool {
+            true
+        }
+        fn plain_type_operation(&self, _: u32) -> bool {
             true
         }
     }

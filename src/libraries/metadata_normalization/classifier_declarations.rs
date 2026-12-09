@@ -235,6 +235,8 @@ pub(crate) fn classifier_shape(
         access: class.visibility.into(),
         is_kotlin: true,
         is_data: crate::metadata::semantic::class_is_data(class.metadata_flags),
+        is_full_value: crate::metadata::semantic::class_is_value(class.metadata_flags)
+            && value_declaration.is_none(),
         source_file: None,
         stable_declaration: None,
         is_nested: class.is_nested,

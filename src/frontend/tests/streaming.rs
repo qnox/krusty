@@ -3,6 +3,10 @@ use crate::features::Session;
 use crate::types::TyKind;
 
 mod actualized_expect_defaults;
+mod fragmented_actual_members;
+mod fragmented_expect_properties;
+mod fragmented_expect_refinement;
+mod fragmented_expect_unsigned_coercion;
 mod inferred_member_extension;
 mod local_class_provenance;
 
@@ -1185,45 +1189,6 @@ fn actualization_keeps_a_distinct_common_overload_after_body_compaction() {
 }
 
 #[test]
-fn actualization_selects_overloads_through_an_actual_typealias() {
-    let inputs = [
-        SourceInput::kotlin(
-            "// LANGUAGE: +MultiPlatformProjects\n\
-             expect class S\n\
-             expect fun f(value: S): S\n\
-             expect fun f(value: Int): Int\n\
-             expect val S.tag: S\n\
-             expect val Int.tag: Int\n\
-             fun common(value: S): S = f(value).tag\n",
-        )
-        .with_file_stem("Common")
-        .common(),
-        SourceInput::kotlin(
-            "actual fun f(value: String): String = value\n\
-             actual fun f(value: Int): Int = value\n\
-             actual val String.tag: String get() = this\n\
-             actual val Int.tag: Int get() = this\n\
-             actual typealias S = String\n\
-             fun box(): String = common(\"OK\")\n",
-        )
-        .with_file_stem("Platform"),
-    ];
-    let mut diagnostics = DiagSink::new();
-    let analysis = analyze_source_set_in_and_prepare(
-        &inputs,
-        crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &Session::from(LangFeatures::from_source(inputs[0].text)),
-        |_, _| {},
-        &mut diagnostics,
-    );
-
-    assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
-    assert!(census.failures.is_empty(), "{:?}", census.failures);
-    assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
-}
-
-#[test]
 fn inferred_common_result_keeps_exact_actual_overload_identity() {
     let inputs = [
         SourceInput::kotlin(
@@ -1973,7 +1938,7 @@ fn contextual_smartcast_signature_keeps_the_declaration_type_parameter() {
     let mut diagnostics = DiagSink::new();
     let analysis = analyze_source_set_in_and_prepare(
         &inputs,
-        crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
+        crate::frontend::PlatformProvider::jvm(jvm_platform("// WITH_STDLIB")),
         &Session::default(),
         |_, _| {},
         &mut diagnostics,
@@ -3165,7 +3130,7 @@ fn constructor_default_publishes_local_classifier_members_checked_inside_the_def
 fn secondary_constructor_default_is_selected_from_the_stable_parameter_header() {
     let inputs = [SourceInput::kotlin(
         "open class Base(val value: Any) {\n\
-             constructor(text: String = \"OK\") : this(text)\n\
+             constructor(text: String = \"OK\") : this(text as Any)\n\
          }\n\
          object Derived : Base()\n\
          fun box(): String = \"OK\"\n",

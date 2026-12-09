@@ -13,35 +13,42 @@
 //! more — precisely so that each target may choose its own representation.
 //!
 //! What is realized: a property of this file, top-level or a class member, bound or not, and
-//! however its value is reached — a slot, a source-written accessor pair, or a delegate. A
-//! reference to a DEPENDENCY property (`"kotlin"::length`) or to a MEMBER extension property
-//! declines by name: each wants more operands than the receiver and context values this object has
-//! room for, and answering it wrongly would be worse than skipping the program. The values a
-//! reference binds for the property's context parameters are fields of the object after its
-//! receiver; its descriptor lists their offsets, which equality and hashing read.
+//! however its value is reached — a slot, a source-written accessor pair, or a delegate. A MEMBER
+//! extension property's reference is the unbound `KProperty2` its delegate is handed: `get` and
+//! `set` take the class instance and then the extension receiver. A reference to a DEPENDENCY
+//! property is supplied accessors by `native::dependency_references`, which declines the shapes it
+//! cannot reach by name. The values a reference binds for the property's context parameters are
+//! fields of the object after its receiver; its descriptor lists their offsets, which equality and
+//! hashing read.
 
+use super::super::ReferenceDeclaration;
+use super::functions::ReferenceIdentity;
 use super::type_checks::ErasureOwner;
 use super::*;
 use krusty::fir::FirPropertyReferenceTarget;
+use krusty::ir::TypeCheckRole;
 
-/// Where the three members live: right after `kotlin.Any`'s three.
+/// Where the reflection members live, following the `kotlin.Any` members.
 #[derive(Clone, Copy)]
 pub(super) struct ReferenceSlots {
     pub(super) get: u32,
     pub(super) set: u32,
     pub(super) name: u32,
+    pub(super) return_type: u32,
 }
 
 impl ReferenceSlots {
     const GET: u32 = krusty::backend::class_tables::ANY_SLOTS;
     const SET: u32 = Self::GET + 1;
-    const NAME: u32 = Self::GET + 2;
+    const NAME: u32 = Self::SET + 1;
+    const RETURN_TYPE: u32 = Self::NAME + 1;
 
     pub(super) fn new() -> Self {
         Self {
             get: Self::GET,
             set: Self::SET,
             name: Self::NAME,
+            return_type: Self::RETURN_TYPE,
         }
     }
 }
@@ -80,6 +87,13 @@ enum Access {
         /// Exact checked declaration whose backend layout selects storage or an accessor.
         property: krusty::fir::PropertyId,
     },
+    /// A property another file owns, reached through its module accessors.
+    ModuleProperty {
+        property: krusty::fir::PropertyId,
+        owner: Option<TypeName>,
+        extension: bool,
+        contexts: usize,
+    },
     /// A member of a class of this file, read and written through the receiver.
     Member { class: ClassId, index: usize },
     /// A `const val` of an object or companion, whose value lives in a STATIC rather than in the
@@ -96,17 +110,20 @@ enum Access {
         setter: Option<FunId>,
         receiver: bool,
     },
-    /// A property with context parameters, reached through its accessors: the object holds the
-    /// values it bound for them, and `get`/`set` pass them first, as the accessors declare.
-    ContextAccessor {
+    /// A property reached through accessors that want more than [`Access::Accessor`] hands them:
+    /// context parameters, a dispatching class, or both a class instance and an extension
+    /// receiver. The object holds the values it bound for the context parameters, and `get`/`set`
+    /// pass them first, as the accessors declare; the receivers follow in `KProperty2` order, the
+    /// class instance before the extension receiver.
+    ReceiverAccessor {
         getter: FunId,
         setter: Option<FunId>,
-        /// The class a MEMBER property's accessors belong to, which dispatches them; `None` for a
-        /// top-level property.
+        /// The class a MEMBER property's accessors belong to, which dispatches them on its
+        /// instance; `None` for a top-level property.
         owner: Option<TypeName>,
-        /// Whether the property takes a receiver: its class's instance for a member, its extension
-        /// receiver for a top-level one.
-        receiver: bool,
+        /// Whether the accessor takes an extension receiver: a top-level extension property's, or
+        /// a MEMBER extension property's beside its class instance.
+        extension: bool,
         contexts: usize,
     },
 }
@@ -122,6 +139,28 @@ struct Site {
     bound: Option<u32>,
     /// How many values the reference binds for the property's context parameters.
     contexts: usize,
+    /// How many receivers `get` is handed, the N in `KPropertyN`: the parameters of the function
+    /// type the checked node records. A bound reference carries its receiver and takes none.
+    arity: usize,
+}
+
+/// The N in the `KPropertyN` a checked property-reference node is: its recorded function type's
+/// parameter count, or `None` when the node records no function type.
+fn recorded_arity(expr: &IrExpr) -> Option<usize> {
+    let IrExpr::Checked(checked_op) = expr else {
+        return None;
+    };
+    let IrCheckedOperation::PropertyReference {
+        function_type: Some(function_type),
+        ..
+    } = &**checked_op
+    else {
+        return None;
+    };
+    match function_type.non_null().kind() {
+        krusty::types::TyKind::Fun(signature) => Some(signature.params.len()),
+        _ => None,
+    }
 }
 
 /// The reference a checked node creates, or `None` when it creates none.
@@ -142,8 +181,8 @@ fn reference_site(expr: &IrExpr) -> Option<(&krusty::fir::PropertyId, Option<u32
     };
     // The object carries at most ONE receiver, and which of the two it is does not matter to it:
     // `x::p` binds a class's, `"ab"::ext` an extension one, and both arrive as the single operand
-    // the accessor leads with. BOTH at once is a member extension property, whose accessor wants
-    // two receivers this object has no room for; that shape is left to decline by name.
+    // the accessor leads with. Kotlin has no syntax binding both: a member extension property's
+    // reference is the unbound `KProperty2` its delegate is handed, whose `get` takes both.
     let bound = match (dispatch_receiver, extension_receiver) {
         (None, None) => None,
         (Some(receiver), None) | (None, Some(receiver)) => Some(*receiver),
@@ -162,6 +201,31 @@ fn reference_site(expr: &IrExpr) -> Option<(&krusty::fir::PropertyId, Option<u32
 }
 
 impl<'a> FileLowering<'a> {
+    /// Source and function-typed references share the declaration's marker across files.
+    pub(super) fn module_property_reference_identity(
+        &self,
+        property: krusty::fir::PropertyId,
+        bound: bool,
+    ) -> ReferenceIdentity {
+        let declaration = match self.dependency_signatures.property_declaration(property) {
+            Some(identity) => ReferenceDeclaration::dependency(identity),
+            None => ReferenceDeclaration::property(self.module_name, property),
+        };
+        ReferenceIdentity::Program(declaration.marker(bound))
+    }
+
+    pub(super) fn reference_hash_member(&mut self) -> Result<FuncId, Unsupported> {
+        let hashes_bound_values = self
+            .ir
+            .reference
+            .has(krusty::kotlin_version::Quirk::KlibBoundReferenceHashIncludesBoundValues);
+        self.runtime_member_import(if hashes_bound_values {
+            "kt_reference_hash_code"
+        } else {
+            "kt_reference_declaration_hash_code"
+        })
+    }
+
     /// The Kotlin name of the declaration a callable-reference node names, which `KCallable.name`
     /// answers (`krusty::backend::reference_names`); `None` when the expression is not such a node.
     pub(super) fn reference_declaration_name(&self, id: u32) -> Option<String> {
@@ -172,6 +236,22 @@ impl<'a> FileLowering<'a> {
             self.ir,
             self.callables,
             reference,
+        )
+    }
+
+    /// The name of the property a function-typed property reference reads, which its `toString`
+    /// prints whether or not the program also uses it as a `KProperty`; `None` for any other node.
+    pub(super) fn property_function_reference_name(&self, id: u32) -> Option<String> {
+        let IrExpr::CallableReference(reference) = self.ir.expr(id) else {
+            return None;
+        };
+        let krusty::ir::IrCallableReferenceTarget::Property(property) = &reference.target else {
+            return None;
+        };
+        krusty::backend::reference_names::property_function_reference_name(
+            self.ir,
+            self.callables,
+            property,
         )
     }
 
@@ -224,12 +304,19 @@ impl<'a> FileLowering<'a> {
                 )
             }
         };
+        if self.is_imported_property(property) {
+            return match self.imported_property(property) {
+                Ok(_) => "a cross-file property reference with a different accessor frame".into(),
+                Err(error) => error.to_string(),
+            };
+        }
         let Some(checked) = self.ir.checked_properties.get(property) else {
             return "a reference to a property this file does not declare".to_string();
         };
         match self.ir.local_property_layouts.get(property) {
             Some(krusty::ir::IrLocalPropertyLayout::MemberExtension { .. }) => format!(
-                "a reference to the member extension property `{}`",
+                "a reference to the member extension property `{}` binding a receiver or context \
+                 values its accessors do not declare",
                 checked.name
             ),
             _ => format!(
@@ -255,7 +342,11 @@ impl<'a> FileLowering<'a> {
                 continue;
             };
             let (property, bound, contexts) = (*property, bound, contexts.to_vec());
-            let Some(site) = self.reference_of(&property, bound, mutable, contexts.len()) else {
+            let Some(arity) = recorded_arity(&self.ir.exprs[index]) else {
+                continue;
+            };
+            let Some(site) = self.reference_of(&property, bound, mutable, contexts.len(), arity)
+            else {
                 // Not a shape this realizes. The node keeps its decline, raised where it is
                 // lowered, so the diagnostic still names the construct rather than this pass.
                 continue;
@@ -265,11 +356,7 @@ impl<'a> FileLowering<'a> {
             let items = match emitted.get(&key) {
                 Some(items) => *items,
                 None => {
-                    let identity = format!(
-                        "kt_refid_prop_{}_m{}",
-                        if is_bound { "b" } else { "u" },
-                        property.raw()
-                    );
+                    let identity = self.module_property_reference_identity(property, is_bound);
                     let items = self.define_reference(emitted.len(), site, &identity)?;
                     emitted.insert(key, items);
                     items
@@ -318,6 +405,13 @@ impl<'a> FileLowering<'a> {
                 );
                 continue;
             };
+            let Some(arity) = recorded_arity(self.ir.expr(index)) else {
+                self.dependency_property_skips.insert(
+                    index,
+                    "a reference to a dependency property without its function type".to_string(),
+                );
+                continue;
+            };
             let site = Site {
                 name: name.to_string(),
                 access: Access::Accessor {
@@ -329,6 +423,7 @@ impl<'a> FileLowering<'a> {
                 mutable: realized.mutable,
                 bound: realized.bound,
                 contexts: 0,
+                arity,
             };
             let is_bound = realized.bound.is_some();
             let key = (realized.property, is_bound, realized.mutable);
@@ -338,11 +433,11 @@ impl<'a> FileLowering<'a> {
                     // The ordinal only names the emitted symbols, and the two passes share the
                     // namespace — so this one counts on from where a property of this file would.
                     let ordinal = self.references.len() + emitted.len();
-                    let identity = format!(
+                    let identity = ReferenceIdentity::Local(format!(
                         "kt_refid_prop_{}_e{}",
                         if is_bound { "b" } else { "u" },
                         realized.property.raw()
-                    );
+                    ));
                     let items = self.define_reference(ordinal, site, &identity)?;
                     emitted.insert(key, items);
                     items
@@ -382,7 +477,8 @@ impl<'a> FileLowering<'a> {
             let items = match emitted.get(&declaration) {
                 Some(items) => *items,
                 None => {
-                    let items = self.define_local_reference(emitted.len(), &name)?;
+                    let items =
+                        self.define_local_reference(emitted.len(), &name, reference.property_type)?;
                     emitted.insert(declaration, items);
                     items
                 }
@@ -404,6 +500,7 @@ impl<'a> FileLowering<'a> {
         &mut self,
         ordinal: usize,
         property: &str,
+        property_type: Ty,
     ) -> Result<ReferenceItems, Unsupported> {
         let base = format!("kt_local_prop_{ordinal}");
         let instance_size = model::HEADER_SIZE.next_multiple_of(8);
@@ -416,8 +513,8 @@ impl<'a> FileLowering<'a> {
         let mut vtable = self.any_vtable()?;
         vtable[0] = equals;
         // `get` and `set`: nothing can call either on a local property.
-        vtable.extend([unreachable, unreachable]);
-        vtable.push(name);
+        vtable.extend([unreachable, unreachable, name]);
+        vtable.push(self.reference_return_type(&base, property_type)?);
         let any_type = self.import_data("kt_type_any")?;
         // A local delegated property's metadata is a KProperty, but not a KProperty0: Kotlin does
         // not expose a callable `get()` for a local declaration. Keep the exact common reflection
@@ -478,7 +575,36 @@ impl<'a> FileLowering<'a> {
         bound: Option<u32>,
         mutable: bool,
         contexts: usize,
+        arity: usize,
     ) -> Option<Site> {
+        if self.is_imported_property(property) {
+            let record = self.ir.referenced_module_properties.get(property)?;
+            let abi = self.imported_property(property).ok()?;
+            let owner = abi.receiver().and_then(Ty::obj_internal);
+            let extension = record.extension_receiver.is_some();
+            let receivers = usize::from(owner.is_some()) + usize::from(extension);
+            if contexts != record.context_parameters.len()
+                || arity + usize::from(bound.is_some()) != receivers
+                || (bound.is_some() && receivers != 1)
+                || (mutable && !abi.writable)
+            {
+                return None;
+            }
+            return Some(Site {
+                name: record.name.clone(),
+                access: Access::ModuleProperty {
+                    property: *property,
+                    owner,
+                    extension,
+                    contexts,
+                },
+                ty: abi.ty,
+                mutable,
+                bound,
+                contexts,
+                arity,
+            });
+        }
         let checked = self.ir.checked_properties.get(property)?;
         let access = match self.ir.local_property_layouts.get(property) {
             // A top-level extension property: one receiver, which this object carries or is handed.
@@ -501,11 +627,11 @@ impl<'a> FileLowering<'a> {
                 receiver,
                 context_parameters,
                 ..
-            }) if context_parameters.len() == contexts => Access::ContextAccessor {
+            }) if context_parameters.len() == contexts => Access::ReceiverAccessor {
                 getter: *getter,
                 setter: *setter,
                 owner: None,
-                receiver: receiver.is_some(),
+                extension: receiver.is_some(),
                 contexts,
             },
             // A member property with context parameters: its accessors are the class's methods,
@@ -517,17 +643,33 @@ impl<'a> FileLowering<'a> {
                 context_parameters,
                 ..
             }) if !context_parameters.is_empty() && context_parameters.len() == contexts => {
-                Access::ContextAccessor {
+                Access::ReceiverAccessor {
                     getter: (*getter)?,
                     setter: *setter,
                     owner: Some(*owner),
-                    receiver: true,
+                    extension: false,
                     contexts,
                 }
             }
-            // Context values this site does not bind, or a MEMBER extension property: its
-            // accessor takes operands this object does not carry, so the site is left to decline
-            // by name.
+            // A MEMBER extension property: an unbound `KProperty2`, whose `get` is handed the
+            // class instance that dispatches the accessor and the extension receiver it reads.
+            Some(IrLocalPropertyLayout::MemberExtension {
+                owner,
+                getter,
+                setter,
+                context_parameters,
+                ..
+            }) if bound.is_none() && context_parameters.len() == contexts => {
+                Access::ReceiverAccessor {
+                    getter: *getter,
+                    setter: *setter,
+                    owner: Some(*owner),
+                    extension: true,
+                    contexts,
+                }
+            }
+            // Context values this site does not bind: the accessor takes operands this object
+            // does not carry, so the site is left to decline by name.
             Some(IrLocalPropertyLayout::TopLevelAccessor { .. })
             | Some(IrLocalPropertyLayout::MemberExtension { .. }) => return None,
             _ => match checked.class {
@@ -557,6 +699,7 @@ impl<'a> FileLowering<'a> {
             mutable,
             bound,
             contexts,
+            arity,
         })
     }
 
@@ -585,7 +728,7 @@ impl<'a> FileLowering<'a> {
         &mut self,
         ordinal: usize,
         site: Site,
-        identity: &str,
+        identity: &ReferenceIdentity,
     ) -> Result<ReferenceItems, Unsupported> {
         let base = format!("kt_prop_{ordinal}");
         // The bound receiver is the object's one field, and the one reference the collector traces.
@@ -602,15 +745,16 @@ impl<'a> FileLowering<'a> {
             .collect();
         let instance_size = (context_offset + 8 * site.contexts as u32).next_multiple_of(8);
 
-        let getter = self.declare_local_function(&format!("{base}_get"), &[any(), any()], any())?;
+        let arity = site.arity;
+        // The slots take at least one receiver operand, which a `KProperty0` is handed as a null,
+        // so that one signature serves the bound and unbound shapes of every other arity.
+        let operands = vec![any(); 1 + arity.max(1)];
+        let getter = self.declare_local_function(&format!("{base}_get"), &operands, any())?;
         let setter = site
             .mutable
             .then(|| {
-                self.declare_local_function(
-                    &format!("{base}_set"),
-                    &[any(), any(), any()],
-                    Ty::Unit,
-                )
+                let operands: Vec<Ty> = operands.iter().copied().chain([any()]).collect();
+                self.declare_local_function(&format!("{base}_set"), &operands, Ty::Unit)
             })
             .transpose()?;
         let name = self.declare_local_function(&format!("{base}_name"), &[any()], any())?;
@@ -621,9 +765,9 @@ impl<'a> FileLowering<'a> {
         // Kotlin compares two references by the declaration they name and the receiver they bind.
         // Effective setter access can give that declaration two emitted types, so both publish the
         // same exact declaration marker and use the common callable-reference equality and hash.
-        let marker = self.reference_identity_marker(identity)?;
+        let marker = self.scoped_reference_identity_marker(identity)?;
         vtable[0] = self.runtime_member_import("kt_reference_equals")?;
-        vtable[1] = self.runtime_member_import("kt_reference_hash_code")?;
+        vtable[1] = self.reference_hash_member()?;
         vtable[2] = to_string;
         // A property reference is also the function `(R) -> V` it reads through, which the function
         // protocol reaches by the descriptor's record of the getter below.
@@ -635,7 +779,8 @@ impl<'a> FileLowering<'a> {
             None => getter,
         });
         vtable.push(name);
-        debug_assert_eq!(vtable.len() as u32, ReferenceSlots::NAME + 1);
+        vtable.push(self.reference_return_type(&base, site.ty)?);
+        debug_assert_eq!(vtable.len() as u32, ReferenceSlots::RETURN_TYPE + 1);
 
         let descriptor = self.declare_local_data(&format!("kt_type_{base}"), false)?;
         let any_type = self.import_data("kt_type_any")?;
@@ -644,24 +789,19 @@ impl<'a> FileLowering<'a> {
         } else {
             "kotlin.reflect.KProperty"
         };
-        // How many receivers `get` takes, which is the N in `KPropertyN`. A BOUND reference
-        // carries its receiver in the object and takes none; an unbound one takes the receiver its
-        // property reads through, and a top-level property has none to take.
-        let arity = if site.bound.is_some() {
-            0
-        } else {
-            match site.access {
-                Access::Member { .. } => 1,
-                Access::Accessor { receiver, .. } | Access::ContextAccessor { receiver, .. } => {
-                    usize::from(receiver)
-                }
-                Access::TopLevel { .. } | Access::Static { .. } => 0,
-            }
-        };
         // What an `is` against a reflection type asks about: this object's own type is one of a
         // kind, so the markers are what it shares with the type written at the check.
-        let markers =
+        let mut markers =
             super::super::super::intrinsics::property_reference_markers(site.mutable, arity);
+        let function_marker = arity.try_into().ok().and_then(|arity| {
+            super::classifier_shapes::function_check_descriptor(TypeCheckRole::FunctionOfArity(
+                arity,
+            ))
+        });
+        if let Some(function) = function_marker {
+            // Its getter is also the invoke slot of the corresponding Kotlin function type.
+            markers.push(function);
+        }
         let markers = markers
             .into_iter()
             .map(|symbol| self.import_data(symbol))
@@ -802,7 +942,8 @@ impl<'a> FileLowering<'a> {
         receiver_offset: Option<u32>,
         context_offset: u32,
     ) -> Result<(), Unsupported> {
-        let signature = self.signature_of(&[any(), any()], any())?;
+        let receivers = site.arity;
+        let signature = self.signature_of(&vec![any(); 1 + receivers.max(1)], any())?;
         let (access, ty) = (site.access, site.ty);
         self.emit_function(
             id,
@@ -812,6 +953,18 @@ impl<'a> FileLowering<'a> {
             &mut |body, params| {
                 let value = match access {
                     Access::TopLevel { property } => body.top_level_read(&property)?,
+                    Access::ModuleProperty {
+                        property,
+                        owner,
+                        extension,
+                        contexts,
+                    } => {
+                        let receivers =
+                            accessor_receivers(body, params, receiver_offset, owner, extension);
+                        let contexts = bound_contexts(body, params[0], context_offset, contexts);
+                        let operands = module_accessor_operands(receivers, contexts);
+                        body.call_module_property_reference(&property, &operands, false)?
+                    }
                     Access::Static { index } => body.static_read(index)?,
                     Access::Member { class, index } => {
                         let object = receiver(body, params, receiver_offset);
@@ -827,17 +980,17 @@ impl<'a> FileLowering<'a> {
                             takes_receiver.then(|| receiver(body, params, receiver_offset));
                         body.accessor_of(getter, object, None)?
                     }
-                    Access::ContextAccessor {
+                    Access::ReceiverAccessor {
                         getter,
                         owner,
-                        receiver: takes_receiver,
+                        extension,
                         contexts,
                         ..
                     } => {
-                        let object =
-                            takes_receiver.then(|| receiver(body, params, receiver_offset));
+                        let (dispatch, extension) =
+                            accessor_receivers(body, params, receiver_offset, owner, extension);
                         let contexts = bound_contexts(body, params[0], context_offset, contexts);
-                        body.context_accessor_of(getter, owner, object, &contexts, None)?
+                        body.receiver_accessor_of(getter, dispatch, extension, &contexts, None)?
                     }
                 };
                 let answer = match value {
@@ -864,7 +1017,8 @@ impl<'a> FileLowering<'a> {
         receiver_offset: Option<u32>,
         context_offset: u32,
     ) -> Result<(), Unsupported> {
-        let signature = self.signature_of(&[any(), any(), any()], Ty::Unit)?;
+        let receivers = site.arity;
+        let signature = self.signature_of(&vec![any(); 2 + receivers.max(1)], Ty::Unit)?;
         let (access, name) = (site.access, site.name.clone());
         self.emit_function(
             id,
@@ -878,6 +1032,19 @@ impl<'a> FileLowering<'a> {
                     // quietly.
                     Access::Static { .. } => {
                         return Err(declined!("a write to the constant `{name}`"));
+                    }
+                    Access::ModuleProperty {
+                        property,
+                        owner,
+                        extension,
+                        contexts,
+                    } => {
+                        let receivers =
+                            accessor_receivers(body, params, receiver_offset, owner, extension);
+                        let contexts = bound_contexts(body, params[0], context_offset, contexts);
+                        let mut operands = module_accessor_operands(receivers, contexts);
+                        operands.push(*params.last().expect("`set` is handed the written value"));
+                        body.call_module_property_reference(&property, &operands, true)?;
                     }
                     Access::TopLevel { property } => {
                         let ty = body.top_level_written_ty(&property)?;
@@ -926,24 +1093,25 @@ impl<'a> FileLowering<'a> {
                         )?;
                         body.accessor_of(setter, object, Some(written))?;
                     }
-                    Access::ContextAccessor {
+                    Access::ReceiverAccessor {
                         setter,
                         owner,
-                        receiver: takes_receiver,
+                        extension,
                         contexts,
                         ..
                     } => {
                         let setter =
                             setter.ok_or_else(|| format!("a write to the read-only `{name}`"))?;
-                        let object =
-                            takes_receiver.then(|| receiver(body, params, receiver_offset));
+                        let (dispatch, extension) =
+                            accessor_receivers(body, params, receiver_offset, owner, extension);
                         let written_ty = body.file.ir.functions[setter as usize]
                             .params
                             .last()
                             .copied()
                             .ok_or_else(|| format!("a setter of `{name}` without a value"))?;
+                        let value = *params.last().expect("`set` is handed the written value");
                         let written = body.check_erased_value(
-                            params[2],
+                            value,
                             written_ty,
                             ErasureOwner {
                                 function: Some(setter),
@@ -951,7 +1119,13 @@ impl<'a> FileLowering<'a> {
                             },
                         )?;
                         let contexts = bound_contexts(body, params[0], context_offset, contexts);
-                        body.context_accessor_of(setter, owner, object, &contexts, Some(written))?;
+                        body.receiver_accessor_of(
+                            setter,
+                            dispatch,
+                            extension,
+                            &contexts,
+                            Some(written),
+                        )?;
                     }
                 }
                 body.builder.ins().return_(&[]);
@@ -964,7 +1138,7 @@ impl<'a> FileLowering<'a> {
     /// `name(self)`: the property's Kotlin name.
     /// `toString(self)`: a property reference prints as `property NAME (Kotlin reflection is not
     /// available)`, which is what kotlinc-native's references print.
-    fn define_reference_to_string(
+    pub(super) fn define_reference_to_string(
         &mut self,
         id: FuncId,
         base: &str,
@@ -984,6 +1158,26 @@ impl<'a> FileLowering<'a> {
                 Ok(())
             },
         )
+    }
+
+    pub(super) fn reference_return_type(
+        &mut self,
+        base: &str,
+        result: Ty,
+    ) -> Result<FuncId, Unsupported> {
+        let reflected = self.type_of_object(result).map_err(|error| {
+            declined!("Native cannot describe callable return type `{result:?}`: {error}")
+        })?;
+        let name = format!("{base}_return_type");
+        let signature = self.signature_of(&[any()], any())?;
+        let getter = self.declare_local_function(&name, &[any()], any())?;
+        self.emit_function(getter, signature, any(), &name, &mut |body, _| {
+            let value = body.data_address(reflected);
+            body.builder.ins().return_(&[value]);
+            body.terminate();
+            Ok(())
+        })?;
+        Ok(getter)
     }
 
     pub(super) fn define_reference_name(
@@ -1018,6 +1212,37 @@ fn receiver(body: &mut BodyLowering<'_, '_, '_>, params: &[Value], offset: Optio
             .load(types::I64, trusted(), params[0], offset as i32),
         None => params[1],
     }
+}
+
+/// The receivers a [`Access::ReceiverAccessor`]'s accessor is handed: the class instance that
+/// dispatches a member's accessor, and the extension receiver. A bound reference holds its one
+/// receiver; an unbound one is handed them in `KProperty2` order, the instance first.
+fn accessor_receivers(
+    body: &mut BodyLowering<'_, '_, '_>,
+    params: &[Value],
+    offset: Option<u32>,
+    owner: Option<TypeName>,
+    extension: bool,
+) -> (Option<(TypeName, Value)>, Option<Value>) {
+    match (owner, extension) {
+        (Some(owner), true) => (Some((owner, params[1])), Some(params[2])),
+        (Some(owner), false) => (Some((owner, receiver(body, params, offset))), None),
+        (None, true) => (None, Some(receiver(body, params, offset))),
+        (None, false) => (None, None),
+    }
+}
+
+/// A module accessor takes the dispatch receiver, bound contexts, and extension receiver.
+fn module_accessor_operands(
+    (dispatch, extension): (Option<(TypeName, Value)>, Option<Value>),
+    contexts: Vec<Value>,
+) -> Vec<Value> {
+    dispatch
+        .map(|(_, value)| value)
+        .into_iter()
+        .chain(contexts)
+        .chain(extension)
+        .collect()
 }
 
 /// The values a reference object holds for its property's context parameters, read out of its
@@ -1157,24 +1382,20 @@ impl BodyLowering<'_, '_, '_> {
         Ok(self.builder.inst_results(call).first().copied())
     }
 
-    /// Call the accessor of a property with context parameters on behalf of a reference object:
-    /// the context values it holds, then the extension receiver when the property takes one, then
-    /// the written value for a setter. A member's accessor is dispatched on `object`, the instance
-    /// the reference binds or is handed. Every operand crosses the object's members as a
-    /// reference and is converted to the type the accessor declares.
-    pub(super) fn context_accessor_of(
+    /// Call a property's accessor on behalf of a reference object: the context values it holds,
+    /// then the extension receiver when the property takes one, then the written value for a
+    /// setter. A member's accessor is dispatched on the class instance in `dispatch`, which the
+    /// reference binds or is handed. Every operand crosses the object's members as a reference and
+    /// is converted to the type the accessor declares.
+    pub(super) fn receiver_accessor_of(
         &mut self,
         accessor: FunId,
-        owner: Option<TypeName>,
-        object: Option<Value>,
+        dispatch: Option<(TypeName, Value)>,
+        extension: Option<Value>,
         contexts: &[Value],
         value: Option<Value>,
     ) -> Result<Option<Value>, Unsupported> {
         let params = self.file.ir.functions[accessor as usize].params.clone();
-        let extension = match owner {
-            Some(_) => None,
-            None => object,
-        };
         let supplied = contexts
             .iter()
             .copied()
@@ -1195,11 +1416,6 @@ impl BodyLowering<'_, '_, '_> {
             };
             arguments.push(argument);
         }
-        let dispatch = match (owner, object) {
-            (Some(owner), Some(object)) => Some((owner, object)),
-            (Some(_), None) => return Err("a member accessor with no receiver".into()),
-            (None, _) => None,
-        };
         self.call_receiver_accessor(accessor, dispatch, &arguments)
     }
 
@@ -1210,10 +1426,11 @@ impl BodyLowering<'_, '_, '_> {
         self.file
             .callables
             .property(target)
-            .and_then(|property| self.file.callables.callable(property.getter))
-            .is_some_and(|getter| {
-                reference_slot(ReferenceSlots::new(), getter.semantic_role, 0).is_some()
+            .and_then(|property| {
+                let getter = self.file.callables.callable(property.getter)?;
+                property_reference_slot(ReferenceSlots::new(), property, getter)
             })
+            .is_some()
     }
 
     /// A checked read of a dependency property whose selected getter carries a reference role.
@@ -1227,7 +1444,7 @@ impl BodyLowering<'_, '_, '_> {
     ) -> Option<Result<Option<Value>, Unsupported>> {
         let property = self.file.callables.property(target)?;
         let getter = self.file.callables.callable(property.getter)?;
-        let slot = reference_slot(ReferenceSlots::new(), getter.semantic_role, 0)?;
+        let slot = property_reference_slot(ReferenceSlots::new(), property, getter)?;
         let owner = getter.physical_owner;
         Some(self.reference_property_read(slot, owner, property.getter, receiver, property.result))
     }
@@ -1325,7 +1542,11 @@ impl BodyLowering<'_, '_, '_> {
         // `get()` on a BOUND reference passes no receiver and the body ignores the slot anyway; a
         // null keeps one signature for both shapes.
         let slots = ReferenceSlots::new();
-        let expected = usize::from(slot == slots.set) + 1;
+        let expected = if slot == slots.set {
+            2
+        } else {
+            usize::from(slot == slots.get)
+        };
         while arguments.len() < expected {
             arguments.insert(0, self.builder.ins().iconst(types::I64, 0));
         }
@@ -1344,6 +1565,27 @@ impl BodyLowering<'_, '_, '_> {
         // here and is unboxed back at the call site.
         self.convert(answer, Some(any()), ret)
     }
+}
+
+/// The reference-object slot read by a property whose getter is `getter`. `KCallable.returnType`
+/// is recognized by its exact declaration (owner, name and `KType` result); every other member of
+/// the reflection contract carries a provider-assigned role.
+fn property_reference_slot(
+    slots: ReferenceSlots,
+    property: &krusty::backend::BackendPropertyFact,
+    getter: &krusty::backend::BackendCallableFact,
+) -> Option<u32> {
+    let is_callable_return_type = &*property.name == "returnType"
+        && property.owner == krusty::types::type_name("kotlin/reflect/KCallable")
+        && getter.declaration_owner
+            == Some(krusty::types::SemanticCallableOwner::Classifier(
+                krusty::types::type_name("kotlin/reflect/KCallable"),
+            ))
+        && property.result == Ty::obj("kotlin/reflect/KType");
+    if is_callable_return_type {
+        return Some(slots.return_type);
+    }
+    reference_slot(slots, getter.semantic_role, 0)
 }
 
 /// The reference-object slot a member with `role` reaches when it is handed `operands` operands

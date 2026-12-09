@@ -352,16 +352,32 @@ fn place_array_and_length(
         code.arraylength();
         return;
     }
-    if matches!(emitter.ir.expr(element), IrExpr::GetValue(_)) {
+    let local = match emitter.ir.expr(element) {
+        IrExpr::GetValue(_) => Some(element),
+        IrExpr::TypeOp {
+            op: krusty::ir::IrTypeOp::ImplicitCoercion,
+            arg,
+            ..
+        } if matches!(emitter.ir.expr(*arg), IrExpr::GetValue(_))
+            && type_descriptor(emitter.value_ty(*arg))
+                == type_descriptor(emitter.value_ty(element)) =>
+        {
+            Some(*arg)
+        }
+        _ => None,
+    };
+    if let Some(local) = local {
         emitter.emit_value(element, code);
-        emitter.emit_value(element, code);
+        emitter.emit_value(local, code);
         code.arraylength();
         return;
     }
-    emitter.emit_value(element, code);
+    // The local holding the array for copyOf owns its slot before the spread expression runs.
+    // The initializer can introduce locals of its own, including an array it packs in a temp.
     let ty = emitter.value_ty(element);
     let held = emitter.frame.enter_temp(TempRole::VarargArray, ty);
     let slot = held.slot();
+    emitter.emit_value(element, code);
     store(ty, slot, code);
     let lease = emitter.lease_frame_temporary(held, ty);
     load(ty, slot, code);

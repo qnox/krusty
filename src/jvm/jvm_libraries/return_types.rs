@@ -56,12 +56,9 @@ pub(super) fn java_collection_return_lower_bound(ty: Ty) -> Ty {
         TyKind::TyParam(name, bound) => {
             Ty::ty_param(name.as_str(), java_collection_return_lower_bound(bound))
         }
-        TyKind::Fun(signature) => Ty::fun_with_shape(
+        TyKind::Fun(signature) => signature.with_components(
             signature.params.clone(),
             java_collection_return_lower_bound(signature.ret),
-            signature.context_count,
-            signature.has_receiver,
-            signature.suspend,
         ),
         _ => ty,
     }

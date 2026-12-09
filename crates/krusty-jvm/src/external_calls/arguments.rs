@@ -53,6 +53,7 @@ pub(super) fn copy_call_facts(
     copy!(dispatch_classes);
     copy!(call_declared_ret);
     copy!(call_declared_params);
+    copy!(continuation_parameter_types);
     copy!(static_extension_receivers);
     copy!(call_inline_modifiers);
     copy!(reified_call_subst);

@@ -62,7 +62,10 @@ pub(super) fn freeze(
     for variable in variables {
         type_variable_bounds.insert(
             variable.clone(),
-            source.type_variable_bounds(&variable).into_boxed_slice(),
+            source
+                .type_variable_bounds(&variable)
+                .unwrap_or_default()
+                .into_boxed_slice(),
         );
     }
     CheckedKlibTypeFacts::from_records(
@@ -104,6 +107,7 @@ fn collect_type(ty: Ty, classifiers: &mut Vec<TypeName>, variables: &mut HashSet
                 collect_type(part, classifiers, variables);
             }
         }
+        TyKind::Captured(_, bounds) => collect_type(bounds.upper, classifiers, variables),
         TyKind::Unit | TyKind::Null | TyKind::Nothing | TyKind::Error | TyKind::Pending => {}
     }
 }

@@ -89,9 +89,9 @@ impl Parser<'_> {
             let function = self.parse_fun(&mods);
             return self.finish_stmt(Stmt::LocalFun(function), start);
         }
-        // Statement annotations have no codegen representation, but `@Suppress` and opt-in
-        // acceptance are scoped frontend policies. Retain what they read on the transient statement.
-        if self.at(TokenKind::At) {
+        // Local classifier annotations belong to the declaration. Other statement annotations
+        // supply lexical policies such as `@Suppress`.
+        if self.at(TokenKind::At) && !self.looks_like_local_type_decl() {
             let mut annotations = Vec::new();
             while self.at(TokenKind::At) {
                 let (annotation, arguments) = self.parse_annotation();
@@ -205,7 +205,7 @@ impl Parser<'_> {
                 self.finish_stmt(Stmt::LocalFun(function), start)
             }
             TokenKind::Ident if self.keyword_text("typealias") => {
-                let alias = self.parse_type_alias_syntax();
+                let alias = self.parse_type_alias_syntax(Visibility::Public);
                 self.finish_stmt(Stmt::LocalTypeAlias(alias), start)
             }
             // Local class declaration inside a function body (`class`/`data class`/`enum class`/
@@ -558,15 +558,22 @@ impl Parser<'_> {
                 let e = *e;
                 trailing = Some(e);
                 stmts.pop();
-                if let Some(mut annotations) = self.file.statement_annotations.remove(&last) {
-                    if let Some(own) = self.file.expression_annotations.remove(&e) {
-                        annotations.extend(own);
-                    }
-                    self.file.expression_annotations.insert(e, annotations);
-                }
+                self.move_statement_annotations_to_value(last, e);
             }
         }
         self.file.add_expr(Expr::Block { stmts, trailing }, span)
+    }
+
+    /// The annotations written on expression statement `statement` (`@OptIn(M::class) call()`)
+    /// annotate `value`, the expression the statement holds, once that expression is a block's or a
+    /// branch's value and the statement itself is gone.
+    pub(super) fn move_statement_annotations_to_value(&mut self, statement: StmtId, value: ExprId) {
+        if let Some(mut annotations) = self.file.statement_annotations.remove(&statement) {
+            if let Some(own) = self.file.expression_annotations.remove(&value) {
+                annotations.extend(own);
+            }
+            self.file.expression_annotations.insert(value, annotations);
+        }
     }
 
     /// kotlinc's assignment plugin resolves `target = value` on an annotated `val` as the call

@@ -1,4 +1,4 @@
-//! Platform-specific rejection contracts for required KLIB inline dependency templates.
+//! Execution and rejection contracts for required KLIB inline dependency templates.
 
 #[derive(Clone, Copy)]
 pub(super) struct Case {
@@ -21,37 +21,51 @@ pub(super) const DECLINED_REQUIRED_INLINE_BODY: Case = Case {
              fun box(): String = if (countOf<String>(\"a\", 2) == 2) \"OK\" else \"fail\"\n",
 };
 
-/// A required inline stdlib intrinsic, the receiver form of `startCoroutineUninterceptedOrReturn`,
-/// whose body no KLIB target lowers yet. Neither target may emit an illegal direct call to it.
-pub(super) const DECLINED_STDLIB_INLINE_BODY: &str = "import kotlin.coroutines.*\n\
-                                               import kotlin.coroutines.intrinsics.*\n\
-                                               fun box(): String {\n\
-                                               \x20   var result = \"fail\"\n\
-                                               \x20   val block: suspend String.() -> String = { this }\n\
-                                               \x20   val done = Continuation<String>(EmptyCoroutineContext) { result = it.getOrThrow() }\n\
-                                               \x20   val answer = block.startCoroutineUninterceptedOrReturn(\"OK\", done)\n\
-                                               \x20   if (answer !== COROUTINE_SUSPENDED) result = answer as String\n\
-                                               \x20   return result\n\
-                                               }\n";
+/// The required stdlib inline template for starting a suspend extension with its receiver.
+pub(super) const STDLIB_SUSPEND_EXTENSION: &str =
+    include_str!("box_regressions/stdlibSuspendExtension.kt");
 
-/// Establish that the platform-specific rejection fixture is an ordinary valid Kotlin program.
-pub(super) fn verify_declined_stdlib_source_with_kotlinc() {
+/// The reified check inside the stdlib sequence template remains unresolved in its inner lambda.
+pub(super) const STDLIB_SEQUENCE_FILTER: Case = Case {
+    stem: "stdlibSequenceFilter",
+    source: include_str!("fixtures/stdlibSequenceFilter.kt"),
+};
+
+/// Check the result of the same stdlib template against kotlinc.
+pub(super) fn verify_stdlib_inline_with_kotlinc(stem: &str, source: &str) {
     let stdlib = super::common::stdlib_jar();
     let reference = super::box_reference_classes::reference_compile(
-        DECLINED_STDLIB_INLINE_BODY,
-        "declinedRequiredStdlibTemplate",
+        source,
+        stem,
         std::slice::from_ref(&stdlib),
         krusty::conformance::BoxJdk::Full { root: None },
         "",
     )
-    .expect("pinned kotlinc must compile the required-inline rejection fixture");
+    .expect("pinned kotlinc must compile the stdlib inline case");
     let classes = reference.flatten().into_iter().collect::<Vec<_>>();
-    let entry = super::common::find_box_class(&classes)
-        .expect("the required-inline rejection fixture declares box()");
+    let entry =
+        super::common::find_box_class(&classes).expect("the stdlib inline case declares box()");
     assert_eq!(
         super::common::run_box(&classes, &entry, &[stdlib]),
         Some("OK".to_owned()),
-        "pinned kotlinc must run the required-inline rejection fixture"
+        "pinned kotlinc must run {stem}"
+    );
+}
+
+/// Compare the complete decline while ignoring provider-local type parameter numbering.
+#[track_caller]
+pub(super) fn assert_stdlib_sequence_filter_declines(
+    outcome: &super::box_lane::Outcome,
+    operation: &str,
+) {
+    let super::box_lane::Outcome::Declined(reason) = outcome else {
+        panic!("the stdlib sequence filter's type test must decline, got {outcome:?}");
+    };
+    assert_eq!(
+        renumber_type_parameters(reason, &mut Vec::new()),
+        format!(
+            r#"{operation} against `TyParam("\0tp0", Nullable(Obj(TypeName("kotlin/Any"), [])))`"#
+        ),
     );
 }
 
@@ -116,14 +130,14 @@ pub(super) fn declined_count_of() -> RequiredInlineRejection {
     }
 }
 
-/// The rejection record of the stdlib's `startCoroutineUninterceptedOrReturn` in
-/// [`DECLINED_STDLIB_INLINE_BODY`], selected from the target's stdlib KLIB, whose manifest names
+/// A historical rejection record used to verify the parser for the stdlib's `startCoroutineUninterceptedOrReturn` in
+/// [`STDLIB_SUSPEND_EXTENSION`], selected from the target's stdlib KLIB, whose manifest names
 /// its module `stdlib_module`.
 pub(super) fn declined_start_coroutine(stdlib_module: &str) -> RequiredInlineRejection {
     let signature = r#"Public(KlibPublicIdSignature { package: KlibNamePath { segments: ["kotlin", "coroutines", "intrinsics"] }, declaration: KlibNamePath { segments: ["startCoroutineUninterceptedOrReturn"] }, member_id: Some(5733573725549021041), mask: 0 })"#;
     let any = r#"Nullable(Obj(TypeName("kotlin/Any"), []))"#;
     let block = format!(
-        r#"Fun(FnSig {{ params: [TyParam("\0tp0", {any})], ret: TyParam("\0tp1", {any}), context_count: 0, has_receiver: true, suspend: true }})"#
+        r#"Fun(FnSig {{ params: [TyParam("\0tp0", {any})], ret: TyParam("\0tp1", {any}), context_count: 0, has_receiver: true, suspend: true, annotations: [] }})"#
     );
     let values = format!(
         r#"TyParam("\0tp0", {any}), Obj(TypeName("kotlin/coroutines/Continuation"), [TyParam("\0tp1", {any})])"#
@@ -249,7 +263,7 @@ mod tests {
 
     // Complete selected-declaration values from the two actual Native rejection records.
     const COUNT_OF: &str = r#"internal error: checked FIR lowering failed: Body(UnsupportedExternalCall(ExternalCallableId(132))); selected external ExternalCallableId(132): v1; id=3:132; dependency=233:Some(KlibDependencyCallable { module: "lib", declaration: Public(KlibPublicIdSignature { package: KlibNamePath { segments: [] }, declaration: KlibNamePath { segments: ["countOf"] }, member_id: Some(7723176677164391166), mask: 0 }) }); declaration=178:Some(Public(KlibPublicIdSignature { package: KlibNamePath { segments: [] }, declaration: KlibNamePath { segments: ["countOf"] }, member_id: Some(7723176677164391166), mask: 0 })); owner=27:Some(Package(TypeName(""))); name=9:"countOf"; kind=8:TopLevel; parameters=66:[Obj(TypeName("kotlin/Any"), []), Obj(TypeName("kotlin/Int"), [])]; result=31:Obj(TypeName("kotlin/Int"), []); declared_frame=313:(None, Some([Obj(TypeName("kotlin/Any"), []), Obj(TypeName("kotlin/Int"), [])]), None, Some(GenericSig { formals: ["\0metadata-tp:3600"], formal_bounds: [[]], receiver: None, params: [Obj(TypeName("kotlin/Any"), []), Obj(TypeName("kotlin/Int"), [])], ret: Obj(TypeName("kotlin/Int"), []), return_policy: Exact })); inline=10:MustInline; role=4:None; intrinsic=4:None"#;
-    const START_COROUTINE: &str = r#"internal error: checked FIR lowering failed: Body(UnsupportedExternalCall(ExternalCallableId(84))); selected external ExternalCallableId(84): v1; id=2:84; dependency=300:Some(KlibDependencyCallable { module: "stdlib", declaration: Public(KlibPublicIdSignature { package: KlibNamePath { segments: ["kotlin", "coroutines", "intrinsics"] }, declaration: KlibNamePath { segments: ["startCoroutineUninterceptedOrReturn"] }, member_id: Some(5733573725549021041), mask: 0 }) }); declaration=242:Some(Public(KlibPublicIdSignature { package: KlibNamePath { segments: ["kotlin", "coroutines", "intrinsics"] }, declaration: KlibNamePath { segments: ["startCoroutineUninterceptedOrReturn"] }, member_id: Some(5733573725549021041), mask: 0 })); owner=55:Some(Package(TypeName("kotlin/coroutines/intrinsics"))); name=37:"startCoroutineUninterceptedOrReturn"; kind=9:Extension; parameters=430:[Fun(FnSig { params: [TyParam("\0metadata-tp:2234", Nullable(Obj(TypeName("kotlin/Any"), [])))], ret: TyParam("\0metadata-tp:2235", Nullable(Obj(TypeName("kotlin/Any"), []))), context_count: 0, has_receiver: true, suspend: true }), TyParam("\0metadata-tp:2234", Nullable(Obj(TypeName("kotlin/Any"), []))), Obj(TypeName("kotlin/coroutines/Continuation"), [TyParam("\0metadata-tp:2235", Nullable(Obj(TypeName("kotlin/Any"), [])))])]; result=41:Nullable(Obj(TypeName("kotlin/Any"), [])); declared_frame=1308:(Some(Fun(FnSig { params: [TyParam("\0metadata-tp:2234", Nullable(Obj(TypeName("kotlin/Any"), [])))], ret: TyParam("\0metadata-tp:2235", Nullable(Obj(TypeName("kotlin/Any"), []))), context_count: 0, has_receiver: true, suspend: true })), Some([Fun(FnSig { params: [TyParam("\0metadata-tp:2234", Nullable(Obj(TypeName("kotlin/Any"), [])))], ret: TyParam("\0metadata-tp:2235", Nullable(Obj(TypeName("kotlin/Any"), []))), context_count: 0, has_receiver: true, suspend: true }), TyParam("\0metadata-tp:2234", Nullable(Obj(TypeName("kotlin/Any"), []))), Obj(TypeName("kotlin/coroutines/Continuation"), [TyParam("\0metadata-tp:2235", Nullable(Obj(TypeName("kotlin/Any"), [])))])]), None, Some(GenericSig { formals: ["\0metadata-tp:2234", "\0metadata-tp:2235"], formal_bounds: [[], []], receiver: Some(Fun(FnSig { params: [TyParam("\0metadata-tp:2234", Nullable(Obj(TypeName("kotlin/Any"), [])))], ret: TyParam("\0metadata-tp:2235", Nullable(Obj(TypeName("kotlin/Any"), []))), context_count: 0, has_receiver: true, suspend: true })), params: [TyParam("\0metadata-tp:2234", Nullable(Obj(TypeName("kotlin/Any"), []))), Obj(TypeName("kotlin/coroutines/Continuation"), [TyParam("\0metadata-tp:2235", Nullable(Obj(TypeName("kotlin/Any"), [])))])], ret: Nullable(Obj(TypeName("kotlin/Any"), [])), return_policy: Exact })); inline=10:MustInline; role=4:None; intrinsic=4:None"#;
+    const START_COROUTINE: &str = r#"internal error: checked FIR lowering failed: Body(UnsupportedExternalCall(ExternalCallableId(84))); selected external ExternalCallableId(84): v1; id=2:84; dependency=300:Some(KlibDependencyCallable { module: "stdlib", declaration: Public(KlibPublicIdSignature { package: KlibNamePath { segments: ["kotlin", "coroutines", "intrinsics"] }, declaration: KlibNamePath { segments: ["startCoroutineUninterceptedOrReturn"] }, member_id: Some(5733573725549021041), mask: 0 }) }); declaration=242:Some(Public(KlibPublicIdSignature { package: KlibNamePath { segments: ["kotlin", "coroutines", "intrinsics"] }, declaration: KlibNamePath { segments: ["startCoroutineUninterceptedOrReturn"] }, member_id: Some(5733573725549021041), mask: 0 })); owner=55:Some(Package(TypeName("kotlin/coroutines/intrinsics"))); name=37:"startCoroutineUninterceptedOrReturn"; kind=9:Extension; parameters=447:[Fun(FnSig { params: [TyParam("\0metadata-tp:2243", Nullable(Obj(TypeName("kotlin/Any"), [])))], ret: TyParam("\0metadata-tp:2244", Nullable(Obj(TypeName("kotlin/Any"), []))), context_count: 0, has_receiver: true, suspend: true, annotations: [] }), TyParam("\0metadata-tp:2243", Nullable(Obj(TypeName("kotlin/Any"), []))), Obj(TypeName("kotlin/coroutines/Continuation"), [TyParam("\0metadata-tp:2244", Nullable(Obj(TypeName("kotlin/Any"), [])))])]; result=41:Nullable(Obj(TypeName("kotlin/Any"), [])); declared_frame=1359:(Some(Fun(FnSig { params: [TyParam("\0metadata-tp:2243", Nullable(Obj(TypeName("kotlin/Any"), [])))], ret: TyParam("\0metadata-tp:2244", Nullable(Obj(TypeName("kotlin/Any"), []))), context_count: 0, has_receiver: true, suspend: true, annotations: [] })), Some([Fun(FnSig { params: [TyParam("\0metadata-tp:2243", Nullable(Obj(TypeName("kotlin/Any"), [])))], ret: TyParam("\0metadata-tp:2244", Nullable(Obj(TypeName("kotlin/Any"), []))), context_count: 0, has_receiver: true, suspend: true, annotations: [] }), TyParam("\0metadata-tp:2243", Nullable(Obj(TypeName("kotlin/Any"), []))), Obj(TypeName("kotlin/coroutines/Continuation"), [TyParam("\0metadata-tp:2244", Nullable(Obj(TypeName("kotlin/Any"), [])))])]), None, Some(GenericSig { formals: ["\0metadata-tp:2243", "\0metadata-tp:2244"], formal_bounds: [[], []], receiver: Some(Fun(FnSig { params: [TyParam("\0metadata-tp:2243", Nullable(Obj(TypeName("kotlin/Any"), [])))], ret: TyParam("\0metadata-tp:2244", Nullable(Obj(TypeName("kotlin/Any"), []))), context_count: 0, has_receiver: true, suspend: true, annotations: [] })), params: [TyParam("\0metadata-tp:2243", Nullable(Obj(TypeName("kotlin/Any"), []))), Obj(TypeName("kotlin/coroutines/Continuation"), [TyParam("\0metadata-tp:2244", Nullable(Obj(TypeName("kotlin/Any"), [])))])], ret: Nullable(Obj(TypeName("kotlin/Any"), [])), return_policy: Exact })); inline=10:MustInline; role=4:None; intrinsic=4:None"#;
 
     #[test]
     fn complete_selected_contexts_are_the_selected_declarations() {

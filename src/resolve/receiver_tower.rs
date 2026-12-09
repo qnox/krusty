@@ -54,6 +54,78 @@ pub(super) fn reject_unavailable_member(
     true
 }
 
+/// Type and receiver of an unqualified `this`.
+///
+/// A smart-cast narrowing (`this != null` in a nullable-prim-receiver extension) declares a
+/// `"this"` scope entry; it wins over the declared receiver type. `this` is otherwise never a
+/// scope local.
+///
+/// The instance under construction is not a legal `this` in its own constructor header. When an
+/// enclosing instance is already available — the class around an anonymous object, or the outer
+/// class of an inner class — unqualified `this` names that instance. A header with no enclosing
+/// instance keeps the uninitialized-`this` diagnostic.
+pub(super) fn unqualified_this(
+    checker: &mut Checker<'_>,
+    scope: &CheckerScope<'_>,
+    expression: ExprId,
+) -> (Ty, Option<ImplicitReceiver>) {
+    let receivers = checker.implicit_receivers(scope);
+    if let Some(local) = checker.lookup(scope, "this") {
+        return (local.ty, receivers.into_iter().next());
+    }
+    let Some(ty) = scope.this_ty() else {
+        checker.diags.error(
+            checker.span(expression),
+            "'this' is not defined in this context.".to_string(),
+        );
+        return (Ty::Error, None);
+    };
+    if checker.this_unavailable
+        && checker.static_companion_this.is_none()
+        && checker.static_singleton_this.is_none()
+        && checker
+            .this_labels
+            .last()
+            .is_some_and(|(_, receiver, is_class, _)| *is_class && *receiver == ty)
+    {
+        return match receivers
+            .into_iter()
+            .find(|receiver| receiver.receiver_depth != usize::MAX)
+        {
+            Some(receiver) => (receiver.ty, Some(receiver)),
+            None => {
+                checker.diags.error(
+                    checker.span(expression),
+                    "cannot access '<this>' before the instance has been initialized.".to_string(),
+                );
+                (Ty::Error, None)
+            }
+        };
+    }
+    if let Some(instance) = checker
+        .static_singleton_this
+        .as_ref()
+        .filter(|instance| ty == Ty::obj_name(instance.classifier))
+    {
+        checker
+            .expr_lowers
+            .insert(expression, ExprLowering::SingletonValue(instance.clone()));
+    } else if let Some(instance) = checker
+        .static_companion_this
+        .as_ref()
+        .filter(|instance| ty == Ty::obj_name(instance.companion))
+    {
+        checker.expr_lowers.insert(
+            expression,
+            ExprLowering::SingletonValue(SingletonValue {
+                classifier: instance.companion,
+                companion_owner: None,
+            }),
+        );
+    }
+    (ty, receivers.into_iter().next())
+}
+
 /// kotlinc's UNSAFE_CALL for a bare member of a nullable implicit receiver: the name is not found
 /// on the receiver as written, but the member exists on its non-null view. Ordinary lexical values
 /// and available receivers must have had their turn before this probe.
@@ -79,12 +151,8 @@ pub(super) fn reject_unsafe_implicit_receiver_member(
         return false;
     };
     let rendered = checker.diagnostic_type_name(receiver, &[receiver]);
-    checker.diags.error(
-        checker.span(expression),
-        format!(
-            "only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type '{rendered}'."
-        ),
-    );
+    let report = crate::diagnostic_wording::unsafe_call(checker.file.language.reference, &rendered);
+    checker.diags.report_error(checker.span(expression), report);
     true
 }
 
@@ -337,7 +405,7 @@ pub(super) fn declared_receivers(
             });
         }
     }
-    checker.mark_dsl_shadowed_receivers(&mut receivers);
+    checker.mark_dsl_shadowed_receivers(scope, &mut receivers);
     receivers
 }
 
@@ -360,6 +428,38 @@ impl ImplicitReceiver {
     }
 }
 
+/// Runtime identity of the implicit receiver selected by semantic resolution.
+///
+/// `ty` is the receiver type used to select the member. `current` is deliberately separate: a
+/// generated subclass can implement the current receiver at runtime (an enum-entry body is checked
+/// as `A` but lowered with `this: A$Entry`). Lowering must load that receiver by identity instead of
+/// repeating a subtype search from the physical scope.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImplicitReceiverSelection {
+    pub ty: Ty,
+    pub current: bool,
+    /// Position in the checker receiver tower, nearest first. Lowering consumes this stable scope
+    /// coordinate instead of searching same-typed receivers again.
+    pub receiver_depth: usize,
+    /// Exact stable classifier declaration for a class-receiver rung. This makes labeled and
+    /// captured enclosing `this` values independent of unrelated receiver-tower rungs.
+    pub classifier: Option<crate::fir::DeclarationId>,
+    /// Exact lexical binding for a context receiver parameter. Ordinary dispatch/extension receivers
+    /// leave this unset and use their receiver coordinate.
+    pub context_binding: Option<ContextBinding>,
+    /// Exact singleton declaration when the selected receiver is a lexical object rather than a
+    /// scoped `this` value. `None` means lowering must materialize the selected scoped receiver.
+    pub singleton: Option<SingletonValue>,
+    /// The selected rung is a context parameter rather than a dispatch, extension or lambda
+    /// receiver. kotlinc reads a context parameter passed as an implicit context argument with no
+    /// source offsets, while it reads a receiver at the call's own.
+    pub context_parameter: bool,
+    /// Declaration identity for a context receiver without a lexical alias.
+    pub(crate) context_receiver_role: Option<ReceiverDeclarationRole>,
+    /// Role-authenticated frame changes, consumed only for construction-site forwards.
+    pub(crate) construction_sites: Vec<constructor_receiver_frames::ConstructorReceiverProjection>,
+}
+
 impl ImplicitReceiverSelection {
     /// Matching selection for a signature-evaluation receiver tower.
     pub(super) fn signature_receiver(ty: Ty) -> Self {
@@ -371,7 +471,97 @@ impl ImplicitReceiverSelection {
             context_binding: None,
             singleton: None,
             context_parameter: false,
+            context_receiver_role: None,
             construction_sites: Vec::new(),
+        }
+    }
+}
+
+impl Checker<'_> {
+    /// Preserve the receiver selected for a bare member access, including a receiver-lambda capture.
+    /// Lowering must not repeat this lookup.
+    pub(super) fn mark_implicit_receiver_selection(
+        &mut self,
+        expression: ExprId,
+        receiver: ImplicitReceiver,
+    ) {
+        let mut selection = self.implicit_receiver_selection(receiver);
+        if receiver.ty != receiver.declared_ty {
+            if let Some(owner) = receiver.ty.non_null().obj_internal() {
+                self.narrowed_this_member.insert(expression, owner);
+                selection.ty = receiver.declared_ty;
+            }
+        }
+        self.record_implicit_receiver_selection(expression, receiver, selection);
+    }
+
+    /// Preserve the chosen coordinate and type of a receiver used as a value or by a member.
+    pub(super) fn record_implicit_receiver_selection(
+        &mut self,
+        expression: ExprId,
+        receiver: ImplicitReceiver,
+        selection: ImplicitReceiverSelection,
+    ) {
+        if self.is_script_receiver(receiver.declared_ty) {
+            self.script_receiver_members.insert(expression);
+        }
+        let current = selection.current;
+        let receiver_depth = selection.receiver_depth;
+        self.implicit_receiver_selections
+            .insert(expression, selection);
+        self.implicit_receiver_identities
+            .insert(expression, receiver.identity);
+        self.anonymous_super_read_provenance.insert(
+            expression,
+            AnonymousSuperReadProvenance::ImplicitReceiver {
+                identity: receiver.identity,
+                current,
+                receiver_depth,
+            },
+        );
+        self.record_dsl_scope_use(expression, receiver);
+        self.mark_extension_receiver_used(expression, receiver);
+    }
+
+    pub(super) fn implicit_receiver_selection(
+        &self,
+        receiver: ImplicitReceiver,
+    ) -> ImplicitReceiverSelection {
+        // A flow intersection is a semantic view of the receiver value, not a type it can be
+        // loaded as: the value keeps its declared type, and a member owned by one constituent
+        // reaches it through the smart cast recorded in `narrowed_this_member`.
+        let ty = if matches!(receiver.ty.non_null().kind(), TyKind::Intersection(_)) {
+            receiver.declared_ty
+        } else {
+            receiver.ty
+        };
+        ImplicitReceiverSelection {
+            ty,
+            current: receiver.current,
+            receiver_depth: receiver.receiver_depth,
+            classifier: receiver
+                .class_receiver
+                .then(|| {
+                    self.resolved_index?
+                        .classifier_declaration(receiver.ty.non_null().kotlin_class_internal()?)
+                })
+                .flatten(),
+            context_binding: None,
+            singleton: self.implicit_singleton_value(
+                receiver.ty,
+                receiver.current || self.object_method_dispatch_this(&receiver),
+            ),
+            context_parameter: receiver
+                .receiver_role
+                .is_some_and(ReceiverDeclarationRole::is_context_parameter),
+            context_receiver_role: receiver
+                .receiver_role
+                .filter(|role| role.is_context_parameter()),
+            construction_sites: self
+                .constructor_receiver_frames
+                .iter()
+                .filter_map(|frame| frame.selected(receiver))
+                .collect(),
         }
     }
 }

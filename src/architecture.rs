@@ -846,10 +846,13 @@ mod tests {
         // selects through the container reader, which itself depends on no compiler module, and
         // recognizes the contract DSL through the common contract model. Its tests may also
         // analyze a source set against the provisioned stdlib KLIB.
+        // `language_version` is the compilation's API level. A property's `@SinceKotlin` gate is
+        // that fact, the same comparison the JVM provider uses, and it names no target.
         let provider = [
             "contracts",
             "fir",
             "klib",
+            "language_version",
             "libraries",
             "metadata",
             "symbol_source",
@@ -900,6 +903,9 @@ mod tests {
         // provider (`symbol_source`) and consumes the class hierarchy facts frozen by resolution.
         let allowed = [
             "assignable",
+            // A library body's cast plans its erasure with the rule the resolver plans a source
+            // cast with.
+            "erased_upper_bound",
             "fir",
             // A call of an inline function is expanded by the IR splice checked lowering shares.
             "inline_expansion",
@@ -1029,12 +1035,15 @@ mod tests {
         );
         // A class's WasmGC form is built on the shared class tables (`backend`), whose slot keys
         // name the opaque checked property and callable ids IR carries (`fir`).
-        for path in [
+        assert_allowed_crate_modules(
             "crates/krusty-wasm/src/codegen/classes.rs",
+            &["backend", "fir", "ir", "types"],
+        );
+        // It also reads the compilation's reference profile for the release's own behaviors.
+        assert_allowed_crate_modules(
             "crates/krusty-wasm/src/codegen/lower/objects.rs",
-        ] {
-            assert_allowed_crate_modules(path, &["backend", "fir", "ir", "types"]);
-        }
+            &["backend", "fir", "ir", "kotlin_version", "types"],
+        );
     }
 
     #[test]

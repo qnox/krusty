@@ -1271,6 +1271,58 @@ fn produce_library(
     Some((directory, libraries))
 }
 
+#[test]
+fn official_klib_private_members_keep_native_runtime_bindings() {
+    let source = r#"
+@file:Suppress("INVISIBLE_REFERENCE", "INVISIBLE_MEMBER")
+@file:OptIn(kotlin.native.internal.InternalForKotlinNative::class)
+package fixture
+
+import kotlin.native.internal.ExportForCppRuntime
+import kotlin.native.internal.GCUnsafeCall
+
+private class Collector {
+    @GCUnsafeCall("Kotlin_native_internal_GC_collect")
+    external fun collect()
+
+    @ExportForCppRuntime("fixture_collector_read")
+    fun read(value: Int): Int = value
+}
+
+fun collectAndRead(value: Int): Int {
+    val collector = Collector()
+    collector.collect()
+    return collector.read(value)
+}
+"#;
+    let Some((unit, lowered)) =
+        lower_fixture_function("private-native-runtime-bindings", source, "collectAndRead")
+    else {
+        return;
+    };
+    assert_eq!(lowered, Ok(()));
+    let ir = unit.ir();
+    let collect = ir
+        .runtime_bindings
+        .iter()
+        .find(|(&method, _)| ir.functions[method as usize].name == "collect");
+    let (&collect, entry) = collect.expect("the private receiver's runtime entry");
+    assert!(
+        matches!(entry, crate::ir::RuntimeBinding::Entry(symbol) if symbol == "Kotlin_native_internal_GC_collect")
+    );
+    assert!(ir.functions[collect as usize].body.is_none());
+
+    let read = ir
+        .runtime_bindings
+        .iter()
+        .find(|(&method, _)| ir.functions[method as usize].name == "read");
+    let (&read, export) = read.expect("the private receiver's exported callback");
+    assert!(
+        matches!(export, crate::ir::RuntimeBinding::Export(symbol) if symbol == "fixture_collector_read")
+    );
+    assert!(ir.functions[read as usize].body.is_some());
+}
+
 fn lower_fixture(
     unit: &mut DependencyBodyUnit,
     libraries: &crate::klib_libraries::KlibLibraries,
@@ -1905,6 +1957,34 @@ fn lower_fixture_function(
     Some((unit, lowered))
 }
 
+#[test]
+fn official_klib_object_captures_the_prepared_inline_argument_alias() {
+    let source = r#"
+        package fixture
+        interface Text {
+            val result: String
+        }
+        private inline fun make(prefix: String, crossinline suffix: () -> String): Text =
+            object : Text {
+                override val result: String get() = if (prefix === suffix()) prefix else suffix()
+            }
+        fun text(prefix: String, suffix: String): Text = make(prefix) { suffix }
+    "#;
+    let (unit, lowered) = lower_fixture_function("object-inline-argument-alias", source, "text")
+        .expect("the Kotlin/Native fixture library");
+    assert_eq!(lowered, Ok(()));
+    let ir = unit.ir();
+    validated(ir);
+    let captures = ir
+        .classes
+        .iter()
+        .filter(|class| class.is_anonymous_object)
+        .flat_map(|class| &class.fields)
+        .map(|field| (field.name.as_str(), field.ty))
+        .collect::<Vec<_>>();
+    assert_eq!(captures, [("prefix", Ty::String), ("suffix", Ty::String)]);
+}
+
 /// A body may test and call a non-public interface of its own library. The interface is
 /// installed in the unit with its abstract members and no constructor, and its generic form keeps
 /// the supertype a narrowing to it relies on.
@@ -2002,4 +2082,72 @@ fn a_body_reads_the_value_of_an_object_private_to_its_enclosing_class() {
         .count();
     assert_eq!(values, 1, "one read of the companion's value");
     let _ = std::fs::remove_dir_all(&directory);
+}
+
+#[test]
+fn official_klib_materialized_suspend_members_keep_their_continuation_signature() {
+    let source = r#"
+        package fixture
+        private interface Reader {
+            suspend fun read(value: String): String
+        }
+        private class Local : Reader {
+            override suspend fun read(value: String): String = value
+        }
+        private interface Bound
+        private class Value : Bound
+        private class GenericReader<T : Bound> {
+            suspend fun <U : Bound> readGeneric(value: U): U = value
+        }
+        suspend fun runReader(value: String): String {
+            val reader: Reader = Local()
+            GenericReader<Value>().readGeneric(Value())
+            return reader.read(value)
+        }
+    "#;
+    let Some((unit, lowered)) =
+        lower_fixture_function("private-suspend-members", source, "runReader")
+    else {
+        return;
+    };
+    assert_eq!(lowered, Ok(()));
+    let ir = unit.ir();
+    validated(ir);
+    let members = ir
+        .classes
+        .iter()
+        .flat_map(|class| class.methods.iter().copied())
+        .filter(|&method| ir.functions[method as usize].name == "read")
+        .collect::<Vec<_>>();
+    assert_eq!(members.len(), 2);
+    for method in members {
+        assert!(
+            ir.suspend_funs.contains(&method),
+            "the installed member must pass its continuation"
+        );
+    }
+    let (method, generic) = ir
+        .functions
+        .iter()
+        .enumerate()
+        .find(|(_, function)| function.name == "readGeneric")
+        .expect("a materialized generic class member");
+    let method = method as crate::ir::FunId;
+    assert!(ir.suspend_funs.contains(&method));
+    let owner = generic.dispatch_receiver.unwrap();
+    let [owner_formal] = ir
+        .class_signature_name(owner)
+        .unwrap()
+        .type_params
+        .as_slice()
+    else {
+        panic!("one class formal");
+    };
+    let [member_formal] = ir.signatures[&method].type_params.as_slice() else {
+        panic!("one member formal");
+    };
+    let [(bound, true)] = owner_formal.bounds.as_slice() else {
+        panic!("the owner's private interface bound");
+    };
+    assert_eq!(member_formal.bounds, [(*bound, true)]);
 }
