@@ -24,6 +24,8 @@ mod enum_serializer;
 mod external_parent;
 mod external_serializer;
 mod intrinsic_serializer;
+mod override_edges;
+mod runtime_bindings;
 pub(crate) use deserialization_constructor::deserialization_parameter_ty;
 pub use external_parent::ExternalSerializableParents;
 pub(crate) use external_parent::{external_serializable_parents, inherited_element_types};
@@ -74,6 +76,7 @@ use generated_members::{
     publish_write_self, write_self_is_public, write_self_visibility, GeneratedSerializerMembers,
 };
 pub use runtime_abi::SerializationAbi;
+use runtime_bindings::SerializationRuntime;
 use serial_elements::{SerialElements, SerializedProperties, WireElement};
 use serialize_body::SerializeBody;
 use serialize_body::SerializedClassElements;
@@ -228,7 +231,6 @@ impl SerializationPlugin {
                     roles::SerializationFunction::WriteSelf,
                 )
                 .expect("a plain serializable class declares its write$Self"),
-            write_self_name: self.write_self_name(&ir.classes[class_id as usize]),
             cache: self.child_serializer_cache(ir.classes[class_id as usize].fq_name_id()),
         }
         .generate(ir, ctx);
@@ -464,10 +466,8 @@ fn call_generated_serializer(
             args,
         }),
         GeneratedSerializerReceiver::SourceObject(class) => {
-            let receiver = ir.add_expr(IrExpr::StaticInstance {
-                owner: class,
-                ty: class,
-                field: "INSTANCE",
+            let receiver = ir.add_expr(IrExpr::SingletonValue {
+                classifier: ir.classes[class as usize].fq_name_id(),
             });
             ir.add_expr(IrExpr::Call {
                 callee: Box::new(Callee::realized_virtual(
@@ -482,10 +482,8 @@ fn call_generated_serializer(
             })
         }
         GeneratedSerializerReceiver::Companion(companion) => {
-            let receiver = ir.add_expr(IrExpr::ExternalStaticInstance {
-                owner: classifier,
-                ty: companion,
-                field: "Companion".to_string(),
+            let receiver = ir.add_expr(IrExpr::SingletonValue {
+                classifier: companion,
             });
             ir.add_expr(IrExpr::Call {
                 callee: Box::new(Callee::realized_virtual(
@@ -539,23 +537,44 @@ fn class_ty(fq: &str) -> Ty {
     Ty::obj(fq)
 }
 
-/// `<classifier>.<field>.serializer(args…)`: the generated accessor on `classifier`'s companion
-/// object `owner`, stored in `classifier`'s static `field`.
+/// The singleton value of the object `classifier`, however the target stores it.
+fn singleton_of(ir: &mut IrFile, classifier: TypeName) -> ExprId {
+    ir.add_expr(IrExpr::SingletonValue { classifier })
+}
+
+/// The singleton value of the object `classifier` another file or a dependency declares. The
+/// reference is recorded as a referenced object so a target that stores singletons by declaration
+/// finds this one's storage; a generated `$serializer` of a sibling file has no source declaration
+/// to publish it.
+fn external_singleton_of(ir: &mut IrFile, classifier: TypeName) -> ExprId {
+    ir.referenced_module_classifiers
+        .entry(classifier)
+        .or_insert(crate::ir::IrModuleClassifier {
+            singleton: true,
+            companion_owner: None,
+            kind: crate::ir::IrClassifierKind::Object,
+        });
+    singleton_of(ir, classifier)
+}
+
+/// The singleton value of the object class `class` of this file.
+fn singleton_of_class(ir: &mut IrFile, class: ClassId) -> ExprId {
+    let classifier = ir.classes[class as usize].fq_name_id();
+    singleton_of(ir, classifier)
+}
+
+/// `<companion>.serializer(args…)`: the generated accessor on `classifier`'s companion object
+/// `owner`.
 fn call_external_companion_serializer(
     ir: &mut IrFile,
     classifier: TypeName,
-    field: &str,
     owner: TypeName,
     args: Vec<ExprId>,
 ) -> Option<ExprId> {
     if owner == classifier {
         return None;
     }
-    let receiver = ir.add_expr(IrExpr::ExternalStaticInstance {
-        owner: classifier,
-        ty: owner,
-        field: field.to_string(),
-    });
+    let receiver = ir.add_expr(IrExpr::SingletonValue { classifier: owner });
     let params = vec![kserializer_of(class_ty("kotlin/Any")); args.len()];
     let ret = kserializer_of(Ty::obj_name(classifier));
     let declared = params.clone();
@@ -696,7 +715,6 @@ fn specialize_expression_placeholders(ir: &mut IrFile, ctx: &PluginContext) {
                 let Some(call) = call_external_companion_serializer(
                     ir,
                     class_internal,
-                    "Companion",
                     selected_owner,
                     exprs.clone(),
                 ) else {
@@ -1060,16 +1078,12 @@ impl SerializationPlugin {
                 new,
                 kserializer_of(Ty::obj_name(class_name)),
             ))
-        } else if let Some(oid) = ir
+        } else if ir
             .classes
             .iter()
-            .position(|c| c.fq_name_id() == custom && c.is_object)
+            .any(|c| c.fq_name_id() == custom && c.is_object)
         {
-            ir.add_expr(IrExpr::StaticInstance {
-                owner: oid as u32,
-                ty: oid as u32,
-                field: "INSTANCE",
-            })
+            ir.add_expr(IrExpr::SingletonValue { classifier: custom })
         } else if ir.class_id_by_name(custom).is_some() {
             panic!(
                 "the source custom serializer class {} for {} has no frontend-selected construction",
@@ -1119,6 +1133,22 @@ impl SerializationPlugin {
 impl IrPlugin for SerializationPlugin {
     fn name(&self) -> &str {
         "kotlinx.serialization"
+    }
+
+    fn runtime_requirements(
+        &self,
+    ) -> Vec<crate::plugins::runtime_declarations::RuntimeRequirement> {
+        runtime_bindings::requirements()
+    }
+
+    fn record_source_facts(
+        &self,
+        ir: &mut IrFile,
+        source: &crate::plugins::PluginSourceView<'_>,
+        runtime: &mut dyn crate::plugins::runtime_declarations::PluginRuntime,
+        rejections: &mut Vec<crate::plugins::PluginRejection>,
+    ) {
+        runtime_bindings::record(ir, source, runtime, rejections);
     }
 
     fn class_metadata_fields(&self) -> &'static [u32] {
@@ -1731,6 +1761,7 @@ mod tests {
     /// Build `@Serializable class <name>(<one val per field type>)` as IR + an annotation table.
     fn serializable_class(name: &str, field_types: &[&str]) -> (IrFile, PluginContext, u32) {
         let mut ir = IrFile::default();
+        runtime_bindings::record_for_test(&mut ir);
         let mut c = synthetic_class(name);
         c.fields = field_types
             .iter()
@@ -1827,15 +1858,25 @@ mod tests {
     }
 
     fn calls_method(ir: &IrFile, name: &str) -> bool {
+        let bound = runtime_bindings::SerializationRuntime::of(ir).codec_target(name);
         ir.exprs.iter().any(|e| {
-            matches!(e, IrExpr::Call { callee: call_callee, .. } if matches!(&**call_callee, Callee::Virtual { name: n, .. } if n == name))
+            let IrExpr::Call { callee, .. } = e else {
+                return false;
+            };
+            match &**callee {
+                Callee::Virtual { name: n, .. } => n == name,
+                Callee::External { target, .. } => Some(*target) == bound,
+                _ => false,
+            }
         })
     }
 
     fn refs_external_static(ir: &IrFile, owner: &str) -> bool {
-        ir.exprs.iter().any(
-            |e| matches!(e, IrExpr::ExternalStaticInstance { owner: o, .. } if o.matches(owner)),
-        )
+        ir.exprs.iter().any(|e| match e {
+            IrExpr::ExternalStaticInstance { owner: o, .. } => o.matches(owner),
+            IrExpr::SingletonValue { classifier } => classifier.matches(owner),
+            _ => false,
+        })
     }
 
     /// `@Serializable(with = TaggedSerializer::class) class Tagged<K, V>` whose frontend selected
@@ -1843,6 +1884,7 @@ mod tests {
     /// frontend-published `serializer()` accessor on `Tagged$Companion` to realize it through.
     fn recorded_construction_without_accessor(serializer: &str) -> (IrFile, u32) {
         let mut ir = IrFile::default();
+        runtime_bindings::record_for_test(&mut ir);
         let mut tagged = synthetic_class("demo/Tagged");
         tagged.companion_class = Some(type_name("demo/Tagged$Companion"));
         let id = ir.add_class(tagged);
@@ -1895,6 +1937,7 @@ mod tests {
         // non-object class must have been selected by the frontend; treating it as the external
         // `new X(KClass)` convention would hide an incomplete semantic handoff.
         let mut ir = IrFile::default();
+        runtime_bindings::record_for_test(&mut ir);
         let mut tagged = synthetic_class("demo/Tagged");
         tagged.companion_class = Some(type_name("demo/Tagged$Companion"));
         let id = ir.add_class(tagged);
@@ -1988,6 +2031,7 @@ mod tests {
         // @Serializable — the nullable nested element must go through encode/decodeNullable-
         // SerializableElement (not the plain serializable element, which can't represent null).
         let mut ir = IrFile::default();
+        runtime_bindings::record_for_test(&mut ir);
         let mut inner = synthetic_class("Inner");
         inner.fields = vec![crate::ir::IrField::new(
             "v".to_string(),
@@ -2129,7 +2173,7 @@ mod tests {
             panic!("descriptor initializer is not a constructor call");
         };
         assert!(
-            matches!(ir.expr(args[1]), IrExpr::ExternalStaticInstance { .. }),
+            matches!(ir.expr(args[1]), IrExpr::SingletonValue { .. }),
             "the semantic singleton argument must not be wrapped in a JVM-only cast"
         );
         let descriptor_store = stmts
@@ -2290,17 +2334,17 @@ mod tests {
             None => panic!("expected a cast to KSerializer, got {type_operand:?}"),
         }
         match ir.expr(arg) {
-            IrExpr::StaticInstance { ty, field, .. } => {
-                assert_eq!(*ty, ser_id);
-                assert_eq!(*field, "INSTANCE");
+            IrExpr::SingletonValue { classifier } => {
+                assert!(ir.classes[ser_id as usize].fq_name_matches(&classifier.render()));
             }
-            other => panic!("expected StaticInstance, got {other:?}"),
+            other => panic!("expected the serializer singleton, got {other:?}"),
         }
     }
 
     #[test]
     fn generic_serializer_returns_type_parameter_serializers() {
         let mut ir = IrFile::default();
+        runtime_bindings::record_for_test(&mut ir);
         let mut c = synthetic_class("demo/Box");
         c.type_params = vec!["T".to_string()];
         c.fields = vec![crate::ir::IrField::new(
@@ -2386,7 +2430,7 @@ mod tests {
         stmts
             .iter()
             .filter(|&&s| {
-                matches!(ir.expr(s), IrExpr::Call { callee: call_callee, .. } if matches!(&**call_callee, Callee::Virtual { name, .. } if name == "addElement"))
+                matches!(ir.expr(s), IrExpr::Call { callee: call_callee, .. } if matches!(&**call_callee, Callee::External { target, .. } if *target == runtime_bindings::TEST_ADD_ELEMENT))
             })
             .count()
     }
@@ -2447,6 +2491,7 @@ mod tests {
     #[test]
     fn multiple_serializable_classes_each_get_a_serializer() {
         let mut ir = IrFile::default();
+        runtime_bindings::record_for_test(&mut ir);
         let mut ctx = plugin_context();
         for (name, n) in [("demo/A", 1usize), ("demo/B", 2)] {
             let mut c = synthetic_class(name);
@@ -2531,6 +2576,7 @@ mod tests {
     #[test]
     fn non_serializable_class_untouched() {
         let mut ir = IrFile::default();
+        runtime_bindings::record_for_test(&mut ir);
         ir.add_class(synthetic_class("demo/Plain"));
         let before = ir.classes.len();
         run(&mut ir, &PluginContext::default());
@@ -2541,6 +2587,7 @@ mod tests {
     /// plugin into the concrete `StringFormat` member call — the kotlinx descriptors live here.
     fn placeholder(kind: &'static str) -> (IrFile, u32, [u32; 3]) {
         let mut ir = IrFile::default();
+        runtime_bindings::record_for_test(&mut ir);
         let recv = ir.add_expr(IrExpr::GetValue(0));
         let ser = ir.add_expr(IrExpr::GetValue(1));
         let arg = ir.add_expr(IrExpr::GetValue(2));
@@ -2623,6 +2670,7 @@ mod tests {
     #[test]
     fn external_serializer_placeholder_becomes_the_recorded_singleton() {
         let mut ir = IrFile::default();
+        runtime_bindings::record_for_test(&mut ir);
         let classifier = type_name("demo/Row");
         let serializer = type_name("demo/Row$$serializer");
         let marker = ir.add_expr(IrExpr::PluginPlaceholder {
@@ -2652,10 +2700,9 @@ mod tests {
                 );
                 assert_eq!(args, &Vec::<ExprId>::new());
                 match &ir.exprs[*receiver as usize] {
-                    IrExpr::ExternalStaticInstance { owner, ty, field } => assert_eq!(
-                        (*owner, *ty, field.as_str()),
-                        (classifier, type_name("demo/Row$Companion"), "Companion")
-                    ),
+                    IrExpr::SingletonValue { classifier } => {
+                        assert_eq!(*classifier, type_name("demo/Row$Companion"))
+                    }
                     expression => panic!("expected exact companion singleton, got {expression:?}"),
                 }
             }
