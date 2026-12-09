@@ -81,7 +81,8 @@ pub(super) fn lower_pending_body<'a>(
         .constructors
         .get(&body.identity)
         .and_then(|constructor| constructor.secondary);
-    let lowering = BodyLowering::new(body.arena, function, &body.header, builtins, ir, linker);
+    let lowering = BodyLowering::new(body.arena, function, &body.header, builtins, ir, linker)
+        .map_err(declined)?;
     let lowered = if let Some((field, initializer)) = body.static_initialization {
         lowering.initialize_static(field, initializer)
     } else if let Some(this) = body.constructor_instance {

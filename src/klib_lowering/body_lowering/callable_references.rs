@@ -111,7 +111,7 @@ impl BodyLowering<'_> {
                 self.builtins,
                 self.ir,
                 self.linker,
-            );
+            )?;
             let call = lowering.linked_call(linked.call, access, declaration_result)?;
             let result = lowering.typed(call, declaration_result);
             let returned = lowering.ir.add_expr(IrExpr::Return(Some(result)));

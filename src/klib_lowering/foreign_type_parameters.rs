@@ -17,7 +17,7 @@ use super::klib_types::{semantic_type, KlibTypeParameters};
 use crate::fx_hash::HashMap;
 use crate::klib_libraries::KlibDeclarationBodies;
 use crate::metadata::id_signature::KlibPublicIdSignature;
-use crate::metadata::klib_ir::tree::KlibIrArena;
+use crate::metadata::klib_ir::tree::{KlibIrArena, KlibIrTypeParameter};
 use crate::metadata::klib_ir::{KlibIrSignature, KlibIrSymbol, KlibIrSymbolKind};
 use crate::types::Ty;
 
@@ -28,8 +28,8 @@ type MintedFormals = HashMap<(KlibPublicIdSignature, u32), &'static str>;
 static FOREIGN_FORMALS: OnceLock<Mutex<MintedFormals>> = OnceLock::new();
 
 /// `types` with every type parameter the types of `arena` name that no declaration of `arena`
-/// declares and `types` leaves unbound, bound to its erasure as its public class or function
-/// declares it. A type parameter of another declaration, or one whose bounds name a formal of an
+/// declares and `types` leaves unbound, bound to its erasure as its public class or function, or
+/// the compiler's function class, declares it. A type parameter of another declaration, or one whose bounds name a formal of an
 /// enclosing declaration, is left unbound, so its first use still declines.
 pub(super) fn bind(
     types: &mut KlibTypeParameters,
@@ -45,51 +45,15 @@ pub(super) fn bind(
         if types.binds(&symbol) || arena.declares_type_parameter(&symbol) {
             continue;
         }
-        let Some((owner_arena, parameters)) = bodies.public_type_parameters(module, owner) else {
-            continue;
-        };
-        let Some(ordinal) = usize::try_from(*index)
-            .ok()
-            .filter(|&ordinal| ordinal < parameters.len())
-        else {
-            continue;
-        };
-        // The bounds are read with every formal of the owner in scope, so an F-bound such as
-        // `Enum`'s `E : Enum<E>` reads and erases to `Enum<*>`.
-        let mut scope = KlibTypeParameters::default();
-        let mut formals = Vec::with_capacity(parameters.len());
-        for (position, parameter) in (0u32..).zip(parameters) {
-            if parameter.base.symbol != type_parameter(owner, position) {
-                return Err(KlibBodyDeclineReason::SignatureMismatch(
-                    "a type parameter is serialized under another identity".to_owned(),
-                ));
+        let erasure = match bodies.public_type_parameters(module, owner) {
+            Some((owner_arena, parameters)) => {
+                serialized_erasure(owner, *index, owner_arena, parameters)?
             }
-            let name = *FOREIGN_FORMALS
-                .get_or_init(|| Mutex::new(HashMap::default()))
-                .lock()
-                .unwrap()
-                .entry((owner.clone(), position))
-                .or_insert_with(|| crate::types::metadata_type_parameter(&parameter.name));
-            scope.bind(
-                &parameter.base.symbol,
-                Ty::ty_param(name, Ty::nullable(Ty::obj("kotlin/Any"))),
-            );
-            formals.push(name.to_owned());
-        }
-        let Ok(bounds) = parameters
-            .iter()
-            .map(|parameter| {
-                parameter
-                    .supertypes
-                    .iter()
-                    .map(|bound| semantic_type(owner_arena, &scope, *bound))
-                    .collect::<Result<Vec<_>, _>>()
-            })
-            .collect::<Result<Vec<_>, _>>()
-        else {
+            None => function_class_erasure(owner, *index),
+        };
+        let Some(erasure) = erasure else {
             continue;
         };
-        let erasure = crate::types::formal_erasures(&formals, &bounds)[ordinal];
         if !types.bind(&symbol, erasure) {
             return Err(KlibBodyDeclineReason::SignatureMismatch(
                 "a type parameter is bound twice".to_owned(),
@@ -97,6 +61,74 @@ pub(super) fn bind(
         }
     }
     Ok(())
+}
+
+/// The erasure of the type parameter `index` of `owner`, whose serialized type parameters are
+/// `parameters`. `None` when it has no such parameter or its bounds name a formal of an
+/// enclosing declaration.
+fn serialized_erasure(
+    owner: &KlibPublicIdSignature,
+    index: u32,
+    owner_arena: &KlibIrArena,
+    parameters: &[KlibIrTypeParameter],
+) -> Result<Option<Ty>, KlibBodyDeclineReason> {
+    let Some(ordinal) = usize::try_from(index)
+        .ok()
+        .filter(|&ordinal| ordinal < parameters.len())
+    else {
+        return Ok(None);
+    };
+    // The bounds are read with every formal of the owner in scope, so an F-bound such as
+    // `Enum`'s `E : Enum<E>` reads and erases to `Enum<*>`.
+    let mut scope = KlibTypeParameters::default();
+    let mut formals = Vec::with_capacity(parameters.len());
+    for (position, parameter) in (0u32..).zip(parameters) {
+        if parameter.base.symbol != type_parameter(owner, position) {
+            return Err(KlibBodyDeclineReason::SignatureMismatch(
+                "a type parameter is serialized under another identity".to_owned(),
+            ));
+        }
+        let name = *FOREIGN_FORMALS
+            .get_or_init(|| Mutex::new(HashMap::default()))
+            .lock()
+            .unwrap()
+            .entry((owner.clone(), position))
+            .or_insert_with(|| crate::types::metadata_type_parameter(&parameter.name));
+        scope.bind(
+            &parameter.base.symbol,
+            Ty::ty_param(name, Ty::nullable(Ty::obj("kotlin/Any"))),
+        );
+        formals.push(name.to_owned());
+    }
+    let Ok(bounds) = parameters
+        .iter()
+        .map(|parameter| {
+            parameter
+                .supertypes
+                .iter()
+                .map(|bound| semantic_type(owner_arena, &scope, *bound))
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .collect::<Result<Vec<_>, _>>()
+    else {
+        return Ok(None);
+    };
+    Ok(Some(
+        crate::types::formal_erasures(&formals, &bounds)[ordinal],
+    ))
+}
+
+/// The erasure of the type parameter `index` of `owner` when it is a function class, which the
+/// compiler declares rather than a library: `kotlin.Function1`'s `P1` and `R` are unbounded.
+fn function_class_erasure(owner: &KlibPublicIdSignature, index: u32) -> Option<Ty> {
+    let function = crate::libraries::function_classifiers::classifier(
+        super::klib_types::classifier_name(owner).ok()?,
+    )?;
+    let declaration = crate::libraries::function_classifiers::synthetic(function);
+    let parameters = &declaration.type_parameters;
+    crate::types::formal_erasures(&parameters.type_params, &parameters.type_param_bounds)
+        .get(usize::try_from(index).ok()?)
+        .copied()
 }
 
 fn type_parameter(owner: &KlibPublicIdSignature, index: u32) -> KlibIrSymbol {
@@ -114,7 +146,7 @@ mod tests {
     use super::*;
     use crate::metadata::klib_ir::tree::{
         KlibIrClass, KlibIrDeclarationBase, KlibIrFunction, KlibIrMember, KlibIrNullability,
-        KlibIrType, KlibIrTypeArgument, KlibIrTypeId, KlibIrTypeParameter, KlibIrVariance,
+        KlibIrType, KlibIrTypeArgument, KlibIrTypeId, KlibIrVariance,
     };
     use crate::metadata::klib_ir::{KlibIrDeclarationTree, KlibIrModuleTrees};
 
@@ -324,6 +356,21 @@ mod tests {
         assert_eq!(
             semantic_type(&arena, &types, application),
             Ok(Ty::obj_args("fixture/Holder", &[Ty::obj("kotlin/Number")]))
+        );
+    }
+
+    #[test]
+    fn a_function_class_type_parameter_reads_as_its_erasure() {
+        // No library declares `kotlin.Function1`; its `R` is the compiler's unbounded formal.
+        let function =
+            KlibPublicIdSignature::classifier(crate::types::type_name("kotlin/Function1"));
+        let mut arena = KlibIrArena::default();
+        let result = simple(&mut arena, parameter(function, 1), Vec::new());
+        let mut types = KlibTypeParameters::default();
+        bind(&mut types, &arena, &stdlib(), "stdlib").expect("binds the function class formal");
+        assert_eq!(
+            semantic_type(&arena, &types, result),
+            Ok(Ty::nullable(Ty::obj("kotlin/Any")))
         );
     }
 
