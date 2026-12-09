@@ -1328,7 +1328,7 @@ pub struct Classpath {
     /// containing a mutable directory stays instance-local; see [`global_plan_cache`].
     shared_inline_plans: Option<PlanCache>,
     /// Open archives are hard-capped because each entry owns a file descriptor.
-    archives: RefCell<crate::lru::LruCache<PathBuf, zip::ZipArchive<File>>>,
+    archives: RefCell<crate::lru::LruCache<PathBuf, crate::archive::FileArchive>>,
     /// Per-entry ext contributions (each cached process-globally by its path), fetched once per
     /// instance. The ext lookups union these per queried name — no composed whole-cp index.
     ext: RefCell<Option<std::rc::Rc<Vec<std::sync::Arc<EntryExt>>>>>,
