@@ -54,3 +54,19 @@ fn a_fused_conversion_of_an_unsigned_receiver_equals_a_stored_reference() {
         "FusedUnsignedReceiver",
     );
 }
+
+/// A reference that binds one context argument is fused too; a release whose carrier shares one slot
+/// between a lone context and the receiver hands it to the delegate as that receiver.
+#[test]
+fn a_reference_with_a_context_argument_is_one_class() {
+    common::assert_classes_identical_to_kotlinc(
+        "FunInterfaceContextReference",
+        include_str!("box_regressions/funInterfaceContextReference.kt"),
+        &[
+            "FunInterfaceContextReferenceKt",
+            "FunInterfaceContextReferenceKt$box$p1$1$1",
+            "FunInterfaceContextReferenceKt$box$p2$1$1",
+            "FunInterfaceContextReferenceKt$box$p3$1$1",
+        ],
+    );
+}

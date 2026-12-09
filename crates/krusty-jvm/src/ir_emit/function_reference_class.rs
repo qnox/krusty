@@ -756,7 +756,15 @@ pub(super) fn emit_reference_delegate(
     code.push_int(i32::from(physical_arity), cw);
     // The values the reference binds: the context arguments as one array, each boxed as the array
     // holds it, or the receiver as an object. The array waits in the first local, as kotlinc keeps it.
-    let bound_argument = if fr.bound_contexts > 0 {
+    // A release whose carrier shares one slot between a lone context and the receiver passes that
+    // context as the receiver, like a bound receiver.
+    let contexts_as_array = fr.bound_contexts > 0
+        && !crate::function_references::context_uses_receiver_slot(
+            ir,
+            fr.bound_contexts as usize,
+            fr.bound,
+        );
+    let bound_argument = if contexts_as_array {
         let object = cw.class_ref("java/lang/Object");
         code.push_int(
             i32::try_from(bound.len()).expect("a reference binds few contexts"),
