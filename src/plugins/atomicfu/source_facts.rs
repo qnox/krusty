@@ -1158,9 +1158,9 @@ refusal: false,
             self.consume(&mut receivers, receiver);
             let class = self.class_of(updater);
             // A class nested in an atomic's class reaches a field updater through an accessor;
-            // an atomic array's getter has none.
-            let array = self.direct_representation.is_none()
-                && matches!(self.updaters[updater].handler, JvmHandler::Array);
+            // an atomic array's getter has none, so its element is not reached from a nested class
+            // on any target.
+            let array = self.is_array(updater);
             let caller = owner_of[expression as usize]
                 .filter(|&caller| caller == class || (!array && self.nested_in(caller, class)));
             let Some(caller) = caller else {

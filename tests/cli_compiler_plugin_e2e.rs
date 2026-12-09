@@ -1100,6 +1100,15 @@ fn the_atomicfu_pass_rejects_what_it_does_not_cover() {
          used as a value yet",
         8,
     );
+    // A class nested in an atomic array's class is declined on every target: the array's getter has
+    // no accessor for it.
+    assert_atomicfu_rejects(
+        "atomicfu-array-nested",
+        "class Slots {\nprivate val slots = AtomicIntArray(3)\ninner class Probe { fun next() = slots[0].incrementAndGet() }\n}\n",
+        "5:34: error: krusty's atomicfu compiler plugin does not support an atomic operation \
+         outside a member function of the atomic's class yet",
+        26,
+    );
 }
 
 /// The line an error names, and a run of `width` carets under it, as kotlinc's renderer prints a
