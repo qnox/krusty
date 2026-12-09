@@ -6,11 +6,10 @@
 use super::external_identities::{
     DeclaredJavaMemberNames, ExternalCallableKey, ExternalPropertyKey,
 };
-use super::versioned_records::{ClassView, ResolvedTypeCache, SymbolsMemo};
+use super::versioned_records::{ClassView, ResolvedTypeCache, SymbolMemos};
 use super::EntryKey;
 use super::{ExternalCallableRealization, ExternalPropertyRealization};
 use crate::fx_hash::HashMap;
-use crate::symbol_source::SymbolNamespace;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -22,7 +21,7 @@ pub(super) struct LibraryRecords {
     pub(super) resolved_types: RefCell<HashMap<ClassView, ResolvedTypeCache>>,
     /// The `SymbolSource` result memo. Namespace identity is part of the key so a package and a
     /// same-named classifier cannot collide.
-    pub(super) symbols_memo: RefCell<HashMap<(ClassView, SymbolNamespace), SymbolsMemo>>,
+    pub(super) symbol_memos: RefCell<SymbolMemos>,
     /// JVM realizations behind checked identities, shared by the symbol provider and backend.
     pub(super) external_callables: RefCell<Vec<ExternalCallableRealization>>,
     pub(super) external_callable_ids:

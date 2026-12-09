@@ -87,6 +87,8 @@ impl<'a> CheckedEmitFacts<'a> {
             sam_wrapper_realizations: self.sam_wrapper_realizations,
             local_delegate_access: self.local_delegate_access,
             default_call_operands: self.default_call_operands,
+            nested_classifiers:
+                krusty::metadata::class_declarations::NestedClassifierInventory::new(ir),
             inner_classes,
             class_lambda_methods,
         }
