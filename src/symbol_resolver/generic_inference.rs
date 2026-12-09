@@ -2018,6 +2018,10 @@ pub(crate) fn apply_only_input_type_bindings<F: crate::types::TyParamKey>(
         return true;
     }
 
+    // A bare null cannot provide a proper witness. Another input can still contribute its
+    // nullable type, provided it has a readable non-null component.
+    let proper_witness =
+        |ty: Ty| !ty.mentions_error() && !ty.mentions_pending() && !null_only(ty) && ty != Ty::Null;
     let mut constrained = Vec::<(&str, Vec<Ty>)>::new();
     for formal in only_input_formals {
         let formal: &str = formal.borrow();
@@ -2033,28 +2037,36 @@ pub(crate) fn apply_only_input_type_bindings<F: crate::types::TyParamKey>(
         }
 
         let mut candidates = Vec::new();
-        let mut collect = |shape: Ty, actual: Ty| {
+        let mut readable_captures = Vec::new();
+        let mut collect = |shape: Ty, actual: Ty, value_argument: bool| {
             let mut one_input = GSigBinds::default();
             unify_ty_from_symbols(source, shape, actual, &mut one_input);
             let Some(candidate) = one_input.get(formal).copied() else {
                 return;
             };
-            // Error/pending and null-only types are not proper inference solutions. In particular,
-            // a bare `null` cannot manufacture `Nothing?` as an `@OnlyInputTypes` witness; a nullable
-            // receiver or another argument can still contribute a real nullable candidate.
-            if candidate.mentions_error()
-                || candidate.mentions_pending()
-                || null_only(candidate)
-                || candidate == Ty::Null
-            {
+            if !proper_witness(candidate) {
                 return;
             }
             if !candidates.contains(&candidate) {
                 candidates.push(candidate);
             }
+            // A whole captured value used as a value argument already has a readable upper
+            // bound. Its receiver and nested arguments still carry the original capture.
+            if value_argument
+                && shape.non_null().ty_param_name() == Some(formal)
+                && candidate.non_null().is_captured()
+            {
+                let readable = candidate.approximate_captures();
+                if readable != candidate
+                    && proper_witness(readable)
+                    && !readable_captures.contains(&readable)
+                {
+                    readable_captures.push(readable);
+                }
+            }
         };
         if let (Some(shape), Some(actual)) = (signature.receiver, actual_receiver) {
-            collect(shape, actual);
+            collect(shape, actual, false);
         }
         for (parameter, argument, whole_array) in actual_arguments {
             let parameter = *parameter;
@@ -2064,7 +2076,7 @@ pub(crate) fn apply_only_input_type_bindings<F: crate::types::TyParamKey>(
             if vararg_index == Some(parameter) && !*whole_array {
                 shape = shape.array_read_elem().unwrap_or(shape);
             }
-            collect(shape, argument.ty());
+            collect(shape, argument.ty(), true);
             // A result-only producer (`emptyList()`) has no input type of its own until the call
             // completes it: its input occurrence is the solution it is completed to.
             if let Some(&solved) = bindings.get(formal) {
@@ -2073,12 +2085,17 @@ pub(crate) fn apply_only_input_type_bindings<F: crate::types::TyParamKey>(
                     &GSigBinds::from_iter([(crate::types::TyParamName::new(formal), solved)]),
                 );
                 if argument.binds_unconstrained_result_to(source, completed) {
-                    collect(shape, completed);
+                    collect(shape, completed, false);
                 }
             }
         }
         if let Some(expected) = expected_result {
-            collect(signature.ret, expected);
+            collect(signature.ret, expected, false);
+        }
+        for readable in readable_captures {
+            if !candidates.contains(&readable) {
+                candidates.push(readable);
+            }
         }
         if candidates.is_empty() {
             return false;
