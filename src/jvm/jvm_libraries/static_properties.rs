@@ -680,22 +680,6 @@ impl JvmLibraries {
             setter.context_count = context_count;
             Some(setter)
         });
-        let intrinsic_const_property = mp.annotation_method.as_ref().is_some_and(|signature| {
-            self.cp.find_name(owner).is_some_and(|class| {
-                class
-                    .method(&signature.name, &signature.desc)
-                    .is_some_and(|method| {
-                        crate::libraries::intrinsic_const_numeric::is_intrinsic_const(
-                            &method.annotations,
-                        )
-                    })
-            })
-        });
-        if intrinsic_const_property {
-            getter
-                .annotations
-                .push(crate::types::wk::intrinsic_const_evaluation());
-        }
         let read_stability = self.module_read_stability(mp, owner, &getter);
         let mut property = PropertyInfo {
             stores_backing_field: false,
@@ -718,7 +702,7 @@ impl JvmLibraries {
                 .map(|parameter| parameter.name.clone())
                 .collect(),
             context_parameter_identities,
-            getter,
+            getter: mp.with_intrinsic_getter_annotation(getter),
             setter: setter.map(Box::new),
             setter_visibility: mp.visibility,
             setter_parameter_name: mp.setter_parameter_name.clone(),
