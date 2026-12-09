@@ -75,3 +75,17 @@ fn a_data_object_hashes_its_qualified_name_and_discards_the_narrowed_value() {
         "data-object equals instruction sequence"
     );
 }
+
+#[test]
+fn a_rewritten_default_method_preserves_the_sealed_header_pool_order() {
+    let source = include_str!("box_regressions/sealedDefaultMethodWithRewrittenBody.kt");
+    common::byte_diff_against_kotlinc_cp_target(
+        "SealedDefaultMethod",
+        source,
+        "Ticket",
+        &[common::stdlib_jar()],
+        Some("17"),
+    )
+    .expect("reference kotlinc is provisioned")
+    .expect("Ticket is byte-identical to kotlinc");
+}

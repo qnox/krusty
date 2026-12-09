@@ -634,3 +634,49 @@ fn tied_inner_class_rows_follow_their_classes_pool_order() {
     );
     assert_eq!(mixed, table(&[(9, 1), (4, 2), (7, 3), (5, 4)]));
 }
+
+#[test]
+fn permitted_subclass_constants_stay_before_a_rewritten_method() {
+    let mut writer = ClassWriter::new("T", "java/lang/Object");
+    let subclasses = vec!["T$Ant".to_owned(), "T$Zebra".to_owned()];
+    let first_owned = writer.cp.slot_count() + 1;
+    for subclass in &subclasses {
+        writer.seed_class(subclass);
+    }
+    writer.set_permitted_subclasses(subclasses);
+    let desc = "(Ljava/lang/Object;)Ljava/lang/Object;";
+    writer.reserve_method_pool("f", desc, None, &[]);
+    add_static(&mut writer, "f", desc, |code, writer| {
+        code.aload(0);
+        code.checkcast(writer.class_ref("T$Zebra"));
+        code.areturn();
+    });
+    let end = writer.cp.slot_count() + 1;
+    let class = writer.finish();
+    let relaid = [RelaidMethod {
+        index: 0,
+        added: first_owned..end,
+        leading: Vec::new(),
+        interned: end..end,
+    }];
+    let reassembled = relaid_class(&class, &relaid, Unnamed::Dropped, &[], &[])
+        .expect("the class reads")
+        .unwrap_or(class);
+    assert_eq!(
+        pool(&reassembled),
+        [
+            "T",
+            "Class T",
+            "java/lang/Object",
+            "Class java/lang/Object",
+            "T$Ant",
+            "Class T$Ant",
+            "T$Zebra",
+            "Class T$Zebra",
+            "f",
+            desc,
+            "Code",
+            "PermittedSubclasses",
+        ],
+    );
+}
