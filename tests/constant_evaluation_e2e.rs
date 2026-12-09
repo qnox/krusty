@@ -380,6 +380,22 @@ fn builtin_operations_over_constants_fold() {
     );
 }
 
+#[test]
+fn numeric_step_folding_follows_the_reference_release() {
+    assert_matches_kotlinc(
+        "ConstantNumericStepParity",
+        r#"fun narrow() = Byte.MAX_VALUE.inc()
+fun intStep() = Int.MAX_VALUE.inc()
+fun character() = Char.MAX_VALUE.inc()
+fun doubleStep() = 0.5.inc()
+fun unsigned() = 0u.dec().toLong()
+fun unsignedLong() = ULong.MAX_VALUE.inc()
+fun unsignedByte() = UByte.MAX_VALUE.inc()
+fun unsignedShort() = 0u.toUShort().dec()
+"#,
+    );
+}
+
 /// A builtin's `toString`, `equals` and `compareTo` are `@IntrinsicConstEvaluation` too, so a call
 /// on constant operands folds: `(1 == 2).toString()` is `"false"`, not `String.valueOf(false)`.
 /// `equals` is the boxed value's (`1.equals(1L)` and `1.0.equals(-0.0)` are false, NaN equals
