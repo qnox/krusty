@@ -107,9 +107,12 @@ impl CodeBuilder {
                     .map(|next| marker + 1 + next)
             })
             .unwrap_or(self.local_entries.len());
-        self.local_entries.insert(position, entry);
-        self.local_entry_placements
-            .insert(position, LocalEntryPlacement::FrameLocal(frame, role));
+        self.insert_split_inline_local(
+            position,
+            frame,
+            LocalEntryPlacement::FrameLocal(frame, role),
+            entry,
+        );
     }
 
     /// Reorder the rows of a lambda with destructured parameters, preserving every other row.
@@ -175,9 +178,30 @@ impl CodeBuilder {
         } else {
             self.function_marker_position(frame, marker_end)
         };
-        self.local_entries.insert(position, entry);
-        self.local_entry_placements
-            .insert(position, LocalEntryPlacement::FrameMarker(frame));
+        self.insert_split_inline_local(
+            position,
+            frame,
+            LocalEntryPlacement::FrameMarker(frame),
+            entry,
+        );
+    }
+
+    fn insert_split_inline_local(
+        &mut self,
+        position: usize,
+        frame: u64,
+        placement: LocalEntryPlacement,
+        entry: LocalEntry,
+    ) {
+        if let Some(parts) = self.split_inline_local(frame, &entry) {
+            let count = parts.len();
+            self.local_entries.splice(position..position, parts);
+            self.local_entry_placements
+                .splice(position..position, std::iter::repeat_n(placement, count));
+        } else {
+            self.local_entries.insert(position, entry);
+            self.local_entry_placements.insert(position, placement);
+        }
     }
 
     /// Where a function marker sits among locals of `frame` that are already in the table.
