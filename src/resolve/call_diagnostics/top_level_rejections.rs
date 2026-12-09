@@ -2,7 +2,19 @@
 
 use super::super::*;
 
-pub(in crate::resolve) fn report_inapplicable_callable_candidates(
+impl Checker<'_> {
+    /// Report the rejected receiver-less `candidates` of a call. The result is the type the call
+    /// keeps when exactly one declaration was rejected, and `None` when nothing was reported.
+    pub(in crate::resolve) fn report_inapplicable_candidates(
+        &mut self,
+        site: InapplicableTopLevelCall<'_>,
+        candidates: Vec<crate::libraries::FunctionInfo>,
+    ) -> Option<Ty> {
+        report_inapplicable_callable_candidates(site, candidates, self)
+    }
+}
+
+fn report_inapplicable_callable_candidates(
     site: InapplicableTopLevelCall<'_>,
     candidates: Vec<crate::libraries::FunctionInfo>,
     checker: &mut Checker<'_>,

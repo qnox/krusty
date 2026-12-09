@@ -353,7 +353,7 @@ impl Checker<'_> {
         if self.settle_deferred_constructor_failure(scope, call, args, applicability) {
             return Some(Ty::Error);
         }
-        let reported = call_diagnostics::report_inapplicable_callable_candidates(
+        let reported = self.report_inapplicable_candidates(
             InapplicableTopLevelCall {
                 call,
                 name,
@@ -364,7 +364,6 @@ impl Checker<'_> {
                 explicit_type_args,
             },
             candidates,
-            self,
         );
         if reported.is_none() {
             self.diags.error(
