@@ -510,10 +510,17 @@ impl<'a> FileLowering<'a> {
             // call site that can see the type reach that member through the one invoke slot every
             // function value declares. So it is built as the plain function value it already is,
             // with no interface table and no program-wide member number.
-            let sam = sam.filter(|target| {
-                super::super::super::intrinsics::runtime_functional_interface(target.classifier)
-                    .is_none()
-            });
+            let (runtime_sam, sam) = match sam {
+                Some(target)
+                    if super::super::super::intrinsics::runtime_functional_interface(
+                        target.classifier,
+                    )
+                    .is_some() =>
+                {
+                    (Some(target), None)
+                }
+                sam => (None, sam),
+            };
             match &sam {
                 // Converted to a `fun interface`: the object wears that interface's type, so its
                 // table has to be one a caller can dispatch through — full length, with the
@@ -696,6 +703,14 @@ impl<'a> FileLowering<'a> {
                         },
                     )?;
                     self.define_thunk(thunk, &base, impl_fn, &storage, arity)?;
+                    // A library body reaches the converted interface's member through the link's
+                    // record of the member's KLIB identity, not through the invoke slot. Without
+                    // the record, its call lands on another type's implementation of the member.
+                    if let Some(target) = &runtime_sam {
+                        let dependency =
+                            self.sam_dependency_implementations(target, &base, impl_fn, &storage)?;
+                        self.write_dependency_implementations(descriptor, &base, &dependency)?;
+                    }
                 }
             }
             let singleton = if captures.is_empty() {
@@ -932,9 +947,6 @@ impl<'a> FileLowering<'a> {
                 "a dependency's functional interface whose method is a `kotlin.Any` member".into(),
             );
         }
-        if !target.default_methods.is_empty() {
-            return Err("a dependency's functional interface with default members".into());
-        }
         if !matches!(target.method_target, krusty::ir::IrSamMethod::External(_))
             || !target
                 .dispatch_methods
@@ -950,7 +962,7 @@ impl<'a> FileLowering<'a> {
             let identity = match frame.method {
                 Some(krusty::ir::IrSamMethod::External(method)) => self
                     .callables
-                    .callable(method)
+                    .sam_declaration(method)
                     .and_then(|fact| fact.member_slot_identity()),
                 _ => None,
             };
@@ -1002,6 +1014,49 @@ impl<'a> FileLowering<'a> {
             let thunk = self.declare_local_function(&name, &signature, result)?;
             self.define_sam_thunk(thunk, &name, impl_fn, captures, &parameters, result)?;
             implemented.push((identity, thunk));
+        }
+        // A default of a dependency's interface the object inherits is implemented by the body its
+        // module exported, as it is for a class that inherits it.
+        let inherited =
+            krusty::backend::class_tables::lambda_object::inherited_dependency_defaults(
+                self.callables,
+                target,
+            )?;
+        if (!implemented.is_empty() || !inherited.is_empty())
+            && target
+                .default_methods
+                .iter()
+                .any(|frame| matches!(frame.method, Some(krusty::ir::IrSamMethod::Module(_))))
+        {
+            return Err(
+                "a functional interface default of this module beside a dependency's converted \
+                 member"
+                    .into(),
+            );
+        }
+        for default in inherited {
+            let (fact, identity) = (default.fact, default.identity);
+            if implemented.iter().any(|(known, _)| *known == identity) {
+                continue;
+            }
+            let export = fact
+                .dependency_callable
+                .as_ref()
+                .and_then(|member| self.dependency_symbols.get(member))
+                .ok_or_else(|| {
+                    declined!(
+                        "a default a dependency's interface declares without a body to call \
+                         (`{}`)",
+                        target.classifier.render().replace('/', ".")
+                    )
+                })?;
+            let (symbol, parameters, result) = (
+                export.symbol.clone(),
+                export.signature.parameters().to_vec(),
+                export.signature.result(),
+            );
+            let function = self.import(&symbol, &parameters, result)?;
+            implemented.push((identity, function));
         }
         Ok(implemented)
     }
