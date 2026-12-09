@@ -477,7 +477,9 @@ impl Checker<'_> {
 
 impl Checker<'_> {
     /// The open type parameters of the generic calls passed as `arguments`, reported at their
-    /// callees. Returns whether any was reported.
+    /// callees. Returns whether any was reported. An ambiguous call reports these instead of the
+    /// ambiguity: candidates that differ only where a generic call argument leaves its own type
+    /// parameter open are not ambiguous, and kotlinc reports the open parameter.
     pub(super) fn report_open_formals_of_call_arguments(
         &mut self,
         scope: &CheckerScope<'_>,
