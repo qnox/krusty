@@ -25,6 +25,10 @@ pub(super) fn define_override_bridges(
     for (bridge, function, ty) in &classes.bridges {
         let (function, ty) = (*function, *ty);
         let OverrideBridge { class, member } = bridge.clone();
+        let bridge = OverrideBridge {
+            class,
+            member: member.clone(),
+        };
         let (declared, implemented, target_slot, direct) = match member {
             BridgedMember::Method {
                 declared,
@@ -65,6 +69,28 @@ pub(super) fn define_override_bridges(
                     (parameters.to_vec(), result),
                     (implementation.params.clone(), implementation.ret),
                     Some(target_slot),
+                    Some(target),
+                )
+            }
+            BridgedMember::CheckedDependencyMethod {
+                parameters,
+                implemented: _,
+                result,
+                target_slot,
+                target,
+            } => {
+                let implementation = &ir.functions[target as usize];
+                if parameters.len() != implementation.params.len() {
+                    return Err(format!(
+                        "a checked bridge whose operands disagree with the member it overrides \
+                         (`{}`)",
+                        implementation.name
+                    ));
+                }
+                (
+                    (parameters.to_vec(), result),
+                    (implementation.params.clone(), implementation.ret),
+                    target_slot,
                     Some(target),
                 )
             }
@@ -122,6 +148,25 @@ pub(super) fn define_override_bridges(
             krusty::fx_hash::HashMap::default(),
             declared.1,
         );
+        // A checked bridge rejects an argument of another type than the override takes through
+        // the same test a function value's erased entry makes.
+        if let BridgedMember::CheckedDependencyMethod {
+            parameters,
+            implemented,
+            target,
+            ..
+        } = &bridge.member
+        {
+            for (index, (&declared, &implementation)) in
+                parameters.iter().zip(implemented.iter()).enumerate()
+            {
+                if let Some(tested) =
+                    ir.override_bridge_check(context.classifiers, *target, declared, implementation)
+                {
+                    body.check_function_argument(index as u32 + 1, tested)?;
+                }
+            }
+        }
         body.code.local_get(0);
         for (index, (from, to)) in declared.0.iter().zip(&implemented.0).enumerate() {
             if *to == Ty::Unit {
