@@ -56,7 +56,7 @@ impl Checker<'_> {
             let libraries = leaf.map_or(self.libraries, |source| {
                 index
                     .source_fragments()
-                    .libraries_for_source(source, self.compilation_libraries)
+                    .libraries(source, self.compilation_libraries)
             });
             let source = CompositeSource::new(vec![module, libraries]);
             let project = |parent: Ty| {
