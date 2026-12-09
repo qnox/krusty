@@ -223,6 +223,25 @@ fn complete_class_receivers(
     }
 }
 
+impl Checker<'_> {
+    /// The receiver tower as a query sees it: each rung's declared type, narrowed by the flow
+    /// facts proved for it, with its captures. The declared tower is built once and handed to the
+    /// narrowing step.
+    pub(super) fn implicit_receivers(&self, scope: &CheckerScope<'_>) -> Vec<ImplicitReceiver> {
+        #[cfg(test)]
+        let builds_before = TOWER_BUILDS.with(std::cell::Cell::get);
+        let mut receivers = self.declared_implicit_receivers(scope);
+        self.narrow_current_implicit_receiver(scope, &mut receivers);
+        self.capture_implicit_receivers(&mut receivers);
+        #[cfg(test)]
+        {
+            let built = TOWER_BUILDS.with(std::cell::Cell::get) - builds_before;
+            MAX_BUILDS_PER_QUERY.with(|max| max.set(max.get().max(built)));
+        }
+        receivers
+    }
+}
+
 // Counts tower constructions so a test can prove one receiver query builds the tower once.
 #[cfg(test)]
 thread_local! {

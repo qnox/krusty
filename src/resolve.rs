@@ -27776,20 +27776,6 @@ impl<'a> Checker<'a> {
         })
     }
 
-    fn implicit_receivers(&self, scope: &CheckerScope<'_>) -> Vec<ImplicitReceiver> {
-        #[cfg(test)]
-        let builds_before = receiver_tower::TOWER_BUILDS.with(std::cell::Cell::get);
-        let mut receivers = self.declared_implicit_receivers(scope);
-        self.narrow_current_implicit_receiver(scope, &mut receivers);
-        self.capture_implicit_receivers(&mut receivers);
-        #[cfg(test)]
-        {
-            let built = receiver_tower::TOWER_BUILDS.with(std::cell::Cell::get) - builds_before;
-            receiver_tower::MAX_BUILDS_PER_QUERY.with(|max| max.set(max.get().max(built)));
-        }
-        receivers
-    }
-
     /// The receiver tower with each receiver's declared type.
     fn declared_implicit_receivers(&self, scope: &CheckerScope<'_>) -> Vec<ImplicitReceiver> {
         receiver_tower::declared_receivers(self, scope)
