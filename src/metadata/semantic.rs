@@ -498,6 +498,12 @@ pub(crate) fn declaration_visibility(flags: u64) -> Visibility {
     }
 }
 
+/// Whether serialized declaration `flags` state the `local` visibility of a declaration that is a
+/// statement of a body: a local function or class, or a lambda's implementation.
+pub(crate) fn declares_local_visibility(flags: u64) -> bool {
+    (flags >> 1) & 0x7 == 5
+}
+
 pub(crate) fn declaration_modality(flags: u64) -> KotlinModality {
     match (flags >> 4) & 0x3 {
         1 => KotlinModality::Open,
