@@ -36934,7 +36934,10 @@ impl<'a> Checker<'a> {
                 } else {
                     actual
                 };
-                let mismatched = settled(expected)
+                // An argument is related where the call is resolved, against the formals it
+                // solves; only a value stored, returned or assigned meets its type here.
+                let mismatched = !matches!(ctx, "argument" | "generic argument")
+                    && settled(expected)
                     && settled(actual)
                     && !crate::assignable::is_assignable(
                         &crate::assignable::TyCtx::new(),
