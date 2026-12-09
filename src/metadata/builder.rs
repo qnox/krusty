@@ -1010,6 +1010,7 @@ impl AccessorWords {
         let accessors = &m.accessor_annotations;
         let getter = shared
             | not_default(m.modifiers.declared_getter || m.modifiers.delegated)
+            | (u64::from(m.modifiers.getter_inline) * property_flags::ACCESSOR_IS_INLINE)
             | u64::from(accessors.getter.declares_annotations());
         let narrowed = m.setter_visibility != m.visibility;
         let setter_not_default = m.is_var
@@ -1020,6 +1021,7 @@ impl AccessorWords {
         let setter = m.is_var.then(|| {
             (visibility_bits(m.setter_visibility) << 1)
                 | not_default(setter_not_default)
+                | (u64::from(m.modifiers.setter_inline) * property_flags::ACCESSOR_IS_INLINE)
                 | u64::from(accessors.setter.declares_annotations())
         });
         Self {
