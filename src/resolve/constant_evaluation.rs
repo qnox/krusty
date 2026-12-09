@@ -20,7 +20,7 @@ use crate::libraries::builtin_member_realization::{
 use crate::libraries::intrinsic_const_numeric::is_intrinsic_const;
 use crate::libraries::{CompilerIntrinsic, LibConst, LibraryConst, PrimitiveBinaryIntrinsic};
 use crate::types::{
-    ConstNumericOperation, ConstStringOperation, SemanticCallRole, SemanticCallableOwner, Ty,
+    ConstStringOperation, ConstUnaryNumeric, SemanticCallRole, SemanticCallableOwner, Ty,
 };
 
 use super::{ExprLowering, ResolvedCall, ResolvedEnumEntry, SyntheticOperatorCall};
@@ -480,7 +480,7 @@ impl<'a> Evaluator<'a> {
                     }
                     let Some(operand) = self.evaluate(*receiver, None) else {
                         return if self.failure.get().is_none() {
-                            let at = if operation == ConstNumericOperation::Conversion {
+                            let at = if operation == ConstUnaryNumeric::Conversion {
                                 *receiver
                             } else {
                                 expression
@@ -492,16 +492,15 @@ impl<'a> Evaluator<'a> {
                     };
                     let value = crate::fir::library_constant_value(&operand);
                     let value = match operation {
-                        ConstNumericOperation::Increment => {
+                        ConstUnaryNumeric::Increment => {
                             crate::fir::numeric_step(&value, operand.ty, 1)
                         }
-                        ConstNumericOperation::Decrement => {
+                        ConstUnaryNumeric::Decrement => {
                             crate::fir::numeric_step(&value, operand.ty, -1)
                         }
-                        ConstNumericOperation::Conversion => {
+                        ConstUnaryNumeric::Conversion => {
                             crate::fir::convert_intrinsic_numeric(&value, operand.ty, ty)
                         }
-                        _ => None,
                     }?;
                     let value = match value {
                         crate::fir::FirConstant::Char(value) => LibConst::Int(i32::from(value)),
@@ -805,18 +804,14 @@ pub(super) fn selected_intrinsic_property_operation(
 pub(super) fn selected_unary_numeric_operation(
     context: CheckedConstantExpression<'_>,
     expression: ExprId,
-) -> Option<ConstNumericOperation> {
-    let role = match context.resolved_calls.get(&expression)? {
-        ResolvedCall::Member(call) => call.member.semantic_role,
-        ResolvedCall::Extension(call) => call.callable.semantic_role,
-        _ => None,
-    };
-    match role? {
-        SemanticCallRole::IntrinsicConstNumeric(
-            operation @ (ConstNumericOperation::Increment
-            | ConstNumericOperation::Decrement
-            | ConstNumericOperation::Conversion),
-        ) => Some(operation),
+) -> Option<ConstUnaryNumeric> {
+    match context.resolved_calls.get(&expression)? {
+        ResolvedCall::Member(call) => {
+            crate::libraries::intrinsic_const_numeric::selected_member_unary(&call.member)
+        }
+        ResolvedCall::Extension(call) => {
+            crate::libraries::intrinsic_const_numeric::selected_callable_unary(&call.callable)
+        }
         _ => None,
     }
 }

@@ -64,8 +64,6 @@ pub enum SemanticCallRole {
 /// wider operand type, then converts to the declared result.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConstNumericOperation {
-    Increment,
-    Decrement,
     Add,
     Subtract,
     Multiply,
@@ -77,7 +75,15 @@ pub enum ConstNumericOperation {
     Modulo,
     /// `compareTo` between two unsigned values of different widths.
     CompareTo,
-    /// A conversion to the declared result type (`toUInt()`, `UInt.toLong()`).
+}
+
+/// A numeric builtin evaluated from the exact selected declaration's signature: a step (`inc()`,
+/// `dec()`) or a conversion to the declared result type (`toUInt()`, `UInt.toLong()`). The checked
+/// call carries the fact, not the declaration's role; it is recognized where the call is selected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConstUnaryNumeric {
+    Increment,
+    Decrement,
     Conversion,
 }
 

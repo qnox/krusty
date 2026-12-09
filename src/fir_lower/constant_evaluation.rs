@@ -17,7 +17,7 @@
 use crate::fx_hash::{HashMap, HashSet};
 
 use crate::kt_string::{KtString, KtStringBuf};
-use crate::types::{ConstNumericOperation, SemanticCallRole, Ty};
+use crate::types::{ConstUnaryNumeric, SemanticCallRole, Ty};
 
 mod numeric_operations;
 
@@ -450,20 +450,31 @@ impl ConstantEvaluation {
                     .filter(|folded| self.folds(folded))
             }
             // The newer builtin-table evaluator also knows numeric steps whose declarations
-            // have no intrinsic-const annotation. All other calls keep the annotation gate.
+            // have no intrinsic-const annotation; a conversion is annotated.
+            FirCallTarget::External {
+                numeric_unary: Some(unary),
+                result,
+                ..
+            } if *unary == ConstUnaryNumeric::Conversion || self.folds_numeric_steps => {
+                let (receiver, arguments) = self.call_operands(body, call)?;
+                if !self.folds_numeric_operands(&receiver, &arguments) {
+                    return None;
+                }
+                numeric_operations::evaluate_unary(
+                    *unary,
+                    &receiver,
+                    result.get().canonical_semantic().non_null(),
+                )
+                .filter(|folded| self.folds(folded))
+            }
+            // All other calls keep the annotation gate.
             FirCallTarget::External {
                 semantic_role,
-                intrinsic_const,
+                intrinsic_const: true,
                 overridden_declarations,
                 result,
                 ..
-            } if match semantic_role {
-                Some(SemanticCallRole::IntrinsicConstNumeric(
-                    ConstNumericOperation::Increment | ConstNumericOperation::Decrement,
-                )) => self.folds_numeric_steps,
-                _ => *intrinsic_const,
-            } =>
-            {
+            } => {
                 let (receiver, arguments) = self.call_operands(body, call)?;
                 match semantic_role {
                     Some(

@@ -14,7 +14,7 @@
 use crate::fir::{
     convert_intrinsic_numeric, wrap_integral_constant, FirBinaryOperation, FirConstant,
 };
-use crate::types::{ConstNumericOperation, Ty};
+use crate::types::{ConstNumericOperation, ConstUnaryNumeric, Ty};
 
 use super::{unsigned, EvaluatedConstant};
 
@@ -27,12 +27,6 @@ pub(super) fn evaluate(
     result: Ty,
 ) -> Option<EvaluatedConstant> {
     match (operation, arguments) {
-        (ConstNumericOperation::Increment, []) => step(receiver, result, 1),
-        (ConstNumericOperation::Decrement, []) => step(receiver, result, -1),
-        (ConstNumericOperation::Conversion, []) => {
-            let value = convert_intrinsic_numeric(&receiver.value, receiver.ty, result)?;
-            Some(EvaluatedConstant { value, ty: result })
-        }
         (ConstNumericOperation::CompareTo, [other]) => Some(EvaluatedConstant {
             value: FirConstant::Int(unsigned(receiver)?.cmp(&unsigned(other)?) as i64),
             ty: Ty::Int,
@@ -86,11 +80,24 @@ fn wrapping_integral(operation: ConstNumericOperation, lhs: i128, rhs: i128) -> 
                 remainder
             }
         }
-        ConstNumericOperation::Conversion
-        | ConstNumericOperation::CompareTo
-        | ConstNumericOperation::Increment
-        | ConstNumericOperation::Decrement => return None,
+        ConstNumericOperation::CompareTo => return None,
     })
+}
+
+/// A numeric step, or a conversion to the declared `result`, of a constant receiver.
+pub(super) fn evaluate_unary(
+    operation: ConstUnaryNumeric,
+    receiver: &EvaluatedConstant,
+    result: Ty,
+) -> Option<EvaluatedConstant> {
+    match operation {
+        ConstUnaryNumeric::Increment => step(receiver, result, 1),
+        ConstUnaryNumeric::Decrement => step(receiver, result, -1),
+        ConstUnaryNumeric::Conversion => {
+            let value = convert_intrinsic_numeric(&receiver.value, receiver.ty, result)?;
+            Some(EvaluatedConstant { value, ty: result })
+        }
+    }
 }
 
 /// A numeric step wraps at the selected declaration's result width.
@@ -267,13 +274,12 @@ mod tests {
         );
         let byte = constant(FirConstant::Int(-1), Ty::Byte);
         assert_eq!(
-            evaluate(ConstNumericOperation::Conversion, &byte, &[], Ty::UInt)
-                .map(|value| value.value),
+            evaluate_unary(ConstUnaryNumeric::Conversion, &byte, Ty::UInt).map(|value| value.value),
             Some(FirConstant::UInt(4_294_967_295))
         );
         let double = constant(FirConstant::Double(-3.5), Ty::Double);
         assert_eq!(
-            evaluate(ConstNumericOperation::Conversion, &double, &[], Ty::UInt)
+            evaluate_unary(ConstUnaryNumeric::Conversion, &double, Ty::UInt)
                 .map(|value| value.value),
             Some(FirConstant::UInt(0))
         );

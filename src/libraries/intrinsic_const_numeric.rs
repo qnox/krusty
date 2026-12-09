@@ -11,7 +11,95 @@
 
 use crate::libraries::builtin_declaration::{BuiltinFunctionDeclaration, BuiltinMemberDeclaration};
 use crate::libraries::FnKind;
-use crate::types::{ConstNumericOperation, Ty, TypeName};
+use crate::types::{ConstNumericOperation, ConstUnaryNumeric, Ty, TypeName};
+
+/// The step or conversion a selected numeric builtin member is, from its exact signature.
+pub(crate) fn unary_member(
+    declaration: &BuiltinMemberDeclaration<'_>,
+) -> Option<ConstUnaryNumeric> {
+    if declaration.is_property || declaration.is_infix || !declaration.params.is_empty() {
+        return None;
+    }
+    if declaration.is_operator
+        && crate::types::builtin_semantic(declaration.owner) == Some(declaration.ret)
+        && (is_numeric(declaration.ret) || declaration.ret == Ty::Char)
+    {
+        // The 2.5 evaluator recognizes these exact declarations from its builtin table.
+        match declaration.name {
+            "inc" => return Some(ConstUnaryNumeric::Increment),
+            "dec" => return Some(ConstUnaryNumeric::Decrement),
+            _ => {}
+        }
+    }
+    (is_intrinsic_const(declaration.annotations)
+        && unsigned_owner(declaration.owner).is_some()
+        && conversion_target(declaration.name) == Some(declaration.ret)
+        && is_numeric(declaration.ret))
+    .then_some(ConstUnaryNumeric::Conversion)
+}
+
+/// The conversion an annotated `kotlin` package extension is: a signed value to an unsigned type.
+pub(crate) fn unary_function(
+    declaration: &BuiltinFunctionDeclaration<'_>,
+    annotations: &[TypeName],
+) -> Option<ConstUnaryNumeric> {
+    (function_shape(declaration, annotations)
+        && declaration.params.is_empty()
+        && declaration.receiver.is_some_and(is_signed)
+        && conversion_target(declaration.name) == Some(declaration.ret)
+        && is_unsigned(declaration.ret))
+    .then_some(ConstUnaryNumeric::Conversion)
+}
+
+/// The step or conversion the selected member is, read from its complete declaration.
+pub(crate) fn selected_member_unary(
+    member: &crate::libraries::LibraryMember,
+) -> Option<ConstUnaryNumeric> {
+    let crate::types::SemanticCallableOwner::Classifier(owner) = member.declaration_owner? else {
+        return None;
+    };
+    unary_member(&BuiltinMemberDeclaration {
+        owner,
+        name: &member.name,
+        params: &member.params,
+        ret: member.ret,
+        is_property: false,
+        is_operator: member.is_operator(),
+        is_infix: member.is_infix(),
+        annotations: &member.annotations,
+    })
+}
+
+/// The conversion the selected package extension is, read from its complete declaration. The
+/// receiver is the first parameter of an extension callable.
+pub(crate) fn selected_callable_unary(
+    callable: &crate::libraries::LibraryCallable,
+) -> Option<ConstUnaryNumeric> {
+    let crate::types::SemanticCallableOwner::Package(package) = callable.declaration_owner? else {
+        return None;
+    };
+    let (receiver, params) = callable.params.split_first()?;
+    unary_function(
+        &BuiltinFunctionDeclaration {
+            package,
+            name: &callable.name,
+            kind: FnKind::Extension,
+            receiver: Some(*receiver),
+            params,
+            ret: callable.ret,
+            context_count: callable.context_count,
+            type_parameter_count: callable
+                .generic_sig
+                .as_ref()
+                .map_or(0, |signature| signature.formals.len()),
+            vararg: callable.vararg_index,
+            is_suspend: callable.suspend,
+            is_operator: false,
+            is_infix: false,
+        },
+        &callable.annotations,
+    )
+}
 
 /// The operation of a checked numeric builtin eligible for constant evaluation.
 pub(crate) fn member_operation(
@@ -20,26 +108,11 @@ pub(crate) fn member_operation(
     if declaration.is_property || declaration.is_infix {
         return None;
     }
-    if declaration.is_operator
-        && declaration.params.is_empty()
-        && crate::types::builtin_semantic(declaration.owner) == Some(declaration.ret)
-        && (is_numeric(declaration.ret) || declaration.ret == Ty::Char)
-    {
-        // The 2.5 evaluator recognizes these exact declarations from its builtin table.
-        match declaration.name {
-            "inc" => return Some(ConstNumericOperation::Increment),
-            "dec" => return Some(ConstNumericOperation::Decrement),
-            _ => {}
-        }
-    }
     if !is_intrinsic_const(declaration.annotations) {
         return None;
     }
     let owner = unsigned_owner(declaration.owner)?;
     match (declaration.name, declaration.params) {
-        (name, []) => (conversion_target(name) == Some(declaration.ret)
-            && is_numeric(declaration.ret))
-        .then_some(ConstNumericOperation::Conversion),
         ("compareTo", [other]) => (declaration.is_operator
             && is_unsigned(*other)
             && *other != owner
@@ -59,16 +132,7 @@ pub(crate) fn function_operation(
     declaration: &BuiltinFunctionDeclaration<'_>,
     annotations: &[TypeName],
 ) -> Option<ConstNumericOperation> {
-    if declaration.package != crate::types::wk::kotlin_package()
-        || declaration.kind != FnKind::Extension
-        || declaration.context_count != 0
-        || declaration.type_parameter_count != 0
-        || declaration.vararg.is_some()
-        || declaration.is_suspend
-        || declaration.is_operator
-        || declaration.is_infix
-        || !is_intrinsic_const(annotations)
-    {
+    if !function_shape(declaration, annotations) {
         return None;
     }
     let receiver = declaration.receiver?;
@@ -76,9 +140,6 @@ pub(crate) fn function_operation(
         return None;
     }
     match (declaration.name, declaration.params) {
-        (name, []) => (conversion_target(name) == Some(declaration.ret)
-            && is_unsigned(declaration.ret))
-        .then_some(ConstNumericOperation::Conversion),
         ("floorDiv", [other]) => {
             (is_integral(receiver) && is_integral(*other) && is_integral(declaration.ret))
                 .then_some(ConstNumericOperation::FloorDivide)
@@ -90,6 +151,19 @@ pub(crate) fn function_operation(
         }
         _ => None,
     }
+}
+
+/// An annotated plain `kotlin` package extension: no context, type parameter, vararg, or modifier.
+fn function_shape(declaration: &BuiltinFunctionDeclaration<'_>, annotations: &[TypeName]) -> bool {
+    declaration.package == crate::types::wk::kotlin_package()
+        && declaration.kind == FnKind::Extension
+        && declaration.context_count == 0
+        && declaration.type_parameter_count == 0
+        && declaration.vararg.is_none()
+        && !declaration.is_suspend
+        && !declaration.is_operator
+        && !declaration.is_infix
+        && is_intrinsic_const(annotations)
 }
 
 /// Whether the selected declaration allows intrinsic constant evaluation.
@@ -198,10 +272,14 @@ mod tests {
         );
         assert_eq!(
             member_operation(&member("toLong", &[], Ty::Long, &annotated)),
-            Some(ConstNumericOperation::Conversion)
+            None
         );
         assert_eq!(
-            member_operation(&member("toLong", &[], Ty::Int, &annotated)),
+            unary_member(&member("toLong", &[], Ty::Long, &annotated)),
+            Some(ConstUnaryNumeric::Conversion)
+        );
+        assert_eq!(
+            unary_member(&member("toLong", &[], Ty::Int, &annotated)),
             None
         );
         // `UInt.compareTo(UInt)` is the `Comparable` override, named by its own role.
