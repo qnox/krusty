@@ -535,28 +535,7 @@ impl<'a> Checker<'a> {
     /// simply not constant.
     fn non_constant_property_read(&self, expression: ExprId) -> Option<NonConstantArgument> {
         let lowering = self.expr_lowers.get(&expression)?;
-        let declaration =
-            constant_evaluation::ordinary_property_declaration(lowering).or_else(|| {
-                // A Java field can contribute HAS_CONSTANT to a Kotlin property's metadata while
-                // having no constant value usable as an annotation argument.
-                let metadata_only_field = match lowering {
-                    ExprLowering::TopLevelPropertyGet(access) => {
-                        access.property.producer == crate::libraries::PropertyProducer::Field
-                            && access.property.metadata_constant_read
-                    }
-                    ExprLowering::MemberPropertyRead {
-                        producer: crate::libraries::PropertyProducer::Field,
-                        metadata_constant_read: true,
-                        ..
-                    }
-                    | ExprLowering::AssociatedPropertyRead {
-                        metadata_constant_read: true,
-                        ..
-                    } => true,
-                    _ => false,
-                };
-                metadata_only_field.then_some(None)
-            })?;
+        let declaration = constant_evaluation::ordinary_property_declaration(lowering)?;
         let ty = self.expr_types[expression.0 as usize];
         if ty.kotlin_class_internal() == Some(crate::types::wk::kclass()) {
             return Some(NonConstantArgument::NotKClassLiteral);
