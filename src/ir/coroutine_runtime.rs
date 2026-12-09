@@ -52,6 +52,9 @@ pub struct IrCoroutineBase {
     /// Its abstract resume entry point, which the machine overrides: `doResume()` on Wasm,
     /// `invokeSuspend(result)` on Native.
     pub resume_entry: ExternalCallableId,
+    /// Whether the constructor also takes the machine's context, `completion?.context`, which the
+    /// base's one-argument constructor derives from the completion.
+    pub constructor_takes_context: bool,
     /// The class declaring the entry, the base itself or one of its superclasses.
     pub resume_entry_owner: crate::types::TypeName,
     /// The entry's `Result` parameter, when the target's protocol passes the resumed value as an
