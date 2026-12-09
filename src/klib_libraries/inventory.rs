@@ -261,7 +261,7 @@ impl PackageInventory {
                     internal_friend,
                     module.as_deref(),
                     native_interop_library,
-                    &compiled,
+                    None,
                 )?;
                 signed.compiler_builtin_owner = compiler_builtin_owner;
                 signed.direct_c_function = super::direct_c_calls::authenticate(
@@ -292,16 +292,23 @@ impl PackageInventory {
                 }
                 inventory.private_externals.push((identity, signed));
             }
+            let entries = super::declaration_signatures::pair_package_functions(
+                &segments,
+                native_interop_library,
+                &functions,
+                &compiled,
+            )?;
             let signed = functions
                 .into_iter()
-                .map(|function| {
+                .zip(entries)
+                .map(|(function, entry)| {
                     sign_package_function(
                         &segments,
                         function,
                         internal_friend,
                         module.as_deref(),
                         native_interop_library,
-                        &compiled,
+                        entry,
                     )
                     .and_then(|mut signed| {
                         signed.compiler_builtin_owner = compiler_builtin_owner;
