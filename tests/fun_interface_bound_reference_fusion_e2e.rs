@@ -70,3 +70,25 @@ fn a_reference_with_a_context_argument_is_one_class() {
         ],
     );
 }
+
+/// PLATFORM-SPECIFIC: on the JVM fused conversions over different context arguments compare
+/// unequal. kotlinc-wasm compares them equal (its own defect pins that), so the program is not a
+/// shared box regression.
+#[test]
+fn fused_conversions_over_different_contexts_compare_unequal() {
+    common::expect_box_ok_with_stdlib(
+        "// LANGUAGE: +ContextParameters +CallableReferencesToContextual\n\
+         fun interface Named {\n\
+         \x20   fun name(): String\n\
+         }\n\
+         fun named(f: Named): Named = f\n\
+         context(prefix: String)\n\
+         fun prefixed(): String = prefix + \"!\"\n\
+         fun box(): String {\n\
+         \x20   val a: Named = context(\"A\") { named(::prefixed) }\n\
+         \x20   val b: Named = context(\"B\") { named(::prefixed) }\n\
+         \x20   return if (a == b) \"FAIL different contexts compare equal\" else \"OK\"\n\
+         }\n",
+        "FusedDifferentContexts",
+    );
+}
