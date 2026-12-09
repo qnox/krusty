@@ -250,6 +250,69 @@ fn common_and_jvm(first: &str, second: &str) -> Vec<String> {
 }
 
 #[test]
+fn a_common_class_checks_mixed_function_types_in_the_platform_hierarchy() {
+    let common = r#"expect interface Regular { fun invoke(value: Int): Int }
+expect interface Suspending { suspend fun invoke(): Int }
+interface CommonMix : Regular, Suspending
+interface CommonSuspend : Suspending
+interface CommonSuspendChild : CommonSuspend
+"#;
+    let platform = r#"interface PlatformRegular : (Int) -> Int { override fun invoke(value: Int): Int }
+interface PlatformSuspending : suspend () -> Int { override suspend fun invoke(): Int }
+actual typealias Regular = PlatformRegular
+actual typealias Suspending = PlatformSuspending
+interface PlatformSuspend : Suspending
+interface PlatformSuspendChild : PlatformSuspend
+"#;
+    let compiled = compile_sources(common, platform, |common, platform| {
+        let mut arguments = common_and_jvm(common, platform);
+        arguments.push("-Xrender-internal-diagnostic-names".into());
+        arguments
+    });
+    assert_eq!(compiled.kotlinc.0, 1, "{}", compiled.kotlinc.1);
+    assert!(compiled
+        .kotlinc
+        .1
+        .contains("[MIXING_SUSPEND_AND_NON_SUSPEND_SUPERTYPES]"));
+    assert_eq!(compiled.krusty, compiled.kotlinc);
+}
+
+#[test]
+fn a_common_class_checks_function_types_from_platform_only_dependencies() {
+    if common_session_lacks_the_standard_library() {
+        return;
+    }
+    let dependency = common::kotlinc_lib_out(&[(
+        "Dependency.kt",
+        r#"package dependency
+interface RegularTarget : (Int) -> Int { override fun invoke(value: Int): Int }
+interface SuspendingTarget : suspend () -> Int { override suspend fun invoke(): Int }
+"#,
+    )])
+    .expect("the reference kotlinc is available");
+    let compiled = compile_sources(
+        "expect interface Regular\nexpect interface Suspending\ninterface CommonMix : Regular, Suspending\n",
+        "actual typealias Regular = dependency.RegularTarget\nactual typealias Suspending = dependency.SuspendingTarget\n",
+        |common, platform| {
+            let mut arguments = common_and_jvm(common, platform);
+            arguments.extend([
+                "-classpath".into(),
+                text(&dependency),
+                "-Xseparate-kmp-compilation".into(),
+                "-Xrender-internal-diagnostic-names".into(),
+            ]);
+            arguments
+        },
+    );
+    assert_eq!(compiled.kotlinc.0, 1, "{}", compiled.kotlinc.1);
+    assert!(compiled
+        .kotlinc
+        .1
+        .contains("[MIXING_SUSPEND_AND_NON_SUSPEND_SUPERTYPES]"));
+    assert_eq!(compiled.krusty, compiled.kotlinc);
+}
+
+#[test]
 fn actual_typealias_rejects_declaration_site_variance() {
     let common_source = r#"expect interface CovariantAlias<out T>
 expect interface RegularCall<out T> { fun invoke(): T }

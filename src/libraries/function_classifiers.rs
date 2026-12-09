@@ -511,6 +511,20 @@ mod tests {
     }
 
     #[test]
+    fn synthetic_suspend_invoke_preserves_the_declared_result_type() {
+        let function = classifier(type_name("kotlin/coroutines/SuspendFunction1")).unwrap();
+        let shape = synthetic(function);
+        let invoke = shape
+            .members
+            .iter()
+            .find(|member| member.name == "invoke")
+            .expect("suspend invoke member");
+        assert!(invoke.ret.is_ty_param());
+        assert_eq!(invoke.declared_ret, Some(invoke.ret));
+        assert_eq!(invoke.physical_ret, Ty::obj("kotlin/Any"));
+    }
+
+    #[test]
     fn normalization_attaches_the_role_to_an_existing_invoke_declaration() {
         let function = classifier(type_name("kotlin/Function1")).expect("Function1 identity");
         let mut seed = (*synthetic(function)).clone();
