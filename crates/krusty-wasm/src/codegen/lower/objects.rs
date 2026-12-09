@@ -1091,6 +1091,40 @@ impl Body<'_> {
                 ..
             } => self.super_property(*owner, *property, true, receiver, args),
             Callee::Super { .. } => Err("a `super` call to a library member".to_string()),
+            // A member a plugin synthesized on a class this file declares names no module function;
+            // it is matched among the owner's methods by its signature, as the checked selection
+            // would be, and called directly on a class nothing can override it in.
+            Callee::Virtual {
+                owner,
+                name,
+                params,
+                target: None,
+                ..
+            } => {
+                let class = self
+                    .ir
+                    .class_id_by_name(*owner)
+                    .map(|class| &self.ir.classes[class as usize])
+                    .filter(|class| {
+                        !class.is_interface
+                            && !class.is_abstract
+                            && !class.is_open
+                            && !class.is_sealed
+                    })
+                    .ok_or("a call to a synthesized member of a class that is not final")?;
+                let declared = params.as_ref().map(|(params, _)| params.as_slice());
+                let function = class
+                    .methods
+                    .iter()
+                    .copied()
+                    .find(|&function| {
+                        let function = &self.ir.functions[function as usize];
+                        function.name == *name
+                            && declared.is_none_or(|params| function.params == params)
+                    })
+                    .ok_or("a call to an unknown synthesized member")?;
+                self.direct_member_call(function, receiver, args)
+            }
             _ => Err("a member call through this calling convention".to_string()),
         }
     }
@@ -2463,17 +2497,18 @@ impl Body<'_> {
     }
 
     /// The constructor a delegation to `class`'s constructor `ordinal` (0 for the primary) reaches,
-    /// and the parameters it takes.
+    /// and the parameters it takes. Lowering records that ordinal, including when the selected
+    /// constructor is a secondary of a class that has no primary.
     fn constructor_of(&self, class: ClassId, ordinal: u32) -> Result<(u32, Vec<Ty>), Unsupported> {
         let declaration = &self.ir.classes[class as usize];
         let form = &self.file_classes()?.forms[class as usize];
         if ordinal == 0 {
-            let constructor = form.constructor.ok_or_else(|| {
-                format!(
+            let Some(constructor) = form.constructor else {
+                return Err(format!(
                     "a delegation to a primary constructor `{}` lacks",
                     declaration.fq_name()
-                )
-            })?;
+                ));
+            };
             return Ok((
                 constructor,
                 declaration.ctor_args.iter().map(|arg| arg.ty).collect(),

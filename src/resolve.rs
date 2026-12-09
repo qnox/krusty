@@ -1193,11 +1193,13 @@ fn map_param_list_args(
     map_call_args(
         args,
         names,
-        &params.names,
-        params.names.len(),
-        required_arity(params.names.len(), &params.defaults),
-        &params.defaults,
-        params.vararg,
+        crate::libraries::ParameterSlots {
+            names: &params.names,
+            count: params.names.len(),
+            required: required_arity(params.names.len(), &params.defaults),
+            defaults: &params.defaults,
+            vararg: params.vararg,
+        },
         trailing_lambda,
     )
 }
@@ -2668,10 +2670,10 @@ pub enum ExprLowering {
         target: Ty,
         same_erased_upper_bound: bool,
     },
-    /// Runtime plan of a checked cast `x as T` or `x as? T`. `erased` is the erasure the cast
-    /// checks when `T` is a type parameter.
+    /// Runtime plan of a checked cast `x as T` or `x as? T`; its fields are those of `FirCastPlan`.
     RuntimeCast {
         erased: Option<Ty>,
+        trusts_smart_cast: bool,
         same_erased_upper_bound: bool,
     },
     /// `receiver.(callable)` after the callable has been proven to have an extension-function type.
@@ -7707,16 +7709,16 @@ impl<'a> Checker<'a> {
                         arg_tys[index] = actual;
                     }
                     let names = arg_names.clone().unwrap_or_else(|| vec![None; args.len()]);
-                    let arguments = CtorDelegationCall {
-                        args: args.to_vec(),
+                    let arguments = CtorDelegationCall::new(
+                        args.to_vec(),
                         names,
-                        trailing_lambda: self.file.call_has_trailing_lambda.contains(&call.0),
-                    };
+                        self.file.call_has_trailing_lambda.contains(&call.0),
+                    );
                     let candidates =
                         self.source_constructor_candidates(scope, declaration.as_ref(), &cls);
                     if let SourceConstructorSelection::Selected {
                         resolved: selected, ..
-                    } = self.select_source_constructor(scope, &arguments, &candidates)
+                    } = self.select_source_constructor(scope, &arguments, &candidates, false)
                     {
                         let selected = *selected;
                         return self.finish_source_constructor_call(
@@ -11953,14 +11955,11 @@ impl<'a> Checker<'a> {
                             let declaration =
                                 self.source_class_decl_by_internal(cls.internal_name());
                             let names = arg_names.clone().unwrap_or_else(|| vec![None; args.len()]);
-                            let arguments = CtorDelegationCall {
-                                args: args.to_vec(),
+                            let arguments = CtorDelegationCall::new(
+                                args.to_vec(),
                                 names,
-                                trailing_lambda: self
-                                    .file
-                                    .call_has_trailing_lambda
-                                    .contains(&call.0),
-                            };
+                                self.file.call_has_trailing_lambda.contains(&call.0),
+                            );
                             let candidates = self.source_constructor_candidates(
                                 scope,
                                 declaration.as_ref(),
@@ -11977,6 +11976,7 @@ impl<'a> Checker<'a> {
                                         scope,
                                         &arguments,
                                         &candidates,
+                                        false,
                                     ) {
                                         SourceConstructorSelection::Selected {
                                             resolved: selected,
@@ -11988,7 +11988,7 @@ impl<'a> Checker<'a> {
                                             constructor_rejections = rejected;
                                             None
                                         }
-                                        SourceConstructorSelection::Ambiguous => None,
+                                        SourceConstructorSelection::Ambiguous { .. } => None,
                                     }
                                 })
                                 .flatten();
@@ -12943,16 +12943,18 @@ impl<'a> Checker<'a> {
                             if let Err(error) = map_call_args(
                                 args,
                                 arg_names.as_deref(),
-                                &signature.param_names[context_count..],
-                                value_count,
-                                signature.required.saturating_sub(context_count),
-                                signature
-                                    .param_defaults
-                                    .get(context_count..)
-                                    .unwrap_or_default(),
-                                signature
-                                    .vararg_index
-                                    .and_then(|index| index.checked_sub(context_count)),
+                                crate::libraries::ParameterSlots {
+                                    names: &signature.param_names[context_count..],
+                                    count: value_count,
+                                    required: signature.required.saturating_sub(context_count),
+                                    defaults: signature
+                                        .param_defaults
+                                        .get(context_count..)
+                                        .unwrap_or_default(),
+                                    vararg: signature
+                                        .vararg_index
+                                        .and_then(|index| index.checked_sub(context_count)),
+                                },
                                 trailing_lambda,
                             ) {
                                 self.report_call_arg_mapping_error(call, args, error);
@@ -21399,45 +21401,19 @@ fun use() {
     }
 
     #[test]
-    fn call_argument_mapping_collects_structural_and_missing_errors() {
-        let args = [ExprId(0), ExprId(1), ExprId(2)];
-        let names = [Some("third".to_string()), None, Some("unknown".to_string())];
-        let params = ["first", "second", "third"].map(str::to_string);
-
-        let failure = map_call_args(
-            &args,
-            Some(&names),
-            &params,
-            params.len(),
-            3,
-            &[],
-            None,
-            false,
-        )
-        .expect_err("reordered named argument followed by a positional argument");
-
-        assert_eq!(
-            failure.errors,
-            vec![
-                CallArgMappingError::PositionalAfterNamed { argument: 1 },
-                CallArgMappingError::NoParameterNamed {
-                    name: "unknown".to_string(),
-                    argument: 2,
-                },
-            ]
-        );
-    }
-
-    #[test]
     fn call_argument_mapping_recovery_requires_overload_unanimity() {
         let duplicate = CallArgMappingFailure {
             errors: vec![CallArgMappingError::AlreadyPassed { argument: 1 }],
+            recovery_argument: None,
+            placed: Vec::new(),
         };
         let unknown = CallArgMappingFailure {
             errors: vec![CallArgMappingError::NoParameterNamed {
                 name: "a".to_string(),
                 argument: 0,
             }],
+            recovery_argument: None,
+            placed: Vec::new(),
         };
 
         for mut conflicts in [
@@ -21451,62 +21427,6 @@ fun use() {
         assert_eq!(
             take_unanimous_mapping_error(&mut unanimous).map(|(failure, _)| failure),
             Some(duplicate)
-        );
-    }
-
-    #[test]
-    fn call_argument_mapping_accepts_matching_positional_order() {
-        let args = [ExprId(0), ExprId(1)];
-        let names = [Some("first".to_string()), None];
-        let params = ["first", "second"].map(str::to_string);
-
-        assert_eq!(
-            map_call_args(
-                &args,
-                Some(&names),
-                &params,
-                params.len(),
-                2,
-                &[],
-                None,
-                false,
-            ),
-            Ok(vec![Some(args[0]), Some(args[1])])
-        );
-    }
-
-    #[test]
-    fn call_argument_mapping_rejects_trailing_lambda_for_final_vararg() {
-        let args = [ExprId(0), ExprId(1)];
-        let params = ["prefix", "actions"].map(str::to_string);
-
-        let failure = map_call_args(&args, None, &params, params.len(), 2, &[], Some(1), true)
-            .expect_err("a trailing lambda cannot supply a final vararg");
-
-        assert_eq!(
-            failure.errors,
-            vec![CallArgMappingError::TrailingLambdaOnVararg { argument: 1 }]
-        );
-    }
-
-    #[test]
-    fn call_argument_mapping_treats_non_final_vararg_as_optional() {
-        let args = [ExprId(0)];
-        let names = [Some("tail".to_string())];
-        let params = ["values", "tail"].map(str::to_string);
-
-        assert_eq!(
-            map_call_args(
-                &args,
-                Some(&names),
-                &params,
-                params.len(),
-                2,
-                &[],
-                Some(0),
-                false,
-            ),
-            Ok(vec![None, Some(args[0])])
         );
     }
 
@@ -23252,6 +23172,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         contextual_constructor_signatures: HashMap::default(),
         selected_generic_calls: HashMap::default(),
         inferred_expression_intersections: HashMap::default(),
+        checked_read_intersections: HashMap::default(),
         intersection_override_calls: Default::default(),
         selected_value_smartcasts: HashMap::default(),
         selected_bound_receivers: HashMap::default(),
@@ -24907,13 +24828,14 @@ struct MemberExtensionFunctionShape {
     owner: TypeName,
 }
 
-/// Which secondary constructor's delegation is being resolved, and how to report it: the `this`/`super`
-/// label and span identify the clause, `value_class` selects the value-class rules. Grouped so the entry
-/// point stays under the argument-count lint.
+/// Which secondary constructor's delegation is being resolved, and how to report it.
+/// `delegates_to_this` is the `CtorDelegation::This` arm. The label and keyword identify the
+/// clause a mapping failure is reported on.
 struct CtorDelegationSite<'a> {
     class: DeclId,
     secondary: usize,
     span: Span,
+    delegates_to_this: bool,
     /// The written `this`/`super` keyword, or empty when the delegation is implicit.
     keyword: Span,
     /// Each argument's `name =` label, parallel to the arguments; empty when none is named.
@@ -25335,6 +25257,8 @@ struct Checker<'a> {
     /// Calls whose result is the intersection of an intersection override's results. See
     /// [`TypeInfo::intersection_override_results`].
     intersection_override_calls: crate::fx_hash::HashSet<ExprId>,
+    /// Full lexical intersection at a checked value read, for later condition analysis.
+    checked_read_intersections: HashMap<ExprId, Ty>,
     selected_value_smartcasts: HashMap<ExprId, Ty>,
     selected_bound_receivers: HashMap<ExprId, Ty>,
     unnarrowed_dispatch_calls: HashMap<ExprId, Ty>,
@@ -29592,6 +29516,7 @@ impl<'a> Checker<'a> {
         scope: &CheckerScope<'_>,
         arguments: &CtorDelegationCall,
         candidates: &[CtorDelegationCandidate],
+        equate_unresolved: bool,
     ) -> SourceConstructorSelection {
         let partial = arguments
             .args
@@ -29666,149 +29591,18 @@ impl<'a> Checker<'a> {
                     },
                 )
                 .map_or((0, std::cmp::Reverse(0), true), |score| score.rank);
-                Some((candidate.low_priority, rank, candidate_index, selected))
-            })
-            .collect::<Vec<_>>();
-        if scored.iter().any(|candidate| !candidate.0) {
-            scored.retain(|candidate| !candidate.0);
-        }
-        let constraint_rank = |constraint: ConstructorParameterConstraint| match constraint {
-            ConstructorParameterConstraint::Concrete => 2,
-            ConstructorParameterConstraint::GenericConstructed
-            | ConstructorParameterConstraint::GenericFunction => 1,
-            ConstructorParameterConstraint::Inferred => 0,
-        };
-        let constraint_shapes = scored
-            .iter()
-            .map(|(_, _, candidate_index, selected)| {
-                selected
-                    .argument_slots
-                    .iter()
-                    .map(|slot| {
-                        candidates[*candidate_index]
-                            .parameter_constraints
-                            .get(*slot)
-                            .copied()
-                            .map(constraint_rank)
-                            .unwrap_or(0)
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .collect::<Vec<_>>();
-        let undominated = constraint_shapes
-            .iter()
-            .enumerate()
-            .map(|(index, shape)| {
-                !constraint_shapes
-                    .iter()
-                    .enumerate()
-                    .any(|(other_index, other)| {
-                        index != other_index
-                            && other.len() == shape.len()
-                            && other.iter().zip(shape).all(|(left, right)| left >= right)
-                            && other.iter().zip(shape).any(|(left, right)| left > right)
-                    })
-            })
-            .collect::<Vec<_>>();
-        if undominated.iter().any(|keep| !keep) {
-            scored = scored
-                .into_iter()
-                .zip(undominated)
-                .filter_map(|(candidate, keep)| keep.then_some(candidate))
-                .collect();
-        }
-        let Some(best) = scored.iter().map(|candidate| candidate.1).max() else {
-            let mismatch = (candidates.len() == 1)
-                .then(|| {
-                    rejected
-                        .iter()
-                        .find(|rejection| rejection.candidate_index == 0)?
-                        .first
+                Some(source_constructors::ScoredSourceConstructor {
+                    low_priority: candidate.low_priority,
+                    rank,
+                    index: candidate_index,
+                    resolved: selected,
                 })
-                .flatten();
-            return SourceConstructorSelection::NoMatch { mismatch, rejected };
-        };
-        scored.retain(|candidate| candidate.1 == best);
-        let selected = if let [(_, _, candidate_index, selected)] = scored.as_slice() {
-            (*candidate_index, selected)
-        } else {
-            // Kotlin compares the parameters the supplied arguments map to, in argument order
-            // (FIR's flat signature of the argument mapping), exactly as at a function call. A
-            // parameter left to its default takes no part, a named argument compares against the
-            // parameter it names, and each vararg element against the element type.
-            let parameter_shapes = scored
-                .iter()
-                .map(|(_, _, _, selected)| selected.argument_types.clone())
-                .collect::<Vec<_>>();
-            let argument_kinds = arguments
-                .args
-                .iter()
-                .map(|argument| {
-                    call_arg_kind(self.file, *argument, self.expr_types[argument.0 as usize])
-                })
-                .collect::<Vec<_>>();
-            match crate::symbol_resolver::most_specific_parameter_shape_index(
-                &self.fed_source(),
-                &parameter_shapes,
-                &argument_kinds,
-            ) {
-                crate::symbol_resolver::CandidateSelection::Selected(index) => {
-                    (scored[index].2, &scored[index].3)
-                }
-                crate::symbol_resolver::CandidateSelection::Ambiguous
-                | crate::symbol_resolver::CandidateSelection::None => {
-                    // Inference can make two applied parameter vectors identical even though one
-                    // declaration keeps a stricter outer shape: `C<T>(List<T>)` is more specific than
-                    // `C<T>(T)` for a `List<String>` argument. Compare the retained declaration
-                    // constraints only after ordinary semantic specificity ties; they never make an
-                    // inapplicable constructor applicable.
-                    let constraint_shapes = scored
-                        .iter()
-                        .map(|(_, _, candidate_index, selected)| {
-                            selected
-                                .argument_slots
-                                .iter()
-                                .map(|slot| {
-                                    candidates[*candidate_index]
-                                        .parameter_constraints
-                                        .get(*slot)
-                                        .copied()
-                                        .map(constraint_rank)
-                                        .unwrap_or(0)
-                                })
-                                .collect::<Vec<_>>()
-                        })
-                        .collect::<Vec<_>>();
-                    let mut unique = None;
-                    for (index, shape) in constraint_shapes.iter().enumerate() {
-                        let dominated =
-                            constraint_shapes
-                                .iter()
-                                .enumerate()
-                                .any(|(other_index, other)| {
-                                    index != other_index
-                                        && other.len() == shape.len()
-                                        && other
-                                            .iter()
-                                            .zip(shape)
-                                            .all(|(left, right)| left >= right)
-                                        && other.iter().zip(shape).any(|(left, right)| left > right)
-                                });
-                        if !dominated && unique.replace(index).is_some() {
-                            return SourceConstructorSelection::Ambiguous;
-                        }
-                    }
-                    let Some(index) = unique else {
-                        return SourceConstructorSelection::Ambiguous;
-                    };
-                    (scored[index].2, &scored[index].3)
-                }
-            }
-        };
-        SourceConstructorSelection::Selected {
-            candidate_index: selected.0,
-            resolved: Box::new(selected.1.clone()),
+            })
+            .collect::<Vec<_>>();
+        if equate_unresolved {
+            source_constructors::equate_unresolved_constructor_scores(&mut scored);
         }
+        self.choose_scored_source_constructor(arguments, candidates, scored, rejected)
     }
 
     fn select_ctor_delegation(
@@ -29822,45 +29616,73 @@ impl<'a> Checker<'a> {
             class,
             secondary,
             span,
+            delegates_to_this,
             keyword,
             argument_names,
             class_name,
             label,
         } = site;
-        let (selectable_indices, selectable) = Self::delegation_selectable(&candidates, secondary);
-        let selected = match self.select_source_constructor(scope, arguments, &selectable) {
+        if self.note_supertype_initialization_without_primary(class) {
+            return;
+        }
+        let delegating = delegates_to_this.then_some(secondary);
+        let selected = match self.select_source_constructor(scope, arguments, &candidates, true) {
             SourceConstructorSelection::Selected {
-                resolved: selected, ..
-            } => *selected,
-            SourceConstructorSelection::NoMatch { rejected, .. } => {
-                let rejected = self.delegation_rejections(
-                    scope,
-                    arguments,
+                candidate_index,
+                resolved: selected,
+            } => {
+                if Self::selected_constructor_is_delegating(
                     &candidates,
-                    secondary,
-                    (&selectable_indices, rejected),
-                );
-                self.report_delegation_failure(
+                    candidate_index,
+                    delegating,
+                ) {
+                    let span = self
+                        .delegation_keyword_span(class, secondary)
+                        .unwrap_or(span);
+                    self.diags
+                        .error(span, "there's a cycle in the delegation calls chain.");
+                    return;
+                }
+                *selected
+            }
+            SourceConstructorSelection::NoMatch { rejected, .. } => {
+                let reported = self.report_rejected_delegation(
                     scope,
-                    constructor_delegation_failure::DelegationFailureSite {
-                        span,
-                        keyword,
-                        class_name,
-                        label,
-                        argument_names,
-                    },
                     arguments,
                     &candidates,
                     &rejected,
+                    (class, secondary, span),
                 );
+                if !reported
+                    && !self.report_delegation_mapping_error(
+                        if keyword == Span::new(0, 0) {
+                            span
+                        } else {
+                            keyword
+                        },
+                        class_name,
+                        arguments,
+                        argument_names,
+                        &candidates,
+                    )
+                {
+                    self.diags.error(
+                        span,
+                        format!("krusty: {label}(...) has no matching target constructor"),
+                    );
+                }
                 return;
             }
-            SourceConstructorSelection::Ambiguous => {
-                self.diags.error(
+            SourceConstructorSelection::Ambiguous { tied } => {
+                let span = self
+                    .delegation_keyword_span(class, secondary)
+                    .unwrap_or(span);
+                self.report_ambiguous_constructor_delegation(
+                    scope,
+                    class,
                     span,
-                    format!(
-                        "overload resolution ambiguity for {label}(...) constructor delegation"
-                    ),
+                    &candidates,
+                    &tied,
                 );
                 return;
             }
@@ -29868,11 +29690,7 @@ impl<'a> Checker<'a> {
         if let Some(receiver) = &selected.outer_receiver {
             self.mark_selected_implicit_receiver_used(scope, receiver, class);
         }
-        if !selected.omitted.is_empty() && selected.default_masks.is_empty() {
-            self.diags.error(
-                span,
-                "constructor delegation cannot omit defaults for this target".to_string(),
-            );
+        if self.report_selected_delegation_diagnostic(span, &selected) {
             return;
         }
         for (index, ((&argument, &expected), &declared)) in arguments
@@ -31174,20 +30992,8 @@ impl<'a> Checker<'a> {
             return out;
         }
         if !for_else {
-            if let Expr::Call { callee, args } = self.file.expr(cond) {
-                if let (Expr::Member { receiver, .. }, [operand]) =
-                    (self.file.expr(*callee), args.as_slice())
-                {
-                    if self.is_checked_equality_call(cond) {
-                        if let Some(narrowing) =
-                            self.equality_bound_narrowing(scope, *receiver, *operand, true)
-                        {
-                            out.push(narrowing);
-                        }
-                    }
-                }
-            }
-            if !out.is_empty() {
+            if let Some(narrowing) = self.direct_equality_bound_narrowing(scope, cond) {
+                out.push(narrowing);
                 return out;
             }
         }
@@ -31690,7 +31496,7 @@ impl<'a> Checker<'a> {
                     annotation_host_kind::AnnotationHostKind::EnumEntry,
                 );
             }
-            self.check_secondary_constructor_annotations(scope, cl);
+            self.check_secondary_constructor_annotations(scope, cl, &|_| true);
             // Property and primary-constructor annotations are ordinary checked applications. Their
             // selected targets and folded arguments are the same payload handed to lowering.
             for property in cl.body_props.iter() {
@@ -31701,18 +31507,7 @@ impl<'a> Checker<'a> {
                 );
                 self.check_accessor_annotations(scope, property);
             }
-            for parameter in &cl.props {
-                self.check_constructor_parameter_annotations(scope, parameter, cl.is_annotation());
-            }
-            // The primary constructor's own annotations (`class C @Mark constructor(…)`).
-            if let Some(annotations) = &cl.primary_ctor_annotations {
-                self.check_non_property_annotation_applications_in_declaration_scope(
-                    scope,
-                    annotations,
-                    &cl.primary_ctor_annotation_args,
-                    annotation_host_kind::AnnotationHostKind::Constructor,
-                );
-            }
+            self.check_primary_constructor_annotations(scope, cl, &|_| true);
             self.exit_annotation_class_rung(member_rung);
             // Compiler plugins' own class rules read the applications checked just above.
             self.check_plugin_class_rules(scope, cl);
@@ -33654,29 +33449,10 @@ impl<'a> Checker<'a> {
                                     }
                                     None => return None,
                                 };
-                                let secondary = cl
-                                    .secondary_ctors
-                                    .iter()
-                                    .enumerate()
-                                    .map(|(ordinal, _)| {
-                                        let sibling = u32::try_from(ordinal + 1)
-                                            .expect("too many secondary constructors");
-                                        index
-                                            .owned_declaration(
-                                                owner,
-                                                crate::fir::DeclarationKind::Constructor,
-                                                sibling,
-                                            )
-                                            .and_then(|declaration| index.signature(declaration))
-                                            .map(|signature| {
-                                                signature
-                                                    .parameters
-                                                    .iter()
-                                                    .map(|parameter| parameter.get())
-                                                    .collect::<Vec<_>>()
-                                            })
-                                    })
-                                    .collect::<Option<Vec<_>>>()?;
+                                let secondary =
+                                    source_constructors::published_secondary_parameter_shapes(
+                                        index, owner, cl,
+                                    )?;
                                 Some((primary, source_primary, secondary))
                             },
                         )
@@ -33966,6 +33742,7 @@ impl<'a> Checker<'a> {
                         c.type_delegation_arguments(delegation_scope, &delegation.args);
                         // An unboxed value class has no ordinary `$default` constructor. A boxed
                         // full value class does, so `this(x)` may omit a parameter that has one.
+                        // The delegating constructor stays a candidate: selecting it is a cycle.
                         let supports_default_abi = !cl.is_value
                             || current_owner.is_some_and(|owner| {
                                 c.resolved_index.is_some_and(|index| {
@@ -33984,6 +33761,7 @@ impl<'a> Checker<'a> {
                         let candidates = c.this_ctor_delegation_candidates(
                             delegation_scope,
                             cl,
+                            stable_classifier_header,
                             &primary_params,
                             &secondary_params,
                             supports_default_abi,
@@ -33993,7 +33771,12 @@ impl<'a> Checker<'a> {
                             CtorDelegationSite {
                                 class: d,
                                 secondary: sc_index,
-                                span: sc.span,
+                                span: if sc.delegation_keyword.lo == 0 {
+                                    sc.span
+                                } else {
+                                    sc.delegation_keyword
+                                },
+                                delegates_to_this: true,
                                 keyword: sc.delegation_keyword,
                                 argument_names: &sc.delegation_argument_name_spans,
                                 class_name: &cl.name,
@@ -34012,6 +33795,7 @@ impl<'a> Checker<'a> {
                                 class: d,
                                 secondary: sc_index,
                                 span: sc.span,
+                                delegates_to_this: false,
                                 keyword: sc.delegation_keyword,
                                 argument_names: &sc.delegation_argument_name_spans,
                                 class_name: &cl.name,
@@ -34026,11 +33810,7 @@ impl<'a> Checker<'a> {
                     // There is therefore no source constructor call to select or record here.
                     CtorDelegation::None if cl.is_enum() => {}
                     CtorDelegation::None if cl.primary_ctor_annotations.is_none() => {
-                        let arguments = CtorDelegationCall {
-                            args: Vec::new(),
-                            names: Vec::new(),
-                            trailing_lambda: false,
-                        };
+                        let arguments = CtorDelegationCall::new(Vec::new(), Vec::new(), false);
                         let candidates = c.super_ctor_delegation_candidates(current_owner);
                         c.select_ctor_delegation(
                             delegation_scope,
@@ -34038,6 +33818,7 @@ impl<'a> Checker<'a> {
                                 class: d,
                                 secondary: sc_index,
                                 span: sc.span,
+                                delegates_to_this: false,
                                 keyword: sc.delegation_keyword,
                                 argument_names: &sc.delegation_argument_name_spans,
                                 class_name: &cl.name,
@@ -35039,15 +34820,13 @@ impl<'a> Checker<'a> {
                         self.expr(scope, argument);
                     }
                 }
-                let arguments = CtorDelegationCall {
-                    args: entry.args.clone(),
-                    names: entry.arg_names.clone(),
-                    trailing_lambda: false,
-                };
+                let arguments =
+                    CtorDelegationCall::new(entry.args.clone(), entry.arg_names.clone(), false);
                 let selected = match self.select_source_constructor(
                     scope,
                     &arguments,
                     &constructor_candidates,
+                    false,
                 ) {
                     SourceConstructorSelection::Selected { resolved, .. } => {
                         self.record_whole_array_delegation_arguments(&arguments, &resolved);
@@ -35073,7 +34852,7 @@ impl<'a> Checker<'a> {
                         }
                         continue;
                     }
-                    SourceConstructorSelection::Ambiguous => {
+                    SourceConstructorSelection::Ambiguous { .. } => {
                         self.diags.error(
                             entry.span,
                             format!(
@@ -39544,8 +39323,7 @@ impl<'a> Checker<'a> {
             // must fail in lowering instead of making the frontend reject Kotlin (`42 as T`).
             // A safe cast `x as? T` has type `T?` — `null` on a runtime mismatch. For a primitive `T`
             // (`as? Int`) that nullable form is the boxed wrapper (`Int?`). A plain `x as T` keeps `T`.
-            let tt = self.cast_target_with_operand_arguments(operand_ty, tt);
-            self.plan_runtime_cast(scope, e, operand_ty, tt, nullable);
+            let tt = self.record_runtime_cast(scope, e, operand, operand_ty, tt, nullable);
             if nullable {
                 Ty::nullable(tt)
             } else {

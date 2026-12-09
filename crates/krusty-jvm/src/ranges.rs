@@ -75,7 +75,8 @@ pub(super) fn realize(
                     let mut arguments = vec![start, end];
                     for _ in 0..construction.through.trailing_nulls {
                         let null = ir.add_expr(IrExpr::Const(krusty::ir::IrConst::Null));
-                        copy_expression_facts(ir, expression as ExprId, null);
+                        // The constructor's synthetic marker is generated code of the call.
+                        ir.mark_positionless(null);
                         arguments.push(null);
                     }
                     let construction = IrExpr::New {

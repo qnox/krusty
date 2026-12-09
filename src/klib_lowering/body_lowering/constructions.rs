@@ -178,6 +178,87 @@ impl BodyLowering<'_> {
         })
     }
 
+    /// `Array<T>(size, init)` as kotlinc's array-constructor lowering writes it: the allocation,
+    /// then a loop storing `init(index)` into each slot.
+    fn array_initialization(
+        &mut self,
+        array_type: Ty,
+        size: ExprId,
+        initializer: ExprId,
+        initializer_type: Ty,
+    ) -> Lowered<ExprId> {
+        use crate::ir::{Callee, IrBinOp, IrConst, IrIntrinsic};
+        let element = array_type.type_args()[0];
+        let mut statements = Vec::new();
+        let hold = |this: &mut Self, value: ExprId, ty: Ty, statements: &mut Vec<ExprId>| {
+            let slot = this.locals.anonymous_slot();
+            statements.push(this.ir.add_expr(IrExpr::Variable {
+                index: slot,
+                ty,
+                init: Some(value),
+                named: false,
+            }));
+            slot
+        };
+        let size_slot = hold(self, size, Ty::Int, &mut statements);
+        let size_read = self.ir.add_expr(IrExpr::GetValue(size_slot));
+        let allocation = self.ir.add_expr(IrExpr::NewArray {
+            array_type,
+            size: size_read,
+        });
+        let array_slot = hold(self, allocation, array_type, &mut statements);
+        let initializer_slot = hold(self, initializer, initializer_type, &mut statements);
+        let zero = self.ir.add_expr(IrExpr::Const(IrConst::Int(0)));
+        let index_slot = hold(self, zero, Ty::Int, &mut statements);
+        let index = self.ir.add_expr(IrExpr::GetValue(index_slot));
+        let bound = self.ir.add_expr(IrExpr::GetValue(size_slot));
+        let condition = self
+            .ir
+            .add_expr(IrExpr::primitive_bin_op(IrBinOp::Lt, index, bound));
+        let function = self.ir.add_expr(IrExpr::GetValue(initializer_slot));
+        let argument = self.ir.add_expr(IrExpr::GetValue(index_slot));
+        let value = self.ir.add_expr(IrExpr::InvokeFunction {
+            func: function,
+            args: vec![argument],
+            params: vec![Ty::Int],
+            ret: element,
+        });
+        let array = self.ir.add_expr(IrExpr::GetValue(array_slot));
+        let position = self.ir.add_expr(IrExpr::GetValue(index_slot));
+        let set = self.ir.add_expr(IrExpr::Call {
+            callee: Box::new(Callee::Intrinsic {
+                operation: IrIntrinsic::ArraySet,
+                ret: Ty::Unit,
+            }),
+            dispatch_receiver: Some(array),
+            args: vec![position, value],
+        });
+        let body = self.ir.add_expr(IrExpr::Block {
+            stmts: vec![set],
+            value: None,
+        });
+        let index = self.ir.add_expr(IrExpr::GetValue(index_slot));
+        let one = self.ir.add_expr(IrExpr::Const(IrConst::Int(1)));
+        let increment = self.ir.add_arithmetic(IrBinOp::Add, index, one, Ty::Int);
+        let update = self.ir.add_expr(IrExpr::SetValue {
+            var: index_slot,
+            value: increment,
+        });
+        statements.push(self.ir.add_expr(IrExpr::While {
+            cond: condition,
+            body,
+            update: Some(update),
+            post_test: false,
+            label: None,
+            inline_return_frame: false,
+        }));
+        let result = self.ir.add_expr(IrExpr::GetValue(array_slot));
+        Ok(self.ir.add_expr(IrExpr::Block {
+            stmts: statements,
+            value: Some(result),
+        }))
+    }
+
     pub(super) fn constructor_call(
         &mut self,
         access: &KlibIrMemberAccess,
@@ -221,6 +302,25 @@ impl BodyLowering<'_> {
                     array_type: ty,
                     size: *size,
                 }));
+            }
+            Some(crate::types::SemanticCallRole::KotlinArrayInitialization) => {
+                if !(declaration.classifier == crate::types::wk::array()
+                    && ty.is_reference_array()
+                    && ty.type_args().len() == 1)
+                    || params.len() != 2
+                    || params[0] != Ty::Int
+                    || !defaults.is_empty()
+                {
+                    return Err(mismatch(
+                        "an array initialization has another constructor shape",
+                    ));
+                }
+                let [size, initializer] = args.as_slice() else {
+                    return Err(mismatch(
+                        "an array initialization does not supply its size and initializer",
+                    ));
+                };
+                return self.array_initialization(ty, *size, *initializer, params[1]);
             }
             Some(_) => return unsupported("an unmodelled constructor semantic role"),
             None => {}

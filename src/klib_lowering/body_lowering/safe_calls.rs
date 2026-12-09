@@ -239,6 +239,34 @@ impl BodyLowering<'_> {
         self.definitely_non_null_view(lowered, actual, expected)
     }
 
+    /// `lowered`, of the nullable class type `actual`, as a value of the non-null `expected` that
+    /// the nullable type's non-null form is a value of: the smart cast the declaring compilation
+    /// proved, which kotlinc serializes as no conversion when the class is unchanged. A
+    /// declaration is never given a null where it requires a value, so the producing compilation
+    /// proved this one.
+    pub(super) fn nullable_smart_cast(
+        &mut self,
+        lowered: ExprId,
+        actual: Ty,
+        expected: Ty,
+    ) -> Option<ExprId> {
+        if !actual.is_nullable() || expected.is_nullable() {
+            return None;
+        }
+        let proven = actual.non_null();
+        if !(super::is_value_of(proven, expected) || self.is_supertype_of(expected, proven)) {
+            return None;
+        }
+        let cast = self
+            .ir
+            .add_expr(IrExpr::type_op(IrTypeOp::ImplicitCoercion, lowered, proven));
+        let cast = self.typed(cast, proven);
+        if super::is_value_of(proven, expected) {
+            return Some(cast);
+        }
+        self.upcast(cast, proven, expected)
+    }
+
     /// `lowered`, of the nullable `actual`, under the smart cast checked FIR lowering places to
     /// its definitely-non-null form, as a value of the non-null `expected`. `None` when `expected`
     /// is nullable or no supertype of that form.

@@ -1458,6 +1458,7 @@ impl Backend for JvmBackend {
             );
             return Vec::new();
         }
+        crate::constant_when_subjects::realize(&mut file.ir);
         let (spliced_getters, fun_interface_delegates) = match crate::function_references::realize(
             &mut file.ir,
             &file.callables,
@@ -2371,7 +2372,13 @@ mod tests {
             ),
             (
                 "complete_enabled(",
-                &["src/plugins/mod.rs", "crates/krusty-jvm/src/backend.rs"],
+                &[
+                    "src/plugins/mod.rs",
+                    // A KLIB target has no JVM pass pipeline: its common preparation realizes the
+                    // plugins at the handoff.
+                    "src/compiler/backend_handoff.rs",
+                    "crates/krusty-jvm/src/backend.rs",
+                ],
             ),
             (
                 "derive_bridges(",

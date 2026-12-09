@@ -215,6 +215,13 @@ quirks! {
         kind: Output,
         platforms: [Jvm],
     }
+    /// A bound property delegate reevaluates a cast of a stable receiver in each accessor.
+    StableDelegateCastReceiversAreInlined {
+        since: Some(KotlinVersion::V2_5_0),
+        fixed_in: None,
+        kind: Output,
+        platforms: [Jvm],
+    }
     /// A deprecation warning ends with `See https://youtrack.jetbrains.com/issue/KT-1.`; from 2.5
     /// the link is labelled and ends the message: `See: https://youtrack.jetbrains.com/issue/KT-1`.
     DeprecationWarningLinkEndsTheSentence {
@@ -930,6 +937,15 @@ quirks! {
         fixed_in: None,
         kind: PlatformBehavior,
         platforms: [Native, WasmJs, WasmWasi],
+    }
+    /// Kotlin/Native answers `(x as? String)` after `while (x !is String) break` with the value
+    /// (`"1"` for an `Int`) and does not check it. `x.length` stays unresolved. kotlinc on the JVM
+    /// and Kotlin/Wasm leave the value as `Any` and answer `"kept"`.
+    WhileBreakPublishesFalseEdge {
+        since: None,
+        fixed_in: None,
+        kind: Defect,
+        platforms: [Native],
     }
     /// On Kotlin/Native and Kotlin/Wasm an explicit `as` to a suspend function type asks for the
     /// `SuspendFunctionN` interface, so an ordinary function value fails it with

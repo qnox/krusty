@@ -285,12 +285,20 @@ pub(super) fn complete(
             generated_serializer_signature(bounded, serialized_ty),
         );
     }
+    let members = GeneratedSerializerMembers::declared(ir, serializer_name);
+    super::override_edges::publish(
+        ir,
+        serializer_name,
+        serialized_ty,
+        members,
+        &super::runtime_bindings::SerializationRuntime::of(ir),
+    );
     let GeneratedSerializerMembers {
         serialize,
         deserialize,
         type_parameter_serializers,
         ..
-    } = GeneratedSerializerMembers::declared(ir, serializer_name);
+    } = members;
     let n_tp = type_params.len();
     let is_generic = n_tp > 0;
     if !is_generic {
@@ -316,11 +324,11 @@ pub(super) fn complete(
             collection_barrier: None,
             parameters: vec![
                 crate::ir::BridgeParameter {
-                    identity: crate::fir::ResolvedParameterIdentity::Source("encoder".into()),
+                    identity: crate::ir::ResolvedParameterIdentity::Source("encoder".into()),
                     semantic: class_ty("kotlinx/serialization/encoding/Encoder"),
                 },
                 crate::ir::BridgeParameter {
-                    identity: crate::fir::ResolvedParameterIdentity::Source("value".into()),
+                    identity: crate::ir::ResolvedParameterIdentity::Source("value".into()),
                     semantic: class_ty("kotlin/Any"),
                 },
             ],
@@ -348,7 +356,7 @@ pub(super) fn complete(
             overridden_owner: None,
             collection_barrier: None,
             parameters: vec![crate::ir::BridgeParameter {
-                identity: crate::fir::ResolvedParameterIdentity::Source("decoder".into()),
+                identity: crate::ir::ResolvedParameterIdentity::Source("decoder".into()),
                 semantic: class_ty("kotlinx/serialization/encoding/Decoder"),
             }],
             name: "deserialize".to_string(),
@@ -373,21 +381,23 @@ pub(super) fn complete(
     //   d.addElement("<prop>", false) ...
     //   this.descriptor = d
     let is_value = ir.classes[class_id as usize].is_value;
-    let pgsd_internal = "kotlinx/serialization/internal/PluginGeneratedSerialDescriptor";
+    let pgsd_internal = runtime_bindings::PLUGIN_GENERATED_DESCRIPTOR;
     // The `descriptor` local follows `this`: the constructor that builds it takes no parameters.
     let desc_local = 1;
     // A value class's descriptor is an `InlineClassDescriptor`, a `PluginGeneratedSerialDescriptor`
     // that reports `isInline` and takes no element count. It is built and populated the same way.
+    let runtime_bindings = ir
+        .plugin_facts
+        .get::<SerializationRuntime>()
+        .cloned()
+        .expect("a file with a serializable class bound its descriptor runtime at the handoff");
     let (descriptor_internal, descriptor_constructor) = if is_value {
         (
-            "kotlinx/serialization/internal/InlineClassDescriptor",
-            "(Ljava/lang/String;Lkotlinx/serialization/internal/GeneratedSerializer;)V",
+            runtime_bindings::INLINE_CLASS_DESCRIPTOR,
+            &runtime_bindings.inline_descriptor,
         )
     } else {
-        (
-            pgsd_internal,
-            "(Ljava/lang/String;Lkotlinx/serialization/internal/GeneratedSerializer;I)V",
-        )
+        (pgsd_internal, &runtime_bindings.descriptor)
     };
     let pgsd_name = ir.add_expr(IrExpr::Const(IrConst::String(
         annotations::class_serial_name(ir, class_id),
@@ -403,17 +413,18 @@ pub(super) fn complete(
     let pgsd_self = if is_generic {
         ir.add_expr(IrExpr::GetValue(0))
     } else {
-        ir.add_expr(IrExpr::ExternalStaticInstance {
-            owner: serializer_name,
-            ty: serializer_name,
-            field: "INSTANCE".to_string(),
-        })
+        super::singleton_of(ir, serializer_name)
     };
     let mut arguments = vec![pgsd_name, pgsd_self];
     if !is_value {
         arguments.push(ir.add_expr(IrExpr::Const(IrConst::Int(wire.len() as i32))));
     }
-    let pgsd = ir.new_external(descriptor_internal, descriptor_constructor, arguments);
+    let pgsd = SerializationRuntime::construct(
+        ir,
+        type_name(descriptor_internal),
+        descriptor_constructor,
+        arguments,
+    );
     let dvar = ir.add_expr(IrExpr::Variable {
         index: desc_local,
         ty: class_ty(descriptor_internal),
@@ -427,19 +438,13 @@ pub(super) fn complete(
         let nm = ir.add_expr(IrExpr::Const(IrConst::String(element_name)));
         let is_optional = foo_optional.get(i).copied().unwrap_or(false);
         let opt = ir.add_expr(IrExpr::Const(IrConst::Boolean(is_optional)));
-        init_stmts.push(ir.add_expr(IrExpr::Call {
-            callee: Box::new(Callee::realized_virtual(
-                type_name(descriptor_internal),
-                "addElement".to_string(),
-                "(Ljava/lang/String;Z)V".to_string(),
-                None,
-                false,
-            )),
-            dispatch_receiver: Some(d),
-            args: vec![nm, opt],
-        }));
-        let added = init_stmts[init_stmts.len() - 1];
-        declare_runtime_call(ir, added, &[Ty::String, Ty::Boolean]);
+        init_stmts.push(runtime_bindings.add_element_call(
+            ir,
+            type_name(descriptor_internal),
+            d,
+            nm,
+            opt,
+        ));
     }
     let this0 = ir.add_expr(IrExpr::GetValue(0));
     let dval = ir.add_expr(IrExpr::GetValue(desc_local));
@@ -506,11 +511,7 @@ pub(super) fn complete(
             value: None,
         })
     } else {
-        let inst = ir.add_expr(IrExpr::StaticInstance {
-            owner: ser_id,
-            ty: ser_id,
-            field: "INSTANCE",
-        });
+        let inst = super::singleton_of_class(ir, ser_id);
         // The accessor is declared to return `KSerializer<Foo>` while the singleton's own
         // type is `Foo$serializer`, and kotlinc narrows at the return with a `checkcast` to
         // the interface. The JVM would verify the method without it — which is why this was
@@ -828,6 +829,7 @@ fn declare_type_serializer_constructor(
             signature_span: None,
         },
         annotations: crate::ir::DeclarationAnnotations::default(),
+        parameter_annotations: Vec::new(),
         source_order: u32::MAX,
         prefix_params: Vec::new(),
         vararg_index: None,
