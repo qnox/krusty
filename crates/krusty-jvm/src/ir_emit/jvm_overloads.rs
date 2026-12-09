@@ -772,6 +772,7 @@ fn emit_primary_overloads(
             .map(|parameter| nullability_annotation(parameter.nullability))
             .collect(),
         parameter_annotations: user_annotations,
+        enum_constructor: class.is_enum,
         method_parameters: primary_constructor_method_parameters(ir, class, env.java_parameters),
         annotations: &class.primary_ctor_annotations,
         signature: &signature,
@@ -921,6 +922,7 @@ fn emit_secondary_overloads(
         ),
         nullability: declaration.nullability,
         parameter_annotations: Vec::new(),
+        enum_constructor: class.is_enum,
         method_parameters,
         annotations: &constructor.annotations,
         signature: &signature,
@@ -1042,6 +1044,7 @@ struct ConstructorOverloads<'a> {
     nullability: Vec<Option<&'static str>>,
     /// Per declared parameter, its own annotations; empty when none is declared.
     parameter_annotations: Vec<krusty::ir::DeclarationAnnotations>,
+    enum_constructor: bool,
     /// Per physical parameter, prefix first; empty without `-java-parameters`.
     method_parameters: Vec<crate::method_parameters::MethodParameter>,
     annotations: &'a krusty::ir::DeclarationAnnotations,
@@ -1268,7 +1271,15 @@ impl ConstructorOverloads<'_> {
             cw.set_method_nullability("<init>", &descriptor, None, &nullability);
         }
         if !parameter_annotations.is_empty() && !self.annotations_ride_accessor {
-            cw.set_method_param_annotations("<init>", &descriptor, &parameter_annotations);
+            if self.enum_constructor {
+                cw.set_annotable_method_param_annotations(
+                    "<init>",
+                    &descriptor,
+                    &parameter_annotations,
+                );
+            } else {
+                cw.set_method_param_annotations("<init>", &descriptor, &parameter_annotations);
+            }
         }
         function_annotations::emit_constructor_declared(cw, annotations, &descriptor);
     }
