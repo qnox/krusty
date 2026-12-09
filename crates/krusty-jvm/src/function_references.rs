@@ -213,6 +213,7 @@ struct AdapterSite {
 /// Parameter contracts and receiver evaluation of a carrier's specialized `invoke`.
 struct OwnInvokeParameters {
     bound: bool,
+    bound_receiver_is_nullable_bottom: bool,
     spill_outer_receiver: bool,
     /// The adapter is an array classifier's constructor, which builds the array itself.
     builds_array: bool,
@@ -221,6 +222,7 @@ struct OwnInvokeParameters {
 
 impl OwnInvokeParameters {
     fn new(
+        ir: &IrFile,
         reference: &krusty::ir::IrCallableReference,
         signature: &krusty::types::FnSig,
     ) -> Result<Self, FunctionReferenceRealizationTarget> {
@@ -291,6 +293,10 @@ impl OwnInvokeParameters {
             .collect();
         Ok(Self {
             bound,
+            bound_receiver_is_nullable_bottom: reference
+                .bound_receiver
+                .and_then(|receiver| ir.logical_type(receiver))
+                .is_some_and(|ty| ty == Ty::Null || ty == Ty::nullable(Ty::Nothing)),
             spill_outer_receiver: constructor && bound,
             builds_array: matches!(
                 reference.target,
@@ -379,7 +385,7 @@ fn realize_adapter_reference(
     let arity = u8::try_from(function_type.params.len())
         .map_err(|_| FunctionReferenceRealizationTarget::Invalid)?;
     let own_invoke_parameters = own_invoke
-        .then(|| OwnInvokeParameters::new(&reference, function_type))
+        .then(|| OwnInvokeParameters::new(ir, &reference, function_type))
         .transpose()?;
     // Values bound for context parameters live in the runtime's `boundContextArguments`, ahead
     // of the field captures.
@@ -911,6 +917,7 @@ fn realize_own_invoke(
 ) {
     let OwnInvokeParameters {
         bound,
+        bound_receiver_is_nullable_bottom,
         spill_outer_receiver,
         builds_array,
         checks,
@@ -1087,11 +1094,26 @@ fn realize_own_invoke(
         };
         ir.exprs[current as usize] = match coerced {
             // The runtime base class stores the bound receiver as an object.
-            Some(receiver_ty) => IrExpr::type_op(
-                krusty::ir::IrTypeOp::ImplicitCoercion,
-                ir.add_expr(read),
-                receiver_ty,
-            ),
+            Some(receiver_ty) => {
+                let mut receiver = ir.add_expr(read);
+                if bound_receiver_is_nullable_bottom {
+                    // Recover the checked Nothing? capture from Object before adapting it to
+                    // the target's receiver. At this storage boundary Nothing? is java.lang.Void.
+                    let captured = Ty::nullable(Ty::obj("java/lang/Void"));
+                    receiver = ir.add_expr(IrExpr::type_op(
+                        krusty::ir::IrTypeOp::ImplicitCoercion,
+                        receiver,
+                        captured,
+                    ));
+                    ir.set_logical_type(receiver, captured);
+                    ir.jvm_storage_coercions.insert(receiver);
+                }
+                IrExpr::type_op(
+                    krusty::ir::IrTypeOp::ImplicitCoercion,
+                    receiver,
+                    receiver_ty,
+                )
+            }
             None => read,
         };
     }
