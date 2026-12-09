@@ -2,8 +2,8 @@
 
 use super::*;
 
-/// Check and publish the compile-time payloads of top-level `const val` declarations after stable
-/// signature finalization.
+/// Check and publish the compile-time payloads of top-level and companion-block `const val`
+/// declarations after stable signature finalization.
 ///
 /// This is Pass-1 dependency work, not an ordinary-body retention path: each initializer is checked
 /// as one bounded declaration fragment, its AST-local decisions are immediately discarded, and only
@@ -62,11 +62,10 @@ pub(crate) fn publish_checked_compile_time_constants(
                 let Decl::Property(property) = file.decl(declaration) else {
                     return None;
                 };
-                (property.is_const && property.receiver.is_none()).then_some((
-                    file_index as u32,
-                    declaration,
-                    property.init?,
-                ))
+                // Block properties carry their classifier as a synthetic extension receiver.
+                (property.is_const
+                    && (property.receiver.is_none() || property.is_companion_block_member))
+                    .then_some((file_index as u32, declaration, property.init?))
             })
         })
         .collect::<Vec<_>>();
@@ -83,11 +82,16 @@ pub(crate) fn publish_checked_compile_time_constants(
         let mut changed = false;
         for &(file_index, declaration, initializer) in &declarations {
             let source = (file_index, declaration.0);
-            let already_published = table
+            let previous = table
                 .source_props
                 .get(&source)
-                .is_none_or(|property| property.compile_time_constant.is_some());
-            if already_published {
+                .map(|property| &property.compile_time_constant)
+                .or_else(|| {
+                    table
+                        .source_extension_property(source)
+                        .map(|property| &property.compile_time_constant)
+                });
+            if previous.is_none_or(Option::is_some) {
                 continue;
             }
             let folded = {
@@ -106,6 +110,14 @@ pub(crate) fn publish_checked_compile_time_constants(
                 continue;
             };
             if let Some(property) = table.source_props.get_mut(&source) {
+                property.compile_time_constant = Some(folded);
+                changed = true;
+            } else if let Some(property) = table
+                .ext_props
+                .values_mut()
+                .flatten()
+                .find(|property| property.source == source)
+            {
                 property.compile_time_constant = Some(folded);
                 changed = true;
             }
