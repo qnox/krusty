@@ -332,6 +332,7 @@ impl Checker<'_> {
             return policies.clone();
         }
         let diagnostics = self.diags.diags.len();
+        let classifier_uses = self.applied_annotations.classifier_uses.len();
         let policies: std::rc::Rc<[LexicalPolicy]> = if annotation.property_site.is_some() {
             // A use-site application is validated and published by its property's host check;
             // its policies need only the identity and values it binds here.
@@ -350,6 +351,11 @@ impl Checker<'_> {
         .unwrap_or_default()
         .into();
         self.diags.diags.truncate(diagnostics);
+        // Discovery opens policies one at a time. The ordinary application check records uses
+        // with every policy for the declaration already active.
+        self.applied_annotations
+            .classifier_uses
+            .truncate(classifier_uses);
         self.lexical_policy_facts.insert(key, policies.clone());
         policies
     }

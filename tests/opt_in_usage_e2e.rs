@@ -573,6 +573,12 @@ fun localUse() {
 }
 @OptIn(Experimental::class)
 @RequiresMarker class ScopeOptedIn
+@RequiresMarker
+@OptIn(Experimental::class)
+class ScopeOptedInAfterUse
+@RequiresMarker
+@Suppress("OPT_IN_USAGE_ERROR")
+class ScopeSuppressedAfterUse
 @Suppress("OPT_IN_USAGE_ERROR")
 @RequiresMarker class ScopeSuppressed
 "#;
