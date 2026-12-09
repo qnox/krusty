@@ -67,7 +67,6 @@ closures/closuresAsSingleton.kt
 collections/clashWithInternalMapMethod.kt
 constants/kt9532.kt
 contracts/referenceToGenericInDeserializedContract.kt
-controlStructures/breakContinueInExpressions/breakInLoopConditions.kt
 controlStructures/kt416.kt
 coroutines/asyncIteratorNullMerge_1_3.kt
 coroutines/asyncIteratorToList_1_3.kt
