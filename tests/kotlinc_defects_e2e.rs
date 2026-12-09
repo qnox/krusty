@@ -183,6 +183,10 @@ fun box(): String = if (untyped<Int>() is Any) "OK" else "untyped"
 /// delta recording its evaluation.
 const ATOMIC_ADD_AND_GET: &str = include_str!("kotlinc_defects/nativeAtomicAddAndGet.kt");
 
+/// `WasmAtomicArrayAnswersItsSize`: the `size` of each kind of atomic array, and an element
+/// indexed by one.
+const ATOMIC_ARRAY_SIZE: &str = include_str!("kotlinc_defects/wasmAtomicArraySize.kt");
+
 /// `WasmLambdaRunInitializesItsFile`: a lambda of a class declared in a file with a top-level
 /// property runs, and the file's initializers run with it.
 const LAMBDA_RUN_IN_A_FILE: &str = include_str!("kotlinc_defects/lambdaRunInitializesItsFile.kt");
@@ -718,6 +722,19 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             wasm: None,
             otherwise: &[],
         }),
+        // kotlinc-native's atomicfu transform fails on `size` as the JVM's does, but with the
+        // plugin's internal error and no diagnostic, which a Native reference outcome does not
+        // record as a rejection; the JVM pins the fixed outcome.
+        Quirk::WasmAtomicArrayAnswersItsSize => Some(Defect {
+            fixed_on: &[KotlincPlatform::Jvm],
+            source: ATOMIC_ARRAY_SIZE,
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Answer("3 4 2 6 4".to_string()),
+            fixed: Outcome::Rejected,
+            wasm: None,
+            otherwise: &[],
+        }),
         Quirk::KlibSuspendConversionProducesIdentityClosure => Some(Defect {
             fixed_on: &[KotlincPlatform::Jvm],
             source: include_str!("kotlinc_defects/suspendConversionIdentity.kt"),
@@ -1158,6 +1175,7 @@ fn kotlinc_outcome(platform: KotlincPlatform, defect: &Defect) -> Option<Outcome
         KotlincPlatform::Jvm => {
             let classpath = jvm_dependencies(defect);
             let mut arguments = common::language_directives::kotlinc_args(source);
+            arguments.extend(plugin_arguments(source));
             arguments.extend(classpath_flag(&classpath).into_iter().flatten());
             let (code, _) = common::reference_compiler_run(&[("Main.kt", source)], &arguments);
             Some(if code != 0 {
@@ -1280,6 +1298,13 @@ fn jvm_dependencies(defect: &Defect) -> Vec<std::path::PathBuf> {
                 .expect("the fixture requests the pinned kotlin-reflect.jar"),
         );
     }
+    for corpus in krusty::conformance::plugin_corpus::enabled_by(defect.source) {
+        dependencies.extend(
+            corpus
+                .runtime_jars()
+                .expect("the fixture's plugin runtime is provisioned"),
+        );
+    }
     if !defect.java.is_empty() {
         let sources = defect
             .java
@@ -1290,6 +1315,18 @@ fn jvm_dependencies(defect: &Defect) -> Vec<std::path::PathBuf> {
         dependencies.push(classes);
     }
     dependencies
+}
+
+/// The compiler plugin arguments the fixture's plugin directives select (`// WITH_ATOMICFU`), as
+/// kotlinc's own box runner passes them; krusty substitutes its own implementation of the plugin.
+fn plugin_arguments(source: &str) -> Vec<String> {
+    krusty::conformance::plugin_corpus::enabled_by(source)
+        .flat_map(|corpus| {
+            corpus
+                .compiler_arguments(environment_release())
+                .unwrap_or_else(|reason| panic!("{reason}"))
+        })
+        .collect()
 }
 
 fn classpath_flag(classpath: &[std::path::PathBuf]) -> Option<[String; 2]> {
@@ -1324,6 +1361,7 @@ fn krusty_jvm_outcome(defect: &Defect, arguments: &[&str]) -> Outcome {
         .args(["-d", output.to_str().expect("UTF-8 output"), "-no-reflect"])
         .args(classpath_flag(&dependencies).into_iter().flatten())
         .args(language_arguments(source))
+        .args(plugin_arguments(source))
         .args(arguments)
         .arg(&path)
         .output()

@@ -164,12 +164,13 @@ pub(super) enum BridgedMember {
     },
     /// A dependency interface's method that `target` overrides with a parameter that erases
     /// differently (`Comparable<T>.compareTo` reaching `Enum.compareTo(E)`): the bridge wears the
-    /// member's `parameters`, checks each argument against `implemented` as kotlinc's bridge
-    /// casts it, and forwards through `target_slot`, or calls `target` where the class holds no
+    /// member's `parameters`, checks each argument against its entry of `checks` as kotlinc's
+    /// bridge casts it, and forwards through `target_slot`, or calls `target` where the class holds no
     /// slot for it.
     CheckedDependencyMethod {
         parameters: Box<[Ty]>,
-        implemented: Box<[Ty]>,
+        /// The type each operand is tested against, as `IrFile::override_bridge_checks` selects.
+        checks: Box<[Option<Ty>]>,
         result: Ty,
         target_slot: Option<u32>,
         target: FunId,

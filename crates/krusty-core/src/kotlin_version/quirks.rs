@@ -916,6 +916,16 @@ quirks! {
         kind: Defect,
         platforms: [Native],
     }
+    /// kotlinc-wasm runs no atomicfu transform, so an atomic array stays the runtime's class and
+    /// its `size` answers the array's length. kotlinc's JVM and Native atomicfu transforms lower
+    /// no read of an atomic array but its elements', and reject `size` ("Function invocation is
+    /// expected on the atomic property").
+    WasmAtomicArrayAnswersItsSize {
+        since: None,
+        fixed_in: None,
+        kind: PlatformBehavior,
+        platforms: [WasmJs, WasmWasi],
+    }
     /// Kotlin/Native and Kotlin/Wasm fill an array literal with its spreads after its last operand,
     /// so a later operand that writes to an earlier spread array changes the literal:
     /// `arrayOf(*a, change(a))` holds what `change` wrote. The JVM takes a spread's elements when

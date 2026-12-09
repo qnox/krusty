@@ -101,7 +101,15 @@ fn run_live(
         CompilationTarget::WasmWasi => "-Xwasm-target=wasm-wasi",
         other => panic!("{other:?} is not a Kotlin/Wasm target"),
     };
-    let (library, klib) = run_reference(target, work, paths, args, false)?;
+    // The directives are part of the recorded sources, so the recording key leaves out the
+    // host-specific paths of the plugin and the runtime KLIBs they select.
+    let (plugin_arguments, libraries) = directive_dependencies(target, paths);
+    let mut library_arguments = args.to_vec();
+    library_arguments.extend(plugin_arguments);
+    if !libraries.is_empty() {
+        library_arguments.extend(["-libraries".to_owned(), joined(&libraries)]);
+    }
+    let (library, klib) = run_reference(target, work, paths, &library_arguments, false)?;
     if library.status != 0 {
         return Some(Err(format!("reference KLIB: {}", library.stderr)));
     }
@@ -109,12 +117,13 @@ fn run_live(
         .expect("the kotlinc distribution is provisioned for every test run");
     let stdlib = krusty::toolchain::kotlin_stdlib_klib(target)
         .expect("the exact target's Kotlin stdlib is provisioned");
+    let linked_libraries = joined(&[vec![stdlib], libraries].concat());
     let program = work.join("reference-program");
     let linked = Command::new(lib.with_file_name("bin").join("kotlinc-wasm"))
         .arg(flag)
         .arg("-Xir-produce-js")
         .arg("-libraries")
-        .arg(stdlib)
+        .arg(linked_libraries)
         .arg(format!("-Xinclude={}", klib.display()))
         .arg("-ir-output-dir")
         .arg(&program)
@@ -139,4 +148,40 @@ fn run_live(
         )));
     }
     Some(Ok(String::from_utf8_lossy(&run.stdout).into_owned()))
+}
+
+/// The compiler plugin arguments and the runtime KLIBs the plugin directives of `paths` select,
+/// such as atomicfu's for `// WITH_ATOMICFU`, as a Kotlin/Wasm build applies the plugin and links
+/// its runtime.
+fn directive_dependencies(
+    target: CompilationTarget,
+    paths: &[PathBuf],
+) -> (Vec<String>, Vec<PathBuf>) {
+    let mut arguments = Vec::new();
+    let mut libraries = Vec::new();
+    for path in paths {
+        let source = std::fs::read_to_string(path).expect("read a reference source");
+        for corpus in krusty::conformance::plugin_corpus::enabled_by(&source) {
+            arguments.extend(
+                corpus
+                    .compiler_arguments(krusty::kotlin_version::environment_release())
+                    .unwrap_or_else(|reason| panic!("{reason}")),
+            );
+        }
+        libraries.extend(
+            krusty::toolchain::klib_libraries_for(&source, target)
+                .unwrap_or_else(|reason| panic!("{reason}")),
+        );
+    }
+    arguments.dedup();
+    libraries.dedup();
+    (arguments, libraries)
+}
+
+/// `libraries` as one `-libraries` value.
+fn joined(libraries: &[PathBuf]) -> String {
+    std::env::join_paths(libraries)
+        .expect("join the KLIB paths")
+        .into_string()
+        .expect("UTF-8 KLIB paths")
 }
