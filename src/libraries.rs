@@ -495,6 +495,12 @@ pub struct SourceConstantClassifier<'a> {
     pub properties: Vec<(&'a str, Visibility, Option<&'a LibraryConst>)>,
 }
 
+/// The file and classifier constant facts from the same publication round.
+pub struct SourceConstantInputs<'a> {
+    pub files: &'a [SourceConstantFile<'a>],
+    pub classifiers: &'a [SourceConstantClassifier<'a>],
+}
+
 pub trait SemanticPlatform: crate::symbol_source::SymbolSource {
     /// Whether this platform has source initializers depending on the shared constant publication.
     fn has_pending_source_constants(&self) -> bool {
@@ -502,11 +508,7 @@ pub trait SemanticPlatform: crate::symbol_source::SymbolSource {
     }
 
     /// Publish any foreign source constant whose initializer now has a proved value.
-    fn advance_source_constants(
-        &self,
-        _files: &[SourceConstantFile<'_>],
-        _classifiers: &[SourceConstantClassifier<'_>],
-    ) -> bool {
+    fn advance_source_constants(&self, _inputs: SourceConstantInputs<'_>) -> bool {
         false
     }
 

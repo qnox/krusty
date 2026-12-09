@@ -27839,26 +27839,6 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// Keep a selected constant's value and declaration identity together through checking.
-    fn record_selected_property_constant(
-        &mut self,
-        expression: Option<ExprId>,
-        property: &crate::libraries::PropertyInfo,
-    ) -> Option<Ty> {
-        let constant = property.compile_time_constant.clone()?;
-        let ty = constant.ty;
-        if let Some(expression) = expression {
-            if let Some(declaration) = property.stable_declaration {
-                self.constant_property_reads.insert(expression, declaration);
-            }
-            if property.is_const && property.implicit_integer_coercion {
-                self.constant_integer_coercion_reads.insert(expression);
-            }
-            self.resolved_constants.insert(expression, constant);
-        }
-        Some(ty)
-    }
-
     fn set(&mut self, e: ExprId, t: Ty) -> Ty {
         let previous = self.expr_types[e.0 as usize];
         if previous != t && previous != Ty::Error {
