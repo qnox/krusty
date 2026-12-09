@@ -912,6 +912,17 @@ impl JvmLibraries {
                     setter
                 })
             });
+            let mut getter = accessor(
+                crate::names::property_getter_name(&property.name),
+                &getter_sig.name,
+                &getter_sig.desc,
+                getter_params,
+                property_ty,
+                getter_ret,
+                getter_inline,
+            );
+            getter.result_alias = property.ret_alias;
+            let getter = property.with_intrinsic_getter_annotation(getter);
             props.push(PropertyInfo {
                 stores_backing_field: false,
                 return_value_status: Some(property.return_value_status),
@@ -938,20 +949,7 @@ impl JvmLibraries {
                 context_count: 0,
                 context_param_names: Vec::new(),
                 context_parameter_identities: Vec::new(),
-                getter: property.with_intrinsic_getter_annotation(
-                    crate::libraries::LibraryCallable {
-                        result_alias: property.ret_alias,
-                        ..accessor(
-                            crate::names::property_getter_name(&property.name),
-                            &getter_sig.name,
-                            &getter_sig.desc,
-                            getter_params,
-                            property_ty,
-                            getter_ret,
-                            getter_inline,
-                        )
-                    },
-                ),
+                getter,
                 setter: setter.map(Box::new),
                 setter_visibility: property.visibility,
                 setter_parameter_name: None,
