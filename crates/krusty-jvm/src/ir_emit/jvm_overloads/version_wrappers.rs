@@ -127,6 +127,7 @@ pub(super) fn emit(
 /// defaulted parameter locals and its own inline-depth marker.
 pub(super) fn emit_short_inline_body(
     overloads: &FunctionOverloads<'_>,
+    wrapper_name: &str,
     kept: &[usize],
     defaults: &[Option<ExprId>],
     ret: Ty,
@@ -191,7 +192,8 @@ pub(super) fn emit_short_inline_body(
     );
     super::super::method_defaults::publish_exported_private_access(&mut emitter, fid);
     emitter.function = Some(fid);
-    let marker_name = format!("$i$f${}", ir.name_before_part_suffix(fid));
+    let declaration_name = ir.name_before_part_suffix(fid);
+    let inner_marker_name = format!("$i$f${declaration_name}");
     let outer = emit_inline_depth(&mut emitter, code);
     let mut parameter_locals = Vec::with_capacity(params.len());
     for (index, ((&ty, &value), name)) in params.iter().zip(&defaults).zip(&names).enumerate() {
@@ -207,11 +209,25 @@ pub(super) fn emit_short_inline_body(
     let inner = emit_inline_depth(&mut emitter, code);
     emitter.emit(body, code);
     let end = code.bytes.len() as u16 - 1;
-    code.add_local_entry(inner.1, Some(end - inner.1), inner.0, &marker_name, "I");
+    code.add_local_entry(
+        inner.1,
+        Some(end - inner.1),
+        inner.0,
+        &inner_marker_name,
+        "I",
+    );
     for (slot, ty, start, name) in parameter_locals {
         code.add_local_entry(start, Some(end - start), slot, &name, &type_descriptor(ty));
     }
-    code.add_local_entry(outer.1, None, outer.0, &marker_name, "I");
+    // The wrapper has its own value-class mangle, while a private multifile part's JVM suffix
+    // stays out of inline marker names.
+    let outer_name = if ir.value_class_renamed_functions.contains(&fid) {
+        wrapper_name
+    } else {
+        declaration_name
+    };
+    let outer_marker_name = format!("$i$f${outer_name}");
+    code.add_local_entry(outer.1, None, outer.0, &outer_marker_name, "I");
     code.ensure_locals(emitter.frame.max());
     true
 }

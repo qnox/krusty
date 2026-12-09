@@ -674,3 +674,16 @@ fun splitComparison(amount: Int): Int {
 "#;
     assert_classes_identical_on_2_5("InlineVersionWrapper", source, &["InlineVersionWrapperKt"]);
 }
+
+#[test]
+fn short_inline_wrapper_markers_use_their_own_jvm_names() {
+    let source = r#"@file:OptIn(ExperimentalVersionOverloading::class)
+@file:Suppress("NOTHING_TO_INLINE")
+
+@JvmName("renamed")
+inline fun originalName(@IntroducedAt("1") x: Int = 7): Int = x
+
+inline fun uintReturn(@IntroducedAt("1") x: UInt = 71u): UInt = x
+"#;
+    assert_classes_identical_on_2_5("MarkerNames", source, &["MarkerNamesKt"]);
+}

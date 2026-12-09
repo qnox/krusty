@@ -337,7 +337,7 @@ impl FunctionOverloads<'_> {
         let mut code = CodeBuilder::new(next);
         self.emit_parameter_checks(kept, &slots, cw, &mut code);
         let copied_inline = version_defaults.is_some_and(|defaults| {
-            version_wrappers::emit_short_inline_body(self, kept, defaults, ret, cw, &mut code)
+            version_wrappers::emit_short_inline_body(self, name, kept, defaults, ret, cw, &mut code)
         });
         if !copied_inline {
             if let Some(stub) = inherited {
