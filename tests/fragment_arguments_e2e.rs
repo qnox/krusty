@@ -279,9 +279,6 @@ interface PlatformSuspendChild : PlatformSuspend
 
 #[test]
 fn a_common_class_checks_function_types_from_platform_only_dependencies() {
-    if common_session_lacks_the_standard_library() {
-        return;
-    }
     let dependency = common::kotlinc_lib_out(&[(
         "Dependency.kt",
         r#"package dependency
@@ -304,6 +301,38 @@ interface SuspendingTarget : suspend () -> Int { override suspend fun invoke(): 
             arguments
         },
     );
+    if common_session_lacks_the_standard_library() {
+        // kotlinc still reports the mixed supertypes, because the platform-only dependency is on
+        // its classpath; krusty refuses the session as it does for every common fragment there.
+        assert_eq!(
+            common::compiler_errors(&compiled.kotlinc.1),
+            [common::CompilerError {
+                file: "First.kt".to_string(),
+                line: 3,
+                column: 23,
+                message: "[MIXING_SUSPEND_AND_NON_SUSPEND_SUPERTYPES] Mixing suspend and \
+                          non-suspend supertypes is not allowed."
+                    .to_string(),
+            }],
+            "kotlinc: {}",
+            compiled.kotlinc.1
+        );
+        assert_eq!(compiled.kotlinc.0, 1);
+        assert_eq!(
+            compiled.krusty,
+            (
+                2,
+                format!(
+                    "krusty: error: kotlinc {} analyzes common fragment `common` without a \
+                     standard library unless a fragment dependency is its common KLIB; krusty \
+                     does not reproduce that session\n",
+                    krusty::kotlin_version::environment_release()
+                ),
+                Vec::new()
+            )
+        );
+        return;
+    }
     assert_eq!(compiled.kotlinc.0, 1, "{}", compiled.kotlinc.1);
     assert!(compiled
         .kotlinc
