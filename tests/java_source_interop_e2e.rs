@@ -446,7 +446,12 @@ fn java_source_constants_resolve_across_kotlin_file_class_names() {
     let sources = [
         (
             "Main.kt",
-            r#"package p
+            r#"@file:Label(Names.FACADE)
+
+package p
+
+@Target(AnnotationTarget.FILE)
+annotation class Label(val value: String)
 
 const val START = 3
 const val FINISH = Edges.FROM_RENAMED_FACADE + Edges.SIMPLE_CHAIN + Edges.EXPLICIT_JAVA
@@ -490,6 +495,16 @@ public class Edges {
 
 public class MainKt {
     public static final int START = 99;
+}
+"#,
+        ),
+        (
+            "p/Names.java",
+            r#"package p;
+
+public class Names {
+    public static final String NAME = "MainKt";
+    public static final String FACADE = NAME;
 }
 "#,
         ),
