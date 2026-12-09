@@ -85,6 +85,45 @@ fun box(): String = use("OK")
 "#);
 }
 
+#[test]
+fn a_common_class_checks_mixed_function_types_in_the_platform_hierarchy() {
+    use krusty::source::{SourceFragment, SourceInput};
+
+    let common_source = r#"// LANGUAGE: +MultiPlatformProjects
+expect interface Regular { fun invoke(): Int }
+expect interface Suspending { suspend fun invoke(): Int }
+interface CommonMix : Regular, Suspending
+"#;
+    let platform_source = r#"// LANGUAGE: +MultiPlatformProjects
+interface PlatformRegular : () -> Int { override fun invoke(): Int }
+interface PlatformSuspending : suspend () -> Int { override suspend fun invoke(): Int }
+actual typealias Regular = PlatformRegular
+actual typealias Suspending = PlatformSuspending
+"#;
+    let common = SourceFragment::new(0, []);
+    let platform = SourceFragment::new(1, [0]);
+    let inputs = [
+        SourceInput::kotlin(common_source)
+            .with_file_stem("Common")
+            .common()
+            .with_fragment(common),
+        SourceInput::kotlin(platform_source)
+            .with_file_stem("Platform")
+            .with_fragment(platform),
+    ];
+    let diagnostics = common::front_end_diagnostics_inputs(
+        &inputs,
+        &[common::stdlib_jar()],
+        Some(common::jdk_modules().as_path()),
+    );
+    assert!(
+        diagnostics
+            .iter()
+            .any(|message| message == "Mixing suspend and non-suspend supertypes is not allowed."),
+        "expected a mixed-function-supertype error at CommonMix, got {diagnostics:?}"
+    );
+}
+
 /// Overloaded expect funs match by arity.
 #[test]
 fn expect_overloads_match_by_arity() {
