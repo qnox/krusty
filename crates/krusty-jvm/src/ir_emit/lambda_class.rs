@@ -807,8 +807,8 @@ pub(super) fn sam_bootstrap_descriptors(
             .zip(lam_tys)
             .enumerate()
             .map(|(index, (&specialized, &own))| {
-                let widens = specialized == own
-                    || !erases_through_a_bound(target.parameters[index]);
+                let widens =
+                    specialized == own || !erases_through_a_bound(target.parameters[index]);
                 let contravariant = target
                     .contravariant_parameters
                     .get(index)
@@ -882,10 +882,9 @@ fn erases_through_a_bound(ty: Ty) -> bool {
         | TyKind::DefinitelyNotNull(inner)
         | TyKind::PlatformNullable(inner)
         | TyKind::MutabilityFlexible(inner) => erases_through_a_bound(inner),
-        TyKind::TyParam(..)
-        | TyKind::Var(..)
-        | TyKind::Captured(..)
-        | TyKind::Intersection(..) => true,
+        TyKind::TyParam(..) | TyKind::Var(..) | TyKind::Captured(..) | TyKind::Intersection(..) => {
+            true
+        }
         _ => false,
     }
 }
