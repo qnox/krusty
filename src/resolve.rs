@@ -41938,9 +41938,12 @@ impl<'a> Checker<'a> {
         if let Some(ty) =
             self.associated_callable_ref(scope, expression, name, associated, expected)
         {
-            return UnboundRefSelection::Selected(
-                self.checked_static_reference_lhs(expression, receiver, ty),
-            );
+            return UnboundRefSelection::Selected(self.checked_static_reference_lhs(
+                expression,
+                receiver,
+                ty,
+                callable_reference_lhs::StaticReferenceLhs::StaticScope,
+            ));
         }
         if self.reject_inaccessible_associated_reference(expression, internal, name) {
             return UnboundRefSelection::Selected(Ty::Error);

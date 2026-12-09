@@ -4,6 +4,15 @@
 use super::expression_qualifiers::QualifierBinding;
 use super::*;
 
+/// Which kotlinc message a qualifier with type arguments or `?` on a static reference reports.
+#[derive(Clone, Copy)]
+pub(super) enum StaticReferenceLhs {
+    /// A member of a classifier's static scope (a `companion { … }` member).
+    StaticScope,
+    /// A member read through the classifier's companion object.
+    CompanionObject,
+}
+
 struct AppliedCallableRefSegment<'a> {
     expression: ExprId,
     internal: TypeName,
@@ -423,6 +432,7 @@ impl Checker<'_> {
         reference: ExprId,
         lhs: ExprId,
         ty: Ty,
+        through: StaticReferenceLhs,
     ) -> Ty {
         let mut segments = Vec::new();
         if callable_ref_lhs_classifier_segments(self.file, lhs, &mut segments).is_ok()
@@ -438,9 +448,17 @@ impl Checker<'_> {
                 self.diags.error_named(
                     span,
                     crate::diag::names::INVALID_QUALIFIER_IN_LHS_OF_CALLABLE_REFERENCE_TO_STATIC_ERROR,
-                    "qualifiers in left-hand side of bound callable reference cannot have type \
-                     arguments or '?'."
-                        .to_string(),
+                    match through {
+                        StaticReferenceLhs::StaticScope => {
+                            "qualifiers in left-hand side of callable reference to static cannot \
+                             have type arguments or '?'."
+                        }
+                        StaticReferenceLhs::CompanionObject => {
+                            "qualifiers in left-hand side of bound callable reference cannot \
+                             have type arguments or '?'."
+                        }
+                    }
+                    .to_string(),
                 );
             }
         }
@@ -455,7 +473,12 @@ impl Checker<'_> {
         ty: Ty,
     ) {
         if self.file.language.prohibit_static_reference_lhs_qualifiers {
-            self.checked_static_reference_lhs(reference, expression, ty);
+            self.checked_static_reference_lhs(
+                reference,
+                expression,
+                ty,
+                StaticReferenceLhs::CompanionObject,
+            );
         }
         self.expr_lowers.insert(
             expression,
