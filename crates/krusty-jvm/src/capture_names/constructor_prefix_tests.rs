@@ -72,8 +72,7 @@ fn fieldless_prefix_keeps_distinct_local_and_constructor_surfaces() {
         dispatch_receiver: None,
         param_checks: vec![None],
     });
-    ir.fn_params
-        .insert(function, FnParamInfo::identities(vec![parameter.clone()]));
+    ir.facts_mut(function).params = Some(FnParamInfo::identities(vec![parameter.clone()]));
     let locals = crate::parameter_names::function_locals(&ir, function, &[ty]);
     assert_eq!(locals, Some(vec![Some("this$0".into())]));
     let parameters = SuspendLambdaParameters::new(vec![parameter.clone()], 0, vec![], None);
@@ -96,8 +95,7 @@ fn original_prefix_identity_survives_copy_transport_removal() {
         dispatch_receiver: None,
         param_checks: vec![None],
     });
-    ir.fn_params
-        .insert(function, FnParamInfo::identities(vec![identity(owner, 0)]));
+    ir.facts_mut(function).params = Some(FnParamInfo::identities(vec![identity(owner, 0)]));
     let shape = ir.functions[function as usize].clone();
     let cloned =
         krusty::ir::test_support::clone_class_method(&mut ir, function, shape, &Default::default());

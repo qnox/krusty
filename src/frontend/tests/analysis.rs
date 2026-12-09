@@ -180,6 +180,7 @@ impl ExistingLibrary {
                 declaration_name: None,
                 is_kotlin: true,
                 is_data: false,
+                is_full_value: false,
                 access: crate::libraries::ClassifierAccess::Public,
                 source_file: None,
                 stable_declaration: None,

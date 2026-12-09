@@ -68,7 +68,9 @@ impl ModuleSymbols<'_> {
                         } else {
                             &mut companion_functions
                         };
-                        published.push(associated_fn_info(sig, classifier, owner, name, origin));
+                        published.push(self.with_declared_inference_policy(associated_fn_info(
+                            sig, classifier, owner, name, origin,
+                        )));
                     }
                     continue;
                 }
@@ -83,7 +85,7 @@ impl ModuleSymbols<'_> {
                     continue;
                 }
                 // `ext_funs` is keyed by the erased receiver; the candidate carries the declared one.
-                overloads.push(fn_info(
+                overloads.push(self.with_declared_inference_policy(fn_info(
                     FnKind::Extension,
                     sig,
                     Some(sig.source_receiver.unwrap_or(*recv)),
@@ -91,7 +93,7 @@ impl ModuleSymbols<'_> {
                     name,
                     rank,
                     origin,
-                ));
+                )));
             }
         }
         for ((_, property_name), signatures) in &self.syms.ext_props {
@@ -126,8 +128,8 @@ impl ModuleSymbols<'_> {
                     .unwrap_or_else(|| type_name(""));
                 // An associated property's accessors take no classifier parameter.
                 let receiver = associated_classifier.is_none().then_some(property.receiver);
-                let mut getter_params = receiver.into_iter().collect::<Vec<_>>();
-                getter_params.extend(property.context_params.iter().copied());
+                let mut getter_params = property.context_params.clone();
+                getter_params.extend(receiver);
                 let mut getter = source_property_getter(
                     owner,
                     property.getter_name.clone(),

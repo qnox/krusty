@@ -264,7 +264,7 @@ impl Body<'_> {
         null: NullOperand,
     ) -> Result<(), Unsupported> {
         match null {
-            NullOperand::Passes => Ok(()),
+            NullOperand::Passes | NullOperand::Traps => Ok(()),
             NullOperand::NullPointer => {
                 self.require_nonnull_as(reference, RuntimeExceptionKind::NullPointer)
             }
@@ -634,10 +634,10 @@ impl Body<'_> {
         Ok(())
     }
 
-    /// Throw the error for a class whose initializer already failed.
-    pub(super) fn throw_failed_class_initialization(
+    /// Throw the error for a class or file whose initializer already failed.
+    pub(super) fn throw_failed_initialization(
         &mut self,
-        owner: &str,
+        message_text: &str,
     ) -> Result<(), Unsupported> {
         let failure = self.runtime.exception_class(
             self.module,
@@ -648,7 +648,7 @@ impl Body<'_> {
             nullable: true,
             heap: HeapType::Concrete(self.runtime.string),
         });
-        self.string_constant(&format!("Could not initialize class {owner}"));
+        self.string_constant(message_text);
         self.code.local_set(message);
         self.runtime.exceptions.construct_class(
             &mut self.code,
@@ -946,20 +946,30 @@ impl Body<'_> {
 }
 
 /// What a cast does with a `null` operand: its operator decides whether it rejects one, and what
-/// common lowering recorded whether that is a `ClassCastException`, as kotlinc-wasm throws, or the
-/// JVM's `NullPointerException` ([`krusty::ir::IrTypeCheck::null_is_class_cast`]).
+/// common lowering recorded whether that is a `ClassCastException`, as kotlinc-wasm throws, the
+/// JVM's `NullPointerException` ([`krusty::ir::IrTypeCheck::null_is_class_cast`]), or a read
+/// through the null ([`krusty::ir::IrTypeCheck::nullable_primitive_unbox`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum NullOperand {
     Passes,
     NullPointer,
     ClassCast,
+    /// Unbox without a null check. A null traps in the read.
+    Traps,
 }
 
 impl NullOperand {
     /// What the type operation `op`, with the check recorded for Kotlin/Wasm, does with `null`. A
     /// non-null `as` rejects it; a coercion rejects it only where kotlinc-wasm casts a generic
-    /// declaration's result to the call's non-null substitution.
+    /// declaration's result to the call's non-null substitution. An unbox of a value whose type
+    /// is already the nullable primitive traps while that defect is reproduced, and throws
+    /// `NullPointerException` once it is fixed, ahead of the class-cast check a wider `as` uses.
     pub(super) fn of(op: IrTypeOp, check: krusty::ir::IrTypeCheck) -> Self {
+        match check.nullable_primitive_unbox {
+            krusty::ir::NullablePrimitiveUnbox::Traps => return Self::Traps,
+            krusty::ir::NullablePrimitiveUnbox::NullPointer => return Self::NullPointer,
+            krusty::ir::NullablePrimitiveUnbox::Other => {}
+        }
         match op {
             IrTypeOp::CastNonNull if check.null_passes_to_type_parameter => Self::Passes,
             IrTypeOp::CastNonNull | IrTypeOp::ImplicitCoercion if check.null_is_class_cast => {

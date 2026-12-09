@@ -87,7 +87,7 @@ pub(super) fn set_accessor_parameter_identities(
         let source_name = index
             .declaration_name(property)
             .ok_or(FirFileLoweringFailure::MissingCallable(property))?;
-        ir.fn_source_names.insert(function, source_name.to_owned());
+        ir.facts_mut(function).source_name = Some(source_name.to_owned());
         let receiver_position = property_header.context_parameter_count as usize;
         if receiver_position > identities.len() {
             return Err(FirFileLoweringFailure::MissingProperty(property));
@@ -106,8 +106,7 @@ pub(super) fn set_accessor_parameter_identities(
     if ir.functions[function as usize].params.len() != identities.len() {
         return Err(FirFileLoweringFailure::MissingProperty(property));
     }
-    ir.fn_params
-        .insert(function, crate::ir::FnParamInfo::identities(identities));
+    ir.facts_mut(function).params = Some(crate::ir::FnParamInfo::identities(identities));
     Ok(())
 }
 
@@ -634,7 +633,7 @@ fn materialize_member_extension_property(
     );
     let type_params = declaration_type_parameters(index, property.declaration);
     for function in std::iter::once(getter).chain(setter) {
-        ir.fn_source_order.insert(function, source_order);
+        ir.facts_mut(function).source_order = Some(source_order);
         ir.fresh_method_decls.push(function);
         if property.flags.has(DeclarationFlags::OPEN)
             || property.flags.has(DeclarationFlags::ABSTRACT)
@@ -807,7 +806,7 @@ fn materialize_top_level_property(
             )
         });
         for accessor in getter.into_iter().chain(setter) {
-            ir.fn_source_order.insert(accessor, source_order);
+            ir.facts_mut(accessor).source_order = Some(source_order);
         }
         if let Some(getter) = getter {
             set_accessor_parameter_identities(index, property.declaration, false, getter, ir)?;
@@ -907,7 +906,7 @@ fn materialize_top_level_property(
         });
     }
     for accessor in std::iter::once(getter).chain(setter) {
-        ir.fn_source_order.insert(accessor, source_order);
+        ir.facts_mut(accessor).source_order = Some(source_order);
     }
     set_accessor_parameter_identities(index, declaration, false, getter, ir)?;
     if let Some(setter) = setter {
@@ -1520,7 +1519,7 @@ fn materialize_member_property(
     // position is the property's position. Publish that stable order on every concrete accessor so
     // targets can interleave properties and functions without consulting syntax or names.
     for function in getter.iter().chain(setter.iter()) {
-        ir.fn_source_order.insert(*function, source_order);
+        ir.facts_mut(*function).source_order = Some(source_order);
     }
     record_accessor_visibilities(
         index,
@@ -1761,23 +1760,20 @@ pub(super) fn add_accessor_function(ir: &mut IrFile, input: AccessorFunctionInpu
         dispatch_receiver,
         param_checks: vec![None; parameter_count],
     });
-    ir.fn_source_names.insert(function, name);
-    ir.fn_params.insert(
-        function,
-        crate::ir::FnParamInfo::identities(
-            (0..parameter_count)
-                .map(|ordinal| {
-                    crate::ir::IrParameterIdentity::generated(
-                        crate::ir::IrGeneratedParameterRole::AccessorValue {
-                            ordinal: u32::try_from(ordinal)
-                                .expect("too many generated accessor parameters"),
-                        },
-                        None,
-                    )
-                })
-                .collect(),
-        ),
-    );
+    ir.facts_mut(function).source_name = Some(name);
+    ir.facts_mut(function).params = Some(crate::ir::FnParamInfo::identities(
+        (0..parameter_count)
+            .map(|ordinal| {
+                crate::ir::IrParameterIdentity::generated(
+                    crate::ir::IrGeneratedParameterRole::AccessorValue {
+                        ordinal: u32::try_from(ordinal)
+                            .expect("too many generated accessor parameters"),
+                    },
+                    None,
+                )
+            })
+            .collect(),
+    ));
     function
 }
 
@@ -1798,23 +1794,20 @@ fn add_abstract_accessor_function(
         dispatch_receiver: Some(owner),
         param_checks: vec![None; parameter_count],
     });
-    ir.fn_source_names.insert(function, name);
-    ir.fn_params.insert(
-        function,
-        crate::ir::FnParamInfo::identities(
-            (0..parameter_count)
-                .map(|ordinal| {
-                    crate::ir::IrParameterIdentity::generated(
-                        crate::ir::IrGeneratedParameterRole::AccessorValue {
-                            ordinal: u32::try_from(ordinal)
-                                .expect("too many generated accessor parameters"),
-                        },
-                        None,
-                    )
-                })
-                .collect(),
-        ),
-    );
+    ir.facts_mut(function).source_name = Some(name);
+    ir.facts_mut(function).params = Some(crate::ir::FnParamInfo::identities(
+        (0..parameter_count)
+            .map(|ordinal| {
+                crate::ir::IrParameterIdentity::generated(
+                    crate::ir::IrGeneratedParameterRole::AccessorValue {
+                        ordinal: u32::try_from(ordinal)
+                            .expect("too many generated accessor parameters"),
+                    },
+                    None,
+                )
+            })
+            .collect(),
+    ));
     function
 }
 
@@ -1823,27 +1816,7 @@ pub(super) fn member_property_modifiers(
     flags: crate::fir::DeclarationFlags,
     in_interface: bool,
 ) -> crate::ir::IrPropertyModifiers {
-    use crate::ir::IrPropertyModality;
-    let delegated = flags.has(DeclarationFlags::DELEGATED);
-    let declared_getter = flags.has(DeclarationFlags::CUSTOM_GETTER) || delegated;
-    let modality = if flags.has(DeclarationFlags::ABSTRACT) || (in_interface && !declared_getter) {
-        IrPropertyModality::Abstract
-    } else if flags.has(DeclarationFlags::OPEN) || in_interface {
-        IrPropertyModality::Open
-    } else {
-        IrPropertyModality::Final
-    };
-    crate::ir::IrPropertyModifiers {
-        modality,
-        declared_getter,
-        declared_setter: flags.has(DeclarationFlags::SETTER_HAS_BODY)
-            || (delegated && flags.has(DeclarationFlags::MUTABLE)),
-        delegated,
-        lateinit: flags.has(DeclarationFlags::LATEINIT),
-        member_kind: crate::ir::IrMemberKind::Declaration,
-        getter_inline: false,
-        setter_inline: false,
-    }
+    crate::ir::IrPropertyModifiers::from_declaration_flags(flags, in_interface)
 }
 
 /// The setter declaration source wrote for `declaration`, if any.

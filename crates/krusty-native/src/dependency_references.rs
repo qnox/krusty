@@ -148,14 +148,12 @@ fn accessor_plan(
     })
 }
 
-/// Move a checked property-reference substitution vector from the getter identity selected by
-/// FIR to the exact accessor identity emitted by the generated reference adapter. A property
-/// reference carries one instantiation for its property declaration; its read and write adapters
-/// use distinct callable identities, so each vector must be authenticated and keyed separately.
+/// Authenticate a property reference's checked type arguments against the exact accessor the
+/// generated adapter calls. Checked FIR keys one instantiation to the getter and another to the
+/// setter, so each vector is authenticated against its own accessor's frozen formals.
 fn reference_accessor_substitutions(
-    source: &[krusty::ir::IrCheckedSubstitution],
-    source_getter: krusty::fir::ExternalCallableId,
-    target: krusty::fir::ExternalCallableId,
+    source: Vec<krusty::ir::IrCheckedSubstitution>,
+    accessor: krusty::fir::ExternalCallableId,
     fact: Option<&krusty::backend::BackendCallableFact>,
 ) -> Result<Vec<krusty::ir::IrCheckedSubstitution>, String> {
     let Some(fact) = fact else {
@@ -165,13 +163,12 @@ fn reference_accessor_substitutions(
         .generic_sig
         .as_deref()
         .map_or(&[][..], |signature| signature.formals.as_slice());
-    rekey_reference_accessor_substitutions(source, source_getter, target, formals.len())
+    authenticate_reference_accessor_substitutions(source, accessor, formals.len())
 }
 
-fn rekey_reference_accessor_substitutions(
-    source: &[krusty::ir::IrCheckedSubstitution],
-    source_getter: krusty::fir::ExternalCallableId,
-    target: krusty::fir::ExternalCallableId,
+fn authenticate_reference_accessor_substitutions(
+    source: Vec<krusty::ir::IrCheckedSubstitution>,
+    accessor: krusty::fir::ExternalCallableId,
     formal_count: usize,
 ) -> Result<Vec<krusty::ir::IrCheckedSubstitution>, String> {
     if formal_count != source.len() {
@@ -180,27 +177,20 @@ fn rekey_reference_accessor_substitutions(
             source.len()
         ));
     }
-    let mut result = Vec::with_capacity(source.len());
     for (ordinal, substitution) in source.iter().enumerate() {
         if substitution.parameter
             != (krusty::fir::FirTypeParameterRef::External {
-                callable: source_getter,
+                callable: accessor,
                 ordinal: ordinal as u32,
             })
         {
             return Err(
-                "a dependency property reference whose selected type arguments do not belong to its getter"
+                "a dependency property reference whose selected type arguments do not belong to its accessor"
                     .to_string(),
             );
         }
-        let mut substitution = substitution.clone();
-        substitution.parameter = krusty::fir::FirTypeParameterRef::External {
-            callable: target,
-            ordinal: ordinal as u32,
-        };
-        result.push(substitution);
     }
-    Ok(result)
+    Ok(source)
 }
 
 /// The plan a checked property-reference node yields.
@@ -222,6 +212,7 @@ fn property_plan(
                 getter,
                 setter,
                 property_type,
+                setter_substitutions,
                 ..
             },
         delegated: _,
@@ -260,8 +251,7 @@ fn property_plan(
             );
         };
         let getter_substitutions = reference_accessor_substitutions(
-            substitutions,
-            property_fact.getter,
+            substitutions.clone(),
             property_fact.getter,
             Some(getter_fact),
         )
@@ -302,8 +292,7 @@ fn property_plan(
                 }
                 Some(
                     reference_accessor_substitutions(
-                        substitutions,
-                        property_fact.getter,
+                        krusty::ir::IrCheckedSubstitution::lower(setter_substitutions),
                         setter_target,
                         Some(setter_fact),
                     )
@@ -486,35 +475,28 @@ mod tests {
     }
 
     #[test]
-    fn property_reference_accessor_arguments_are_rekeyed_by_exact_accessor_identity() {
-        let getter = krusty::fir::ExternalCallableId::from_raw(4);
+    fn property_reference_accessor_arguments_belong_to_the_exact_accessor() {
         let setter = krusty::fir::ExternalCallableId::from_raw(9);
-        let selected = [substitution(getter, 0)];
+        let selected = vec![substitution(setter, 0)];
 
-        let rekeyed = rekey_reference_accessor_substitutions(&selected, getter, setter, 1)
-            .expect("the one selected property formal maps to the setter's corresponding formal");
-        assert_eq!(
-            rekeyed[0].parameter,
-            krusty::fir::FirTypeParameterRef::External {
-                callable: setter,
-                ordinal: 0,
-            }
+        let authenticated =
+            authenticate_reference_accessor_substitutions(selected.clone(), setter, 1)
+                .expect("the one selected property formal is the setter's own");
+        assert_eq!(authenticated, selected);
+        assert!(
+            authenticate_reference_accessor_substitutions(selected.clone(), setter, 2).is_err()
         );
-        assert_eq!(rekeyed[0].value, Ty::String);
-        assert!(rekey_reference_accessor_substitutions(&selected, getter, setter, 2).is_err());
-        assert!(rekey_reference_accessor_substitutions(
-            &[substitution(
+        assert!(authenticate_reference_accessor_substitutions(
+            vec![substitution(
                 krusty::fir::ExternalCallableId::from_raw(3),
                 0
             )],
-            getter,
             setter,
             1,
         )
         .is_err());
-        assert!(rekey_reference_accessor_substitutions(
-            &[substitution(getter, 1)],
-            getter,
+        assert!(authenticate_reference_accessor_substitutions(
+            vec![substitution(setter, 1)],
             setter,
             1
         )

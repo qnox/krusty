@@ -481,9 +481,34 @@ pub fn compile_with_features<B: Backend>(
         .iter()
         .map(|(stem, source)| SourceInput::kotlin(source).with_file_stem(stem))
         .collect::<Vec<_>>();
-    let stems = sources
+    compile_source_inputs_with_features(
+        &inputs,
+        directive_source,
+        target,
+        backend,
+        module_name,
+        decline_prefix,
+        features,
+    )
+}
+
+pub(crate) fn compile_source_inputs_with_features<B: Backend>(
+    inputs: &[SourceInput<'_>],
+    directive_source: &str,
+    target: TestTarget,
+    backend: &B,
+    module_name: &str,
+    decline_prefix: &str,
+    features: &krusty::features::LangFeatures,
+) -> Result<CompiledProgram, Outcome> {
+    let stems = inputs
         .iter()
-        .map(|(stem, _)| stem.clone())
+        .map(|input| {
+            input
+                .file_stem
+                .expect("a corpus file has a stem")
+                .to_owned()
+        })
         .collect::<Vec<_>>();
     let compilation_target = backend.compilation_target();
     if compilation_target != target.compilation_target() {
@@ -500,7 +525,7 @@ pub fn compile_with_features<B: Backend>(
         .with_native_plugins(directive_plugins(directive_source, compilation_target));
     let mut diags = DiagSink::new();
     let analysis = krusty::frontend::analyze_source_set_streaming(
-        &inputs,
+        inputs,
         platform,
         &Session::new(features.clone(), module_name),
         &mut diags,
@@ -542,6 +567,37 @@ pub fn compile_with_features<B: Backend>(
         artifacts,
         native_imports,
     })
+}
+
+/// Compile a named fixture with a common fragment and its platform refinement.
+pub(crate) fn with_two_source_fragments<T>(
+    source: &str,
+    run: impl FnOnce(&[SourceInput<'_>]) -> T,
+) -> T {
+    use krusty::source::SourceFragment;
+
+    let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
+    let units = krusty::conformance::module_units(&modules);
+    let [unit] = units.as_slice() else {
+        panic!("the common and platform sources compile as one module");
+    };
+    assert!(unit.common_file_count != 0 && unit.common_file_count < unit.files.len());
+    let common = SourceFragment::new(0, []).with_name("common");
+    let platform = SourceFragment::new(1, [0]).with_name("platform");
+    let inputs = unit
+        .files
+        .iter()
+        .enumerate()
+        .map(|(index, (file, text))| {
+            let input = SourceInput::kotlin(text).with_file_stem(file);
+            if index < unit.common_file_count {
+                input.common().with_fragment(common)
+            } else {
+                input.with_fragment(platform)
+            }
+        })
+        .collect::<Vec<_>>();
+    run(&inputs)
 }
 
 /// The KLIB archives one corpus module is analyzed against: its dependency closure, and the

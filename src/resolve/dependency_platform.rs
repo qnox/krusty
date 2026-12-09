@@ -599,6 +599,10 @@ impl SemanticPlatform for DependencyPlatform {
         self.platform.rejects_suspension_in_critical_sections()
     }
 
+    fn while_break_publishes_false_edge(&self) -> bool {
+        self.platform.while_break_publishes_false_edge()
+    }
+
     fn library_value_form(&self, ty: Ty) -> Ty {
         self.platform.library_value_form(ty)
     }
@@ -750,6 +754,7 @@ mod tests {
             declaration_name: None,
             is_kotlin: true,
             is_data: false,
+            is_full_value: false,
             access: if is_public {
                 crate::libraries::ClassifierAccess::Public
             } else {

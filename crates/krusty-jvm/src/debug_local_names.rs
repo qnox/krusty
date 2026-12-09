@@ -15,6 +15,7 @@ pub(super) fn lambda_implementation_names(
     modes: crate::ir_emit::LambdaModes,
     specialized_suspend_classes: &crate::suspend::SpecializedLambdaClasses,
 ) -> Vec<(u32, String)> {
+    let lambda_classes = crate::ir_emit::LambdaClassLookup::Lowering(modes);
     ir.functions
         .iter()
         .enumerate()
@@ -26,14 +27,18 @@ pub(super) fn lambda_implementation_names(
             let specialization = ir.specialized_functions.get(&id)?;
             let origin = ir.lambda_origins.get(&id);
             let mut name = origin.map_or_else(|| function.name.clone(), lambda_implementation_name);
-            let ordinal =
-                crate::ir_emit::lambda_class_names::specialization_ordinal(ir, id, facade, modes)
-                    .expect("a specialized implementation retains its sibling position");
+            let ordinal = crate::ir_emit::lambda_class_names::specialization_ordinal(
+                ir,
+                id,
+                facade,
+                lambda_classes,
+            )
+            .expect("a specialized implementation retains its sibling position");
             let (_, caller) = crate::ir_emit::lambda_class_names::specialization_location(
                 ir,
                 specialization,
                 facade,
-                modes,
+                lambda_classes,
             )
             .expect("a specialized implementation retains its JVM caller location");
             name = format!("{name}${caller}${ordinal}");
@@ -139,7 +144,8 @@ fn marker_name(ir: &IrFile, declaration: ExprId) -> Option<String> {
             }
             Some(name)
         }
-        IrDebugLocalProvenance::InlineValue { .. }
+        IrDebugLocalProvenance::DestructuredParameterComponent { .. }
+        | IrDebugLocalProvenance::InlineValue { .. }
         | IrDebugLocalProvenance::InlineLambdaReceiver { .. }
         | IrDebugLocalProvenance::InlineLambdaParameter { .. }
         | IrDebugLocalProvenance::InlineLambdaContextParameter { .. }
@@ -229,7 +235,10 @@ pub(super) fn render(
         }
         // A spliced lambda's value parameter keeps its source spelling; only cloning the splice
         // into a further expansion suffixes it, one `$iv` per enclosing expansion.
-        Some(IrDebugLocalProvenance::InlineLambdaParameter { depth }) => {
+        Some(
+            IrDebugLocalProvenance::InlineLambdaParameter { depth }
+            | IrDebugLocalProvenance::DestructuredParameterComponent { depth },
+        ) => {
             let mut rendered = source?.to_owned();
             for _ in 0..depth {
                 rendered.push_str("$iv");
@@ -270,6 +279,16 @@ pub(super) fn render(
         ) => None,
         None => source.map(str::to_owned),
     }
+}
+
+/// Whether the lambda declares a destructured value parameter, including all-ignored components.
+pub(super) fn destructures_parameter(ir: &IrFile, implementation: u32) -> bool {
+    ir.function_parameter_identities(implementation)
+        .is_some_and(|parameters| {
+            parameters
+                .iter()
+                .any(|parameter| parameter.role == krusty::ir::IrParameterRole::DestructuredValue)
+        })
 }
 
 #[cfg(test)]
@@ -370,6 +389,7 @@ mod tests {
                 label: None,
                 form: krusty::ir::IrLambdaForm::Literal,
                 explicit_suspend: false,
+                restricted_receiver: false,
                 class_provenance: None,
             },
         );
@@ -472,6 +492,7 @@ mod tests {
                 label: None,
                 form: krusty::ir::IrLambdaForm::Literal,
                 explicit_suspend: false,
+                restricted_receiver: false,
                 class_provenance: None,
             },
         );

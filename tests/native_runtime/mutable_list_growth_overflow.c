@@ -17,6 +17,7 @@ typedef struct DriverMutableList {
     KRef elements;
     kt_int size;
     kt_int modifications;
+    kt_boolean read_only;
 } DriverMutableList;
 
 /* 2^30: doubled, it is one past the largest `Int`. */
@@ -24,7 +25,7 @@ typedef struct DriverMutableList {
 
 static KArray storage = {{&kt_type_array}, DECLARED_CAPACITY};
 
-static DriverMutableList list = {{&kt_type_mutable_list}, (KRef)&storage, DECLARED_CAPACITY, 0};
+static DriverMutableList list = {{&kt_type_mutable_list}, (KRef)&storage, DECLARED_CAPACITY, 0, false};
 
 void kt_program_entry(void) {
     int stack_bottom;

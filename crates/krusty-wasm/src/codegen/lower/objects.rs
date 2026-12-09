@@ -1095,24 +1095,29 @@ impl Body<'_> {
         }
     }
 
-    /// The `kotlin.Any` member a `super` call to `target` reaches on `owner`, when the runtime owns
-    /// that base's members: `kotlin.Any` itself, or a runtime exception class, whose `toString` is
-    /// `kotlin.Throwable`'s.
+    /// The `kotlin.Any` member a `super` call to `target` reaches through `owner`, when the runtime
+    /// owns the members of the base declaring `target`: `kotlin.Any` itself, or a runtime exception
+    /// class, whose `toString` is `kotlin.Throwable`'s.
     fn runtime_base_member(
         &self,
         owner: TypeName,
         target: krusty::fir::ExternalCallableId,
     ) -> Option<RuntimeBaseMember> {
-        let throwable = if owner == krusty::types::wk::any() {
+        // The call runs the declaration it selected, which `owner` may inherit from such a base
+        // through classes that do not override it.
+        let declaration = self.callables.callable(target)?;
+        let implementer = match declaration.declaration_owner {
+            Some(krusty::types::SemanticCallableOwner::Classifier(implementer)) => implementer,
+            _ => owner,
+        };
+        let throwable = if implementer == krusty::types::wk::any() {
             false
-        } else if super::super::classes::is_runtime_exception(self.classifiers, owner) {
+        } else if super::super::classes::is_runtime_exception(self.classifiers, implementer) {
             true
         } else {
             return None;
         };
-        let member = krusty::backend::class_tables::any_member_of_declaration(
-            self.callables.callable(target)?,
-        )?;
+        let member = krusty::backend::class_tables::any_member_of_declaration(declaration)?;
         Some(RuntimeBaseMember { member, throwable })
     }
 
@@ -2458,17 +2463,18 @@ impl Body<'_> {
     }
 
     /// The constructor a delegation to `class`'s constructor `ordinal` (0 for the primary) reaches,
-    /// and the parameters it takes.
+    /// and the parameters it takes. Lowering records that ordinal, including when the selected
+    /// constructor is a secondary of a class that has no primary.
     fn constructor_of(&self, class: ClassId, ordinal: u32) -> Result<(u32, Vec<Ty>), Unsupported> {
         let declaration = &self.ir.classes[class as usize];
         let form = &self.file_classes()?.forms[class as usize];
         if ordinal == 0 {
-            let constructor = form.constructor.ok_or_else(|| {
-                format!(
+            let Some(constructor) = form.constructor else {
+                return Err(format!(
                     "a delegation to a primary constructor `{}` lacks",
                     declaration.fq_name()
-                )
-            })?;
+                ));
+            };
             return Ok((
                 constructor,
                 declaration.ctor_args.iter().map(|arg| arg.ty).collect(),

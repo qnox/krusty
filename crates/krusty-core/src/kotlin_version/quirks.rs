@@ -165,6 +165,35 @@ macro_rules! quirks {
 }
 
 quirks! {
+    /// A qualifier-only classifier hides an expected-type value of the same name (KT-80943).
+    ContextSensitiveResolutionStopsAtClassifierWithoutValue {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Defect,
+        platforms: [Jvm, Native, WasmJs, WasmWasi],
+    }
+    /// A hidden singleton or companion blocks expected-type name lookup (KT-86093).
+    ContextSensitiveResolutionStopsAtHiddenQualifier {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Defect,
+        platforms: [Jvm, Native, WasmJs, WasmWasi],
+    }
+    /// Context-sensitive resolution accepts an extension on an unrelated receiver (KT-82461).
+    ContextSensitiveResolutionAcceptsUnrelatedExtensionReceiver {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Defect,
+        platforms: [Jvm, Native, WasmJs, WasmWasi],
+    }
+    /// An open call type variable cannot contribute its upper bound to contextual name lookup
+    /// (KT-75315).
+    ContextSensitiveResolutionIgnoresUninferredTypeParameterBounds {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Defect,
+        platforms: [Jvm, Native, WasmJs, WasmWasi],
+    }
     /// Atomicfu accepts value parameters whose declared classifier is atomic through Kotlin 2.4.
     AtomicfuAllowsAtomicValueParameters {
         since: None,
@@ -181,6 +210,13 @@ quirks! {
     }
     /// A bound script property reference stores the script in a typed outer-instance field.
     ScriptPropertyReferenceUsesTypedReceiver {
+        since: Some(KotlinVersion::V2_5_0),
+        fixed_in: None,
+        kind: Output,
+        platforms: [Jvm],
+    }
+    /// A bound property delegate reevaluates a cast of a stable receiver in each accessor.
+    StableDelegateCastReceiversAreInlined {
         since: Some(KotlinVersion::V2_5_0),
         fixed_in: None,
         kind: Output,
@@ -356,6 +392,14 @@ quirks! {
         kind: Output,
         platforms: [],
     }
+    /// Before 2.5 a contextual function reference with one capture stores it in the runtime
+    /// carrier's receiver slot. Later carriers record bound contexts in an array.
+    ContextualFunctionReferenceUsesReceiverSlot {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [Jvm],
+    }
     /// A JVM function reference constructor calls its bound receiver `receiver0` through 2.4.
     /// From 2.5 kotlinc names that parameter `receiver`.
     BoundFunctionReferenceNumbersReceiver {
@@ -497,6 +541,16 @@ quirks! {
     /// The anonymous-object transformer writes retained fields before its generated constructor.
     /// From 2.5 it writes them after the constructor, before it writes the other methods.
     InlineObjectDeclaredFieldsLeadConstructor {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [],
+    }
+    /// The IR constant folder folds `Char.code` of a constant (`f('a'.code)` loads `97` with no
+    /// inlined call). From 2.5 it leaves the inline getter to run, so the call ends an inlined
+    /// call and the line table marks the caller's line again; a `const val` initializer is still
+    /// evaluated by the frontend.
+    CharCodeOfConstantIsFolded {
         since: None,
         fixed_in: Some(KotlinVersion::V2_5_0),
         kind: Output,
@@ -725,6 +779,14 @@ quirks! {
         kind: PlatformBehavior,
         platforms: [WasmJs, WasmWasi],
     }
+    /// Kotlin/Native and Kotlin/Wasm call hashCode on bound values and include the results in a
+    /// callable reference's hash. JVM callable references hash the declaration alone.
+    KlibBoundReferenceHashIncludesBoundValues {
+        since: None,
+        fixed_in: None,
+        kind: Defect,
+        platforms: [Native, WasmJs, WasmWasi],
+    }
     /// Kotlin/Wasm 2.4 can construct the same singleton twice when its superclass initializer
     /// reads the singleton before publication. From 2.5 the recursive read sees null.
     WasmReentersSingletonConstruction {
@@ -829,6 +891,14 @@ quirks! {
         kind: Defect,
         platforms: [WasmJs, WasmWasi],
     }
+    /// Native reflection throws when a KType uses a parameter with recursive bounds. The JVM
+    /// exposes the parameter and its bounds, including the reference back to the same parameter.
+    NativeReflectionRejectsRecursiveTypeParameterBounds {
+        since: None,
+        fixed_in: None,
+        kind: Defect,
+        platforms: [Native],
+    }
     /// kotlinc-native's atomicfu plugin lowers `addAndGet(delta)` as `getAndAdd(delta) + delta`
     /// with a copy of the argument, so the delta expression is evaluated a second time after the
     /// atomic update. The JVM and Wasm plugins evaluate it once.
@@ -837,6 +907,16 @@ quirks! {
         fixed_in: None,
         kind: Defect,
         platforms: [Native],
+    }
+    /// kotlinc-wasm runs no atomicfu transform, so an atomic array stays the runtime's class and
+    /// its `size` answers the array's length. kotlinc's JVM and Native atomicfu transforms lower
+    /// no read of an atomic array but its elements', and reject `size` ("Function invocation is
+    /// expected on the atomic property").
+    WasmAtomicArrayAnswersItsSize {
+        since: None,
+        fixed_in: None,
+        kind: PlatformBehavior,
+        platforms: [WasmJs, WasmWasi],
     }
     /// Kotlin/Native and Kotlin/Wasm fill an array literal with its spreads after its last operand,
     /// so a later operand that writes to an earlier spread array changes the literal:
@@ -867,6 +947,15 @@ quirks! {
         fixed_in: None,
         kind: PlatformBehavior,
         platforms: [Native, WasmJs, WasmWasi],
+    }
+    /// Kotlin/Native answers `(x as? String)` after `while (x !is String) break` with the value
+    /// (`"1"` for an `Int`) and does not check it. `x.length` stays unresolved. kotlinc on the JVM
+    /// and Kotlin/Wasm leave the value as `Any` and answer `"kept"`.
+    WhileBreakPublishesFalseEdge {
+        since: None,
+        fixed_in: None,
+        kind: Defect,
+        platforms: [Native],
     }
     /// On Kotlin/Native and Kotlin/Wasm an explicit `as` to a suspend function type asks for the
     /// `SuspendFunctionN` interface, so an ordinary function value fails it with
@@ -900,6 +989,16 @@ quirks! {
         since: None,
         fixed_in: None,
         kind: PlatformBehavior,
+        platforms: [WasmJs, WasmWasi],
+    }
+    /// Kotlin/Wasm unboxes a null value whose type is already the nullable primitive
+    /// (`arrayOfNulls<Int>(1)[0] as Int`) by reading through the null, so the program traps,
+    /// where the JVM throws a catchable `NullPointerException`. A cast from a wider reference
+    /// (`null as Int`) still checks the box. Only the Wasm backend tests it.
+    NullablePrimitiveUnboxTraps {
+        since: None,
+        fixed_in: None,
+        kind: Defect,
         platforms: [WasmJs, WasmWasi],
     }
     /// Kotlin/Native's function reference `equals` compares the referenced declaration and then
@@ -936,6 +1035,22 @@ quirks! {
         since: None,
         fixed_in: None,
         kind: Defect,
+        platforms: [Jvm, Native, WasmJs, WasmWasi],
+    }
+    /// Before Kotlin 2.5, protected companion-block members are only accessible from the owning
+    /// classifier's lexical scope. Later releases also admit subclasses.
+    ProtectedCompanionBlockAccessIsOwnerOnly {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [Jvm, Native, WasmJs, WasmWasi],
+    }
+    /// Earlier implementations of companion blocks reject internal callables inside an interface's
+    /// block. Kotlin 2.5 accepts them while still rejecting internal ordinary interface members.
+    InternalInterfaceCompanionBlockMemberIsRejected {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
         platforms: [Jvm, Native, WasmJs, WasmWasi],
     }
     /// A stored property of an interface's `companion { … }` block keeps its field in the

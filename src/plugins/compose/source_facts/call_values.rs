@@ -9,6 +9,9 @@ use super::ArgumentState;
 pub(super) enum CallValues<'a> {
     /// A function with this many value parameters.
     Parameters(u32),
+    /// A member function whose tracked values are this many: its parameters, then its dispatch
+    /// receiver, which is the first value of its frame.
+    Member(u32),
     /// A lambda's captures, each flagged when it captures a local variable, not a parameter, and
     /// the number of values it is itself called with, which follow them.
     Captures(&'a [CaptureKind], u32),
@@ -28,7 +31,7 @@ pub(super) enum CaptureKind {
 impl CallValues<'_> {
     fn count(self) -> u32 {
         match self {
-            CallValues::Parameters(count) => count,
+            CallValues::Parameters(count) | CallValues::Member(count) => count,
             CallValues::Captures(locals, parameters) => locals.len() as u32 + parameters,
         }
     }
@@ -38,6 +41,10 @@ impl CallValues<'_> {
     fn tracked(self, index: u32) -> Option<u32> {
         match self {
             CallValues::Parameters(count) => (index < count).then_some(index),
+            CallValues::Member(count) => match index {
+                0 => count.checked_sub(1),
+                _ => (index < count).then(|| index - 1),
+            },
             CallValues::Captures(locals, parameters) => {
                 let captures = locals.len() as u32;
                 (captures..captures + parameters)
