@@ -290,3 +290,73 @@ fn the_class_source_map_extends_past_unsigned_short_lines() {
     assert_eq!(reference[reference.len() - 2], "79#1:68633,902");
     assert_eq!(krusty, reference);
 }
+
+#[test]
+fn compiled_reified_calls_in_suspend_lambdas_preserve_source_map_ranges() {
+    const LIBRARY: &str = r#"package library
+
+import kotlin.reflect.typeOf
+
+abstract class Special
+class Tag(val classifier: Any, val type: Any?)
+
+inline fun <reified T> typeOrNull(): Any? = try {
+    typeOf<T>()
+} catch (_: Throwable) {
+    null
+}
+
+inline fun <reified T> tag() = Tag(T::class, typeOrNull<T>())
+class Builder {
+    var payload: Any? = null
+    var type: Any? = null
+}
+
+inline fun <reified T> Builder.store(value: T) {
+    when (value) {
+        null -> {
+            payload = null
+            type = tag<T>()
+        }
+        is Special -> {
+            payload = value
+            type = null
+        }
+        else -> {
+            payload = value
+            type = tag<T>()
+        }
+    }
+}
+
+suspend inline fun submit(block: Builder.() -> Unit): Builder {
+    val builder = Builder()
+    builder.block()
+    return builder
+}
+"#;
+    const CLIENT: &str = r#"import library.store
+import library.submit
+
+@JvmInline value class Payload(val carrier: String?)
+
+suspend fun special(value: Payload) = submit {
+    store(value)
+}
+
+suspend fun ordinary(value: String) = submit {
+    store(value)
+}
+"#;
+    let classes = common::classes_against_kotlinc_lib("Client", &[("Library.kt", LIBRARY)], CLIENT)
+        .expect("reference kotlinc is provisioned");
+    let source_map = |bytes: &[u8]| {
+        krusty::jvm::classreader::source_debug_extension(bytes)
+            .expect("read source map attribute")
+            .expect("source map attribute")
+    };
+    assert_eq!(
+        source_map(&classes.krusty["ClientKt"]),
+        source_map(&classes.reference["ClientKt"]),
+    );
+}

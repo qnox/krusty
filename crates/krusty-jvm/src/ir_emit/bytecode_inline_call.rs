@@ -31,7 +31,7 @@ use krusty::jvm::inliner::{self, Binding, InlineError, Parameter, Parameters};
 use krusty::jvm::method_node::{
     encode_instruction, is_terminal, stack_shapes, word_delta, Category, Insn, MethodNode, Node,
 };
-use krusty::jvm::source_map::SourceMap;
+use krusty::jvm::source_map::{LineCopier, SourceMap};
 pub(super) use lambda_route::LambdaCallRoute;
 pub(super) use regenerated_objects::{RegeneratedObjectNames, RegenerationSite};
 
@@ -1171,7 +1171,7 @@ impl Emitter<'_> {
             claimable,
             visited: HashMap::default(),
             lambda_lines: &lambda_lines,
-            lambda_visited: HashMap::default(),
+            lambda_line_copier: LineCopier::default(),
             default_lambda_visited: HashMap::default(),
         };
         let mut objects =
@@ -1969,8 +1969,8 @@ struct CallLines<'e, 'a, 'b, 'l> {
     visited: HashMap<u16, u16>,
     /// Source map produced while compiling the call's literal lambdas into scratch methods.
     lambda_lines: &'l SourceMap,
-    /// One `SourceMapCopier` for those lambda lines: each old output line is imported once.
-    lambda_visited: HashMap<u16, u16>,
+    /// Each scratch output line is copied once, in the order the inline lambda visits it.
+    lambda_line_copier: LineCopier,
     /// One `SourceMapCopier` per default lambda class, over that class's own lines.
     default_lambda_visited: HashMap<(String, u16), u16>,
 }
@@ -2001,17 +2001,8 @@ impl inliner::SourceLines for CallLines<'_, '_, '_, '_> {
     }
 
     fn lambda(&mut self, line: u16) -> Option<u16> {
-        if let Some(&mapped) = self.lambda_visited.get(&line) {
-            return Some(mapped);
-        }
-        let (name, path, source, call_site) = self.lambda_lines.resolve(line)?;
-        let mapped = self
-            .emitter
-            .cw
-            .source_map_for_inlining(self.claimable)?
-            .map_copied_line(name, path, source, call_site)?;
-        self.lambda_visited.insert(line, mapped);
-        Some(mapped)
+        let map = self.emitter.cw.source_map_for_inlining(self.claimable)?;
+        self.lambda_line_copier.map(map, self.lambda_lines, line)
     }
 
     fn default_lambda(&mut self, class: &str, invoke_desc: &str, line: u16) -> Option<u16> {
