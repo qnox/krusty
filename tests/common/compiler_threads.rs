@@ -93,21 +93,19 @@ fn concurrent_tests() -> usize {
         .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, usize::from))
 }
 
-fn compiler_threads() -> &'static rayon::ThreadPool {
-    static THREADS: OnceLock<rayon::ThreadPool> = OnceLock::new();
-    THREADS.get_or_init(|| {
-        // A test thread's stack is `RUST_MIN_STACK`; a compile needs the same depth here.
-        let stack = std::env::var("RUST_MIN_STACK")
-            .ok()
-            .and_then(|bytes| bytes.parse().ok())
-            .unwrap_or(128 << 20);
-        rayon::ThreadPoolBuilder::new()
-            .num_threads(concurrent_tests())
-            .stack_size(stack)
-            .thread_name(|index| format!("krusty-compiler-{index}"))
-            .build()
-            .expect("compiler threads start")
-    })
+/// Start `count` threads that keep what they load until the pool is dropped.
+fn start_compiler_threads(count: usize) -> rayon::ThreadPool {
+    // A test thread's stack is `RUST_MIN_STACK`; a compile needs the same depth here.
+    let stack = std::env::var("RUST_MIN_STACK")
+        .ok()
+        .and_then(|bytes| bytes.parse().ok())
+        .unwrap_or(128 << 20);
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(count)
+        .stack_size(stack)
+        .thread_name(|index| format!("krusty-compiler-{index}"))
+        .build()
+        .expect("compiler threads start")
 }
 
 /// Run `compile` on one of the suite's persistent compiler threads and wait for its result. A
@@ -118,7 +116,16 @@ fn compiler_threads() -> &'static rayon::ThreadPool {
 /// the unwinding compile may have left it half-updated.
 #[track_caller]
 pub(crate) fn on_compiler_thread<R: Send>(compile: impl FnOnce() -> R + Send) -> R {
-    let outcome = compiler_threads().install(|| {
+    static THREADS: OnceLock<rayon::ThreadPool> = OnceLock::new();
+    run_on(
+        THREADS.get_or_init(|| start_compiler_threads(concurrent_tests())),
+        compile,
+    )
+}
+
+#[track_caller]
+fn run_on<R: Send>(threads: &rayon::ThreadPool, compile: impl FnOnce() -> R + Send) -> R {
+    let outcome = threads.install(|| {
         catch_unwind(AssertUnwindSafe(compile)).inspect_err(|_| {
             LOADED.with(|loaded| loaded.borrow_mut().clear());
         })
@@ -142,34 +149,48 @@ fn raise_again(payload: Box<dyn Any + Send>) -> ! {
 
 #[cfg(test)]
 mod tests {
-    use super::{cached_classpath, on_compiler_thread};
+    use super::{cached_classpath, run_on, start_compiler_threads};
     use std::rc::Rc;
 
-    /// Two tests are two threads; the classpath their compiles load is one.
+    /// The process-unique identity of the classpath a compile on `threads` loads for the standard
+    /// library, asked from a thread of its own as a test is. An identity is never given twice,
+    /// unlike the address of a dropped classpath.
+    fn loaded_from_a_new_thread(threads: &rayon::ThreadPool) -> u64 {
+        let jars = [super::super::stdlib_jar()];
+        std::thread::scope(|scope| {
+            scope
+                .spawn(|| run_on(threads, || cached_classpath(&jars, None).id()))
+                .join()
+                .expect("the compile runs")
+        })
+    }
+
+    /// Two tests are two threads; the classpath their compiles load is one. The compiler thread
+    /// is this test's own, so no other test loads or drops anything on it.
     #[test]
     fn compiles_from_different_threads_share_one_loaded_classpath() {
-        let jars = [super::super::stdlib_jar()];
-        let loaded_from = |_: usize| {
-            let jars = jars.clone();
-            std::thread::spawn(move || {
-                on_compiler_thread(|| {
-                    let classpath = cached_classpath(&jars, None);
-                    (std::thread::current().id(), Rc::as_ptr(&classpath) as usize)
-                })
-            })
-            .join()
-            .expect("the compile runs")
-        };
-        let loads = (0..4 * super::concurrent_tests())
-            .map(loaded_from)
-            .collect::<Vec<_>>();
-        for (thread, classpath) in &loads {
-            let first = loads
-                .iter()
-                .find(|(other, _)| other == thread)
-                .expect("the thread is in the list");
-            assert_eq!(*classpath, first.1, "one classpath per compiler thread");
+        let threads = start_compiler_threads(1);
+        let first = loaded_from_a_new_thread(&threads);
+        for _ in 0..3 {
+            assert_eq!(loaded_from_a_new_thread(&threads), first);
         }
+    }
+
+    #[test]
+    fn a_panicking_compile_fails_the_calling_test_and_drops_what_its_thread_loaded() {
+        let threads = start_compiler_threads(1);
+        let before = loaded_from_a_new_thread(&threads);
+        let failure = std::thread::scope(|scope| {
+            scope
+                .spawn(|| run_on(&threads, || panic!("the compile failed")))
+                .join()
+                .expect_err("the panic reaches the caller")
+        });
+        assert_eq!(
+            failure.downcast_ref::<String>().map(String::as_str),
+            Some("the compile failed")
+        );
+        assert_ne!(loaded_from_a_new_thread(&threads), before);
     }
 
     #[test]
@@ -178,7 +199,7 @@ mod tests {
         std::fs::create_dir_all(&directory).expect("the directory is created");
         let first = cached_classpath(std::slice::from_ref(&directory), None);
         let second = cached_classpath(std::slice::from_ref(&directory), None);
-        assert!(!Rc::ptr_eq(&first, &second));
+        assert_ne!(first.id(), second.id());
     }
 
     #[test]
@@ -200,12 +221,6 @@ mod tests {
             .and_then(|file| file.set_modified(written + std::time::Duration::from_secs(2)))
             .expect("the archive is rewritten");
         let rewritten = cached_classpath(std::slice::from_ref(&jar), None);
-        assert!(!Rc::ptr_eq(&first, &rewritten));
-    }
-
-    #[test]
-    #[should_panic(expected = "the compile failed")]
-    fn a_panicking_compile_fails_the_calling_test_with_its_message() {
-        on_compiler_thread(|| panic!("the compile failed"));
+        assert_ne!(first.id(), rewritten.id());
     }
 }
