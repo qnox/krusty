@@ -85,3 +85,12 @@ fn a_properly_typed_argument_keeps_the_overload_ambiguity() {
         &["Main.kt:4:38: overload resolution ambiguity between candidates:"],
     );
 }
+
+#[test]
+fn an_open_generic_extension_argument_is_reported() {
+    assert_errors_match_kotlinc(
+        "class N\ninline fun <reified R : Any> Int.cv(): R = TODO()\nfun a(n: N) = 1\nfun a(n: Int) = 2\n\
+         fun use(): Int = a(0.cv())\n",
+        &["Main.kt:5:22: cannot infer type for type parameter 'R'. Specify it explicitly."],
+    );
+}

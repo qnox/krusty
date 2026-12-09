@@ -485,12 +485,7 @@ impl Checker<'_> {
     ) -> bool {
         let mut reported = false;
         for &argument in arguments {
-            if matches!(
-                self.resolved_calls.get(&argument),
-                Some(ResolvedCall::TopLevel(_))
-            ) {
-                reported |= self.report_unbound_call_result_type_parameter(scope, argument);
-            }
+            reported |= self.report_unbound_call_result_type_parameter(scope, argument);
         }
         reported
     }
