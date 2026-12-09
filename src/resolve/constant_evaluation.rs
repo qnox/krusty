@@ -12,7 +12,7 @@ use crate::fx_hash::HashMap;
 use crate::ast::{BinOp, Expr, ExprId, File, TemplatePart, UnOp};
 use crate::kt_string::{self, KtString, KtStringBuf};
 use crate::libraries::{CompilerIntrinsic, LibConst, LibraryConst, PrimitiveBinaryIntrinsic};
-use crate::types::{ConstStringOperation, SemanticCallRole, Ty};
+use crate::types::{ConstStringOperation, SemanticCallRole, SemanticCallableOwner, Ty};
 
 use super::{ExprLowering, ResolvedCall, ResolvedEnumEntry, SyntheticOperatorCall};
 
@@ -135,8 +135,16 @@ impl super::Checker<'_> {
         use crate::kotlin_version::KotlinVersion;
 
         let precise = self.file.language.reference.release() >= KotlinVersion::V2_5_0;
+        let property_flags = self
+            .expr_lowers
+            .get(&failure.expression)
+            .and_then(ordinary_property_declaration)
+            .and_then(|declaration| self.source_property_flags(declaration));
         if !ty.can_be_used_for_const_val()
             || (!precise && failure.kind == ConstantFailureKind::StringIndexOutOfBounds)
+            || (failure.kind == ConstantFailureKind::PropertyRead
+                && property_flags
+                    .is_some_and(|flags| flags.has(crate::fir::DeclarationFlags::CONST)))
         {
             return;
         }
@@ -146,6 +154,12 @@ impl super::Checker<'_> {
             initializer
         };
         let (name, message) = match failure.kind {
+            ConstantFailureKind::PropertyRead if Self::is_literal_val_candidate(property_flags) => {
+                (
+                    names::NON_CONST_VAL_USED_IN_CONSTANT_EXPRESSION,
+                    "Only 'const val' can be used in constant expressions.",
+                )
+            }
             ConstantFailureKind::ConditionalBranch if precise => (
                 names::CONST_VAL_WITH_CONTROL_FLOW_IN_INITIALIZER,
                 "Const 'val' initializer cannot contain controlflow.",
@@ -156,6 +170,27 @@ impl super::Checker<'_> {
             ),
         };
         self.diags.error_named(self.span(at), name, message);
+    }
+
+    pub(super) fn source_property_flags(
+        &self,
+        declaration: Option<crate::fir::DeclarationId>,
+    ) -> Option<crate::fir::DeclarationFlags> {
+        self.resolved_index?
+            .declaration_header(declaration?)
+            .map(|header| header.flags)
+    }
+
+    pub(super) fn is_literal_val_candidate(flags: Option<crate::fir::DeclarationFlags>) -> bool {
+        use crate::fir::DeclarationFlags as F;
+
+        flags.is_some_and(|flags| {
+            flags.has(F::LITERAL_INITIALIZER)
+                && !flags.has(F::CONST)
+                && !flags.has(F::MUTABLE)
+                && !flags.has(F::CUSTOM_GETTER)
+                && !flags.has(F::DELEGATED)
+        })
     }
 
     /// The checked facts this checker has recorded so far, for evaluating a constant expression.
@@ -191,6 +226,7 @@ pub(crate) fn checked_constant_expression(
 enum ConstantFailureKind {
     StringIndexOutOfBounds,
     ConditionalBranch,
+    PropertyRead,
     NonConstant,
 }
 
@@ -282,6 +318,15 @@ impl<'a> Evaluator<'a> {
         if let Some(literal) = source_literal_constant(self.context.file, expression, ty) {
             return Some(literal);
         }
+        if self
+            .context
+            .expr_lowers
+            .get(&expression)
+            .and_then(ordinary_property_declaration)
+            .is_some()
+        {
+            return self.reject(expression, ConstantFailureKind::PropertyRead);
+        }
         match self.context.file.expr(expression) {
             Expr::If { .. } | Expr::When { .. } => {
                 self.reject(expression, ConstantFailureKind::ConditionalBranch)
@@ -295,6 +340,29 @@ impl<'a> Evaluator<'a> {
             Expr::Try { .. } => self.reject(expression, ConstantFailureKind::NonConstant),
             Expr::Call { .. } if self.invokes_function_value(expression) => {
                 self.reject(expression, ConstantFailureKind::NonConstant)
+            }
+            Expr::Call { args, .. }
+                if let Some(ResolvedCall::TopLevel(call)) =
+                    self.context.resolved_calls.get(&expression) =>
+            {
+                if self.context.file.language.intrinsic_const_evaluation
+                    && is_character_factory(call)
+                {
+                    let [code] = args.as_slice() else { return None };
+                    let code = self.evaluate(*code, None)?;
+                    let value = constant_i32(&code).and_then(|code| u16::try_from(code).ok());
+                    if let Some(unit) = value {
+                        return Some(LibraryConst {
+                            ty,
+                            value: LibConst::Int(i32::from(unit)),
+                        });
+                    }
+                    return self.reject(expression, ConstantFailureKind::NonConstant);
+                }
+                if call.stable_declaration.is_some() || call.source_decl.is_some() {
+                    return self.reject(expression, ConstantFailureKind::NonConstant);
+                }
+                None
             }
             Expr::Unary { op, operand } => {
                 let operand = self.evaluate(*operand, None)?;
@@ -417,7 +485,11 @@ impl<'a> Evaluator<'a> {
                 let intrinsic = if is_string_get(selected) {
                     None
                 } else {
-                    Some(selected.compiler_intrinsic()?)
+                    let intrinsic = selected.compiler_intrinsic()?;
+                    if ty.is_unsigned() && !is_unsigned_bitwise_call(selected, intrinsic, ty) {
+                        return None;
+                    }
+                    Some(intrinsic)
                 };
                 let Expr::Member { receiver, .. } = self.context.file.expr(*callee) else {
                     return None;
@@ -563,6 +635,125 @@ impl<'a> Evaluator<'a> {
     }
 }
 
+/// The source declaration, if available, behind a selected ordinary property access.
+/// Intrinsic properties are evaluated by their selected accessor instead.
+pub(super) fn ordinary_property_declaration(
+    lowering: &ExprLowering,
+) -> Option<Option<crate::fir::DeclarationId>> {
+    match lowering {
+        ExprLowering::TopLevelPropertyGet(access)
+        | ExprLowering::ExtensionPropertyGet { access } => {
+            let property = &access.property;
+            (!property.is_const
+                && !property.metadata_constant_read
+                && !is_character_code_property(property))
+            .then_some(property.stable_declaration)
+        }
+        ExprLowering::MemberPropertyRead {
+            accessor: Some(accessor),
+            name,
+            declaration_ty,
+            ..
+        } if is_intrinsic_constant_member_property(accessor, name, *declaration_ty) => None,
+        ExprLowering::MemberPropertyRead {
+            metadata_constant_read: true,
+            ..
+        }
+        | ExprLowering::AssociatedPropertyRead {
+            metadata_constant_read: true,
+            ..
+        } => None,
+        ExprLowering::MemberPropertyRead {
+            stable_declaration, ..
+        }
+        | ExprLowering::AssociatedPropertyRead {
+            stable_declaration, ..
+        }
+        | ExprLowering::MemberExtensionPropertyRead {
+            stable_declaration, ..
+        } => Some(*stable_declaration),
+        ExprLowering::ClassifierPropertyRead { .. } => Some(None),
+        _ => None,
+    }
+}
+
+fn is_character_factory(call: &super::ResolvedTopLevelCall) -> bool {
+    let callable = &call.callable;
+    callable.declaration_owner
+        == Some(SemanticCallableOwner::Package(
+            crate::types::wk::kotlin_package(),
+        ))
+        && callable.name == "Char"
+        && callable.params == [Ty::Int]
+        && callable.ret == Ty::Char
+        && callable.context_count == 0
+        && callable.source_receiver.is_none()
+        && callable.vararg_index.is_none()
+        && !callable.suspend
+        && callable
+            .generic_sig
+            .as_ref()
+            .is_none_or(|sig| sig.formals.is_empty())
+}
+
+fn is_character_code_property(property: &crate::libraries::PropertyInfo) -> bool {
+    let Some(SemanticCallableOwner::Package(package)) = property.getter.declaration_owner else {
+        return false;
+    };
+    crate::libraries::builtin_top_level_realization::normalized_property_realization(
+        package,
+        &property.name,
+        property,
+    ) == Some(CompilerIntrinsic::CharCode)
+}
+
+fn is_intrinsic_constant_member_property(
+    accessor: &crate::libraries::LibraryCallable,
+    name: &str,
+    ty: Ty,
+) -> bool {
+    use crate::types::wk;
+
+    let Some(SemanticCallableOwner::Classifier(owner)) = accessor.declaration_owner else {
+        return false;
+    };
+    accessor.params.is_empty()
+        && accessor.context_count == 0
+        && !accessor.suspend
+        && match (name, ty) {
+            ("length", Ty::Int) => owner == wk::string(),
+            ("name", Ty::String) => {
+                owner == wk::kotlin_enum() || owner.matches("kotlin/reflect/KCallable")
+            }
+            _ => false,
+        }
+}
+
+fn is_unsigned_bitwise_call(selected: &ResolvedCall, intrinsic: CompilerIntrinsic, ty: Ty) -> bool {
+    use crate::types::wk;
+
+    let ResolvedCall::Member(call) = selected else {
+        return false;
+    };
+    let owner = match ty {
+        Ty::UInt => wk::uint(),
+        Ty::ULong => wk::ulong(),
+        _ => return false,
+    };
+    let name = match intrinsic {
+        CompilerIntrinsic::PrimitiveBitAnd => "and",
+        CompilerIntrinsic::PrimitiveBitOr => "or",
+        CompilerIntrinsic::PrimitiveBitXor => "xor",
+        _ => return false,
+    };
+    call.member.declaration_owner == Some(SemanticCallableOwner::Classifier(owner))
+        && call.member.name == name
+        && call.member.params == [ty]
+        && call.member.ret == ty
+        && call.member.context_count == 0
+        && !call.suspend
+}
+
 /// The language role of the member declaration selected at `expression`: a property read's
 /// selected accessor, as checked FIR takes it, else the selected member call's declaration.
 pub(super) fn selected_member_role(
@@ -658,22 +849,22 @@ fn evaluate_primitive_intrinsic(
     ty: Ty,
 ) -> Option<LibraryConst> {
     let value = match (ty.non_null(), intrinsic) {
-        (Ty::Int | Ty::Boolean, CompilerIntrinsic::PrimitiveBitAnd) => {
+        (Ty::Int | Ty::UInt | Ty::Boolean, CompilerIntrinsic::PrimitiveBitAnd) => {
             LibConst::Int(constant_i32(&receiver)? & constant_i32(&argument)?)
         }
-        (Ty::Int | Ty::Boolean, CompilerIntrinsic::PrimitiveBitOr) => {
+        (Ty::Int | Ty::UInt | Ty::Boolean, CompilerIntrinsic::PrimitiveBitOr) => {
             LibConst::Int(constant_i32(&receiver)? | constant_i32(&argument)?)
         }
-        (Ty::Int | Ty::Boolean, CompilerIntrinsic::PrimitiveBitXor) => {
+        (Ty::Int | Ty::UInt | Ty::Boolean, CompilerIntrinsic::PrimitiveBitXor) => {
             LibConst::Int(constant_i32(&receiver)? ^ constant_i32(&argument)?)
         }
-        (Ty::Long, CompilerIntrinsic::PrimitiveBitAnd) => {
+        (Ty::Long | Ty::ULong, CompilerIntrinsic::PrimitiveBitAnd) => {
             LibConst::Long(constant_i64(&receiver)? & constant_i64(&argument)?)
         }
-        (Ty::Long, CompilerIntrinsic::PrimitiveBitOr) => {
+        (Ty::Long | Ty::ULong, CompilerIntrinsic::PrimitiveBitOr) => {
             LibConst::Long(constant_i64(&receiver)? | constant_i64(&argument)?)
         }
-        (Ty::Long, CompilerIntrinsic::PrimitiveBitXor) => {
+        (Ty::Long | Ty::ULong, CompilerIntrinsic::PrimitiveBitXor) => {
             LibConst::Long(constant_i64(&receiver)? ^ constant_i64(&argument)?)
         }
         (Ty::Int, CompilerIntrinsic::PrimitiveShiftLeft) => {
