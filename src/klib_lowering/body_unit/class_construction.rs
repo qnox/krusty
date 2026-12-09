@@ -1471,6 +1471,7 @@ fn materialized_secondary(
     let params = params.to_vec();
     crate::ir::IrSecondaryCtor {
         annotations: crate::ir::DeclarationAnnotations::default(),
+        parameter_annotations: Vec::new(),
         source_order: u32::MAX,
         lines: crate::ir::IrSecondaryCtorLines::default(),
         prefix_params: prefix.to_vec(),
