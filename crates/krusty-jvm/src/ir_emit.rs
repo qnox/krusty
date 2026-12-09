@@ -521,6 +521,7 @@ pub(super) struct EmitEnv<'a> {
     /// on the `$DefaultImpls` holder, not on the interface, so a call that omits a defaulted argument
     /// must target the holder or it links to a method that does not exist.
     jvm_default: JvmDefaultMode,
+    module_name: &'a str,
     /// The independently selected plain-lambda and SAM-conversion strategies.
     lambda_modes: LambdaModes,
     class_lambda_methods: &'a ClassLambdaMethods,
@@ -639,19 +640,6 @@ fn primary_ctor_annotations(c: &krusty::ir::IrClass) -> Vec<krusty::ir::AppliedA
     let (visible, invisible) =
         krusty::jvm::classfile::split_declaration_annotations(&c.primary_ctor_annotations);
     visible.into_iter().chain(invisible).collect()
-}
-
-/// One synthesized value-class member's JVM name, descriptor, and local-variable table entries.
-fn attach_declared_method_debug(
-    ir: &IrFile,
-    override_results: &crate::override_results::OverrideResults,
-    c: &krusty::ir::IrClass,
-    cw: &mut ClassWriter,
-) {
-    let owner = c.fq_name();
-    for &fid in &c.methods {
-        function_debug::attach_declared_function_debug(ir, override_results, fid, &owner, cw);
-    }
 }
 
 /// Attach kotlinc's `@org.jetbrains.annotations.NotNull` / `@Nullable` to a plain property class's
@@ -2542,7 +2530,7 @@ fn emit_class(
                 init_locals: &init_locals,
             },
         );
-        attach_declared_method_debug(ir, env.override_results, c, &mut cw);
+        function_debug::attach_declared_method_debug(ir, env.override_results, c, &mut cw);
         if !early_value_nullability {
             attach_synth_nullability(ir, c, env.run, &mut cw);
         }
@@ -2947,7 +2935,7 @@ fn emit_interface_class(
             opts.param_assertions,
             synth_debug_tables::PrimaryConstructorDebug::default(),
         );
-        attach_declared_method_debug(ir, env.override_results, c, &mut cw);
+        function_debug::attach_declared_method_debug(ir, env.override_results, c, &mut cw);
         attach_synth_nullability(ir, c, env.run, &mut cw);
     }
     // Class annotations follow all members and their debug/nullability attributes, before metadata.
@@ -3464,7 +3452,7 @@ fn emit_enum_class(
                 ..Default::default()
             },
         );
-        attach_declared_method_debug(ir, env.override_results, c, &mut cw);
+        function_debug::attach_declared_method_debug(ir, env.override_results, c, &mut cw);
         attach_synth_nullability(ir, c, env.run, &mut cw);
         // kotlinc's synthesized enum members: `valueOf` names its parameter `value` in a
         // LocalVariableTable (with no LineNumberTable), and `getEntries` returns `@NotNull`.
