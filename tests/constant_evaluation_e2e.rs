@@ -804,3 +804,54 @@ annotation class StepAnn(val value: Int)
         assert_matches_kotlinc("ConstantNumericStepContexts", source);
     }
 }
+
+#[test]
+fn numeric_step_annotation_defaults_use_the_checked_constant_context() {
+    let source = r#"
+annotation class StepAnn(val value: Int = 1.inc().dec())
+@StepAnn class UsesDefault
+@StepAnn(2.dec()) class UsesExplicit
+
+fun box(): String {
+    val constructed = StepAnn()
+    return if (constructed.value == 1) "OK" else "unexpected default"
+}
+"#;
+    common::expect_box_same_as_kotlinc_with_args(
+        source,
+        "NumericStepAnnotationDefaults",
+        &["-XXLanguage:+IntrinsicConstEvaluation"],
+    );
+}
+
+#[test]
+fn numeric_steps_preserve_non_constant_annotation_receiver_diagnostics() {
+    let source = r#"
+val runtime = 3
+annotation class StepAnn(val value: Int)
+@StepAnn(runtime.inc()) class Direct
+@StepAnn(runtime.inc().dec()) class Nested
+"#;
+    let flags = [
+        "-Xrender-internal-diagnostic-names",
+        "-XXLanguage:+IntrinsicConstEvaluation",
+    ]
+    .map(str::to_owned);
+    let diagnostics = common::compiler_diagnostics_with_shared_args(
+        &[("NumericStepAnnotationReceivers.kt", source)],
+        &[common::stdlib_jar()],
+        &flags,
+    );
+    let expected = [4, 5].map(|line| common::CompilerError {
+        file: "NumericStepAnnotationReceivers.kt".to_owned(),
+        line,
+        column: 10,
+        message: "[NON_CONST_VAL_USED_IN_CONSTANT_EXPRESSION] Only 'const val' can be used in constant expressions.".to_owned(),
+    });
+    let actual = format!("{}{}", diagnostics.krusty_stderr, diagnostics.krusty_stdout);
+    assert_eq!(
+        common::compiler_errors(&diagnostics.reference_stderr),
+        expected
+    );
+    assert_eq!(common::compiler_errors(&actual), expected);
+}
