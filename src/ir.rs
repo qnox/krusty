@@ -24,7 +24,7 @@ mod checked_klib_sam;
 pub(crate) use checked_klib_facts::{CheckedKlibDependencyFacts, CheckedKlibTypeFacts};
 pub(crate) use checked_klib_sam::{CheckedKlibSamDeclaration, KlibSamKey};
 mod checked_member_call_edge;
-pub(crate) use checked_member_call_edge::CheckedMemberCallEdge;
+pub use checked_member_call_edge::CheckedMemberCallEdge;
 
 pub type ExprId = u32;
 pub type FunId = u32;

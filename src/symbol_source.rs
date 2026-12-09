@@ -153,6 +153,18 @@ pub trait SymbolSource {
         None
     }
 
+    /// The checked call edge of the library member `member`, from `check` unless this provider
+    /// keeps the edge with its declarations. An edge names no identity a compilation assigned, so
+    /// a provider whose declarations are fixed may share it between the compilations that read
+    /// them. A source that combines others, or whose declarations change, checks every request.
+    fn checked_member_call_edge(
+        &self,
+        _member: &crate::libraries::KlibDependencyCallable,
+        check: &mut dyn FnMut() -> CheckedMemberCallEdgeResult,
+    ) -> CheckedMemberCallEdgeResult {
+        check()
+    }
+
     /// `+PreciseSimplificationToFlexibleLowerConstraint` for the file this source is checking.
     /// A library or module source has no file, so the constraint keeps its ordinary shape.
     fn precise_flexible_lower_constraint(&self) -> bool {
@@ -392,6 +404,13 @@ pub trait SymbolSource {
 }
 
 mod actualization;
+mod member_call_edges;
+pub use member_call_edges::MemberCallEdges;
+
+/// What a provider's check of a library member's call edge reports: the edge, or the member whose
+/// declaration could not be read.
+pub type CheckedMemberCallEdgeResult =
+    Result<crate::ir::CheckedMemberCallEdge, crate::fir::ExternalCallableId>;
 pub(crate) use actualization::realized_classifier;
 
 #[cfg(test)]
