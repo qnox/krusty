@@ -649,6 +649,7 @@ fn the_default_constructor_descriptor_follows_the_primary_pool_range() {
         .as_ref()
         .and_then(|source| source.pool_end)
         .expect("primary method pool range");
-    assert_eq!(primary_end, last_primary_local + 1);
-    assert_eq!(primary_end, writer.cp.utf8(descriptor));
+    // A method's range ends at the last slot it interned; the default stub's header follows it.
+    assert_eq!(primary_end, last_primary_local);
+    assert_eq!(primary_end + 1, writer.cp.utf8(descriptor));
 }
