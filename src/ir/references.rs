@@ -196,9 +196,9 @@ pub struct IrCallableReference {
     pub bound_contexts: u32,
     pub bound_receiver: Option<ExprId>,
     pub function_type: Ty,
-    /// The reference's invocation inputs after applying the selected target's parameter contracts
-    /// to flexible inputs. This lists only the adapter's own parameters, excluding captures.
-    /// Empty when no target-specific refinement was recorded.
+    /// The reference's JVM invocation inputs after applying the selected target's parameter
+    /// contracts to flexible inputs and whole vararg arrays. This lists only the adapter's own
+    /// parameters, excluding captures. Empty when no target-specific refinement was recorded.
     pub adapter_input_types: Box<[Ty]>,
     pub declaration_parameters: Box<[Ty]>,
     pub declaration_result: Ty,

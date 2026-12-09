@@ -8,6 +8,8 @@ use crate::ir::{
     IrCheckedSubstitution, IrExpr, IrFunction,
 };
 
+use crate::types::Ty;
+
 use super::source_calls::{
     ConstructorExpansion, ExternalConstructorRequest, ModuleConstructorRequest,
 };
@@ -136,6 +138,16 @@ impl BodyLowering<'_> {
             value,
             type_argument: classifier.is_some_and(|ty| ty.ty_param_name().is_some()),
         }))
+    }
+
+    /// Whole-array vararg inputs use the selected declaration's specialized array at the JVM
+    /// carrier boundary. The adapter's common invocation type and argument plan stay independent.
+    fn record_reference_adapter_input(input: &mut Ty, target: Ty, whole_vararg: bool) {
+        if whole_vararg && input.non_null().is_reference_array() && target.is_reference_array() {
+            *input = target;
+        } else {
+            crate::ir::IrCallableReference::apply_adapter_target_type(input, target);
+        }
     }
 
     /// Read one parameter of a structural callable-reference adapter at the checker-selected target
@@ -462,9 +474,10 @@ impl BodyLowering<'_> {
                             return Ok(None);
                         };
                         let ty = signature_parameters[parameter as usize];
-                        crate::ir::IrCallableReference::apply_adapter_target_type(
+                        Self::record_reference_adapter_input(
                             &mut adapter_input_types[*source as usize],
                             ty,
+                            vararg_parameter == Some(parameter),
                         );
                         let value = self.adapted_reference_argument_read(
                             own_start + *source,
@@ -510,9 +523,10 @@ impl BodyLowering<'_> {
                             let Some(&source_type) = reference.params.get(source as usize) else {
                                 return Ok(None);
                             };
-                            crate::ir::IrCallableReference::apply_adapter_target_type(
+                            Self::record_reference_adapter_input(
                                 &mut adapter_input_types[source as usize],
                                 element_type,
+                                *whole_array,
                             );
                             elements.push((
                                 self.adapted_reference_argument_read(
@@ -541,9 +555,10 @@ impl BodyLowering<'_> {
                 .enumerate()
                 .map(|(parameter, (&source_type, source))| {
                     let ty = signature_parameters[parameter];
-                    crate::ir::IrCallableReference::apply_adapter_target_type(
+                    Self::record_reference_adapter_input(
                         &mut adapter_input_types[source as usize],
                         ty,
+                        vararg_parameter == Some(parameter as u32),
                     );
                     let value =
                         self.adapted_reference_argument_read(own_start + source, source_type, ty);
