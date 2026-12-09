@@ -722,6 +722,20 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             wasm: None,
             otherwise: &[],
         }),
+        Quirk::NativeFusedFunInterfaceReferenceDiffersFromWrappedValue => Some(Defect {
+            fixed_on: &[KotlincPlatform::Jvm],
+            source: include_str!("kotlinc_defects/nativeFusedFunInterfaceReference.kt"),
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Answer(
+                "fused/stored false, fused/fused true, stored/stored true".to_string(),
+            ),
+            fixed: Outcome::Answer(
+                "fused/stored true, fused/fused true, stored/stored true".to_string(),
+            ),
+            wasm: None,
+            otherwise: &[],
+        }),
         // kotlinc-native's atomicfu transform fails on `size` as the JVM's does, but with the
         // plugin's internal error and no diagnostic, which a Native reference outcome does not
         // record as a rejection; the JVM pins the fixed outcome.

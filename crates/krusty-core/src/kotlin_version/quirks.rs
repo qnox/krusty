@@ -908,6 +908,17 @@ quirks! {
         kind: Defect,
         platforms: [Native],
     }
+    /// kotlinc-native builds a `fun interface` conversion written directly over a bound callable
+    /// reference (`num(u::hashCode)`) as a different kind of object than a conversion of a
+    /// function value read from a variable (`val stored = u::hashCode; num(stored)`), and the two
+    /// are never equal. Two fused conversions are equal, as are two of stored values; the JVM
+    /// treats all of them as wrapping the same reference, so they are equal there.
+    NativeFusedFunInterfaceReferenceDiffersFromWrappedValue {
+        since: None,
+        fixed_in: None,
+        kind: Defect,
+        platforms: [Native],
+    }
     /// kotlinc-wasm runs no atomicfu transform, so an atomic array stays the runtime's class and
     /// its `size` answers the array's length. kotlinc's JVM and Native atomicfu transforms lower
     /// no read of an atomic array but its elements', and reject `size` ("Function invocation is
