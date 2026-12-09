@@ -73,7 +73,7 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
     };
     // Nested alias templates need this inventory: a right-hand side may name a nested classifier
     // inherited from a supertype, which the file scope does not contain.
-    seed_nested_alias_expansions(files, &class_names, &mut file_class_names, &inheritance);
+    seed_nested_alias_expansions(files, &mut file_class_names, &inheritance);
     let ty_of_ref = |r: &TypeRef, classes: &ClassNames, tparams: &TParams, diags: &mut DiagSink| {
         ty_of_ref_with(r, classes, tparams, diags)
     };

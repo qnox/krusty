@@ -1068,7 +1068,7 @@ fn unresolved_alias_seed(
     ))
 }
 
-fn nested_source_aliases(files: &[File], class_names: &ClassNames) -> Vec<Vec<NestedSourceAlias>> {
+fn nested_source_aliases(files: &[File]) -> Vec<Vec<NestedSourceAlias>> {
     files
         .iter()
         .map(|file| {
@@ -1080,9 +1080,9 @@ fn nested_source_aliases(files: &[File], class_names: &ClassNames) -> Vec<Vec<Ne
                 if class.type_aliases.is_empty() {
                     continue;
                 }
-                let owner = class_names
-                    .get(&class.name)
-                    .unwrap_or_else(|| type_name(&class_internal(file, &class.name)));
+                // The owner is the declaration's own identity in its file's package; a simple-name
+                // lookup in the module-wide inventory would take another package's `Host`.
+                let owner = type_name(&class_internal(file, &class.name));
                 for alias in &class.type_aliases {
                     aliases.push(NestedSourceAlias {
                         owner,
@@ -1105,11 +1105,10 @@ fn nested_source_aliases(files: &[File], class_names: &ClassNames) -> Vec<Vec<Ne
 /// same-named top-level class is not installed in its place.
 pub(in crate::resolve) fn seed_nested_alias_expansions(
     files: &[File],
-    class_names: &ClassNames,
     file_class_names: &mut [ClassNames],
     inheritance: &InheritedNestedClassifiers<'_>,
 ) {
-    let nested_aliases = nested_source_aliases(files, class_names);
+    let nested_aliases = nested_source_aliases(files);
     let mut nested_seeded: Vec<Vec<Option<crate::libraries::AliasExpansion>>> = nested_aliases
         .iter()
         .map(|aliases| vec![None; aliases.len()])
