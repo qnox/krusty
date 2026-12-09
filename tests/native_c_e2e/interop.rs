@@ -40,6 +40,10 @@ fun box(): String {
 }
 ";
 
+/// The C implementation of `krusty_fixture_sum`.
+pub(super) const SUM_IMPLEMENTATION: &str =
+    "int krusty_fixture_sum(int left, int right) { return left + right; }\n";
+
 /// The C implementation of `krusty_fixture_pointer`: a null argument answers address 4096 and any
 /// other pointer the address one past it, so the result shows which address crossed.
 const POINTER_IMPLEMENTATION: &str = "\
@@ -48,10 +52,10 @@ void *krusty_fixture_pointer(void *value) {
 }
 ";
 
-struct Scratch(PathBuf);
+pub(super) struct Scratch(pub(super) PathBuf);
 
 impl Scratch {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let path = std::env::temp_dir().join(format!(
             "krusty-native-cinterop-{}-{:?}",
             std::process::id(),
@@ -69,7 +73,7 @@ impl Drop for Scratch {
     }
 }
 
-fn fixture() -> PathBuf {
+pub(super) fn fixture() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/native_cinterop/direct_call.klib")
 }
 
@@ -93,7 +97,7 @@ fn libraries(target: NativeTarget) -> Option<krusty_native::NativeKlibInputs> {
     )
 }
 
-fn c_compiler() -> Option<String> {
+pub(super) fn c_compiler() -> Option<String> {
     if let Ok(compiler) = std::env::var("KRUSTY_RUNTIME_CC") {
         if !compiler.trim().is_empty() {
             return Some(compiler);
@@ -109,7 +113,7 @@ fn c_compiler() -> Option<String> {
     })
 }
 
-fn c_object(compiler: &str, scratch: &Path, implementation: &str) -> Vec<u8> {
+pub(super) fn c_object(compiler: &str, scratch: &Path, implementation: &str) -> Vec<u8> {
     let source = scratch.join("direct_call.c");
     std::fs::write(&source, implementation).expect("write the C implementation");
     let object = scratch.join("direct_call.o");
@@ -215,7 +219,7 @@ fn a_real_interop_klib_publishes_and_calls_its_exact_direct_c_target() {
     let c = c_object(
         &c_compiler().expect("a host C compiler"),
         &scratch.0,
-        "int krusty_fixture_sum(int left, int right) { return left + right; }\n",
+        SUM_IMPLEMENTATION,
     );
     let mut objects = artifacts
         .iter()

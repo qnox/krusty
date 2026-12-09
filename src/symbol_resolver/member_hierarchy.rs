@@ -1405,7 +1405,9 @@ fn inherited_declarations<'a>(
 /// (`Unit`, a function type) has no carrier to publish, and a nullable result is left unrecorded
 /// because the box is what crosses the continuation.
 fn expects_recorded_suspend_result(candidate: &FunctionInfo) -> bool {
-    if candidate.ret.nullable {
+    // A type parameter's nullable use (`E?`) carries its nullability in the callable's type, not in
+    // the return info, so both are read through the one operation that joins them.
+    if candidate.ret.apply(candidate.callable.ret).is_nullable() {
         return false;
     }
     matches!(

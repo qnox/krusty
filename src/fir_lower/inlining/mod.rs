@@ -34,10 +34,25 @@ mod escaping_reified_lambda;
 #[cfg(test)]
 mod escaping_reified_object;
 
+/// Record an inline-depth frame boundary named `callee`, live to the end of the block that
+/// declares it. It is not a value: the JVM debug boundary materializes the slot, the zero
+/// store, and the spelling.
+fn inline_marker(
+    ir: &mut crate::ir::IrFile,
+    callee: String,
+    provenance: IrDebugLocalProvenance,
+) -> ExprId {
+    let declaration = ir.add_expr(IrExpr::InlineFrameMarker);
+    ir.value_names.insert(declaration, callee);
+    ir.set_debug_local_provenance(declaration, provenance);
+    declaration
+}
+
 pub(super) fn splice_inline_property_accessors(
+    index: &crate::fir::ResolvedModuleIndex,
     ir: &mut crate::ir::IrFile,
 ) -> Result<(), super::FirFileLoweringFailure> {
-    property_accessors::splice_inline_property_accessors(ir)
+    property_accessors::splice_inline_property_accessors(index, ir)
 }
 
 pub(super) fn publish_reified_anonymous_accessors(
@@ -1416,18 +1431,12 @@ impl BodyLowering<'_> {
         true
     }
 
-    /// Record an inline-depth frame boundary named `callee`, live to the end of the block that
-    /// declares it. It is not a value: the JVM debug boundary materializes the slot, the zero
-    /// store, and the spelling.
     pub(super) fn inline_marker(
         &mut self,
         callee: String,
         provenance: IrDebugLocalProvenance,
     ) -> ExprId {
-        let declaration = self.ir.add_expr(IrExpr::InlineFrameMarker);
-        self.ir.value_names.insert(declaration, callee);
-        self.ir.set_debug_local_provenance(declaration, provenance);
-        declaration
+        inline_marker(self.ir, callee, provenance)
     }
 
     pub(super) fn splice_inline_lambda(

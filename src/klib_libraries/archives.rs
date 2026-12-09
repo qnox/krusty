@@ -416,6 +416,17 @@ impl<'a> OpenedKlibLibraries<'a> {
                 .ok_or_else(|| KlibLibrariesOpenError::MissingUniqueName {
                     library: library.to_path_buf(),
                 })?;
+                // An interop library serializes no IR at all: a body calls its C functions by the
+                // signatures its metadata declares them under.
+                let body_library = if record.native_interop_library {
+                    body_library.declaring_metadata_functions(
+                        inventory
+                            .direct_c_function_signatures(&record.module)
+                            .cloned(),
+                    )
+                } else {
+                    body_library
+                };
                 body_libraries.push(body_library);
                 let inline_library = KlibBodyLibrary::from_manifest(
                     &manifest,
