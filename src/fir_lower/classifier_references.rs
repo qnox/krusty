@@ -97,9 +97,10 @@ impl BodyLowering<'_> {
                 .iter()
                 .enumerate()
                 .map(|(parameter, ty)| {
-                    IrCallableReference::apply_adapter_target_type(
+                    IrCallableReference::apply_vararg_adapter_target_type(
                         &mut adapter_input_types[parameter],
                         ty.get(),
+                        vararg_parameter == Some(parameter as u32),
                     );
                     let value = self.ir.add_expr(IrExpr::GetValue(parameter as u32));
                     super::checked_arguments::reference_argument(
