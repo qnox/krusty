@@ -46,7 +46,7 @@ mod tests;
 
 /// The default of each of `members`, parallel to it. An element without an evaluated default of
 /// its declared type has none.
-fn dependency_annotation_defaults(
+pub(crate) fn dependency_annotation_defaults(
     libraries: &dyn SymbolSource,
     classifier: &LibraryType,
     members: &[(String, Ty)],

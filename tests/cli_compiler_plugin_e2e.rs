@@ -609,6 +609,14 @@ fn the_compose_pass_rejects_what_it_does_not_cover() {
         42,
     );
     assert_compose_rejects(
+        "compose-open-member",
+        "open class Holder {\n@Composable open fun Render() {}\n}\n",
+        &[],
+        "1:1: error: krusty's Compose compiler plugin does not support the composable member or \
+         local function `Render` yet",
+        1,
+    );
+    assert_compose_rejects(
         "compose-function-type-with-result",
         "fun keep(content: @Composable () -> Int) {}\n",
         &[],
@@ -1705,6 +1713,66 @@ fn a_composable_calling_a_library_composable_with_an_applier_takes_it() {
     }
 }
 
+/// An inline library composable whose omitted parameter has a nested class's type (`Column`'s
+/// `Arrangement.Vertical`): kotlinc maps the callee's own signature to emit the inline call, so the
+/// caller's `InnerClasses` lists that nested class though no call instruction names it. Pinned
+/// with and without `sourceInformation`.
+#[test]
+fn an_inline_library_composable_maps_the_nested_classes_of_its_signature() {
+    let compose = reference_plugin_jar("compose-compiler-plugin.jar");
+    let mut classpath =
+        krusty::toolchain::compose_runtime_jars().expect("the Compose runtime is provisioned");
+    classpath.push(common::stdlib_jar());
+    let partial = PluginDiagnostic::PartialSubstitution {
+        plugin_id: krusty::plugins::cli::COMPOSE_PLUGIN_ID.to_string(),
+    }
+    .message();
+    for (name, options) in [
+        ("plain", Vec::new()),
+        (
+            "source-information",
+            vec![
+                "-P".to_string(),
+                "plugin:androidx.compose.compiler.plugins.kotlin:sourceInformation=true"
+                    .to_string(),
+            ],
+        ),
+    ] {
+        let mut switches = vec![format!("-Xplugin={}", compose.display())];
+        switches.extend(options);
+        let producer = Probe::new(
+            &format!("compose-nested-signature-{name}-lib"),
+            "package lib\nimport androidx.compose.runtime.Composable\n\
+             class Arr {\ninterface Vertical\nobject Top : Vertical\n\
+             companion object {\nval top: Vertical = Top\n}\n}\n\
+             fun place(vertical: Arr.Vertical) {}\n\
+             @Composable inline fun Host(vertical: Arr.Vertical = Arr.top, \
+             content: @Composable () -> Unit) {\nplace(vertical)\ncontent()\n}\n",
+        );
+        let mut library_classpath = classpath.clone();
+        producer.kotlinc_classes(&library_classpath, &switches);
+        library_classpath.push(producer.dir.join("kotlinc"));
+        let probe = Probe::new(
+            &format!("compose-nested-signature-{name}-caller"),
+            "package probe\nimport androidx.compose.runtime.Composable\nimport lib.Host\n\
+             @Composable fun Leaf(x: Int) {}\n\
+             @Composable fun Screen() {\nHost { Leaf(1) }\n}\n",
+        );
+        let reference = probe.kotlinc_classes(&library_classpath, &switches);
+        let compiled = probe.krusty(&library_classpath, &switches);
+        assert_eq!(compiled.stderr, format!("info: {partial}\n"), "{name}");
+        assert_eq!(compiled.code, Some(0), "{name}");
+        assert_eq!(compiled.classes, reference, "{name}");
+        for class in &reference {
+            assert_eq!(
+                std::fs::read(probe.dir.join("krusty").join(class)).expect("krusty's class"),
+                std::fs::read(probe.dir.join("kotlinc").join(class)).expect("kotlinc's class"),
+                "{name}: {class} differs from kotlinc's"
+            );
+        }
+    }
+}
+
 /// An inline library composable whose omitted parameter defaults to a lambda: kotlinc splices the
 /// default lambda's body where the callee's body would call it, with the other omitted defaults
 /// stored by the body. Pinned with and without `sourceInformation`.
@@ -1985,6 +2053,17 @@ fn assert_compose_rejects(
     error: &str,
     width: usize,
 ) {
+    assert_compose_rejects_all(name, declarations, others, &[(error, width)]);
+}
+
+/// [`assert_compose_rejects`] for a source the plugin declines in several places: the complete
+/// diagnostics, in order.
+fn assert_compose_rejects_all(
+    name: &str,
+    declarations: &str,
+    others: &[(&str, &str)],
+    errors: &[(&str, usize)],
+) {
     let compose = reference_plugin_jar("compose-compiler-plugin.jar");
     let source =
         format!("package probe\nimport androidx.compose.runtime.Composable\n{declarations}");
@@ -2003,16 +2082,42 @@ fn assert_compose_rejects(
         plugin_id: krusty::plugins::cli::COMPOSE_PLUGIN_ID.to_string(),
     }
     .message();
-    assert_eq!(
-        compiled.stderr,
-        format!(
-            "info: {partial}\n{}:{error}; compile this module with kotlinc\n{}\n",
-            probe.shown(),
-            refusal_excerpt(&source, error, width)
-        )
-    );
+    let reported: String = errors
+        .iter()
+        .map(|&(error, width)| {
+            format!(
+                "{}:{error}; compile this module with kotlinc\n{}\n",
+                probe.shown(),
+                refusal_excerpt(&source, error, width)
+            )
+        })
+        .collect();
+    assert_eq!(compiled.stderr, format!("info: {partial}\n{reported}"));
     assert_eq!(compiled.code, Some(3));
     assert_eq!(compiled.classes, Vec::<String>::new());
+}
+
+/// An `if` branch that holds another branch needs groups of its own, which the pass does not place
+/// yet, so every composable call in the statement is declined and none is left untransformed.
+#[test]
+fn a_composable_call_in_a_nested_branch_is_declined() {
+    assert_compose_rejects_all(
+        "compose-nested-branch",
+        "@Composable fun Leaf() {}\n@Composable fun Screen(a: Boolean, b: Boolean) {\nif (a) {\nLeaf()\n} else if (b) {\nLeaf()\n}\n}\n",
+        &[],
+        &[
+            (
+                "6:1: error: krusty's Compose compiler plugin does not support a composable call \
+                 outside the statements of a composable body yet",
+                6,
+            ),
+            (
+                "8:1: error: krusty's Compose compiler plugin does not support a composable call \
+                 outside the statements of a composable body yet",
+                6,
+            ),
+        ],
+    );
 }
 
 #[path = "cli_compiler_plugin_e2e/atomic_visibility.rs"]

@@ -87,7 +87,7 @@ pub use type_parameter_identity::{
     call_site_type_variable, constructor_type_parameter, generated_function_type_parameter,
     hidden_captured_type_parameter, is_nested_result_type_variable, metadata_type_parameter,
     nested_result_type_variable, postponed_call_type_variable, postponed_variable_origin,
-    ty_declared_at_call, ty_mentions_call_variable, CallSiteIdentity,
+    ty_declared_at_call, ty_mentions_call_variable, ty_names_call_formal, CallSiteIdentity,
 };
 
 pub use crate::assertions::{AssertionCompilation, AssertionMode};
@@ -290,6 +290,30 @@ impl FnSig {
             suspend: self.suspend,
             annotations,
         })))
+    }
+
+    /// The parameters a lambda arrow declares: no context receivers, no receiver.
+    pub fn value_arity(&self) -> usize {
+        self.params.len()
+            - self.context_count.min(self.params.len())
+            - usize::from(self.has_receiver)
+    }
+
+    /// The context receiver types, the receiver, and the value parameters.
+    pub fn split(&self) -> (Vec<Ty>, Option<Ty>, Vec<Ty>) {
+        let contexts = self.context_count.min(self.params.len());
+        let value_start = if self.has_receiver {
+            (contexts + 1).min(self.params.len())
+        } else {
+            contexts
+        };
+        (
+            self.params[..contexts].to_vec(),
+            self.has_receiver
+                .then(|| self.params.get(contexts).copied())
+                .flatten(),
+            self.params[value_start..].to_vec(),
+        )
     }
 
     /// The annotations applying to the parameter at `index`.
@@ -1528,8 +1552,9 @@ impl Ty {
                 .map(|part| render(*part))
                 .collect::<Vec<_>>()
                 .join(" & "),
-            TyKind::Captured(id, bounds) => {
-                format!("CapturedType({})#{}", render(bounds.projection), id.0)
+            // kotlinc words a capture by its projection alone; the identity stays in `name`.
+            TyKind::Captured(_, bounds) => {
+                format!("CapturedType({})", render(bounds.projection))
             }
             // A call's variable is never published; a diagnostic about one is worded by the formal
             // it stands for.

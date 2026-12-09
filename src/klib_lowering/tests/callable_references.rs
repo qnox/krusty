@@ -84,7 +84,11 @@ fn assert_reference(ir: &IrFile, target: ExternalCallableId) {
     assert_eq!(adapter.ret, Ty::Int);
     assert_eq!(ir.lambda_own_params_from[&reference.adapter], 0);
     assert_eq!(
-        ir.fn_params[&reference.adapter].identities,
+        ir.facts(reference.adapter)
+            .params
+            .as_ref()
+            .unwrap()
+            .identities,
         vec![crate::ir::IrParameterIdentity::generated(
             crate::ir::IrGeneratedParameterRole::ReferenceInvokeValue { ordinal: 0 },
             None,

@@ -209,6 +209,8 @@ void kt_gc_collect(void);
 void Kotlin_native_internal_GC_collect(void *receiver);
 /* The Native standard library's `getTimeNanos`, by the symbol its `@GCUnsafeCall` names. */
 kt_long Kotlin_system_getSteadyTimeNanos(void);
+/* `GCInfoBuilder.fill`: hands the last collection's statistics to the builder's exported setters. */
+void Kotlin_Internal_GC_GCInfoBuilder_Fill(void *builder, int32_t id);
 
 /* Register a global slot that may hold a reference, so it is treated as a root. Static storage
    is not scanned — a freestanding program has no portable way to find its own data section. The
@@ -362,8 +364,7 @@ void kt_index_out_of_bounds(kt_int index, kt_int size);
 /* `Enum.toString()`: the constant's name, read from the storage `kotlin.Enum` contributes. */
 KRef kt_enum_to_string(KRef self);
 
-/* The `kotlin.Enum` marker every enum class descriptor has as its `super`, whether an object is one
-   of an enum's constants (or an entry body of one), and `Enum.compareTo` over two of them. */
+/* The `kotlin.Enum` marker every enum class descriptor has as its `super`. */
 extern const KType kt_type_enum;
 
 /* An exhaustive `when` none of whose branches matched after all: Kotlin's
@@ -1186,6 +1187,12 @@ extern const KType kt_type_result_failure;
 KRef kt_result_failure_new(KRef exception);
 KRef kt_result_failure_exception(KRef failure);
 KRef kt_check_result_is_failure(KRef expected, KRef message, KRef result);
+/* An address held as an object, with its platform pointer class as the descriptor. */
+extern const KType kt_type_native_ptr;
+extern const KType kt_type_c_pointer;
+KRef kt_address_box(kt_long address, const KType *type);
+kt_long kt_address_unbox(KRef box, const KType *type);
+
 /* A `Result` held where its class is not known statically, and the value back out of one. */
 extern const KType kt_type_result;
 KRef kt_result_box(KRef value);
@@ -1229,9 +1236,10 @@ extern KRef kt_pending;
 
 /* The same slot through a call, for the runtime's own use. */
 KRef kt_pending_exception(void);
-void kt_wrap_class_initialization_failure(void);
+void kt_wrap_initialization_failure(void);
+void kt_wrap_legacy_file_initialization_failure(void);
 void kt_throw_legacy_initializer_failure(kt_boolean first_attempt);
-void kt_throw_failed_class_initialization(KRef message);
+void kt_throw_failed_initialization(KRef message);
 
 /* A clause took it; nothing is in flight any more. */
 void kt_clear_pending(void);
@@ -1264,6 +1272,7 @@ void kt_assert_false(kt_boolean actual, KRef message);
    same answer as a comparison through the reference's own type. */
 kt_boolean kt_reference_equals(KRef self, KRef other);
 kt_int kt_reference_hash_code(KRef self);
+kt_int kt_reference_declaration_hash_code(KRef self);
 
 /* `x::class` and `String::class`: a `kotlin.reflect.KClass` over one type descriptor.
    Two objects are EQUAL when they describe the same type, which is what Kotlin promises and what
@@ -1286,11 +1295,17 @@ KRef kt_class_qualified_name(KRef self);
 kt_boolean kt_class_is_instance(KRef self, KRef value);
 
 /* `typeOf<T>()`: a `kotlin.reflect.KType`. Each is a static object the generator emits whole
-   (see `krusty_rt.c` for its layout) wearing `kt_type_ktype_impl`, which names the `KType` marker
+   (see `krusty_type_reflection.c` for its layout) wearing `kt_type_ktype_impl`, which names the `KType` marker
    among its interfaces. Equality is structural, and `toString` prints what Kotlin/Native's
    `KTypeImpl` does. `classifier` answers the class literal of the type's class. */
 extern const KType kt_type_ktype;
 extern const KType kt_type_ktype_impl;
+extern const KType kt_type_kclassifier;
+extern const KType kt_type_ktype_parameter;
+extern const KType kt_type_ktype_parameter_impl;
+KRef kt_ktype_parameter_name(KRef self);
+KRef kt_ktype_parameter_upper_bounds(KRef self);
+kt_boolean kt_ktype_parameter_is_reified(KRef self);
 KRef kt_ktype_classifier(KRef self);
 kt_boolean kt_ktype_is_marked_nullable(KRef self);
 

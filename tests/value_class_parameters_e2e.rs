@@ -91,6 +91,96 @@ fn value_class_parameter_shapes_match_kotlinc() {
 }
 
 #[test]
+fn value_class_properties_report_instance_storage_and_delegates() {
+    let source = r#"@JvmInline
+value class V(val carrier: Int) {
+    companion {
+        val storage = 1
+        val deferred by lazy { 2 }
+    }
+    companion object {
+        val storage = 1
+        val deferred by lazy { 2 }
+    }
+
+    val stored = 1
+    val computed get() = 2
+    private var custom: Int = 0
+        get() = field
+        set(value) { field = value }
+    val delegated by lazy { 3 }
+    lateinit var initializedLater: String
+    val String.extension get() = length
+    @Suppress("PROPERTY_WITH_BACKING_FIELD_INSIDE_VALUE_CLASS")
+    val suppressed = 1
+}
+"#;
+    let legacy = environment_release() < KotlinVersion::V2_5_0;
+    let feature = if legacy {
+        "CompanionBlocksAndExtensions"
+    } else {
+        "CompanionBlocks"
+    };
+    let source = format!("// LANGUAGE: +{feature}\n{source}");
+    let mut errors = Vec::new();
+    if legacy {
+        errors.extend([
+            "5:9: value class cannot have properties with backing fields.",
+            "6:25: value class cannot have delegated properties.",
+        ]);
+    }
+    errors.extend([
+        "13:5: value class cannot have properties with backing fields.",
+        "15:13: value class cannot have properties with backing fields.",
+        "18:22: value class cannot have delegated properties.",
+        "19:14: value class cannot have properties with backing fields.",
+    ]);
+    let args = ["-Xcompanion-blocks-and-extensions".to_string()];
+    let result = common::compiler_diagnostics_with_reference_args(
+        &[("ValueClasses.kt", &source)],
+        &[common::stdlib_jar()],
+        &args,
+    );
+    let kotlin = common::compiler_errors(&result.reference_stderr);
+    let krusty = common::compiler_errors(&result.krusty_stderr);
+    assert_eq!(krusty, kotlin, "{}", result.krusty_stderr);
+    let located: Vec<_> = kotlin
+        .iter()
+        .map(|report| format!("{}:{}: {}", report.line, report.column, report.message))
+        .collect();
+    assert_eq!(located, errors);
+}
+
+#[test]
+fn full_value_classes_check_property_storage_on_every_target() {
+    let source = r#"// LANGUAGE: +FullValueClasses
+value class V(val carrier: Int) {
+    val stored = 1
+    val computed get() = 2
+    val delegated by lazy { 3 }
+}
+"#;
+    let expected = vec![
+        "3:5: error: value class cannot have properties with backing fields.",
+        "5:22: error: value class cannot have delegated properties.",
+    ];
+    for target in [
+        CompilationTarget::Jvm,
+        CompilationTarget::Native,
+        CompilationTarget::WasmJs,
+        CompilationTarget::WasmWasi,
+    ] {
+        let diagnostics = common::front_end_diagnostics_located_for(
+            target,
+            source,
+            &[common::stdlib_jar()],
+            None,
+        );
+        assert_eq!(diagnostics, expected, "{target:?}");
+    }
+}
+
+#[test]
 fn unresolved_value_class_parameter_keeps_the_unresolved_diagnostic() {
     assert_matches_kotlinc(
         "@JvmInline\nvalue class Box(val item: Missing)\nfun use(box: Box) = box.item\n",

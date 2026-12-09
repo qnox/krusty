@@ -539,8 +539,9 @@ fn realize_expressions(
         );
         let member_realization = callable.member_realization;
         let semantic_role = callable.semantic_role;
+        publish_continuation_parameter_type(ir, expression, &callable);
         let descriptor = if callable.descriptor.is_empty() {
-            krusty::jvm::names::method_descriptor(&callable.physical_params, callable.physical_ret)
+            logical_descriptor(&callable)
         } else {
             callable.descriptor.clone()
         };
@@ -2140,6 +2141,46 @@ fn is_java_class_property(owner: &krusty::types::TypeName, name: &str, descripto
     *owner == krusty::types::type_name("kotlin/jvm/JvmClassMappingKt")
         && name == "getJavaClass"
         && descriptor == "(Lkotlin/reflect/KClass;)Ljava/lang/Class;"
+}
+
+/// Publish the type the selected declaration gives its physical continuation parameter, which the
+/// CPS lowering reads instead of assuming the standard one.
+fn publish_continuation_parameter_type(
+    ir: &mut IrFile,
+    expression: krusty::ir::ExprId,
+    callable: &krusty::backend::BackendCallableFact,
+) {
+    let Some(plan) = callable.physical_parameter_plan.as_deref() else {
+        return;
+    };
+    let continuation = plan
+        .iter()
+        .position(|slot| {
+            *slot == krusty::libraries::physical_parameter_plan::PhysicalParameterSlot::Continuation
+        })
+        .and_then(|position| callable.physical_params.get(position));
+    if let Some(&parameter) = continuation {
+        ir.continuation_parameter_types
+            .insert(expression, parameter);
+    }
+}
+
+/// The logical descriptor of a callable the provider declared without one: its physical parameters
+/// less the continuation slot, which the CPS lowering appends as the backend-owned ABI slot.
+fn logical_descriptor(callable: &krusty::backend::BackendCallableFact) -> String {
+    let parameters = match callable.physical_parameter_plan.as_deref() {
+        Some(plan) => callable
+            .physical_params
+            .iter()
+            .zip(plan)
+            .filter(|(_, slot)| {
+                **slot != krusty::libraries::physical_parameter_plan::PhysicalParameterSlot::Continuation
+            })
+            .map(|(parameter, _)| *parameter)
+            .collect::<Vec<_>>(),
+        None => callable.physical_params.to_vec(),
+    };
+    krusty::jvm::names::method_descriptor(&parameters, callable.physical_ret)
 }
 
 #[cfg(test)]

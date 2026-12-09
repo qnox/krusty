@@ -39,6 +39,28 @@ pub(crate) fn function_input_types(
     }
 }
 
+/// The inputs a lambda argument takes for `sig`, partially substituted: see [`super::function_shape`].
+pub(crate) fn lambda_input_types(source: &dyn SymbolSource, sig: Ty, binds: &GSigBinds) -> Vec<Ty> {
+    super::function_shape(source, sig)
+        .and_then(Ty::fun_params)
+        .map(|params| {
+            params
+                .iter()
+                .map(|parameter| {
+                    instantiate_slot(
+                        source,
+                        None,
+                        *parameter,
+                        binds,
+                        TypePosition::Out,
+                        UnboundSpecialization::Preserve,
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// Whether an argument fits a parameter in erased Kotlin terms.
 pub(crate) fn arg_fits(parameter: &Ty, argument: &Ty) -> bool {
     parameter == argument

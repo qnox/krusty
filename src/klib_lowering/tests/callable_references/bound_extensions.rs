@@ -308,7 +308,11 @@ fn assert_bound_reference(ir: &IrFile, expected: ExternalCallableId) {
     assert_eq!(adapter.ret, Ty::String);
     assert_eq!(ir.lambda_own_params_from[&reference.adapter], 1);
     assert_eq!(
-        ir.fn_params[&reference.adapter].identities,
+        ir.facts(reference.adapter)
+            .params
+            .as_ref()
+            .unwrap()
+            .identities,
         vec![
             crate::ir::IrParameterIdentity::generated(
                 crate::ir::IrGeneratedParameterRole::ReferenceBoundReceiver,
@@ -320,7 +324,11 @@ fn assert_bound_reference(ir: &IrFile, expected: ExternalCallableId) {
             ),
         ]
     );
-    assert!(ir.fn_params[&reference.adapter]
+    assert!(ir
+        .facts(reference.adapter)
+        .params
+        .as_ref()
+        .unwrap()
         .captured_receivers
         .is_empty());
     let body = adapter.body.unwrap();

@@ -89,9 +89,9 @@ impl Parser<'_> {
             let function = self.parse_fun(&mods);
             return self.finish_stmt(Stmt::LocalFun(function), start);
         }
-        // Statement annotations have no codegen representation, but `@Suppress` and opt-in
-        // acceptance are scoped frontend policies. Retain what they read on the transient statement.
-        if self.at(TokenKind::At) {
+        // Local classifier annotations belong to the declaration. Other statement annotations
+        // supply lexical policies such as `@Suppress`.
+        if self.at(TokenKind::At) && !self.looks_like_local_type_decl() {
             let mut annotations = Vec::new();
             while self.at(TokenKind::At) {
                 let (annotation, arguments) = self.parse_annotation();
@@ -205,7 +205,7 @@ impl Parser<'_> {
                 self.finish_stmt(Stmt::LocalFun(function), start)
             }
             TokenKind::Ident if self.keyword_text("typealias") => {
-                let alias = self.parse_type_alias_syntax();
+                let alias = self.parse_type_alias_syntax(Visibility::Public);
                 self.finish_stmt(Stmt::LocalTypeAlias(alias), start)
             }
             // Local class declaration inside a function body (`class`/`data class`/`enum class`/

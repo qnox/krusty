@@ -1,0 +1,172 @@
+//! The declaration facts every common-IR function carries (`docs/PHASE_FACTS.md`, rule 3).
+//!
+//! They live in one value per function, in a column parallel to [`IrFile::functions`], so a pass
+//! that copies a function copies its whole set of facts instead of naming a table for each. A
+//! column rather than a field of [`IrFunction`](super::IrFunction) keeps every site that builds a
+//! function unchanged (`docs/PHASE_FACTS.md`, step 5). A function without a fact has none.
+
+use super::{ExprId, FnParamInfo, FunId, IrFile};
+use crate::contracts::ResolvedContract;
+use crate::spelling::DeclaredSpellings;
+
+#[derive(Clone, Debug, Default)]
+pub struct FunctionFacts {
+    /// Source parameter names and, when present, default-value expressions.
+    pub params: Option<FnParamInfo>,
+    /// How SOURCE spelled a member's declared types — see [`crate::spelling`].
+    ///
+    /// Class `@Metadata` is built from the IR alone (no AST, no `FrontendSymbols`), so a declared
+    /// type's `typealias` spelling reaches it the same way a parameter's declared `?` does, filled
+    /// at lowering where the AST member is still in hand. Only members that actually spell an alias
+    /// have one.
+    pub declared_spellings: Option<DeclaredSpellings>,
+    /// Exact source declaration name of a checked function realization. Common lowering publishes
+    /// it while the stable declaration identity is live; a backend may then replace
+    /// [`IrFunction::name`](super::IrFunction::name) with a physical spelling such as JVM
+    /// `@JvmName` or a value-class mangle. Metadata, reflection, and receiver-name projection
+    /// consume this semantic name and never recover it from the realized function spelling.
+    pub source_name: Option<String>,
+    /// The declared `@CheckReturnValue`-style status of the function's result.
+    pub return_value_status: Option<crate::types::ReturnValueStatus>,
+    /// Whether the function's debug representation retains receiver/parameter bindings even when
+    /// the body deliberately has no executable source line. Generated declarations use this
+    /// explicit source/debug contract instead of inventing a line merely to retain their binding
+    /// names.
+    pub debug_locals: bool,
+    /// The SOURCE BYTE OFFSET of the declaration a class member realizes (a property's accessors
+    /// carry the property's offset). kotlinc emits class members in DECLARATION order,
+    /// interleaving property accessors among functions; lowering groups them by kind, so the JVM
+    /// emitter re-sorts its emission (only) by this key. A method without one (a data-class
+    /// synthetic, an appended lambda impl, an access bridge) keeps its position after the
+    /// declared members. Resolution-facing indexes never see the sorted order.
+    pub source_order: Option<u32>,
+    /// The span of a member function's signature, starting at its `fun` keyword, which a plugin
+    /// locates the declaration by. A package function's is on its [`IrPackageFunction`](super::IrPackageFunction).
+    pub signature_span: Option<crate::diag::Span>,
+    /// The position this `suspend` function's continuation class takes in the generated-class
+    /// sequence its enclosing scope numbers, 1-based in declaration order.
+    ///
+    /// That sequence is shared with the anonymous objects those bodies declare, and the pass that
+    /// names them is the only one that can say which positions it left free. This is that answer,
+    /// carried as provenance; the JVM backend is where it becomes a class name. A suspend function
+    /// without one has no source declaration behind it.
+    pub continuation_ordinal: Option<u32>,
+    /// The declared `contract { … }` of a member function, a Kotlin declaration fact the class's
+    /// metadata records. A package function carries its own on [`IrPackageFunction`](super::IrPackageFunction).
+    pub contract: Option<ResolvedContract>,
+}
+
+impl FunctionFacts {
+    /// Take over every fact `source` states, keeping this function's own for those it does not.
+    /// A function copied from another carries the copy's declaration facts.
+    pub(crate) fn inherit_from(&mut self, source: &FunctionFacts) {
+        macro_rules! inherit {
+            ($($field:ident),*) => {
+                $(if let Some(value) = &source.$field {
+                    self.$field = Some(value.clone());
+                })*
+            };
+        }
+        inherit!(
+            params,
+            declared_spellings,
+            source_name,
+            return_value_status,
+            source_order,
+            signature_span,
+            continuation_ordinal,
+            contract
+        );
+        self.debug_locals |= source.debug_locals;
+    }
+}
+
+/// The facts of every function, by [`FunId`].
+#[derive(Clone, Debug, Default)]
+pub struct FunctionFactColumn {
+    functions: Vec<FunctionFacts>,
+    /// What a function without a recorded fact reads as.
+    none: FunctionFacts,
+}
+
+impl FunctionFactColumn {
+    pub fn get(&self, function: FunId) -> &FunctionFacts {
+        self.functions.get(function as usize).unwrap_or(&self.none)
+    }
+
+    pub fn get_mut(&mut self, function: FunId) -> &mut FunctionFacts {
+        let index = function as usize;
+        if self.functions.len() <= index {
+            self.functions
+                .resize_with(index + 1, FunctionFacts::default);
+        }
+        &mut self.functions[index]
+    }
+
+    /// The default-value expressions registered for `function`'s parameters.
+    pub fn param_defaults(&self, function: FunId) -> Option<&Vec<Option<ExprId>>> {
+        self.get(function).params.as_ref()?.defaults.as_ref()
+    }
+
+    /// Whether no function has a recorded fact.
+    pub fn is_empty(&self) -> bool {
+        self.functions.is_empty()
+    }
+
+    /// Every function with its facts, in declaration order.
+    pub fn iter(&self) -> impl Iterator<Item = (FunId, &FunctionFacts)> {
+        self.functions
+            .iter()
+            .enumerate()
+            .map(|(function, facts)| (function as FunId, facts))
+    }
+
+    /// Every function's facts, to change them.
+    pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut FunctionFacts> {
+        self.functions.iter_mut()
+    }
+
+    /// Drop the facts of every function from `first` on.
+    pub fn truncate(&mut self, first: FunId) {
+        self.functions.truncate(first as usize);
+    }
+}
+
+impl IrFile {
+    /// Give `target` the facts `source` states.
+    pub(crate) fn inherit_function_facts(&mut self, source: FunId, target: FunId) {
+        let facts = self.function_facts.get(source).clone();
+        self.function_facts.get_mut(target).inherit_from(&facts);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_function_without_a_fact_reads_as_none_and_a_copy_keeps_its_own() {
+        let mut column = FunctionFactColumn::default();
+        assert!(column.get(7).source_name.is_none());
+        column.get_mut(2).source_name = Some("declared".to_string());
+        column.get_mut(2).source_order = Some(40);
+        column.get_mut(2).debug_locals = true;
+        column.get_mut(5).source_name = Some("own".to_string());
+        let source = column.get(2).clone();
+        column.get_mut(5).inherit_from(&source);
+        let copy = column.get(5);
+        assert_eq!(copy.source_name.as_deref(), Some("declared"));
+        assert_eq!(copy.source_order, Some(40));
+        assert!(copy.debug_locals);
+        let mut kept = FunctionFacts {
+            contract: None,
+            source_name: Some("own".to_string()),
+            ..FunctionFacts::default()
+        };
+        kept.inherit_from(&FunctionFacts::default());
+        assert_eq!(kept.source_name.as_deref(), Some("own"));
+        column.truncate(3);
+        assert!(column.get(5).source_name.is_none());
+        assert_eq!(column.get(2).source_name.as_deref(), Some("declared"));
+    }
+}

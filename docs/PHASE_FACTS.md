@@ -95,7 +95,10 @@ Step 5 uses the same column shape, here parallel to `IrFile::functions`. `fn_dec
 whole value, so the copy sites (the implementation copy in `ir/clone.rs`, the specialized-copy
 pass in metadata handoff, the suspend-impl split) no longer list the tables. A column keyed by
 `FunId` rather than a field of `IrFunction` keeps each function's facts in one value without
-editing every site that builds an `IrFunction`. The later `fn_*` families join it the same way.
+editing every site that builds an `IrFunction`. The `fn_*` families join it the same way: `fn_params`, `fn_declared_spellings`, `fn_source_names`,
+`fn_return_value_statuses`, `fn_debug_locals`, `fn_source_order`, `fn_continuation_ordinal` and
+`fn_contracts` are one `FunctionFacts` per function (`src/ir/function_facts.rs`), and a function copy
+takes what its source states through `IrFile::inherit_function_facts`.
 The declared parameter facts (`fn_param_declared_nullable`, `fn_param_annotations`,
 `fn_param_no_infer`, `fn_varargs`, `fn_context_counts`) are one `IrDeclaredParameters` per function
 (`src/ir/declared_parameters.rs`). A pass that reshapes a function's parameters (the inline capture

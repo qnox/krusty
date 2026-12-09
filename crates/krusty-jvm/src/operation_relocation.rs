@@ -49,6 +49,7 @@ pub(super) fn clone_below_representation_wrapper(ir: &mut IrFile, source: ExprId
     move_fact!(call_declared_ret);
     move_fact!(call_declared_params);
     move_fact!(physical_call_parameters);
+    move_fact!(continuation_parameter_types);
     move_fact!(module_member_accesses);
     move_fact!(jvm_protected_dependency_calls);
     move_fact!(static_extension_receivers);

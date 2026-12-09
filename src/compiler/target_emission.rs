@@ -41,6 +41,26 @@ pub(super) struct CheckedModule {
     files: Vec<RetainedSourceFile>,
 }
 
+impl CheckedModule {
+    /// Let `transform` rewrite the IR of every file of this module, once, before any is lowered.
+    pub(super) fn transform(
+        &mut self,
+        transform: &mut dyn super::CheckedModuleTransform,
+        diags: &mut DiagSink,
+    ) {
+        let mut files = self
+            .files
+            .iter_mut()
+            .map(|file| super::ModuleFile {
+                source: file.source,
+                ir: &mut file.ir,
+                callables: &mut file.callables,
+            })
+            .collect::<Vec<_>>();
+        transform.transform(&mut files, diags);
+    }
+}
+
 /// The checked files of one module, in source order, as Pass 2 hands them off.
 #[derive(Default)]
 pub(super) struct RetainedFiles(Vec<RetainedSourceFile>);
@@ -81,8 +101,66 @@ impl RetainedFiles {
     }
 }
 
-/// Emit the dependency support every file of `modules` needs, once for the whole program, then
-/// each file in module and source order, handing the artifacts to `artifacts`.
+/// Order source units for a backend that needs a superclass's physical layout when it emits a
+/// subclass. Use the actualized IR identities, which are also the identities in the layouts.
+fn superclass_order(files: Vec<RetainedSourceFile>) -> Vec<RetainedSourceFile> {
+    use crate::fx_hash::{HashMap, HashSet};
+    use std::collections::BTreeSet;
+
+    let owners: HashMap<_, _> = files
+        .iter()
+        .enumerate()
+        .flat_map(|(file, unit)| {
+            unit.ir
+                .classes
+                .iter()
+                .map(move |class| (class.fq_name, file))
+        })
+        .collect();
+    let mut parent_count = vec![0; files.len()];
+    let mut dependents = vec![Vec::new(); files.len()];
+    for (file, unit) in files.iter().enumerate() {
+        let parents: HashSet<_> = unit
+            .ir
+            .classes
+            .iter()
+            .filter_map(|class| owners.get(&class.superclass).copied())
+            .filter(|&parent| parent != file)
+            .collect();
+        parent_count[file] = parents.len();
+        for parent in parents {
+            dependents[parent].push(file);
+        }
+    }
+
+    let mut ready: BTreeSet<_> = (0..files.len())
+        .filter(|&file| parent_count[file] == 0)
+        .collect();
+    let mut order = Vec::with_capacity(files.len());
+    while let Some(file) = ready.pop_first() {
+        order.push(file);
+        for &dependent in &dependents[file] {
+            parent_count[dependent] -= 1;
+            if parent_count[dependent] == 0 {
+                ready.insert(dependent);
+            }
+        }
+    }
+    // A module may have a cycle between files even though its classifier hierarchy is acyclic.
+    // Preserve the emission path's existing layout diagnostics for layouts that cannot be ordered
+    // at file granularity.
+    if order.len() != files.len() || order.iter().copied().eq(0..files.len()) {
+        return files;
+    }
+    let mut files: Vec<_> = files.into_iter().map(Some).collect();
+    order
+        .into_iter()
+        .map(|file| files[file].take().unwrap())
+        .collect()
+}
+
+/// Emit the dependency support every file of `modules` needs, once for the whole program. Then
+/// emit the source files in module order, with superclass layouts available to their subclasses.
 pub(super) fn emit_program<B: Backend>(
     modules: Vec<CheckedModule>,
     target: &mut TargetEmission<'_, B>,
@@ -99,6 +177,11 @@ pub(super) fn emit_program<B: Backend>(
     };
     let mut checked = Vec::new();
     for (state, files) in states.iter().zip(files) {
+        let files = if backend.numbers_slots() {
+            superclass_order(files)
+        } else {
+            files
+        };
         for retained in files {
             let mut file = CheckedIrFile {
                 ir: retained.ir,

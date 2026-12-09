@@ -256,6 +256,24 @@ fn synthesize_components_and_copy(
     };
     let owner = ir.classes[class as usize].fq_name_id();
     ir.record_data_class_member(owner, IrDataClassMemberRole::Copy, copy);
+    // Constructor parameters and copy parameters use the same checked backing fields. A
+    // constructor can have synthetic leading arguments that have no corresponding copy slot.
+    let constructor = &ir.classes[class as usize];
+    if !constructor.ctor_param_annotations.is_empty() {
+        let annotations = fields
+            .iter()
+            .map(|field| {
+                constructor
+                    .ctor_args
+                    .iter()
+                    .position(|argument| argument.field_index == Some(field.index))
+                    .and_then(|parameter| constructor.ctor_param_annotations.get(parameter))
+                    .cloned()
+                    .unwrap_or_default()
+            })
+            .collect();
+        ir.declared_parameters_mut(copy).annotations = annotations;
+    }
     let capture_count = ir.classes[class as usize].constructor_prefix_count;
     let mut args = Vec::with_capacity(capture_count as usize + fields.len());
     for field in 0..capture_count {
@@ -296,13 +314,10 @@ fn synthesize_components_and_copy(
             Some(field.read(ir, class, this))
         })
         .collect();
-    ir.fn_params.insert(
-        copy,
-        FnParamInfo::source_defaults(
-            fields.iter().map(|field| field.name.clone()).collect(),
-            defaults,
-        ),
-    );
+    ir.facts_mut(copy).params = Some(FnParamInfo::source_defaults(
+        fields.iter().map(|field| field.name.clone()).collect(),
+        defaults,
+    ));
     if !ir.method_visibility(copy).is_private() {
         ir.functions[copy as usize].param_checks = fields
             .iter()
@@ -446,6 +461,10 @@ fn synthesize_hash_code(
         // data object would then hash alike. It returns the hash of the object's SOURCE qualified
         // name (`Origin.Owned`, dots for nesting) as a compile-time constant, which distinguishes
         // two singletons without giving either identity-dependent behaviour.
+        // A `value object` is not data: like any full value class without properties it hashes to 0.
+        [] if !ir.classes[class as usize].is_data => {
+            ir.add_expr(IrExpr::Const(crate::ir::IrConst::Int(0)))
+        }
         [] => {
             let source_name = ir.class_source_qualified_name(class).ok_or(
                 FirFileLoweringFailure::MissingClassSourceQualifiedName(declaration),

@@ -11,17 +11,32 @@ use super::annotation_host_kind::AnnotationHostKind;
 use super::*;
 use crate::types::PropertyAnnotationSite;
 
+mod classifier_usage;
+mod java_annotations;
+
+pub(super) use classifier_usage::{emit_annotation_classifier_uses, CheckedAnnotationUse};
+
 #[derive(Default)]
 pub(super) struct CheckedAnnotationApplications {
     checked: HashMap<(u32, u32), crate::types::AppliedAnnotation>,
+    /// Annotations published by source classifier checks in this body, including local classes
+    /// that do not have a finalized header in the module provider.
+    classifier_annotations: HashMap<TypeName, Vec<TypeName>>,
     discarded: crate::fx_hash::HashSet<(u32, u32)>,
     suppressed_source_property_applications: crate::fx_hash::HashSet<(u32, u32)>,
     /// The folded default of each element of a source annotation class that declares one, by
     /// class, in declaration order.
     element_defaults: HashMap<TypeName, Vec<(String, crate::types::AnnotationValue)>>,
+    pub(super) classifier_uses: Vec<CheckedAnnotationUse>,
 }
 
 impl CheckedAnnotationApplications {
+    pub(super) fn classifier_has_annotation(&self, classifier: TypeName, marker: TypeName) -> bool {
+        self.classifier_annotations
+            .get(&classifier)
+            .is_some_and(|annotations| annotations.contains(&marker))
+    }
+
     pub(super) fn retention_facts(
         &self,
     ) -> impl Iterator<Item = (TypeName, crate::types::AnnotationRetention)> + '_ {
@@ -113,8 +128,9 @@ pub(super) enum PropertyAnnotationOwner {
 
 /// One application bound in its scope, before any host check.
 enum FoldedApplication {
-    /// The application bound but cannot be applied (an optional expectation outside common
-    /// sources, or a class with no element declaration); its diagnostic is already reported.
+    /// An optional expectation outside common sources must still be checked against its host.
+    OptionalExpectationOutsideCommon(TypeName),
+    /// The bound class has no element declaration; its diagnostic is already reported.
     Rejected(TypeName),
     /// The bound identity and, when every argument folded, the application's values.
     Arguments(TypeName, Option<crate::types::AppliedAnnotation>),
@@ -150,13 +166,15 @@ impl Checker<'_> {
         kind: AnnotationHostKind,
         hosts: &[crate::types::KotlinTarget],
     ) -> bool {
+        let name = crate::diag::names::WRONG_ANNOTATION_TARGET;
         if hosts.iter().any(|&host| targets.allows(host))
-            || self.suppresses_diagnostic("WRONG_ANNOTATION_TARGET")
+            || self.suppresses_diagnostic(name.as_str())
         {
             return true;
         }
-        self.diags.error(
-            Span::new(annotation.at, annotation.span.hi),
+        self.diags.error_named(
+            Span::new(annotation.at, annotation.application_end),
+            name,
             wrong_annotation_target_message(kind.description(), targets),
         );
         self.discard_annotation_application(annotation);
@@ -298,6 +316,27 @@ impl Checker<'_> {
             if !include(annotation) {
                 continue;
             }
+            let depth = self.active_lexical_policies.len();
+            match annotation.property_site {
+                Some(site @ (PropertyAnnotationSite::Getter | PropertyAnnotationSite::Setter)) => {
+                    self.push_selected_accessor_policies(scope, property, site, include);
+                }
+                Some(PropertyAnnotationSite::SetterParameter) => {
+                    self.push_selected_accessor_policies(
+                        scope,
+                        property,
+                        PropertyAnnotationSite::Setter,
+                        include,
+                    );
+                    self.push_selected_accessor_policies(
+                        scope,
+                        property,
+                        PropertyAnnotationSite::SetterParameter,
+                        include,
+                    );
+                }
+                _ => {}
+            }
             self.check_annotation_application_for_host(
                 scope,
                 annotation,
@@ -317,6 +356,7 @@ impl Checker<'_> {
                         && property.init.is_some(),
                 },
             );
+            self.active_lexical_policies.truncate(depth);
         }
         let setter_parameters = property.annotations.iter().filter(|annotation| {
             include(annotation)
@@ -338,22 +378,6 @@ impl Checker<'_> {
     /// owns a field; an annotation-class element is a property but its interface has no backing
     /// field. A plain parameter is a value parameter and cannot host an explicit `@field:`
     /// application either.
-    pub(super) fn check_constructor_parameter_annotations(
-        &mut self,
-        scope: &CheckerScope<'_>,
-        parameter: &crate::ast::PropParam,
-        owner_is_annotation: bool,
-    ) {
-        self.check_selected_constructor_parameter_annotations(
-            scope,
-            parameter,
-            owner_is_annotation,
-            &|_| true,
-        );
-    }
-
-    /// [`Self::check_constructor_parameter_annotations`] for only the applications `include`
-    /// selects.
     pub(super) fn check_selected_constructor_parameter_annotations(
         &mut self,
         scope: &CheckerScope<'_>,
@@ -395,6 +419,52 @@ impl Checker<'_> {
             self.check_annotation_application_for_host(scope, annotation, arguments, host);
         }
         self.active_lexical_policies.truncate(policy_depth);
+        if parameter.is_property && parameter.is_var {
+            self.check_constructor_setter_parameter_annotations(scope, parameter, include);
+        }
+    }
+
+    fn check_constructor_setter_parameter_annotations(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        parameter: &crate::ast::PropParam,
+        include: &dyn Fn(&AnnotationRef) -> bool,
+    ) {
+        let mut setter_parameters = parameter
+            .annotations
+            .iter()
+            .filter(|annotation| {
+                include(annotation)
+                    && annotation.property_site == Some(PropertyAnnotationSite::SetterParameter)
+            })
+            .peekable();
+        if setter_parameters.peek().is_none() {
+            return;
+        }
+        // Kotlinc applies the constructor property's parameter and property policies to its
+        // generated setter parameter, along with explicit setter policies. Its getter and
+        // backing field have their own policy scopes.
+        let depth = self.push_selected_declaration_policies(
+            scope,
+            &parameter.annotations,
+            &parameter.annotation_args,
+            &|annotation| {
+                include(annotation)
+                    && matches!(
+                        annotation.property_site,
+                        None | Some(
+                            PropertyAnnotationSite::ValueParameter
+                                | PropertyAnnotationSite::Property
+                                | PropertyAnnotationSite::Setter
+                                | PropertyAnnotationSite::SetterParameter
+                        )
+                    )
+            },
+        );
+        for annotation in setter_parameters {
+            self.check_required_setter_parameter_annotation(annotation);
+        }
+        self.active_lexical_policies.truncate(depth);
     }
 
     /// A field use-site on a declaration that is not a property is invalid independently of the
@@ -470,7 +540,8 @@ impl Checker<'_> {
         arguments: &[ExprId],
     ) -> Option<(TypeName, Vec<(String, crate::types::AnnotationValue)>)> {
         match self.fold_annotation_application_in_scope(scope, annotation, arguments)? {
-            FoldedApplication::Rejected(_) => None,
+            FoldedApplication::OptionalExpectationOutsideCommon(_)
+            | FoldedApplication::Rejected(_) => None,
             FoldedApplication::Arguments(internal, applied) => Some((
                 internal,
                 applied.map(|applied| applied.values).unwrap_or_default(),
@@ -553,7 +624,9 @@ impl Checker<'_> {
                  module sources."
                     .to_string(),
             );
-            return Some(FoldedApplication::Rejected(internal));
+            return Some(FoldedApplication::OptionalExpectationOutsideCommon(
+                internal,
+            ));
         }
         let Some(shape) = self.applied_annotation_shape(owner) else {
             self.diags.error(
@@ -604,6 +677,7 @@ impl Checker<'_> {
     ) -> Option<TypeName> {
         let (internal, applied) =
             match self.fold_annotation_application_in_scope(scope, annotation, arguments)? {
+                FoldedApplication::OptionalExpectationOutsideCommon(internal) => (internal, None),
                 FoldedApplication::Rejected(internal) => {
                     self.check_equality_bound_feature(annotation, internal);
                     let _ = self.validate_property_annotation_contract(annotation, internal, host);
@@ -611,8 +685,10 @@ impl Checker<'_> {
                 }
                 FoldedApplication::Arguments(internal, applied) => (internal, applied),
             };
+        self.report_java_annotation_replacement(annotation, internal, applied.as_ref());
         self.check_ignorability_annotation(annotation, internal);
         self.check_equality_bound_feature(annotation, internal);
+        self.check_annotation_classifier_usage(annotation.span, internal);
         // Argument failures precede host-contract failures, while a property contract precedes
         // the target diagnostic for the same annotation (kotlinc's diagnostic ledger order).
         let contract_valid = self.validate_property_annotation_contract(annotation, internal, host);
@@ -638,16 +714,6 @@ impl Checker<'_> {
                 }
                 let key = (annotation.span.lo, annotation.span.hi);
                 self.applied_annotations.record(key, applied);
-                if matches!(
-                    host,
-                    AnnotationApplicationHost::Property {
-                        constructor_parameter: true,
-                        ..
-                    }
-                ) && annotation.property_site == Some(PropertyAnnotationSite::SetterParameter)
-                {
-                    self.check_required_setter_parameter_annotation(annotation);
-                }
             }
         }
         Some(internal)
@@ -945,13 +1011,41 @@ impl Checker<'_> {
     ) {
         let container = self.enter_annotation_class_rung(owner.and_then(TypeName::nested_owner));
         let annotated = std::mem::replace(&mut self.annotated_classifier, owner);
+        let mut java_target = None;
+        let mut kotlin_target = None;
         for (annotation, arguments) in class.annotations.iter().zip(&class.annotation_args) {
-            self.check_non_property_annotation_application(
+            let internal = self.check_non_property_annotation_application(
                 scope,
                 annotation,
                 arguments,
                 class_host_kind(class),
             );
+            if let Some(internal) = internal {
+                if internal.matches(java_annotations::JAVA_TARGET) {
+                    java_target.get_or_insert(annotation);
+                } else if internal.matches(java_annotations::KOTLIN_TARGET) {
+                    kotlin_target.get_or_insert(annotation);
+                }
+            }
+        }
+        if let Some(java_target) = java_target {
+            self.check_java_annotation_targets(java_target, kotlin_target);
+        }
+        if let Some(owner) = owner {
+            let annotations = class
+                .annotations
+                .iter()
+                .filter_map(|annotation| {
+                    self.applied_annotations
+                        .get(&(annotation.span.lo, annotation.span.hi))
+                        .map(|application| application.internal)
+                })
+                .collect::<Vec<_>>();
+            if !annotations.is_empty() {
+                self.applied_annotations
+                    .classifier_annotations
+                    .insert(owner, annotations);
+            }
         }
         self.annotated_classifier = annotated;
         self.exit_annotation_class_rung(container);
@@ -1023,26 +1117,79 @@ pub(super) fn wrong_annotation_target_message(
     targets: crate::types::AnnotationTargets,
 ) -> String {
     format!(
-        "this annotation is not applicable to target '{target_description}'. Applicable targets: \
+        "This annotation is not applicable to target '{target_description}'. Applicable targets: \
          {}",
         targets.diagnostic_list()
     )
 }
 
 impl Checker<'_> {
-    /// Check the annotations of `class`'s secondary constructors.
+    /// Check the primary constructor and its parameters in the constructor's scope.
+    pub(super) fn check_primary_constructor_annotations(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        class: &ClassDecl,
+        include: &dyn Fn(&AnnotationRef) -> bool,
+    ) {
+        let annotations = class
+            .primary_ctor_annotations
+            .as_deref()
+            .unwrap_or_default();
+        let depth = self.push_selected_declaration_policies(
+            scope,
+            annotations,
+            &class.primary_ctor_annotation_args,
+            include,
+        );
+        for parameter in &class.props {
+            self.check_selected_constructor_parameter_annotations(
+                scope,
+                parameter,
+                class.is_annotation(),
+                include,
+            );
+        }
+        self.check_selected_non_property_annotation_applications_in_declaration_scope(
+            scope,
+            annotations,
+            &class.primary_ctor_annotation_args,
+            AnnotationHostKind::Constructor,
+            include,
+        );
+        self.active_lexical_policies.truncate(depth);
+    }
+
+    /// Check each secondary constructor together with the parameters its policies cover.
     pub(super) fn check_secondary_constructor_annotations(
         &mut self,
         scope: &CheckerScope<'_>,
         class: &ClassDecl,
+        include: &dyn Fn(&AnnotationRef) -> bool,
     ) {
         for constructor in &class.secondary_ctors {
-            self.check_non_property_annotation_applications_in_declaration_scope(
+            let depth = self.push_selected_declaration_policies(
+                scope,
+                &constructor.annotations,
+                &constructor.annotation_args,
+                include,
+            );
+            self.check_selected_non_property_annotation_applications_in_declaration_scope(
                 scope,
                 &constructor.annotations,
                 &constructor.annotation_args,
                 AnnotationHostKind::Constructor,
+                include,
             );
+            for parameter in &constructor.params {
+                self.check_selected_non_property_annotation_applications_in_declaration_scope(
+                    scope,
+                    &parameter.annotations,
+                    &parameter.annotation_args,
+                    AnnotationHostKind::ValueParameter,
+                    include,
+                );
+            }
+            self.active_lexical_policies.truncate(depth);
         }
     }
 

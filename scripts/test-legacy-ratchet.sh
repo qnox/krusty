@@ -18,7 +18,8 @@ cat >src/lib.rs <<'EOF'
 fn unify_ty() {}
 fn unify_ty_from_symbols() { unify_ty(); }
 fn select_call() {}
-fn select_property() {}
+pub fn select_property() {}
+// not_fn select_decoy is not a declaration
 fn reselect() {}
 EOF
 printf 'a\nb\n' >src/bridge.rs

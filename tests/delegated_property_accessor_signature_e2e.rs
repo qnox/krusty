@@ -24,3 +24,18 @@ fn a_delegated_property_getter_in_a_generic_class_is_signed_like_kotlinc() {
         &["Lazy", "Local"],
     );
 }
+
+#[test]
+fn bound_property_delegates_cast_receivers_at_initialization() {
+    let source = include_str!("box_regressions/delegatedCastReceivers.kt");
+    common::assert_classes_identical_to_kotlinc(
+        "DelegatedCastReceivers",
+        source,
+        &[
+            "StableCastDelegate",
+            "FailingCastDelegate",
+            "MutableCastDelegate",
+        ],
+    );
+    common::expect_box_same_as_kotlinc(source, "DelegatedCastReceiversRun");
+}
