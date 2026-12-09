@@ -48,35 +48,18 @@ impl Checker<'_> {
         if failures.len() != candidates.len() {
             return false;
         }
-        let Some((failure, index)) = take_unanimous_mapping_error(&mut failures) else {
+        let first = &failures[0].0;
+        if failures
+            .iter()
+            .any(|(failure, _)| failure.errors != first.errors)
+        {
             self.report_competing_argument_mappings(call, name, candidates, &failures);
             return true;
-        };
-        if let [CallArgMappingError::AlreadyPassed { argument }] = failure.errors.as_slice() {
-            if failures
-                .iter()
-                .any(|(other, _)| other.placed != failure.placed)
-            {
-                let site = self.call_mapping_site(call, args);
-                self.diags.error_named(
-                    site.callee_name,
-                    crate::diag::names::NONE_APPLICABLE,
-                    self.inapplicable_member_candidates_message(name, candidates),
-                );
-                let span = site
-                    .argument_names
-                    .get(*argument)
-                    .copied()
-                    .flatten()
-                    .unwrap_or(site.argument_list);
-                self.diags.error_named(
-                    span,
-                    crate::diag::names::ARGUMENT_PASSED_TWICE,
-                    "Argument already passed for this parameter.",
-                );
-                return true;
-            }
         }
+        let different_placements = failures
+            .iter()
+            .any(|(failure, _)| failure.placed != first.placed);
+        let (failure, index) = failures.swap_remove(0);
         let candidate = &candidates[index];
         // A missing-argument diagnostic names the missing declaration parameter. Java bytecode may
         // expose the arity without exposing source parameter names; in that case kotlinc reports the
@@ -89,6 +72,23 @@ impl Checker<'_> {
             && candidate.call_sig.param_names.len() != candidate.semantic_params().len()
         {
             return false;
+        }
+        if different_placements {
+            // The candidates agree on which arguments failed and disagree on their mapping.
+            // Report the rejected declarations at the callee and the shared errors once.
+            let site = self.call_mapping_site(call, args);
+            self.diags.error_named(
+                site.callee_name,
+                crate::diag::names::NONE_APPLICABLE,
+                self.inapplicable_member_candidates_message(name, candidates),
+            );
+            self.report_argument_mapping_errors(
+                &site,
+                args,
+                failure,
+                shared_member_mapping_finding,
+            );
+            return true;
         }
         self.report_callable_arg_mapping_error(
             call,
@@ -154,5 +154,22 @@ impl Checker<'_> {
             crate::diag::names::NONE_APPLICABLE,
             message,
         );
+    }
+}
+
+fn shared_member_mapping_finding(error: &CallArgMappingError) -> crate::diag::Finding {
+    use crate::diag::names;
+    match error {
+        CallArgMappingError::AlreadyPassed { .. } => crate::diag::NamedMessage {
+            name: names::ARGUMENT_PASSED_TWICE,
+            message: "Argument already passed for this parameter.".to_owned(),
+        }
+        .into(),
+        CallArgMappingError::NoParameterNamed { name, .. } => crate::diag::NamedMessage {
+            name: names::NAMED_PARAMETER_NOT_FOUND,
+            message: format!("No parameter with name '{name}' found."),
+        }
+        .into(),
+        _ => error.finding(),
     }
 }
