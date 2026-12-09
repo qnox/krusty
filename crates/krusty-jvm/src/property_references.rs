@@ -166,7 +166,8 @@ pub(super) fn realize(
                 FirPropertyReferenceTarget::Module(target) => Some(*target),
                 FirPropertyReferenceTarget::SpecializedModule { .. }
                 | FirPropertyReferenceTarget::Classifier { .. }
-                | FirPropertyReferenceTarget::External { .. } => {
+                | FirPropertyReferenceTarget::External { .. }
+                | FirPropertyReferenceTarget::Emitted { .. } => {
                     return Err(PropertyReferenceRealizationTarget::Invalid);
                 }
             }
@@ -267,6 +268,10 @@ pub(super) fn realize(
                 property,
                 property_type,
             } => classifier_property(owner, property, property_type.get()),
+            // Only a KLIB body lowering records an emitted property, and no JVM unit lowers one.
+            FirPropertyReferenceTarget::Emitted { .. } => {
+                return Err(PropertyReferenceRealizationTarget::Invalid);
+            }
             FirPropertyReferenceTarget::External {
                 reflection_owner,
                 getter,

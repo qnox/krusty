@@ -293,6 +293,13 @@ impl<'a> FileLowering<'a> {
                     }
                 }
             }
+            // A property of an emitted dependency class is declared by its own pass, which
+            // says nothing here: a reference it realizes never reaches this decline.
+            FirPropertyReferenceTarget::Emitted { name, .. } => {
+                return format!(
+                    "a reference to the emitted property `{name}` of a dependency class"
+                )
+            }
             // A CLASSIFIER's own implicit property — `Colour::entries` and its siblings — which is
             // no declaration of this file and no dependency property either.
             FirPropertyReferenceTarget::Classifier {
@@ -448,6 +455,84 @@ impl<'a> FileLowering<'a> {
                 ReferenceSite {
                     items,
                     bound: realized.bound,
+                    contexts: Vec::new(),
+                },
+            );
+        }
+        Ok(())
+    }
+
+    /// Declare a type for every reference to a read-only property of a dependency class whose
+    /// getter this file emits: the object answers `get` through that getter, and `name` with the
+    /// property's declared spelling. One type per getter and boundness.
+    pub(super) fn declare_emitted_property_references(&mut self) -> Result<(), Unsupported> {
+        let mut emitted: HashMap<(FunId, bool), ReferenceItems> = HashMap::default();
+        for index in 0..self.ir.exprs.len() {
+            let IrExpr::Checked(checked_op) = &self.ir.exprs[index] else {
+                continue;
+            };
+            let IrCheckedOperation::PropertyReference {
+                target:
+                    FirPropertyReferenceTarget::Emitted {
+                        reflection_owner,
+                        name,
+                        getter,
+                        property_type,
+                    },
+                dispatch_receiver,
+                ..
+            } = &**checked_op
+            else {
+                continue;
+            };
+            let (name, getter, ty, bound) = (
+                name.to_string(),
+                *getter,
+                property_type.get(),
+                *dispatch_receiver,
+            );
+            let Some(owner) = reflection_owner.get().obj_internal() else {
+                continue;
+            };
+            let Some(arity) = recorded_arity(&self.ir.exprs[index]) else {
+                continue;
+            };
+            let site = Site {
+                name,
+                // The getter is a method of the class: it dispatches on the instance the
+                // reference binds or is handed.
+                access: Access::ReceiverAccessor {
+                    getter,
+                    setter: None,
+                    owner: Some(owner),
+                    extension: false,
+                    contexts: 0,
+                },
+                ty,
+                mutable: false,
+                bound,
+                contexts: 0,
+                arity,
+            };
+            let is_bound = bound.is_some();
+            let items = match emitted.get(&(getter, is_bound)) {
+                Some(items) => *items,
+                None => {
+                    let ordinal = self.references.len() + emitted.len();
+                    let identity = ReferenceIdentity::Local(format!(
+                        "kt_refid_prop_{}_g{getter}",
+                        if is_bound { "b" } else { "u" },
+                    ));
+                    let items = self.define_reference(ordinal, site, &identity)?;
+                    emitted.insert((getter, is_bound), items);
+                    items
+                }
+            };
+            self.references.insert(
+                index as u32,
+                ReferenceSite {
+                    items,
+                    bound,
                     contexts: Vec::new(),
                 },
             );

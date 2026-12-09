@@ -394,6 +394,7 @@ pub fn lower_file(
     // defined: a class initializer may itself contain `C::property`.
     lowering.declare_property_references()?;
     lowering.declare_local_property_references()?;
+    lowering.declare_emitted_property_references()?;
     lowering.define_local_delegate_helpers()?;
     lowering.define_classes()?;
     let statics_init = lowering.define_statics_init()?;
