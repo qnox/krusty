@@ -278,7 +278,12 @@ impl Checker<'_> {
         if let (Some(subject), WhenCondition::SubjectEquals(candidate)) = (subject, condition) {
             if let Expr::BoolLit(candidate) = self.file.expr(candidate) {
                 let subject_truth = if truth { *candidate } else { !*candidate };
-                return self.condition_narrowings(scope, subject, subject_truth);
+                let (mut casts, mut declined) =
+                    self.condition_narrowings(scope, subject, subject_truth);
+                if truth {
+                    self.null_check_narrowings(scope, subject, &mut casts, &mut declined);
+                }
+                return (casts, declined);
             }
             if matches!(self.file.expr(candidate), Expr::NullLit) {
                 let mut casts = Vec::new();
@@ -288,6 +293,19 @@ impl Checker<'_> {
                 } else {
                     self.null_check_narrowings(scope, subject, &mut casts, &mut declined);
                 }
+                return (casts, declined);
+            }
+            // A successful comparison to a non-null candidate also proves the subject
+            // non-null. The normal null-check proof preserves the stability rules for paths
+            // and includes the guarded receivers of a safe-call chain.
+            let candidate_ty = self.expr_types[candidate.0 as usize];
+            if truth
+                && !matches!(candidate_ty, Ty::Error | Ty::Pending | Ty::Nothing)
+                && !candidate_ty.upper_bound_admits_null()
+            {
+                let mut casts = Vec::new();
+                let mut declined = Vec::new();
+                self.null_check_narrowings(scope, subject, &mut casts, &mut declined);
                 return (casts, declined);
             }
             return (Vec::new(), Vec::new());
