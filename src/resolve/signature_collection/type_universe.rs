@@ -878,8 +878,9 @@ fn seed_source_alias_expansions(
                     continue;
                 }
                 let (alias, formals, target) = &file_type_aliases[file_index][alias_index];
-                let waits =
-                    module.target_waits_for_alias(file_index, &target.name, &seeded, &skipped);
+                let waits = reference_waits_for_alias(target, &mut |name| {
+                    module.target_waits_for_alias(file_index, name, &seeded, &skipped)
+                });
                 let package = source_package_ids[file_index];
                 match source_alias_expansion(
                     &names,
@@ -897,6 +898,9 @@ fn seed_source_alias_expansions(
                     SourceAliasSeed::Ready(expansion) => {
                         seeded[file_index][alias_index] = Some(expansion);
                         progressed = true;
+                        // The next alias in this file resolves against the expansions just
+                        // seeded. Readiness and `ty_of_ref` share this snapshot.
+                        module.install_selected(&mut names, file_index, &seeded);
                     }
                     SourceAliasSeed::Skip => skipped[file_index][alias_index] = true,
                     SourceAliasSeed::Wait => {}
@@ -965,6 +969,36 @@ impl SourceAliasModule<'_> {
     }
 }
 
+/// Whether any alias named by `target` is still unseeded. The head name and every nested part
+/// — the result, arguments, function components, and qualifier arguments — share this walk.
+/// `name_waits` is the caller's notion of a name that has not been installed yet.
+pub(in crate::resolve) fn reference_waits_for_alias(
+    target: &TypeRef,
+    name_waits: &mut impl FnMut(&str) -> bool,
+) -> bool {
+    if name_waits(&target.name) {
+        return true;
+    }
+    target
+        .fun_params
+        .iter()
+        .any(|component| reference_waits_for_alias(component, name_waits))
+        || target
+            .arg
+            .as_deref()
+            .is_some_and(|component| reference_waits_for_alias(component, name_waits))
+        || target
+            .targs
+            .iter()
+            .any(|component| reference_waits_for_alias(component, name_waits))
+        || target.qualifier_arguments.iter().any(|segment| {
+            segment
+                .arguments
+                .iter()
+                .any(|component| reference_waits_for_alias(component, name_waits))
+        })
+}
+
 pub(in crate::resolve) fn source_alias_expansion(
     names: &ClassNames,
     formals: &[String],
@@ -987,16 +1021,16 @@ pub(in crate::resolve) fn source_alias_expansion(
     let expansion = ty_of_ref(target, names, &symbolic, &mut diags);
     if expansion.mentions_error() {
         // A target that is already an unresolved alias has its error expansion. This alias is
-        // unresolved too. A target that is merely not seeded yet is still waiting.
+        // unresolved too, through the same record. A component that this snapshot has not
+        // installed yet is still waiting. A function alias whose components are not waiting is
+        // unresolved as well: the missing classifier does not appear on a later pass.
         let target_is_unresolved = names
             .alias_expansion(&target.name)
             .is_some_and(|alias| alias.expansion.mentions_error());
-        return if target_is_unresolved {
+        return if target_is_unresolved || (!chained && !target_may_be_pending_alias) {
             unresolved_alias_seed(declaration, formals)
-        } else if function_syntax || chained || target_may_be_pending_alias {
-            SourceAliasSeed::Wait
         } else {
-            unresolved_alias_seed(declaration, formals)
+            SourceAliasSeed::Wait
         };
     }
     let Some(target_classifier) = crate::libraries::type_alias_target_classifier(expansion) else {
