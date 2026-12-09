@@ -73,6 +73,38 @@ const val stringLength = "abc".length
 }
 
 #[test]
+fn const_initializers_require_a_value_from_java_final_fields() {
+    let fields = r#"public interface Fields {
+    long LITERAL = 42L;
+    long COMPUTED = System.currentTimeMillis();
+}"#;
+    let cycle = r#"public class Cycle {
+    public static final int VALUE = First.VALUE + 1;
+}"#;
+    let source = r#"const val accepted = Fields.LITERAL
+const val rejected = Fields.COMPUTED
+
+class First {
+    companion object { const val VALUE = Second.VALUE + 1 }
+}
+class Second {
+    companion object { const val VALUE = Cycle.VALUE + 1 }
+}
+"#;
+    let result = common::compiler_diagnostics_with_shared_args(
+        &[
+            ("Fields.java", fields),
+            ("Cycle.java", cycle),
+            ("Constants.kt", source),
+        ],
+        &[common::stdlib_jar()],
+        &["-Xrender-internal-diagnostic-names".into()],
+    );
+    assert_eq!(common::compiler_errors(&result.reference_stderr).len(), 3);
+    common::expect_identical_rejection(&result, "Java field constant initializers");
+}
+
+#[test]
 fn nonconstant_property_reads_in_constant_initializers() {
     let source = r#"
 val code = 65
