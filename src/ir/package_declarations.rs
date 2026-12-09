@@ -54,6 +54,8 @@ pub struct IrPackageFunction {
     pub signature_span: crate::diag::Span,
     /// Present when the function is declared `external`.
     pub external: Option<IrExternalDeclaration>,
+    /// Each value parameter's whole source range, in declaration order.
+    pub parameter_spans: Box<[crate::diag::Span]>,
 }
 
 /// What an `external` package function declares for the target that realizes its host binding:
