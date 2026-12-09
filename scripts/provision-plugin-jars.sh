@@ -8,9 +8,10 @@
 # The test process fetches a missing one lazily, but under a shared 60-second budget a slow
 # transfer exhausts it and every later case fails with "needs the ... compiler plugin jar". This
 # step fetches them once, with retries, before any test runs, and fails loudly when it cannot.
-# A `klib-runtime = <group>:<artifact>:<version>` line names the KLIB form of a runtime the Native
+# A `klib-runtime = [<repository>:]<group>:<artifact>:<version>` line names the KLIB form of a runtime the Native
 # and Wasm lanes link against; its `linuxx64`/`linuxarm64` (this host's Kotlin/Native target),
-# `wasm-js` and `wasm-wasi` variants are fetched too. Maven Central answers 429 to a client that
+# `wasm-js` and `wasm-wasi` variants are fetched too; a `google:` runtime has no `wasm-wasi` variant,
+# because Google's Maven repository publishes none. Maven Central answers 429 to a client that
 # asks for several artifacts in a row, so a KLIB is retried with a growing wait.
 # `KRUSTY_MAVEN_REPOSITORY` replaces Maven Central as the repository these downloads come from: CI
 # sets it to its package cache, which Central's rate limit does not reach.
@@ -35,10 +36,10 @@ fetch() { # repository group artifact version
   mv "$file.download-$$" "$file"
 }
 
-fetch_klib() { # group artifact version
-  local file="$cache/$2-$3.klib" url wait code
+fetch_klib() { # repository group artifact version
+  local file="$cache/$3-$4.klib" url wait code
   [ -f "$file" ] && return 0
-  url="$maven_central/${1//.//}/$2/$3/$2-$3.klib"
+  url="$1/${2//.//}/$3/$4/$3-$4.klib"
   for wait in 0 30 90 180; do
     sleep "$wait"
     code=$(curl -sSL --connect-timeout 10 --max-time 120 -o "$file.download-$$" -w '%{http_code}' "$url" || echo "curl failed")
@@ -61,9 +62,17 @@ while IFS= read -r line; do
   key="${line%%=*}"; key="${key// /}"
   value="${line#*=}"
   if [ "$key" = klib-runtime ]; then
-    IFS=: read -r group artifact klib_version <<<"${value// /}"
-    for suffix in $native_suffix wasm-js wasm-wasi; do
-      fetch_klib "$group" "$artifact-$suffix" "$klib_version" || status=1
+    repository="$maven_central"; suffixes="$native_suffix wasm-js wasm-wasi"
+    IFS=: read -r first second third fourth <<<"${value// /}"
+    case "$first" in
+      google)
+        repository=https://dl.google.com/android/maven2; suffixes="$native_suffix wasm-js"
+        group="$second"; artifact="$third"; klib_version="$fourth" ;;
+      maven) group="$second"; artifact="$third"; klib_version="$fourth" ;;
+      *) group="$first"; artifact="$second"; klib_version="$third" ;;
+    esac
+    for suffix in $suffixes; do
+      fetch_klib "$repository" "$group" "$artifact-$suffix" "$klib_version" || status=1
     done
     continue
   fi

@@ -39,6 +39,12 @@ for artifact in kotlinx-serialization-core kotlinx-serialization-json atomicfu; 
   ls "$work/deps" | grep -qE "^$artifact-linux(x64|arm64)-.*\.klib$" \
     || { echo "missing the host's $artifact KLIB: $(ls "$work/deps")" >&2; exit 1; }
 done
+# A Google runtime comes from Google's Maven, for the host and wasm-js only: it has no wasm-wasi KLIB.
+grep -qx 'https://dl.google.com/android/maven2/androidx/compose/runtime/runtime-wasm-js/[^/]*/runtime-wasm-js-[^/]*\.klib' "$STUB_LOG" \
+  || { echo "the Compose runtime wasm-js KLIB was not fetched from Google's Maven: $(cat "$STUB_LOG")" >&2; exit 1; }
+if grep -q 'runtime-wasm-wasi\|collection-wasm-wasi' "$STUB_LOG"; then
+  echo "a wasm-wasi KLIB was requested for a Google runtime" >&2; exit 1
+fi
 echo "provision-plugin-jars fetches each klib-runtime for the host native target and both wasm targets"
 
 # A repository override carries every Maven Central download (Google's Maven stays as it is).
