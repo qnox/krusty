@@ -108,13 +108,14 @@ pub(crate) fn check_finalized_top_level_type_alias_bounds(
                 &syntax.annotation_args,
             );
             let directly_names_target = header.expansion_spelling.alias.is_none();
-            if directly_names_target
-                && !header.expansion.get().mentions_error()
+            let actual_alias = !header.expansion.get().mentions_error()
                 && index
                     .declaration_header(header.declaration)
                     .is_some_and(|declaration| {
                         declaration.flags.has(crate::fir::DeclarationFlags::ACTUAL)
-                    })
+                    });
+            if actual_alias
+                && directly_names_target
                 && checker
                     .resolver()
                     .classifier(header.target)
@@ -130,6 +131,18 @@ pub(crate) fn check_finalized_top_level_type_alias_bounds(
                     crate::diag::names::ACTUAL_TYPE_ALIAS_TO_CLASS_WITH_DECLARATION_SITE_VARIANCE,
                     "Aliased class cannot have type parameters with declaration-site variance.",
                 );
+            }
+            if actual_alias && has_complex_actual_alias_substitution(index, header) {
+                use crate::diag::names::ACTUAL_TYPE_ALIAS_WITH_COMPLEX_SUBSTITUTION;
+                if !checker
+                    .suppresses_diagnostic(ACTUAL_TYPE_ALIAS_WITH_COMPLEX_SUBSTITUTION.as_str())
+                {
+                    checker.diags.error_named(
+                        syntax.declaration_span,
+                        ACTUAL_TYPE_ALIAS_WITH_COMPLEX_SUBSTITUTION,
+                        "Type arguments on the right-hand side of 'actual' type alias must be its type parameters in the same order, e.g. 'actual typealias Foo<A, B> = Bar<A, B>'.",
+                    );
+                }
             }
             checker.check_type_alias_annotation_target(
                 syntax,
@@ -149,6 +162,51 @@ pub(crate) fn check_finalized_top_level_type_alias_bounds(
             );
             checker.active_lexical_policies.truncate(depth);
         }
+    }
+}
+
+/// Compare the selected RHS application's arguments against the alias's own semantic parameters.
+/// A written alias application uses its abbreviated arguments since expansion can reorder them.
+fn has_complex_actual_alias_substitution(
+    index: &crate::fir::ResolvedModuleIndex,
+    header: &crate::fir::ResolvedTypeAliasHeader,
+) -> bool {
+    let Some(formals) = index.type_alias_substitution_formals(header.declaration) else {
+        return false;
+    };
+    fn is_same_order(mut arguments: impl Iterator<Item = Ty>, formals: &[String]) -> bool {
+        let mut formals = formals.iter();
+        arguments.all(|argument| {
+            let argument = match argument.kind() {
+                TyKind::InProjection(ty) | TyKind::OutProjection(ty) => ty,
+                _ => argument,
+            };
+            let parameter = match argument.non_null().kind() {
+                TyKind::TyParam(name, _) => Some(name.as_str()),
+                TyKind::DefinitelyNotNull(inner) => inner.ty_param_name(),
+                _ => None,
+            };
+            formals
+                .next()
+                .is_some_and(|formal| parameter == Some(formal.as_str()))
+        }) && formals.next().is_none()
+    }
+
+    let spelling = &header.expansion_spelling;
+    if spelling.alias.is_some() {
+        return !is_same_order(spelling.alias_args.iter().map(|(ty, _)| *ty), &formals);
+    }
+    match header.expansion.get().non_null().kind() {
+        TyKind::Obj(_, arguments) => !is_same_order(arguments.as_slice().iter().copied(), &formals),
+        TyKind::Fun(function) => !is_same_order(
+            function
+                .params
+                .iter()
+                .copied()
+                .chain(std::iter::once(function.ret)),
+            &formals,
+        ),
+        _ => false,
     }
 }
 
