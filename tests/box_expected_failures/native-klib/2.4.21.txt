@@ -97,11 +97,9 @@ coroutines/intrinsicSemantics/suspendCoroutineUninterceptedOrReturn.kt
 coroutines/kt21080.kt
 coroutines/kt28844.kt
 coroutines/kt45377.kt
-coroutines/kt51530.kt
 coroutines/longRangeInSuspendCall.kt
 coroutines/nestedTryCatch.kt
 coroutines/returnsNothing1.kt
-coroutines/stopAfter.kt
 coroutines/suspendFunctionAsCoroutine/handleException.kt
 coroutines/suspendFunctionAsCoroutine/superCall.kt
 coroutines/suspendFunctionAsCoroutine/superCallAbstractClass.kt
@@ -116,7 +114,6 @@ coroutines/tryCatchFinallyWithHandleResult.kt
 coroutines/tryCatchWithHandleResult.kt
 coroutines/tryFinallyInsideInlineLambda.kt
 coroutines/tryFinallyWithHandleResult.kt
-coroutines/unsafeTransform.kt
 coroutines/varSpilling/fakeInlinerVariables.kt
 delegatedProperty/callableReferenceAsSecondArgumentOfDelegate.kt
 delegatedProperty/delegatedOverride.kt
@@ -223,7 +220,6 @@ regressions/objectCaptureOuterConstructorProperty.kt
 reified/callableReferenceInlinedFunFromOtherModule.kt
 reified/reifiedIntersectionTypeArgumentCrossModule.kt
 sam/constructors/sameWrapperClass2.kt
-sam/funInterfaceExtendsSuspendFunction2.kt
 secondaryConstructors/enums.kt
 secondaryConstructors/innerClassesInheritance.kt
 secondaryConstructors/localClasses.kt

@@ -103,7 +103,6 @@ coroutines/kt51530.kt
 coroutines/longRangeInSuspendCall.kt
 coroutines/nestedTryCatch.kt
 coroutines/returnsNothing1.kt
-coroutines/stopAfter.kt
 coroutines/suspendFunctionAsCoroutine/handleException.kt
 coroutines/suspendFunctionAsCoroutine/superCall.kt
 coroutines/suspendFunctionAsCoroutine/superCallAbstractClass.kt
@@ -117,7 +116,6 @@ coroutines/tryCatchFinallyWithHandleResult.kt
 coroutines/tryCatchWithHandleResult.kt
 coroutines/tryFinallyInsideInlineLambda.kt
 coroutines/tryFinallyWithHandleResult.kt
-coroutines/unsafeTransform.kt
 coroutines/varSpilling/fakeInlinerVariables.kt
 dataClasses/unitComponent.kt
 delegatedProperty/callableReferenceAsSecondArgumentOfDelegate.kt
@@ -250,7 +248,6 @@ safeCall/safeCallEqPrimitive.kt
 safeCall/safeCallNotEqPrimitive.kt
 safeCall/safeCallOnLong.kt
 sam/constructors/sameWrapperClass2.kt
-sam/funInterfaceExtendsSuspendFunction2.kt
 sam/samWithAbstractToString.kt
 sam/samWithAbstractToString2.kt
 sam/samWithAbstractToString3.kt
