@@ -4153,6 +4153,7 @@ pub(crate) fn finalized_streamed_signature_index(
         index.publish_checked_classifier_parents(
             stub.id,
             parents.source_superclass,
+            parents.listed_superclass,
             source_supertypes,
         );
         if let Some(name) = &classifier.declaration_name {

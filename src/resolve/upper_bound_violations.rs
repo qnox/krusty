@@ -798,12 +798,13 @@ impl<'a> Checker<'a> {
         let spellings = self.finalized_declaration_spellings(Some(declaration));
         for (index, reference) in class.supertypes.iter().enumerate() {
             if let Some(resolved) = parents.supertypes[index] {
+                let spelling = match parents.listed_superclass {
+                    Some(superclass) if index == superclass => &spellings.superclass,
+                    Some(superclass) if index > superclass => spellings.supertype(index - 1),
+                    _ => spellings.supertype(index),
+                };
                 let policy_depth = self.push_type_use_policies(scope, reference.span.lo);
-                self.record_finalized_declaration_type(
-                    reference,
-                    resolved.get(),
-                    spellings.supertype(index),
-                );
+                self.record_finalized_declaration_type(reference, resolved.get(), spelling);
                 self.active_lexical_policies.truncate(policy_depth);
             }
         }

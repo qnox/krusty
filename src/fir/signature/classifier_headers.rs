@@ -37,6 +37,8 @@ pub struct ResolvedClassifierHeader {
 pub(crate) struct CheckedClassifierParents {
     /// The separately parsed parent written with constructor arguments.
     pub(crate) explicit_superclass: Option<ResolvedTy>,
+    /// The superclass written without a constructor call, when it owns the superclass spelling.
+    pub(crate) listed_superclass: Option<usize>,
     /// One slot per other written parent, including failed type resolutions.
     pub(crate) supertypes: Box<[Option<ResolvedTy>]>,
 }
@@ -248,6 +250,7 @@ impl ResolvedModuleIndex {
         &mut self,
         declaration: DeclarationId,
         explicit_superclass: Option<Ty>,
+        listed_superclass: Option<usize>,
         supertypes: &[Ty],
     ) {
         let header = self
@@ -256,6 +259,7 @@ impl ResolvedModuleIndex {
             .expect("written parents belong to a published classifier header");
         let parents = CheckedClassifierParents {
             explicit_superclass: explicit_superclass.and_then(|ty| ResolvedTy::new(ty).ok()),
+            listed_superclass,
             supertypes: supertypes
                 .iter()
                 .map(|&ty| ResolvedTy::new(ty).ok())

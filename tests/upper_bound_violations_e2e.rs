@@ -180,6 +180,38 @@ abstract class Invalid : Missing, Bound<String>
     );
 }
 
+#[test]
+fn parenless_superclass_and_adjacent_interfaces_keep_their_alias_spellings() {
+    let source = r#"open class Base<T : Number>
+interface Left<T : CharSequence>
+interface Right<T : Number>
+typealias BaseAlias<T> = Base<T>
+typealias LeftAlias<T> = Left<T>
+typealias RightAlias<T> = Right<T>
+abstract class Mixed : LeftAlias<Int>, BaseAlias<String>, RightAlias<String> {
+    constructor() : super()
+}
+"#;
+    let errors = [
+        (
+            "7:34",
+            "interface Left<T : CharSequence>",
+            "CharSequence",
+            "Int",
+        ),
+        ("7:50", "class Base<T : Number>", "Number", "String"),
+        ("7:70", "interface Right<T : Number>", "Number", "String"),
+    ]
+    .map(|(position, owner, bound, actual)| {
+        format!(
+            "{position}: [UPPER_BOUND_VIOLATED_IN_TYPEALIAS_EXPANSION] Type argument is not \
+             within its bounds: type parameter 'T (of {owner})' must be subtype of '{bound}', \
+             but actual: '{actual}'."
+        )
+    });
+    assert_matches_kotlinc(source, &["-Xrender-internal-diagnostic-names"], &errors);
+}
+
 const TYPE_PARAMETER_ARGUMENTS: &str = "\
 class B<T : Number>
 interface I<T : Comparable<T>>
