@@ -1282,9 +1282,9 @@ impl<'a> BodyLowering<'a> {
         if let Some(read) = self.atomic_reference_read(lowered, actual, expected) {
             return Ok(read);
         }
-        let upcast = self
-            .upcast(lowered, actual, expected)
-            .ok_or(KlibBodyDeclineReason::ImplicitConversion)?;
+        let Some(upcast) = self.upcast(lowered, actual, expected) else {
+            return self.erased_use(id, lowered, expected);
+        };
         if upcast != lowered {
             let IrExpr::TypeOp {
                 klib_operand_coercion,

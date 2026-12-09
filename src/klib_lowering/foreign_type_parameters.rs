@@ -54,7 +54,7 @@ pub(super) fn bind(
         let Some(erasure) = erasure else {
             continue;
         };
-        if !types.bind(&symbol, erasure) {
+        if !types.bind_erasure(&symbol, erasure) {
             return Err(KlibBodyDeclineReason::SignatureMismatch(
                 "a type parameter is bound twice".to_owned(),
             ));
@@ -327,6 +327,14 @@ mod tests {
                 &[Ty::nullable(Ty::obj("kotlin/Any"))]
             ))
         );
+        // A value of it is adapted to each use, as a value of its own formal is not.
+        assert!(types.binds_erasure(&parameter(atomic_array(), 0)));
+        let mut own = KlibTypeParameters::default();
+        assert!(own.bind(
+            &parameter(atomic_array(), 0),
+            Ty::nullable(Ty::obj("kotlin/Any"))
+        ));
+        assert!(!own.binds_erasure(&parameter(atomic_array(), 0)));
     }
 
     #[test]

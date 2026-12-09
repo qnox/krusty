@@ -472,11 +472,16 @@ impl<'a> BodyLowering<'a> {
                 operands,
             },
         )));
-        let through = self.typed(through, ty);
+        // The access returns its result at the intrinsic's type argument. A KLIB produced before
+        // Kotlin 2.4 types the call by the intrinsic's own `T`, which reads as its erasure, and
+        // the result crosses into that erasure as a value of its supertype.
+        let result = operation.result_type(operand_ty);
+        let through = self.typed(through, result);
         if field_ty.is_some() {
-            return super::super::atomic_references::resolve(self.ir, through).map(|()| through);
+            super::super::atomic_references::resolve(self.ir, through)?;
         }
-        Ok(through)
+        self.upcast(through, result, ty)
+            .ok_or(KlibBodyDeclineReason::ImplicitConversion)
     }
 
     /// `value`, of the type `actual`, as a value of `expected` when it is what an atomic access of

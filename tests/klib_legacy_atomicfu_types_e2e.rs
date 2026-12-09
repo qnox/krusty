@@ -20,6 +20,11 @@
 //! (through `hexAddress` in `LockFreeLinkedListNode.toString`), which krusty's Native backend does
 //! not realize yet, so its krusty side is pinned where the KLIB bodies are lowered: every body
 //! lowers and the expanded loop accesses the field its handler designates.
+//!
+//! `LockFreeTaskQueueCore.update$atomicfu$NATIVE_PROPERTY_REF$Long` reads its `Long` field into a
+//! local typed by `atomicGetField`'s own `T`, passes that `Any?` to its `(Long) -> Long` action and
+//! compares-and-sets the field with it. kotlinc-native's `useAs` casts each such use to the type
+//! it expects, the cast Kotlin 2.4.21 serializes there itself; `close` runs through it.
 
 use crate::common;
 use crate::klib_atomic_fields_e2e::AtomicFieldProbe;
@@ -47,6 +52,19 @@ fun box(): String {
     val node = LockFreeLinkedListNode()
     if (!head.addLast(node, 0)) return "fail: not added"
     return if (head.nextNode === node && node.prevNode === head) "OK" else "fail: not linked"
+}
+
+fun main() {
+    print(box())
+}
+"#;
+
+const CLOSE: &str = r#"import kotlinx.coroutines.internal.LockFreeTaskQueueCore
+
+fun box(): String {
+    val queue = LockFreeTaskQueueCore<String>(8, false)
+    if (!queue.close()) return "fail: not closed"
+    return if (queue.close()) "OK" else "fail: closed twice"
 }
 
 fun main() {
@@ -215,4 +233,12 @@ impl Compilation {
         assert_eq!(String::from_utf8(output.stdout).unwrap(), "OK");
         assert_eq!(output.stderr, Vec::<u8>::new());
     }
+}
+
+#[test]
+fn a_legacy_atomicfu_update_casts_its_erased_value_to_its_primitive_use() {
+    let Some(compilation) = Compilation::against_coroutines(CLOSE) else {
+        return;
+    };
+    compilation.expect_ok("LegacyAtomicUpdate");
 }
