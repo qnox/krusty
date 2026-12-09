@@ -329,7 +329,15 @@ pub(super) fn emit_file<B: Backend>(
     artifacts: &mut dyn FnMut(ArtifactOrigin, Artifact),
 ) {
     debug_assert!(!target.backend.emits_dependency_support());
-    lower_checked_file(target.backend, file, target.state, diags)
+    let outputs = match target.backend.file_state(target.state) {
+        Some(mut file_state) => {
+            let outputs = lower_checked_file(target.backend, file, &mut file_state, diags);
+            target.backend.join_file_state(target.state, file_state);
+            outputs
+        }
+        None => lower_checked_file(target.backend, file, target.state, diags),
+    };
+    outputs
         .into_iter()
         .for_each(|artifact| artifacts(ArtifactOrigin::Source(raw_source), artifact));
 }

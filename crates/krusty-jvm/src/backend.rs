@@ -972,31 +972,60 @@ pub fn classpath_inner_class_resolver(
     })
 }
 
-/// package → file-facade class names, accumulated across files for the `.kotlin_module` mapping.
+/// What lowering a module's files accumulates for the artifacts written once per module.
 #[derive(Default)]
 pub struct JvmState {
+    /// What depends on the frozen module alone, shared by every file's state.
+    module: std::rc::Rc<ModuleMemo>,
+    /// package → file-facade class names, for the `.kotlin_module` mapping.
     module_packages: std::collections::BTreeMap<String, Vec<krusty::metadata::module::PackagePart>>,
     /// Metadata version derived from the module that supplied the current checked source.
     source_metadata_version: Option<[i32; 3]>,
-    /// One compilation emits many files against one frozen module. The inner-class attribute map
-    /// depends only on that module, so building it again on every file is quadratic.
-    inner_class_resolver: Option<krusty::jvm::classfile::InnerClassResolver>,
-    /// Each source's top-level class. Every file of the module reads every source's, so they are
-    /// derived once.
-    file_classes: Option<crate::file_facades::FileClasses>,
     /// The emitted multifile parts, by the package-qualified public facade they forward through.
     multifile_parts: crate::multifile_facades::MultifileParts,
 }
 
+/// Facts every file of one compilation reads and none writes: each is derived from the frozen
+/// module by the first file that asks, so deriving it again per file would be quadratic.
+#[derive(Default)]
+struct ModuleMemo {
+    inner_class_resolver: std::cell::OnceCell<krusty::jvm::classfile::InnerClassResolver>,
+    /// Each source's top-level class.
+    file_classes: std::cell::OnceCell<crate::file_facades::FileClasses>,
+}
+
 impl JvmState {
     fn file_classes(
-        &mut self,
+        &self,
         stems: &[String],
         module: &krusty::backend::BackendModuleFacts,
     ) -> crate::file_facades::FileClasses {
-        self.file_classes
-            .get_or_insert_with(|| crate::file_facades::FileClasses::of(stems, module))
+        self.module
+            .file_classes
+            .get_or_init(|| crate::file_facades::FileClasses::of(stems, module))
             .clone()
+    }
+
+    /// A state for one file: the module's shared facts and nothing any file recorded.
+    fn for_file(&self) -> JvmState {
+        JvmState {
+            module: self.module.clone(),
+            ..JvmState::default()
+        }
+    }
+
+    /// Add what a later file recorded.
+    fn join(&mut self, file: JvmState) {
+        for (package, parts) in file.module_packages {
+            self.module_packages
+                .entry(package)
+                .or_default()
+                .extend(parts);
+        }
+        if file.source_metadata_version.is_some() {
+            self.source_metadata_version = file.source_metadata_version;
+        }
+        self.multifile_parts.append(file.multifile_parts);
     }
 }
 
@@ -1113,15 +1142,13 @@ impl JvmBackend {
             metadata
         });
         let has_facade_members = metadata.is_some();
-        let inner_class_resolver = match state.inner_class_resolver.clone() {
-            Some(resolver) => resolver,
-            None => {
-                let resolver =
-                    checked_module_inner_class_resolver(classifiers.module(), self.cp.clone());
-                state.inner_class_resolver = Some(resolver.clone());
-                resolver
-            }
-        };
+        let inner_class_resolver = state
+            .module
+            .inner_class_resolver
+            .get_or_init(|| {
+                checked_module_inner_class_resolver(classifiers.module(), self.cp.clone())
+            })
+            .clone();
         self.emit_backend_ready_ir(
             BackendReadyIr {
                 ir,
@@ -1611,6 +1638,14 @@ impl Backend for JvmBackend {
             state,
             diags,
         )
+    }
+
+    fn file_state(&self, module: &JvmState) -> Option<JvmState> {
+        Some(module.for_file())
+    }
+
+    fn join_file_state(&self, module: &mut JvmState, file: JvmState) {
+        module.join(file);
     }
 
     fn check_module(&self, state: &JvmState, diags: &mut DiagSink) {
