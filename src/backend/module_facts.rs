@@ -1005,6 +1005,9 @@ fn source_qualified_name(
 pub struct CheckedBackendClassifiers<'a> {
     module: &'a BackendModuleFacts,
     dependencies: &'a dyn SymbolSource,
+    /// Dependency facts already validated and built by this view, so each classifier crosses the
+    /// boundary once however often the backend asks for it.
+    dependency_facts: std::sync::Mutex<HashMap<TypeName, Arc<BackendClassifierFact>>>,
 }
 
 impl<'a> CheckedBackendClassifiers<'a> {
@@ -1012,6 +1015,7 @@ impl<'a> CheckedBackendClassifiers<'a> {
         Self {
             module,
             dependencies,
+            dependency_facts: Default::default(),
         }
     }
 
@@ -1057,15 +1061,19 @@ impl BackendClassifierSource for CheckedBackendClassifiers<'_> {
         if self.module.is_body_local(classifier) {
             return None;
         }
+        let mut cache = self.dependency_facts.lock().unwrap();
+        if let Some(fact) = cache.get(&classifier) {
+            return Some(fact.clone());
+        }
         let shape = self.dependencies.classifier(classifier)?;
         validate_classifier(classifier, &shape).unwrap_or_else(|error| {
             panic!(
                 "dependency classifier crossed the backend boundary with invalid types: {error:?}"
             )
         });
-        Some(Arc::new(BackendClassifierFact::from_library(
-            classifier, &shape,
-        )))
+        let fact = Arc::new(BackendClassifierFact::from_library(classifier, &shape));
+        cache.insert(classifier, fact.clone());
+        Some(fact)
     }
 }
 
