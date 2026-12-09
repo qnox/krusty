@@ -18,13 +18,7 @@ pub(in crate::fir::body_check) struct MemberExtensionFirTarget {
     pub(in crate::fir::body_check) argument_vararg: Option<super::ArgumentVararg>,
 }
 
-/// The declaration's annotations mark it `@IntrinsicConstEvaluation`: kotlinc evaluates a call to
-/// it whose operands are constants.
-pub(in crate::fir::body_check) fn is_intrinsic_const(
-    annotations: &[crate::types::TypeName],
-) -> bool {
-    annotations.contains(&crate::types::wk::intrinsic_const_evaluation())
-}
+pub(in crate::fir::body_check) use crate::libraries::intrinsic_const_numeric::is_intrinsic_const;
 
 pub(super) struct ExternalCallTarget<'a> {
     pub(super) declaration: ExternalCallableId,
@@ -45,8 +39,8 @@ pub(super) struct ExternalCallTarget<'a> {
     pub(super) inline: crate::libraries::InlineKind,
     pub(super) inline_plan: Option<&'a crate::libraries::InlineBodyPlan>,
     pub(super) inline_receiver_parameter: Option<usize>,
-    /// Unsubstituted type-parameter receiver the inline plan stores as its erased bound.
-    pub(super) inline_declared_receiver: Option<Ty>,
+    /// Declaration signature whose unsubstituted receiver and parameters the inline plan keeps.
+    pub(super) inline_signature: Option<&'a crate::libraries::GenericSig>,
     pub(super) reified_type_parameter_ordinals: &'a [u32],
 }
 

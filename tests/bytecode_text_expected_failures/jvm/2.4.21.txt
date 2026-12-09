@@ -18,12 +18,10 @@ checkcast/kt53465.kt
 companion/inlineFunctionObjectCompanionPropertyAccess.kt
 constants/inlineUnsignedIntConstant.kt
 constructors/localPrimaryDefaults.kt
-coroutines/crossinlineSuspendContinuation_1_3.kt
 coroutines/nonLocalReturn.kt
 coroutines/stateMachine/kt25893.kt
 coroutines/stateMachine/withTypeParameter.kt
 deadCodeElimination/unusedPrimitiveAndObjectEquals.kt
-defaultArguments/noAnonymousObjectRegenerationInDefaultStub.kt
 enum/enumEntriesIntrinsicForJava.kt
 fieldsForCapturedValues/innerAndOuterThis.kt
 fieldsForCapturedValues/multipleExtensionReceivers.kt
@@ -61,7 +59,6 @@ ieee754/smartCastsForDouble.kt
 ieee754/smartCastsForFloat.kt
 inaccessibleTypeInArray.kt
 inline/noFakeVariableForInlineOnlyFun.kt
-inline/syntheticPropertyReference.kt
 inlineClasses/boxingForNonLocalAndLabeledReturnsOfInlineClasses.kt
 inlineClasses/equalsIsCalledByInlineClass.kt
 inlineClasses/noManglingForFunctionsWithJvmName.kt
@@ -82,9 +79,7 @@ invokedynamic/streamApi.kt
 isArrayOf.kt
 javaFields.kt
 javaStatics.kt
-kt10259_2.kt
 kt10259_3.kt
-kt2202.kt
 kt82651_before.kt
 localInitializationLVT/inlineClass.kt
 localInitializationLVT/inlineClassVar.kt
@@ -102,7 +97,6 @@ statements/ifSingleBranch.kt
 storeStackBeforeInline/arrayConstructor.kt
 storeStackBeforeInline/withLambda.kt
 stringOperations/concatDynamic.kt
-stringOperations/concatDynamic200.kt
 stringOperations/concatDynamicSpecialSymbols.kt
 stringOperations/concatDynamicUnit.kt
 suspendCoroutineUninterceptedOrReturn.kt
@@ -112,4 +106,3 @@ typeAnnotationsOfLocalFunctions.kt
 unsignedTypes/whenByUnsigned.kt
 varargs/doNotCopyImmediatelyCreatedArrays.kt
 when/whenNull.kt
-when/whenZero.kt

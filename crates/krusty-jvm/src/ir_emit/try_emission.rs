@@ -12,6 +12,7 @@
 //! included (kotlinc's KT-31923 rule): the transfer has already left those `try`s, so a throw from
 //! the copy must not reach their catches either.
 
+use krusty::ir::{value_tails, IrExpr};
 use krusty::jvm::classfile::{CodeBuilder, Label};
 use krusty::types::Ty;
 
@@ -42,6 +43,8 @@ pub(super) struct ProtectedRegion {
     /// identity, never by nesting depth, so a `return` closes the region of the finalizer it is
     /// actually running.
     finalizer: Option<u32>,
+    /// Frames opened at or after this identity are inside the protected body.
+    first_body_frame: u64,
     /// Segments closed so far.
     segments: Vec<(Label, Label)>,
     /// Start of the segment currently open, if one is.
@@ -57,6 +60,11 @@ impl Emitter<'_> {
             .iter()
             .rposition(|region| region.finalizer == Some(finalizer))
             .expect("an active finalizer owns a protected region")
+    }
+
+    pub(super) fn finalizer_first_body_frame(&mut self, finalizer: u32) -> u64 {
+        let index = self.finally_region(finalizer);
+        self.protected_regions[index].first_body_frame
     }
 
     /// Start a protected segment in region `index` at the current offset, unless one is open.
@@ -117,6 +125,27 @@ impl Emitter<'_> {
                 .checked_sub(1)
                 .expect("finally marker nesting underflow");
         }
+    }
+
+    /// The copy of `finalizer` kotlinc's `genTry` emits after a `try` body or catch body that
+    /// cannot complete normally. It is unreachable, so none of its code is written, but its line
+    /// numbers and the closing line of its jump stay in effect for the catch-all handler that
+    /// follows: an entry the handler would repeat is not written again, and the copy's last line
+    /// survives as kotlinc's dead-code pass leaves it (see `CodeBuilder::begin_kept_dead_lines`).
+    /// kotlinc closes the copy with its jump past the handlers even when the finalizer itself
+    /// cannot complete, so that jump's line is marked in either case. A suspension in the copy is
+    /// not a state of the coroutine machine: kotlinc builds its states once dead code is gone, and
+    /// a state opened here would have no position in the finished bytecode.
+    fn emit_dead_finalizer_copy(&mut self, finalizer: u32, code: &mut CodeBuilder) {
+        if code.can_fall_through() {
+            return;
+        }
+        let suspensions = std::mem::take(&mut self.machine_suspensions);
+        code.begin_kept_dead_lines();
+        self.emit_finalizer_copy(finalizer, code);
+        self.mark_block_exit(finalizer, code);
+        code.end_kept_dead_lines();
+        self.machine_suspensions = suspensions;
     }
 
     fn mark_finally(&mut self, start: bool, code: &mut CodeBuilder) {
@@ -183,6 +212,53 @@ impl Emitter<'_> {
         }
     }
 
+    /// A discarded typed try still materializes its branches at the try's result type before
+    /// dropping the result. A function invocation or generic call can require a checkcast or an
+    /// unbox inside the protected region, even though its result never reaches a local slot.
+    fn emit_discarded_try_branch(
+        &mut self,
+        branch: u32,
+        result: Ty,
+        diverges: bool,
+        code: &mut CodeBuilder,
+    ) {
+        if !diverges
+            && !matches!(result, Ty::Unit | Ty::Nothing)
+            && !super::jvm_is_erased_top(result)
+        {
+            let mut tails = Vec::new();
+            value_tails(&self.ir.exprs, branch, &mut tails);
+            if tails.into_iter().any(|tail| {
+                matches!(
+                    self.ir.expr(tail),
+                    IrExpr::InvokeFunction { ret, .. } if !matches!(*ret, Ty::Unit | Ty::Nothing)
+                ) || self.erased_reference_result(tail).is_some()
+            }) {
+                let physical = self.emit_consumed_operand(branch, code);
+                if !code.is_dead() {
+                    self.adapt_physical_operand_for(branch, physical, result, code);
+                    discard(result, code);
+                }
+                return;
+            }
+        }
+        self.emit(branch, code);
+    }
+
+    /// Materialize a protected branch in the slot shared by the body and its handlers.
+    fn emit_try_result(&mut self, branch: u32, result: Ty, code: &mut CodeBuilder) {
+        self.emit_value(branch, code);
+        let source = self.value_ty(branch);
+        // Kotlin materializes a null branch from Object before storing it in the typed local.
+        let source = if source == Ty::Null && result.is_reference() {
+            Ty::obj_name(krusty::types::wk::java_object())
+        } else {
+            source
+        };
+        self.adapt_physical_operand_for(branch, source, result, code);
+        self.cast_reified_branch(branch, result, code);
+    }
+
     /// `try { body } catch (v: E) { … } …` (no `finally`). The body value (and each catch value) is
     /// stored into a result temp, then loaded at the merge — mirroring kotlinc. The protected region
     /// covers the body+store; each catch is an exception-table handler whose frame has the caught
@@ -204,8 +280,11 @@ impl Emitter<'_> {
         let inline_cleanup_result = self.ir.inline_cleanup_results.contains(&expression);
         let physical_result = self.try_physical_result(expression, result);
         let rt = ir_ty_to_jvm(&physical_result);
-        // A discarded `try` runs its branches as statements: no value reaches the result temporary.
-        let is_stmt = !inline_cleanup_result && (discarded || matches!(rt, Ty::Unit | Ty::Nothing));
+        // A typed join containing a void signature-polymorphic call must still receive Unit
+        // from that path. Other discarded branches can be emitted directly as statements.
+        let is_stmt = !inline_cleanup_result
+            && (matches!(rt, Ty::Unit | Ty::Nothing)
+                || (discarded && !self.ends_in_polymorphic_call(expression)));
         // A `finally` that diverges (`finally { throw }`) never falls through to `after`.
         let fin_diverges = finally.is_some_and(|f| self.discarding_diverges(f));
 
@@ -213,11 +292,12 @@ impl Emitter<'_> {
         let end = code.new_label();
         let after = code.new_label();
 
-        self.bind(start, code);
         // kotlinc opens every protected region with a `nop` carrying the `try` keyword's line, so the
         // region starts at an instruction of its own rather than sharing the body's first one. The
-        // exception table's `from` is that `nop`.
+        // exception table's `from` is that `nop`. `visitTry` marks the line before its region's
+        // start label is bound, so that label stands after the line number, right before the `nop`.
         self.mark_expression_start(expression, code);
+        self.bind(start, code);
         code.nop();
         let body_diverges = if is_stmt {
             self.discarding_diverges(body)
@@ -226,6 +306,7 @@ impl Emitter<'_> {
         };
         self.protected_regions.push(ProtectedRegion {
             finalizer: finally,
+            first_body_frame: self.next_inline_frame_identity,
             segments: Vec::new(),
             open: Some(start),
         });
@@ -239,15 +320,9 @@ impl Emitter<'_> {
         // inline-return result.
         let frame_at_body = self.frame.size();
         if stores_body {
-            self.emit_value(body, code);
-            // kotlinc materializes the body and every catch at the `try`'s own type before the
-            // store (`StackValue.coerce`), so a subclass (`Right` in an `Either`-typed `try`) is
-            // cast up to it. The written frames merge the stored classes at `Object`, which only
-            // that cast keeps assignable to the result's type.
-            self.adapt_physical_operand_for(body, self.value_ty(body), rt, code);
+            self.emit_try_result(body, rt, code);
         } else {
-            // Statement, or a diverging body (`throw`/`return`): no value reaches the result temp.
-            self.emit(body, code);
+            self.emit_discarded_try_branch(body, rt, body_diverges, code);
         }
         // kotlinc's `visitTryWithInfo` enters a result temporary for every non-`Unit` `try`
         // once the body is emitted, in the slot the body's locals have just left, so the catch
@@ -328,14 +403,16 @@ impl Emitter<'_> {
                 if let Some(parked) = parked {
                     self.release_temporary(parked);
                 }
-            } // `finally` inlined on the normal path
+                // Even a diverging copy advances the line mapper to its closing line. The
+                // dead jump contributes no bytecode, but the live catch-all must mark its entry.
+                self.mark_block_exit(f, code);
+            }
             if !fin_diverges {
-                if let Some(f) = finally {
-                    self.mark_block_exit(f, code);
-                }
                 code.goto(after);
                 after_reachable = true;
             }
+        } else if let Some(f) = finally {
+            self.emit_dead_finalizer_copy(f, code);
         }
 
         // The `finally` catch-all must protect the body and each catch BODY, but NOT the inlined finally
@@ -405,10 +482,9 @@ impl Emitter<'_> {
                 self.return_finalizers.push(finalizer);
             }
             if is_stmt || cbody_diverges {
-                self.emit(c.body, code);
+                self.emit_discarded_try_branch(c.body, rt, cbody_diverges, code);
             } else {
-                self.emit_value(c.body, code);
-                self.adapt_physical_operand_for(c.body, self.value_ty(c.body), rt, code);
+                self.emit_try_result(c.body, rt, code);
                 store(rt, result_slot.unwrap(), code);
             }
             if finally.is_some() {
@@ -463,11 +539,9 @@ impl Emitter<'_> {
                     if let Some(parked) = parked {
                         self.release_temporary(parked);
                     }
-                } // `finally` inlined after the catch
+                    self.mark_block_exit(f, code);
+                }
                 if !fin_diverges {
-                    if let Some(f) = finally {
-                        self.mark_block_exit(f, code);
-                    }
                     // The LAST catch of a `try` with no `finally` is followed immediately by
                     // `after`: nothing stands between them, so the jump would be to the next
                     // instruction. kotlinc falls through there, and the three bytes shift every
@@ -481,6 +555,8 @@ impl Emitter<'_> {
                     }
                     after_reachable = true;
                 }
+            } else if let Some(f) = finally {
+                self.emit_dead_finalizer_copy(f, code);
             }
             // Preserve catch declaration priority: register every body segment for this catch
             // before moving to the next typed catch.
@@ -543,7 +619,7 @@ impl Emitter<'_> {
             // numeric key into the semantic slot map.
             let result_lease = result_slot.map(|slot| self.lease_temporary(slot, rt));
             self.bind(after, code);
-            if let Some(slot) = result_slot.filter(|_| !inline_cleanup_result) {
+            if let Some(slot) = result_slot.filter(|_| !inline_cleanup_result && !discarded) {
                 // A declaration's initializer line is marked before its saved value is read.
                 if self.declared_try == Some(expression) {
                     self.mark_expression_start(expression, code);
@@ -622,9 +698,11 @@ impl Emitter<'_> {
         self.mark_expression_start(transfer, code);
         let transfer_line = code.current_line();
         code.nop();
-        if self.emit_transfer_finalizers(depth, code) {
+        let cleanup = self.emit_transfer_finalizers(depth, code);
+        if cleanup.survives {
             self.finish_loop_transfer(label, target, brk, transfer_line, code);
         }
+        cleanup.finish(code);
         self.reopen_finally_segments(code);
     }
 
@@ -714,6 +792,7 @@ mod tests {
             update: None,
             post_test: false,
             label: Some("here".into()),
+            inline_return_frame: false,
         });
         ir.add_fun(IrFunction {
             name: "box".into(),

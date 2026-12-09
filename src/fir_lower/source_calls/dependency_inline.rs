@@ -273,9 +273,10 @@ impl BodyLowering<'_> {
             parameter_types,
             arguments,
         } = construction;
-        if !self.ir.target_represents(classifier)
-            || self.ir.same_module_inlining() != crate::ir::SameModuleInlining::ExpandInIr
-        {
+        // The template decides through the predicate every dependency caller shares
+        // (`expanded_constructor`); a class the target does not lay out is never expanded, so
+        // its template is not lowered to say so.
+        if !self.ir.target_represents(classifier) {
             return Ok(None);
         }
         let Some(template) = self

@@ -261,6 +261,13 @@ impl DeclarationIds {
         id
     }
 
+    /// Every source that anchors a declaration, in source order.
+    pub fn sources(&self) -> Vec<SourceFileId> {
+        let mut sources: Vec<_> = self.by_source.keys().copied().collect();
+        sources.sort_unstable();
+        sources
+    }
+
     /// Every declaration whose anchor names `source`, in declaration-id order.
     pub fn in_source(&self, source: SourceFileId) -> &[DeclarationId] {
         self.by_source

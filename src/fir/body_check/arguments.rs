@@ -617,7 +617,7 @@ impl BodyFirChecker<'_> {
         {
             return Ok(Some(FirConversion {
                 origin: cause,
-                kind: FirConversionKind::SmartCast { to: target },
+                kind: checked_smart_cast(actual, target),
             }));
         }
         // An exact Unit-to-Unit boundary can still change representation: a Unit-returning
@@ -1353,7 +1353,7 @@ impl BodyFirChecker<'_> {
             // intersection. Preserve the source value and publish the selected dispatch view as
             // an explicit checked conversion; lowering must not rediscover the member owner.
             ValueConversion::IntersectionView | ValueConversion::ReferenceNarrowing => {
-                FirConversionKind::SmartCast { to: target }
+                checked_smart_cast(actual, target)
             }
             ValueConversion::NullabilityWidening => {
                 FirConversionKind::NullabilityWidening { to: target }
@@ -1753,6 +1753,8 @@ impl BodyFirChecker<'_> {
             result: resolved(sam.ret)?,
             declared_parameters: resolved_all(&sam.declared_params)?,
             declared_result: resolved(sam.declared_ret)?,
+            interface_parameters: resolved_all(&sam.interface_params)?,
+            interface_result: resolved(sam.interface_ret)?,
             context_count: u32::try_from(sam.context_count)
                 .map_err(|_| self.failure(span, BodyCheckFailureKind::UnsupportedCallShape))?,
             has_receiver: sam.has_receiver,
@@ -1800,4 +1802,15 @@ fn is_value_boundary(expression: &Expr) -> bool {
             | Expr::Try { .. }
             | Expr::Block { .. }
     )
+}
+
+/// Publish the runtime erasure alongside the flow-selected type, before IR realization.
+pub(super) fn checked_smart_cast(actual: ResolvedTy, to: ResolvedTy) -> FirConversionKind {
+    FirConversionKind::SmartCast {
+        to,
+        same_erased_upper_bound: crate::erased_upper_bound::same_checked_type_erasure(
+            actual.get(),
+            to.get(),
+        ),
+    }
 }

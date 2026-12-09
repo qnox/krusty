@@ -15,6 +15,26 @@ fun value(o: Any) { @C(o::class) val y = 1 }
     common::assert_errors_match_kotlinc(&[("main.kt", src)], &[]);
 }
 
+/// The same unresolved class literal under a use-site target, as kotlinc's `kt19628_13` writes it:
+/// on a constructor property and on a body property.
+#[test]
+fn an_unresolved_class_literal_under_a_use_site_target_is_reported_on_the_argument() {
+    let src = "import kotlin.reflect.KClass
+
+@Target(AnnotationTarget.PROPERTY_GETTER)
+annotation class Anno(val value: KClass<*>)
+
+class Data(
+    @get:Anno(CollapsedStringAdapter::class)
+    var value: String?
+) {
+    @get:Anno(CollapsedStringAdapter::class)
+    private val b: String = \"\"
+}
+";
+    common::assert_errors_match_kotlinc(&[("main.kt", src)], &[]);
+}
+
 /// A property whose semantic result is an enum or `KClass` is diagnosed by that type before its
 /// declaration flags: the property is neither an enum entry nor a class literal.
 #[test]
@@ -261,6 +281,32 @@ fun locals(q: String, c: C) {
     common::assert_errors_match_kotlinc(&[("main.kt", src)], &[]);
 }
 
+#[test]
+fn a_java_field_requires_a_constant_value_in_an_annotation_argument() {
+    let (dependency, _) = common::javac_compile(
+        &[(
+            "Fields.java".into(),
+            r#"public class Fields {
+    public static final int CONSTANT = 1;
+    public static final int COMPUTED = Math.abs(-2);
+    public final int instance = 3;
+}"#
+            .into(),
+        )],
+        &[],
+    )
+    .expect("compile the Java constant declarations");
+    let kotlin = r#"annotation class A(vararg val values: Int)
+@A(Fields.CONSTANT, Fields.COMPUTED, Fields().instance)
+class Example
+"#;
+    let result = common::compiler_diagnostics(
+        &[("Checking.kt", kotlin)],
+        &[common::stdlib_jar(), dependency],
+    );
+    common::expect_identical_rejection(&result, "Java field annotation constants");
+}
+
 /// An operator is as constant as its first non-constant operand, and the argument carries that
 /// operand's diagnostic.
 #[test]
@@ -452,6 +498,52 @@ annotation class I(val i: Int)
     common::assert_errors_match_kotlinc(&[("main.kt", src)], &[]);
 }
 
+/// From Kotlin 2.5 (`+IntrinsicConstEvaluation`) kotlinc evaluates `uppercase`, `lowercase`,
+/// `trim`, `trimStart`, `trimEnd`, `trimIndent` and `trimMargin` over constant strings, with a
+/// constant argument for `trimMargin`. Any other call, a non-constant receiver and a blank margin
+/// prefix stay non-constant. Kotlin 2.4.21 enables this evaluation only through an explicit
+/// language feature flag.
+#[test]
+fn string_text_functions_are_constants_with_intrinsic_const_evaluation() {
+    let src = "import kotlin.text.trim
+import kotlin.text.trim as strip
+annotation class A(val s: String)
+annotation class Many(vararg val s: String)
+const val base = \" Ab \"
+const val prefix = \">\"
+fun call() = \" Ab \"
+@A(base.uppercase()) fun c1() {}
+@A(base.lowercase()) fun c2() {}
+@A(base.trim()) fun c3() {}
+@A(base.trimStart()) fun c4() {}
+@A(base.trimEnd()) fun c5() {}
+@A(\"a\".trimIndent()) fun c6() {}
+@A(\"a\".trimMargin()) fun c7() {}
+@A(\">a\".trimMargin(prefix)) fun c8() {}
+@A(\"a\".uppercase().trim() + \"${base.lowercase()}\") fun c9() {}
+@Many(\"a\".uppercase(), base.trim()) fun c10() {}
+@A(base.strip()) fun c11() {}
+@A(\">a\".trimMargin(marginPrefix = prefix)) fun c12() {}
+@A(call().trim()) fun n2() {}
+@A(\"a\".trimMargin(\" \")) fun n3() {}
+@A(\"a\".repeat(2)) fun n5() {}
+@A(\"a\".reversed()) fun n7() {}
+@A(\"a\".trimMargin(\"\")) fun n8() {}
+";
+    common::assert_errors_match_kotlinc(&[("main.kt", src)], &[]);
+}
+
+#[test]
+fn a_local_string_extension_is_not_a_constant_operation() {
+    let src = "// LANGUAGE: +IntrinsicConstEvaluation
+annotation class A(val s: String)
+fun String.trim(): String = \"ordinary function\"
+@A(\" a \".trim()) fun annotated() {}
+";
+    let reference_args = common::language_directives::kotlinc_args(src);
+    common::assert_errors_match_kotlinc(&[("main.kt", src)], &reference_args);
+}
+
 /// Each array element is checked on its own, and an array with a non-constant element is also
 /// reported, ahead of its elements, as a value only `const val`s could build: an array literal,
 /// an `arrayOf` call and a spread vararg operand alike. Elements that are not class literals do
@@ -558,4 +650,76 @@ val e = E.OK
         &[("main.kt", &with)],
         &common::language_directives::kotlinc_args(&with),
     );
+}
+
+/// kotlinc still resolves the arguments of an annotation that failed to resolve: an unresolved
+/// class literal in one is reported after the annotation itself.
+#[test]
+fn the_arguments_of_an_unresolved_annotation_are_still_resolved() {
+    let src = "@Unknown(Missing::class) class A
+@Unknown(value = Missing::class) fun f() {}
+";
+    common::assert_errors_match_kotlinc(&[("main.kt", src)], &[]);
+}
+
+#[test]
+fn compiler_required_string_parameters_follow_the_language_migration() {
+    use krusty::kotlin_version::{environment_release, KotlinVersion};
+
+    let source = r#"package kotlin.probe
+import kotlin.jvm.JvmName as Renamed
+
+const val NAME = "named"
+const val RELEASE = "2.0"
+
+@Renamed(name = NAME) fun constantName() {}
+@Renamed("a" + "b") fun concatenatedName() {}
+@Renamed("${NAME}_different") fun interpolatedName() {}
+@Renamed(("allowed")) fun literalName() {}
+@SinceKotlin(RELEASE) fun available() {}
+@Deprecated("deprecated")
+@DeprecatedSinceKotlin(errorSince = RELEASE)
+fun scheduled() {}
+
+annotation class Ordinary(val name: String)
+@Ordinary(NAME) fun unaffected() {}
+"#;
+    let sources = [("RequiredLiterals.kt", source)];
+    let stable = environment_release() >= KotlinVersion::V2_5_0;
+    let languages: &[&str] = if stable { &["2.4", "2.5"] } else { &["2.4"] };
+    for &language in languages {
+        let arguments = [
+            "-Xallow-kotlin-package",
+            "-Xrender-internal-diagnostic-names",
+            "-language-version",
+            language,
+        ]
+        .map(str::to_owned);
+        let result = common::compiler_diagnostics_with_shared_args(
+            &sources,
+            &[common::stdlib_jar()],
+            &arguments,
+        );
+        let krusty_output = format!("{}{}", result.krusty_stderr, result.krusty_stdout);
+        let reference_errors = common::compiler_errors(&result.reference_stderr);
+        let reference_warnings = common::compiler_warnings(&result.reference_stderr);
+        assert_eq!(
+            common::compiler_errors(&krusty_output),
+            reference_errors,
+            "{language} errors",
+        );
+        assert_eq!(
+            common::compiler_warnings(&krusty_output),
+            reference_warnings,
+            "{language} warnings",
+        );
+        assert_eq!(
+            reference_errors.len(),
+            if language == "2.5" { 5 } else { 0 }
+        );
+        assert_eq!(
+            reference_warnings.len(),
+            if stable && language == "2.4" { 5 } else { 0 }
+        );
+    }
 }

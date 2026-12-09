@@ -494,7 +494,7 @@ fn klib_generic_constructor_ordinary_body_retains_class_formals() {
             substitutions: Vec::new(),
             defaults: Vec::new(),
             extension_receiver_parameter: Some(0),
-            relational_operator: false,
+            operator: None,
         }),
         dispatch_receiver: None,
         args: Vec::new(),

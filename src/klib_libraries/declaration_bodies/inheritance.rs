@@ -7,6 +7,7 @@
 //! hash the member's own mangled signature, never its owner, so an inherited member keeps them in
 //! every class.
 
+mod applied_member;
 mod member_keys;
 mod most_specific;
 
@@ -114,9 +115,12 @@ impl KlibDeclarationBodies {
         let mut found = Vec::new();
         // Breadth first, each class's supertypes in their declared order: the order kotlinc's
         // fake-override builder meets the inherited declarations in.
-        let mut pending = std::collections::VecDeque::from([declaration.clone()]);
+        let mut pending = std::collections::VecDeque::from([(
+            declaration.clone(),
+            applied_member::Application::default(),
+        )]);
         let mut visited = HashSet::default();
-        while let Some(declaration) = pending.pop_front() {
+        while let Some((declaration, application)) = pending.pop_front() {
             if !visited.insert(declaration.clone()) {
                 continue;
             }
@@ -134,17 +138,72 @@ impl KlibDeclarationBodies {
             let Some((arena, class, member)) = self.member_class(body_module, &declaration)? else {
                 continue;
             };
+            let application = application.rooted_at(class);
             for &supertype in &class.supertypes {
                 let KlibIrType::Simple { classifier, .. } = arena.ty(supertype) else {
                     continue;
                 };
-                let KlibIrSignature::Public(supertype) = &classifier.signature else {
+                let KlibIrSignature::Public(supertype_signature) = &classifier.signature else {
                     continue;
                 };
-                pending.extend(as_member_of(&member, supertype));
+                let applied = match self.declaring_class_of(body_module, supertype_signature)? {
+                    Some((_, supertype_class)) => {
+                        let parameters = supertype_class
+                            .type_parameters
+                            .iter()
+                            .map(|parameter| parameter.base.symbol.clone())
+                            .collect::<Vec<_>>();
+                        application.of_supertype(arena, supertype, &parameters)
+                    }
+                    None => applied_member::Application::default(),
+                };
+                pending.extend(
+                    as_member_of(&member, supertype_signature)
+                        .map(|inherited| (inherited, applied.clone())),
+                );
+                // A fake override's id hashes the parameters as the inheriting class applies the
+                // supertype's arguments, so the supertype's own declaration of the member is the
+                // one whose applied id it is.
+                if let Some((supertype_arena, supertype_class)) =
+                    self.declaring_class_of(body_module, supertype_signature)?
+                {
+                    pending.extend(self.declared_with_applied_id(
+                        supertype_arena,
+                        supertype_class,
+                        &member,
+                        &applied,
+                    ));
+                }
             }
         }
         Ok(found)
+    }
+
+    /// The supertype class's own declarations of the member `member` names, those whose parameters
+    /// as `applied` writes them give `member`'s id.
+    fn declared_with_applied_id(
+        &self,
+        arena: &KlibIrArena,
+        class: &KlibIrClass,
+        member: &KlibDeclarationSignature,
+        applied: &applied_member::Application,
+    ) -> Vec<(KlibDeclarationSignature, applied_member::Application)> {
+        let KlibDeclarationSignature::Public(wanted) = member else {
+            return Vec::new();
+        };
+        let (Some(name), Some(id)) = (wanted.declaration().segments().last(), wanted.member_id())
+        else {
+            return Vec::new();
+        };
+        class
+            .members
+            .iter()
+            .flat_map(|member| member_functions(arena, member))
+            .filter(|function| function.name == *name)
+            .filter(|function| applied.member_id(arena, function) == Some(id))
+            .filter_map(|function| member_signature(&function.base.symbol.signature))
+            .map(|declaration| (declaration, applied_member::Application::default()))
+            .collect()
     }
 
     /// The members the class `class` (serialized at `signature` in `arena`) inherits from its
@@ -481,12 +540,12 @@ fn declaring_member(declaration: &KlibDeclarationSignature) -> Option<&KlibPubli
     (member.declaration().segments().len() > 1).then_some(member)
 }
 
-/// The functions a class member declares: itself, or a property's accessors.
+/// The instance functions a class member declares: itself, or a property's accessors.
 fn member_functions<'a>(
     arena: &'a KlibIrArena,
     member: &KlibIrMember,
 ) -> Vec<&'a crate::metadata::klib_ir::tree::KlibIrFunction> {
-    match member {
+    let functions = match member {
         KlibIrMember::Function(function) => vec![arena.function(*function)],
         KlibIrMember::Property(property) => [property.getter, property.setter]
             .into_iter()
@@ -494,7 +553,14 @@ fn member_functions<'a>(
             .map(|function| arena.function(function))
             .collect(),
         _ => Vec::new(),
-    }
+    };
+    // A member without a dispatch receiver is static: a companion-block member such as
+    // `Sequence.of`, or an enum's `values`. kotlinc's fake-override builder inherits only members
+    // an instance dispatches on, so no subclass inherits or implements a static one.
+    functions
+        .into_iter()
+        .filter(|function| function.constructor || function.dispatch_receiver.is_some())
+        .collect()
 }
 
 /// `declaration` as the same member of `class`.

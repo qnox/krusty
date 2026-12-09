@@ -3,6 +3,7 @@
 //! (positional, `componentN`), with optional `: T` and `= sourceProp` renaming. Distinct from the
 //! leading-keyword short form `val (a, b) = e`.
 use super::common;
+use krusty::kotlin_version::{environment_release, KotlinVersion};
 
 fn run(src: &str) -> Option<String> {
     common::compile_and_run_with_stdlib(src, "Main")
@@ -82,15 +83,17 @@ fn bracket_full_form_in_lambda_via_local_fun() {
 }
 
 #[test]
-fn full_form_rejected_without_feature() {
-    // Without `+NameBasedDestructuring`, `(val a, val b) = e` is not valid Kotlin — krusty must
-    // reject it (compile fails), matching a drop-in kotlinc.
+fn full_form_uses_the_selected_language_mode() {
     const SRC: &str = "data class P(val a: Int, val b: Int)\n\
         fun box(): String {\n\
         \x20 (val a, val b) = P(1, 2)\n\
         \x20 return if (a == 1 && b == 2) \"OK\" else \"FAIL\"\n\
         }\n\
         fun main() { println(box()) }\n";
-    // Rejected → the harness returns None (compile failure) or a non-"OK" result.
-    assert_ne!(run(SRC).as_deref(), Some("OK"));
+    let sources = [("Main.kt", SRC)];
+    common::assert_errors_match_kotlinc(&sources, &["-language-version", "2.4"].map(str::to_owned));
+    if environment_release() >= KotlinVersion::V2_5_0 {
+        common::assert_sources_accepted_like_kotlinc(&sources, &[]);
+        assert_eq!(run(SRC).as_deref(), Some("OK"));
+    }
 }

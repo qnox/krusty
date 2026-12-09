@@ -25,6 +25,12 @@ pub trait TypeOracle {
     /// or has none (`kotlin/Any`).
     fn direct_supertypes(&self, ty: Ty) -> Vec<Ty>;
 
+    /// Whether the language level approximates a capture that a supertype walk introduces
+    /// (`-ImprovedCapturedTypeApproximationInInference`) instead of relating the capture itself.
+    fn legacy_captured_approximation(&self) -> bool {
+        false
+    }
+
     /// Id-backed class identity comparison used by assignability/coercion walks. Platforms that unify
     /// multiple source names onto one runtime class override this without rendering full internal names.
     fn same_class_name(&self, a: TypeName, b: TypeName) -> bool {
@@ -174,7 +180,7 @@ pub(crate) fn applied_supertype_templates(
 /// one, otherwise through its upper bound. A variable with several declared bounds is bounded by
 /// their intersection, so it meets `sup` exactly when that intersection does.
 fn variable_bound_assignable(
-    cx: &TyCtx,
+    cx: &TypeRelation<'_>,
     oracle: &dyn TypeOracle,
     sub: Ty,
     name: &str,
@@ -182,6 +188,7 @@ fn variable_bound_assignable(
     sup: Ty,
 ) -> bool {
     let upper = cx
+        .variables
         .lookup(name)
         .unwrap_or_else(|| declared_upper_bound(oracle, name, bound, |bound| bound));
     upper != sub && assignable_inner(cx, oracle, upper, sup)
@@ -250,6 +257,11 @@ impl TyCtx {
     }
 }
 
+struct TypeRelation<'a> {
+    variables: &'a TyCtx,
+    allow_suspend_conversion: bool,
+}
+
 fn is_any(t: Ty) -> bool {
     matches!(t.kind(), TyKind::Obj(n, _)
         if crate::types::same(n, crate::types::wk::any())
@@ -289,7 +301,11 @@ fn is_scalar(t: Ty) -> bool {
 /// - A value/inline-class value is assignable where its underlying representation is expected.
 /// - A `TyParam` is checked through `cx` against its bound.
 pub fn is_assignable(cx: &TyCtx, oracle: &dyn TypeOracle, sub: Ty, sup: Ty) -> bool {
-    assignable_inner(cx, oracle, sub, sup)
+    let relation = TypeRelation {
+        variables: cx,
+        allow_suspend_conversion: true,
+    };
+    assignable_inner(&relation, oracle, sub, sup)
 }
 
 /// The candidates whose result is a subtype of every other candidate's, in the order given: the
@@ -308,11 +324,14 @@ pub(crate) fn most_specific_results<T: Copy>(
         .collect()
 }
 
-/// Pure Kotlin SUBTYPING — like [`is_assignable`] but WITHOUT the value/inline-class erasure step (an
-/// `Aid` is NOT a subtype of its underlying `String`). Use where a genuine type-hierarchy relation is
-/// meant (a classpath supertype walk, a `when`-branch reachability), not a JVM-ABI boundary.
+/// Kotlin subtyping for type-hierarchy questions such as overload specificity and branch
+/// reachability. Suspend conversion is an expression adaptation handled by [`is_assignable`].
 pub fn is_subtype(cx: &TyCtx, oracle: &dyn TypeOracle, sub: Ty, sup: Ty) -> bool {
-    assignable_inner(cx, oracle, sub, sup)
+    let relation = TypeRelation {
+        variables: cx,
+        allow_suspend_conversion: false,
+    };
+    assignable_inner(&relation, oracle, sub, sup)
 }
 
 /// Whether a value of type `ty` can be null, so that a member reached through it needs a safe
@@ -322,7 +341,7 @@ pub fn is_subtype(cx: &TyCtx, oracle: &dyn TypeOracle, sub: Ty, sup: Ty) -> bool
 pub(crate) fn can_be_null(oracle: &dyn TypeOracle, ty: Ty) -> bool {
     match ty.kind() {
         TyKind::Null | TyKind::Nullable(_) => true,
-        TyKind::TyParam(..) | TyKind::Var(..) => {
+        TyKind::TyParam(..) | TyKind::Var(..) | TyKind::Captured(..) => {
             let any = Ty::obj_name(crate::types::wk::any());
             !is_subtype(&TyCtx::new(), oracle, ty, any)
         }
@@ -330,9 +349,24 @@ pub(crate) fn can_be_null(oracle: &dyn TypeOracle, ty: Ty) -> bool {
     }
 }
 
-fn assignable_inner(cx: &TyCtx, oracle: &dyn TypeOracle, sub: Ty, sup: Ty) -> bool {
+fn assignable_inner(cx: &TypeRelation<'_>, oracle: &dyn TypeOracle, sub: Ty, sup: Ty) -> bool {
     if sub == sup {
         return true;
+    }
+    // A capture is one type however far its bound was unrolled where it names itself.
+    if let (TyKind::Captured(a, _), TyKind::Captured(b, _)) = (sub.kind(), sup.kind()) {
+        if a == b {
+            return true;
+        }
+    }
+    // A capture is rigid: its platform form (`Cap!`, a Java parameter read through a projection)
+    // admits what the capture admits, and null.
+    if let TyKind::PlatformNullable(inner) = sup.kind() {
+        if inner.is_captured() {
+            return sub == Ty::Null
+                || assignable_inner(cx, oracle, sub, inner)
+                || assignable_inner(cx, oracle, sub, Ty::nullable(inner));
+        }
     }
     // A type parameter's semantic identity is its key. The carried bound is constraint metadata and
     // may be normalized differently while a generic call is instantiated (`Any` versus `Any?`).
@@ -357,6 +391,10 @@ fn assignable_inner(cx: &TyCtx, oracle: &dyn TypeOracle, sub: Ty, sup: Ty) -> bo
                 return true;
             }
         }
+        // `Cap & Any` is the capture read through its bound with null excluded.
+        if let TyKind::Captured(_, bounds) = original.kind() {
+            return assignable_inner(cx, oracle, bounds.upper.non_null(), sup);
+        }
         return false;
     }
     if sub == Ty::Error || sup == Ty::Error {
@@ -364,6 +402,17 @@ fn assignable_inner(cx: &TyCtx, oracle: &dyn TypeOracle, sub: Ty, sup: Ty) -> bo
     }
     if sub == Ty::Nothing {
         return true;
+    }
+    // A capture is a supertype of its lower bound and of nothing else: two captures of one
+    // projection made apart are unrelated types.
+    if let TyKind::Captured(_, bounds) = sup.kind() {
+        // Another capture is below this one when its own bound is (`Cap(out Cap1)` fits `Cap1`).
+        if let TyKind::Captured(_, source) = sub.kind() {
+            if assignable_inner(cx, oracle, source.upper, sup) {
+                return true;
+            }
+        }
+        return bounds.lower != Ty::Nothing && assignable_inner(cx, oracle, sub, bounds.lower);
     }
     // `T & Any` is the intersection of the parameter and `Any`: a source fits it only when it fits
     // the parameter itself and is non-null. A shared classifier bound is not that proof, since
@@ -422,11 +471,12 @@ fn assignable_inner(cx: &TyCtx, oracle: &dyn TypeOracle, sub: Ty, sup: Ty) -> bo
         return assignable_inner(cx, oracle, inner, sup)
             || assignable_inner(cx, oracle, Ty::nullable(inner), sup);
     }
-    // A non-null Java collection `(Mutable)X` is the interval `MutableX..X`: as a target it accepts
-    // what its read-only upper face accepts, and as a source its mutable lower face fits wherever
-    // either face does.
+    // A non-null flexible Java type keeps its lower bound and accepts what its upper face
+    // accepts. A collection's upper face is the read-only classifier. A reference array's is
+    // `Array<out E>`. As a source the lower face fits wherever either face does, because that
+    // face is a subtype of the upper one.
     if let TyKind::MutabilityFlexible(inner) = sup.kind() {
-        let upper = oracle.platform_flexible_upper_bound(inner);
+        let upper = platform_shape_upper_bound(oracle.platform_flexible_upper_bound(inner));
         return assignable_inner(cx, oracle, sub, upper);
     }
     if let TyKind::MutabilityFlexible(inner) = sub.kind() {
@@ -461,11 +511,36 @@ fn assignable_inner(cx: &TyCtx, oracle: &dyn TypeOracle, sub: Ty, sup: Ty) -> bo
         if let TyKind::TyParam(name, bound) | TyKind::Var(name, bound) = sub.kind() {
             return variable_bound_assignable(cx, oracle, sub, name.as_str(), bound, sup);
         }
-        return is_assignable(cx, oracle, sub.non_null(), inner);
+        // A capture has the nullability of its upper bound, and is a subtype of its own `?`.
+        if let TyKind::Captured(_, bounds) = sub.kind() {
+            return sub == inner || assignable_inner(cx, oracle, bounds.upper, sup);
+        }
+        return assignable_inner(cx, oracle, sub.non_null(), inner);
     }
     if matches!(sub.kind(), TyKind::Nullable(_)) {
         // sup is non-null here (the `Nullable` sup arm returned above).
         return false;
+    }
+
+    // A capture is a subtype of whatever its upper bound is, including a type variable that bound
+    // names: `Cap(out E)` fits `E`.
+    if let TyKind::Captured(_, bounds) = sub.kind() {
+        // Before the improved approximation, a capture read through its bound at a different
+        // class (`Cap(DataSub<Cap2>)` against `Data<X>`) relates the bound with its own captures
+        // approximated, so `DataSub<out Any?>` rather than `DataSub<Cap2>` meets `Data<X>`.
+        let reads_at_another_class = match (
+            bounds.upper.kotlin_class_internal(),
+            sup.kotlin_class_internal(),
+        ) {
+            (Some(bound), Some(target)) => !oracle.same_class_name(bound, target),
+            _ => false,
+        };
+        let upper = if oracle.legacy_captured_approximation() && reads_at_another_class {
+            bounds.upper.approximate_captures()
+        } else {
+            bounds.upper
+        };
+        return assignable_inner(cx, oracle, upper, sup);
     }
 
     // A source type variable is a subtype of its declared upper bound, including another variable
@@ -494,6 +569,7 @@ fn assignable_inner(cx: &TyCtx, oracle: &dyn TypeOracle, sub: Ty, sup: Ty) -> bo
     // expanding the source `T` to its bound first loses that identity.
     if let TyKind::TyParam(name, _) | TyKind::Var(name, _) = sup.kind() {
         return cx
+            .variables
             .lookup(name.as_str())
             .is_some_and(|target| target != sup && assignable_inner(cx, oracle, sub, target));
     }
@@ -524,8 +600,9 @@ fn assignable_inner(cx: &TyCtx, oracle: &dyn TypeOracle, sub: Ty, sup: Ty) -> bo
         ),
         (TyKind::Fun(a), TyKind::Fun(b)) => {
             a.params.len() == b.params.len()
-                // A `suspend` function is never a regular one: nothing converts that way.
-                && (!a.suspend || b.suspend)
+                // Suspend conversion can admit a value at an assignment or call site.
+                // It does not make the regular function type a subtype of the suspend type.
+                && (a.suspend == b.suspend || (cx.allow_suspend_conversion && !a.suspend))
                 // Parameters are CONTRAVARIANT: the supertype function's parameter must be assignable to
                 // the subtype's (a function taking `Any` is-a function taking `String`).
                 && a.params
@@ -550,7 +627,7 @@ fn assignable_inner(cx: &TyCtx, oracle: &dyn TypeOracle, sub: Ty, sup: Ty) -> bo
 
 /// Two `Obj` reference types: the sub-class reaches the super-class in the hierarchy AND every type
 /// argument matches covariantly.
-fn obj_assignable(cx: &TyCtx, oracle: &dyn TypeOracle, sub: Ty, sup: Ty) -> bool {
+fn obj_assignable(cx: &TypeRelation<'_>, oracle: &dyn TypeOracle, sub: Ty, sup: Ty) -> bool {
     let Some(applied_sub) = applied_supertype(oracle, sub, sup) else {
         return false;
     };
@@ -632,24 +709,32 @@ fn obj_assignable(cx: &TyCtx, oracle: &dyn TypeOracle, sub: Ty, sup: Ty) -> bool
                                 .all(|bound| assignable_inner(cx, oracle, bound, p))
                     }
                     _ => same_flexible_type_with(
-                        oracle,
-                        normalized_type_argument(cx, a),
-                        normalized_type_argument(cx, p),
+                        ShapeComparison::arguments(oracle),
+                        normalized_type_argument(cx.variables, a),
+                        normalized_type_argument(cx.variables, p),
                     ),
                 },
             }
         })
 }
 
-fn same_type_argument_with(oracle: &dyn TypeOracle, left: Ty, right: Ty) -> bool {
+fn same_type_argument_with(comparison: ShapeComparison<'_>, left: Ty, right: Ty) -> bool {
     match (left.kind(), right.kind()) {
-        (TyKind::TyParam(a, _), TyKind::TyParam(b, _)) | (TyKind::Var(a, _), TyKind::Var(b, _)) => {
+        // A parameter is one argument with another of the same name. A recursive bound such as
+        // `T : Comparable<T>` stays that parameter across declarations. As a type argument, a
+        // parameter and its `T & Any` face are that same argument: inference joins them, and
+        // `Enum<T>` is met by the face. Comparing two declarations' shapes keeps them apart:
+        // there `K & Any` is a different parameter type from `K`.
+        (TyKind::TyParam(a, a_bound), TyKind::TyParam(b, b_bound))
+        | (TyKind::Var(a, a_bound), TyKind::Var(b, b_bound)) => {
             a == b
+                && (comparison.parameters == ParameterFaces::Joined
+                    || same_parameter_face(a_bound, b_bound))
         }
         // `T & Any` has two spellings: the provenance wrapper a nullable binding leaves and the
         // compact parameter whose occurrence bound excludes null. They are one argument.
         (TyKind::DefinitelyNotNull(a), TyKind::DefinitelyNotNull(b)) => {
-            same_flexible_type_with(oracle, a, b)
+            same_flexible_type_with(comparison, a, b)
         }
         (TyKind::DefinitelyNotNull(wrapped), TyKind::TyParam(name, bound))
         | (TyKind::TyParam(name, bound), TyKind::DefinitelyNotNull(wrapped)) => {
@@ -661,26 +746,28 @@ fn same_type_argument_with(oracle: &dyn TypeOracle, left: Ty, right: Ty) -> bool
             !bound.upper_bound_admits_null()
                 && matches!(wrapped.kind(), TyKind::Var(inner, _) if inner == name)
         }
+        // A capture is one type however far its bound was unrolled where it names itself.
+        (TyKind::Captured(a, _), TyKind::Captured(b, _)) => a == b,
         (TyKind::Obj(a, aa), TyKind::Obj(b, ba)) => {
             a == b
                 && aa.len() == ba.len()
                 && aa
                     .iter()
                     .zip(ba)
-                    .all(|(&left, &right)| same_flexible_type_with(oracle, left, right))
+                    .all(|(&left, &right)| same_flexible_type_with(comparison, left, right))
         }
         (TyKind::Nullable(a), TyKind::Nullable(b))
         | (TyKind::PlatformNullable(a), TyKind::PlatformNullable(b))
         | (TyKind::InProjection(a), TyKind::InProjection(b))
         | (TyKind::OutProjection(a), TyKind::OutProjection(b)) => {
-            same_flexible_type_with(oracle, a, b)
+            same_flexible_type_with(comparison, a, b)
         }
         // A Java raw argument is the interval from its erasure up to a star, so it is the same
         // argument as a star or as a type equal to its erasure.
         (TyKind::RawProjection(_), TyKind::StarProjection(_))
         | (TyKind::StarProjection(_), TyKind::RawProjection(_)) => true,
-        (TyKind::RawProjection(erased), _) => same_flexible_type_with(oracle, erased, right),
-        (_, TyKind::RawProjection(erased)) => same_flexible_type_with(oracle, left, erased),
+        (TyKind::RawProjection(erased), _) => same_flexible_type_with(comparison, erased, right),
+        (_, TyKind::RawProjection(erased)) => same_flexible_type_with(comparison, left, erased),
         // Two stars in one argument slot are one projection, whatever readable bound each carries:
         // the bound is derived from the declaration, not part of the projection's identity.
         (TyKind::StarProjection(_), TyKind::StarProjection(_)) => true,
@@ -689,7 +776,7 @@ fn same_type_argument_with(oracle: &dyn TypeOracle, left: Ty, right: Ty) -> bool
         // invariant argument the two spellings are one type.
         (TyKind::StarProjection(bound), TyKind::OutProjection(other))
         | (TyKind::OutProjection(other), TyKind::StarProjection(bound)) => {
-            same_flexible_type_with(oracle, bound, other)
+            same_flexible_type_with(comparison, bound, other)
         }
         (TyKind::Fun(a), TyKind::Fun(b)) => {
             a.context_count == b.context_count
@@ -699,17 +786,108 @@ fn same_type_argument_with(oracle: &dyn TypeOracle, left: Ty, right: Ty) -> bool
                 && a.params
                     .iter()
                     .zip(&b.params)
-                    .all(|(&left, &right)| same_flexible_type_with(oracle, left, right))
-                && same_flexible_type_with(oracle, a.ret, b.ret)
+                    .all(|(&left, &right)| same_flexible_type_with(comparison, left, right))
+                && same_flexible_type_with(comparison, a.ret, b.ret)
         }
         // An intersection is the set of its components. The order inference found them in is
         // only how it is spelled, so `A & B` and `B & A` are one argument.
         (TyKind::Intersection(a), TyKind::Intersection(b)) => {
             crate::types::same_component_set(&a, &b, |left, right| {
-                same_flexible_type_with(oracle, left, right)
+                same_flexible_type_with(comparison, left, right)
             })
         }
         _ => left == right,
+    }
+}
+
+/// How a comparison treats a type parameter and its `T & Any` face.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ParameterFaces {
+    /// One type argument: inference joins a parameter with its definitely-non-null face.
+    Joined,
+    /// Two declaration shapes: `T & Any` and `T` are different parameter types.
+    Distinct,
+}
+
+/// Whether two occurrences of one parameter, carrying these occurrence bounds, are the same face
+/// of it. `T & Any` tightens a bound that admits null to one that does not. A flexible bound such
+/// as a Java parameter's `Any!` admits either face, so it agrees with both: a Kotlin `<T : Any>`
+/// declaration shares a slot with a Java `<T>`.
+fn same_parameter_face(left: Ty, right: Ty) -> bool {
+    match (bound_admits_null(left), bound_admits_null(right)) {
+        (Some(left), Some(right)) => left == right,
+        _ => true,
+    }
+}
+
+/// Whether two types that subtyping already relates both ways agree on every type parameter's
+/// face. Subtyping relates a parameter to itself whatever its occurrence bound, so it equates `T`
+/// with `T & Any`; kotlinc does not. A position that is flexible on either side (a Java type, a
+/// mutability-flexible collection) admits either face, and a position where the two shapes part
+/// was already decided by subtyping.
+pub(crate) fn parameter_faces_agree(left: Ty, right: Ty) -> bool {
+    let each = |left: &[Ty], right: &[Ty]| {
+        left.len() != right.len()
+            || left
+                .iter()
+                .zip(right)
+                .all(|(&left, &right)| parameter_faces_agree(left, right))
+    };
+    match (left.kind(), right.kind()) {
+        (TyKind::TyParam(a, a_bound), TyKind::TyParam(b, b_bound))
+        | (TyKind::Var(a, a_bound), TyKind::Var(b, b_bound)) => {
+            a != b || same_parameter_face(a_bound, b_bound)
+        }
+        (TyKind::DefinitelyNotNull(wrapped), _) => {
+            parameter_faces_agree(wrapped.definitely_non_null(), right)
+        }
+        (_, TyKind::DefinitelyNotNull(wrapped)) => {
+            parameter_faces_agree(left, wrapped.definitely_non_null())
+        }
+        (TyKind::Nullable(left), TyKind::Nullable(right))
+        | (TyKind::InProjection(left), TyKind::InProjection(right))
+        | (TyKind::OutProjection(left), TyKind::OutProjection(right)) => {
+            parameter_faces_agree(left, right)
+        }
+        (TyKind::Obj(a, left), TyKind::Obj(b, right)) => a != b || each(&left, &right),
+        (TyKind::Fun(left), TyKind::Fun(right)) => {
+            each(&left.params, &right.params) && parameter_faces_agree(left.ret, right.ret)
+        }
+        _ => true,
+    }
+}
+
+/// Whether a bound chain admits `null`, or `None` where it ends at a flexible platform type.
+fn bound_admits_null(bound: Ty) -> Option<bool> {
+    let mut current = bound;
+    let mut seen = crate::fx_hash::HashSet::default();
+    loop {
+        match current.kind() {
+            TyKind::Nullable(_) | TyKind::Null => return Some(true),
+            TyKind::PlatformNullable(_) => return None,
+            TyKind::TyParam(name, next) | TyKind::Var(name, next) if seen.insert(name) => {
+                current = next
+            }
+            TyKind::Captured(_, bounds) => current = bounds.upper,
+            _ => return Some(false),
+        }
+    }
+}
+
+/// The context of one type-shape comparison: the hierarchy facts it may consult and how it treats
+/// a type parameter's faces.
+#[derive(Clone, Copy)]
+struct ShapeComparison<'a> {
+    oracle: &'a dyn TypeOracle,
+    parameters: ParameterFaces,
+}
+
+impl<'a> ShapeComparison<'a> {
+    fn arguments(oracle: &'a dyn TypeOracle) -> Self {
+        ShapeComparison {
+            oracle,
+            parameters: ParameterFaces::Joined,
+        }
     }
 }
 
@@ -719,7 +897,21 @@ fn same_type_argument_with(oracle: &dyn TypeOracle, left: Ty, right: Ty) -> bool
 /// Callers outside assignability compare nullability only; the hierarchy oracle supplies a
 /// collection's read-only upper face when one is in scope.
 pub(crate) fn same_flexible_type(left: Ty, right: Ty) -> bool {
-    same_flexible_type_with(&NullOracle, left, right)
+    same_flexible_type_with(ShapeComparison::arguments(&NullOracle), left, right)
+}
+
+/// Declaration-shape equality, for two signatures whose formals were canonicalized onto shared
+/// slots. It is [`same_flexible_type`] except that a parameter's `T & Any` face is a different
+/// type from the parameter: `fun <K> of(vararg k: K & Any)` and `fun <K> of(k: K)` disagree.
+pub(crate) fn same_declaration_shape(left: Ty, right: Ty) -> bool {
+    same_flexible_type_with(
+        ShapeComparison {
+            oracle: &NullOracle,
+            parameters: ParameterFaces::Distinct,
+        },
+        left,
+        right,
+    )
 }
 
 struct NullOracle;
@@ -730,38 +922,44 @@ impl TypeOracle for NullOracle {
     }
 }
 
-fn same_flexible_type_with(oracle: &dyn TypeOracle, left: Ty, right: Ty) -> bool {
+fn same_flexible_type_with(comparison: ShapeComparison<'_>, left: Ty, right: Ty) -> bool {
     match (left.kind(), right.kind()) {
         (TyKind::PlatformNullable(left), TyKind::PlatformNullable(right)) => {
-            flexible_bound_matches(oracle, left, right)
-                || flexible_bound_matches(oracle, right, left)
+            flexible_bound_matches(comparison, left, right)
+                || flexible_bound_matches(comparison, right, left)
         }
-        (TyKind::PlatformNullable(inner), _) => flexible_bound_matches(oracle, inner, right),
-        (_, TyKind::PlatformNullable(inner)) => flexible_bound_matches(oracle, inner, left),
+        (TyKind::PlatformNullable(inner), _) => flexible_bound_matches(comparison, inner, right),
+        (_, TyKind::PlatformNullable(inner)) => flexible_bound_matches(comparison, inner, left),
         (TyKind::MutabilityFlexible(left), TyKind::MutabilityFlexible(right)) => {
-            same_type_argument_with(oracle, left, right)
+            same_type_argument_with(comparison, left, right)
         }
-        (TyKind::MutabilityFlexible(inner), _) => mutability_bound_matches(oracle, inner, right),
-        (_, TyKind::MutabilityFlexible(inner)) => mutability_bound_matches(oracle, inner, left),
-        _ => same_type_argument_with(oracle, left, right),
+        (TyKind::MutabilityFlexible(inner), _) => {
+            mutability_bound_matches(comparison, inner, right)
+        }
+        (_, TyKind::MutabilityFlexible(inner)) => mutability_bound_matches(comparison, inner, left),
+        _ => same_type_argument_with(comparison, left, right),
     }
 }
 
 /// `other` matches `inner` at either bound of its flexible interval: the retained lower bound,
-/// that bound made nullable, or the oracle's read-only collection face of the lower bound.
-fn flexible_bound_matches(oracle: &dyn TypeOracle, inner: Ty, other: Ty) -> bool {
-    let upper = platform_shape_upper_bound(oracle.platform_flexible_upper_bound(inner));
-    same_type_argument_with(oracle, other, inner)
-        || same_type_argument_with(oracle, other, Ty::nullable(inner))
+/// its definitely-non-null face (a parameter's `T!` spans `T & Any` to `T?`), that bound made
+/// nullable, or the oracle's read-only collection face of the lower bound.
+fn flexible_bound_matches(comparison: ShapeComparison<'_>, inner: Ty, other: Ty) -> bool {
+    let upper = platform_shape_upper_bound(comparison.oracle.platform_flexible_upper_bound(inner));
+    same_type_argument_with(comparison, other, inner)
+        || same_type_argument_with(comparison, other, inner.definitely_non_null())
+        || same_type_argument_with(comparison, other, Ty::nullable(inner))
         || (upper != inner
-            && (same_type_argument_with(oracle, other, upper)
-                || same_type_argument_with(oracle, other, Ty::nullable(upper))))
+            && (same_type_argument_with(comparison, other, upper)
+                || same_type_argument_with(comparison, other, Ty::nullable(upper))))
 }
 
-/// `other` matches the non-null collection `(Mutable)X` at its mutable or its read-only face.
-fn mutability_bound_matches(oracle: &dyn TypeOracle, inner: Ty, other: Ty) -> bool {
-    same_type_argument_with(oracle, other, inner)
-        || same_type_argument_with(oracle, other, oracle.platform_flexible_upper_bound(inner))
+/// `other` matches a non-null flexible Java type at its lower bound or its upper face: the
+/// read-only collection, or `Array<out E>` for a reference array.
+fn mutability_bound_matches(comparison: ShapeComparison<'_>, inner: Ty, other: Ty) -> bool {
+    let upper = platform_shape_upper_bound(comparison.oracle.platform_flexible_upper_bound(inner));
+    same_type_argument_with(comparison, other, inner)
+        || (upper != inner && same_type_argument_with(comparison, other, upper))
 }
 
 /// Resolve a generic argument only for invariant identity comparison. A free type parameter becomes
@@ -802,6 +1000,11 @@ pub(crate) fn applied_supertype(oracle: &dyn TypeOracle, sub: Ty, sup: Ty) -> Op
     }
     let mut stack = vec![sub];
     while let Some(cur) = stack.pop() {
+        // A capture names no class: its supertypes are those of its upper bound.
+        if let TyKind::Captured(_, bounds) = cur.kind() {
+            stack.push(bounds.upper);
+            continue;
+        }
         if cur
             .kotlin_class_internal()
             .is_some_and(|owner| oracle.same_class_name(owner, target))
@@ -1145,6 +1348,34 @@ mod tests {
     }
 
     #[test]
+    fn not_null_java_array_accepts_covariant_upper_bound() {
+        let element = Ty::platform_nullable(Ty::String);
+        let java = Ty::mutability_flexible(g("kotlin/Array", &[element]));
+        let covariant = g("kotlin/Array", &[Ty::out_projection(Ty::String)]);
+        let invariant = g("kotlin/Array", &[Ty::String]);
+        assert!(
+            ok(covariant, java),
+            "Array<out String> overrides the Java array"
+        );
+        assert!(
+            ok(invariant, java),
+            "Array<String> is the invariant lower bound"
+        );
+        assert!(
+            ok(java, covariant),
+            "the Java array is usable as Array<out String>"
+        );
+        assert!(
+            !ok(covariant, g("kotlin/Array", &[element])),
+            "a Kotlin array stays invariant"
+        );
+        assert!(!ok(
+            g("kotlin/Array", &[Ty::out_projection(s("kotlin/Any"))]),
+            java
+        ));
+    }
+
+    #[test]
     fn platform_collection_target_accepts_its_read_only_upper_bound() {
         assert!(ok(
             g("kotlin/collections/List", &[Ty::String]),
@@ -1336,6 +1567,40 @@ mod tests {
     }
 
     #[test]
+    fn a_capture_is_bounded_by_its_projection_and_equal_only_to_itself() {
+        use crate::types::CaptureId;
+        let any = s("kotlin/Any");
+        let nullable_any = Ty::nullable(any);
+        let star = Ty::star_projection(nullable_any);
+        let first = Ty::captured(CaptureId(1), star, nullable_any);
+        let second = Ty::captured(CaptureId(2), star, nullable_any);
+        let ok = |sub, sup| is_assignable(&TyCtx::new(), &Fake, sub, sup);
+        assert!(ok(first, first));
+        assert!(!ok(first, second), "two captures of one star are unrelated");
+        assert!(ok(first, nullable_any));
+        assert!(!ok(first, any), "the upper bound admits null");
+        assert!(ok(first, Ty::nullable(first)));
+        assert!(
+            !ok(Ty::String, first),
+            "a star capture has no lower bound a value could meet"
+        );
+        assert!(ok(Ty::Nothing, first));
+
+        let written = Ty::captured(CaptureId(3), Ty::in_projection(Ty::String), nullable_any);
+        assert!(ok(Ty::String, written), "`in String` admits a String");
+        assert!(!ok(Ty::Int, written));
+        assert!(ok(written, nullable_any));
+
+        let nullable_written = Ty::captured(
+            CaptureId(4),
+            Ty::in_projection(Ty::nullable(Ty::String)),
+            nullable_any,
+        );
+        assert!(ok(Ty::Null, nullable_written), "`in String?` admits null");
+        assert!(!ok(Ty::Null, written), "`in String` does not");
+    }
+
+    #[test]
     fn value_class_is_not_assignable_to_its_storage_type() {
         assert!(!ok(s("app/Aid"), Ty::String));
         assert!(!ok(s("app/Aid"), s("kotlin/String")));
@@ -1372,6 +1637,45 @@ mod tests {
         assert!(!same_flexible_type(
             Ty::ty_param("T", nullable_any),
             wrapped
+        ));
+        // A declaration-owned `T & Any` is the compact parameter. As a type argument it remains
+        // one argument with `T`, including inside an invariant type argument.
+        let source = crate::types::declaration_type_parameter(1, 2, 3, 0, "T");
+        let plain = Ty::ty_param(source, nullable_any);
+        let compact = plain.definitely_non_null();
+        assert!(same_flexible_type(compact, plain));
+        assert!(same_flexible_type(plain, compact));
+        assert!(same_flexible_type(
+            Ty::obj_args("app/Box", &[compact]),
+            Ty::obj_args("app/Box", &[plain]),
+        ));
+        // A declaration-shape comparison keeps the two faces apart, whatever the parameter's
+        // identity: a canonicalized slot and a source parameter alike.
+        let slot =
+            crate::types::ty_canonicalize_params(plain, &[crate::types::TyParamName::new(source)]);
+        let compact_slot = slot.definitely_non_null();
+        for (plain, compact) in [(plain, compact), (slot, compact_slot)] {
+            assert!(!same_declaration_shape(compact, plain));
+            assert!(!same_declaration_shape(plain, compact));
+            assert!(!same_declaration_shape(
+                Ty::obj_args("app/Box", &[compact]),
+                Ty::obj_args("app/Box", &[plain]),
+            ));
+            assert!(same_declaration_shape(plain, plain));
+            assert!(same_declaration_shape(compact, compact));
+        }
+        assert!(same_flexible_type(compact_slot, slot));
+
+        // Two declarations of `T : Comparable<T>` carry different bound types. They remain one
+        // parameter because both bounds exclude null.
+        let comparable_of_nullable =
+            Ty::obj_args("kotlin/Comparable", &[Ty::ty_param("T", nullable_any)]);
+        let comparable_of_non_null =
+            Ty::obj_args("kotlin/Comparable", &[Ty::ty_param("T", s("kotlin/Any"))]);
+        assert_ne!(comparable_of_nullable, comparable_of_non_null);
+        assert!(same_flexible_type(
+            Ty::ty_param("T", comparable_of_nullable),
+            Ty::ty_param("T", comparable_of_non_null),
         ));
     }
 }

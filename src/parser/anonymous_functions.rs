@@ -14,7 +14,14 @@ impl Parser<'_> {
     pub(super) fn parse_anon_fun(&mut self, context_params: Vec<Param>) -> ExprId {
         let start = self.tok().span;
         self.bump(); // 'fun'
-        let receiver = if self.at(TokenKind::LParen) {
+        let grouped_receiver = self.at(TokenKind::LParen)
+            && self
+                .token_after_paren_group(self.i)
+                .and_then(|next| self.t.get(next))
+                .is_some_and(|token| token.kind == TokenKind::Dot);
+        let receiver = if self.at(TokenKind::LParen) && !grouped_receiver
+            || self.anonymous_function_name_at(self.i)
+        {
             None
         } else {
             self.parsing_anonymous_function_receiver = true;
@@ -23,19 +30,29 @@ impl Parser<'_> {
             self.expect(TokenKind::Dot, "'.'");
             Some(receiver)
         };
+        if self.anonymous_function_name_at(self.i) {
+            let name = self.tok().span;
+            self.bump();
+            self.diags.error_named(
+                name,
+                crate::diag::names::ANONYMOUS_FUNCTION_WITH_NAME,
+                "Anonymous functions with names are prohibited.",
+            );
+        }
         self.expect(TokenKind::LParen, "'('");
         let context_count = context_params.len() as u32;
         let mut params: Vec<String> = context_params
             .iter()
             .map(|parameter| parameter.name.clone())
             .collect();
+        let mut param_spans = context_params
+            .iter()
+            .map(|parameter| parameter.name_span.unwrap_or(parameter.span))
+            .collect::<Vec<_>>();
         let mut param_types: Vec<Option<TypeRef>> = context_params
             .into_iter()
             .map(|parameter| Some(parameter.ty))
             .collect();
-        // Context parameters were parsed before this expression and are always explicitly typed;
-        // only value-parameter spans can own expectation-free inference diagnostics here.
-        let mut param_spans = vec![start; params.len()];
         // A context parameter's anonymity is its context kind; the roles describe value parameters.
         let mut roles = vec![LambdaParameterRole::Named; params.len()];
         self.skip_semicolons();
@@ -117,5 +134,16 @@ impl Parser<'_> {
             self.file.anon_fun_ret.insert(lam.0, rt);
         }
         lam
+    }
+
+    /// The identifier immediately before an anonymous function's value-parameter list.
+    pub(super) fn anonymous_function_name_at(&self, token: usize) -> bool {
+        self.t
+            .get(token)
+            .is_some_and(|t| t.kind == TokenKind::Ident)
+            && self
+                .t
+                .get(token + 1)
+                .is_some_and(|t| t.kind == TokenKind::LParen)
     }
 }

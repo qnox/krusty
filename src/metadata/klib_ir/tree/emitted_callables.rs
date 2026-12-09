@@ -10,7 +10,6 @@ use crate::fx_hash::HashSet;
 #[derive(Clone, Copy)]
 pub(crate) struct EmittedCallForms {
     pub(crate) closure: fn(&KlibIrArena, &KlibIrExpr) -> Option<KlibIrFunctionId>,
-    pub(crate) folded_call: fn(&KlibIrArena, &KlibIrExpr) -> bool,
     /// The calls inside an expression that the form the expression is realizes without their
     /// declarations, such as an array `for` loop's iterator protocol.
     pub(crate) folded_calls: fn(&KlibIrArena, &KlibIrExpr) -> Vec<KlibIrExprId>,
@@ -21,6 +20,10 @@ pub(crate) struct EmittedCallForms {
     /// of the interface's type rather than a `SAM_CONVERSION` of a function value.
     pub(crate) converted_closure:
         for<'a> fn(&'a KlibIrArena, &KlibIrExpr) -> Option<&'a KlibIrSymbol>,
+    /// The accessors a property reference reads and writes its property through, which it
+    /// reaches without calling them in the body that takes it.
+    pub(crate) reflected_accessors:
+        for<'a> fn(&'a KlibIrArena, &'a KlibIrExpr) -> Vec<&'a KlibIrSymbol>,
 }
 
 /// What the bodies reached from a set of roots emit: their calls, and the objects and enum
@@ -271,10 +274,9 @@ impl KlibIrArena {
             push_child_expressions(self, &expression.kind, &mut pending);
             folded_calls.extend((forms.folded_calls)(self, expression));
             calls.extend((forms.implied_callee)(self, expression));
+            calls.extend((forms.reflected_accessors)(self, expression));
             match &expression.kind {
-                KlibIrExprKind::Call { access, .. }
-                    if !folded_calls.contains(&id) && !(forms.folded_call)(self, expression) =>
-                {
+                KlibIrExprKind::Call { access, .. } if !folded_calls.contains(&id) => {
                     calls.push(&access.symbol)
                 }
                 KlibIrExprKind::ConstructorCall { access, .. }

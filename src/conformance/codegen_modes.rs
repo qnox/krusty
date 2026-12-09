@@ -86,11 +86,14 @@ fn unit_mode<T: Copy + Default + PartialEq>(
 /// The first code-generation mode directive whose value names no known mode, trimmed. A unit whose
 /// mode cannot be read must not be compiled under a guessed default.
 pub fn unsupported_codegen_mode_directive(src: &str) -> Option<&str> {
-    src.lines().map(str::trim).find(|line| {
-        needs_unmodeled_lambda_mode(line)
-            || needs_unmodeled_sam_conversion_mode(line)
-            || needs_unmodeled_jvm_default_mode(line)
-    })
+    src.lines()
+        .enumerate()
+        .map(|(index, line)| super::directive_line(index, line).trim())
+        .find(|line| {
+            needs_unmodeled_lambda_mode(line)
+                || needs_unmodeled_sam_conversion_mode(line)
+                || needs_unmodeled_jvm_default_mode(line)
+        })
 }
 
 #[cfg(test)]

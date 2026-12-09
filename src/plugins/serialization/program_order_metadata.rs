@@ -1,11 +1,10 @@
 //! `SerializationPluginMetadataExtensions.propertiesNamesInProgramOrder`, the class metadata field
-//! in which kotlinc's plugin lists an open or abstract serializable class's serial elements.
+//! in which kotlinc's plugin lists an inheritable serializable class's serial elements.
 //!
 //! A subclass in another module generates its serializer against the parent's metadata alone, so
 //! the parent publishes the names of its serial elements in wire order: the elements it inherits
-//! from its serializable superclasses first, then its own in declaration order. A sealed class's
-//! subclasses all live in its own module and a final class has none, so neither writes the field;
-//! nor does a class whose serializer the plugin does not generate.
+//! from its serializable superclasses first, then its own in declaration order. Kotlin 2.5 adds
+//! sealed classes to this policy. Final classes and classes without a generated serializer omit it.
 //!
 //! The field is read off the checked class while the target writes its metadata record
 //! ([`crate::plugins::class_metadata`]); nothing is recorded for it beforehand.
@@ -19,7 +18,8 @@ pub(super) const PROPERTIES_NAMES_IN_PROGRAM_ORDER: u32 = 18000;
 
 /// Write `class`'s serial element names in wire order, when the plugin publishes them.
 pub(super) fn write(ir: &IrFile, class: &IrClass, out: &mut ClassMetadataExtensions<'_>) {
-    if !write_self_is_public(class) || class.is_sealed {
+    let omits_sealed = class.is_sealed && !ir.publishes_sealed_serialization_property_order();
+    if !write_self_is_public(class) || omits_sealed {
         return;
     }
     // The plugin generated this class's serializer exactly when it gave the class `write$Self`.

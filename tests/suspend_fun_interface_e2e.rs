@@ -72,4 +72,17 @@ fn direct_lambda_implements_the_suspend_sam_jvm_slot() {
             .expect("direct lambda -> suspend SAM compile+run"),
         "OK"
     );
+
+    let classes = common::compare_with_kotlinc_plugin_jdk(
+        "SuspendSamLiteral",
+        source,
+        "SuspendSamLiteralKt$box$implementation$1",
+        "1.8",
+        &[],
+    )
+    .expect("both compilers must generate a class for the suspend SAM literal");
+    assert_eq!(
+        common::member_table(&classes.krusty_bytes),
+        common::member_table(&classes.reference_bytes),
+    );
 }

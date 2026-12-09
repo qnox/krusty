@@ -6,7 +6,7 @@
 //! Also reads the `@kotlin.Metadata` annotation (RuntimeVisibleAnnotations) to extract the `d2`
 //! string table, which contains type-alias targets used by `classpath.rs` for type resolution.
 
-use super::java_nullability_qualifiers::descriptor_nullability_qualifier;
+use super::java_nullability_qualifiers::descriptor_nullability;
 use crate::kt_string::KtString;
 use crate::language_version::LanguageVersion;
 use crate::libraries::AnnotationElementDefault;
@@ -19,7 +19,7 @@ mod method_annotations;
 pub use field_annotations::{field_annotations, FieldAnnotations};
 
 pub use method_annotations::{
-    method_annotations, read_method_annotation_applications, read_method_annotations,
+    method_annotations, read_method_annotation_applications, MethodAnnotationTable,
     MethodAnnotations,
 };
 
@@ -28,7 +28,8 @@ use member_nullability_attributes::{
     read_parameter_nullability, read_type_use_nullability, TypeUseNullability,
 };
 pub use member_nullability_attributes::{
-    TypeArgumentQualifier, TypeArgumentQualifiers, TypePathStep,
+    ClassTypeNullability, FormalBoundQualifier, TypeArgumentQualifier, TypeArgumentQualifiers,
+    TypePathStep,
 };
 
 pub const ACC_PUBLIC: u16 = 0x0001;
@@ -42,7 +43,7 @@ pub const ACC_SYNTHETIC: u16 = 0x1000;
 pub const ACC_VARARGS: u16 = 0x0080;
 pub const ACC_ENUM: u16 = 0x4000;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct MethodSig {
     pub access: u16,
     pub name: String,
@@ -76,6 +77,14 @@ pub struct MethodSig {
     /// The classes of the annotations applied to this method (`RuntimeVisibleAnnotations` and
     /// `RuntimeInvisibleAnnotations`), other than nullability qualifiers.
     pub annotations: Box<[crate::types::TypeName]>,
+    /// The same annotations as typed applications, each with the retention of the attribute that
+    /// carried it (`RuntimeVisibleAnnotations` is runtime, `RuntimeInvisibleAnnotations` binary).
+    pub annotation_applications: Box<
+        [(
+            crate::types::AnnotationRetention,
+            crate::types::ResolvedAnnotation,
+        )],
+    >,
 }
 
 /// The declaration visibility JVM access flags state. No access flag is Java's package-private.
@@ -213,6 +222,13 @@ struct RawMember {
 /// does not evaluate. It carries no value: the element declares a default, and none is known.
 pub(crate) const UNEVALUATED_ANNOTATION_DEFAULT: &str = "krusty/UnevaluatedAnnotationDefault";
 
+/// A declaration-site nullability annotation and the qualifier identity that stated it.
+#[derive(Default)]
+struct StatedNullability {
+    value: Option<JavaNullability>,
+    identity: Option<TypeName>,
+}
+
 #[derive(Default)]
 struct MemberAttributes {
     signature: Option<String>,
@@ -221,7 +237,10 @@ struct MemberAttributes {
     annotation_default: Option<AnnotationElementDefault>,
     const_value: Option<ConstVal>,
     parameter_nullability: Vec<Option<JavaNullability>>,
-    declaration_nullability: Option<JavaNullability>,
+    /// The declaration annotation's identity, parallel to [`Self::parameter_nullability`], so a
+    /// type-use copy of that same annotation can be told from a different qualifier.
+    parameter_nullability_identity: Vec<Option<TypeName>>,
+    declaration_nullability: StatedNullability,
     /// The qualifiers on the types written inside the member's result and parameter types.
     type_argument_nullability: TypeArgumentQualifiers,
     parameter_access: Vec<u16>,
@@ -231,7 +250,29 @@ struct MemberAttributes {
     type_use_nullability: TypeUseNullability,
     deprecated_hidden_since: Option<LanguageVersion>,
     deprecation: DeprecationAttributes,
-    annotations: Vec<crate::types::TypeName>,
+    annotations: DeclaredAnnotations,
+}
+
+/// The annotations one declaration states: their classes, and their typed applications with the
+/// retention of the attribute that carried them.
+struct DeclaredAnnotations {
+    identities: Vec<crate::types::TypeName>,
+    applications: Vec<(
+        crate::types::AnnotationRetention,
+        crate::types::ResolvedAnnotation,
+    )>,
+    /// The retention of the attribute being read.
+    retention: crate::types::AnnotationRetention,
+}
+
+impl Default for DeclaredAnnotations {
+    fn default() -> Self {
+        Self {
+            identities: Vec::new(),
+            applications: Vec::new(),
+            retention: crate::types::AnnotationRetention::Default,
+        }
+    }
 }
 
 /// The deprecation facts one declaration's attributes carry: Kotlin's `@Deprecated` and
@@ -314,6 +355,8 @@ pub struct ClassInfo {
     /// The class-level generic `Signature` attribute (JVM generics), e.g.
     /// `Lkotlin/ranges/IntProgression;Ljava/lang/Iterable<Ljava/lang/Integer;>;`. `None` if absent.
     pub signature: Option<String>,
+    /// Nullability qualifiers on written bounds and supertype arguments, when present.
+    pub class_type_nullability: Option<Box<ClassTypeNullability>>,
     /// For an `annotation`/`@interface`: the `java.lang.annotation.RetentionPolicy` constant name of its
     /// `@Retention` meta-annotation (`"RUNTIME"` / `"CLASS"` / `"SOURCE"`), or `None` if absent. Kotlin
     /// maps `AnnotationRetention.{RUNTIME,BINARY,SOURCE}` → `RetentionPolicy.{RUNTIME,CLASS,SOURCE}`, so a
@@ -337,6 +380,9 @@ pub struct ClassInfo {
     /// The `PermittedSubclasses` attribute: the direct subclasses a Java `sealed` class or interface
     /// permits, in declaration order. Empty for a class that is not sealed.
     pub permitted_subclasses: TypeNameList,
+    /// The names of the `Record` attribute's components in declaration order, or `None` for a class
+    /// that is not a record.
+    pub record_components: Option<Vec<Box<str>>>,
     /// For an annotation type: the default each element declares, in method order.
     pub annotation_element_defaults: Vec<(Box<str>, AnnotationElementDefault)>,
     /// An inner class's packed `@Metadata`, kept until [`Self::within_outer`] decodes it in its
@@ -423,6 +469,18 @@ impl ClassInfo {
 
     pub fn this_class_matches(&self, internal: &str) -> bool {
         self.this_class.matches(internal)
+    }
+
+    pub fn formal_bound_nullability(&self) -> &[FormalBoundQualifier] {
+        self.class_type_nullability
+            .as_ref()
+            .map_or(&[], |qualifiers| qualifiers.formal_bounds.as_slice())
+    }
+
+    pub fn supertype_argument_nullability(&self) -> &[(u16, TypeArgumentQualifier)] {
+        self.class_type_nullability
+            .as_ref()
+            .map_or(&[], |qualifiers| qualifiers.supertype_arguments.as_slice())
     }
 
     /// This class's structural `InnerClasses` self entry, if it is a genuine member/local/anonymous
@@ -1155,10 +1213,10 @@ pub fn parse_class(bytes: &[u8]) -> Result<ClassInfo, ReadError> {
                 .const_value
                 .filter(|_| member.access & ACC_FINAL != 0),
             signature: member.attributes.signature,
-            nullability: member.attributes.declaration_nullability,
+            nullability: member.attributes.declaration_nullability.value,
             type_argument_nullability: member.attributes.type_argument_nullability.result,
             deprecation: member.attributes.deprecation.declared(kotlin_class),
-            annotated: !member.attributes.annotations.is_empty(),
+            annotated: !member.attributes.annotations.identities.is_empty(),
         })
         .collect();
     // Parameter attributes precede class attributes in the classfile, but an inner constructor's
@@ -1220,13 +1278,18 @@ pub fn parse_class(bytes: &[u8]) -> Result<ClassInfo, ReadError> {
             signature: member.attributes.signature,
             parameter_nullability: member.attributes.parameter_nullability,
             parameter_names: member.attributes.parameter_names,
-            return_nullability: member.attributes.declaration_nullability,
+            return_nullability: member.attributes.declaration_nullability.value,
             type_argument_nullability: member.attributes.type_argument_nullability,
             deprecated_hidden: member.attributes.deprecated_hidden,
             deprecated_hidden_since: member.attributes.deprecated_hidden_since,
             deprecation: member.attributes.deprecation.declared(kotlin_class),
             has_annotation_default: member.attributes.annotation_default.is_some(),
-            annotations: member.attributes.annotations.into_boxed_slice(),
+            annotations: member.attributes.annotations.identities.into_boxed_slice(),
+            annotation_applications: member
+                .attributes
+                .annotations
+                .applications
+                .into_boxed_slice(),
         })
         .collect();
 
@@ -1249,6 +1312,7 @@ pub fn parse_class(bytes: &[u8]) -> Result<ClassInfo, ReadError> {
         methods,
         meta,
         signature: attrs.signature,
+        class_type_nullability: attrs.class_type_nullability,
         retention: attrs.retention,
         deprecation: attrs.deprecation.declared(kotlin_class),
         annotations: attrs.annotations,
@@ -1256,6 +1320,7 @@ pub fn parse_class(bytes: &[u8]) -> Result<ClassInfo, ReadError> {
         java_targets: attrs.java_targets,
         inner_classes: attrs.inner_classes,
         permitted_subclasses: attrs.permitted_subclasses.into(),
+        record_components: attrs.record_components,
         annotation_element_defaults,
         inner_metadata,
     })
@@ -1275,6 +1340,7 @@ struct ClassAttrs {
     /// unrelocated class, where the JVM parent package IS the declared one.
     pn: Option<String>,
     signature: Option<String>,
+    class_type_nullability: Option<Box<ClassTypeNullability>>,
     retention: Option<String>,
     annotations: Vec<crate::types::ResolvedAnnotation>,
     deprecation: DeprecationAttributes,
@@ -1282,6 +1348,7 @@ struct ClassAttrs {
     java_targets: Vec<String>,
     inner_classes: Vec<InnerClassRef>,
     permitted_subclasses: Vec<String>,
+    record_components: Option<Vec<Box<str>>>,
 }
 
 /// Parse class-level attributes: `RuntimeVisibleAnnotations` → @kotlin.Metadata `d1`/`d2` and (for an
@@ -1305,6 +1372,24 @@ fn read_class_attrs(r: &mut Reader, cp: &[C]) -> ClassAttrs {
         let len = len as usize;
         let Ok(body) = r.take(len) else { break };
         let mut attr = Reader { b: body, i: 0 };
+        if matches!(
+            name.as_str(),
+            "RuntimeVisibleTypeAnnotations" | "RuntimeInvisibleTypeAnnotations"
+        ) {
+            let mut type_use = TypeUseNullability::default();
+            if read_type_use_nullability(body, cp, &mut type_use).is_ok()
+                && !(type_use.formal_bounds.is_empty() && type_use.supertype_arguments.is_empty())
+            {
+                let qualifiers = out
+                    .class_type_nullability
+                    .get_or_insert_with(Default::default);
+                qualifiers.formal_bounds.extend(type_use.formal_bounds);
+                qualifiers
+                    .supertype_arguments
+                    .extend(type_use.supertype_arguments);
+            }
+            continue;
+        }
         if name == "Signature" {
             if let Ok(si) = attr.u2() {
                 if let Some(C::Utf8(s)) = cp.get(si as usize) {
@@ -1315,6 +1400,28 @@ fn read_class_attrs(r: &mut Reader, cp: &[C]) -> ClassAttrs {
         }
         if name == "Deprecated" {
             out.deprecation.java_attribute = true;
+            continue;
+        }
+        if name == "Record" {
+            let Ok(count) = attr.u2() else { continue };
+            let mut components = Vec::with_capacity(count as usize);
+            for _ in 0..count {
+                let (Ok(component), Ok(_descriptor), Ok(attributes)) =
+                    (attr.u2(), attr.u2(), attr.u2())
+                else {
+                    break;
+                };
+                components.push(Box::from(utf8(component)));
+                for _ in 0..attributes {
+                    let (Ok(_), Ok(length)) = (attr.u2(), attr.u4()) else {
+                        break;
+                    };
+                    if attr.take(length as usize).is_err() {
+                        break;
+                    }
+                }
+            }
+            out.record_components = Some(components);
             continue;
         }
         if name == "InnerClasses" {
@@ -1633,6 +1740,13 @@ fn class_literal_type(descriptor: &str) -> Option<crate::types::Ty> {
         // classifier is a scalar (`[Ljava/lang/Integer;` is `Array<Int>`, not `IntArray`).
         return Some(
             if element_descriptor.starts_with('L') || element_descriptor.starts_with('[') {
+                let element = element
+                    .obj_internal()
+                    .and_then(crate::jvm::jvm_class_map::wrapper_to_kotlin_prim_name)
+                    .and_then(|primitive| {
+                        crate::types::builtin_semantic(crate::types::type_name(primitive))
+                    })
+                    .unwrap_or(element);
                 Ty::obj_args_name(wk::array(), &[element])
             } else {
                 Ty::array(element)
@@ -1830,7 +1944,12 @@ fn read_member_attributes(r: &mut Reader, cp: &[C]) -> Result<MemberAttributes, 
                     || s == "RuntimeInvisibleParameterAnnotations" =>
             {
                 let body = r.take(len)?;
-                read_parameter_nullability(body, cp, &mut attributes.parameter_nullability)?;
+                read_parameter_nullability(
+                    body,
+                    cp,
+                    &mut attributes.parameter_nullability,
+                    &mut attributes.parameter_nullability_identity,
+                )?;
             }
             Some(C::Utf8(s))
                 if s == "RuntimeVisibleTypeAnnotations"
@@ -1843,6 +1962,11 @@ fn read_member_attributes(r: &mut Reader, cp: &[C]) -> Result<MemberAttributes, 
                 if s == "RuntimeVisibleAnnotations" || s == "RuntimeInvisibleAnnotations" =>
             {
                 let body = r.take(len)?;
+                attributes.annotations.retention = if s == "RuntimeVisibleAnnotations" {
+                    crate::types::AnnotationRetention::Runtime
+                } else {
+                    crate::types::AnnotationRetention::Binary
+                };
                 read_declaration_annotations(
                     body,
                     cp,
@@ -1873,34 +1997,65 @@ fn read_member_attributes(r: &mut Reader, cp: &[C]) -> Result<MemberAttributes, 
             }
         }
     }
-    // Kotlin flattens a qualifier on any nested-class segment onto the member result. Declaration
-    // annotations still take precedence when both encodings are present.
+    // Kotlin flattens a qualifier on any nested-class segment onto the member result. A declaration
+    // annotation still takes precedence over a type-use annotation on that same outer type. javac
+    // also copies a declaration annotation onto the type path that is its real position (an array
+    // component or a type argument). That copy is the same annotation, so it does not qualify the
+    // member type a second time. A different annotation on the member type still does.
     let type_use = std::mem::take(&mut attributes.type_use_nullability);
     attributes.type_argument_nullability = type_use.arguments;
-    attributes.declaration_nullability = attributes.declaration_nullability.or(type_use.member);
-    if attributes.parameter_nullability.len() < type_use.parameters.len() {
+    attributes.type_argument_nullability.formal_bounds = type_use.formal_bounds.into_boxed_slice();
+    if duplicated_inner_qualifier(
+        attributes.declaration_nullability.identity,
+        &type_use.inner_member_identities,
+    ) {
+        attributes.declaration_nullability.value = None;
+    }
+    attributes.declaration_nullability.value =
+        attributes.declaration_nullability.value.or(type_use.member);
+    let parameter_count = attributes
+        .parameter_nullability
+        .len()
+        .max(type_use.parameters.len());
+    if attributes.parameter_nullability.len() < parameter_count {
         attributes
             .parameter_nullability
-            .resize(type_use.parameters.len(), None);
+            .resize(parameter_count, None);
     }
-    for (slot, type_use) in attributes
-        .parameter_nullability
-        .iter_mut()
-        .zip(type_use.parameters)
-    {
-        *slot = slot.or(type_use);
+    // A component annotation has no outer parameter entry. Walk every parameter, not only the
+    // ones that also carry a type-use annotation on the parameter type itself.
+    for (index, slot) in attributes.parameter_nullability.iter_mut().enumerate() {
+        let identity = attributes
+            .parameter_nullability_identity
+            .get(index)
+            .copied()
+            .flatten();
+        let inner = type_use
+            .inner_parameter_identities
+            .get(index)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        if duplicated_inner_qualifier(identity, inner) {
+            *slot = None;
+        }
+        *slot = slot.or(type_use.parameters.get(index).copied().flatten());
     }
     Ok(attributes)
+}
+
+/// Whether `identity` is a declaration annotation javac also wrote on a type inside the member.
+fn duplicated_inner_qualifier(identity: Option<TypeName>, inner: &[TypeName]) -> bool {
+    identity.is_some_and(|identity| inner.contains(&identity))
 }
 
 fn read_declaration_annotations(
     body: &[u8],
     cp: &[C],
-    nullability_out: &mut Option<JavaNullability>,
+    nullability_out: &mut StatedNullability,
     deprecated_hidden_out: &mut bool,
     deprecated_hidden_since_out: &mut Option<LanguageVersion>,
     deprecation_out: &mut DeprecationAttributes,
-    annotations_out: &mut Vec<crate::types::TypeName>,
+    annotations_out: &mut DeclaredAnnotations,
 ) -> Result<(), ReadError> {
     let utf8 = |index: u16| match cp.get(index as usize) {
         Some(C::Utf8(value)) => value.as_str(),
@@ -1911,12 +2066,25 @@ fn read_declaration_annotations(
     for _ in 0..annotation_count {
         let start = r.i;
         let annotation = utf8(r.u2()?);
-        if descriptor_nullability_qualifier(annotation).is_none() {
-            annotations_out.extend(descriptor_classifier(annotation));
+        let recognized = descriptor_nullability(annotation);
+        let stated = recognized.is_none();
+        let deprecating = DeprecationAttributes::states_deprecation(annotation);
+        if stated {
+            annotations_out
+                .identities
+                .extend(descriptor_classifier(annotation));
         }
-        if DeprecationAttributes::states_deprecation(annotation) {
+        if stated || deprecating {
             r.i = start;
             let annotation = read_resolved_annotation(&mut r, cp)?;
+            if stated {
+                annotations_out
+                    .applications
+                    .push((annotations_out.retention, annotation.clone()));
+            }
+            if !deprecating {
+                continue;
+            }
             *deprecated_hidden_out |= annotation.is_deprecated_hidden();
             if let Some(since) = crate::types::DeprecatedSinceKotlin::of(&annotation) {
                 *deprecated_hidden_since_out = since.hidden_since;
@@ -1924,15 +2092,14 @@ fn read_declaration_annotations(
             deprecation_out.note(&annotation);
             continue;
         }
-        let nullability =
-            descriptor_nullability_qualifier(annotation).map(|qualifier| qualifier.nullability);
         let pair_count = r.u2()?;
         for _ in 0..pair_count {
             r.u2()?;
             read_element_value(&mut r, cp, ElementValueExtract::Skip)?;
         }
-        if nullability.is_some() {
-            *nullability_out = nullability;
+        if let Some((identity, qualifier)) = recognized {
+            nullability_out.value = Some(qualifier.nullability);
+            nullability_out.identity = Some(identity);
         }
     }
     Ok(())
@@ -2495,6 +2662,13 @@ mod tests {
             Ty::obj_name(type_name("kotlin/collections/MutableList"))
         );
         assert_eq!(read("[I"), Ty::array(Ty::Int));
+        let boxed_int_array = Ty::obj_args_name(crate::types::wk::array(), &[Ty::Int]);
+        assert_eq!(read("[Ljava/lang/Integer;"), boxed_int_array);
+        assert_eq!(
+            read("[[Ljava/lang/Integer;"),
+            Ty::obj_args_name(crate::types::wk::array(), &[boxed_int_array]),
+        );
+        assert_eq!(read("Lkotlin/UIntArray;"), Ty::obj("kotlin/UIntArray"),);
         assert_eq!(
             read("[Ljava/lang/String;"),
             Ty::obj_args_name(crate::types::wk::array(), &[Ty::String])

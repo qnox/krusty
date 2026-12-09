@@ -130,13 +130,7 @@ pub(super) fn canonicalize_jvm_collections(ty: Ty) -> Ty {
                 .map(|param| canonicalize_jvm_collections(*param))
                 .collect();
             let ret = canonicalize_jvm_collections(sig.ret);
-            Ty::fun_with_shape(
-                params,
-                ret,
-                sig.context_count,
-                sig.has_receiver,
-                sig.suspend,
-            )
+            sig.with_components(params, ret)
         }
         TyKind::Nullable(inner) => Ty::nullable(canonicalize_jvm_collections(inner)),
         _ => ty,

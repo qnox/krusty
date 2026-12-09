@@ -4,6 +4,7 @@ use crate::types::TyKind;
 use protobuf::Pb;
 
 pub mod annotation_defaults;
+pub mod annotation_value;
 pub mod annotations;
 pub use annotations::{AccessorMetadataAnnotations, MetadataAnnotations, NO_ANNOTATIONS};
 pub mod builder;

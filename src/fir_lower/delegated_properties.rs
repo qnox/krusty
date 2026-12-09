@@ -88,13 +88,12 @@ pub(super) fn materialize_top_level_delegate(
     // Every operand is its own reference to the one declaration; the JVM backend decides where the
     // reflected value lives (kotlinc's per-class `$$delegatedProperties`).
     let flags = property.flags;
-    let unbound = extension_receiver.is_some();
     // Not this lowering's to decide: the checked plan publishes the type resolution selected the
     // conventions against, and every operand built from it carries that one answer.
     let property_reference_ty = plan.property_reference_type.get();
-    let reference = move |ir: &mut IrFile| {
-        delegated_property_reference(ir, property_id, unbound, flags, property_reference_ty)
-    };
+    let metadata = MetadataReference::of(&plan);
+    let reference =
+        move |ir: &mut IrFile| delegated_property_reference(ir, property_id, flags, metadata);
     let owner = ir.add_expr(IrExpr::Const(crate::ir::IrConst::Null));
     let storage_initializer = if let Some(provide) = &plan.provide_delegate {
         let property_reference = reference(ir);
@@ -216,9 +215,9 @@ pub(super) fn materialize_top_level_delegate(
         setter,
         ir,
     );
-    ir.fn_source_order.insert(getter, source_order);
+    ir.facts_mut(getter).source_order = Some(source_order);
     if let Some(setter) = setter {
-        ir.fn_source_order.insert(setter, source_order);
+        ir.facts_mut(setter).source_order = Some(source_order);
     }
     let type_params = declaration_type_parameters(index, property.declaration);
     for function in std::iter::once(getter).chain(setter) {
@@ -308,6 +307,7 @@ pub(super) fn materialize_member_delegate(
     .with_is_private(true)
     .with_property_delegate(true);
     storage.constructor_store_line = property.decl_line;
+    storage.source_order = Some(property.source_order);
     ir.classes[class_id as usize].fields.push(storage);
     let flags = property.flags;
     // A script's property has no dispatch receiver: its delegate sees `null` and a reference that
@@ -316,9 +316,9 @@ pub(super) fn materialize_member_delegate(
     // Not this lowering's to decide: the checked plan publishes the type resolution selected the
     // conventions against, and every operand built from it carries that one answer.
     let property_reference_ty = plan.property_reference_type.get();
-    let reference = move |ir: &mut IrFile| {
-        delegated_property_reference(ir, property_id, !script, flags, property_reference_ty)
-    };
+    let metadata = MetadataReference::of(&plan);
+    let reference =
+        move |ir: &mut IrFile| delegated_property_reference(ir, property_id, flags, metadata);
     let thisref_argument = move |ir: &mut IrFile| {
         if script {
             (
@@ -456,7 +456,7 @@ pub(super) fn materialize_member_delegate(
     }
     let type_params = declaration_type_parameters(index, property.declaration);
     for function in std::iter::once(getter).chain(setter) {
-        ir.fn_source_order.insert(function, source_order);
+        ir.facts_mut(function).source_order = Some(source_order);
         if property.flags.has(DeclarationFlags::OPEN) {
             ir.open_methods.insert(function);
         }
@@ -469,9 +469,12 @@ pub(super) fn materialize_member_delegate(
         attach_accessor_type_parameters(ir, function, &type_params);
     }
     let property_index = ir.classes[class_id as usize].properties.len() as u32;
+    let dispatched = super::properties::member_property_modifiers(property.flags, false)
+        .dispatches(ir.classes[class_id as usize].is_value, property.visibility);
     ir.classes[class_id as usize].properties.push(IrProperty {
         origin: crate::ir::IrPropertyOrigin::Declaration,
         name: property.name.clone(),
+        declaration_span: property.declaration_source.map(|source| source.declaration),
         diagnostic_span: property.diagnostic_span,
         getter_diagnostic_span: property.getter_diagnostic_span,
         setter_diagnostic_span: property.setter_diagnostic_span,
@@ -489,6 +492,7 @@ pub(super) fn materialize_member_delegate(
         backing_field: None,
         is_var: property.flags.has(DeclarationFlags::MUTABLE),
         is_open: property.flags.has(DeclarationFlags::OPEN),
+        dispatched,
         modifiers: super::properties::member_property_modifiers(property.flags, false),
         delegate_field: Some(delegate_field),
         has_constant_initializer: false,
@@ -585,6 +589,7 @@ pub(super) fn materialize_member_extension_delegate(
     .with_is_private(true)
     .with_property_delegate(true);
     storage.constructor_store_line = property.decl_line;
+    storage.source_order = Some(property.source_order);
     ir.classes[class_id as usize].fields.push(storage);
 
     // A member extension property has two semantic receivers. Its declaration reference is the
@@ -594,9 +599,9 @@ pub(super) fn materialize_member_extension_delegate(
     // Not this lowering's to decide: the checked plan publishes the type resolution selected the
     // conventions against, and every operand built from it carries that one answer.
     let property_reference_ty = plan.property_reference_type.get();
-    let reference = move |ir: &mut IrFile| {
-        delegated_property_reference(ir, property_id, true, flags, property_reference_ty)
-    };
+    let metadata = MetadataReference::of(&plan);
+    let reference =
+        move |ir: &mut IrFile| delegated_property_reference(ir, property_id, flags, metadata);
     let storage_initializer = if let Some(provide) = &plan.provide_delegate {
         let dispatch = ir.add_expr(IrExpr::GetValue(0));
         let property_reference = reference(ir);
@@ -727,7 +732,7 @@ pub(super) fn materialize_member_extension_delegate(
 
     let type_params = declaration_type_parameters(index, property.declaration);
     for function in std::iter::once(getter).chain(setter) {
-        ir.fn_source_order.insert(function, source_order);
+        ir.facts_mut(function).source_order = Some(source_order);
         ir.fresh_method_decls.push(function);
         if property.flags.has(DeclarationFlags::OPEN) {
             ir.open_methods.insert(function);
@@ -756,6 +761,7 @@ pub(super) fn materialize_member_extension_delegate(
         .or_default()
         .push(crate::ir::MemberExtProp {
             name: property.name.clone(),
+            declaration_span: property.declaration_source.map(|source| source.declaration),
             diagnostic_span: property.diagnostic_span,
             getter_diagnostic_span: property.getter_diagnostic_span,
             setter_diagnostic_span: property.setter_diagnostic_span,
@@ -795,6 +801,8 @@ pub(super) fn materialize_member_extension_delegate(
             receiver: extension_receiver,
             ty: property.ty,
             context_parameters,
+            dispatched: super::properties::member_property_modifiers(property.flags, false)
+                .dispatches(ir.classes[class_id as usize].is_value, property.visibility),
         },
     );
     stamp_generated_property_nodes(ir, first_generated, cause);
@@ -812,13 +820,32 @@ fn stamp_generated_delegate_owner(ir: &mut IrFile, first: usize, owner: TypeName
     }
 }
 
+/// The checked function type and exact `KPropertyN` a delegated property's metadata is.
+#[derive(Clone, Copy)]
+struct MetadataReference {
+    function_type: Ty,
+    ty: Ty,
+}
+
+impl MetadataReference {
+    fn of(plan: &crate::fir::FirPropertyDelegatePlan) -> Self {
+        Self {
+            function_type: plan.metadata_function_type.get(),
+            ty: plan.metadata_type.get(),
+        }
+    }
+}
+
 fn delegated_property_reference(
     ir: &mut IrFile,
     property: crate::fir::PropertyId,
-    unbound: bool,
     flags: DeclarationFlags,
-    ty: Ty,
+    metadata: MetadataReference,
 ) -> ExprId {
+    let unbound = matches!(
+        metadata.function_type.kind(),
+        crate::types::TyKind::Fun(signature) if !signature.params.is_empty()
+    );
     let expression = ir.add_expr(IrExpr::Checked(Box::new(
         IrCheckedOperation::PropertyReference {
             target: FirPropertyReferenceTarget::Module(property),
@@ -834,13 +861,13 @@ fn delegated_property_reference(
             mutable: flags.has(DeclarationFlags::MUTABLE),
             substitutions: Vec::new(),
             adaptation: None,
-            function_type: None,
+            function_type: Some(metadata.function_type),
         },
     )));
     // The node is the value passed to `getValue`/`setValue`/`provideDelegate`. A backend reads
-    // that value's checked type from the expression; the argument list beside the call is not a
-    // second copy of it.
-    ir.set_logical_type(expression, ty);
+    // that value's type from the expression; the argument list beside the call is not a second
+    // copy of it.
+    ir.set_logical_type(expression, metadata.ty);
     expression
 }
 
@@ -870,6 +897,7 @@ fn push_delegate_static(
         source_order,
         property_delegate: true,
         deferred: false,
+        phase: crate::ir::IrStaticPhases::default(),
     });
     Ok(index)
 }

@@ -20,6 +20,17 @@ use super::{
 mod virtual_call;
 
 impl super::Emitter<'_> {
+    /// Whether `class`, declared by another file of the module or by a dependency, is realized as a
+    /// JVM interface.
+    fn classifier_is_interface(&self, class: krusty::types::TypeName) -> bool {
+        self.classifiers.classifier(class).is_some_and(|fact| {
+            matches!(
+                fact.kind,
+                krusty::libraries::TypeKind::Interface | krusty::libraries::TypeKind::Annotation
+            )
+        })
+    }
+
     pub(super) fn emit_physical_value_node(
         &mut self,
         e: u32,
@@ -72,7 +83,9 @@ impl super::Emitter<'_> {
             IrExpr::BottomValue { producer, .. } => {
                 let baseline = code.stack_height();
                 self.emit_value(*producer, code);
-                bottom_values::finish(self.cw, code, baseline, true);
+                if self.completes_bottom_value(e) {
+                    bottom_values::finish(self.cw, code, baseline, true);
+                }
             }
             // `break`/`continue` are `Nothing`-typed: in value position (e.g. `x ?: break`) they diverge
             // — emit the jump and push nothing; the consuming branch is dead past this point.
@@ -343,12 +356,18 @@ impl super::Emitter<'_> {
                     self.bail_descriptor_arity(&mismatch, self.value_ty(e), code);
                     return;
                 }
+                let in_place = crate::line_numbers::is_in_place_expansion(self.ir, e);
                 if args.iter().any(|&a| self.spills_operand_prefix(a)) {
                     // An argument that enters a handler, suspends, or leaves for a loop target can't
                     // run with `[new, dup]` on the stack. Evaluate all args into temps first (clean
                     // stack), then build. An ordinary branch keeps them, as kotlinc does. Each
                     // supplied argument is evaluated against the parameter slot it fills.
-                    let temps = match self.spill_operands_at_slots(&args, &supplied_slots, code) {
+                    let temps = match self.spill_operands_at_slots(
+                        &args,
+                        &supplied_slots,
+                        in_place,
+                        code,
+                    ) {
                         Ok(temps) => temps,
                         Err(mismatch) => {
                             self.bail_descriptor_arity(&mismatch, self.value_ty(e), code);
@@ -459,7 +478,13 @@ impl super::Emitter<'_> {
                             {
                                 Some(erased) => erased,
                                 None => {
-                                    self.emit_value(argument, code);
+                                    if in_place {
+                                        self.with_inline_operand_lines(argument, |emitter| {
+                                            emitter.emit_value(argument, code);
+                                        });
+                                    } else {
+                                        self.emit_value(argument, code);
+                                    }
                                     self.value_ty(argument)
                                 }
                             };
@@ -827,8 +852,9 @@ impl super::Emitter<'_> {
                         }
                     }
                     krusty::ir::IrIntrinsic::ArrayGet { .. } => {
-                        let result = self.value_ty(e);
-                        self.emit_array_get(dispatch_receiver.unwrap(), args[0], result, code)
+                        let array = dispatch_receiver.unwrap();
+                        let result = self.array_get_result(e, array);
+                        self.emit_array_get(array, args[0], result, code)
                     }
                     krusty::ir::IrIntrinsic::ArraySet => {
                         self.emit_array_set(dispatch_receiver.unwrap(), args[0], args[1], code)
@@ -838,7 +864,7 @@ impl super::Emitter<'_> {
                     | krusty::ir::IrIntrinsic::StringLength
                     | krusty::ir::IrIntrinsic::EnumOrdinal
                     | krusty::ir::IrIntrinsic::EnumName
-                    | krusty::ir::IrIntrinsic::NullableAnyToString) => {
+                    | krusty::ir::IrIntrinsic::NullableAnyToString { .. }) => {
                         self.emit_builtin_member(e, op, dispatch_receiver.unwrap(), args, code)
                     }
                     krusty::ir::IrIntrinsic::EnumValues { classifier } => {
@@ -963,12 +989,14 @@ impl super::Emitter<'_> {
                     // A top-level function from another file → `invokestatic <facade>.<name>(desc)`.
                     let param_tys = jvm_tys(params);
                     let ret = jvm_declared_ty(ret);
+                    // A `companion { … }` block member of an interface another file declares is a
+                    // static of that interface.
                     let owner_is_interface =
                         super::super::module_calls::static_owner_is_jvm_interface(
                             self.ir,
                             *facade,
                             *module_target,
-                        );
+                        ) || self.classifier_is_interface(*facade);
                     let (facade, name) = (facade.render(), name.clone());
                     // A private function is reachable from this file only because a non-private
                     // inline function called it. The caller's class file uses the public accessor
@@ -1055,6 +1083,8 @@ impl super::Emitter<'_> {
                     // resolving the bridge's header, as kotlinc's `IrInlineCodegen` does.
                     if inline.can_inline() {
                         let call_frame = self.frame.mark();
+                        let run = self.run;
+                        let enclosing_site = run.inline_failure.enter(e);
                         let spliced = self.try_splice_static_inline(
                             bytecode_inline_call::StaticSpliceRequest {
                                 call_expression: e,
@@ -1068,6 +1098,7 @@ impl super::Emitter<'_> {
                             },
                             code,
                         );
+                        run.inline_failure.leave(enclosing_site);
                         // The call's temporaries go with its frame, as kotlinc's `leaveTemps` does.
                         self.frame.drop_to(call_frame);
                         // A lowering that owned the call, even one that failed, is final: only a
@@ -1087,7 +1118,7 @@ impl super::Emitter<'_> {
                                 "emit",
                                 "inline splice failed for {owner}.{name}{descriptor}"
                             );
-                            self.run.set_inline_bail("inline splice failed");
+                            self.run.inline_failure.record_at(e, "inline splice failed");
                         }
                     }
                     // A public inline member whose body is not inlined is the member call its
@@ -1525,7 +1556,7 @@ impl super::Emitter<'_> {
                         &impl_name,
                         &impl_owner,
                         &self.facade,
-                        self.lambda_modes,
+                        super::LambdaClassLookup::Finalized(self.class_lambda_methods),
                     );
                     self.run.lambda_classes.borrow_mut().push(LambdaClassPlan {
                         internal: internal.clone(),
@@ -1586,14 +1617,40 @@ impl super::Emitter<'_> {
                         };
                         let impl_mh = emitter.cw.method_handle_ref(6, impl_ref);
                         let inst_mt = emitter.cw.method_type(&inst_desc);
-                        let meta = emitter.cw.method_handle_static(
-                            "java/lang/invoke/LambdaMetafactory",
-                            "metafactory",
-                            LMF_METAFACTORY_DESC,
-                        );
-                        let bootstrap = emitter
-                            .cw
-                            .add_bootstrap(meta, vec![sam_mt, impl_mh, inst_mt]);
+                        let bridges = sam
+                            .as_ref()
+                            .map(|target| lambda_class::sam_bridge_descriptors(target, &sam_desc))
+                            .unwrap_or_default();
+                        let bootstrap = if bridges.is_empty() {
+                            let meta = emitter.cw.method_handle_static(
+                                "java/lang/invoke/LambdaMetafactory",
+                                "metafactory",
+                                LMF_METAFACTORY_DESC,
+                            );
+                            emitter
+                                .cw
+                                .add_bootstrap(meta, vec![sam_mt, impl_mh, inst_mt])
+                        } else {
+                            let meta = emitter.cw.method_handle_static(
+                                "java/lang/invoke/LambdaMetafactory",
+                                "altMetafactory",
+                                lambda_class::LMF_ALT_METAFACTORY_DESC,
+                            );
+                            // `FLAG_BRIDGES`, the bridge count, then each bridge's method type.
+                            let mut arguments = vec![
+                                sam_mt,
+                                impl_mh,
+                                inst_mt,
+                                emitter.cw.const_int(lambda_class::LMF_FLAG_BRIDGES),
+                                emitter.cw.const_int(bridges.len() as i32),
+                            ];
+                            arguments.extend(
+                                bridges
+                                    .iter()
+                                    .map(|descriptor| emitter.cw.method_type(descriptor)),
+                            );
+                            emitter.cw.add_bootstrap(meta, arguments)
+                        };
                         emitter
                             .cw
                             .invoke_dynamic(bootstrap, &sam_method, &indy_desc)

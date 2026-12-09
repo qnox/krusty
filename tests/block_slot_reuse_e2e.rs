@@ -1008,3 +1008,24 @@ fun box(): String {\n\
 fun twice(i: Int) = i * 2\n";
     assert_eq!(run(src), "OK");
 }
+
+#[test]
+fn safe_calls_read_stable_receivers_without_holding_an_extra_local_slot() {
+    same_local_slots(
+        "StableSafeCallReceivers",
+        r#"private fun value(): Throwable? = IllegalStateException()
+
+fun repeated(): String {
+    val first = value()
+    if (first?.let { it::class.simpleName } != "X") return "first: $first"
+    val second = value()
+    if (second?.let { it::class.simpleName } != "X") return "second: $second"
+    val third = value()
+    if (third?.let { it::class.simpleName } != "X") return "third: $third"
+    return "OK"
+}
+"#,
+        "StableSafeCallReceiversKt",
+        &[],
+    );
+}

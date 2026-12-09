@@ -16,13 +16,37 @@ impl IrFile {
     pub fn debug_local_provenance(&self, declaration: ExprId) -> Option<IrDebugLocalProvenance> {
         self.debug_local_provenance.get(&declaration).copied()
     }
+
+    /// The anonymous context argument a spliced literal's local binds.
+    pub(crate) fn inline_context_parameter(
+        &self,
+        implementation: FunId,
+        parameter: u32,
+    ) -> Option<IrDebugLocalProvenance> {
+        let identity = self
+            .function_parameter_identities(implementation)?
+            .get(parameter as usize)?;
+        matches!(
+            identity.role,
+            super::IrParameterRole::AnonymousContextParameter { .. }
+        )
+        .then_some(IrDebugLocalProvenance::InlineLambdaContextParameter {
+            implementation,
+            parameter,
+            depth: 0,
+        })
+    }
 }
 
-/// Backend-neutral origin of a debug-visible local materialized while expanding an inline body.
-/// Common lowering retains the source name separately in `IrFile::value_names` and records only
-/// the semantic role/depth here. A target owns separators, escaping, and synthetic spelling.
+/// Backend-neutral origin of a source or inline debug local.
+/// Common lowering retains the source name separately in `IrFile::value_names` and records the
+/// semantic role and inline depth here. A target owns separators, escaping, and synthetic spelling.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IrDebugLocalProvenance {
+    /// A named binding introduced by a lambda's destructured parameter.
+    DestructuredParameterComponent {
+        depth: u32,
+    },
     InlineValue {
         role: IrInlineLocalRole,
         depth: u32,
@@ -38,6 +62,12 @@ pub enum IrDebugLocalProvenance {
     /// is for the inlined callable's OWN locals); `depth` counts the enclosing expansions the
     /// splice was cloned into, each of which adds one suffix, as a lambda frame marker's does.
     InlineLambdaParameter {
+        depth: u32,
+    },
+    /// An unnamed context parameter bound by a spliced lambda's invocation.
+    InlineLambdaContextParameter {
+        implementation: FunId,
+        parameter: u32,
         depth: u32,
     },
     /// A spliced suspend lambda's continuation parameter, bound from the continuation its
@@ -77,6 +107,11 @@ impl IrDebugLocalProvenance {
 
     pub fn nested_inline(self) -> Self {
         match self {
+            Self::DestructuredParameterComponent { depth } => {
+                Self::DestructuredParameterComponent {
+                    depth: depth.saturating_add(1),
+                }
+            }
             Self::InlineValue { role, depth } => Self::InlineValue {
                 role,
                 depth: depth.saturating_add(1),
@@ -89,6 +124,15 @@ impl IrDebugLocalProvenance {
                 depth: depth.saturating_add(1),
             },
             Self::InlineLambdaParameter { depth } => Self::InlineLambdaParameter {
+                depth: depth.saturating_add(1),
+            },
+            Self::InlineLambdaContextParameter {
+                implementation,
+                parameter,
+                depth,
+            } => Self::InlineLambdaContextParameter {
+                implementation,
+                parameter,
                 depth: depth.saturating_add(1),
             },
             Self::InlineLambdaContinuation { depth } => Self::InlineLambdaContinuation {
@@ -165,6 +209,8 @@ pub struct IrLambdaOrigin {
     /// inferred function type: Kotlin metadata marks an explicit `suspend { ... }` function and
     /// leaves a lambda merely coerced to a suspend function type unmarked.
     pub explicit_suspend: bool,
+    /// Whether a suspend lambda's extension receiver directly declares `RestrictsSuspension`.
+    pub restricted_receiver: bool,
     /// The naming walk's position for the class the lambda would compile to. A lambda spliced into
     /// an inline call writes no class, but a target spells its inline-depth marker from this
     /// provenance. The realized spelling stays in that target's own state.

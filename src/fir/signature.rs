@@ -11,8 +11,8 @@ use super::header::{
     OriginId, PropertyId, QualifiedCallCoordinateId, SigExprId, SigNameId, SignatureScopeId,
     SourceFileId, SourceMap, StableDeclarationAnchor, TypeParameterId,
 };
-use super::{DefaultArgumentStore, InlineBodyStore, ResolvedCallableHeader};
-use super::{ResolvedInterfaceDelegation, ResolvedParameterIdentity};
+use super::{parameters::CallableEqualityBound, DefaultArgumentStore, InlineBodyStore};
+use super::{ResolvedCallableHeader, ResolvedInterfaceDelegation, ResolvedParameterIdentity};
 use demand_resolution::resolve_signature;
 
 mod arena_ranges;
@@ -32,7 +32,7 @@ pub use arena_ranges::{CallArgumentRange, OperandRange, SubstitutionRange};
 pub use call_arguments::*;
 pub use call_result_constraints::SignatureCallResultConstraint;
 pub use classifier_headers::ResolvedClassifierHeader;
-pub(crate) use classifier_headers::{superclass_slot, DeclaredSuperclass};
+pub(crate) use classifier_headers::{written_classifier_parents, DeclaredSuperclass};
 use declaration_type_sites::DeclarationTypeSites;
 pub use declaration_type_sites::{ExplicitClassifierParents, ExplicitSignatureTypes};
 pub use expressions::*;
@@ -1395,6 +1395,7 @@ pub struct ResolvedModuleIndex {
     /// frontend diagnostic rather than becoming an arbitrary declaration selection or an internal
     /// assertion while the recovering signature pass publishes the rest of the module.
     classifier_declarations: HashMap<TypeName, Option<DeclarationId>>,
+    retained_expect_classifiers: HashMap<TypeName, Vec<DeclarationId>>,
     /// Complete applied semantic hierarchy for each source classifier, including the classifier
     /// itself at depth zero. Pass 1 computes this while providers are live; lowering and backends
     /// must consume this closed fact instead of reopening source/module/classpath lookup.
@@ -1404,9 +1405,9 @@ pub struct ResolvedModuleIndex {
     pub(super) override_relations: super::OverrideRelations,
     /// The dispatch shape of the dependency classes the module's classes extend.
     pub(super) dependency_superclasses: Box<[super::ResolvedDependencySuperclass]>,
-    /// The interface defaults each source classifier inherits without overriding, selected while
-    /// the semantic hierarchy provider is live; target backends realize them without a walk.
-    pub(super) inherited_defaults: HashMap<DeclarationId, Box<[super::ResolvedInheritedDefault]>>,
+    /// The interface defaults and dependency superclass members each source classifier inherits
+    /// without overriding, selected while the hierarchy provider is live; backends read them.
+    pub(super) inherited: super::InheritedMembers,
     /// The function names of each source classifier that hold more than one member slot.
     pub(super) function_slot_families:
         HashMap<DeclarationId, Box<[super::ResolvedFunctionSlotFamily]>>,
@@ -1453,7 +1454,7 @@ pub struct ResolvedModuleIndex {
     /// payload in every consuming source file.
     pub(super) annotation_constructor_defaults:
         HashMap<CallableId, Box<[Option<crate::libraries::DefaultValue>]>>,
-    pub(super) callable_equality_bounds: HashMap<CallableId, ResolvedTy>,
+    pub(super) callable_equality_bounds: HashMap<CallableId, CallableEqualityBound>,
     pub(super) callable_behaviors: HashMap<CallableId, super::ResolvedCallableBehavior>,
     pub(super) declaration_names: Vec<Box<str>>,
     declaration_name_ids: FxHashMap<Box<str>, DeclarationNameId>,
@@ -1478,7 +1479,7 @@ pub struct ResolvedModuleIndex {
     pub(super) declaration_type_parameter_counts: HashMap<DeclarationId, u32>,
     pub(super) type_parameter_owners: Vec<(DeclarationId, u32)>,
     pub(super) type_parameter_headers: Vec<super::ResolvedTypeParameterHeader>,
-    pub(super) package_function_origins: super::source_coordinates::PackageFunctionSourceOrigins,
+    pub(super) callable_origins: super::source_coordinates::CallableSourceOrigins,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1513,16 +1514,15 @@ pub struct ResolvedAppliedClassifier {
     pub depth: u32,
 }
 
-/// One source type-alias declaration after Pass-1 name/type resolution. The alias is declaration
-/// metadata rather than executable syntax: its expansion is pending-free, and its spelling sidecar
-/// exists only so a backend can serialize Kotlin's abbreviated type faithfully.
+/// One source type-alias declaration after Pass-1 resolution. Its expansion is a resolved type or
+/// the error its right-hand side already reported; the spelling sidecar is for metadata only.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ResolvedTypeAliasHeader {
     pub declaration: DeclarationId,
     pub identity: TypeName,
     pub declaration_name: Option<crate::types::ClassifierDeclarationName>,
     pub target: TypeName,
-    pub expansion: ResolvedTy,
+    pub expansion: ResolvedAliasExpansion,
     pub expansion_spelling: crate::spelling::Spelled,
 }
 
@@ -1799,6 +1799,11 @@ impl ResolvedModuleIndex {
                 .is_none(),
             "a property may publish one compile-time constant"
         );
+    }
+
+    /// Every source that anchors a declaration, in source order.
+    pub(crate) fn declaring_sources(&self) -> Vec<SourceFileId> {
+        self.declarations.sources()
     }
 
     /// Every declaration anchored in `source`, in declaration-id order, including headerless
@@ -2264,45 +2269,6 @@ impl ResolvedModuleIndex {
         }
     }
 
-    /// Publish only a classifier's stable semantic identity. Ordinary body-local parent types may
-    /// depend on statement-local aliases and are completed by `publish_classifier_header` after the
-    /// authoritative Pass-2 lexical check; no provisional parent edge is stored here.
-    pub(crate) fn publish_classifier_identity(
-        &mut self,
-        declaration: DeclarationId,
-        classifier: TypeName,
-    ) {
-        if let Some(existing) = self.classifier_identities.insert(declaration, classifier) {
-            assert_eq!(
-                existing, classifier,
-                "a stable classifier declaration cannot change semantic identity"
-            );
-        }
-        match self.classifier_declarations.get(&classifier).copied() {
-            None => {
-                self.classifier_declarations
-                    .insert(classifier, Some(declaration));
-            }
-            Some(Some(existing)) if existing == declaration => {}
-            Some(Some(existing)) => {
-                let is_source_classifier = |declaration| {
-                    self.declaration_headers
-                        .get(declaration)
-                        .is_some_and(|header| {
-                            header.kind == DeclarationKind::Classifier
-                                && !header.flags.has(DeclarationFlags::COMPILER_GENERATED)
-                        })
-                };
-                assert!(
-                    is_source_classifier(existing) && is_source_classifier(declaration),
-                    "distinct generated classifiers cannot share one stable semantic identity"
-                );
-                self.classifier_declarations.insert(classifier, None);
-            }
-            Some(None) => {}
-        }
-    }
-
     /// Complete the generated forwarding surface after callable/property identities have been
     /// published. Classifier identity and inheritance are available earlier, but delegation closure
     /// consumes those stable member identities and therefore has this explicit second header step.
@@ -2357,7 +2323,7 @@ impl ResolvedModuleIndex {
         expansion: Ty,
         expansion_spelling: crate::spelling::Spelled,
     ) -> Result<(), UnpublishableType> {
-        let expansion = ResolvedTy::new(expansion)?;
+        let expansion = ResolvedAliasExpansion::from_type(expansion)?;
         assert!(
             self.type_aliases
                 .insert(
@@ -2374,7 +2340,7 @@ impl ResolvedModuleIndex {
                 .is_none(),
             "a stable type alias may publish only one semantic header"
         );
-        Ok(())
+        expansion.publication()
     }
 
     pub(super) fn publish_declarations(&mut self, declarations: DeclarationIds) {
@@ -2862,7 +2828,7 @@ impl ResolvedModuleIndex {
                 .map(|declarations| declarations.len() * std::mem::size_of::<DeclarationId>())
                 .sum::<usize>()
             + self.source_orders.storage_payload_bytes()
-            + self.package_function_origins.storage_payload_bytes()
+            + self.callable_origins.storage_payload_bytes()
             + self.declaration_headers.storage_payload_bytes()
             + self.local_class_declarations.len() * std::mem::size_of::<DeclarationId>()
             + self.body_local_ownership.storage_payload_bytes()
@@ -2938,14 +2904,7 @@ impl ResolvedModuleIndex {
                 .sum::<usize>()
             + self.override_relations.storage_bytes()
             + self.function_slot_families_storage_bytes()
-            + self
-                .inherited_defaults
-                .values()
-                .map(|defaults| {
-                    std::mem::size_of::<DeclarationId>()
-                        + defaults.len() * std::mem::size_of::<super::ResolvedInheritedDefault>()
-                })
-                .sum::<usize>()
+            + self.inherited.storage_bytes()
             + self
                 .classifiers
                 .values()

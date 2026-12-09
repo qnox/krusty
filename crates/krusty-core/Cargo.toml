@@ -9,3 +9,5 @@ repository = "https://github.com/qnox/krusty"
 [dependencies]
 # Fast keyed hashing (`fx_hash::HashMap`); per-process random keys keep HashDoS resistance.
 ahash = "0.8.12"
+# General categories for the word-break rules behind Java-compatible case mapping.
+unicode-general-category = "1"

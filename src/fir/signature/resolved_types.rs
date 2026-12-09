@@ -18,7 +18,9 @@ pub enum UnpublishableType {
 
 impl ResolvedTy {
     pub fn new(ty: Ty) -> Result<Self, UnpublishableType> {
-        let ty = ty.canonical_semantic();
+        // A capture lives only while the member access that made it is checked; what is published
+        // is the projection that reads the same values.
+        let ty = ty.canonical_semantic().approximate_captures();
         if ty.mentions_pending() {
             Err(UnpublishableType::Pending)
         } else if ty.mentions_error() {
@@ -32,6 +34,42 @@ impl ResolvedTy {
 
     pub const fn get(self) -> Ty {
         self.0
+    }
+}
+
+/// Expansion of a published type alias. [`ResolvedTy`] rejects a type that mentions an error, so
+/// an unresolved right-hand side is [`Error`](Self::Error): the alias is still in the index, and
+/// one lookup applies [`Ty::Error`](Ty::Error).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ResolvedAliasExpansion {
+    Type(ResolvedTy),
+    Error,
+}
+
+impl ResolvedAliasExpansion {
+    pub const fn get(self) -> Ty {
+        match self {
+            Self::Type(ty) => ty.get(),
+            Self::Error => Ty::Error,
+        }
+    }
+
+    /// Publish `ty`, recording an error expansion instead of rejecting it.
+    pub fn from_type(ty: Ty) -> Result<Self, UnpublishableType> {
+        match ResolvedTy::new(ty) {
+            Ok(ty) => Ok(Self::Type(ty)),
+            Err(UnpublishableType::Error) => Ok(Self::Error),
+            Err(reason) => Err(reason),
+        }
+    }
+
+    /// An error expansion is stored and still reported, so the alias stays a failed declaration
+    /// and its right-hand side diagnostic is kept.
+    pub fn publication(self) -> Result<(), UnpublishableType> {
+        match self {
+            Self::Error => Err(UnpublishableType::Error),
+            Self::Type(_) => Ok(()),
+        }
     }
 }
 

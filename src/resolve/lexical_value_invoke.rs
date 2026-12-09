@@ -49,12 +49,12 @@ pub(super) struct SourceConstructorRejections<'a> {
 
 /// An assessed type-inapplicable declaration. Mapping and genericity stay typed until the common
 /// specificity operation has chosen the diagnostic owner; rendered headers never drive selection.
-struct RejectedInvokeCandidate {
-    display: String,
-    declared_arguments: Vec<Ty>,
-    generic: bool,
-    mismatches: Vec<constructor_arguments::ConstructorArgumentMismatch>,
-    invoke: bool,
+pub(super) struct RejectedInvokeCandidate {
+    pub(super) display: String,
+    pub(super) declared_arguments: Vec<Ty>,
+    pub(super) generic: bool,
+    pub(super) mismatches: Vec<constructor_arguments::ConstructorArgumentMismatch>,
+    pub(super) invoke: bool,
 }
 
 /// Whether a function value's fixed `parameter` certainly cannot take an argument of type
@@ -147,19 +147,24 @@ impl Checker<'_> {
         deferred: Option<DeferredLexicalInvoke>,
         peers: DeferredInvokePeers<'_>,
     ) -> Option<Ty> {
-        let deferred = deferred?;
-        if self.report_deferred_lexical_invoke_among(
-            scope,
-            call_args,
-            site.name,
-            site.span,
-            Some(&deferred),
-            peers,
-        ) {
-            Some(Ty::Error)
-        } else {
-            Some(self.commit_deferred_lexical_invoke(scope, call_args, site, deferred))
+        if let Some(deferred) = deferred {
+            return if self.report_deferred_lexical_invoke_among(
+                scope,
+                call_args,
+                site.name,
+                site.span,
+                Some(&deferred),
+                peers,
+            ) {
+                Some(Ty::Error)
+            } else {
+                Some(self.commit_deferred_lexical_invoke(scope, call_args, site, deferred))
+            };
         }
+        // The member-extension level yielded. This is the first point at which every later tower
+        // level has declined and the call's scope is still live, so the family the checker kept
+        // is reported here.
+        self.report_retained_member_extension_rejection(scope, call_args, site.name, site.expected)
     }
 
     /// Whether the explicit invoke form `value.invoke(args)` of the function value typed
@@ -309,7 +314,7 @@ impl Checker<'_> {
             for rejection in group.rejected {
                 let candidate = &group.candidates[rejection.candidate_index];
                 candidates.extend(self.rejected_constructor_candidate(
-                    call_args,
+                    call_args.args.len(),
                     Self::constructor_candidate_display(group.name, candidate),
                     rejection,
                     group.generic,
@@ -319,7 +324,7 @@ impl Checker<'_> {
         for group in peers.provider_constructors {
             for (candidate, rejection) in group.type_mismatches() {
                 candidates.extend(self.rejected_constructor_candidate(
-                    call_args,
+                    call_args.args.len(),
                     Self::constructor_candidate_display(
                         group.classifier().nested_segment_ref(),
                         candidate,
@@ -329,48 +334,7 @@ impl Checker<'_> {
                 ));
             }
         }
-        crate::symbol_resolver::retain_most_specific_declarations(
-            &self.fed_source(),
-            None,
-            &mut candidates,
-            |candidate| {
-                (
-                    None,
-                    candidate.declared_arguments.as_slice(),
-                    candidate.generic,
-                    None,
-                )
-            },
-        );
-        if let [candidate] = candidates.as_slice() {
-            if candidate.invoke {
-                // The existing invoke commitment owns its contextual argument checks and spans.
-                return false;
-            }
-            for mismatch in &candidate.mismatches {
-                let argument = call_args.args[mismatch.source_argument];
-                self.report_assignability_error(
-                    mismatch.expected,
-                    self.suspend_converted_argument(mismatch.expected, mismatch.actual),
-                    self.span(argument),
-                    "argument",
-                );
-            }
-        } else {
-            let mut message = String::from(INAPPLICABLE_OVERLOAD_PREFIX);
-            for candidate in &candidates {
-                message.push_str(&format!("\n\n{}:", candidate.display));
-                for mismatch in &candidate.mismatches {
-                    let reason = self
-                        .rejected_argument_reason(mismatch)
-                        .expect("an assessed type mismatch has a diagnostic reason");
-                    message.push_str("\n  ");
-                    message.push_str(&reason.message);
-                }
-            }
-            self.diags.error(span, message);
-        }
-        true
+        self.report_rejected_candidates(scope, span, call_args.args, candidates)
     }
 
     /// Lexical functions inside the value's scope, then functions outside it.
@@ -451,9 +415,9 @@ impl Checker<'_> {
         )
     }
 
-    fn rejected_constructor_candidate(
+    pub(super) fn rejected_constructor_candidate(
         &self,
-        call_args: CallArgs<'_>,
+        argument_count: usize,
         display: String,
         rejection: &ConstructorCandidateRejection,
         generic: bool,
@@ -467,8 +431,8 @@ impl Checker<'_> {
         if mismatches.is_empty() {
             return None;
         }
-        assert_eq!(rejection.argument_slots.len(), call_args.args.len());
-        assert_eq!(rejection.declared_arguments.len(), call_args.args.len());
+        assert_eq!(rejection.argument_slots.len(), argument_count);
+        assert_eq!(rejection.declared_arguments.len(), argument_count);
         Some(RejectedInvokeCandidate {
             display,
             declared_arguments: rejection.declared_arguments.clone(),
@@ -506,7 +470,7 @@ impl Checker<'_> {
         format!("constructor({rendered}): {class_name}")
     }
 
-    fn rejected_argument_reason(
+    pub(super) fn rejected_argument_reason(
         &self,
         mismatch: &constructor_arguments::ConstructorArgumentMismatch,
     ) -> Option<crate::diag::NamedMessage> {

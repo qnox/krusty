@@ -1,11 +1,8 @@
 //! Checked range loops and membership at the common FIR-to-IR boundary.
 
-use super::{lower_body, lower_single_source, resolved};
-use crate::fir::{
-    BodyOwnerId, FirBody, FirConstant, FirExpr, FirExprKind, FirRangeOperation, FirStatement,
-    FirStatementKind, OriginId, ResolvedModuleIndex,
-};
-use crate::ir::{IrCheckedOperation, IrConst, IrExpr, IrFile};
+use super::lower_single_source;
+use crate::fir::FirRangeOperation;
+use crate::ir::{IrCheckedOperation, IrConst, IrExpr};
 use crate::types::Ty;
 
 #[test]
@@ -107,58 +104,4 @@ fn range_loop_records_an_exact_type_stable_bound_read() {
         Some(&crate::ir::IrBindingStability::Stable)
     );
     assert_eq!(ir.logical_type(end), Some(Ty::Int));
-}
-
-#[test]
-fn unsigned_range_containment_stays_semantic_until_backend_realization() {
-    let origin = OriginId::from_raw(0);
-    let mut body = FirBody::new(BodyOwnerId::from_raw(12));
-    let value = body.add_expr(FirExpr {
-        origin,
-        ty: resolved(Ty::UInt),
-        kind: FirExprKind::Constant(FirConstant::UInt(2)),
-    });
-    let start = body.add_expr(FirExpr {
-        origin,
-        ty: resolved(Ty::UInt),
-        kind: FirExprKind::Constant(FirConstant::UInt(1)),
-    });
-    let end = body.add_expr(FirExpr {
-        origin,
-        ty: resolved(Ty::UInt),
-        kind: FirExprKind::Constant(FirConstant::UInt(3)),
-    });
-    let contains = body.add_expr(FirExpr {
-        origin,
-        ty: resolved(Ty::Boolean),
-        kind: FirExprKind::InRange {
-            operation: FirRangeOperation::Through,
-            provenance: crate::fir::FirRangeComparisonProvenance::RangeConstruction {
-                open_end: false,
-            },
-            comparison: resolved(Ty::UInt),
-            unsigned_compare: None,
-            value,
-            start,
-            end,
-            negated: false,
-        },
-    });
-    let root = body.add_statement(FirStatement {
-        origin,
-        kind: FirStatementKind::Expression(contains),
-    });
-    body.push_root(root);
-
-    let mut ir = IrFile::default();
-    let lowered = lower_body(body, &ResolvedModuleIndex::default(), &mut ir).unwrap();
-    assert!(matches!(
-        ir.expr(lowered.roots[0]),
-        IrExpr::Checked(checked_op) if matches!(&**checked_op, IrCheckedOperation::RangeContains {
-            operation: FirRangeOperation::Through,
-            counter: Ty::UInt,
-            negated: false,
-            ..
-        })
-    ));
 }

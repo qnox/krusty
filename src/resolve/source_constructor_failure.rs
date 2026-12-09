@@ -1,6 +1,7 @@
 //! Why a source classifier's constructor call failed: the argument-mapping reason every candidate
 //! agrees on, and the too-many-arguments report every constructor origin shares.
 
+use super::argument_mapping_site::ArgumentMappingSite;
 use super::*;
 
 /// The value-parameter list a constructor-arity diagnostic is written against.
@@ -21,18 +22,18 @@ impl Checker<'_> {
     /// candidates to recover it. Returns whether a canonical error was reported.
     pub(super) fn report_source_constructor_mapping_error(
         &mut self,
-        call: ExprId,
+        site: &ArgumentMappingSite,
         args: &[ExprId],
         arguments: &CtorDelegationCall,
         candidates: &[CtorDelegationCandidate],
         class_name: &str,
+        trailing_lambda: bool,
     ) -> bool {
         let names: Option<&[Option<String>]> = arguments
             .names
             .iter()
             .any(Option::is_some)
             .then_some(&arguments.names);
-        let trailing_lambda = self.file.call_has_trailing_lambda.contains(&call.0);
         let mut failures = Vec::new();
         for (index, candidate) in candidates.iter().enumerate() {
             let params = crate::libraries::ParamList {
@@ -52,7 +53,7 @@ impl Checker<'_> {
             Some((failure, index)) => {
                 if let Some(candidate) = candidates.get(index) {
                     if self.report_constructor_too_many_arguments(
-                        call,
+                        site,
                         args,
                         &failure,
                         class_name,
@@ -66,7 +67,7 @@ impl Checker<'_> {
                         return true;
                     }
                 }
-                self.report_call_arg_mapping_error(call, args, failure);
+                self.report_argument_mapping_errors(site, args, failure);
                 true
             }
             None => false,
@@ -75,7 +76,7 @@ impl Checker<'_> {
 
     pub(super) fn report_constructor_too_many_arguments(
         &mut self,
-        call: ExprId,
+        site: &ArgumentMappingSite,
         args: &[ExprId],
         failure: &CallArgMappingFailure,
         class_name: &str,
@@ -109,7 +110,7 @@ impl Checker<'_> {
             })
             .collect::<Vec<_>>()
             .join(", ");
-        let span = self.arity_diagnostic_span(call, args, names.len());
+        let span = self.arity_error_span(site, args, names.len());
         self.diags.error(
             span,
             format!("too many arguments for 'constructor({rendered}): {class_name}'."),

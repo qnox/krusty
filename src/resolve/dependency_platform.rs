@@ -508,6 +508,10 @@ impl SymbolSource for DependencyPlatform {
                     source_properties,
                 ),
             ),
+            companion_extensions: crate::libraries::Callables::concat([
+                &primary.companion_extensions,
+                &source.companion_extensions,
+            ]),
             importable_declaration: primary.importable_declaration || source.importable_declaration,
         });
         if !merged.is_empty() {
@@ -532,6 +536,14 @@ impl SemanticPlatform for DependencyPlatform {
 
     fn dependency_access_policy(&self) -> &dyn crate::libraries::DependencyAccessPolicy {
         self.platform.dependency_access_policy()
+    }
+
+    fn member_read_stability(
+        &self,
+        file: u32,
+        property: &PropertyInfo,
+    ) -> crate::libraries::PropertyReadStability {
+        self.platform.member_read_stability(file, property)
     }
 
     fn validate_initialization(&self) -> Result<(), crate::libraries::PlatformInitializationError> {
@@ -585,6 +597,10 @@ impl SemanticPlatform for DependencyPlatform {
 
     fn rejects_suspension_in_critical_sections(&self) -> bool {
         self.platform.rejects_suspension_in_critical_sections()
+    }
+
+    fn while_break_publishes_false_edge(&self) -> bool {
+        self.platform.while_break_publishes_false_edge()
     }
 
     fn library_value_form(&self, ty: Ty) -> Ty {
@@ -738,6 +754,7 @@ mod tests {
             declaration_name: None,
             is_kotlin: true,
             is_data: false,
+            is_full_value: false,
             access: if is_public {
                 crate::libraries::ClassifierAccess::Public
             } else {
@@ -812,6 +829,7 @@ mod tests {
             setter
         });
         PropertyInfo {
+            stores_backing_field: false,
             return_value_status: None,
             name: "value".to_string(),
             kind: PropKind::Member,

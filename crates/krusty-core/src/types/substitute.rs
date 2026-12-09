@@ -77,7 +77,7 @@ where
                     bound.non_null()
                 }
             }),
-        TyKind::Fun(signature) => Ty::fun_with_shape(
+        TyKind::Fun(signature) => signature.with_components(
             signature
                 .params
                 .iter()
@@ -86,9 +86,6 @@ where
                 })
                 .collect(),
             substitute_type_parameters(signature.ret, lookup, preserve_unbound, narrowing),
-            signature.context_count,
-            signature.has_receiver,
-            signature.suspend,
         ),
         // An unbound-preserving walk is identity-only and keeps the provenance wrapper. A real
         // binding consumes the occurrence: concrete nullable types become non-null, while a
@@ -113,12 +110,19 @@ where
             preserve_unbound,
             narrowing,
         )),
-        TyKind::PlatformNullable(inner) => Ty::platform_nullable(substitute_type_parameters(
-            inner,
-            lookup,
-            preserve_unbound,
-            narrowing,
-        )),
+        TyKind::PlatformNullable(inner) => {
+            let substituted =
+                substitute_type_parameters(inner, lookup, preserve_unbound, narrowing);
+            // `(T..T?)[T := String?]` is `String?`. Both faces of the interval are that
+            // nullable type, so the flexible wrapper does not survive.
+            if substituted.is_nullable() {
+                substituted
+            } else if ty.spells_enhanced_flexible() {
+                Ty::enhanced_flexible(substituted)
+            } else {
+                Ty::platform_nullable(substituted)
+            }
+        }
         TyKind::MutabilityFlexible(inner) => Ty::mutability_flexible(substitute_type_parameters(
             inner,
             lookup,
@@ -207,16 +211,13 @@ pub fn ty_subst<K: TyParamKey>(ty: Ty, bindings: &HashMap<K, Ty>) -> Ty {
 pub fn ty_subst_alias_expansion<K: TyParamKey>(ty: Ty, bindings: &HashMap<K, Ty>) -> Ty {
     fn normalize(ty: Ty) -> Ty {
         match ty.kind() {
-            TyKind::Fun(signature) => Ty::fun_with_shape(
+            TyKind::Fun(signature) => signature.with_components(
                 signature
                     .params
                     .iter()
                     .map(|parameter| function_component(normalize(*parameter)))
                     .collect(),
                 function_component(normalize(signature.ret)),
-                signature.context_count,
-                signature.has_receiver,
-                signature.suspend,
             ),
             TyKind::Nullable(inner) => Ty::nullable(normalize(inner)),
             TyKind::PlatformNullable(inner) => Ty::platform_nullable(normalize(inner)),
@@ -295,16 +296,13 @@ pub fn ty_with_param_bounds<K: TyParamKey>(ty: Ty, bounds: &HashMap<K, Ty>) -> T
         TyKind::TyParam(name, current) | TyKind::Var(name, current) => {
             ty.with_symbol_bound(bounds.get(name.as_str()).copied().unwrap_or(current))
         }
-        TyKind::Fun(signature) => Ty::fun_with_shape(
+        TyKind::Fun(signature) => signature.with_components(
             signature
                 .params
                 .iter()
                 .map(|parameter| ty_with_param_bounds(*parameter, bounds))
                 .collect(),
             ty_with_param_bounds(signature.ret, bounds),
-            signature.context_count,
-            signature.has_receiver,
-            signature.suspend,
         ),
         TyKind::DefinitelyNotNull(inner) => Ty::from(TyKind::DefinitelyNotNull(
             ty_with_param_bounds(inner, bounds),
@@ -361,16 +359,13 @@ pub fn ty_with_transitive_param_bounds<K: TyParamKey>(ty: Ty, bounds: &HashMap<K
                 visiting.pop();
                 ty.with_symbol_bound(hydrated)
             }
-            TyKind::Fun(signature) => Ty::fun_with_shape(
+            TyKind::Fun(signature) => signature.with_components(
                 signature
                     .params
                     .iter()
                     .map(|parameter| hydrate(*parameter, bounds, visiting))
                     .collect(),
                 hydrate(signature.ret, bounds, visiting),
-                signature.context_count,
-                signature.has_receiver,
-                signature.suspend,
             ),
             TyKind::DefinitelyNotNull(inner) => {
                 Ty::from(TyKind::DefinitelyNotNull(hydrate(inner, bounds, visiting)))
@@ -428,22 +423,52 @@ pub fn ty_rename_params(ty: Ty, identities: &HashMap<&str, &'static str>) -> Ty 
     })
 }
 
+/// `ty` without the type-use annotations of any function type inside it. Annotations never change
+/// which type a declaration names, so an exact signature comparison across declarations ignores them.
+pub fn ty_without_type_use_annotations(ty: Ty) -> Ty {
+    let strip = ty_without_type_use_annotations;
+    match ty.kind() {
+        TyKind::Fun(signature) => Ty::fun_with_shape(
+            signature
+                .params
+                .iter()
+                .map(|parameter| strip(*parameter))
+                .collect(),
+            strip(signature.ret),
+            signature.context_count,
+            signature.has_receiver,
+            signature.suspend,
+        ),
+        TyKind::Nullable(inner) => Ty::nullable(strip(inner)),
+        TyKind::PlatformNullable(inner) => Ty::platform_nullable(strip(inner)),
+        TyKind::MutabilityFlexible(inner) => Ty::mutability_flexible(strip(inner)),
+        TyKind::InProjection(inner) => Ty::in_projection(strip(inner)),
+        TyKind::OutProjection(inner) => Ty::out_projection(strip(inner)),
+        TyKind::StarProjection(inner) => Ty::star_projection(strip(inner)),
+        TyKind::Obj(name, arguments) if !arguments.is_empty() => Ty::obj_args_name(
+            name,
+            &arguments
+                .iter()
+                .map(|argument| strip(*argument))
+                .collect::<Vec<_>>(),
+        ),
+        _ => ty,
+    }
+}
+
 /// Rebuild every type-parameter and inference-variable occurrence of `ty`, innermost bound first:
 /// `rebuild` receives the original occurrence and its already-mapped bound.
 pub fn ty_map_symbols(ty: Ty, rebuild: &dyn Fn(Ty, Ty) -> Ty) -> Ty {
     let map = |ty: Ty| ty_map_symbols(ty, rebuild);
     match ty.kind() {
         TyKind::TyParam(_, bound) | TyKind::Var(_, bound) => rebuild(ty, map(bound)),
-        TyKind::Fun(signature) => Ty::fun_with_shape(
+        TyKind::Fun(signature) => signature.with_components(
             signature
                 .params
                 .iter()
                 .map(|parameter| map(*parameter))
                 .collect(),
             map(signature.ret),
-            signature.context_count,
-            signature.has_receiver,
-            signature.suspend,
         ),
         TyKind::DefinitelyNotNull(inner) => Ty::from(TyKind::DefinitelyNotNull(map(inner))),
         TyKind::Nullable(inner) => Ty::nullable(map(inner)),
@@ -519,7 +544,7 @@ pub fn ty_replace_formals_along(
         (TyKind::Fun(declared), TyKind::Fun(signature))
             if declared.params.len() == signature.params.len() =>
         {
-            Ty::fun_with_shape(
+            signature.with_components(
                 declared
                     .params
                     .iter()
@@ -527,9 +552,6 @@ pub fn ty_replace_formals_along(
                     .map(|(declared, specialized)| along(*declared, *specialized))
                     .collect(),
                 along(declared.ret, signature.ret),
-                signature.context_count,
-                signature.has_receiver,
-                signature.suspend,
             )
         }
         _ => specialized,
@@ -771,6 +793,31 @@ mod tests {
         assert_eq!(
             ty_subst_alias_expansion(template, &bindings),
             Ty::fun(vec![star, Ty::obj_args("sample/Box", &[star])], star)
+        );
+    }
+
+    #[test]
+    fn a_nullable_binding_of_a_flexible_type_parameter_stays_nullable() {
+        let any = Ty::nullable(Ty::obj("kotlin/Any"));
+        let flexible = Ty::platform_nullable(Ty::ty_param("T", any));
+        let string_nullable = Ty::nullable(Ty::String);
+        let nullable = HashMap::from_iter([("T".to_string(), string_nullable)]);
+
+        // `(T..T?)[T := String?]` is `String?`, including when `T!` is a type argument.
+        assert_eq!(ty_subst_keep_unbound(flexible, &nullable), string_nullable);
+        assert_eq!(
+            ty_subst_keep_unbound(
+                Ty::obj_args("kotlin/collections/List", &[flexible]),
+                &nullable
+            ),
+            Ty::obj_args("kotlin/collections/List", &[string_nullable])
+        );
+        assert_eq!(
+            ty_subst_keep_unbound(
+                flexible,
+                &HashMap::from_iter([("T".to_string(), Ty::String)])
+            ),
+            Ty::platform_nullable(Ty::String)
         );
     }
 

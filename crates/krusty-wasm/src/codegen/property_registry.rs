@@ -13,7 +13,7 @@ use krusty::fx_hash::HashMap;
 
 use krusty::backend::receiver_property_accessors;
 use krusty::fir::{DeclarationFlags, PropertyId};
-use krusty::ir::{IrFile, IrLocalPropertyLayout};
+use krusty::ir::{IrFile, IrLocalPropertyLayout, IrModuleProperty, IrStaticPlacement};
 use krusty::types::{Ty, TypeName};
 
 use super::super::encode::{Module, ValType};
@@ -76,6 +76,9 @@ pub(super) struct PropertyRegistry {
     /// declares, by the class and the entry. Each is reserved by whichever file needs it first and
     /// defined by the file that declares the class.
     class_entries: HashMap<(TypeName, ClassEntry), u32>,
+    /// The function that runs one file's initialization, by file. Reserved by whichever file
+    /// needs it first and defined by the file itself.
+    file_entries: HashMap<krusty::fir::SourceFileId, u32>,
 }
 
 /// A function that initializes part of one class, which another file of the module calls.
@@ -88,8 +91,10 @@ pub(super) enum ClassEntry {
     /// The class's activation for a use of its statics, as an access in its own file runs it. A
     /// file reading a `companion { }` block property another file declares calls it first.
     StaticUse,
-    /// The class's own statics, at most once.
+    /// The class's own statics written before its companion object, at most once.
     OwnStatics,
+    /// The class's own statics written after its companion object, at most once.
+    OwnStaticsAfterCompanion,
     /// The class's companion object.
     Companion,
 }
@@ -106,6 +111,7 @@ impl PropertyRegistry {
                 self.members.clear();
                 self.accessors.clear();
                 self.class_entries.clear();
+                self.file_entries.clear();
             }
         }
     }
@@ -350,6 +356,15 @@ impl PropertyRegistry {
         Ok(entry)
     }
 
+    /// The function that initializes `file`, reserving it with `declare` when no file has.
+    pub(super) fn file_entry(
+        &mut self,
+        file: krusty::fir::SourceFileId,
+        declare: impl FnOnce() -> u32,
+    ) -> u32 {
+        *self.file_entries.entry(file).or_insert_with(declare)
+    }
+
     /// The `entry` function of `owner`, reserving it with `declare` when no file has.
     pub(super) fn class_entry(
         &mut self,
@@ -456,15 +471,7 @@ impl PropertyRegistry {
         let mut references = ir.referenced_module_properties.iter().collect::<Vec<_>>();
         references.sort_by_key(|(property, _)| **property);
         for (&property, reference) in references {
-            // A `companion { }` block property is a static of its owner, which its recorded owner
-            // and receiver coordinate name; it takes no receiver.
-            let block = matches!(
-                reference.placement,
-                krusty::ir::IrStaticPlacement::CompanionBlock { .. }
-            );
-            if (!block && (reference.owner.is_some() || reference.extension_receiver.is_some()))
-                || !reference.context_parameters.is_empty()
-            {
+            if !receiverless_storage(reference) {
                 continue;
             }
             let Some((direct_read, direct_write)) =
@@ -515,6 +522,18 @@ impl PropertyRegistry {
             _ => Ok(()),
         }
     }
+}
+
+/// A storage slot has no dispatch receiver or accessor operands. The owner of a companion
+/// block static and the extension qualifier of a companion-associated property locate that
+/// storage without adding a receiver value.
+pub(super) fn receiverless_storage(reference: &IrModuleProperty) -> bool {
+    let class_static = matches!(
+        reference.placement,
+        IrStaticPlacement::CompanionBlock { .. }
+    );
+    (reference.owner.is_none() || class_static)
+        && receiver_property_accessors::record_parameters(reference).is_empty()
 }
 
 /// Direct storage is valid only for the accessor directions whose source declaration left the

@@ -79,6 +79,7 @@ impl SymbolSource for BootstrapSymbolSource<'_> {
                     crate::libraries::LibraryType::declaration_header(),
                 )),
                 callables: library.callables.clone(),
+                companion_extensions: library.companion_extensions.clone(),
                 builtin_classifier: false,
                 importable_declaration: library.importable_declaration,
             })
@@ -124,6 +125,7 @@ pub(in crate::resolve) fn source_type_universe(
     libraries: &dyn SemanticPlatform,
     diags: &mut DiagSink,
     compact_headers: Option<&crate::fir::StreamedHeaderModule>,
+    replaced_expects: &[crate::source::ReplacedExpect],
     generated_classifiers: &[GeneratedSourceClassifier],
 ) -> SourceTypeUniverse {
     let file_type_aliases = compact_headers.map_or_else(
@@ -239,6 +241,11 @@ pub(in crate::resolve) fn source_type_universe(
     let mut classifier_aliases: crate::fx_hash::HashSet<TypeName> =
         crate::fx_hash::HashSet::default();
     if let Some(headers) = compact_headers {
+        let actualized = replaced_expects
+            .iter()
+            .map(|pair| (pair.expect, pair.actual))
+            .collect::<HashMap<_, _>>();
+        let mut canonical_declarations = HashMap::default();
         for stub in headers
             .stubs
             .iter()
@@ -247,7 +254,9 @@ pub(in crate::resolve) fn source_type_universe(
             diags.set_file(stub.source.raw());
             let (source_name, internal) = compact_classifier_identity(headers, stub)
                 .expect("a compact classifier must retain its lookup name and source package");
-            if !user_defined.insert(internal) {
+            user_defined.insert(internal);
+            let canonical = actualized.get(&stub.id).copied().unwrap_or(stub.id);
+            if *canonical_declarations.entry(internal).or_insert(canonical) != canonical {
                 diags.error(
                     stub.range,
                     format!("conflicting declarations: {source_name}"),
@@ -745,12 +754,19 @@ struct SourceAliasModule<'a> {
     selected: &'a [HashMap<String, TypeName>],
 }
 
-enum SourceAliasSeed {
+pub(in crate::resolve) enum SourceAliasSeed {
     Ready(crate::libraries::AliasExpansion),
     /// The target names another alias that is not seeded yet.
     Wait,
     /// The target cannot form a semantic alias expansion.
     Skip,
+}
+
+/// The identity a selected alias publishes. Top-level and nested aliases share one expansion; only
+/// the declaring container differs.
+pub(in crate::resolve) struct SourceAliasDeclaration {
+    pub(in crate::resolve) identity: TypeName,
+    pub(in crate::resolve) declaration_name: crate::types::ClassifierDeclarationName,
 }
 
 /// One source alias occurrence, before per-file visibility and identity selection.
@@ -835,12 +851,18 @@ fn seed_source_alias_expansions(
                 let (alias, formals, target) = &file_type_aliases[file_index][alias_index];
                 let waits =
                     module.target_waits_for_alias(file_index, &target.name, &seeded, &skipped);
+                let package = source_package_ids[file_index];
                 match source_alias_expansion(
                     &names,
-                    alias,
                     formals,
                     target,
-                    source_package_ids[file_index],
+                    SourceAliasDeclaration {
+                        identity: crate::types::type_name_child(package, alias),
+                        declaration_name: crate::types::ClassifierDeclarationName::TopLevel {
+                            package,
+                            name: alias.as_str().into(),
+                        },
+                    },
                     waits,
                 ) {
                     SourceAliasSeed::Ready(expansion) => {
@@ -914,12 +936,11 @@ impl SourceAliasModule<'_> {
     }
 }
 
-fn source_alias_expansion(
+pub(in crate::resolve) fn source_alias_expansion(
     names: &ClassNames,
-    alias: &str,
     formals: &[String],
     target: &TypeRef,
-    package: TypeName,
+    declaration: SourceAliasDeclaration,
     target_may_be_pending_alias: bool,
 ) -> SourceAliasSeed {
     let function_syntax = target.name == "<fun>" || !target.fun_params.is_empty();
@@ -930,34 +951,50 @@ fn source_alias_expansion(
         && names.get_class(&target.name).is_none()
         && Ty::from_name(&target.name).is_none()
     {
-        return SourceAliasSeed::Skip;
+        return unresolved_alias_seed(declaration, formals);
     }
     let mut diags = DiagSink::new();
     let symbolic = TParams::symbolic_from_decl_with(formals, &[], &|_| None);
     let expansion = ty_of_ref(target, names, &symbolic, &mut diags);
-    if expansion == Ty::Error || expansion.contains_error() {
-        return if function_syntax || chained || target_may_be_pending_alias {
+    if expansion.mentions_error() {
+        // A target that is already an unresolved alias has its error expansion. This alias is
+        // unresolved too. A target that is merely not seeded yet is still waiting.
+        let target_is_unresolved = names
+            .alias_expansion(&target.name)
+            .is_some_and(|alias| alias.expansion.mentions_error());
+        return if target_is_unresolved {
+            unresolved_alias_seed(declaration, formals)
+        } else if function_syntax || chained || target_may_be_pending_alias {
             SourceAliasSeed::Wait
         } else {
-            SourceAliasSeed::Skip
+            unresolved_alias_seed(declaration, formals)
         };
     }
     let Some(target_classifier) = crate::libraries::type_alias_target_classifier(expansion) else {
         return SourceAliasSeed::Skip;
     };
     SourceAliasSeed::Ready(crate::libraries::AliasExpansion {
-        identity: crate::types::type_name_child(package, alias),
-        declaration_name: Some(std::sync::Arc::new(
-            crate::types::ClassifierDeclarationName::TopLevel {
-                package,
-                name: alias.into(),
-            },
-        )),
+        identity: declaration.identity,
+        declaration_name: Some(std::sync::Arc::new(declaration.declaration_name)),
         target: target_classifier,
         formals: formals.to_vec(),
         expansion,
         expansion_spelling: Spelled::default(),
     })
+}
+
+/// An unresolved right-hand side is still a seeded expansion: the alias's own identity, its
+/// declared formals, and [`Ty::Error`](crate::types::Ty::Error). Callers install that `Ready`
+/// template through the same path as a resolved alias.
+fn unresolved_alias_seed(
+    declaration: SourceAliasDeclaration,
+    formals: &[String],
+) -> SourceAliasSeed {
+    SourceAliasSeed::Ready(unresolved_alias_expansion(
+        declaration.identity,
+        declaration.declaration_name,
+        formals,
+    ))
 }
 
 #[cfg(test)]

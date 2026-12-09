@@ -15,6 +15,46 @@ mod property_marker_diagnostics;
 
 pub(crate) use package_method_diagnostics::FacadeSlot;
 
+/// Kotlin 2.5 reports a JVM signature clash of a generated or inherited member at the class name.
+fn class_clash_span(ir: &IrFile, class: krusty::ir::ClassId) -> Option<Span> {
+    if ir
+        .reference
+        .has(krusty::kotlin_version::Quirk::JvmClashPointsToClassName)
+    {
+        ir.class_name_span(class)
+    } else {
+        ir.class_diagnostic_span(class)
+    }
+}
+
+/// Kotlin 2.5 reports a clash at the start of the written declaration.
+pub(crate) fn source_clash_span(
+    ir: &IrFile,
+    keyword: Option<Span>,
+    declaration: Option<Span>,
+) -> Option<Span> {
+    if ir
+        .reference
+        .has(krusty::kotlin_version::Quirk::JvmSourceClashPointsToDeclarationStart)
+    {
+        declaration.or(keyword)
+    } else {
+        keyword
+    }
+}
+
+pub(crate) fn function_clash_offset(ir: &IrFile, function: FunId) -> Option<u32> {
+    let position = ir.function_position(function);
+    if ir
+        .reference
+        .has(krusty::kotlin_version::Quirk::JvmSourceClashPointsToDeclarationStart)
+    {
+        position.declaration_offset.or(position.signature_offset)
+    } else {
+        position.signature_offset
+    }
+}
+
 /// The methods `ir`'s multifile part leaves its facade to forward, with their declarations.
 pub(crate) fn facade_slots(
     ir: &IrFile,
@@ -33,8 +73,8 @@ type SlotGroup<'a> = ((&'a str, &'a str), Vec<(usize, &'a FacadeSlot)>);
 
 /// kotlinc's platform declaration clashes between the parts of one multifile facade, in its
 /// order: a signature that more than one part declares is one module error listing every
-/// declaration. Each part's own clashes are reported where the part is checked. A signature only
-/// `$default` stubs share follows from their functions' clash, so it is not reported again.
+/// declaration. Each part's own clashes are reported where the part is checked. Kotlin 2.4.21
+/// reports a signature shared by default stubs only when a source declaration also declares it.
 pub(crate) fn facade_clashes<'a>(parts: impl IntoIterator<Item = &'a [FacadeSlot]>) -> Vec<String> {
     let mut groups: Vec<SlotGroup<'a>> = Vec::new();
     for (part, slots) in parts.into_iter().enumerate() {
@@ -50,7 +90,7 @@ pub(crate) fn facade_clashes<'a>(parts: impl IntoIterator<Item = &'a [FacadeSlot
         .into_iter()
         .filter(|(_, members)| {
             members.iter().any(|(part, _)| *part != members[0].0)
-                && members.iter().any(|(_, slot)| !slot.default_stub)
+                && members.iter().any(|(_, slot)| slot.contributes_clash)
         })
         .map(|((name, descriptor), mut members)| {
             members.sort_by(|(_, left), (_, right)| left.order.cmp(&right.order));
@@ -83,11 +123,32 @@ pub(super) fn validate(
         | report_jvm_field_enum_entry_clashes(ir, diags)
         | report_jvm_field_companion_block_const_clashes(ir, diags)
         | report_delegated_property_array_clashes(ir, delegated_arrays, diags);
-    for class in &ir.classes {
+    let mut constructor_diagnostics = Vec::new();
+    for (class_id, class) in ir.classes.iter().enumerate() {
+        let mut reported = krusty::fx_hash::HashSet::default();
+        for clash in crate::ir_emit::jvm_overloads::constructor_version_clashes(ir, class) {
+            let primary = ir
+                .primary_constructor_diagnostic_span(class_id as krusty::ir::ClassId)
+                .or_else(|| class_clash_span(ir, class_id as krusty::ir::ClassId))
+                .unwrap_or_else(|| Span::new(0, 0));
+            let (spans, message) = constructor_version_clash_diagnostic(class, primary, clash);
+            // The constructor's first occupied slot supplies its diagnostic. Several shortened
+            // wrappers may clash at the same declaration, including those from @JvmOverloads.
+            for span in spans {
+                if reported.insert((span.lo, span.hi)) {
+                    constructor_diagnostics.push((span, message.clone()));
+                }
+            }
+        }
         if let Err(message) = reject_duplicate_constructors(ir, class) {
-            diags.error(Span::new(0, 0), message);
+            report_clash(diags, Span::new(0, 0), message);
             return Err(());
         }
+    }
+    let constructor_clash = !constructor_diagnostics.is_empty();
+    constructor_diagnostics.sort_by_key(|(span, _)| (span.lo, span.hi));
+    for (span, message) in constructor_diagnostics {
+        report_clash(diags, span, message);
     }
     let package_clashes = match package_method_diagnostics::report(ir, override_results) {
         Ok(clashes) => clashes,
@@ -100,7 +161,7 @@ pub(super) fn validate(
     };
     let package_clash = !package_clashes.is_empty();
     for (span, message) in package_clashes {
-        diags.error(span, message);
+        report_clash(diags, span, message);
     }
     let local_function_clashes = match local_function_diagnostics::report(ir, override_results) {
         Ok(clashes) => clashes,
@@ -113,9 +174,9 @@ pub(super) fn validate(
     };
     let local_function_clash = !local_function_clashes.is_empty();
     for (span, message) in local_function_clashes {
-        diags.error(span, message);
+        report_clash(diags, span, message);
     }
-    if platform_clash || package_clash || local_function_clash {
+    if platform_clash || package_clash || local_function_clash || constructor_clash {
         Err(())
     } else {
         Ok(())
@@ -150,8 +211,8 @@ fn report_delegated_property_array_clashes(
                 continue;
             };
             let (Some(class_span), Some(property_span)) = (
-                ir.class_diagnostic_span(class_id as u32),
-                property.diagnostic_span,
+                class_clash_span(ir, class_id as u32),
+                source_clash_span(ir, property.diagnostic_span, property.declaration_span),
             ) else {
                 continue;
             };
@@ -178,7 +239,7 @@ fn report_delegated_property_array_clashes(
     clashes.sort_by_key(|(offset, _)| *offset);
     let found = !clashes.is_empty();
     for (offset, message) in clashes {
-        diags.error(Span::new(offset, offset), message);
+        report_clash(diags, Span::new(offset, offset), message);
     }
     found
 }
@@ -213,14 +274,12 @@ fn report_jvm_field_companion_alias_clashes(ir: &IrFile, diags: &mut DiagSink) -
             let kind = if property.is_var { "var" } else { "val" };
             let declaration = format!("{kind} {}: {ty} defined in {owner}", property.name);
             let message = format!(
-                "platform declaration clash: The following declarations have the same JVM signature ({name}{descriptor}):\n    {declaration}\n    {declaration}"
+                "Platform declaration clash: The following declarations have the same JVM signature ({name}{descriptor}):\n    {declaration}\n    {declaration}"
             );
-            let class_span = ir
-                .class_diagnostic_span(class_id as u32)
+            let class_span = class_clash_span(ir, class_id as u32)
                 .expect("a source class with a companion retains its exact diagnostic span");
             clashes.push((class_span.lo, message.clone()));
-            let span = property
-                .diagnostic_span
+            let span = source_clash_span(ir, property.diagnostic_span, property.declaration_span)
                 .expect("a source companion @JvmField retains its exact diagnostic span");
             clashes.push((span.lo, message));
         }
@@ -228,7 +287,7 @@ fn report_jvm_field_companion_alias_clashes(ir: &IrFile, diags: &mut DiagSink) -
     clashes.sort_by_key(|(offset, _)| *offset);
     let found = !clashes.is_empty();
     for (offset, message) in clashes {
-        diags.error(Span::new(offset, offset), message);
+        report_clash(diags, Span::new(offset, offset), message);
     }
     found
 }
@@ -258,9 +317,10 @@ fn report_jvm_field_enum_entry_clashes(ir: &IrFile, diags: &mut DiagSink) -> boo
             else {
                 continue;
             };
-            let (Some(entry_span), Some(property_span)) =
-                (entry.diagnostic_span, property.diagnostic_span)
-            else {
+            let (Some(entry_span), Some(property_span)) = (
+                entry.diagnostic_span,
+                source_clash_span(ir, property.diagnostic_span, property.declaration_span),
+            ) else {
                 continue;
             };
             let Ok(ty) = source_type_name(property.ty) else {
@@ -293,7 +353,7 @@ fn report_jvm_field_enum_entry_clashes(ir: &IrFile, diags: &mut DiagSink) -> boo
     clashes.sort_by_key(|(offset, _)| *offset);
     let found = !clashes.is_empty();
     for (offset, message) in clashes {
-        diags.error(Span::new(offset, offset), message);
+        report_clash(diags, Span::new(offset, offset), message);
     }
     found
 }
@@ -315,7 +375,9 @@ fn report_jvm_field_companion_block_const_clashes(ir: &IrFile, diags: &mut DiagS
         else {
             continue;
         };
-        let Some(property_span) = property.diagnostic_span else {
+        let Some(property_span) =
+            source_clash_span(ir, property.diagnostic_span, property.declaration_span)
+        else {
             continue;
         };
         let Some(block) = ir.companion_blocks.properties_of(owner).find(|block| {
@@ -328,7 +390,8 @@ fn report_jvm_field_companion_block_const_clashes(ir: &IrFile, diags: &mut DiagS
         }) else {
             continue;
         };
-        let Some(block_span) = block.diagnostic_span else {
+        let Some(block_span) = source_clash_span(ir, block.diagnostic_span, block.declaration_span)
+        else {
             continue;
         };
         let (Ok(block_ty), Ok(property_ty)) =
@@ -367,7 +430,7 @@ fn report_jvm_field_companion_block_const_clashes(ir: &IrFile, diags: &mut DiagS
     clashes.sort_by_key(|(offset, _)| *offset);
     let found = !clashes.is_empty();
     for (offset, message) in clashes {
-        diags.error(Span::new(offset, offset), message);
+        report_clash(diags, Span::new(offset, offset), message);
     }
     found
 }
@@ -508,16 +571,13 @@ fn report_platform_declaration_clashes(
             let Some(function) = ir.functions.get(method as usize) else {
                 continue;
             };
-            let declaration = if let Some(offset) = ir.function_position(method).signature_offset {
+            let declaration = if let Some(offset) = function_clash_offset(ir, method) {
                 MemberMethodDeclaration::Source {
                     offset,
                     function: method,
                 }
             } else if ir.is_data_class_member(class.fq_name_id(), method) {
-                let Some(offset) = ir
-                    .class_diagnostic_span(class_id as u32)
-                    .map(|span| span.lo)
-                else {
+                let Some(offset) = class_clash_span(ir, class_id as u32).map(|span| span.lo) else {
                     continue;
                 };
                 MemberMethodDeclaration::GeneratedDataMember {
@@ -526,11 +586,14 @@ fn report_platform_declaration_clashes(
                 }
             } else if let Some(&getter) = delegate_getters.get(&method) {
                 MemberMethodDeclaration::InPlaceDelegate {
-                    offset: ir
-                        .class_diagnostic_span(class_id as u32)
-                        .map_or(0, |span| span.lo),
+                    offset: class_clash_span(ir, class_id as u32).map_or(0, |span| span.lo),
                     function: method,
-                    source_order: ir.fn_source_order.get(&getter).copied().unwrap_or(u32::MAX),
+                    source_order: ir
+                        .facts(getter)
+                        .source_order
+                        .as_ref()
+                        .copied()
+                        .unwrap_or(u32::MAX),
                 }
             } else if member_method_is_inventoried(ir, class_id as u32, class, method) {
                 // A property accessor or annotation marker is inserted below with its semantic
@@ -541,9 +604,7 @@ fn report_platform_declaration_clashes(
                 // `local_function_diagnostics`.
                 continue;
             } else if ir.interface_delegation_forwarders.contains(&method) {
-                let offset = ir
-                    .class_diagnostic_span(class_id as u32)
-                    .map_or(0, |span| span.lo);
+                let offset = class_clash_span(ir, class_id as u32).map_or(0, |span| span.lo);
                 if let Some((property, setter)) = property_accessor_declaration(ir, class, method) {
                     MemberMethodDeclaration::PropertyAccessor {
                         offset,
@@ -563,9 +624,7 @@ fn report_platform_declaration_clashes(
                 // for diagnostics; the group key already carries the descriptor selected by the
                 // backend from their function identity.
                 MemberMethodDeclaration::GeneratedMethod {
-                    offset: ir
-                        .class_diagnostic_span(class_id as u32)
-                        .map_or(0, |span| span.lo),
+                    offset: class_clash_span(ir, class_id as u32).map_or(0, |span| span.lo),
                 }
             };
             let descriptor = crate::ir_emit::function_descriptor(ir, override_results, method);
@@ -636,7 +695,9 @@ fn report_platform_declaration_clashes(
                     crate::ir_emit::PropertyAccessorSide::Setter,
                 ),
             ] {
-                let Some(offset) = span.or(property.diagnostic_span).map(|span| span.lo) else {
+                let property_span =
+                    source_clash_span(ir, property.diagnostic_span, property.declaration_span);
+                let Some(offset) = span.or(property_span).map(|span| span.lo) else {
                     continue;
                 };
                 let signature = if let Some(function) = function {
@@ -685,7 +746,9 @@ fn report_platform_declaration_clashes(
                     if ir.function_position(function).signature_offset.is_some() {
                         continue;
                     }
-                    let Some(offset) = span.or(property.diagnostic_span).map(|span| span.lo) else {
+                    let property_span =
+                        source_clash_span(ir, property.diagnostic_span, property.declaration_span);
+                    let Some(offset) = span.or(property_span).map(|span| span.lo) else {
                         continue;
                     };
                     let declaration = &ir.functions[function as usize];
@@ -715,7 +778,9 @@ fn report_platform_declaration_clashes(
                 if ir.function_position(function).signature_offset.is_some() {
                     continue;
                 }
-                let Some(offset) = span.or(property.diagnostic_span).map(|span| span.lo) else {
+                let property_span =
+                    source_clash_span(ir, property.diagnostic_span, property.declaration_span);
+                let Some(offset) = span.or(property_span).map(|span| span.lo) else {
                     continue;
                 };
                 let declaration = &ir.functions[function as usize];
@@ -739,8 +804,7 @@ fn report_platform_declaration_clashes(
             if owner != class.fq_name_id() {
                 continue;
             }
-            let class_offset = ir
-                .class_diagnostic_span(class_id as u32)
+            let class_offset = class_clash_span(ir, class_id as u32)
                 .expect("a source class with an annotation marker retains its diagnostic span")
                 .lo;
             let function = &ir.functions[marker as usize];
@@ -861,7 +925,7 @@ fn report_platform_declaration_clashes(
                 clash_message(&name, &descriptor, &listed)
             } else {
                 format!(
-                    "platform declaration clash: The following declarations have the same JVM signature ({name}{descriptor}):"
+                    "Platform declaration clash: The following declarations have the same JVM signature ({name}{descriptor}):"
                 )
             };
             for declaration in declarations {
@@ -888,7 +952,7 @@ fn report_platform_declaration_clashes(
     clashes.sort_by_key(|(offset, _)| *offset);
     let found = !clashes.is_empty();
     for (offset, message) in clashes {
-        diags.error(Span::new(offset, offset), message);
+        report_clash(diags, Span::new(offset, offset), message);
     }
     found
 }
@@ -1400,6 +1464,85 @@ fn semantic_function_parameters(ir: &IrFile, function: FunId) -> &[krusty::types
         .unwrap_or(&ir.functions[function as usize].params)
 }
 
+fn constructor_version_clash_diagnostic(
+    class: &krusty::ir::IrClass,
+    primary: Span,
+    clash: crate::ir_emit::jvm_overloads::ConstructorVersionClash,
+) -> (Vec<Span>, String) {
+    use crate::ir_emit::jvm_overloads::{ConstructorSlotKind, ConstructorSlotOwner};
+
+    let owner = class.fq_name().replace('/', ".");
+    let short_name = owner.rsplit(['.', '$']).next().unwrap_or(&owner);
+    let params = &class.ctor_args[class.constructor_prefix_count as usize..];
+    let mut spans = Vec::new();
+    let mut declarations = Vec::new();
+    for slot in clash.slots {
+        let versioned = slot.kind == ConstructorSlotKind::Versioned;
+        let renders_defaults = slot.kind != ConstructorSlotKind::JvmOverload;
+        match slot.owner {
+            ConstructorSlotOwner::Primary => {
+                let parameters = slot.kept.iter().map(|&index| {
+                    let argument = &params[index];
+                    (
+                        argument.name.as_deref().unwrap_or("_"),
+                        argument.declared_ty.unwrap_or(argument.ty),
+                        renders_defaults && argument.has_default,
+                    )
+                });
+                spans.push(primary);
+                declarations.push((
+                    !versioned,
+                    render_constructor(short_name, &owner, parameters),
+                ));
+            }
+            ConstructorSlotOwner::Secondary(ordinal) => {
+                let constructor = &class.secondary_ctors[ordinal];
+                let parameters = slot.kept.iter().map(|&index| {
+                    let (name, ty) = &constructor.named_params[index];
+                    let default = renders_defaults
+                        && constructor.defaults.get(index).is_some_and(Option::is_some);
+                    (name.as_str(), *ty, default)
+                });
+                spans.extend(constructor.lines.signature_span);
+                declarations.push((
+                    !versioned,
+                    render_constructor(short_name, &owner, parameters),
+                ));
+            }
+        }
+    }
+    if spans.is_empty() {
+        spans.push(primary);
+    }
+    declarations.sort();
+    let declarations = declarations
+        .into_iter()
+        .map(|(_, text)| text)
+        .collect::<Vec<_>>();
+    (
+        spans,
+        clash_message("<init>", &clash.descriptor, &declarations),
+    )
+}
+
+fn render_constructor<'a>(
+    name: &str,
+    owner: &str,
+    parameters: impl IntoIterator<Item = (&'a str, krusty::types::Ty, bool)>,
+) -> String {
+    let parameters = parameters
+        .into_iter()
+        .map(|(name, ty, default)| {
+            let name = rendered_callable_name(name);
+            let ty = ty.source_name();
+            let default = if default { " = ..." } else { "" };
+            format!("{name}: {ty}{default}")
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("constructor {name}({parameters}) defined in {owner}")
+}
+
 fn reject_duplicate_constructors(ir: &IrFile, class: &krusty::ir::IrClass) -> Result<(), String> {
     let mut descriptors = krusty::fx_hash::HashSet::default();
     if class.has_primary_ctor {
@@ -1417,7 +1560,7 @@ fn reject_duplicate_constructors(ir: &IrFile, class: &krusty::ir::IrClass) -> Re
             krusty::jvm::names::method_descriptor(&parameters, krusty::types::Ty::Unit);
         if !descriptors.insert(descriptor.clone()) {
             return Err(format!(
-                "platform declaration clash: '{}' contains duplicate JVM constructor <init>{descriptor}",
+                "Platform declaration clash: '{}' contains duplicate JVM constructor <init>{descriptor}",
                 class.fq_name
             ));
         }
@@ -1492,9 +1635,19 @@ fn member_method_is_inventoried(
             .any(|(&(owner, _), &marker)| owner == class.fq_name_id() && marker == function)
 }
 
+/// kotlinc's `CONFLICTING_JVM_DECLARATIONS`: two declarations of one class or file share a JVM
+/// signature. `message` is the platform declaration clash text.
+fn report_clash(diags: &mut DiagSink, span: Span, message: String) {
+    diags.error_named(
+        span,
+        krusty::diag::names::CONFLICTING_JVM_DECLARATIONS,
+        message,
+    );
+}
+
 fn clash_message(name: &str, descriptor: &str, declarations: &[String]) -> String {
     let mut message = format!(
-        "platform declaration clash: The following declarations have the same JVM signature ({name}{descriptor}):"
+        "Platform declaration clash: The following declarations have the same JVM signature ({name}{descriptor}):"
     );
     for declaration in declarations {
         message.push('\n');
@@ -1732,7 +1885,9 @@ fn qualified_type_name(ty: krusty::types::Ty) -> Result<String, UndeterminedDiag
         TyKind::StarProjection(_) => "*".to_string(),
         TyKind::RawProjection(inner) => qualified_type_name(inner)?,
         TyKind::Error => return Err(UndeterminedDiagnosticType::Error),
-        TyKind::Pending | TyKind::Var(..) => return Err(UndeterminedDiagnosticType::Pending),
+        TyKind::Pending | TyKind::Var(..) | TyKind::Captured(..) => {
+            return Err(UndeterminedDiagnosticType::Pending);
+        }
     })
 }
 
@@ -1793,7 +1948,7 @@ mod tests {
             &ir.classes[class_id as usize],
             generated_accessor,
         ));
-        let message = "platform declaration clash: The following declarations have the same JVM signature (getValue()I):";
+        let message = "Platform declaration clash: The following declarations have the same JVM signature (getValue()I):";
         assert_eq!(
             platform_clash_rows(&ir, &crate::override_results::OverrideResults::default(),),
             vec![
@@ -1835,7 +1990,7 @@ mod tests {
             crate::ir_emit::function_descriptor(&ir, &override_results, boxed_override),
             "()Ljava/lang/Integer;"
         );
-        let message = "platform declaration clash: The following declarations have the same JVM signature (getValue()Ljava/lang/Integer;):";
+        let message = "Platform declaration clash: The following declarations have the same JVM signature (getValue()Ljava/lang/Integer;):";
         assert_eq!(
             platform_clash_rows(&ir, &override_results),
             vec![
@@ -1856,13 +2011,12 @@ mod tests {
         let comparable = krusty::types::Ty::obj_args("kotlin/Comparable", &[parameter]);
         delegated.ret = bound;
         let delegated = ir.add_fun(delegated);
-        ir.fn_params.insert(
-            delegated,
-            krusty::ir::FnParamInfo::identities(vec![krusty::ir::IrParameterIdentity::generated(
+        ir.facts_mut(delegated).params = Some(krusty::ir::FnParamInfo::identities(vec![
+            krusty::ir::IrParameterIdentity::generated(
                 krusty::ir::IrGeneratedParameterRole::InterfaceDelegationValue { ordinal: 0 },
                 None,
-            )]),
-        );
+            ),
+        ]));
         ir.signatures.insert(
             delegated,
             krusty::ir::IrGenericSig {
@@ -1924,26 +2078,20 @@ mod tests {
         delegated.ret = erased_result;
         let delegated = ir.add_fun(delegated);
         ir.function_position_mut(source).signature_offset = Some(11);
-        ir.fn_params.insert(
-            source,
-            krusty::ir::FnParamInfo::source_names(vec![
-                "value".to_string(),
-                "continuation".to_string(),
-            ]),
-        );
-        ir.fn_params.insert(
-            delegated,
-            krusty::ir::FnParamInfo::identities(vec![
-                krusty::ir::IrParameterIdentity::generated(
-                    krusty::ir::IrGeneratedParameterRole::InterfaceDelegationValue { ordinal: 0 },
-                    None,
-                ),
-                krusty::ir::IrParameterIdentity::generated(
-                    krusty::ir::IrGeneratedParameterRole::Continuation,
-                    None,
-                ),
-            ]),
-        );
+        ir.facts_mut(source).params = Some(krusty::ir::FnParamInfo::source_names(vec![
+            "value".to_string(),
+            "continuation".to_string(),
+        ]));
+        ir.facts_mut(delegated).params = Some(krusty::ir::FnParamInfo::identities(vec![
+            krusty::ir::IrParameterIdentity::generated(
+                krusty::ir::IrGeneratedParameterRole::InterfaceDelegationValue { ordinal: 0 },
+                None,
+            ),
+            krusty::ir::IrParameterIdentity::generated(
+                krusty::ir::IrGeneratedParameterRole::Continuation,
+                None,
+            ),
+        ]));
         ir.interface_delegation_forwarders.insert(delegated);
 
         let mut class = krusty::ir::IrClass::synthetic(owner);
@@ -1952,7 +2100,7 @@ mod tests {
 
         let descriptor = "(ILkotlin/coroutines/Continuation;)Ljava/lang/Object;";
         let message = format!(
-            "platform declaration clash: The following declarations have the same JVM signature (fetch{descriptor}):"
+            "Platform declaration clash: The following declarations have the same JVM signature (fetch{descriptor}):"
         );
         assert_eq!(
             platform_clash_rows(&ir, &crate::override_results::OverrideResults::default(),),

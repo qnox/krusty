@@ -229,7 +229,7 @@ inline fun <T> labelled(text: String, crossinline produce: suspend () -> T): Sou
 /// A regenerated suspend method that converts a function value to a Java interface constructs the
 /// library's SAM wrapper. kotlinc copies the wrapper into the calling class, shared by its inline
 /// calls and taking no number under the copy, while the lambda object beside it is regenerated as
-/// the copy's next object; the copy's own `InnerClasses` row still names the original wrapper.
+/// the copy's next object. The complete comparison includes the wrapper's `InnerClasses` row.
 #[test]
 fn a_sam_wrapper_in_a_regenerated_method_is_copied_like_kotlinc() {
     let classes = common::classes_against_kotlinc_lib(
@@ -880,4 +880,19 @@ fn a_same_module_caller_of_a_relayed_crossinline_copy_runs() {
         &[("Lib.kt", RELAYED_LIB), ("Main.kt", RELAYED_RUN_MAIN)],
         "relayed_for_inline",
     );
+}
+
+#[test]
+fn a_named_suspend_machine_and_a_placed_lambda_keep_their_own_suspension_points() {
+    let source = r#"
+import lib.*
+
+suspend fun named(s: Source<Int>): Int = s.next() + s.next()
+
+fun placed(s: Source<Int>): Source<Int> = source { s.next() + s.next() }
+"#;
+    let classes = common::classes_against_kotlinc_lib("MixedMachines", &[("Lib.kt", LIB)], source)
+        .expect("reference kotlinc is provisioned");
+    let differences = classes.differences();
+    assert!(differences.is_empty(), "{}", differences.join("\n\n"));
 }

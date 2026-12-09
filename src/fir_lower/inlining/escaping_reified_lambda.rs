@@ -157,8 +157,8 @@ fn an_inlined_reified_check_specializes_only_the_call_site_lambda() {
 fn assert_copy_contract(ir: &crate::ir::IrFile, source: u32, copy: u32) {
     assert_eq!(ir.lambda_origins.get(&source), ir.lambda_origins.get(&copy));
     assert_eq!(
-        ir.fn_source_names.get(&source),
-        ir.fn_source_names.get(&copy)
+        ir.facts(source).source_name.as_ref(),
+        ir.facts(copy).source_name.as_ref()
     );
     assert_eq!(
         ir.method_visibility(source),

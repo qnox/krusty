@@ -13,7 +13,7 @@ pub(in crate::ir_emit) enum LambdaCallRoute {
     /// lambdas it inlines.
     MethodInliner(MethodNode, Vec<inliner::ExtractedDefaultLambda>),
     /// The byte splice, for a shape the port does not own yet.
-    Splice(SpliceReason),
+    Splice(SpliceReason, Option<MethodNode>),
 }
 
 /// A shape the byte splice still owns.
@@ -31,9 +31,15 @@ pub(in crate::ir_emit) enum SpliceReason {
     InPlaceArguments,
     /// A lambda captures a caller local whose type is not the captured value's.
     CaptureOutsideFrame,
-    /// A lambda the callee may pass to an object it creates reaches a private declaration, which
-    /// kotlinc reaches from the regenerated object through synthetic accessors.
+    /// A lambda the callee may pass to an object it creates calls a super member or holds a
+    /// lambda of its own, which kotlinc reaches from the regenerated object through a synthetic
+    /// accessor and a class of that lambda's own.
     PrivateMemberInObject,
+    /// The callee's compiled body keeps one of the call's lambdas as a value
+    /// ([`inliner::keeps_lambda_as_value`]): a same-module body captures it in a suspend literal it
+    /// materialized ([`Self::SuspendingLambda`]), which kotlinc would have inlined into the object
+    /// it regenerates.
+    LambdaKeptAsValue,
 }
 
 impl Emitter<'_> {
@@ -61,11 +67,15 @@ impl Emitter<'_> {
         // Only the MethodNode inliner specializes reified type parameters, so a reified body in a
         // shape the port does not own yet fails cleanly instead of taking the splice.
         let reified_body = inliner::has_reified_markers(&callee);
-        let splice = |reason| {
+        let splice = |reason, callee| {
             if reified_body {
                 Err(REIFIED_BODY_ON_BYTE_SPLICE)
             } else {
-                Ok(LambdaCallRoute::Splice(reason))
+                let normalized = (reason == SpliceReason::SuspendingLambda
+                    && call.defaults.is_some()
+                    && default_lambdas.is_empty())
+                .then_some(callee);
+                Ok(LambdaCallRoute::Splice(reason, normalized))
             }
         };
         let physical = parse_descriptor_params(target.splice_desc)
@@ -82,22 +92,22 @@ impl Emitter<'_> {
                 continue;
             }
             if let Some(reason) = self.lambda_splice_reason(argument)? {
-                return splice(reason);
+                return splice(reason, callee);
             }
             lambda_arguments.push(argument);
         }
         if let Some(shape) = inliner::unsupported_shape(&callee, same_module) {
-            return splice(SpliceReason::CalleeShape(shape));
+            return splice(SpliceReason::CalleeShape(shape), callee);
         }
         let supplies = self
             .parameter_supplies(call, &physical, &callee, &declared)
             .ok_or("a function-typed argument has no published crossinline/noinline modifier")?;
         if supplies.contains(&Supply::InPlace) {
-            return splice(SpliceReason::InPlaceArguments);
+            return splice(SpliceReason::InPlaceArguments, callee);
         }
         for &argument in &lambda_arguments {
             if !self.lambda_captures_bind(argument)? {
-                return splice(SpliceReason::CaptureOutsideFrame);
+                return splice(SpliceReason::CaptureOutsideFrame, callee);
             }
         }
         // Whether the call's objects regenerate is settled from the callee's facts before any code
@@ -105,9 +115,60 @@ impl Emitter<'_> {
         if inliner::constructs_regenerated_object(&callee, &self.bodies) {
             for &argument in &lambda_arguments {
                 if self.lambda_reaches_private_members(argument)? {
-                    return splice(SpliceReason::PrivateMemberInObject);
+                    return splice(SpliceReason::PrivateMemberInObject, callee);
                 }
             }
+        }
+        let mut lambdas = Vec::new();
+        let mut captured = Vec::new();
+        let mut lambda_bindings = HashMap::default();
+        for (index, &argument) in args.iter().enumerate() {
+            if !lambda_arguments.contains(&argument) {
+                continue;
+            }
+            let super::lambda_node::LambdaShape {
+                mut lambda,
+                captures,
+            } = self.lambda_shape(argument)?;
+            let start = captured.len();
+            for (capture, ty) in captures {
+                captured.push(Parameter {
+                    category: Category::of_descriptor(&type_descriptor(ty)),
+                    binding: self.capture_binding(capture, ty),
+                });
+            }
+            lambda.captured = start..captured.len();
+            lambda_bindings.insert(index, lambdas.len());
+            lambdas.push(lambda);
+        }
+        let loaded = self
+            .load_default_lambdas(call, &default_lambdas, &physical)
+            .and_then(|loaded| {
+                for (operand, mut lambda) in loaded {
+                    default_bridge::append_default_lambda_captures(&mut lambda, &mut captured)?;
+                    lambda_bindings.insert(operand, lambdas.len());
+                    lambdas.push(lambda);
+                }
+                Ok(())
+            });
+        loaded.map_err(|error| {
+            krusty::trace_compiler!("splice", "a default lambda is not inlined: {error:?}");
+            "a default lambda of the call cannot be inlined"
+        })?;
+        let parameters = self.call_parameters(
+            call,
+            &supplies,
+            &physical,
+            &lambda_bindings,
+            captured,
+            &lambdas,
+        );
+        // kotlinc's `MethodInliner` meets only the uses `markPlacesForInlineAndRemoveInlinable`
+        // places; a body that keeps a lambda as a value is decided here, from the callee alone.
+        if inliner::keeps_lambda_as_value(&callee, &parameters, &self.bodies)
+            .map_err(|_| "a compiled inline body does not analyze")?
+        {
+            return splice(SpliceReason::LambdaKeptAsValue, callee);
         }
         Ok(LambdaCallRoute::MethodInliner(callee, default_lambdas))
     }

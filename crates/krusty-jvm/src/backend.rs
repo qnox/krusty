@@ -368,6 +368,9 @@ fn run_backend_passes_after_plugins(
             abstract_overrides: &abstract_overrides,
         },
     )?;
+    // A mutable mapped delegation's forwarders, and so their bridges, follow the mapped Java class.
+    let delegation_order = crate::mapped_delegation_order::select(ir, classpath);
+    delegation_order.reorder_bridges(ir);
     crate::collection_barriers::select(
         ir,
         &facts.override_results,
@@ -387,6 +390,7 @@ fn run_backend_passes_after_plugins(
         )?,
         abstract_overrides,
         to_array: crate::collection_to_array::select(ir, classpath, classifiers)?,
+        delegation_order,
     };
     // The value-class pass reads same-module SOURCE value classes (internal name → sole-field
     // underlying) for its erasure/mangle map from the frontend symbols directly, NOT through the
@@ -518,6 +522,7 @@ fn run_backend_passes_after_plugins(
         &facts.lambda_class_scoped_names,
         &facts.emit_time_machines,
     );
+    crate::local_class_names::realize_lifted_declaration_paths(ir);
     // After lifted names are fixed. The module suffix must not leak into `$lambda$N`: kotlinc
     // names those from the value-class spelling and only then appends `$<module>` to the member.
     crate::internal_names::mangle_internal_members(
@@ -604,8 +609,8 @@ pub struct JvmBackend {
     /// Whether to emit that guard on a platform value that reaches an extension receiver
     /// (`-Xno-receiver-assertions` clears this).
     receiver_assertions: bool,
-    /// `-language-version X.Y`: the `@kotlin.Metadata` `mv` and `.kotlin_module` header version to
-    /// stamp; `None` keeps the default ([`crate::ir_emit::DEFAULT_METADATA_VERSION`]).
+    /// An explicit `@kotlin.Metadata` and `.kotlin_module` version. Otherwise the checked source
+    /// language sets the version.
     metadata_version: Option<[i32; 3]>,
     /// Whether the source-language configuration enables kotlinc's
     /// `LanguageFeature.AnnotationsInMetadata`. This is deliberately independent of the physical
@@ -651,10 +656,11 @@ impl JvmBackend {
     }
 
     /// The version and pre-release flag of every `@kotlin.Metadata` this backend writes.
-    fn metadata_stamp(&self) -> krusty::jvm::classfile::MetadataStamp {
+    fn metadata_stamp(&self, state: &JvmState) -> krusty::jvm::classfile::MetadataStamp {
         krusty::jvm::classfile::MetadataStamp {
             version: self
                 .metadata_version
+                .or(state.source_metadata_version)
                 .unwrap_or(crate::ir_emit::DEFAULT_METADATA_VERSION),
             pre_release: self.pre_release_metadata,
         }
@@ -786,6 +792,8 @@ pub fn shipping_emit_options(
         param_assertions: true,
         inner_class_resolver: Some(classpath_inner_class_resolver(cp)),
         value_classes: std::rc::Rc::default(),
+        // The emitted file's reference profile replaces it (`emit_all_with_class_meta_impl`).
+        optimizer_quirks: None,
         // `-language-version` is a per-invocation option; the backend applies it with
         // `EmitOptions::with_metadata_version`. The default keeps kotlinc's no-flag stamp.
         metadata_version: None,
@@ -968,6 +976,8 @@ pub fn classpath_inner_class_resolver(
 #[derive(Default)]
 pub struct JvmState {
     module_packages: std::collections::BTreeMap<String, Vec<krusty::metadata::module::PackagePart>>,
+    /// Metadata version derived from the module that supplied the current checked source.
+    source_metadata_version: Option<[i32; 3]>,
     /// One compilation emits many files against one frozen module. The inner-class attribute map
     /// depends only on that module, so building it again on every file is quadratic.
     inner_class_resolver: Option<krusty::jvm::classfile::InnerClassResolver>,
@@ -1024,15 +1034,13 @@ impl JvmBackend {
     ) -> Vec<Artifact> {
         let krusty::backend::CheckedIrFile {
             mut ir,
-            kind: _,
             source,
             classifiers,
             mut callables,
-            dependency_exports: _,
             native_plugins,
             module_name,
             stems,
-            origins: _,
+            ..
         } = file;
         let stem = &stems[source.raw() as usize];
         let package = ir.package.clone().unwrap_or_default();
@@ -1094,7 +1102,7 @@ impl JvmBackend {
             (module_name, facade_locals),
             self.param_assertions,
             &classifiers,
-            self.metadata_stamp(),
+            self.metadata_stamp(state),
             self.annotations_in_metadata,
         );
         // A multifile part's record is kotlinc's `MULTIFILE_CLASS_PART`.
@@ -1195,7 +1203,7 @@ impl JvmBackend {
         .with_string_concat(self.string_concat)
         .with_inline_scopes_numbers(self.inline_scopes_numbers)
         .with_param_assertions(self.param_assertions)
-        .with_metadata_version(self.metadata_version)
+        .with_metadata_version(Some(self.metadata_stamp(state).version))
         .with_annotations_in_metadata(self.annotations_in_metadata)
         .with_pre_release_metadata(self.pre_release_metadata)
         .with_java_parameters(self.java_parameters);
@@ -1234,15 +1242,25 @@ impl JvmBackend {
             &run,
         );
         let Some(classes) = classes else {
+            let site = run.inline_failure.site();
             if let Some(reason) = run.inline_bail() {
-                diags.error(
-                    krusty::diag::Span::new(0, 0),
-                    format!("krusty: JVM backend inline error: {reason}"),
+                let (offset, message) = crate::ir_emit::inline_failure::diagnostic(
+                    &ir,
+                    site,
+                    run.inline_failure.detail().as_deref(),
+                    &format!("krusty: JVM backend inline error: {reason}"),
                 );
+                diags.error(krusty::diag::Span::new(offset, offset), message);
                 return outputs;
             }
             if let Some(reason) = run.emit_error() {
-                diags.error(krusty::diag::Span::new(0, 0), reason);
+                let (offset, message) = crate::ir_emit::inline_failure::diagnostic(
+                    &ir,
+                    site,
+                    run.inline_failure.detail().as_deref(),
+                    &reason,
+                );
+                diags.error(krusty::diag::Span::new(offset, offset), message);
                 return outputs;
             }
             diags.error(
@@ -1419,6 +1437,7 @@ impl Backend for JvmBackend {
         state: &mut JvmState,
         diags: &mut DiagSink,
     ) -> Vec<Artifact> {
+        state.source_metadata_version = Some(file.ir.source_language.metadata_version());
         let file_classes = state.file_classes(file.stems, file.classifiers.module());
         let facades = file_classes.containers.clone();
         let facade = facades[file.source.raw() as usize].internal_name(file.ir.package.as_deref());
@@ -1427,14 +1446,20 @@ impl Backend for JvmBackend {
             crate::module_calls::facade_for(source, &facades)
                 .expect("a local classifier's declaring source has a file stem")
         });
-        if let Err(error) = crate::ranges::realize(&mut file.ir, self.cp.clone()) {
+        if let Err(error) = crate::ranges::realize(
+            &mut file.ir,
+            &file.callables,
+            &file.classifiers,
+            self.cp.clone(),
+        ) {
             diags.error(
                 krusty::diag::Span::new(0, 0),
                 format!("internal error: cannot realize checked range operation: {error:?}"),
             );
             return Vec::new();
         }
-        let spliced_getters = match crate::function_references::realize(
+        crate::constant_when_subjects::realize(&mut file.ir);
+        let (spliced_getters, fun_interface_delegates) = match crate::function_references::realize(
             &mut file.ir,
             &file.callables,
             crate::function_references::Facades {
@@ -1442,7 +1467,7 @@ impl Backend for JvmBackend {
                 facades: &facades,
             },
         ) {
-            Ok(spliced_getters) => spliced_getters,
+            Ok(realized) => realized,
             Err(target) => {
                 diags.error(
                     krusty::diag::Span::new(0, 0),
@@ -1475,6 +1500,7 @@ impl Backend for JvmBackend {
             &delegate_closures,
             current_source,
             self.lambda_modes,
+            fun_interface_delegates,
         ) {
             Ok(methods) => methods,
             Err(()) => {
@@ -1595,7 +1621,7 @@ impl Backend for JvmBackend {
             }
             return;
         }
-        if let Err(error) = state.multifile_parts.write(self.metadata_stamp()) {
+        if let Err(error) = state.multifile_parts.write(self.metadata_stamp(state)) {
             diags.error(
                 krusty::diag::Span::new(0, 0),
                 format!("internal error: {error}"),
@@ -1604,6 +1630,7 @@ impl Backend for JvmBackend {
     }
 
     fn finalize(&self, state: JvmState, module_name: &str) -> Vec<Artifact> {
+        let stamp = self.metadata_stamp(&state);
         // META-INF/<module>.kotlin_module — maps packages to their file-facade classes so Kotlin
         // consumers can resolve top-level declarations from the compiled module.
         // kotlinc writes the module file even for a CLASS-ONLY module (empty parts list), so emit
@@ -1611,12 +1638,8 @@ impl Backend for JvmBackend {
         // compiler.
         let packages: Vec<(String, Vec<krusty::metadata::module::PackagePart>)> =
             state.module_packages.into_iter().collect();
-        let module_bytes = krusty::metadata::module::build_kotlin_module(
-            &packages,
-            self.metadata_version
-                .unwrap_or(crate::ir_emit::DEFAULT_METADATA_VERSION),
-        );
-        let mut artifacts = match state.multifile_parts.write(self.metadata_stamp()) {
+        let module_bytes = krusty::metadata::module::build_kotlin_module(&packages, stamp.version);
+        let mut artifacts = match state.multifile_parts.write(stamp) {
             Ok(facades) => facades
                 .into_iter()
                 .map(|(internal, bytes)| (format!("{internal}.class"), bytes))
@@ -1852,6 +1875,7 @@ pub fn facade_package_metadata_from_ir(
     let classifier_application = |classifier| {
         krusty::metadata::classifier_applications::classifier_application(ir, symbols, classifier)
     };
+    let declaration_names = |key| symbols.classifier_declaration_name(key);
     build_facade_metadata(
         FacadeMembers {
             functions,
@@ -1861,6 +1885,7 @@ pub fn facade_package_metadata_from_ir(
         (module_name, locals),
         param_assertions,
         krusty::metadata::MetadataTypeLookups {
+            declaration_names: Some(&declaration_names),
             intersection_approximation: Some(&approximate),
             classifier_applications: &classifier_application,
             local_classifiers,
@@ -1869,6 +1894,7 @@ pub fn facade_package_metadata_from_ir(
         },
         metadata_stamp,
         annotations_in_metadata,
+        ir,
     )
 }
 
@@ -1971,6 +1997,7 @@ fn build_facade_metadata(
     lookups: krusty::metadata::MetadataTypeLookups<'_>,
     metadata_stamp: krusty::jvm::classfile::MetadataStamp,
     annotations_in_metadata: bool,
+    source: &krusty::ir::IrFile,
 ) -> Option<crate::ir_emit::KotlinMetadata> {
     (!functions.is_empty() || !properties.is_empty() || !aliases.is_empty()).then(|| {
         let (d1_bytes, d2) =
@@ -1979,9 +2006,9 @@ fn build_facade_metadata(
                 &properties,
                 &aliases,
                 ((module_name != "main").then_some(module_name), locals),
-                param_assertions,
+                (param_assertions, annotations_in_metadata),
                 lookups,
-                annotations_in_metadata,
+                source.reference,
             );
         crate::ir_emit::KotlinMetadata {
             k: 2,
@@ -2173,12 +2200,9 @@ mod tests {
             dispatch_receiver: None,
             param_checks: vec![None],
         });
-        ir.fn_params.insert(
-            setter,
-            krusty::ir::FnParamInfo::identities(vec![krusty::ir::IrParameterIdentity::source(
-                "replacement",
-            )]),
-        );
+        ir.facts_mut(setter).params = Some(krusty::ir::FnParamInfo::identities(vec![
+            krusty::ir::IrParameterIdentity::source("replacement"),
+        ]));
         let property_id = krusty::fir::PropertyId::from_raw(0);
         let init = ir.add_expr(krusty::ir::IrExpr::Const(krusty::ir::IrConst::Int(0)));
         ir.statics.push(krusty::ir::IrStatic {
@@ -2197,6 +2221,7 @@ mod tests {
             source_order: 0,
             property_delegate: false,
             deferred: false,
+            phase: krusty::ir::IrStaticPhases::default(),
         });
         ir.local_property_layouts.insert(
             property_id,

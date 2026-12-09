@@ -4,6 +4,8 @@
 //! `dup; getCOROUTINE_SUSPENDED; if_acmpne; aload <continuation>; probeCoroutineSuspended`, the
 //! continuation being `$completion` in a function without a state machine and the machine's own
 //! continuation (cast to `Continuation`) in one with it. krusty returned the value unchecked.
+use krusty::kotlin_version::{environment_release, KotlinVersion, ReleaseRecords};
+
 use super::common;
 use super::common::{compare_with_kotlinc_plugin, method_block, method_instructions};
 
@@ -135,9 +137,15 @@ fn unintercepted_blocks_probe_their_suspension_like_kotlinc() {
     }
     let direct = "public static final java.lang.Object direct(kotlin.coroutines.Continuation<? super ProbePayload>);";
     let reference_positions = probe_source_positions(&built.reference, direct);
+    let expected_position = ReleaseRecords::new(&[
+        (KotlinVersion::V2_4_21, (29, 4)),
+        (KotlinVersion::V2_5_0, (45, 4)),
+    ])
+    .get(environment_release())
+    .expect("the selected Kotlin release has a recorded direct probe position");
     assert_eq!(
         reference_positions,
-        [(29, 4)],
+        [*expected_position],
         "kotlinc: direct probe bytecode offset and source line"
     );
     assert_eq!(

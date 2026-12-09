@@ -283,7 +283,7 @@ pub(super) fn non_vararg_among<'a>(
             .map(|(candidate, params)| (params.clone(), *candidate))
             .collect(),
         |_, left, right| {
-            super::parameter_at_least_as_specific(src, left, right, CallArgKind::Typed(Ty::Error))
+            parameter_at_least_as_specific(src, left, right, CallArgKind::Typed(Ty::Error))
         },
     )
 }
@@ -1243,24 +1243,30 @@ pub(super) fn generic_bounds_admit_slots(
     call_sig: &CallSig,
     receiver: Ty,
     slots: &[Option<Ty>],
+    whole_array_vararg: bool,
     type_args: &[Ty],
 ) -> bool {
     let Some(gsig) = generic_sig else {
         return true;
     };
     let mut binds = seeded_gsig_binds(gsig, type_args);
-    let mut inferred = GSigBinds::default();
-    if let Some(declared_receiver) = gsig.receiver {
-        unify_inferred_ty_impl(Some(src), declared_receiver, receiver, &mut inferred);
-    }
-    for (index, (&parameter, argument)) in gsig.params.iter().zip(slots).enumerate() {
-        if !call_sig.parameter_contributes_to_inference(index) {
-            continue;
-        }
-        if let Some(argument) = argument {
-            unify_inferred_ty_impl(Some(src), parameter, *argument, &mut inferred);
-        }
-    }
+    // `whole_array_vararg` says the vararg slot holds a spread or named whole array, which
+    // constrains the array declaration itself rather than its element.
+    // The receiver and the value arguments are one constraint set: a lambda parameter declared as a
+    // supertype of the receiver (`closeable.use { g: Supertype -> }`) is a contravariant use that
+    // bounds `T` from above, not a lower bound that widens `T` past its declared bound.
+    let inferred = infer_generic_call_bindings_with_receiver_from_symbols(
+        src,
+        gsig,
+        gsig.receiver.map(|_| receiver),
+        slots.iter().enumerate().filter_map(|(index, argument)| {
+            call_sig
+                .parameter_contributes_to_inference(index)
+                .then(|| argument.map(|argument| (index, argument, whole_array_vararg)))
+                .flatten()
+        }),
+        call_sig.vararg_index,
+    );
     merge_generic_bindings_from(Some(src), gsig, type_args, &mut binds, inferred);
     let actuals = slots
         .iter()
@@ -1328,6 +1334,60 @@ pub(super) fn logical_value_params(
     params[o.context_count.min(params.len())..].to_vec()
 }
 
+/// Infer a call's bindings from its argument types. Kotlin integer literals are adaptable
+/// constraints, not fixed `Int`s: the non-literal arguments solve first, and a literal that adapts to
+/// what they already fixed adds no competing lower bound (`13` against `S = Byte` from a
+/// `Column<Byte>`). With no other evidence the literal stays `Int`, as in `identity(0)`.
+fn infer_call_bindings_adapting_integer_literals<'a>(
+    source: &dyn SymbolSource,
+    signature: &GenericSig,
+    actuals: impl IntoIterator<Item = (usize, Ty, bool, &'a CallArgKind)>,
+    vararg_index: Option<usize>,
+) -> GSigBinds {
+    let actuals = actuals.into_iter().collect::<Vec<_>>();
+    if !actuals
+        .iter()
+        .any(|(_, _, _, argument)| argument.is_integer_literal())
+    {
+        return infer_generic_call_bindings_from_symbols(
+            source,
+            signature,
+            actuals
+                .into_iter()
+                .map(|(parameter, actual, whole_array, _)| (parameter, actual, whole_array)),
+            vararg_index,
+        );
+    }
+    let preliminary = infer_generic_call_bindings_from_symbols(
+        source,
+        signature,
+        actuals
+            .iter()
+            .filter(|(_, _, _, argument)| !argument.is_integer_literal())
+            .map(|&(parameter, actual, whole_array, _)| (parameter, actual, whole_array)),
+        vararg_index,
+    );
+    infer_generic_call_bindings_from_symbols(
+        source,
+        signature,
+        actuals
+            .into_iter()
+            .filter(|&(parameter, actual, whole_array, argument)| {
+                !argument.is_integer_literal()
+                    || !integer_literal_adapts_to_existing_bindings(
+                        source,
+                        signature,
+                        (parameter, actual, whole_array),
+                        vararg_index,
+                        &preliminary,
+                        |target| argument.adapts_integer_literal_to(target),
+                    )
+            })
+            .map(|(parameter, actual, whole_array, _)| (parameter, actual, whole_array)),
+        vararg_index,
+    )
+}
+
 /// Logical value parameters specialized by the complete call constraint set. Extension receivers and
 /// arguments constrain the same declaration formals, so shaping them in separate passes can freeze a
 /// bottom receiver result (`() -> Nothing`) before a concrete lambda supplies `String`.
@@ -1353,15 +1413,19 @@ pub(super) fn logical_call_params(
     // `Comparable<Any>` and admit a call the receiver does not implement. Bottom is the sole open
     // receiver constraint: `() -> Nothing` may still be refined by a concrete value argument.
     let receiver_bindings = bindings.clone();
-    let inferred = infer_generic_call_bindings_from_symbols(
+    let inferred = infer_call_bindings_adapting_integer_literals(
         source,
         &signature,
+        // The arguments are the ones written at the call site: leading context parameters are
+        // supplied from scope, so they take no argument and the declaration indices that follow
+        // them stay the declaration's own.
         signature
             .params
             .iter()
-            .zip(arguments)
             .enumerate()
-            .filter_map(|(parameter, (&declared, argument))| {
+            .skip(overload.context_count)
+            .zip(arguments)
+            .filter_map(|((parameter, &declared), argument)| {
                 // A result-only nested call is not an input constraint; argument checking
                 // propagates the selected parameter into it. A nested call whose own inputs
                 // already fixed the result (`listOf(value)`, `xs.map { B(it) }`) is evidence:
@@ -1371,6 +1435,7 @@ pub(super) fn logical_call_params(
                     parameter,
                     argument.inference_type(source, declared),
                     argument.is_spread(),
+                    argument,
                 ))
             }),
         overload.call_sig.vararg_index,
@@ -1461,10 +1526,11 @@ pub(super) fn indexed_call_shape(
                 parameter,
                 argument.inference_type(source, expected),
                 whole_array,
+                argument,
             ))
         });
     let inferred =
-        infer_generic_call_bindings_from_symbols(source, &signature, actuals, Some(vararg));
+        infer_call_bindings_adapting_integer_literals(source, &signature, actuals, Some(vararg));
     merge_call_argument_bindings(
         source,
         &signature,
@@ -1511,6 +1577,57 @@ pub(super) fn indexed_call_shape(
             .apply(signature.apply_return_policy(lib, inferred_ret))
     };
     Some((params, ret, bindings))
+}
+
+/// Whether `left` is at least as specific as `right` for `arg`.
+///
+/// Numeric parameters that are not subtypes of one another still have a specificity order: every
+/// signed integer is at least as specific as every unsigned integer, `Int` as `Long`/`Short`/`Byte`,
+/// `Short` as `Byte`, `UInt` as `ULong`/`UShort`/`UByte`, `UShort` as `UByte`, and `Double` as
+/// `Float`. The relation compares the parameter types. It is not limited to a `Nothing` argument;
+/// `Nothing` (and an integer literal) is what makes several of those parameters applicable at once.
+/// Pairs kotlinc leaves unordered, such as `Short` and `Long` or `Int` and `Double`, stay tied.
+/// The comparison is per argument, so a mixed call and a family of more than two candidates use
+/// the same relation.
+pub(crate) fn parameter_at_least_as_specific(
+    src: &dyn SymbolSource,
+    left: Ty,
+    right: Ty,
+    arg: CallArgKind,
+) -> bool {
+    left == right
+        || (left == arg.ty() && arg.adapts_integer_literal_to(right))
+        || semantic_arg_assignable(src, &right, &left)
+        || numeric_parameter_at_least_as_specific(left, right)
+}
+
+/// kotlinc's non-subtype numeric specificity. `specific` and `general` are parameter types.
+/// Nullability is outside the order: `Int?` is at least as specific as `Long`, and `Int` as
+/// `Long?`, when both parameters are applicable.
+/// `nullable_numeric_specificity_matches_kotlinc_diagnostics` records kotlinc 2.4.21's complete
+/// diagnostic list for both directions.
+fn numeric_parameter_at_least_as_specific(specific: Ty, general: Ty) -> bool {
+    let specific = specific.non_null();
+    let general = general.non_null();
+    if signed_integer(specific) && unsigned_integer(general) {
+        return true;
+    }
+    matches!(
+        (specific, general),
+        (Ty::Int, Ty::Long | Ty::Short | Ty::Byte)
+            | (Ty::Short, Ty::Byte)
+            | (Ty::UInt, Ty::ULong | Ty::UShort | Ty::UByte)
+            | (Ty::UShort, Ty::UByte)
+            | (Ty::Double, Ty::Float)
+    )
+}
+
+fn signed_integer(ty: Ty) -> bool {
+    matches!(ty, Ty::Byte | Ty::Short | Ty::Int | Ty::Long)
+}
+
+fn unsigned_integer(ty: Ty) -> bool {
+    matches!(ty, Ty::UByte | Ty::UShort | Ty::UInt | Ty::ULong)
 }
 
 /// Assignability through the SOURCE symbol federation (module classes first): a module-declared
@@ -1561,10 +1678,14 @@ pub(super) fn distinct_source_declarations(left: &FunctionInfo, right: &Function
 /// Whether two candidates with equal compared parameters are two overloads rather than one
 /// declaration reached twice: distinct source declarations, or a library pair of which only one is
 /// a vararg (`listOf(element)` and `listOf(vararg elements)`), which the non-vararg tie-break
-/// decides.
+/// decides, or of which only one declares type parameters of its own (`assertThat(Boolean)` and
+/// `assertThat(T : Comparable<*>)` at `T := Boolean`), which the generic tie-break decides. A copy of
+/// one declaration has the same type parameters wherever it is reached.
 fn distinct_overloads(left: &FunctionInfo, right: &FunctionInfo) -> bool {
     distinct_source_declarations(left, right)
         || left.call_sig.vararg_index.is_some() != right.call_sig.vararg_index.is_some()
+        || left.semantic_signature().formals.is_empty()
+            != right.semantic_signature().formals.is_empty()
 }
 
 fn source_aware_most_specific_with_ties<'a, I>(
@@ -1838,8 +1959,14 @@ fn best_by_args_at_priority_with_ties<'a>(
         }
         CandidateSelectionWithTies::None => {}
     }
-    let specificity = |_: usize, left: Ty, right: Ty| {
-        parameter_at_least_as_specific(src, left, right, CallArgKind::Typed(Ty::Error))
+    // The argument's runtime type, without integer-literal provenance. Literal adaptation stays in
+    // its own pass; a `Nothing` argument still reaches the shared specificity relation.
+    let specificity = |position: usize, left: Ty, right: Ty| {
+        let argument = args
+            .get(position)
+            .map(|argument| CallArgKind::Typed(argument.ty()))
+            .unwrap_or(CallArgKind::Typed(Ty::Error));
+        parameter_at_least_as_specific(src, left, right, argument)
     };
 
     // Contextual nested calls use this same comparison. Keeping them in a fixed-only pre-pass

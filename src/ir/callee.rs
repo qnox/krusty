@@ -5,6 +5,19 @@ use crate::types::{Ty, TypeName};
 
 use super::{FunId, IrCheckedSubstitution, IrIntrinsic};
 
+/// The source operator a convention call was written as (kotlinc's `IrStatementOrigin`). Lowerings
+/// kotlinc keys on the operator form read it; an explicit call of the same declaration has none.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum IrCallOperator {
+    /// The `compareTo` call a relational operator (`a < b`) selected, as
+    /// [`IrIntrinsic::PrimitiveCompare`]'s flag says of a primitive one (`LT`, `GT`, `LTEQ`,
+    /// `GTEQ`).
+    Relational,
+    /// The `contains` call `x in r` or `x !in r` selected (`IN`, `NOT_IN`). The negation of `!in`
+    /// is a node of its own.
+    In,
+}
+
 /// The target of an `IrExpr::Call`. `Local` references a function defined in this IR file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Callee {
@@ -137,10 +150,9 @@ pub enum Callee {
         /// ordinals exclude this receiver; target realization consumes this exact semantic fact
         /// instead of inferring source shape from a physical provider descriptor.
         extension_receiver_parameter: Option<u32>,
-        /// The call is the `compareTo` convention call a relational operator (`a < b`) selected,
-        /// as [`IrIntrinsic::PrimitiveCompare`]'s flag says of a primitive one. kotlinc's IR gives
-        /// it the operator's origin.
-        relational_operator: bool,
+        /// The source operator this convention call was written as, which kotlinc's IR gives the
+        /// call as its statement origin; `None` for a call written as one.
+        operator: Option<IrCallOperator>,
     },
     /// A resolved classpath static method — `invokestatic owner.name:descriptor`. Used for stdlib
     /// extension/top-level functions resolved from the classpath (`StringsKt.repeat`, `RangesKt.until`),

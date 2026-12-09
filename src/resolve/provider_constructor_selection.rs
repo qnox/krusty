@@ -156,11 +156,7 @@ impl Checker<'_> {
         let names = arg_names
             .map(<[Option<String>]>::to_vec)
             .unwrap_or_else(|| vec![None; args.len()]);
-        let arguments = CtorDelegationCall {
-            args: args.to_vec(),
-            names,
-            trailing_lambda,
-        };
+        let arguments = CtorDelegationCall::new(args.to_vec(), names, trailing_lambda);
         let applied_classifier = self.alias_constructor_fixed_application(call, applied_classifier);
         let explicit_type_arguments = applied_classifier
             .filter(|applied| {
@@ -276,6 +272,20 @@ impl Checker<'_> {
                 .as_ref()
                 .filter(|signature| signature.params.len() == parameter_count)
             {
+                // A constructor takes no more type arguments than its class has type parameters. (A local
+                // class's list also carries the enclosing parameters it captures, so a shorter list is
+                // not judged here.)
+                if applied_classifier.is_none()
+                    && !explicit_type_arguments.is_empty()
+                    && explicit_type_arguments.len() > signature.formals.len()
+                {
+                    self.report_call_type_argument_count(
+                        call,
+                        signature.formals.len(),
+                        &Self::generic_constructor_display(signature, &member),
+                    );
+                    return Ok(LibraryConstructorSelection::Rejected(Ty::Error));
+                }
                 // Explicit type arguments are fixed before any argument is inferred: one outside
                 // its bound rejects the constructor whatever its arguments are (`Box<String>("")`).
                 if let Some(failure) = self.explicit_constructor_bound_violation(
@@ -338,6 +348,8 @@ impl Checker<'_> {
                     );
                     return Ok(LibraryConstructorSelection::Rejected(Ty::Error));
                 }
+                let explicit_bindings =
+                    crate::symbol_resolver::seeded_gsig_binds(signature, &explicit_type_arguments);
                 let mut enclosing_context_formals = crate::fx_hash::HashSet::default();
                 let actuals = args
                     .iter()
@@ -360,6 +372,36 @@ impl Checker<'_> {
                             && self.lambda_parameters_are_contextual(argument)
                             && !self.expr_types[argument.0 as usize].mentions_error()
                             && !self.expr_types[argument.0 as usize].mentions_pending();
+                        // A lambda bound to a bare type variable has no function shape to wait
+                        // for: kotlinc analyzes it as a standalone literal, and its natural
+                        // function type is the evidence for that variable.
+                        let element = if call_sig.vararg_index == Some(parameter) && !whole_array {
+                            symbolic.array_read_elem().unwrap_or(symbolic)
+                        } else {
+                            symbolic
+                        };
+                        let unshaped_lambda = matches!(expression, Expr::Lambda { .. })
+                            && !checked_lambda
+                            && !self.is_call_argument(call)
+                            && matches!(
+                                element.non_null().kind(),
+                                TyKind::TyParam(..) | TyKind::Var(..)
+                            )
+                            && super::lambda_call_shapes::unfixed_parameter(
+                                element,
+                                &explicit_bindings,
+                            )
+                            .is_some_and(|element| {
+                                self.lambda_awaits_unshaped_analysis(argument, element)
+                            });
+                        if unshaped_lambda {
+                            let natural = self.check_unshaped_argument(
+                                scope,
+                                argument,
+                                call_implicit_lambda_label(self.file, call),
+                            );
+                            return Some((source, parameter, natural, whole_array));
+                        }
                         if (matches!(expression, Expr::Lambda { .. }) && !checked_lambda)
                             || (matches!(expression, Expr::CallableRef { .. })
                                 && symbolic.non_null().is_fun())
@@ -500,12 +542,13 @@ impl Checker<'_> {
                             },
                             &mut bindings,
                         );
-                        // A caller-owned lexical variable cannot ordinarily be constructed from
-                        // its upper bound. Integer constants are the exception when contextual
-                        // literal typing can publish that exact symbolic type (`T : Int`, then
-                        // `IntBox(-1)` in an `IntBox<T>` position). Prove the complete parameter
-                        // substitution before committing this equality; an ordinary `Int` value
-                        // still cannot masquerade as an arbitrary lexical `T`.
+                        // An invariant occurrence of a class variable in the constructed result is an
+                        // equality constraint from the expected type, the same rule an ordinary
+                        // generic call applies. Argument evidence is only a bound on the variable
+                        // (a `Strategy<in K>` argument bounds `K` from above), so the equality
+                        // replaces it once the complete parameter substitution admits every
+                        // argument and the declared bounds. An ordinary `Int` value still cannot
+                        // masquerade as an arbitrary lexical `T`: it does not fit `T`.
                         let invariant = crate::symbol_resolver::expected_result_equality_formals(
                             &source,
                             signature,
@@ -526,52 +569,53 @@ impl Checker<'_> {
                             {
                                 continue;
                             }
-                            let Some(&fixed) =
-                                expected_bindings.get(formal.as_str()).filter(|&&fixed| {
-                                    fixed.non_null().is_ty_param()
-                                        && Self::type_is_lexically_fixed(scope, fixed)
-                                })
-                            else {
+                            let Some(&fixed) = expected_bindings.get(formal.as_str()) else {
                                 continue;
                             };
-                            let mut trial = bindings.clone();
-                            trial.insert(crate::types::TyParamName::new(&formal), fixed);
-                            if !crate::symbol_resolver::generic_bindings_satisfy_bounds(
-                                signature,
-                                &trial,
-                                |actual, bound| self.generic_bound_admits(actual, bound),
-                            ) {
+                            if bindings.get(formal.as_str()).copied() == Some(fixed) {
                                 continue;
                             }
                             let mut contributed = false;
-                            let arguments_fit = actuals.iter().all(
-                                |&(source_argument, parameter_index, _, whole_array)| {
-                                    let symbolic = signature.params[parameter_index];
-                                    if !ty_mentions_param(symbolic, std::slice::from_ref(&formal)) {
-                                        return true;
-                                    }
-                                    contributed = true;
-                                    let mut parameter =
-                                        crate::symbol_resolver::ty_subst_keep_unbound(
-                                            symbolic, &trial,
-                                        );
-                                    if call_sig.vararg_index == Some(parameter_index)
-                                        && !whole_array
-                                    {
-                                        parameter =
-                                            parameter.array_read_elem().unwrap_or(parameter);
-                                    }
-                                    let expression = args[source_argument];
-                                    let nominal = self.expr_types[expression.0 as usize];
-                                    let contextual = self.argument_type_for_expected(
-                                        scope, expression, nominal, parameter,
+                            crate::symbol_resolver::commit_expected_result_equality(
+                                signature,
+                                &mut bindings,
+                                crate::types::TyParamName::new(&formal),
+                                fixed,
+                                |actual, bound| self.generic_bound_admits(actual, bound),
+                                |trial| {
+                                    let fits = actuals.iter().all(
+                                        |&(source_argument, parameter_index, _, whole_array)| {
+                                            let symbolic = signature.params[parameter_index];
+                                            if !ty_mentions_param(
+                                                symbolic,
+                                                std::slice::from_ref(&formal),
+                                            ) {
+                                                return true;
+                                            }
+                                            contributed = true;
+                                            let mut parameter =
+                                                crate::symbol_resolver::ty_subst_keep_unbound(
+                                                    symbolic, trial,
+                                                );
+                                            if call_sig.vararg_index == Some(parameter_index)
+                                                && !whole_array
+                                            {
+                                                parameter = parameter
+                                                    .array_read_elem()
+                                                    .unwrap_or(parameter);
+                                            }
+                                            let expression = args[source_argument];
+                                            self.argument_fits_equality_substitution(
+                                                scope,
+                                                expression,
+                                                self.expr_types[expression.0 as usize],
+                                                parameter,
+                                            )
+                                        },
                                     );
-                                    self.receiver_is_assignable(contextual, parameter)
+                                    contributed && fits
                                 },
                             );
-                            if contributed && arguments_fit {
-                                bindings = trial;
-                            }
                         }
                         // An invariant constructor result is an equality constraint on its class
                         // variables, but only when every argument still fits after applying that
@@ -653,6 +697,14 @@ impl Checker<'_> {
                 // binding (`C<T : Bound>` expected as `I<Unrelated>` through `C<T> : I<T>`).
                 // Revalidate the completed classifier bindings here; validating only the earlier
                 // argument constraints lets an impossible expected type construct C<Unrelated>.
+                // A formal that only another formal's bound mentions (`D : Data<E>`) is solved by
+                // reading the applied supertype of the formal's binding, as for a call.
+                crate::symbol_resolver::resolve_bound_violating_bindings(
+                    Some(&source),
+                    signature,
+                    &mut bindings,
+                    explicit_type_arguments.as_slice(),
+                );
                 let violated_bound = crate::symbol_resolver::generic_binding_bound_violation(
                     signature,
                     &bindings,
@@ -727,7 +779,7 @@ impl Checker<'_> {
         }
 
         let (candidate_index, selected) =
-            match self.select_source_constructor(scope, &arguments, &candidates) {
+            match self.select_source_constructor(scope, &arguments, &candidates, false) {
                 SourceConstructorSelection::Selected {
                     candidate_index,
                     resolved,
@@ -802,7 +854,7 @@ impl Checker<'_> {
                     });
                     return Ok(LibraryConstructorSelection::NoMatch(rejections));
                 }
-                SourceConstructorSelection::Ambiguous => {
+                SourceConstructorSelection::Ambiguous { .. } => {
                     return Ok(LibraryConstructorSelection::NoMatch(None));
                 }
             };

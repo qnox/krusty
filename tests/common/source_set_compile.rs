@@ -138,7 +138,8 @@ pub(crate) fn compile_inputs(
     let cp = super::cached_classpath(cp_jars, jdk_modules);
     let platform = Box::new(
         krusty::jvm::jvm_libraries::JvmLibraries::new(cp.clone())
-            .expect("JVM provider initialization"),
+            .expect("JVM provider initialization")
+            .with_api_version(language_settings.api_version),
     );
     let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
         inputs,

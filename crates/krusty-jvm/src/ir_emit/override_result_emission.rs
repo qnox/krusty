@@ -67,7 +67,7 @@ impl Emitter<'_> {
 
     /// `descriptor` of call `e`, naming the wrapper result its callee is declared with.
     pub(super) fn physical_call_descriptor(&self, e: ExprId, descriptor: &str) -> String {
-        if self.discarded_polymorphic_calls.contains(&e) {
+        if self.polymorphic_results.invokes_void(e) {
             let parameters = parse_descriptor_params(descriptor)
                 .unwrap_or_else(|| panic!("a call descriptor is valid: {descriptor}"));
             return method_descriptor(&parameters, Ty::Unit);
@@ -83,6 +83,13 @@ impl Emitter<'_> {
     /// Emit `node`, the expression `e`, leaving the value of its Kotlin type: a call whose callee
     /// returns the wrapper of its primitive result is unboxed.
     pub(super) fn emit_value_node(&mut self, e: ExprId, node: &IrExpr, code: &mut CodeBuilder) {
+        if self.polymorphic_results.needs_unit_value(e) {
+            self.with_void_polymorphic_result(e, |emitter| {
+                emitter.emit_physical_value_node(e, node, code);
+            });
+            self.coerce_reference_on_stack(Ty::Unit, Ty::obj("kotlin/Unit"), code);
+            return;
+        }
         self.emit_physical_value_node(e, node, code);
         if let Some(primitive) = self.boxed_call_result(e) {
             let wrapper = jvm_declared_ty(&Ty::nullable(primitive));
@@ -122,6 +129,13 @@ impl Emitter<'_> {
             && ret == jvm_declared_ty(&Ty::nullable(returned))
         {
             if self.emit_boxed_boundary_return(value, returned, ret, code) {
+                return;
+            }
+            // The value is already the wrapper this return declares. Unboxing it to box it again
+            // is the identity pair; a primitive consumer of the same value still unboxes.
+            if self.emit_retained_wrapper(value, code).is_some()
+                || self.emit_retained_array_element(value, code).is_some()
+            {
                 return;
             }
             self.emit_value(value, code);
@@ -167,6 +181,83 @@ impl Emitter<'_> {
         self.emit_value(arg, code);
         self.narrow_on_stack(physical, wrapper, code);
         true
+    }
+
+    /// Emit `expression` as the wrapper a reference slot wants when a coercion would otherwise
+    /// unbox that wrapper and the slot would box a new one. `None`, having emitted nothing, when
+    /// `expression` is not such a value.
+    pub(super) fn emit_retained_wrapper(
+        &mut self,
+        expression: ExprId,
+        code: &mut CodeBuilder,
+    ) -> Option<Ty> {
+        let (producer, wrapper) = self.retained_wrapper_producer(expression)?;
+        if self.emit_boxed_call_reference(producer, code).is_some() {
+            return Some(wrapper);
+        }
+        let node = self.ir.expr(producer).clone();
+        self.mark_expression_start(producer, code);
+        self.emit_physical_value_node(producer, &node, code);
+        Some(wrapper)
+    }
+
+    /// The call whose JVM result is already a primitive wrapper, under a coercion that only unboxes
+    /// that same primitive, and that wrapper. A null check stays: it is a throw, not a rename.
+    pub(super) fn retained_wrapper_producer(&self, mut expression: ExprId) -> Option<(ExprId, Ty)> {
+        let mut targets = [Ty::Error; 4];
+        let mut peeled = 0usize;
+        let (producer, wrapper) = loop {
+            if let Some(wrapper) = self.wrapper_call_result(expression) {
+                break (expression, wrapper);
+            }
+            match self.ir.expr(expression) {
+                IrExpr::TypeOp {
+                    op: IrTypeOp::ImplicitCoercion,
+                    arg,
+                    type_operand,
+                    ..
+                } => {
+                    if peeled == targets.len() {
+                        return None;
+                    }
+                    targets[peeled] = *type_operand;
+                    peeled += 1;
+                    expression = *arg;
+                }
+                IrExpr::Block {
+                    stmts,
+                    value: Some(inner),
+                } if stmts.is_empty() => expression = *inner,
+                _ => return None,
+            }
+        };
+        let primitive = wrapper.non_null().unboxed_primitive()?;
+        targets[..peeled]
+            .iter()
+            .all(|target| ir_ty_to_jvm(target).non_null() == primitive)
+            .then_some((producer, wrapper))
+    }
+
+    /// The wrapper call `expression` already returns, when `expression` is that call.
+    fn wrapper_call_result(&self, expression: ExprId) -> Option<Ty> {
+        if !matches!(
+            self.ir.expr(expression),
+            IrExpr::Call { .. } | IrExpr::MethodCall { .. }
+        ) {
+            return None;
+        }
+        if let Some(primitive) = self.boxed_call_result(expression) {
+            return Some(jvm_declared_ty(&Ty::nullable(primitive)));
+        }
+        let physical = self
+            .ir
+            .physical_type(expression)
+            .map(|ty| ir_ty_to_jvm(&ty))?;
+        physical
+            .non_null()
+            .unboxed_primitive()
+            .is_some()
+            .then_some(physical)
     }
 
     /// Emit `e` for a consumer that takes a reference, when it is a call whose callee returns the

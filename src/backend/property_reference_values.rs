@@ -25,14 +25,15 @@ use crate::ir::{
 };
 use crate::types::{Ty, TyKind};
 
-/// Realize every emitted source `KProperty` reference of `ir` as a function value.
+/// Realize every emitted `KProperty` reference of `ir` as a function value.
 ///
 /// Only a reference some emitted body, default or enum argument structurally reaches is realized:
 /// an orphan node, or one a retained inline template still holds, is never executed, so it gets no
 /// adapter bodies and none of their dependency roots.
 ///
-/// A delegated property's `KProperty` argument is the delegate's metadata, not a source value,
-/// and stays checked.
+/// A delegated property's `KProperty` argument, the delegate's metadata, is one too: kotlinc hands
+/// the delegate the same reference a source `::p` makes, so `get`, `set` and `name` answer through
+/// it. Common lowering records its function type and exact `KPropertyN` like a source reference's.
 ///
 /// A mutable reference gets its write adapter: another file of the program may write through it,
 /// and a producer's unit cannot tell, so the writer cannot depend on this unit's own calls.
@@ -49,7 +50,7 @@ pub fn realize(ir: &mut IrFile) {
         };
         let IrCheckedOperation::PropertyReference {
             target,
-            delegated: false,
+            delegated,
             binding,
             dispatch_receiver,
             extension_receiver,
@@ -58,6 +59,7 @@ pub fn realize(ir: &mut IrFile) {
             context_arguments,
             adaptation: None,
             function_type: Some(function_type),
+            ..
         } = &**checked
         else {
             continue;
@@ -71,6 +73,7 @@ pub fn realize(ir: &mut IrFile) {
         };
         let reference = Reference {
             target: target.clone(),
+            delegated: *delegated,
             binding: *binding,
             bound,
             mutable: *mutable,
@@ -87,6 +90,8 @@ pub fn realize(ir: &mut IrFile) {
 /// The checked facts of one reference site.
 struct Reference {
     target: FirPropertyReferenceTarget,
+    /// Whether this is a delegated property's metadata, the reference its delegate is handed.
+    delegated: bool,
     binding: FirCallableReferenceBinding,
     /// The bound receiver, and whether it is the property's extension receiver.
     bound: Option<(ExprId, bool)>,
@@ -98,8 +103,12 @@ struct Reference {
     function_type: Ty,
 }
 
-/// How the reference's one receiver reaches the property, and the property's type.
+/// How the reference's receivers reach the property, and the property's type.
 struct ReadShape {
+    /// The class instance a MEMBER extension property's accessor dispatches on, beside its
+    /// extension receiver in `receiver`. An unbound reference takes it first, as `KProperty2.get`
+    /// takes its operands; no reference binds it.
+    dispatch: Option<Ty>,
     /// The receiver the reference supplies, at the reference's own type.
     receiver: Option<Ty>,
     /// The declaration's leading context parameters, which the reference site binds.
@@ -117,21 +126,42 @@ fn function_value(ir: &mut IrFile, reference: Reference) -> Option<IrExpr> {
     let TyKind::Fun(signature) = reference.function_type.non_null().kind() else {
         return None;
     };
-    let shape = read_shape(ir, &reference.target, &reference.substitutions)?;
+    let mut shape = read_shape(ir, &reference.target, &reference.substitutions)?;
+    // A delegated property's metadata names its declaration unspecialized, whose receivers are
+    // the classifiers only; the checker recorded them at the types the property applies its owner
+    // at (`A<T>` inside a generic class), and those are the adapter's parameters.
+    if reference.delegated
+        && matches!(reference.target, FirPropertyReferenceTarget::Module(_))
+        && reference.binding == FirCallableReferenceBinding::Unbound
+        && signature.params.len()
+            == usize::from(shape.dispatch.is_some()) + usize::from(shape.receiver.is_some())
+    {
+        let mut recorded = signature.params.iter().copied();
+        if shape.dispatch.is_some() {
+            shape.dispatch = recorded.next();
+        }
+        if shape.receiver.is_some() {
+            shape.receiver = recorded.next();
+        }
+    }
     if shape.contexts.len() != reference.contexts.len() {
         return None;
     }
     // The reference carries one receiver: bound, it is the adapter's capture; unbound, the
-    // adapter's one parameter. A receiverless property takes neither.
+    // adapter's one parameter. A receiverless property takes neither. A member extension
+    // property's two receivers are both the unbound adapter's parameters, the instance first.
+    let unbound: Vec<Ty> = shape.dispatch.into_iter().chain(shape.receiver).collect();
     let captured = match (reference.binding, shape.receiver, reference.bound) {
-        (FirCallableReferenceBinding::Unbound, Some(receiver), None)
-            if signature.params.as_slice() == [receiver] =>
+        (FirCallableReferenceBinding::Unbound, Some(_), None)
+            if signature.params.as_slice() == unbound.as_slice() =>
         {
             false
         }
         (_, None, None) if signature.params.is_empty() => false,
         (_, Some(_), Some((_, extension)))
-            if signature.params.is_empty() && extension == shape.extension =>
+            if shape.dispatch.is_none()
+                && signature.params.is_empty()
+                && extension == shape.extension =>
         {
             true
         }
@@ -145,6 +175,7 @@ fn function_value(ir: &mut IrFile, reference: Reference) -> Option<IrExpr> {
     if captured {
         params.extend(shape.receiver);
     }
+    // The unbound receivers are the caller's arguments, at the types the function type names.
     params.extend(signature.params.iter().copied());
     let own_from = shape.contexts.len() as u32 + u32::from(captured);
     let adapter = add_adapter(ir, params, signature.ret, body, own_from);
@@ -177,7 +208,9 @@ fn function_value(ir: &mut IrFile, reference: Reference) -> Option<IrExpr> {
         declaration_result: shape.ty,
         declaration_suspend: false,
         adaptation: None,
+        adapter_input_types: Box::default(),
         reflection_owner: None,
+        reflective_classifiers: None,
     })))
 }
 
@@ -205,22 +238,20 @@ fn add_adapter(
 }
 
 /// The adapter writing the property of a mutable reference: it takes the receiver operand in the
-/// read adapter's slot, captured or not, then the written value, and answers `Unit`. `None` for a
-/// property whose write this does not realize: a dependency property's.
+/// read adapter's slot, captured or not, then the written value, and answers `Unit`. A dependency
+/// property is written through the setter its reference selected, as a source write of it is.
+/// `None` for a reference without a write it can name.
 fn writer(
     ir: &mut IrFile,
     reference: &Reference,
     shape: &ReadShape,
     captured: bool,
 ) -> Option<crate::ir::FunId> {
-    let property = reference.target.module()?;
-    let substitutions = match &reference.target {
-        FirPropertyReferenceTarget::SpecializedModule { .. } => reference.substitutions.clone(),
-        _ => Vec::new(),
-    };
     let receivers = receivers(ir, shape);
     let contexts = context_reads(ir, shape);
-    let slot = (shape.contexts.len() + usize::from(shape.receiver.is_some())) as u32;
+    let slot = (shape.contexts.len()
+        + usize::from(shape.dispatch.is_some())
+        + usize::from(shape.receiver.is_some())) as u32;
     let mut value = ir.add_expr(IrExpr::GetValue(slot));
     // The reference is called through the erased `KMutableProperty.set(Any?)`, so the written value
     // reaches this adapter unchecked. Kotlin/Wasm's own bridge casts it to the declared parameter
@@ -232,16 +263,58 @@ fn writer(
     if declared != shape.ty {
         value = ir.add_expr(IrExpr::type_op(IrTypeOp::ImplicitCoercion, value, declared));
     }
-    let write = ir.add_expr(IrExpr::Checked(Box::new(
-        IrCheckedOperation::PropertyWrite {
-            target: property,
+    let write = match &reference.target {
+        FirPropertyReferenceTarget::Module(property) => IrCheckedOperation::PropertyWrite {
+            target: *property,
             dispatch_receiver: receivers.dispatch,
             extension_receiver: receivers.extension,
             context_arguments: contexts,
             value,
-            substitutions,
+            substitutions: Vec::new(),
         },
-    )));
+        FirPropertyReferenceTarget::SpecializedModule { property, .. } => {
+            IrCheckedOperation::PropertyWrite {
+                target: *property,
+                dispatch_receiver: receivers.dispatch,
+                extension_receiver: receivers.extension,
+                context_arguments: contexts,
+                value,
+                substitutions: reference.substitutions.clone(),
+            }
+        }
+        FirPropertyReferenceTarget::External {
+            setter: Some(setter),
+            setter_substitutions,
+            ..
+        } => {
+            let FirPropertyTarget::External {
+                property,
+                receiver,
+                parameters,
+                result,
+                dispatch,
+                ..
+            } = setter.as_ref()
+            else {
+                unreachable!("a dependency property reference's setter is an external accessor");
+            };
+            IrCheckedOperation::ExternalPropertyWrite {
+                target: *property,
+                dispatch: property_dispatch(dispatch),
+                receiver: receivers.dispatch.or(receivers.extension),
+                arguments: vec![value],
+                parameters: parameters.iter().map(|parameter| parameter.get()).collect(),
+                result: result.get(),
+                substitutions: crate::ir::IrCheckedSubstitution::lower(setter_substitutions),
+                source_receiver: receivers
+                    .dispatch
+                    .and(*receiver)
+                    .map(|receiver| receiver.get()),
+            }
+        }
+        _ => return None,
+    };
+    let write = ir.add_expr(IrExpr::Checked(Box::new(write)));
     // As a read does, the write records the type a source write's producer does.
     ir.set_logical_type(write, Ty::Unit);
     let body = ir.callable_reference_adapter_body(write, Ty::Unit, Ty::Unit);
@@ -249,6 +322,7 @@ fn writer(
         .contexts
         .iter()
         .copied()
+        .chain(shape.dispatch)
         .chain(shape.receiver)
         .chain([shape.ty])
         .collect();
@@ -284,11 +358,14 @@ fn context_reads(ir: &mut IrFile, shape: &ReadShape) -> Vec<ExprId> {
         .collect()
 }
 
-/// The adapter's receiver operand, the parameter after the contexts, in the slot an access takes
-/// it in.
+/// The adapter's receiver operands, the parameters after the contexts, in the slots an access
+/// takes them in: a member extension property's class instance, then its extension receiver.
 fn receivers(ir: &mut IrFile, shape: &ReadShape) -> Receivers {
+    let first = shape.contexts.len() as u32;
+    let dispatch = shape.dispatch.map(|_| ir.add_expr(IrExpr::GetValue(first)));
+    let slot = first + u32::from(dispatch.is_some());
     let operand = shape.receiver.map(|receiver| {
-        let value = ir.add_expr(IrExpr::GetValue(shape.contexts.len() as u32));
+        let value = ir.add_expr(IrExpr::GetValue(slot));
         match shape.declared {
             Some((Some(declared), _)) if shape.extension && declared != receiver => {
                 ir.add_expr(IrExpr::type_op(IrTypeOp::ImplicitCoercion, value, declared))
@@ -298,7 +375,7 @@ fn receivers(ir: &mut IrFile, shape: &ReadShape) -> Receivers {
     });
     if shape.extension {
         Receivers {
-            dispatch: None,
+            dispatch,
             extension: operand,
         }
     } else {
@@ -337,9 +414,25 @@ fn read_shape(
                     false,
                     context_parameters.clone(),
                 ),
+                IrLocalPropertyLayout::MemberExtension {
+                    owner,
+                    receiver,
+                    context_parameters,
+                    ..
+                } => {
+                    return Some(ReadShape {
+                        dispatch: Some(Ty::obj_name(*owner)),
+                        receiver: Some(*receiver),
+                        contexts: context_parameters.clone(),
+                        extension: true,
+                        ty,
+                        declared: None,
+                    })
+                }
                 _ => return None,
             };
             Some(ReadShape {
+                dispatch: None,
                 receiver,
                 contexts,
                 extension,
@@ -357,6 +450,7 @@ fn read_shape(
             getter_inline_splice: None,
             ..
         } => Some(ReadShape {
+            dispatch: None,
             receiver: receiver.map(|receiver| receiver.get()),
             contexts: specialized_contexts(ir, *property, substitutions)?,
             extension: *extension_receiver,
@@ -382,6 +476,7 @@ fn read_shape(
                 return None;
             };
             parameters.is_empty().then(|| ReadShape {
+                dispatch: None,
                 receiver: receiver.map(|receiver| receiver.get()),
                 contexts: Vec::new(),
                 extension: *extension_receiver,
@@ -454,13 +549,7 @@ fn read(
         ir.add_expr(IrExpr::Checked(Box::new(
             IrCheckedOperation::ExternalPropertyRead {
                 target: *property,
-                dispatch: match dispatch {
-                    FirPropertyDispatch::Ordinary => IrPropertyDispatch::Ordinary,
-                    FirPropertyDispatch::Super { owner, interface } => IrPropertyDispatch::Super {
-                        owner: *owner,
-                        interface: *interface,
-                    },
-                },
+                dispatch: property_dispatch(dispatch),
                 receiver: receivers.dispatch.or(receivers.extension),
                 arguments: Vec::new(),
                 parameters: parameters.iter().map(|parameter| parameter.get()).collect(),
@@ -473,4 +562,15 @@ fn read(
             },
         ))),
     )
+}
+
+/// The dispatch an external accessor call makes, as the reference's selected accessor records it.
+fn property_dispatch(dispatch: &FirPropertyDispatch) -> IrPropertyDispatch {
+    match dispatch {
+        FirPropertyDispatch::Ordinary => IrPropertyDispatch::Ordinary,
+        FirPropertyDispatch::Super { owner, interface } => IrPropertyDispatch::Super {
+            owner: *owner,
+            interface: *interface,
+        },
+    }
 }

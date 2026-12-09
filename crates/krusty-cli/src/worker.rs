@@ -203,7 +203,11 @@ fn translate_language_features(
                 "{source_flag} {token}: feature name is empty"
             )));
         }
-        if krusty::features::LangFeatures::models(name) {
+        // The unit's own settings decide whether a feature is subsumed by one already enabled.
+        let features = crate::cli::language_settings(unit.kotlinc_args.clone())
+            .settings
+            .features;
+        if features.models_enabled(name, krusty::features::CompilationTarget::Jvm) {
             unit.kotlinc_args.push(format!("-XXLanguage:{token}"));
         } else {
             return Err(Refusal::Unsupported(format!(
@@ -575,6 +579,7 @@ pub fn translate(arguments: &[String]) -> Result<WorkUnit, Refusal> {
         .filter(|problem| problem.is_error)
         .map(|problem| problem.message.as_str())
         .chain(parsed.configuration_errors.iter().map(String::as_str))
+        .chain(parsed.retired_version_error.as_deref())
         .collect();
     if !feature_errors.is_empty() {
         return Err(Refusal::Unsupported(feature_errors.join("; ")));
@@ -1019,6 +1024,8 @@ mod tests {
             "indy",
             "--x_sam_conversions",
             "indy",
+            "--kotlinc-arg",
+            "-Xkotlin-reference-version=2.4.21",
             "--progressive",
             "--warn",
             "off",
@@ -1842,6 +1849,25 @@ mod tests {
         let parsed = crate::cli::parse(unit.kotlinc_args);
         assert!(parsed.language_settings.features.has("WhenGuards"));
         assert!(!parsed.language_settings.features.has("ContextParameters"));
+    }
+
+    /// A feature only another platform's checkers consult changes nothing on the JVM, so the
+    /// worker forwards it like the command line does instead of refusing it as unmodeled.
+    #[test]
+    fn worker_language_features_other_platforms_consult_are_forwarded() {
+        let unit = translate(&args(&[
+            "--x_xlanguage",
+            "+JsEnableExtensionFunctionInExternals",
+            "--srcs",
+            "A.kt",
+            "--out",
+            "o.jar",
+        ]))
+        .expect("a feature only other platforms consult");
+        assert!(unit
+            .kotlinc_args
+            .iter()
+            .any(|argument| argument == "-XXLanguage:+JsEnableExtensionFunctionInExternals"));
     }
 
     #[test]

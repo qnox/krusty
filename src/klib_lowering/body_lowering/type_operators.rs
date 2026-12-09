@@ -64,15 +64,22 @@ impl BodyLowering<'_> {
             // Checked FIR lowering first gives a `Unit` operand a value of its own.
             return unsupported("a type operator on a `Unit` value");
         }
-        let lowered = self
-            .ir
-            .add_expr(IrExpr::type_op(op, arg, target).with_erased(
-                if op != IrTypeOp::InstanceOf && op != IrTypeOp::NotInstanceOf {
-                    self.cast_erasure(target, false)?
-                } else {
-                    None
-                },
-            ));
+        let lowered = self.ir.add_expr(
+            IrExpr::type_op(op, arg, target)
+                .with_erased(
+                    if op != IrTypeOp::InstanceOf && op != IrTypeOp::NotInstanceOf {
+                        self.cast_erasure(target, false)?
+                    } else {
+                        None
+                    },
+                )
+                .with_same_erased_upper_bound(
+                    operator == KlibIrTypeOperator::Cast
+                        && self
+                            .linker
+                            .same_erased_upper_bound(self.lowered_type(arg), target),
+                ),
+        );
         if operator == KlibIrTypeOperator::Cast {
             self.ir.written_casts.insert(lowered);
         }
@@ -163,8 +170,9 @@ impl BodyLowering<'_> {
     /// cast of a reference to a subtype, or to another parameterization of its classifier, is a
     /// smart cast the declaring compilation proved, which checked FIR lowering lowers as a cast
     /// to a non-null reference type and as a coercion to a nullable or primitive one: a counted
-    /// loop's inlined `Any?` element read back as `Int` is such a coercion. One of a primitive
-    /// value from its nullable type is a coercion. One of a value to another application of a
+    /// loop's inlined `Any?` element read back as `Int` is such a coercion. An implicit cast can
+    /// also remove nullability while widening to a supertype of the non-null value. One of a
+    /// primitive value from its nullable type is a coercion. One to another application of a
     /// supertype classifier of it is the upcast to the classifier. Any other implicit cast
     /// declines.
     fn implicit_cast(&mut self, target: Ty, argument: KlibIrExprId, ty: Ty) -> Lowered<ExprId> {
@@ -190,7 +198,9 @@ impl BodyLowering<'_> {
         if let Some(upcast) = self.upcast(arg, actual, target) {
             return Ok(upcast);
         }
-        let to_non_null = !target.is_nullable() && Ty::nullable(target) == actual;
+        let to_non_null = actual.is_nullable()
+            && !target.is_nullable()
+            && (actual.non_null() == target || self.is_supertype_of(target, actual.non_null()));
         let op = if to_non_null {
             if target.is_reference() && actual.is_reference() {
                 IrTypeOp::Cast
@@ -208,7 +218,11 @@ impl BodyLowering<'_> {
                 .retyped_supertype_arguments(arg, actual, target)
                 .ok_or(KlibBodyDeclineReason::ImplicitConversion);
         };
-        let cast = self.ir.add_expr(IrExpr::type_op(op, arg, target));
+        let cast = self.ir.add_expr(
+            IrExpr::type_op(op, arg, target).with_same_erased_upper_bound(
+                op == IrTypeOp::Cast && self.linker.same_erased_upper_bound(actual, target),
+            ),
+        );
         Ok(self.typed(cast, ty))
     }
 }

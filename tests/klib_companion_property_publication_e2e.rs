@@ -16,7 +16,7 @@ use krusty::metadata::id_signature::{
 use krusty::metadata::semantic::{parse_package_fragment_checked, KotlinPackage};
 
 const SOURCE: &str = "\
-// LANGUAGE: +CompanionBlocksAndExtensions
+// LANGUAGE: +CompanionBlocks
 package published
 class Ordinary {
     companion {
@@ -127,37 +127,27 @@ fn companion_accessors(package: &KotlinPackage) -> Vec<KlibDependencyCallable> {
 
 #[test]
 fn ordinary_and_value_companion_properties_publish_the_official_accessor_identities() {
-    let Some(root) = std::env::var_os("KRUSTY_KOTLIN_NATIVE").map(std::path::PathBuf::from) else {
+    if std::env::var_os("KRUSTY_KOTLIN_NATIVE").is_none() {
         assert!(
             std::env::var_os("KRUSTY_REQUIRE_KLIB").is_none(),
             "Native distribution required"
         );
         return;
-    };
+    }
     let work = crate::common::scratch_dir().expect("KLIB property publication directory");
     let source = work.join("Properties.kt");
     std::fs::write(&source, SOURCE).unwrap();
     let official = work.join("official/companion_properties");
     std::fs::create_dir_all(official.parent().unwrap()).unwrap();
-    let output = std::process::Command::new(root.join("bin/kotlinc-native"))
-        .args([
-            "-p",
-            "library",
-            "-nopack",
-            "-language-version",
-            "2.4",
-            "-XXLanguage:+CompanionBlocksAndExtensions",
-            "-o",
-        ])
-        .arg(&official)
-        .arg(&source)
-        .output()
-        .expect("run the exact official Native producer");
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    let features = krusty::features::LangFeatures::from_source_in_environment(SOURCE);
+    let language = features.language_version();
+    let mut reference_args = vec!["-language-version".to_owned(), language.to_string()];
+    reference_args.extend(common::language_directives::kotlinc_args(SOURCE));
+    let reference_args = reference_args
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>();
+    common::kotlinc_native_library(&[&source], &reference_args, &official);
     let expected = companion_accessors(&package(&official));
     let stdlib = krusty::toolchain::kotlin_stdlib_klib(CompilationTarget::Native).unwrap();
     let libraries = KlibLibraries::open(&[KlibLibraryInput::platform_stdlib(
@@ -173,17 +163,11 @@ fn ordinary_and_value_companion_properties_publish_the_official_accessor_identit
             CompilationTarget::Native,
             Box::new(libraries.for_compilation()),
         ),
-        &krusty::features::Session::new(
-            krusty::features::LangFeatures::from_source_in_environment(SOURCE),
-            "companion_properties",
-        ),
+        &krusty::features::Session::new(features, "companion_properties"),
         &mut diags,
     );
     let backend = ObserveExports {
-        backend: KlibBackend::new(
-            KlibPlatform::Native,
-            common::lane_klib_stamp(krusty::language_version::LanguageVersion::V2_4),
-        ),
+        backend: KlibBackend::new(KlibPlatform::Native, common::lane_klib_stamp(language)),
         expected: expected.clone(),
     };
     let entries =

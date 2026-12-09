@@ -202,14 +202,25 @@ pub fn stdlib_klib_available(target: TestTarget) -> bool {
 
 /// A fresh semantic platform for one compilation against that stdlib KLIB.
 fn stdlib_platform(
-    target: krusty::compilation_target::CompilationTarget,
+    target: TestTarget,
     dependencies: &[PathBuf],
     friend_dependencies: &[PathBuf],
-    link: krusty::klib_libraries::KlibSignatureLink,
-) -> PlatformLibraries {
+    directive_source: &str,
+    features: &krusty::features::LangFeatures,
+) -> Result<PlatformLibraries, Outcome> {
+    let configuration =
+        krusty::conformance::platform_compiler_configuration(directive_source, target)
+            .map_err(Outcome::Harness)?;
+    let api_version = configuration
+        .api_version
+        .or(configuration.language_version)
+        .unwrap_or_else(|| features.api_version());
+    let target = target.compilation_target();
+    let profile = features.reference();
+    let release = features.release();
     STDLIB_KLIBS.with(|opened| {
         if !dependencies.is_empty() {
-            let mut libraries = dependencies
+            let dependencies = dependencies
                 .iter()
                 .map(|path| {
                     if friend_dependencies.contains(path) {
@@ -218,68 +229,72 @@ fn stdlib_platform(
                         krusty::klib_libraries::KlibLibraryInput::dependency(path.clone())
                     }
                 })
-                .collect::<Vec<_>>();
-            libraries.push(krusty::klib_libraries::KlibLibraryInput::platform_stdlib(
-                krusty::toolchain::kotlin_stdlib_klib(target)
-                    .expect("checked by `stdlib_klib_available`"),
-                klib_stdlib_semantics(target),
-            ));
-            libraries.extend(wasm_test_library(target));
-            let (libraries, native_imports) = open_klib_inputs(target, &libraries, link)
-                .unwrap_or_else(|error| panic!("opening the {target:?} dependency KLIBs: {error}"));
-            return PlatformLibraries {
-                semantics: Box::new(libraries),
+                .collect();
+            let (libraries, native_imports) = open_klib_inputs(
+                target,
+                platform_inputs(target, release)?,
+                dependencies,
+                profile,
+            )
+            .unwrap_or_else(|error| panic!("opening the {target:?} dependency KLIBs: {error}"));
+            return Ok(PlatformLibraries {
+                semantics: Box::new(libraries.with_api_version(api_version)),
                 native_imports,
-            };
+            });
         }
         let mut opened = opened.borrow_mut();
-        if let Some((_, libraries, native_imports)) =
-            opened.iter().find(|(opened, _, _)| *opened == target)
+        if let Some((_, _, libraries, native_imports)) = opened
+            .iter()
+            .find(|(platform, version, _, _)| *platform == target && *version == release)
         {
-            return PlatformLibraries {
-                semantics: Box::new(libraries.for_compilation()),
+            return Ok(PlatformLibraries {
+                semantics: Box::new(libraries.for_compilation().with_api_version(api_version)),
                 native_imports: native_imports.clone(),
-            };
+            });
         }
-        let stdlib = krusty::toolchain::kotlin_stdlib_klib(target)
-            .expect("checked by `stdlib_klib_available`");
-        let mut inputs = vec![krusty::klib_libraries::KlibLibraryInput::platform_stdlib(
-            stdlib,
-            klib_stdlib_semantics(target),
-        )];
-        inputs.extend(wasm_test_library(target));
-        let (libraries, native_imports) = open_klib_inputs(target, &inputs, link)
-            .unwrap_or_else(|error| panic!("opening the {target:?} stdlib KLIB: {error}"));
+        let (libraries, native_imports) = open_klib_inputs(
+            target,
+            platform_inputs(target, release)?,
+            Vec::new(),
+            profile,
+        )
+        .unwrap_or_else(|error| panic!("opening the {target:?} stdlib KLIB: {error}"));
         let compilation = PlatformLibraries {
-            semantics: Box::new(libraries.for_compilation()),
+            semantics: Box::new(libraries.for_compilation().with_api_version(api_version)),
             native_imports: native_imports.clone(),
         };
-        opened.push((target, libraries, native_imports));
-        compilation
+        opened.push((target, release, libraries, native_imports));
+        Ok(compilation)
     })
 }
 
-/// The atomicfu compiler plugin for a `// WITH_ATOMICFU` native or wasm case. The JVM lane
-/// selects that plugin through its own `-Xplugin` argument. These lanes have no plugin switch, so
-/// without one their runtime library bodies are lowered. The plugin lowers the target's atomic
-/// representation: wasm value fields, or native atomic operations.
-fn atomicfu_plugins(
+/// The compiler plugins a case's directives enable (`// WITH_ATOMICFU`, `// WITH_SERIALIZATION`)
+/// for a native or wasm case. The JVM lane selects them through its own `-Xplugin` arguments.
+/// These lanes have no plugin switch, so without one the plugin's work is never done: atomicfu's
+/// runtime bodies are lowered, and serialization's serializers are not generated.
+fn directive_plugins(
     directive_source: &str,
     target: krusty::compilation_target::CompilationTarget,
 ) -> krusty::plugins::registry::NativePlugins {
     use krusty::compilation_target::CompilationTarget;
-    use krusty::plugins::cli::{PluginConfig, ATOMICFU_PLUGIN_ID};
+    use krusty::plugins::cli::{PluginConfig, ATOMICFU_PLUGIN_ID, SERIALIZATION_PLUGIN_ID};
     use krusty::plugins::registry::{Activation, PluginRegistry};
-    if !krusty::conformance::directive(directive_source, "WITH_ATOMICFU") {
-        return krusty::plugins::registry::NativePlugins::none();
-    }
     if matches!(target, CompilationTarget::Jvm | CompilationTarget::Js) {
         return krusty::plugins::registry::NativePlugins::none();
     }
-    let jar = krusty::toolchain::atomicfu_compiler_plugin_jar()
-        .unwrap_or_else(|| panic!("cannot provision the atomicfu compiler plugin"));
+    let corpora = krusty::conformance::plugin_corpus::enabled_by(directive_source)
+        .filter(|corpus| corpus.plugin_jar.is_some())
+        .collect::<Vec<_>>();
+    if corpora.is_empty() {
+        return krusty::plugins::registry::NativePlugins::none();
+    }
     let mut config = PluginConfig::none();
-    config.plugin_jars.push(jar.display().to_string());
+    for corpus in &corpora {
+        let jar = corpus
+            .plugin_jar()
+            .unwrap_or_else(|| panic!("cannot provision the {} compiler plugin", corpus.plugin));
+        config.plugin_jars.push(jar.display().to_string());
+    }
     let supported = krusty::kotlin_version::KotlinVersion::supported()
         .iter()
         .map(ToString::to_string)
@@ -300,13 +315,22 @@ fn atomicfu_plugins(
         .map(|diagnostic| diagnostic.message())
         .collect::<Vec<_>>();
     if !errors.is_empty() {
-        panic!("atomicfu compiler plugin: {}", errors.join("\n"));
+        panic!("compiler plugins: {}", errors.join("\n"));
     }
-    let native = resolved.native;
-    if !native.plugin_ids().contains(&ATOMICFU_PLUGIN_ID) {
-        panic!("atomicfu compiler plugin was not activated");
+    for corpus in &corpora {
+        let id = match corpus.plugin.as_str() {
+            "atomicfu" => ATOMICFU_PLUGIN_ID,
+            "serialization" => SERIALIZATION_PLUGIN_ID,
+            other => panic!("no plugin id is known for the {other} corpus"),
+        };
+        assert!(
+            resolved.native.plugin_ids().contains(&id),
+            "the {} compiler plugin ({id}) was not activated: {:?}",
+            corpus.plugin,
+            resolved.native.plugin_ids()
+        );
     }
-    native
+    resolved.native
 }
 
 /// Directive-selected KLIBs for a native or wasm case, the same libraries the KLIB reference
@@ -323,6 +347,7 @@ fn directive_klib_dependencies(
 /// these coordinates select the exact target/version but confer no compiler intrinsic authority.
 pub(super) fn wasm_test_library(
     target: krusty::compilation_target::CompilationTarget,
+    release: krusty::kotlin_version::KotlinVersion,
 ) -> Option<krusty::klib_libraries::KlibLibraryInput> {
     use krusty::compilation_target::CompilationTarget;
     let artifact = match target {
@@ -330,7 +355,7 @@ pub(super) fn wasm_test_library(
         CompilationTarget::WasmWasi => "kotlin-test-wasm-wasi",
         _ => return None,
     };
-    let version = krusty::kotlin_version::environment_release().to_string();
+    let version = release.to_string();
     let path = krusty::toolchain::ensure_maven_artifact(
         "org.jetbrains.kotlin",
         artifact,
@@ -355,10 +380,28 @@ fn klib_stdlib_semantics(
     }
 }
 
+/// The target's stdlib KLIB, and kotlin-test's on Wasm.
+fn platform_inputs(
+    target: krusty::compilation_target::CompilationTarget,
+    release: krusty::kotlin_version::KotlinVersion,
+) -> Result<Vec<krusty::klib_libraries::KlibLibraryInput>, Outcome> {
+    let stdlib = krusty::toolchain::kotlin_stdlib_klib_for_release(target, release)
+        .map_err(Outcome::Harness)?;
+    let mut inputs = vec![krusty::klib_libraries::KlibLibraryInput::platform_stdlib(
+        stdlib,
+        klib_stdlib_semantics(target),
+    )];
+    inputs.extend(wasm_test_library(target, release));
+    Ok(inputs)
+}
+
+/// Open `platform` and the case's `libraries` as the target's compiler opens a program's, each
+/// signature several of them serialize linked as that platform's kotlinc links it under `profile`.
 fn open_klib_inputs(
     target: krusty::compilation_target::CompilationTarget,
-    inputs: &[krusty::klib_libraries::KlibLibraryInput],
-    link: krusty::klib_libraries::KlibSignatureLink,
+    platform: Vec<krusty::klib_libraries::KlibLibraryInput>,
+    libraries: Vec<krusty::klib_libraries::KlibLibraryInput>,
+    profile: krusty::kotlin_version::ReferenceProfile,
 ) -> Result<
     (
         krusty::klib_libraries::KlibLibraries,
@@ -369,25 +412,32 @@ fn open_klib_inputs(
     if target == krusty::compilation_target::CompilationTarget::Native {
         let native_target = krusty_native::NativeTarget::host()
             .ok_or_else(|| "the host has no Native target".to_string())?;
-        return krusty_native::NativeKlibInputs::open(inputs, native_target, link)
-            .map(krusty_native::NativeKlibInputs::into_parts)
-            .map_err(|error| error.to_string());
+        let inputs = libraries.into_iter().chain(platform).collect::<Vec<_>>();
+        return krusty_native::NativeKlibInputs::open(
+            &inputs,
+            native_target,
+            krusty_native::signature_link(profile),
+        )
+        .map(krusty_native::NativeKlibInputs::into_parts)
+        .map_err(|error| error.to_string());
     }
-    krusty::klib_libraries::KlibLibraries::open(inputs)
+    krusty_wasm::open_program_libraries(platform, libraries, profile)
         .map(|libraries| (libraries, Vec::new()))
         .map_err(|error| error.to_string())
 }
 
+type DecodedStdlib = (
+    krusty::compilation_target::CompilationTarget,
+    krusty::kotlin_version::KotlinVersion,
+    krusty::klib_libraries::KlibLibraries,
+    Vec<krusty_native::ImportLibrary>,
+);
+
 thread_local! {
-    /// Each target's stdlib KLIB, opened once per worker thread: opening decodes and signs every
-    /// declaration, which `for_compilation` then shares with each case.
-    static STDLIB_KLIBS: std::cell::RefCell<
-        Vec<(
-            krusty::compilation_target::CompilationTarget,
-            krusty::klib_libraries::KlibLibraries,
-            Vec<krusty_native::ImportLibrary>,
-        )>,
-    > = const { std::cell::RefCell::new(Vec::new()) };
+    /// Each target and release's stdlib KLIB, opened once per worker thread. Compilations
+    /// share the decoded declarations and the matching Native import libraries.
+    static STDLIB_KLIBS: std::cell::RefCell<Vec<DecodedStdlib>> =
+        const { std::cell::RefCell::new(Vec::new()) };
 }
 
 thread_local! {
@@ -431,9 +481,34 @@ pub fn compile_with_features<B: Backend>(
         .iter()
         .map(|(stem, source)| SourceInput::kotlin(source).with_file_stem(stem))
         .collect::<Vec<_>>();
-    let stems = sources
+    compile_source_inputs_with_features(
+        &inputs,
+        directive_source,
+        target,
+        backend,
+        module_name,
+        decline_prefix,
+        features,
+    )
+}
+
+pub(crate) fn compile_source_inputs_with_features<B: Backend>(
+    inputs: &[SourceInput<'_>],
+    directive_source: &str,
+    target: TestTarget,
+    backend: &B,
+    module_name: &str,
+    decline_prefix: &str,
+    features: &krusty::features::LangFeatures,
+) -> Result<CompiledProgram, Outcome> {
+    let stems = inputs
         .iter()
-        .map(|(stem, _)| stem.clone())
+        .map(|input| {
+            input
+                .file_stem
+                .expect("a corpus file has a stem")
+                .to_owned()
+        })
         .collect::<Vec<_>>();
     let compilation_target = backend.compilation_target();
     if compilation_target != target.compilation_target() {
@@ -445,17 +520,12 @@ pub fn compile_with_features<B: Backend>(
     let PlatformLibraries {
         semantics,
         native_imports,
-    } = stdlib_platform(
-        compilation_target,
-        &dependencies,
-        &[],
-        krusty_native::signature_link(features.reference()),
-    );
+    } = stdlib_platform(target, &dependencies, &[], directive_source, features)?;
     let platform = krusty::frontend::PlatformProvider::new(compilation_target, semantics)
-        .with_native_plugins(atomicfu_plugins(directive_source, compilation_target));
+        .with_native_plugins(directive_plugins(directive_source, compilation_target));
     let mut diags = DiagSink::new();
     let analysis = krusty::frontend::analyze_source_set_streaming(
-        &inputs,
+        inputs,
         platform,
         &Session::new(features.clone(), module_name),
         &mut diags,
@@ -497,6 +567,37 @@ pub fn compile_with_features<B: Backend>(
         artifacts,
         native_imports,
     })
+}
+
+/// Compile a named fixture with a common fragment and its platform refinement.
+pub(crate) fn with_two_source_fragments<T>(
+    source: &str,
+    run: impl FnOnce(&[SourceInput<'_>]) -> T,
+) -> T {
+    use krusty::source::SourceFragment;
+
+    let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
+    let units = krusty::conformance::module_units(&modules);
+    let [unit] = units.as_slice() else {
+        panic!("the common and platform sources compile as one module");
+    };
+    assert!(unit.common_file_count != 0 && unit.common_file_count < unit.files.len());
+    let common = SourceFragment::new(0, []).with_name("common");
+    let platform = SourceFragment::new(1, [0]).with_name("platform");
+    let inputs = unit
+        .files
+        .iter()
+        .enumerate()
+        .map(|(index, (file, text))| {
+            let input = SourceInput::kotlin(text).with_file_stem(file);
+            if index < unit.common_file_count {
+                input.common().with_fragment(common)
+            } else {
+                input.with_fragment(platform)
+            }
+        })
+        .collect::<Vec<_>>();
+    run(&inputs)
 }
 
 /// The KLIB archives one corpus module is analyzed against: its dependency closure, and the
@@ -569,13 +670,14 @@ pub fn analyze_module(
         semantics,
         native_imports,
     } = stdlib_platform(
-        backend_target,
+        target,
         &dependencies,
         module_dependencies.friends,
-        krusty_native::signature_link(features.reference()),
-    );
+        directive_source,
+        &features,
+    )?;
     let platform = krusty::frontend::PlatformProvider::new(backend_target, semantics)
-        .with_native_plugins(atomicfu_plugins(directive_source, backend_target));
+        .with_native_plugins(directive_plugins(directive_source, backend_target));
     let diagnostics_start = diags.diags.len();
     let analysis = krusty::frontend::analyze_source_set_streaming(
         &inputs,
@@ -824,7 +926,10 @@ pub fn compile_modules_from_klibs<B: Backend>(
             &mut diags,
         )?;
         native_imports.extend(module_imports);
-        let artifacts = krusty::compiler::emit_analyzed(analysis, &stems, library, &mut diags);
+        // Each library's manifest lists the modules it was compiled against, as kotlinc's does, so
+        // a program reaches the declarations its bodies call through that graph.
+        let library = library.clone().with_dependencies(unit.deps.clone());
+        let artifacts = krusty::compiler::emit_analyzed(analysis, &stems, &library, &mut diags);
         if let Some(outcome) = diagnostic_outcome(&diags, decline_prefix) {
             return Err(outcome);
         }
@@ -837,7 +942,16 @@ pub fn compile_modules_from_klibs<B: Backend>(
             },
         );
     }
-    let (dependency_klibs, friend_klibs) = dependency_closure(program, &generated)?;
+    let (mut dependency_klibs, friend_klibs) = dependency_closure(program, &generated)?;
+    if matches!(target, TestTarget::WasmJs | TestTarget::WasmWasi) {
+        // kotlinc-wasm's program lists its libraries in the graph's dependency-first order, which a
+        // link to the first library declaring a signature reads.
+        dependency_klibs.sort_by_key(|archive| {
+            libraries.iter().position(|unit| {
+                generated.get(&unit.name).map(|built| &built.archive) == Some(archive)
+            })
+        });
+    }
     let (analysis, stems, module_imports) = analyze_module(
         program,
         "box",
@@ -1427,6 +1541,14 @@ fn lane_outcome(
                 lane.compile_modules_and_run(scratch, stem, &units, &source)
             })
         };
+        // kotlinc links a graph that declares a classifier in several modules through KLIBs, which
+        // bind every use of its signature to one declaration. The source route has no such link,
+        // so the KLIB route is this graph's verdict.
+        if krusty::conformance::declares_a_classifier_in_several_units(&units) {
+            return timed(Stage::Lane, || {
+                lane.compile_klib_modules_and_run(scratch, stem, &units, &source)
+            });
+        }
         if !klib_route.enabled() {
             return source_route();
         }

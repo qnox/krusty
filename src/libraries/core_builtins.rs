@@ -81,6 +81,7 @@ pub(crate) fn add_core_builtin_declarations(classifier: &mut LibraryType, owner:
         name: &str,
         ty: Ty,
         intrinsic: CompilerIntrinsic,
+        annotations: &[TypeName],
     ) {
         let role = super::builtin_declaration::semantic_call_role(
             super::builtin_declaration::BuiltinMemberDeclaration {
@@ -91,7 +92,7 @@ pub(crate) fn add_core_builtin_declarations(classifier: &mut LibraryType, owner:
                 is_property: true,
                 is_operator: false,
                 is_infix: false,
-                annotations: &[],
+                annotations,
             },
         );
         if let Some(callables) = classifier.declared_callables.get_mut(name) {
@@ -107,9 +108,12 @@ pub(crate) fn add_core_builtin_declarations(classifier: &mut LibraryType, owner:
             *callables = Callables::from_parts(functions, properties);
         }
         let mut getter = LibraryCallable::library(owner, name, Vec::new(), ty, ty, "");
+        getter.declaration_owner = Some(crate::types::SemanticCallableOwner::Classifier(owner));
         getter.compiler_intrinsic = Some(intrinsic);
         getter.semantic_role = role;
+        getter.annotations = annotations.to_vec();
         let property = PropertyInfo {
+            stores_backing_field: false,
             return_value_status: None,
             name: name.to_string(),
             kind: PropKind::Member,
@@ -174,7 +178,10 @@ pub(crate) fn add_core_builtin_declarations(classifier: &mut LibraryType, owner:
         ),
     ] {
         if owner == expected_owner {
-            member_property(classifier, owner, name, ty, intrinsic);
+            // These declarations carry the intrinsic property annotation in both release
+            // builtins. The standalone provider also publishes it when no metadata is loaded.
+            let annotations = [crate::types::wk::intrinsic_const_evaluation()];
+            member_property(classifier, owner, name, ty, intrinsic, &annotations);
         }
     }
     // An unsigned array is a value class over its carrier. The `size` its library declares is the
@@ -191,6 +198,7 @@ pub(crate) fn add_core_builtin_declarations(classifier: &mut LibraryType, owner:
             "size",
             Ty::Int,
             CompilerIntrinsic::ArraySize,
+            &[],
         );
         // `operator fun get(index: Int): E` and `operator fun set(index: Int, value: E)`, where `E`
         // is `Array<T>`'s formal or the primitive array's element.
@@ -377,6 +385,7 @@ impl EmptySymbolSource {
             classifier_declaration: Some(ClassifierDeclaration::Ordinary(internal)),
             classifier: Some(std::sync::Arc::new(classifier)),
             callables,
+            companion_extensions: crate::libraries::Callables::None,
             importable_declaration: false,
         })
     }
@@ -579,6 +588,7 @@ impl EmptySymbolSource {
                     "",
                 );
                 let mut property = PropertyInfo {
+                    stores_backing_field: false,
                     return_value_status: None,
                     name: name.to_string(),
                     kind: PropKind::Extension,
@@ -714,6 +724,7 @@ impl EmptySymbolSource {
             "()Ljava/lang/Object;",
         );
         let mut property = PropertyInfo {
+            stores_backing_field: false,
             return_value_status: None,
             name: name.to_string(),
             kind: PropKind::TopLevel,

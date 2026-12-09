@@ -36,7 +36,7 @@ impl Checker<'_> {
                         header.flags.has(crate::fir::DeclarationFlags::LOCAL_CLASS)
                     }) && !deferred_local_header
                 });
-        let enclosing_return_frame = self.lambda_returns.enter_function(Some(f.name.clone()));
+        let enclosing_return_frame = self.lambda_returns.enter_function(f);
         self.suspension_points
             .enter_function(self.expectation_frames.len(), f);
         self.check_infix_declaration(f, true);
@@ -370,6 +370,7 @@ impl Checker<'_> {
                     })
                     .collect::<Vec<_>>(),
             };
+            self.check_data_object_any_member(source_member, f, &parameter_types);
             let context_receivers = f
                 .params
                 .iter()
@@ -448,7 +449,8 @@ impl Checker<'_> {
                 &defaults_scope,
                 f.params.iter().map(DeclaredParameter::from),
                 &parameter_types,
-                ParameterDefaultFlow::Function,
+                stable_declaration,
+                ParameterDefaultFlow::Member(f),
             );
             let params_scope = scope.parameter_child();
             let scope = &params_scope;
@@ -457,12 +459,16 @@ impl Checker<'_> {
                     dispatch_this.and_then(|receiver| self.equality_bound_for_receiver(receiver))
                 })
                 .flatten();
+            let equality_bound_owner = stable_declaration
+                .and_then(|declaration| self.selected_any_equals_override(declaration))
+                .and(dispatch_this);
             for (index, (parameter, &ty)) in f.params.iter().zip(&parameter_types).enumerate() {
                 self.declare_function_parameter(
                     scope,
                     parameter,
                     ty,
                     (index == 0).then_some(inherited_equality_bound).flatten(),
+                    equality_bound_owner,
                     index < f.context_count,
                 );
             }
@@ -585,7 +591,7 @@ impl Checker<'_> {
         source_decl: Option<DeclId>,
     ) {
         let public_api_inline = self.enter_public_api_inline(scope, f);
-        let enclosing_return_frame = self.lambda_returns.enter_function(Some(f.name.clone()));
+        let enclosing_return_frame = self.lambda_returns.enter_function(f);
         self.suspension_points
             .enter_function(self.expectation_frames.len(), f);
         let stable_declaration = source_decl.and_then(|source| {
@@ -1014,7 +1020,8 @@ impl Checker<'_> {
                 scope,
                 f.params.iter().map(DeclaredParameter::from),
                 &parameter_types,
-                ParameterDefaultFlow::Function,
+                stable_declaration,
+                ParameterDefaultFlow::Function(f),
             );
         }
         {
@@ -1033,7 +1040,14 @@ impl Checker<'_> {
             let scope = &params_scope;
             for (index, (p, &ty)) in f.params.iter().zip(&parameter_types).enumerate() {
                 if p.name != "_" {
-                    self.declare_function_parameter(scope, p, ty, None, index < f.context_count);
+                    self.declare_function_parameter(
+                        scope,
+                        p,
+                        ty,
+                        None,
+                        None,
+                        index < f.context_count,
+                    );
                 }
             }
             if self.signature_defaults_only {

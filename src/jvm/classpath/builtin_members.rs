@@ -4,6 +4,31 @@
 use super::*;
 use super::{builtin_declared_return, builtin_descriptor, builtin_erased};
 
+impl From<crate::metadata::semantic::KotlinFunction> for BuiltinFunction {
+    fn from(function: crate::metadata::semantic::KotlinFunction) -> Self {
+        Self {
+            generic_sig: crate::libraries::function_generic_sig(&function),
+            only_input_type_formals: crate::libraries::only_input_type_formals(&function.formals),
+            reified_type_parameter_ordinals: crate::libraries::reified_type_parameter_ordinals(
+                &function.formals,
+            ),
+            name: function.name,
+            param_names: function.param_names,
+            param_defaults: function.param_defaults,
+            vararg: function.vararg,
+            visibility: function.visibility,
+            is_inline: function.is_inline,
+            has_reified_type_params: function.has_reified_type_params,
+            is_suspend: function.is_suspend,
+            is_operator: function.is_operator,
+            is_infix: function.is_infix,
+            context_count: function.context_count,
+            annotations: function.annotations,
+            return_value_status: function.return_value_status,
+        }
+    }
+}
+
 /// Provider-normalized projection of one package callable decoded from a builtins resource.
 #[derive(Clone)]
 pub(in crate::jvm) struct BuiltinPackageFunction {
@@ -26,6 +51,7 @@ pub(in crate::jvm) struct BuiltinPackageFunction {
     pub(in crate::jvm) is_infix: bool,
     pub(in crate::jvm) context_count: usize,
     pub(in crate::jvm) annotations: Vec<TypeName>,
+    pub(in crate::jvm) return_value_status: crate::types::ReturnValueStatus,
 }
 
 impl Classpath {
@@ -195,6 +221,11 @@ impl Classpath {
                         ),
                         context_count: 0,
                         annotations: m.annotations.clone(),
+                        annotation_applications: m
+                            .annotation_applications
+                            .iter()
+                            .map(|application| application.to_resolved())
+                            .collect(),
                         contract: None,
                         equality_bound: None,
                         return_value_status: Some(m.return_value_status),

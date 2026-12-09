@@ -28,11 +28,14 @@ fun joined(flag: Boolean): Zed {
 ";
     let sources = [("test.kt", source)];
     common::assert_error_blocks_match_kotlinc(&sources, &[]);
+    let mismatch = |line, columns, actual| {
+        common::expected_initializer_type_mismatch("test.kt", line, columns, "String", actual)
+    };
     assert_eq!(
         common::reference_error_blocks(&sources, &[]),
         [
-            "test.kt:6:15: initializer type mismatch: expected 'String', actual 'List<Zed & Mid & Alpha>'.",
-            "test.kt:7:15: initializer type mismatch: expected 'String', actual 'List<Mid & Alpha & Zed>'.",
+            mismatch(6, [15, 17], "List<Zed & Mid & Alpha>"),
+            mismatch(7, [15, 17], "List<Mid & Alpha & Zed>"),
         ]
     );
 }

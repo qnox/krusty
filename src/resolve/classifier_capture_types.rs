@@ -82,7 +82,7 @@ pub(in crate::resolve) fn semantic_type_with_classifier_captures(
             }
             Ty::obj_args_name(owner, &arguments)
         }
-        TyKind::Fun(function) => Ty::fun_with_shape(
+        TyKind::Fun(function) => function.with_components(
             function
                 .params
                 .iter()
@@ -90,9 +90,6 @@ pub(in crate::resolve) fn semantic_type_with_classifier_captures(
                 .map(|parameter| semantic_type_with_classifier_captures(table, parameter))
                 .collect(),
             semantic_type_with_classifier_captures(table, function.ret),
-            function.context_count,
-            function.has_receiver,
-            function.suspend,
         ),
         TyKind::Nullable(inner) => {
             Ty::nullable(semantic_type_with_classifier_captures(table, inner))

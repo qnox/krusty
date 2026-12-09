@@ -2,11 +2,13 @@
 //! top-level functions. Schema/field numbers per `core/metadata/src/metadata.proto`; builtin type
 //! names use `predefinedIndex` into `JvmNameResolverBase.PREDEFINED_STRINGS` (see METADATA_NOTES.md).
 
+use super::class_builder::AnnotationSite;
 use super::version_requirements::{
     needs_definitely_non_null_type, needs_inline_parameter_null_check,
-    spelling_contains_definitely_non_null_type, VersionRequirementTable, DEFINITELY_NON_NULL_TYPE,
-    INLINE_PARAMETER_NULL_CHECK,
+    spelling_contains_definitely_non_null_type, VersionRequirementTable,
+    INLINE_PARAMETER_NULL_CHECK, NESTED_TYPE_ALIAS,
 };
+use crate::kotlin_version::{Quirk, ReferenceProfile};
 use crate::metadata::local_properties::{
     local_property_pb, LocalPropertyMeta, LOCAL_VARIABLE_FIELD,
 };
@@ -542,13 +544,18 @@ pub(crate) fn annotation_pb(
 fn function_pb(
     st: &mut StringTable<'_>,
     f: &FnMeta,
-    requirements: &mut VersionRequirementTable,
-    contract_types: &mut ContractTypeTable,
+    tables: &mut MemberTables<'_>,
     param_assertions: bool,
     annotations_in_metadata: bool,
+    legacy_companion_extension: bool,
     extensions: &mut dyn FnMut(&mut StringTable<'_>, &mut Pb),
 ) -> Pb {
+    let MemberTables {
+        requirements,
+        contract_types,
+    } = tables;
     let mut p = Pb::new();
+    let companion_receiver = f.companion && f.receiver.is_some() && !legacy_companion_extension;
     // Function.flags = 9 — emitted only when non-default (`6` = public final is the proto default).
     // Bit 13 = IS_SUSPEND, bit 10 = IS_INLINE, bit 9 = IS_INFIX, bit 8 = IS_OPERATOR; the
     // visibility bits ride along (final modality = 0).
@@ -573,7 +580,7 @@ fn function_pb(
         | (u64::from(f.operator) << 8)
         | (f.return_value_status.metadata_value()
             << crate::metadata::function_flags::RETURN_VALUE_STATUS_SHIFT)
-        | if f.companion {
+        | if f.companion && !companion_receiver {
             crate::metadata::function_flags::IS_STATIC
         } else {
             0
@@ -620,24 +627,38 @@ fn function_pb(
     }
     // Function.receiver_type = 5 (extension functions only) — between return_type and value_parameter,
     // matching kotlinc's ascending field order. Its presence marks the function an extension.
-    if let Some(recv) = f.receiver {
-        let rt = type_pb_declared(st, recv, &f.spellings.receiver, &tps);
-        st.put_type(&mut p, 5, 8, &rt); // Function.receiver_type(_id) = 5 / 8
-    }
+    // kotlinc interns the context parameters' strings before the receiver's, so the receiver is
+    // encoded after them while its bytes still precede theirs: the three parts are assembled in
+    // field order once the parameters are done.
+    let mut receiver_pb = Pb::new();
+    let mut context_pb = Pb::new();
+    let mut receiver_done = false;
+    let encode_receiver = |st: &mut StringTable<'_>, out: &mut Pb| {
+        if let Some(recv) = f.receiver {
+            let rt = type_pb_declared(st, recv, &f.spellings.receiver, &tps);
+            let (field, id) = if companion_receiver { (14, 15) } else { (5, 8) };
+            st.put_type(out, field, id, &rt);
+        }
+    };
     assert_eq!(
         f.context_parameter_kinds.len(),
         f.context_count,
         "metadata function context roles must match the leading parameter prefix"
     );
     let mut context_receiver_ids = Vec::new();
+    let mut value_parameters_pb = Pb::new();
     for (i, (pname, pty)) in f.params.iter().enumerate() {
+        if i == f.context_count && !receiver_done {
+            encode_receiver(st, &mut receiver_pb);
+            receiver_done = true;
+        }
         let context_kind = f.context_parameter_kinds.get(i);
         if context_kind.is_some() {
             // Kotlin keeps the type-only compatibility list for named context parameters too.
             let ty = type_pb_declared(st, *pty, f.spellings.param(i), &tps);
             match st.type_id(&ty) {
                 Some(id) => context_receiver_ids.push(u64::from(id)),
-                None => p.repeated_message(10, &ty), // Function.context_receiver_type = 10
+                None => context_pb.repeated_message(10, &ty), // Function.context_receiver_type = 10
             }
         }
         if context_kind == Some(&crate::types::ContextParameterKind::LegacyReceiver) {
@@ -690,7 +711,8 @@ fn function_pb(
             }
         }
         // ValueParameter.annotation = 7, or `KlibMetadataProtoBuf.parameterAnnotation` = 170.
-        let annotation_field = if st.is_klib() { 170 } else { 7 };
+        let annotation_field =
+            AnnotationSite::ValueParameter.field(st.uses_legacy_klib_annotation_fields());
         crate::metadata::class_builder::append_param_annotations(
             st,
             &mut vp,
@@ -701,11 +723,17 @@ fn function_pb(
         if i < f.context_count {
             // Leading context parameters → Function.context_parameter = 13 (filled implicitly
             // by callers), NOT the positional value_parameter list.
-            p.repeated_message(13, &vp);
+            context_pb.repeated_message(13, &vp);
         } else {
-            p.repeated_message(6, &vp); // Function.value_parameter = 6
+            value_parameters_pb.repeated_message(6, &vp); // Function.value_parameter = 6
         }
     }
+    if !receiver_done {
+        encode_receiver(st, &mut receiver_pb);
+    }
+    p.append(&receiver_pb);
+    p.append(&context_pb);
+    p.append(&value_parameters_pb);
     // Function.context_receiver_type_id = 11, packed.
     p.field_packed_varints(11, &context_receiver_ids);
     // Function.flags = 9 — in kotlinc's ASCENDING field order (after name/types/params), emitted
@@ -729,7 +757,7 @@ fn function_pb(
     // keeps the `HAS_ANNOTATIONS` bit above and writes nothing here.
     if annotations_in_metadata {
         // Function.annotation = 12, or `KlibMetadataProtoBuf.functionAnnotation` = 170.
-        let field = if st.is_klib() { 170 } else { 12 };
+        let field = AnnotationSite::Function.field(st.uses_legacy_klib_annotation_fields());
         for annotation in f.annotations.records() {
             p.repeated_message(field, &annotation_pb(st, annotation));
         }
@@ -738,9 +766,7 @@ fn function_pb(
     if needs_inline_parameter_null_check(flags, f.has_function_typed_parameter, param_assertions) {
         p.field_varint(31, requirements.index(INLINE_PARAMETER_NULL_CHECK));
     }
-    if needs_definitely_non_null_type(&f.spellings) {
-        p.field_varint(31, requirements.index(DEFINITELY_NON_NULL_TYPE));
-    }
+    requirements.write_definitely_non_null(&mut p, needs_definitely_non_null_type(&f.spellings));
     // The declared contract (Function.contract = 32) — `returns(…) implies …` / `callsInPlace`
     // effects a separate compilation applies at call sites.
     if let Some(contract) = &f.contract {
@@ -879,6 +905,8 @@ pub struct TypeAliasMeta {
     /// package-member strings in SOURCE DECLARATION order across kinds, so a `typealias` declared
     /// above a function interns before it even though `Package.type_alias` (f5) is written last.
     pub decl_order: usize,
+    /// Declared in a classifier. Nested aliases are a language 2.3 metadata shape.
+    pub nested: bool,
 }
 
 /// A declaration's visibility as the flag words' bits 1-3 hold it (before the shift).
@@ -899,6 +927,7 @@ fn visibility_bits(visibility: crate::types::Visibility) -> u64 {
 pub(crate) fn type_alias_pb(
     st: &mut StringTable<'_>,
     alias: &TypeAliasMeta,
+    first_type_parameter: usize,
     requirements: &mut VersionRequirementTable,
 ) -> Pb {
     let mut p = Pb::new();
@@ -921,7 +950,7 @@ pub(crate) fn type_alias_pb(
     for (index, formal) in alias.formals.iter().enumerate() {
         p.repeated_message(
             3,
-            &encode_type_parameter(st, index, &formal.source_name, false),
+            &encode_type_parameter(st, first_type_parameter + index, &formal.source_name, false),
         );
         // TypeAlias.type_parameter = 3
     }
@@ -940,8 +969,12 @@ pub(crate) fn type_alias_pb(
     st.put_type(&mut p, 4, 5, &underlying); // TypeAlias.underlying_type(_id) = 4 / 5
     let expanded = type_pb_declared(st, alias.expansion, &alias.expansion_spelling, &tps);
     st.put_type(&mut p, 6, 7, &expanded); // TypeAlias.expanded_type(_id) = 6 / 7
-    if spelling_contains_definitely_non_null_type(&alias.expansion_spelling) {
-        p.field_varint(31, requirements.index(DEFINITELY_NON_NULL_TYPE));
+    requirements.write_definitely_non_null(
+        &mut p,
+        spelling_contains_definitely_non_null_type(&alias.expansion_spelling),
+    );
+    if alias.nested {
+        p.field_varint(31, requirements.index(NESTED_TYPE_ALIAS));
     }
     p
 }
@@ -1009,9 +1042,11 @@ fn property_pb(
     m: &PropMeta,
     requirements: &mut VersionRequirementTable,
     annotations_in_metadata: bool,
+    legacy_companion_extension: bool,
     extensions: &mut dyn FnMut(&mut StringTable<'_>, &mut Pb),
 ) -> Pb {
     let mut p = Pb::new();
+    let companion_receiver = m.companion && m.receiver.is_some() && !legacy_companion_extension;
     assert_eq!(
         m.semantic_type_params.len(),
         m.type_params.len(),
@@ -1058,7 +1093,8 @@ fn property_pb(
         let ty = type_pb_declared(st, m.ty, &m.spellings.ret, &setter_tps);
         st.put_type(&mut parameter, 3, 5, &ty); // ValueParameter.type(_id) = 3 / 5
                                                 // ValueParameter.annotation = 7, or `KlibMetadataProtoBuf.parameterAnnotation` = 170.
-        let annotation_field = if st.is_klib() { 170 } else { 7 };
+        let annotation_field =
+            AnnotationSite::ValueParameter.field(st.uses_legacy_klib_annotation_fields());
         crate::metadata::class_builder::append_param_annotations(
             st,
             &mut parameter,
@@ -1092,14 +1128,11 @@ fn property_pb(
         .unwrap_or_else(|error| panic!("invalid emitted property type parameter: {error}"));
         p.repeated_message(4, &tp); // Property.type_parameter = 4
     }
-    if let Some(recv) = m.receiver {
-        let rt = type_pb_declared(st, recv, &m.spellings.receiver, &tps);
-        // Property.receiver_type(_id) = 5 / 10 (extension properties only)
-        st.put_type(&mut p, 5, 10, &rt);
-    }
-    if let Some(parameter) = &setter_parameter {
-        p.field_message(6, parameter); // Property.setter_value_parameter = 6
-    }
+    // kotlinc interns the context parameters' strings before the extension receiver's. The
+    // receiver field still precedes the context fields, so the two parts are assembled in field
+    // order after the parameters have been interned.
+    let mut receiver_pb = Pb::new();
+    let mut context_pb = Pb::new();
     let mut context_receiver_ids = Vec::new();
     for (index, (name, kind, ty)) in m.context_params.iter().enumerate() {
         // Kotlin keeps the type-only compatibility list for every context entry, including a
@@ -1107,7 +1140,7 @@ fn property_pb(
         let ty = type_pb_declared(st, *ty, m.spellings.param(index), &tps);
         match st.type_id(&ty) {
             Some(id) => context_receiver_ids.push(u64::from(id)),
-            None => p.repeated_message(12, &ty), // Property.context_receiver_type = 12
+            None => context_pb.repeated_message(12, &ty), // Property.context_receiver_type = 12
         }
         if *kind == crate::types::ContextParameterKind::LegacyReceiver {
             continue;
@@ -1120,8 +1153,22 @@ fn property_pb(
         let mut parameter = Pb::new();
         parameter.field_varint(2, st.local(name) as u64); // ValueParameter.name = 2
         st.put_type(&mut parameter, 3, 5, &ty); // ValueParameter.type(_id) = 3 / 5
-        p.repeated_message(17, &parameter); // Property.context_parameter = 17
+        context_pb.repeated_message(17, &parameter); // Property.context_parameter = 17
     }
+    if let Some(recv) = m.receiver {
+        let rt = type_pb_declared(st, recv, &m.spellings.receiver, &tps);
+        let (field, id) = if companion_receiver {
+            (18, 19)
+        } else {
+            (5, 10)
+        };
+        st.put_type(&mut receiver_pb, field, id, &rt);
+    }
+    p.append(&receiver_pb);
+    if let Some(parameter) = &setter_parameter {
+        p.field_message(6, parameter); // Property.setter_value_parameter = 6
+    }
+    p.append(&context_pb);
     // Property.context_receiver_type_id = 13, packed.
     p.field_packed_varints(13, &context_receiver_ids);
     let vis = visibility_bits(m.visibility);
@@ -1137,7 +1184,7 @@ fn property_pb(
     };
     // A `const val` sets the CONST flag bit (kotlinc: public const `10758` = `8710 | 2048`).
     let const_bit = if m.is_const { 1 << 11 } else { 0 };
-    let companion_bit = if m.companion {
+    let companion_bit = if m.companion && !companion_receiver {
         property_flags::IS_STATIC
     } else {
         0
@@ -1170,9 +1217,7 @@ fn property_pb(
     if let Some(setter_flags) = words.setter {
         p.field_varint(8, setter_flags); // Property.setter_flags = 8
     }
-    if needs_definitely_non_null_type(&m.spellings) {
-        p.field_varint(31, requirements.index(DEFINITELY_NON_NULL_TYPE));
-    }
+    requirements.write_definitely_non_null(&mut p, needs_definitely_non_null_type(&m.spellings));
     if !st.is_klib() {
         jvm_property_signature(st, &mut p, m);
     }
@@ -1189,19 +1234,22 @@ fn property_pb(
                 .collect::<Vec<_>>()
         });
         // Accessor strings intern first, but the property's own records serialize first.
-        let property_field = if st.is_klib() { 170 } else { 14 };
+        let property_field =
+            AnnotationSite::Property.field(st.uses_legacy_klib_annotation_fields());
         for annotation in m.annotations.records() {
             p.repeated_message(property_field, &annotation_pb(st, annotation));
         }
         // Property.getter_annotation / setter_annotation = 15 / 16, or the KLIB extensions
         // `propertyGetterAnnotation` / `propertySetterAnnotation` = 177 / 178.
-        let fields = if st.is_klib() { [177, 178] } else { [15, 16] };
+        let fields = [AnnotationSite::Getter, AnnotationSite::Setter]
+            .map(|site| site.field(st.uses_legacy_klib_annotation_fields()));
         for (field, records) in fields.into_iter().zip(records) {
             for annotation in records {
                 p.repeated_message(field, &annotation);
             }
         }
-        let backing_field = if st.is_klib() { 181 } else { 34 };
+        let backing_field =
+            AnnotationSite::BackingField.field(st.uses_legacy_klib_annotation_fields());
         for annotation in m.field_annotations.records() {
             p.repeated_message(backing_field, &annotation_pb(st, annotation));
         }
@@ -1299,10 +1347,11 @@ pub(crate) fn write_package_members(
     st: &mut StringTable<'_>,
     members: PackageMembers<'_>,
     tables: &mut MemberTables<'_>,
-    (param_assertions, annotations_in_metadata): (bool, bool),
+    (param_assertions, annotations_in_metadata, reference): (bool, bool, ReferenceProfile),
     extensions: &mut dyn FnMut(&mut StringTable<'_>, PackageMember, &mut Pb),
     finish: &mut dyn FnMut(&mut StringTable<'_>, PackageMember, &mut Pb),
 ) {
+    let legacy_companion_extension = reference.has(Quirk::CompanionExtensionMetadataUsesStaticFlag);
     let mut build_order: Vec<(usize, PackageMember)> = members
         .functions
         .iter()
@@ -1334,10 +1383,10 @@ pub(crate) fn write_package_members(
                 function_pb(
                     st,
                     &members.functions[index],
-                    tables.requirements,
-                    tables.contract_types,
+                    tables,
                     param_assertions,
                     annotations_in_metadata,
+                    legacy_companion_extension,
                     &mut |st, record| extensions(st, member, record),
                 ),
             ),
@@ -1348,12 +1397,13 @@ pub(crate) fn write_package_members(
                     &members.properties[index],
                     tables.requirements,
                     annotations_in_metadata,
+                    legacy_companion_extension,
                     &mut |st, record| extensions(st, member, record),
                 ),
             ),
             PackageMember::Alias(index) => (
                 &mut alias_pbs[index],
-                type_alias_pb(st, &members.aliases[index], tables.requirements),
+                type_alias_pb(st, &members.aliases[index], 0, tables.requirements),
             ),
         };
         finish(st, member, &mut record);
@@ -1383,9 +1433,9 @@ pub fn build_package(
         props,
         aliases,
         (module_name, locals),
-        param_assertions,
+        (param_assertions, true),
         MetadataTypeLookups::default(),
-        true,
+        ReferenceProfile::default(),
     )
 }
 
@@ -1394,12 +1444,12 @@ pub fn build_package_with_intersection_approximation(
     props: &[PropMeta],
     aliases: &[TypeAliasMeta],
     (module_name, locals): (Option<&str>, &[LocalPropertyMeta]),
-    param_assertions: bool,
-    lookups: MetadataTypeLookups<'_>,
     // kotlinc's `LanguageFeature.AnnotationsInMetadata` (since 2.4): `false` keeps every
     // `HAS_ANNOTATIONS` flag bit but writes no annotation records. Selected from the finalized
     // source-language feature set.
-    annotations_in_metadata: bool,
+    (param_assertions, annotations_in_metadata): (bool, bool),
+    lookups: MetadataTypeLookups<'_>,
+    reference: ReferenceProfile,
 ) -> (Vec<u8>, Vec<String>) {
     let mut st = StringTable::with_local_classifiers(
         &lookups.local_classifiers,
@@ -1408,7 +1458,8 @@ pub fn build_package_with_intersection_approximation(
         lookups.intersection_approximation,
         lookups.classifier_applications,
     );
-    let mut requirements = VersionRequirementTable::default();
+    st.declaration_names = lookups.declaration_names;
+    let mut requirements = VersionRequirementTable::for_reference(reference);
     let mut contract_types = ContractTypeTable::default();
     let mut package = Pb::new();
     write_package_members(
@@ -1423,7 +1474,7 @@ pub fn build_package_with_intersection_approximation(
             requirements: &mut requirements,
             contract_types: &mut contract_types,
         },
-        (param_assertions, annotations_in_metadata),
+        (param_assertions, annotations_in_metadata, reference),
         &mut |_, _, _| {},
         &mut |_, _, _| {},
     );
@@ -1558,6 +1609,7 @@ mod tests {
             &property(false),
             &mut requirements,
             true,
+            false,
             &mut |_, _| {},
         );
         assert!(
@@ -1572,6 +1624,7 @@ mod tests {
             &property(true),
             &mut requirements,
             true,
+            false,
             &mut |_, _| {},
         );
         assert!(
