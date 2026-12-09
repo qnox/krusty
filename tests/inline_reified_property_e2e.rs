@@ -13,6 +13,27 @@ fn inline_property_accessors_match_stock_frames_and_metadata() {
     assert!(differences.is_empty(), "{}", differences.join("\n"));
 }
 
+// PLATFORM-SPECIFIC: @JvmName selects the JVM accessor and inline marker name.
+#[test]
+fn inline_property_accessor_frame_uses_the_checked_jvm_name() {
+    let source = r#"var backing = "before"
+@get:JvmName("renamedRead")
+@set:JvmName("renamedWrite")
+inline var value: String
+    get() = backing
+    set(new) {
+        backing = new
+    }
+fun box(): String {
+    value = "OK"
+    return value
+}
+"#;
+    let classes = common::classes_against_kotlinc_module(&[("NamedInlineAccessor.kt", source)]);
+    let differences = classes.differences();
+    assert!(differences.is_empty(), "{}", differences.join("\n"));
+}
+
 #[test]
 fn inline_reified_extension_property_uses_the_call_site_class() {
     const SRC: &str = "\

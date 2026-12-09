@@ -5,7 +5,7 @@
 
 use crate::fx_hash::{HashMap, HashSet};
 
-use crate::fir::{DeclarationId, ResolvedModuleIndex};
+use crate::fir::{DeclarationId, PropertyAccessor, ResolvedModuleIndex};
 use crate::ir::{
     ExprId, IrCheckedOperation, IrDebugLocalProvenance, IrExpr, IrInlinePropertySplice,
     IrInlineTypeSubstitution,
@@ -194,7 +194,32 @@ fn expand_inline_accessor(
         carry_nested_splice(ir, source, copy, &bindings);
     }
     let mut statements = spliced.statements;
-    let name = ir.functions[function as usize].name.clone();
+    let accessor_role = if access.value.is_some() {
+        PropertyAccessor::Setter
+    } else {
+        PropertyAccessor::Getter
+    };
+    let name = anchor
+        .and_then(|anchor| anchor.owner)
+        .and_then(|property| {
+            index
+                .property_accessor_applied_annotations(property, accessor_role)
+                .iter()
+                .find(|annotation| annotation.annotation == crate::types::wk::jvm_name())
+        })
+        .and_then(|annotation| {
+            annotation
+                .arguments
+                .iter()
+                .find_map(|(name, value)| match (name.as_str(), value) {
+                    ("name", crate::types::AnnotationValue::String(value)) => value.as_str(),
+                    _ => None,
+                })
+        })
+        .map_or_else(
+            || ir.functions[function as usize].name.clone(),
+            str::to_owned,
+        );
     statements.push(inline_marker(
         ir,
         name,
