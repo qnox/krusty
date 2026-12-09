@@ -876,3 +876,15 @@ fn java_parameters_skips_a_reified_inline_declaration() {
         &["ReifiedParameterKt"],
     );
 }
+
+#[test]
+fn java_parameters_names_a_bound_callable_reference_receiver() {
+    assert_byte_parity(
+        "BoundParameter",
+        "class Repo {\n\
+         \x20   private fun map(s: String) = s\n\
+         \x20   fun reference(): (String) -> String = ::map\n\
+         }\n",
+        &["Repo$reference$1"],
+    );
+}
