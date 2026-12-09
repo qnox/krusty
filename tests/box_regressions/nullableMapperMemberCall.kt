@@ -27,7 +27,7 @@ fun joinedInferred(lookup: Lookup) = lookup.queryWithFallback(::textMapper, ::nu
 fun joinedInferredReversed(lookup: Lookup) = lookup.queryWithFallback(::numberMapper, ::textMapper)
 
 fun joinedInferredNamed(lookup: Lookup) =
-    lookup.queryWithFallback(fallback = ::numberMapper, map = ::textMapper)
+    lookup.queryWithFallback(map = ::textMapper, fallback = ::numberMapper)
 
 fun stringSeed(): String = "seed"
 
