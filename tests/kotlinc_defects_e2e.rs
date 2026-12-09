@@ -911,6 +911,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         | Quirk::FeaturePreReleaseBoundIsInclusive
         | Quirk::ConstantGotoNotThreadedToComparison
         | Quirk::NanResultFoldedToConstant
+        | Quirk::StableDelegateCastReceiversAreInlined
         | Quirk::NanOperandFoldedToConstant => None,
     }
 }
