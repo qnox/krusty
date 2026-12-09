@@ -229,8 +229,10 @@ impl BodyLowering<'_> {
                                     return Err(failed());
                                 };
                                 if let Some(input_type) = input_type {
-                                    IrCallableReference::apply_adapter_target_type(
-                                        input, input_type,
+                                    IrCallableReference::apply_vararg_adapter_target_type(
+                                        input,
+                                        input_type,
+                                        *whole_array,
                                     );
                                 }
                                 elements.push((

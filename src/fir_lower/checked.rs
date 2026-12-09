@@ -140,16 +140,6 @@ impl BodyLowering<'_> {
         }))
     }
 
-    /// Whole-array vararg inputs use the selected declaration's specialized array at the JVM
-    /// carrier boundary. The adapter's common invocation type and argument plan stay independent.
-    fn record_reference_adapter_input(input: &mut Ty, target: Ty, whole_vararg: bool) {
-        if whole_vararg && input.non_null().is_reference_array() && target.is_reference_array() {
-            *input = target;
-        } else {
-            crate::ir::IrCallableReference::apply_adapter_target_type(input, target);
-        }
-    }
-
     /// Read one parameter of a structural callable-reference adapter at the checker-selected target
     /// boundary. Source and target are both final FIR facts; a differing type therefore requires an
     /// explicit common-IR coercion. Backends consume that operation for representation changes such
@@ -474,7 +464,7 @@ impl BodyLowering<'_> {
                             return Ok(None);
                         };
                         let ty = signature_parameters[parameter as usize];
-                        Self::record_reference_adapter_input(
+                        crate::ir::IrCallableReference::apply_vararg_adapter_target_type(
                             &mut adapter_input_types[*source as usize],
                             ty,
                             vararg_parameter == Some(parameter),
@@ -523,7 +513,7 @@ impl BodyLowering<'_> {
                             let Some(&source_type) = reference.params.get(source as usize) else {
                                 return Ok(None);
                             };
-                            Self::record_reference_adapter_input(
+                            crate::ir::IrCallableReference::apply_vararg_adapter_target_type(
                                 &mut adapter_input_types[source as usize],
                                 element_type,
                                 *whole_array,
@@ -555,7 +545,7 @@ impl BodyLowering<'_> {
                 .enumerate()
                 .map(|(parameter, (&source_type, source))| {
                     let ty = signature_parameters[parameter];
-                    Self::record_reference_adapter_input(
+                    crate::ir::IrCallableReference::apply_vararg_adapter_target_type(
                         &mut adapter_input_types[source as usize],
                         ty,
                         vararg_parameter == Some(parameter as u32),

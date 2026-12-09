@@ -781,9 +781,10 @@ impl BodyLowering<'_> {
                         let Some(actual) = reference.params.get(source as usize).copied() else {
                             return Ok(None);
                         };
-                        IrCallableReference::apply_adapter_target_type(
+                        IrCallableReference::apply_vararg_adapter_target_type(
                             &mut adapter_input_types[source as usize],
                             declared,
+                            *whole_array,
                         );
                         let value = self.ir.add_expr(IrExpr::GetValue(
                             own_start
