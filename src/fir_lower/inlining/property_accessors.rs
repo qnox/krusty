@@ -7,8 +7,8 @@ use crate::fx_hash::{HashMap, HashSet};
 
 use crate::fir::{DeclarationId, PropertyAccessor, ResolvedModuleIndex};
 use crate::ir::{
-    ExprId, IrCheckedOperation, IrDebugLocalProvenance, IrExpr, IrInlinePropertySplice,
-    IrInlineTypeSubstitution,
+    ExprId, IrCheckedOperation, IrDebugLocalProvenance, IrExpr, IrInlineCopyProvenance,
+    IrInlinePropertySplice, IrInlineTypeSubstitution,
 };
 use crate::types::{ty_subst_keep_unbound, Ty};
 
@@ -180,20 +180,39 @@ fn expand_inline_accessor(
     let owner = index
         .enclosing_classifier(accessor)
         .map(|classifier| classifier.classifier);
-    let call_line = ir.source_line(site);
+    let call_line = ir.source_line(site).filter(|line| *line != 0);
+    let enclosing = ir.inline_copy_provenance(site).unwrap_or_default().to_vec();
     let record_copy = |ir: &mut crate::ir::IrFile, copy| {
         if let Some(anchor) = anchor {
-            ir.record_inline_copy_owner(copy, function, owner, anchor.source);
-            if let Some(line) = call_line {
-                ir.record_inline_copy_call_line(copy, line);
-            }
+            ir.append_inline_copy_frames(
+                copy,
+                IrInlineCopyProvenance {
+                    function,
+                    owner,
+                    source: anchor.source,
+                    call_line,
+                    property_accessor: true,
+                },
+                &enclosing,
+            );
         }
     };
     for (&source, &copy) in &spliced.copies {
         record_copy(ir, copy);
+        if let Some(provenance) = ir.debug_local_provenance(source) {
+            ir.set_debug_local_provenance(copy, provenance.nested_inline());
+        }
         carry_nested_splice(ir, source, copy, &bindings);
     }
     let mut statements = spliced.statements;
+    for &statement in &statements {
+        if let Some(mut provenance) = ir.debug_local_provenance(statement) {
+            for _ in &enclosing {
+                provenance = provenance.nested_inline();
+            }
+            ir.set_debug_local_provenance(statement, provenance);
+        }
+    }
     let accessor_role = if access.value.is_some() {
         PropertyAccessor::Setter
     } else {

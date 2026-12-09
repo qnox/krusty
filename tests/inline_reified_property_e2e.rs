@@ -43,6 +43,35 @@ fun box(): String {
 }
 
 #[test]
+fn nested_cross_file_accessor_frames_keep_their_source_and_closing_line() {
+    let inner = r#"var storage = "before"
+inline var inner: String
+    get() = storage
+    set(value) {
+        storage = value
+    }
+"#;
+    let outer = r#"inline var outer: String
+    get() = inner
+    set(value) {
+        inner = value
+    }
+"#;
+    let box_source = r#"fun box(): String {
+    outer = "OK"
+    return outer
+}
+"#;
+    let classes = common::classes_against_kotlinc_module(&[
+        ("Inner.kt", inner),
+        ("Outer.kt", outer),
+        ("Box.kt", box_source),
+    ]);
+    let differences = classes.differences();
+    assert!(differences.is_empty(), "{}", differences.join("\n"));
+}
+
+#[test]
 fn inline_reified_extension_property_uses_the_call_site_class() {
     const SRC: &str = "\
 class Token\n\

@@ -27,6 +27,8 @@ pub struct IrInlineCopyProvenance {
     /// The source file that declares the inline function.
     pub source: crate::fir::SourceFileId,
     pub call_line: Option<u32>,
+    /// Whether this frame copied a checked property accessor body.
+    pub property_accessor: bool,
 }
 
 #[derive(Default)]
@@ -67,17 +69,30 @@ impl IrFile {
         owner: Option<TypeName>,
         source: crate::fir::SourceFileId,
     ) {
-        self.mark_inline_copy(copy);
-        self.inline_expansions
-            .provenance
-            .entry(copy)
-            .or_default()
-            .push(IrInlineCopyProvenance {
+        self.append_inline_copy_frames(
+            copy,
+            IrInlineCopyProvenance {
                 function,
                 owner,
                 source,
                 call_line: None,
-            });
+                property_accessor: false,
+            },
+            &[],
+        );
+    }
+
+    /// Append the newly copied frame, followed by any frames already enclosing the call site.
+    pub(crate) fn append_inline_copy_frames(
+        &mut self,
+        copy: ExprId,
+        callee: IrInlineCopyProvenance,
+        enclosing: &[IrInlineCopyProvenance],
+    ) {
+        self.mark_inline_copy(copy);
+        let frames = self.inline_expansions.provenance.entry(copy).or_default();
+        frames.push(callee);
+        frames.extend_from_slice(enclosing);
     }
 
     /// Attach the source call line once the containing FIR expression has supplied it.
