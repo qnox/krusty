@@ -215,6 +215,13 @@ quirks! {
         kind: Output,
         platforms: [Jvm],
     }
+    /// A bound property delegate reevaluates a cast of a stable receiver in each accessor.
+    StableDelegateCastReceiversAreInlined {
+        since: Some(KotlinVersion::V2_5_0),
+        fixed_in: None,
+        kind: Output,
+        platforms: [Jvm],
+    }
     /// A deprecation warning ends with `See https://youtrack.jetbrains.com/issue/KT-1.`; from 2.5
     /// the link is labelled and ends the message: `See: https://youtrack.jetbrains.com/issue/KT-1`.
     DeprecationWarningLinkEndsTheSentence {
