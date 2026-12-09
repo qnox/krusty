@@ -185,10 +185,14 @@ impl DefaultStub {
                 let specialized = self
                     .declared_parameters
                     .get(index)
-                    .filter(|provider| provider.non_null().is_ty_param())
                     .zip(value_class_signature.and_then(|signature| signature.1.get(index)));
                 if let Some((value_class, nullable)) =
                     specialized.and_then(|(&provider, &value)| {
+                        if !provider.non_null().is_ty_param()
+                            && value.kotlin_class_internal() != stub.kotlin_class_internal()
+                        {
+                            return None;
+                        }
                         specialized_value_class(ir, provider, value, real, stub)
                     })
                 {
