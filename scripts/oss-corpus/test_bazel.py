@@ -221,7 +221,7 @@ if not krusty and os.environ.get('FAKE_BAZEL_REFERENCE_EXIT'):
 
 
 class Runner(unittest.TestCase):
-    def run_project(self, work, **env):
+    def run_project(self, work, **overrides):
         """Runs `run.sh` on a one-commit project with two targets, a fake `bazel.cmd` and a pinned
         further checkout; returns the result and the krusty binary and call log it used."""
         repo = Path(work, 'upstream')
@@ -262,7 +262,11 @@ class Runner(unittest.TestCase):
         # A KRUSTY_BINARY the caller exports must not reach the reference build: the integration's
         # repository rule reads the whole client environment.
         env = dict(os.environ, CORPUS_PROJECTS=str(projects), CORPUS_BAZEL=str(Path(work, 'bazel')),
-                   FAKE_BAZEL_CALLS=str(calls), KRUSTY_BINARY=str(krusty), **env)
+                   FAKE_BAZEL_CALLS=str(calls), KRUSTY_BINARY=str(krusty))
+        # Only a test that names a sampler samples.
+        env.pop('CORPUS_PERF', None)
+        env.pop('CORPUS_FLAMEGRAPH', None)
+        env.update(overrides)
         result = subprocess.run(['bash', str(HERE / 'run.sh'), 'p', f'{work}/corpus', str(krusty),
                                  '/nonexistent/repository', '0'], env=env, capture_output=True, text=True)
         return result, krusty, calls
@@ -293,6 +297,39 @@ class Runner(unittest.TestCase):
             self.assertEqual(sorted(p.name for p in Path(work, 'corpus/logs').iterdir()), [
                 'STATUS', 'p.kotlinc.compilations.tsv', 'p.kotlinc.log', 'p.kotlinc.metrics.json',
                 'p.krusty.compilations.tsv', 'p.krusty.log', 'p.krusty.metrics.json', 'p.warmup.log'])
+
+    def test_the_krusty_build_is_sampled_by_the_name_its_workers_run_under(self):
+        with tempfile.TemporaryDirectory() as work:
+            # `perf record` runs until interrupted (a background job starts with SIGINT ignored, so
+            # it installs its own handler); `perf script` prints one sample of the processes it was
+            # asked for, under the name it was asked by.
+            perf = Path(work, 'perf')
+            perf.write_text('#!/usr/bin/env python3\n'
+                            'import signal, sys\n'
+                            "if sys.argv[1] == 'record':\n"
+                            '    signal.signal(signal.SIGINT, lambda *_: sys.exit(0))\n'
+                            '    signal.pause()\n'
+                            "process = sys.argv[sys.argv.index('--comms') + 1]\n"
+                            "sys.stdout.write(f'{process} 1 cycles:\\n\\t1 main+0x1 (/x/{process})\\n\\n')\n")
+            perf.chmod(0o755)
+            flamegraph = Path(work, 'flamegraph')
+            flamegraph.write_text('#!/bin/sh\necho "<svg>$2</svg>"\n')
+            flamegraph.chmod(0o755)
+            result, _, _ = self.run_project(work, CORPUS_PERF=str(perf), CORPUS_FLAMEGRAPH=str(flamegraph))
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            data = json.loads(Path(work, 'corpus/out/p/compare.json').read_text())
+            self.assertEqual(data['hotspots'], dict(samples=1, functions=[dict(function='main', self=1, total=1)]))
+            self.assertEqual(Path(work, 'corpus/logs/p.krusty.folded').read_text(), 'main 1\n')
+            self.assertEqual(Path(work, 'corpus/logs/p.krusty.svg').read_text(), '<svg>p: krusty</svg>\n')
+            self.assertFalse(Path(work, 'corpus/p.perf.data').exists())
+
+    def test_an_unsampled_krusty_build_reports_no_hotspots(self):
+        with tempfile.TemporaryDirectory() as work:
+            result, _, _ = self.run_project(work)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            data = json.loads(Path(work, 'corpus/out/p/compare.json').read_text())
+            self.assertIsNone(data['hotspots'])
+            self.assertFalse(Path(work, 'corpus/logs/p.krusty.folded').exists())
 
     def test_a_failed_reference_build_is_compared_and_then_fails_the_run(self):
         with tempfile.TemporaryDirectory() as work:
