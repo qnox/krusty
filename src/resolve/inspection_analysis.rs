@@ -153,6 +153,7 @@ pub(crate) fn check_preinferred_file_in_source_set_with_index(
             source_files: Some(files),
             syms,
             resolved_index: Some(index),
+            annotation_declaration_facts: None,
             diags,
             captures: anonymous_captures
                 .map_or(CaptureDiscovery::Published, CaptureDiscovery::Seeded),
