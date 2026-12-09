@@ -12,16 +12,6 @@ use crate::types::{Ty, TyKind};
 use super::scope::{NarrowPath, ScopeKind};
 use super::{Checker, CheckerScope, ExprLowering};
 
-/// One written `x as T` / `x as? T`: the cast, its operand and the type as it was written.
-#[derive(Clone, Copy)]
-pub(super) struct RuntimeCastSite<'a> {
-    pub(super) expr: ExprId,
-    pub(super) operand: ExprId,
-    pub(super) operand_ty: Ty,
-    pub(super) nullable: bool,
-    pub(super) written: &'a TypeRef,
-}
-
 impl Checker<'_> {
     /// `Array` has no runtime type without its element: a bare `is Array`/`as Array` target is
     /// kotlinc's "one type argument expected".
@@ -43,21 +33,20 @@ impl Checker<'_> {
     pub(super) fn plan_runtime_cast(
         &mut self,
         scope: &CheckerScope<'_>,
-        site: &RuntimeCastSite<'_>,
+        e: ExprId,
+        operand: Ty,
         target: Ty,
+        safe_cast: bool,
         trusts_smart_cast: bool,
     ) {
-        let RuntimeCastSite {
-            expr: e,
-            operand_ty: operand,
-            nullable: safe_cast,
-            written,
-            ..
-        } = *site;
-        let parameter_names = (!safe_cast)
-            .then(|| self.written_cast_parameter_names(written, target))
-            .filter(|names| !names.is_empty())
-            .map(Box::new);
+        let parameter_names = match self.file.expr(e) {
+            Expr::As { ty, .. } if !safe_cast => {
+                Some(self.written_cast_parameter_names(ty, target))
+            }
+            _ => None,
+        }
+        .filter(|names| !names.is_empty())
+        .map(Box::new);
         let erased = self.runtime_cast_erasure(scope, target, safe_cast);
         let same_erased_upper_bound =
             crate::erased_upper_bound::same_erased_upper_bound(&self.fed_source(), operand, target);

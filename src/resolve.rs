@@ -2677,7 +2677,6 @@ pub enum ExprLowering {
         erased: Option<Ty>,
         trusts_smart_cast: bool,
         same_erased_upper_bound: bool,
-        /// The parameter names the written target's function types carry, for the cast message.
         parameter_names: Option<Box<crate::ir::CastParameterNames>>,
     },
     /// `receiver.(callable)` after the callable has been proven to have an extension-function type.
@@ -39268,14 +39267,13 @@ impl<'a> Checker<'a> {
             }
             // Same kotlinc parity as `is`: an unresolved cast target is `unresolved reference
             // 'T'.`, never a compiler-specific "not supported" rejection.
-            if tt.contains_error() && self.report_unresolved_type_ref(&ty) {
-                return Ty::Error;
-            }
             if tt.contains_error() {
-                self.diags.error(
-                    self.span(e),
-                    "krusty: 'as' on this type is not supported".to_string(),
-                );
+                if !self.report_unresolved_type_ref(&ty) {
+                    self.diags.error(
+                        self.span(e),
+                        "krusty: 'as' on this type is not supported".to_string(),
+                    );
+                }
                 return Ty::Error;
             }
             // Cast validity and its result type are source semantics. Boxing, unboxing and a JVM
@@ -39283,17 +39281,7 @@ impl<'a> Checker<'a> {
             // must fail in lowering instead of making the frontend reject Kotlin (`42 as T`).
             // A safe cast `x as? T` has type `T?` — `null` on a runtime mismatch. For a primitive `T`
             // (`as? Int`) that nullable form is the boxed wrapper (`Int?`). A plain `x as T` keeps `T`.
-            let tt = self.record_runtime_cast(
-                scope,
-                cast_narrowing::RuntimeCastSite {
-                    expr: e,
-                    operand,
-                    operand_ty,
-                    nullable,
-                    written: &ty,
-                },
-                tt,
-            );
+            let tt = self.record_runtime_cast(scope, e, operand, operand_ty, tt, nullable);
             if nullable {
                 Ty::nullable(tt)
             } else {

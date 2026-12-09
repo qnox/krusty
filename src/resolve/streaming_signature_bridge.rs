@@ -67,6 +67,7 @@ mod type_resolution;
 mod value_parameter_publication;
 mod value_selection;
 mod vararg_constructor_property;
+mod written_type_names;
 
 use super::classifier_capture_types::*;
 use bound_local_alias_templates::BoundLocalAliasTemplates;

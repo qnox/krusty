@@ -7,7 +7,6 @@ use crate::ast::{BinOp, ClassDecl, ClassInit, Expr, ExprId, File, FunBody, Stmt,
 
 use crate::types::Ty;
 
-use super::cast_narrowing::RuntimeCastSite;
 use super::scope::{Ns, PathRoot, ScopeKind};
 use super::{local_class_capture_expressions, Checker, CheckerScope};
 
@@ -583,13 +582,15 @@ impl Checker<'_> {
     pub(super) fn record_runtime_cast(
         &mut self,
         scope: &CheckerScope<'_>,
-        site: RuntimeCastSite<'_>,
+        expr: ExprId,
+        operand: ExprId,
+        operand_ty: Ty,
         target: Ty,
+        nullable: bool,
     ) -> Ty {
-        let target = self.cast_target_with_operand_arguments(site.operand_ty, target);
-        let trusts_smart_cast =
-            self.trusts_while_break_cast(scope, site.operand, target, site.nullable);
-        self.plan_runtime_cast(scope, &site, target, trusts_smart_cast);
+        let target = self.cast_target_with_operand_arguments(operand_ty, target);
+        let trusts_smart_cast = self.trusts_while_break_cast(scope, operand, target, nullable);
+        self.plan_runtime_cast(scope, expr, operand_ty, target, nullable, trusts_smart_cast);
         target
     }
 

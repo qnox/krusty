@@ -4054,41 +4054,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
         expression: crate::fir::SigExprId,
         resolved: Ty,
     ) -> Option<crate::ir::CastParameterNames> {
-        let crate::fir::SigExpr::Type { syntax, scope, .. } = graph.expr(expression)? else {
-            return None;
-        };
-        let (written, scope) = match graph.written_type_application(expression) {
-            Some(application) => (
-                graph.transient_written_type_ref(application.target)?,
-                graph.scope(application.declaration_scope)?,
-            ),
-            None => (graph.transient_type_ref(syntax)?, graph.scope(scope)?),
-        };
-        let named: crate::fx_hash::HashMap<u32, Box<str>> = self
-            .headers
-            .function_type_parameter_names(scope.source)
-            .map(|(occurrence, name)| (occurrence, name.into()))
-            .collect();
-        let names = crate::ir::CastParameterNames::of_written(
-            &written,
-            resolved,
-            &crate::ir::WrittenNameSource {
-                name_at: &|occurrence| named.get(&occurrence).cloned(),
-                alias_at: &|reference| {
-                    let alias = self
-                        .qualified_type_scoped_classifier_binding(scope, &reference.name, true)
-                        .0?
-                        .selected
-                        .alias?;
-                    Some(crate::ir::SelectedAliasShape {
-                        formals: alias.formals,
-                        expansion: alias.expansion,
-                        spelling: alias.expansion_spelling,
-                    })
-                },
-            },
-        );
-        Some(names)
+        self.written_type_parameter_names(graph, expression, resolved)
     }
 
     fn substitute(
@@ -4096,11 +4062,10 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
         base: crate::fir::ResolvedTy,
         substitutions: &[(crate::fir::TypeParameterId, crate::fir::ResolvedTy)],
     ) -> Result<crate::fir::ResolvedTy, crate::fir::DiagnosticId> {
-        if substitutions.is_empty() {
-            Ok(base)
-        } else {
-            Err(Self::failure())
-        }
+        substitutions
+            .is_empty()
+            .then_some(base)
+            .ok_or_else(Self::failure)
     }
 
     fn recursive_inference_diagnostic(

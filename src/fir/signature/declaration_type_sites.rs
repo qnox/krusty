@@ -120,6 +120,23 @@ impl SignatureGraph {
             .transient_written_type_ref(id, &self.type_names)
     }
 
+    /// The type a written `SigExpr::Type` spells and the scope its names resolve in.
+    pub(crate) fn written_type_site(
+        &self,
+        expression: SigExprId,
+    ) -> Option<(crate::ast::TypeRef, SignatureScope)> {
+        let SigExpr::Type { syntax, scope, .. } = self.expr(expression)? else {
+            return None;
+        };
+        match self.written_type_application(expression) {
+            Some(application) => Some((
+                self.transient_written_type_ref(application.target)?,
+                self.scope(application.declaration_scope)?,
+            )),
+            None => Some((self.transient_type_ref(syntax)?, self.scope(scope)?)),
+        }
+    }
+
     pub(super) fn add_type_syntax_with_source_spelling(
         &mut self,
         ty: &crate::ast::TypeRef,

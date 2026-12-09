@@ -1,3 +1,4 @@
+// JVM_PLATFORM_BEHAVIOR: NullCastToNonNullTypeIsClassCast
 typealias Handler = (code: Int, text: String) -> Unit
 typealias Mapper<T> = (item: T) -> List<T>
 typealias Boxed<T> = List<Mapper<T>>
