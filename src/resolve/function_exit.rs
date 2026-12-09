@@ -8,6 +8,7 @@
 use super::lambda_returns::ReturnTarget;
 use super::{Checker, CheckerScope, PlatformNarrowing};
 use crate::ast::{Expr, ExprId, FunBody, FunDecl, Stmt, StmtId};
+use crate::diag::Span;
 use crate::types::Ty;
 
 impl Checker<'_> {
@@ -48,15 +49,7 @@ impl Checker<'_> {
             }
             FunBody::Block(body) => {
                 let _ = self.expr_statement(scope, *body);
-                if !matches!(self.ret_ty, Ty::Unit | Ty::Nothing | Ty::Error)
-                    && !self.body_terminates(*body)
-                {
-                    self.diags.error(
-                        function.span,
-                        "a 'return' expression required in a function with a block body ('{...}')"
-                            .to_string(),
-                    );
-                }
+                self.report_missing_return(self.ret_ty, *body);
             }
             FunBody::None => {}
         }
@@ -65,6 +58,19 @@ impl Checker<'_> {
         {
             self.finish_executable_root(*body);
         }
+    }
+
+    /// A block body that can reach its end where `result` needs a value: kotlinc reports it at the
+    /// body's closing brace.
+    pub(super) fn report_missing_return(&mut self, result: Ty, body: ExprId) {
+        if matches!(result, Ty::Unit | Ty::Nothing | Ty::Error) || self.body_terminates(body) {
+            return;
+        }
+        let end = self.span(body).hi;
+        self.diags.report_error(
+            Span::new(end.saturating_sub(1), end),
+            crate::diagnostic_wording::no_return_in_function_with_block_body(),
+        );
     }
 
     pub(super) fn report_inferred_nothing_return(

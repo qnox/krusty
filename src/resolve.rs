@@ -14850,6 +14850,7 @@ impl<'a> Checker<'a> {
                 }
                 FunBody::Block(b) => {
                     let _ = c.expr_statement(scope, *b);
+                    c.report_missing_return(semantic_ret_ty, *b);
                 }
                 FunBody::None => {}
             }
