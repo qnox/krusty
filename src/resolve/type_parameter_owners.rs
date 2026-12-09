@@ -408,7 +408,7 @@ impl Checker<'_> {
             scope.publish(
                 &mut self.type_parameter_owners,
                 &mut self.uninferred_type_parameters,
-                *identity,
+                identity,
                 owner.clone(),
                 Some(false),
             );

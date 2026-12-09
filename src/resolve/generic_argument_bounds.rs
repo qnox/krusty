@@ -106,7 +106,7 @@ impl Checker<'_> {
             let closed = self.expr_types[argument.0 as usize];
             let (actual, open_owners) = self
                 .unsatisfiable_open_type(argument, closed, expected)
-                .map_or((closed, Vec::new()), |(open, owners)| (open, owners));
+                .unwrap_or((closed, Vec::new()));
             let open_owners = self.publish_open_variable_owners(&open_owners);
             self.report_assignability_error(expected, actual, self.span(argument), "argument");
             self.restore_type_parameter_owners(open_owners);
