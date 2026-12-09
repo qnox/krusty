@@ -406,21 +406,34 @@ impl BodyLowering<'_> {
 
     /// `operand!!`, lowered as checked FIR lowers the source assertion: the operand, checked for
     /// `null`, typed as its non-null type.
+    ///
+    /// The intrinsic is `CHECK_NOT_NULL<T0 : Any>(arg0: T0?): T0`: the call is typed by its type
+    /// argument, and its operand is an argument of `T0?`, converted as any call's argument is. A
+    /// compiler plugin may rewrite the operand after the type argument was inferred, as atomicfu
+    /// replaces a reference atomic's read with the `Any?` read of its field.
     fn not_null_assertion(&mut self, access: &KlibIrMemberAccess, ty: Ty) -> Lowered<ExprId> {
-        let (&[Some(operand)], 1) = (arguments(access).as_slice(), access.type_arguments.len())
-        else {
+        let (&[Some(operand)], &[Some(asserted)]) = (
+            arguments(access).as_slice(),
+            access.type_arguments.as_slice(),
+        ) else {
             return Err(mismatch(
                 "`CHECK_NOT_NULL` is called with another shape than its declaration's",
             ));
         };
-        let operand = self.expression(operand)?;
+        let asserted = self.semantic(asserted)?;
+        let operand = self.operand(operand, Ty::nullable(asserted))?;
+        if asserted != ty {
+            return Err(mismatch(
+                "`CHECK_NOT_NULL` is typed apart from its type argument",
+            ));
+        }
         // A type parameter whose bound admits null asserts to the intersection `T & Any`, which
         // keeps the parameter's identity; any other operand to its non-null type.
-        let asserted = self
+        let non_null = self
             .lowered_type(operand)
             .non_null()
             .marked_definitely_not_null();
-        if asserted != ty || ty.is_nullable() {
+        if non_null != ty || ty.is_nullable() {
             return Err(mismatch(
                 "`CHECK_NOT_NULL` is typed apart from its operand's non-null type",
             ));
