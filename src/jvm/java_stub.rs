@@ -617,6 +617,11 @@ impl Resolver<'_> {
                         // account for every visible field with this spelling.
                         if type_variables.contains(head)
                             || declaration.fields.iter().any(|(name, ..)| name == head)
+                            || declaration.enum_constants.iter().any(|name| name == head)
+                            || declaration
+                                .record_components
+                                .iter()
+                                .any(|(name, ..)| name == head)
                             || declaration.superclass.is_some()
                             || !declaration.interfaces.is_empty()
                             || declaration.outer_internal.is_some()
