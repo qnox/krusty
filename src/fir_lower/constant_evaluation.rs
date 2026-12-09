@@ -114,8 +114,7 @@ impl ConstantEvaluation {
             ir.folds_nan_operands(),
             !ir.string_length_at_run_time,
             ir.folds_inlined_conversions(),
-            ir.reference
-                .has(crate::kotlin_version::Quirk::NumericStepCallsAreFolded),
+            ir.folds_numeric_steps(),
         )
     }
 
