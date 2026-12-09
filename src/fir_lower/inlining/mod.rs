@@ -1141,11 +1141,8 @@ impl BodyLowering<'_> {
         }
 
         // kotlinc opens the expansion's frame once its operands are bound.
-        operand_declarations.push(inline_marker(
-            self.ir,
-            callee,
-            IrDebugLocalProvenance::FunctionFrameMarker,
-        ));
+        operand_declarations
+            .push(self.inline_marker(callee, IrDebugLocalProvenance::FunctionFrameMarker));
 
         // An expansion whose ONLY return is its tail needs neither a result local nor the loop that
         // carries a non-local return out: the value is simply the body's value, which is what kotlinc
@@ -1434,6 +1431,14 @@ impl BodyLowering<'_> {
         true
     }
 
+    pub(super) fn inline_marker(
+        &mut self,
+        callee: String,
+        provenance: IrDebugLocalProvenance,
+    ) -> ExprId {
+        inline_marker(self.ir, callee, provenance)
+    }
+
     pub(super) fn splice_inline_lambda(
         &mut self,
         invocation: ExprId,
@@ -1646,8 +1651,7 @@ impl BodyLowering<'_> {
             ..
         } = binding
         {
-            declarations.push(inline_marker(
-                self.ir,
+            declarations.push(self.inline_marker(
                 callee.to_owned(),
                 IrDebugLocalProvenance::LambdaFrameMarker {
                     implementation: impl_fn,
