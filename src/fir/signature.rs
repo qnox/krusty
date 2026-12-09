@@ -11,8 +11,8 @@ use super::header::{
     OriginId, PropertyId, QualifiedCallCoordinateId, SigExprId, SigNameId, SignatureScopeId,
     SourceFileId, SourceMap, StableDeclarationAnchor, TypeParameterId,
 };
-use super::{DefaultArgumentStore, InlineBodyStore, ResolvedCallableHeader};
-use super::{ResolvedInterfaceDelegation, ResolvedParameterIdentity};
+use super::{parameters::CallableEqualityBound, DefaultArgumentStore, InlineBodyStore};
+use super::{ResolvedCallableHeader, ResolvedInterfaceDelegation, ResolvedParameterIdentity};
 use demand_resolution::resolve_signature;
 
 mod arena_ranges;
@@ -32,7 +32,7 @@ pub use arena_ranges::{CallArgumentRange, OperandRange, SubstitutionRange};
 pub use call_arguments::*;
 pub use call_result_constraints::SignatureCallResultConstraint;
 pub use classifier_headers::ResolvedClassifierHeader;
-pub(crate) use classifier_headers::{superclass_slot, DeclaredSuperclass};
+pub(crate) use classifier_headers::{written_classifier_parents, DeclaredSuperclass};
 use declaration_type_sites::DeclarationTypeSites;
 pub use declaration_type_sites::{ExplicitClassifierParents, ExplicitSignatureTypes};
 pub use expressions::*;
@@ -1454,7 +1454,7 @@ pub struct ResolvedModuleIndex {
     /// payload in every consuming source file.
     pub(super) annotation_constructor_defaults:
         HashMap<CallableId, Box<[Option<crate::libraries::DefaultValue>]>>,
-    pub(super) callable_equality_bounds: HashMap<CallableId, ResolvedTy>,
+    pub(super) callable_equality_bounds: HashMap<CallableId, CallableEqualityBound>,
     pub(super) callable_behaviors: HashMap<CallableId, super::ResolvedCallableBehavior>,
     pub(super) declaration_names: Vec<Box<str>>,
     declaration_name_ids: FxHashMap<Box<str>, DeclarationNameId>,
@@ -1514,16 +1514,15 @@ pub struct ResolvedAppliedClassifier {
     pub depth: u32,
 }
 
-/// One source type-alias declaration after Pass-1 name/type resolution. The alias is declaration
-/// metadata rather than executable syntax: its expansion is pending-free, and its spelling sidecar
-/// exists only so a backend can serialize Kotlin's abbreviated type faithfully.
+/// One source type-alias declaration after Pass-1 resolution. Its expansion is a resolved type or
+/// the error its right-hand side already reported; the spelling sidecar is for metadata only.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ResolvedTypeAliasHeader {
     pub declaration: DeclarationId,
     pub identity: TypeName,
     pub declaration_name: Option<crate::types::ClassifierDeclarationName>,
     pub target: TypeName,
-    pub expansion: ResolvedTy,
+    pub expansion: ResolvedAliasExpansion,
     pub expansion_spelling: crate::spelling::Spelled,
 }
 
@@ -2324,7 +2323,7 @@ impl ResolvedModuleIndex {
         expansion: Ty,
         expansion_spelling: crate::spelling::Spelled,
     ) -> Result<(), UnpublishableType> {
-        let expansion = ResolvedTy::new(expansion)?;
+        let expansion = ResolvedAliasExpansion::from_type(expansion)?;
         assert!(
             self.type_aliases
                 .insert(
@@ -2341,7 +2340,7 @@ impl ResolvedModuleIndex {
                 .is_none(),
             "a stable type alias may publish only one semantic header"
         );
-        Ok(())
+        expansion.publication()
     }
 
     pub(super) fn publish_declarations(&mut self, declarations: DeclarationIds) {

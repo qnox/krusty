@@ -607,6 +607,31 @@ fun use(c: C) { tie(1); c.m(1); c(1) }
                 "fun invoke(a: Byte): Unit",
             ],
         },
+        Case {
+            file: "Equality.kt",
+            source: r#"enum class A { ONE }
+enum class B { ONE }
+@JvmInline value class V(val value: Int)
+@JvmInline value class W(val value: Int)
+fun compareEnums(a: A, b: B): Boolean = a == b
+fun compareValues(a: V, b: W): Boolean = a != b
+fun compareEnumToInt(a: A): Boolean = a == 1
+fun compareIntToValue(v: V): Boolean = 1 != v
+fun compareNarrowedEnumToInt(a: A?): Boolean = a != null && a == 1
+fun compareSmartCast(a: Any): Boolean = a is A && a == 1
+fun compareExplicitEnumCast(a: Any): Boolean = (a as A) == 1
+fun compareExplicitIntCast(n: Any?): Boolean = (n as Int) == 8
+"#,
+            arguments: &[],
+            diagnostics: &[
+                "Equality.kt:5:41: error: [INCOMPATIBLE_ENUM_COMPARISON_ERROR] Comparison of incompatible enums 'A' and 'B' is always unsuccessful.",
+                "Equality.kt:6:42: error: [EQUALITY_NOT_APPLICABLE] Operator '!=' cannot be applied to 'V' and 'W'.",
+                "Equality.kt:7:39: error: [EQUALITY_NOT_APPLICABLE] Operator '==' cannot be applied to 'A' and 'Int'.",
+                "Equality.kt:8:40: error: [EQUALITY_NOT_APPLICABLE] Operator '!=' cannot be applied to 'Int' and 'V'.",
+                "Equality.kt:9:61: error: [EQUALITY_NOT_APPLICABLE] Operator '==' cannot be applied to 'A' and 'Int'.",
+                "Equality.kt:11:48: error: [EQUALITY_NOT_APPLICABLE] Operator '==' cannot be applied to 'A' and 'Int'.",
+            ],
+        },
         // Declarations sharing one identity: each lists the others with their resolved results.
         Case {
             file: "Conflicts.kt",
@@ -676,6 +701,30 @@ fun use() { two(1); P(y = 2); listOf(1).subList(0) }
                 "Missing.kt:5:13: error: [NO_VALUE_FOR_PARAMETER] No value passed for parameter 'b'.",
                 "Missing.kt:5:21: error: [NO_VALUE_FOR_PARAMETER] No value passed for parameter 'x'.",
                 "Missing.kt:5:41: error: [NO_VALUE_FOR_PARAMETER] No value passed for parameter 'toIndex'.",
+            ],
+        },
+        // A `when` used as a value that its branches do not cover: the diagnostic names the
+        // branches the subject still needs, or only `else` where none can be named.
+        Case {
+            file: "Exhaustive.kt",
+            source: "\
+enum class E { A, B, C }
+sealed class S
+class S1 : S()
+class S2 : S()
+fun enumWhen(e: E): Int = when (e) { E.A -> 1 }
+fun sealedWhen(s: S): Int = when (s) { is S1 -> 1 }
+fun plain(i: Int): Int = when (i) { 1 -> 1 }
+fun bool(b: Boolean): Int = when (b) { true -> 1 }
+fun nullable(e: E?): Int = when (e) { E.A -> 1; E.B -> 2; E.C -> 3 }
+",
+            arguments: &[],
+            diagnostics: &[
+                "Exhaustive.kt:5:27: error: [NO_ELSE_IN_WHEN] 'when' expression must be exhaustive. Add the 'B', 'C' branches or an 'else' branch.",
+                "Exhaustive.kt:6:29: error: [NO_ELSE_IN_WHEN] 'when' expression must be exhaustive. Add the 'is S2' branch or an 'else' branch.",
+                "Exhaustive.kt:7:26: error: [NO_ELSE_IN_WHEN] 'when' expression must be exhaustive. Add an 'else' branch.",
+                "Exhaustive.kt:8:29: error: [NO_ELSE_IN_WHEN] 'when' expression must be exhaustive. Add the 'false' branch or an 'else' branch.",
+                "Exhaustive.kt:9:28: error: [NO_ELSE_IN_WHEN] 'when' expression must be exhaustive. Add the 'null' branch or an 'else' branch.",
             ],
         },
         Case {
@@ -797,5 +846,55 @@ fun assign() {
     assert_eq!(result.krusty_code, 1);
     assert_eq!(common::compiler_errors(&result.reference_stderr), expected);
     assert_eq!(common::compiler_errors(&result.krusty_stderr), expected);
+    assert!(result.krusty_stdout.is_empty());
+}
+
+#[test]
+fn denied_property_type_tests_report_the_unstable_read() {
+    let source = "\
+class Properties {
+    var mutable: Any = \"OK\"
+    val custom: Any get() = \"OK\"
+    val stable: Any = \"OK\"
+}
+
+fun consume(value: String) = value
+fun use(p: Properties) {
+    if (p.mutable is String) p.mutable.length
+    if (p.custom is String) p.custom.length
+    if (p.stable is String) p.stable.length
+    if (p.mutable is String) consume(p.mutable)
+}
+";
+    let result = common::compiler_diagnostics_with_shared_args(
+        &[("DeniedPropertyTypeTests.kt", source)],
+        &[common::stdlib_jar(), common::jdk_modules()],
+        &[
+            "-Xrender-internal-diagnostic-names".to_owned(),
+            "-no-reflect".to_owned(),
+        ],
+    );
+    let reference = common::compiler_errors(&result.reference_stderr);
+    let diagnostics = reference
+        .iter()
+        .map(|report| {
+            (
+                report.line,
+                report.column,
+                report.message.split_once(']').map(|(name, _)| name),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        diagnostics,
+        [
+            (9, 30, Some("[SMARTCAST_IMPOSSIBLE")),
+            (10, 29, Some("[SMARTCAST_IMPOSSIBLE")),
+            (12, 38, Some("[SMARTCAST_IMPOSSIBLE")),
+        ]
+    );
+    assert_eq!(result.reference_code, 1);
+    assert_eq!(result.krusty_code, 1);
+    assert_eq!(common::compiler_errors(&result.krusty_stderr), reference);
     assert!(result.krusty_stdout.is_empty());
 }

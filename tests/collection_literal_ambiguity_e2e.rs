@@ -1,4 +1,4 @@
-//! The type of a collection literal passed for a type variable.
+//! Collection literals checked against callable parameter types.
 //!
 //! kotlinc builds such a literal from the classifier its variable's other bounds name. One
 //! classifier builds it; several leave it ambiguous, and the error lists every candidate
@@ -148,5 +148,32 @@ fn an_ambiguous_literal_in_an_anonymous_object_body_is_reported() {
          \x20   }\n\
          }\n",
         1,
+    );
+}
+
+#[test]
+fn member_collection_literals_use_the_selected_element_type() {
+    let source = r#"// LANGUAGE: +CollectionLiterals +ContextSensitiveResolutionUsingExpectedType
+
+enum class Entry { FIRST, SECOND }
+
+class Receiver {
+    fun take(entries: List<Entry>) {}
+}
+
+fun first(receiver: Receiver) {
+    receiver.take([FIRST, SECOND])
+    receiver.take([FIRST, MISSING])
+}
+
+fun second(receiver: Receiver?) {
+    receiver?.take([FIRST, SECOND])
+}
+"#;
+    let mut reference_args = common::language_directives::kotlinc_args(source);
+    reference_args.push("-Xrender-internal-diagnostic-names".into());
+    common::assert_error_blocks_match_kotlinc(
+        &[("MemberCollectionLiteral.kt", source)],
+        &reference_args,
     );
 }

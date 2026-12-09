@@ -300,6 +300,7 @@ pub(super) fn transform(ir: &mut IrFile) {
                 place_lambda(ir, &facts.runtime, &callees, lambda, slots);
             }
         }
+        super::branch_groups::place(ir, &facts.runtime, function);
         for site in &function.calls {
             if !intrinsic_remember(ir, &facts.runtime, slots, function, site) {
                 pass_composer(ir, slots, &callees, site);
@@ -312,6 +313,11 @@ pub(super) fn transform(ir: &mut IrFile) {
         }
         annotate_key(ir, function);
     }
+}
+
+/// The value index of the function's `$composer`.
+pub(super) fn composer_value(facts: &RestartableFunction) -> u32 {
+    Slots::of(facts).composer
 }
 
 /// Append `$composer` and `$changed` to a static function's source parameters, moving its locals
@@ -2094,7 +2100,7 @@ fn next_value_slot(ir: &IrFile, function: FunId) -> u32 {
     next
 }
 
-fn mark_line(ir: &mut IrFile, expression: ExprId, line: u32) {
+pub(super) fn mark_line(ir: &mut IrFile, expression: ExprId, line: u32) {
     if line != 0 {
         ir.set_statement_line(expression, line);
     }

@@ -30,6 +30,17 @@ impl<'a> CallCaptures<'a> {
         })
     }
 
+    /// Capture the projected arguments of every kind of a call's operands.
+    pub(super) fn kinds(
+        &self,
+        kinds: impl IntoIterator<Item = crate::symbol_resolver::CallArgKind>,
+    ) -> Vec<crate::symbol_resolver::CallArgKind> {
+        kinds
+            .into_iter()
+            .map(|kind| kind.map_types(|ty| self.operand(ty)))
+            .collect()
+    }
+
     pub(super) fn operand(&self, ty: Ty) -> Ty {
         capture_projected_arguments(
             ty,
@@ -206,7 +217,7 @@ fn formal_bound(classifier: &LibraryType, arguments: &[Ty], captured: &[Ty], ind
         let read = if captured[position] != argument {
             captured[position]
         } else if let TyKind::StarProjection(_) = argument.kind() {
-            Ty::star_projection(Ty::nullable(Ty::obj("kotlin/Any")))
+            Ty::star_projection(self_bound(classifier, position, position == index))
         } else {
             argument
         };
@@ -227,4 +238,32 @@ fn formal_bound(classifier: &LibraryType, arguments: &[Ty], captured: &[Ty], ind
         [only] => *only,
         _ => Ty::intersection(&bounds),
     }
+}
+
+/// What an uncaptured `*` reads as inside a formal's bound. The formal that names itself
+/// (`T : Rec<R, T>`) reads as its own declared bound with every formal a star, as the bound of a
+/// star stands for it; any other formal reads as the top type.
+fn self_bound(classifier: &LibraryType, position: usize, names_itself: bool) -> Ty {
+    let top = Ty::nullable(Ty::obj("kotlin/Any"));
+    if !names_itself {
+        return top;
+    }
+    let stars = classifier
+        .type_params()
+        .iter()
+        .map(|formal| {
+            (
+                crate::types::TyParamName::new(formal),
+                Ty::star_projection(top),
+            )
+        })
+        .collect();
+    classifier
+        .type_param_bounds()
+        .get(position)
+        .and_then(|bounds| match bounds.as_slice() {
+            [only] => Some(crate::types::ty_subst_keep_unbound_closed(*only, &stars)),
+            _ => None,
+        })
+        .unwrap_or(top)
 }

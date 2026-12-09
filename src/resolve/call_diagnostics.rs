@@ -6,9 +6,7 @@ mod argument_completion;
 mod rejection_plan;
 mod top_level_rejections;
 
-pub(super) use top_level_rejections::{
-    report_competing_missing_context, report_inapplicable_callable_candidates,
-};
+pub(super) use top_level_rejections::report_competing_missing_context;
 
 use rejection_plan::{
     MappedRejectionCandidate, MappedRejectionPlan, RejectedArgumentInput, RejectedArgumentSite,
@@ -980,6 +978,13 @@ impl Checker<'_> {
         (receiver, name): (ExprId, &str),
         constraints: CallConstraints<'_>,
     ) {
+        if self.report_declined_property_receiver(receiver, |checker, target| {
+            checker
+                .select_instance_member(target, name, call_args.arg_tys)
+                .is_some()
+        }) {
+            return;
+        }
         let extensions = self.resolver().receiver_mismatched_extensions(name);
         if !extensions.is_empty() {
             let message: crate::diag::Finding = match self.unique_most_specific_rejected(

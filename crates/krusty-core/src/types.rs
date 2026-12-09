@@ -292,6 +292,30 @@ impl FnSig {
         })))
     }
 
+    /// The parameters a lambda arrow declares: no context receivers, no receiver.
+    pub fn value_arity(&self) -> usize {
+        self.params.len()
+            - self.context_count.min(self.params.len())
+            - usize::from(self.has_receiver)
+    }
+
+    /// The context receiver types, the receiver, and the value parameters.
+    pub fn split(&self) -> (Vec<Ty>, Option<Ty>, Vec<Ty>) {
+        let contexts = self.context_count.min(self.params.len());
+        let value_start = if self.has_receiver {
+            (contexts + 1).min(self.params.len())
+        } else {
+            contexts
+        };
+        (
+            self.params[..contexts].to_vec(),
+            self.has_receiver
+                .then(|| self.params.get(contexts).copied())
+                .flatten(),
+            self.params[value_start..].to_vec(),
+        )
+    }
+
     /// The annotations applying to the parameter at `index`.
     pub fn parameter_annotations(&self, index: usize) -> impl Iterator<Item = TypeName> + '_ {
         self.annotations

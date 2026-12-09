@@ -3,6 +3,7 @@
 use super::super::alias_projection::{star_projected_alias_type, AliasArguments};
 use super::super::source_type_resolution::bound_function_type_annotations;
 use super::*;
+use crate::fir::SignatureScope;
 
 impl ProductionSignatureSemantics<'_> {
     /// The classifier a call spelling constructs: `lexical` when a nearer rung bound it, else the
@@ -141,10 +142,7 @@ impl ProductionSignatureSemantics<'_> {
             self.record_type_spelling_projection(selected_site, resolved);
             return Some(resolved);
         }
-        // Arrow syntax is already a complete semantic function type. Its parser-internal `<fun>`
-        // spelling is not a classifier lookup key: rebinding it through the normalized FunctionN
-        // inventory erases receiver, context, and suspend shape. Resolve the components in the
-        // same lexical scope before considering aliases or classifiers.
+        // Arrow syntax is a function type; its `<fun>` spelling is not a FunctionN lookup key.
         if super::super::function_type_ref_shape(reference).is_some() {
             for component in reference
                 .fun_params
@@ -608,23 +606,25 @@ impl ProductionSignatureSemantics<'_> {
         Some(crate::types::ty_subst_alias_expansion(expansion, &bindings))
     }
 
-    /// Resolve a source type-alias lookup spelling to its declaration-owned expansion. This is a
-    /// scope operation, not semantic identity: callers immediately use the qualified alias record
-    /// and the expanded `Ty`, and neither value survives signature-graph evaluation.
+    /// Whether `reference` or a nested part names an alias whose expansion is already an error.
+    pub(super) fn diagnosed_alias(&self, scope: SignatureScope, reference: &TypeRef) -> bool {
+        super::super::signature_collection::reference_waits_for_alias(reference, &mut |name| {
+            self.signature_source_alias_expansion(scope, name)
+                .is_some_and(|(_, _, expansion)| expansion.mentions_error())
+        })
+    }
+
+    /// The alias expansion recorded for `spelling`, including a nested alias. Callers use the
+    /// record immediately; it does not survive signature-graph evaluation.
     pub(super) fn signature_source_alias_expansion(
         &self,
         scope: crate::fir::SignatureScope,
         spelling: &str,
     ) -> Option<(crate::types::TypeName, Vec<String>, Ty)> {
-        // The classifier and optional alias come from one scope-tower operation. Looking up alias
-        // declarations separately would let a lower star-imported alias attach itself to a winning
-        // same-package class whenever both normalize to the same target classifier.
-        self.with_resolver(scope, |resolver| {
-            resolver
-                .qualified_type_alias_expansion(spelling)
-                .map(|alias| (alias.identity, alias.formals, alias.expansion))
-        })
-        .ok()
+        self.qualified_type_scoped_classifier_binding(scope, spelling, true)
+            .0
+            .and_then(|path| path.selected.alias)
+            .map(|alias| (alias.identity, alias.formals, alias.expansion))
     }
 
     pub(super) fn qualified_classifier(
@@ -657,6 +657,34 @@ impl ProductionSignatureSemantics<'_> {
         (selected.map(|selected| selected.classifier), failed_segment)
     }
 
+    fn classifier_path_scope(
+        &self,
+        scope: crate::fir::SignatureScope,
+    ) -> Option<(Vec<crate::types::TypeName>, bool)> {
+        let mut lexical_owners = Vec::new();
+        let mut owner = self
+            .headers
+            .declarations
+            .anchor(scope.owner)
+            .and_then(|anchor| anchor.owner);
+        while let Some(declaration) = owner {
+            let anchor = self.headers.declarations.anchor(declaration)?;
+            if anchor.kind == crate::fir::DeclarationKind::Classifier {
+                if let Some(classifier) = self.classifier_types.get(&declaration).copied() {
+                    lexical_owners.push(classifier);
+                }
+            }
+            owner = anchor.owner;
+        }
+        let header_scope = self.classifier_header_scope_owner(scope.owner).is_some()
+            || self
+                .headers
+                .declarations
+                .anchor(scope.owner)
+                .is_some_and(|anchor| anchor.kind == crate::fir::DeclarationKind::Classifier);
+        Some((lexical_owners, header_scope))
+    }
+
     /// [`Self::qualified_classifier_binding`] with the alias declaration that named the selection.
     /// Only the file/import rung can select through an alias; a lexical classifier names none.
     fn qualified_scoped_classifier_binding(
@@ -671,29 +699,9 @@ impl ProductionSignatureSemantics<'_> {
         let Some(&first) = segments.first() else {
             return (None, Some(spelling.to_string()));
         };
-        let mut lexical_owners = Vec::new();
-        let mut owner = self
-            .headers
-            .declarations
-            .anchor(scope.owner)
-            .and_then(|anchor| anchor.owner);
-        while let Some(declaration) = owner {
-            let Some(anchor) = self.headers.declarations.anchor(declaration) else {
-                return (None, Some(first.to_string()));
-            };
-            if anchor.kind == crate::fir::DeclarationKind::Classifier {
-                if let Some(classifier) = self.classifier_types.get(&declaration).copied() {
-                    lexical_owners.push(classifier);
-                }
-            }
-            owner = anchor.owner;
-        }
-        let header_scope = self.classifier_header_scope_owner(scope.owner).is_some()
-            || self
-                .headers
-                .declarations
-                .anchor(scope.owner)
-                .is_some_and(|anchor| anchor.kind == crate::fir::DeclarationKind::Classifier);
+        let Some((lexical_owners, header_scope)) = self.classifier_path_scope(scope) else {
+            return (None, Some(first.to_string()));
+        };
         // The stable declaration chain is the lexical classifier rung for a body. An enum-entry
         // body has no nominal classifier type, so its nested declarations are found here and
         // precede file/import candidates. A class or constructor header has not entered that body:
@@ -805,34 +813,14 @@ impl ProductionSignatureSemantics<'_> {
                 )),
             );
         };
-        let mut lexical_owners = Vec::new();
-        let mut owner = self
-            .headers
-            .declarations
-            .anchor(scope.owner)
-            .and_then(|anchor| anchor.owner);
-        while let Some(declaration) = owner {
-            let Some(anchor) = self.headers.declarations.anchor(declaration) else {
-                return (
-                    None,
-                    Some(crate::symbol_resolver::ClassifierMiss::Unresolved(
-                        first.to_string(),
-                    )),
-                );
-            };
-            if anchor.kind == crate::fir::DeclarationKind::Classifier {
-                if let Some(classifier) = self.classifier_types.get(&declaration).copied() {
-                    lexical_owners.push(classifier);
-                }
-            }
-            owner = anchor.owner;
-        }
-        let header_scope = self.classifier_header_scope_owner(scope.owner).is_some()
-            || self
-                .headers
-                .declarations
-                .anchor(scope.owner)
-                .is_some_and(|anchor| anchor.kind == crate::fir::DeclarationKind::Classifier);
+        let Some((lexical_owners, header_scope)) = self.classifier_path_scope(scope) else {
+            return (
+                None,
+                Some(crate::symbol_resolver::ClassifierMiss::Unresolved(
+                    first.to_string(),
+                )),
+            );
+        };
         let declaration_nested = (!header_scope)
             .then(|| self.lexically_nested_classifier_at(scope, first, include_scope_owner_body))
             .flatten();
@@ -862,6 +850,17 @@ impl ProductionSignatureSemantics<'_> {
                     if let Some(selected) = advance(candidate) {
                         return Some((Some(selected), None));
                     }
+                } else if let Some(resolved) =
+                    resolver.declared_nested_alias_path(owner, first, &segments[1..])
+                {
+                    // The alias bound this root. A missing suffix stays unresolved here.
+                    return Some(match resolved {
+                        Ok(selected) => (Some(selected), None),
+                        Err(segment) => (
+                            None,
+                            Some(crate::symbol_resolver::ClassifierMiss::Unresolved(segment)),
+                        ),
+                    });
                 }
             }
             // As in `qualified_scoped_classifier_binding`, every lexical owner's inherited

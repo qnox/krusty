@@ -22,6 +22,7 @@
 
 use super::super::super::captures::carried_parameters;
 use super::super::ReferenceDeclaration;
+use super::interface_records::SamDependencyMember;
 use super::*;
 use krusty::backend::class_tables::lambda_object::{lambda_object, LambdaEntry};
 use krusty::backend::class_tables::module_slots::PlanKey;
@@ -504,15 +505,6 @@ impl<'a> FileLowering<'a> {
             let base = format!("kt_fn_{index}");
             let descriptor = self.declare_local_data(&format!("kt_type_{base}"), false)?;
             let any_type = self.import_data("kt_type_any")?;
-            // A conversion to a functional interface the RUNTIME knows changes nothing about the
-            // object: nothing but its single member is ever asked of it, and both the runtime and a
-            // call site that can see the type reach that member through the one invoke slot every
-            // function value declares. So it is built as the plain function value it already is,
-            // with no interface table and no program-wide member number.
-            let sam = sam.filter(|target| {
-                super::super::super::intrinsics::runtime_functional_interface(target.classifier)
-                    .is_none()
-            });
             match &sam {
                 // Converted to a `fun interface`: the object wears that interface's type, so its
                 // table has to be one a caller can dispatch through — full length, with the
@@ -558,6 +550,9 @@ impl<'a> FileLowering<'a> {
                             class_names: 0,
                         },
                     )?;
+                    let dependency =
+                        self.sam_dependency_implementations(target, &base, impl_fn, &storage)?;
+                    self.write_dependency_implementations(descriptor, &base, &dependency)?;
                 }
                 None => {
                     let thunk = self.declare_local_function(
@@ -741,6 +736,11 @@ impl<'a> FileLowering<'a> {
         captures: &CaptureStorage,
     ) -> Result<SamTables, Unsupported> {
         let numbers = self.model.numbers();
+        // An interface a KLIB dependency declares has no number in this module; the dependency's
+        // link records reach its members by their KLIB identities instead.
+        if numbers.interface(target.classifier).is_none() {
+            return self.dependency_sam_table(target);
+        }
         let object =
             lambda_object(self.ir, numbers, target).map_err(|reason| declined!("{reason}"))?;
         // The thunk wears the converted member's own carriers, because that is what the call site
@@ -904,6 +904,137 @@ impl<'a> FileLowering<'a> {
             interfaces,
             kotlin_name: target.classifier.render().replace(['/', '$'], "."),
         })
+    }
+
+    /// The tables, interface list and name of the object a lambda becomes when it is converted to
+    /// a `fun interface` a dependency declares.
+    ///
+    /// No table of this module numbers the dependency's members: every call through one, this
+    /// module's and the dependency's alike, reaches the object through the link's record of the
+    /// member's KLIB identity (`sam_dependency_implementations`). So the object's own tables are
+    /// those of `kotlin.Any`, and its interfaces are the dependency interface and the interfaces
+    /// it extends.
+    fn dependency_sam_table(
+        &mut self,
+        target: &krusty::ir::IrSamTarget,
+    ) -> Result<SamTables, Unsupported> {
+        if target.requires_object_dispatch {
+            return Err(
+                "a dependency's functional interface whose method is a `kotlin.Any` member".into(),
+            );
+        }
+        if !matches!(target.method_target, krusty::ir::IrSamMethod::External(_))
+            || !target
+                .dispatch_methods
+                .iter()
+                .any(|frame| frame.method == Some(target.method_target))
+        {
+            return Err(
+                "a dependency's functional interface without its checked selected dispatch frame"
+                    .into(),
+            );
+        }
+        for frame in &target.dispatch_methods {
+            let identity = match frame.method {
+                Some(krusty::ir::IrSamMethod::External(method)) => self
+                    .callables
+                    .sam_declaration(method)
+                    .and_then(|fact| fact.member_slot_identity()),
+                _ => None,
+            };
+            if identity.is_none() {
+                return Err(declined!(
+                    "a dependency's functional interface member without its KLIB identity (`{}`)",
+                    target.classifier.render()
+                ));
+            }
+        }
+        if target
+            .dispatch_methods
+            .iter()
+            .any(|frame| frame.method == Some(krusty::ir::IrSamMethod::FunctionTypeInvoke))
+        {
+            return Err("a dependency's functional interface that is also a function type".into());
+        }
+        let vtable = self.any_vtable()?;
+        let interfaces = self.dependency_interface_closure(vec![target.classifier])?;
+        Ok(SamTables {
+            vtable,
+            itable: Vec::new(),
+            function_invokes: Vec::new(),
+            interfaces,
+            kotlin_name: target.classifier.render().replace(['/', '$'], "."),
+        })
+    }
+
+    /// What the object a lambda becomes when converted to the `fun interface` `target` implements
+    /// each member of a dependency's interface with (`sam_dependency_members`): a thunk of the
+    /// member's own declared signature for each.
+    fn sam_dependency_implementations(
+        &mut self,
+        target: &krusty::ir::IrSamTarget,
+        base: &str,
+        impl_fn: u32,
+        captures: &CaptureStorage,
+    ) -> Result<Vec<(Vec<u8>, FuncId)>, Unsupported> {
+        let mut implemented = Vec::new();
+        for SamDependencyMember {
+            identity,
+            parameters,
+            result,
+        } in self.sam_dependency_members(target)?
+        {
+            let mut signature = vec![any()];
+            signature.extend(parameters.iter().copied());
+            let name = format!("{base}_dependency_{}", implemented.len());
+            let thunk = self.declare_local_function(&name, &signature, result)?;
+            self.define_sam_thunk(thunk, &name, impl_fn, captures, &parameters, result)?;
+            implemented.push((identity, thunk));
+        }
+        // A default of a dependency's interface the object inherits is implemented by the body its
+        // module exported, as it is for a class that inherits it.
+        let inherited =
+            krusty::backend::class_tables::lambda_object::inherited_dependency_defaults(
+                self.callables,
+                target,
+            )?;
+        if (!implemented.is_empty() || !inherited.is_empty())
+            && target
+                .default_methods
+                .iter()
+                .any(|frame| matches!(frame.method, Some(krusty::ir::IrSamMethod::Module(_))))
+        {
+            return Err(
+                "a functional interface default of this module beside a dependency's converted \
+                 member"
+                    .into(),
+            );
+        }
+        for default in inherited {
+            let (fact, identity) = (default.fact, default.identity);
+            if implemented.iter().any(|(known, _)| *known == identity) {
+                continue;
+            }
+            let export = fact
+                .dependency_callable
+                .as_ref()
+                .and_then(|member| self.dependency_symbols.get(member))
+                .ok_or_else(|| {
+                    declined!(
+                        "a default a dependency's interface declares without a body to call \
+                         (`{}`)",
+                        target.classifier.render().replace('/', ".")
+                    )
+                })?;
+            let (symbol, parameters, result) = (
+                export.symbol.clone(),
+                export.signature.parameters().to_vec(),
+                export.signature.result(),
+            );
+            let function = self.import(&symbol, &parameters, result)?;
+            implemented.push((identity, function));
+        }
+        Ok(implemented)
     }
 
     /// Why a lambda's body function was not emitted, for a thunk that needs to call it.
