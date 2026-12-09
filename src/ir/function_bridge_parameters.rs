@@ -78,17 +78,7 @@ impl IrFile {
         edge: &super::IrFunctionOverride,
         function: FunId,
     ) -> Vec<Option<Ty>> {
-        let special_bridge = edge.collection_barrier.is_some()
-            || classifiers
-                .classifier(edge.overridden_owner)
-                .and_then(|fact| fact.role)
-                .is_some_and(|role| {
-                    matches!(
-                        role,
-                        crate::types::ClassifierRole::MappedCollection(collection)
-                            if collection.has_special_bridge(&edge.name)
-                    )
-                });
+        let special_bridge = Self::special_collection_bridge(classifiers, edge);
         edge.declared_parameters
             .iter()
             .zip(&edge.implementation_parameters)
@@ -105,6 +95,27 @@ impl IrFile {
                     })
             })
             .collect()
+    }
+
+    /// Whether the member `edge` overrides is entered through a collection's special bridge,
+    /// which answers an argument of a foreign type with the member's neutral result (`false`,
+    /// `null`, `-1`) instead of casting it: the edge's recorded collection barrier, or a member of
+    /// a mapped collection classifier that has one.
+    pub fn special_collection_bridge(
+        classifiers: &dyn crate::backend::BackendClassifierSource,
+        edge: &super::IrFunctionOverride,
+    ) -> bool {
+        edge.collection_barrier.is_some()
+            || classifiers
+                .classifier(edge.overridden_owner)
+                .and_then(|fact| fact.role)
+                .is_some_and(|role| {
+                    matches!(
+                        role,
+                        crate::types::ClassifierRole::MappedCollection(collection)
+                            if collection.has_special_bridge(&edge.name)
+                    )
+                })
     }
 
     pub fn function_bridge_parameters(&self, adapter: FunId) -> &[Option<Ty>] {

@@ -1161,18 +1161,8 @@ impl FileRecorder<'_, '_, '_> {
             edge.suspend,
         );
         let implemented = member_signature(&implemented_parameters, implemented_result)?;
-        let special_bridge = self
-            .recording
-            .classifiers
-            .classifier(edge.overridden_owner)
-            .and_then(|fact| fact.role)
-            .is_some_and(|role| {
-                matches!(
-                    role,
-                    krusty::types::ClassifierRole::MappedCollection(collection)
-                        if collection.has_special_bridge(&edge.name)
-                )
-            });
+        let special_bridge =
+            krusty::ir::IrFile::special_collection_bridge(self.recording.classifiers, edge);
         // An override whose parameter erases differently from the member's is entered through a
         // bridge that checks the argument, as kotlinc's casts it: a foreign argument throws
         // `ClassCastException` instead of reaching the narrower body.
