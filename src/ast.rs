@@ -252,6 +252,8 @@ pub enum Expr {
     When {
         subject: Option<ExprId>,
         arms: Vec<WhenArm>,
+        /// Span of the `when` token, independent of the expression range.
+        keyword_span: Span,
     },
     /// `receiver::name` or `::name` (top-level) — a callable reference or class literal.
     /// krusty parses these to avoid cascade errors but does not implement them at runtime.
@@ -477,6 +479,8 @@ pub struct DestructureEntry {
 #[derive(Clone, Debug)]
 pub struct TypeAliasDecl {
     pub name: String,
+    pub annotations: Vec<AnnotationRef>,
+    pub annotation_args: Vec<Vec<ExprId>>,
     pub type_params: Vec<String>,
     /// The span of each upper bound written on a type parameter, which a type alias may not have.
     pub type_param_bound_spans: Vec<Span>,
@@ -2084,6 +2088,38 @@ impl File {
             .or_else(|| self.retained_expr_spans.get(&id).copied())
     }
 
+    /// The span the frontend assigns to a call or property read for emitted source positions.
+    pub(crate) fn expression_source_span(&self, expression: ExprId) -> Span {
+        let index = expression.0 as usize;
+        let expr = self.expr(expression);
+        let member_name_span = |index: usize, name: &str| {
+            self.exact_member_name_spans
+                .get(&(index as u32))
+                .copied()
+                .unwrap_or_else(|| {
+                    let span = self.expr_spans[index];
+                    Span::new(span.hi.saturating_sub(name.len() as u32), span.hi)
+                })
+        };
+        match expr {
+            // kotlinc anchors a binary-operator form `a foo b` at its left operand, like `a + b`,
+            // even when the name starts the next line inside parentheses.
+            Expr::Call { .. } if self.infix_calls.contains(&(index as u32)) => {
+                self.expr_spans[index]
+            }
+            Expr::Call { callee, .. } => match &self.expr_arena[callee.0 as usize] {
+                Expr::Member { name, .. } | Expr::SafeCall { name, .. } => {
+                    member_name_span(callee.0 as usize, name)
+                }
+                _ => self.expr_spans[callee.0 as usize],
+            },
+            Expr::Member { name, .. } | Expr::SafeCall { name, .. } => {
+                member_name_span(index, name)
+            }
+            _ => self.expr_spans[index],
+        }
+    }
+
     /// The span of the name the member access `member` (`receiver.name`, or a safe call
     /// `receiver?.name(...)`) selects: recorded where the expression's end cannot locate it,
     /// otherwise its last `name.len()` bytes.
@@ -2309,7 +2345,7 @@ impl File {
                 catches,
                 finally,
             } => fe(*body) || catches.iter().any(|c| fe(c.body)) || finally.is_some_and(&mut *fe),
-            Expr::When { subject, arms } => {
+            Expr::When { subject, arms, .. } => {
                 subject.is_some_and(&mut *fe)
                     || arms.iter().any(|a| {
                         a.conditions.iter().any(|c| fe(c.expression()))
@@ -2856,7 +2892,7 @@ impl File {
                 }
                 out.push(')');
             }
-            Expr::When { subject, arms } => {
+            Expr::When { subject, arms, .. } => {
                 out.push_str("(when");
                 if let Some(s) = subject {
                     out.push(' ');

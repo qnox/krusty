@@ -677,6 +677,73 @@ KRef kt_result_failure_exception(KRef failure) {
     return ((const KResultFailure *)failure)->exception;
 }
 
+/* Both pointer classes store an address, which is not an object reference the collector traces. */
+typedef struct KAddressBox {
+    KObjectHeader header;
+    uint64_t address;
+} KAddressBox;
+
+static kt_boolean kt_address_equals(KRef self, KRef other) {
+    return other != NULL && self->header.type == other->header.type &&
+           ((const KAddressBox *)self)->address == ((const KAddressBox *)other)->address;
+}
+
+static kt_int kt_address_hash_code(KRef self) {
+    uint64_t address = ((const KAddressBox *)self)->address;
+    return (kt_int)((uint32_t)address ^ (uint32_t)(address >> 32));
+}
+
+static KRef kt_address_to_string(KRef self) {
+    const char digits[] = "0123456789abcdef";
+    uint64_t address = ((const KAddressBox *)self)->address;
+    const kt_boolean c_pointer = self->header.type == &kt_type_c_pointer;
+    KByteArray *storage = kt_bytes_new(sizeof("CPointer(raw=0x0123456789abcdef)") - 1);
+    char *text = kt_bytes_of(storage);
+    const char *prefix = c_pointer ? "CPointer(raw=0x" : "0x";
+    kt_int length = c_pointer ? sizeof("CPointer(raw=0x") - 1 : sizeof("0x") - 1;
+    for (kt_int index = 0; index < length; ++index) {
+        text[index] = prefix[index];
+    }
+    int shift = 60;
+    while (shift > 0 && (address >> shift) == 0) {
+        shift -= 4;
+    }
+    for (; shift >= 0; shift -= 4) {
+        text[length++] = digits[(address >> shift) & 15];
+    }
+    if (c_pointer) {
+        text[length++] = ')';
+    }
+    return kt_string_of((KRef)storage, text, length);
+}
+
+static const kt_fn kt_address_vtable[] = {(kt_fn)kt_address_equals,
+                                          (kt_fn)kt_address_hash_code,
+                                          (kt_fn)kt_address_to_string};
+
+const KType kt_type_native_ptr = {KT_NAMED("kotlin.native.internal.", "NativePtr"),
+                                  .instance_size = sizeof(KAddressBox),
+                                  .super = &kt_type_any,
+                                  .vtable = kt_address_vtable,
+                                  .vtable_length = 3};
+
+const KType kt_type_c_pointer = {KT_NAMED("kotlinx.cinterop.", "CPointer"),
+                                  .instance_size = sizeof(KAddressBox),
+                                  .super = &kt_type_any,
+                                  .vtable = kt_address_vtable,
+                                  .vtable_length = 3};
+
+KRef kt_address_box(kt_long address, const KType *type) {
+    KAddressBox *box = (KAddressBox *)kt_gc_allocate(type, sizeof(KAddressBox));
+    box->address = (uint64_t)address;
+    return (KRef)box;
+}
+
+kt_long kt_address_unbox(KRef box, const KType *type) {
+    KRef checked = kt_cast_non_null(box, type);
+    return kt_raised() ? 0 : (kt_long)((const KAddressBox *)checked)->address;
+}
+
 /* A `Result` where a position holds it as `Any` or a type parameter: a box of its own type around
    the value, so `is Result` and its `toString` answer as the class's. */
 typedef struct KResultBox {
@@ -988,6 +1055,14 @@ void kt_throw_legacy_initializer_failure(kt_boolean first_attempt) {
                                         kt_string_utf8(message, (kt_int)(sizeof(message) - 1)), cause));
 }
 
+/* A file initializer propagates an Error directly, on both Native protocols. */
+void kt_wrap_legacy_file_initialization_failure(void) {
+    KRef cause = kt_pending_exception();
+    if (cause != NULL && !kt_is_instance(cause, &kt_type_error)) {
+        kt_throw_legacy_initializer_failure(true);
+    }
+}
+
 /* A `catch` clause took it: nothing is in flight any more. */
 void kt_clear_pending(void) { kt_pending = NULL; }
 
@@ -1085,3 +1160,78 @@ KT_CONSOLE(ulong, kt_long, kt_box_ulong)
 #undef KT_CONSOLE
 
 void kt_println_unit(void) { kt_sys_write(1, "\n", 1); }
+
+/* ---- C strings ------------------------------------------------------------------------------ */
+
+/* The length of the well-formed UTF-8 sequence starting at `bytes[0]`, or 0 when the bytes there do
+   not start one: a stray continuation byte, an overlong form, a surrogate, a code point above
+   U+10FFFF, or a sequence the terminator cuts short. The second byte's range is what the Unicode
+   standard narrows for the lead bytes `E0`, `ED`, `F0` and `F4`. */
+static kt_int kt_utf8_sequence_length(const unsigned char *bytes) {
+    unsigned char lead = bytes[0];
+    if (lead < 0x80) {
+        return 1;
+    }
+    kt_int length;
+    unsigned char low = 0x80;
+    unsigned char high = 0xBF;
+    if (lead >= 0xC2 && lead <= 0xDF) {
+        length = 2;
+    } else if (lead >= 0xE0 && lead <= 0xEF) {
+        length = 3;
+        if (lead == 0xE0) {
+            low = 0xA0;
+        } else if (lead == 0xED) {
+            high = 0x9F;
+        }
+    } else if (lead >= 0xF0 && lead <= 0xF4) {
+        length = 4;
+        if (lead == 0xF0) {
+            low = 0x90;
+        } else if (lead == 0xF4) {
+            high = 0x8F;
+        }
+    } else {
+        return 0;
+    }
+    if (bytes[1] < low || bytes[1] > high) {
+        return 0;
+    }
+    for (kt_int index = 2; index < length; index++) {
+        if (bytes[index] < 0x80 || bytes[index] > 0xBF) {
+            return 0;
+        }
+    }
+    return length;
+}
+
+/* `CPointer<ByteVar>.toKStringFromUtf8Impl()`, which the standard library declares `external` with
+   `@GCUnsafeCall("Kotlin_CString_toKStringFromUtf8Impl")`: the zero-terminated UTF-8 text at an
+   address, as a `String` of its own. The bytes are copied, because the C string is not the
+   collector's to keep alive, and each ill-formed byte becomes U+FFFD as Kotlin decodes it. */
+KRef Kotlin_CString_toKStringFromUtf8Impl(const char *text) {
+    const unsigned char *bytes = (const unsigned char *)text;
+    kt_int length = 0;
+    while (bytes[length] != 0) {
+        length++;
+    }
+    KByteArray *buffer = kt_bytes_new(length * 3);
+    char *out = kt_bytes_of(buffer);
+    kt_int written = 0;
+    kt_int read = 0;
+    while (read < length) {
+        kt_int sequence = kt_utf8_sequence_length(bytes + read);
+        if (sequence == 0) {
+            out[written++] = (char)0xEF;
+            out[written++] = (char)0xBF;
+            out[written++] = (char)0xBD;
+            read++;
+            continue;
+        }
+        for (kt_int index = 0; index < sequence; index++) {
+            out[written++] = (char)bytes[read + index];
+        }
+        read += sequence;
+    }
+    return kt_string_of((KRef)buffer, out, written);
+}

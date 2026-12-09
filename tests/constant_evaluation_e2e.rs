@@ -14,6 +14,65 @@ fn assert_matches_kotlinc(name: &str, src: &str) {
 }
 
 #[test]
+fn out_of_bounds_constant_string_reads_follow_the_reference_release() {
+    use krusty::kotlin_version::{environment_release, KotlinVersion};
+
+    let source = r#"
+const val text = "a🙂"
+const val highSurrogate = text[1]
+const val lowSurrogate = text.get(2)
+const val pastEnd = text[3]
+const val negative = text.get(-1)
+object Holder {
+    const val nested = "bad ${text[4]}"
+}
+fun runtime(index: Int) = text[index]
+"#;
+    let result = common::compiler_diagnostics_with_shared_args(
+        &[("ConstantStringIndex.kt", source)],
+        &[common::stdlib_jar()],
+        &["-Xrender-internal-diagnostic-names".to_owned()],
+    );
+    let reference = common::compiler_errors(&result.reference_stderr);
+    let actual = format!("{}{}", result.krusty_stderr, result.krusty_stdout);
+    let expected_count = if environment_release() >= KotlinVersion::V2_5_0 {
+        3
+    } else {
+        0
+    };
+    assert_eq!(
+        reference.len(),
+        expected_count,
+        "{}",
+        result.reference_stderr
+    );
+    assert_eq!(common::compiler_errors(&actual), reference);
+}
+
+#[test]
+fn unsupported_constant_initializer_operations_follow_the_reference_release() {
+    let source = r#"
+const val plain = 1 + 2
+const val selected = if (true) 1 else 2
+const val declaredSubject = when (val c = true) { true -> 1; false -> 2 }
+const val guarded = try { 1 } catch (e: Exception) { 2 }
+val operation: () -> String = "Text"::trim
+const val invoked = operation.invoke()
+const val template = "${if (true) 1 else 2}"
+const val stringLength = "abc".length
+"#;
+    let result = common::compiler_diagnostics_with_shared_args(
+        &[("UnsupportedConstantInitializer.kt", source)],
+        &[common::stdlib_jar()],
+        &["-Xrender-internal-diagnostic-names".to_owned()],
+    );
+    let reference = common::compiler_errors(&result.reference_stderr);
+    let actual = format!("{}{}", result.krusty_stderr, result.krusty_stdout);
+    assert_eq!(reference.len(), 5, "{}", result.reference_stderr);
+    assert_eq!(common::compiler_errors(&actual), reference);
+}
+
+#[test]
 fn a_string_literal_length_and_a_const_initializer_follow_the_reference_release() {
     let class = "ConstantStringLengthKt";
     let source = STRING_LENGTH_PROGRAM;
@@ -101,6 +160,7 @@ fn linked_string_length_reference(target: CompilationTarget) -> String {
 #[test]
 fn wasm_string_lengths_use_the_reference_operation() {
     use krusty::backend::Entry;
+    use krusty::klib_libraries::{KlibLibraries, KlibLibraryInput, KlibStdlibSemantics};
     use krusty_wasm::{WasmBackend, WasmTarget};
 
     let folded_literal = STRING_LENGTH_PROGRAM.replace(
@@ -125,11 +185,18 @@ fn wasm_string_lengths_use_the_reference_operation() {
         ));
         let folds_literal = wasm_returns_folded_length(&reference, "literalStringLength");
         let backend = WasmBackend::new(target).with_entry(Entry::Box);
+        let stdlib = krusty::toolchain::kotlin_stdlib_klib(reference_target)
+            .expect("the exact target's stdlib");
+        let libraries = KlibLibraries::open(&[KlibLibraryInput::platform_stdlib(
+            stdlib,
+            KlibStdlibSemantics::Wasm,
+        )])
+        .expect("open the target stdlib");
         let emit = |source| {
             let report = common::emit_in_process(
                 source,
                 "ConstantStringLength",
-                Box::new(krusty::libraries::EmptySymbolSource),
+                Box::new(libraries.for_compilation()),
                 &backend,
             );
             assert!(!report.has_errors, "{:?}", report.diagnostics);

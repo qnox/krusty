@@ -116,12 +116,84 @@ fun versioned(@IntroducedAt("1") a: Int = later, @IntroducedAt("2") later: Int =
 }
 
 #[test]
+fn data_class_copy_retains_constructor_parameter_annotations() {
+    let source = r#"@Target(AnnotationTarget.VALUE_PARAMETER)
+annotation class Mark
+data class CopyAnnotation(@Mark val value: Int)
+"#;
+    common::assert_classes_identical_to_kotlinc("CopyAnnotation", source, &["CopyAnnotation"]);
+}
+
+#[test]
+fn versioned_data_class_copy_retains_constructor_parameter_annotations() {
+    let source = r#"@file:OptIn(ExperimentalVersionOverloading::class)
+@Target(AnnotationTarget.VALUE_PARAMETER)
+annotation class Mark
+
+data class VersionedCopy(
+    val a: Int,
+    @IntroducedAt("1") @Mark val b: String = "B",
+    @IntroducedAt("2") val c: String = "C",
+    val tail: Long = 1L,
+)
+"#;
+    assert_classes_identical_on_2_5("VersionedCopy", source, &["VersionedCopy"]);
+}
+
+#[test]
 fn version_wrappers_match_kotlinc() {
     assert_classes_identical_on_2_5(
         "VersionWrappers",
         FUNCTIONS,
         &["p/VersionWrappersKt", "p/C"],
     );
+}
+
+#[test]
+fn versioned_primary_constructors_match_kotlinc() {
+    let source = r#"@file:OptIn(ExperimentalVersionOverloading::class)
+package p
+
+private fun suffixDefault(): String = "K"
+
+class VersionedPrimary(
+    val prefix: String,
+    @IntroducedAt("1") val suffix: String = suffixDefault(),
+) {
+    val result = prefix + suffix
+}
+
+class AllVersioned(@IntroducedAt("1") val value: String = "OK")
+"#;
+    assert_classes_identical_on_2_5(
+        "VersionedPrimaryConstructors",
+        source,
+        &[
+            "p/VersionedPrimaryConstructorsKt",
+            "p/VersionedPrimary",
+            "p/AllVersioned",
+        ],
+    );
+}
+
+#[test]
+fn jvm_overloads_and_versioned_primary_constructors_report_their_clash() {
+    let source = r#"@file:OptIn(ExperimentalVersionOverloading::class)
+class Combined @JvmOverloads constructor(val value: String = "OK", @IntroducedAt("1") val ignored: Int = 0)
+class All @JvmOverloads constructor(@IntroducedAt("1") x: Int = 0, @IntroducedAt("2") y: Int = 0)
+class Only @JvmOverloads constructor(@IntroducedAt("1") val value: Int = 0)
+"#;
+    common::assert_named_error_blocks_match_kotlinc(&[("Combined.kt", source)]);
+}
+
+#[test]
+fn secondary_constructor_and_versioned_primary_report_both_clashing_declarations() {
+    let source = r#"@file:OptIn(ExperimentalVersionOverloading::class)
+class Secondary(value: Int, @IntroducedAt("1") suffix: String = "") {
+    constructor(value: Int) : this(value, "")
+}
+"#;
+    common::assert_named_error_blocks_match_kotlinc(&[("Secondary.kt", source)]);
 }
 
 const SINGLETON: &str = r#"@file:OptIn(ExperimentalVersionOverloading::class)
@@ -313,4 +385,94 @@ fun descending(@IntroducedAt("2") a: Int = 0, @IntroducedAt("1") b: Int = 1) = a
         assert_eq!(lines.next(), Some(line));
         assert_eq!(lines.next(), Some(expected.as_str()));
     }
+}
+
+#[test]
+fn versioned_secondary_constructors_match_kotlinc() {
+    let source = r#"@file:OptIn(ExperimentalVersionOverloading::class)
+package p
+
+class Versioned {
+    val result: String
+
+    constructor(
+        prefix: String = "O",
+        @IntroducedAt("1") suffix: String = "K",
+        @IntroducedAt("2") end: String = "",
+    )
+    {
+        result = prefix + suffix + end
+    }
+
+    constructor(flag: Boolean) : this(if (flag) "O" else "X")
+}
+
+class Enclosing<T> {
+    inner class VersionedInner {
+        val result: T
+
+        constructor(prefix: T, @IntroducedAt("1") replacement: T = prefix) {
+            result = replacement
+        }
+    }
+}
+"#;
+    assert_classes_identical_on_2_5(
+        "SecondaryVersions",
+        source,
+        &["p/Versioned", "p/Enclosing", "p/Enclosing$VersionedInner"],
+    );
+}
+
+#[test]
+fn versioned_secondary_constructor_clashes_name_every_declaration() {
+    let source = r#"@file:OptIn(ExperimentalVersionOverloading::class)
+class Ordinary {
+    constructor(first: String)
+    constructor(second: String, @IntroducedAt("1") suffix: Int = 0)
+}
+class Primary(base: Int) {
+    constructor(other: Int, @IntroducedAt("1") suffix: String = "") : this(other)
+}
+class TwoVersioned {
+    constructor(value: String, @IntroducedAt("1") extra: Int = 0)
+    constructor(label: String, @IntroducedAt("1") extra: Boolean = false)
+}
+class BothAnnotations {
+    @JvmOverloads constructor(value: Int, @IntroducedAt("1") suffix: String = "")
+}
+"#;
+    common::assert_named_error_blocks_match_kotlinc(&[("SecondaryClashes.kt", source)]);
+}
+
+#[test]
+fn secondary_version_wrapper_owns_the_no_arg_constructor() {
+    let source = r#"@file:OptIn(ExperimentalVersionOverloading::class)
+class C(val s: String = "") {
+    constructor(@IntroducedAt("1") n: Int = 0) : this(n.toString())
+}
+"#;
+    assert_classes_identical_on_2_5("SecondaryNoArgVersion", source, &["C"]);
+}
+
+#[test]
+fn prefixed_secondary_version_wrapper_keeps_source_parameter_annotations() {
+    let source = r#"@file:OptIn(ExperimentalVersionOverloading::class)
+@Target(AnnotationTarget.VALUE_PARAMETER)
+@Retention(AnnotationRetention.RUNTIME)
+annotation class Mark
+
+class Outer {
+    inner class Inner {
+        constructor(@Mark x: String, @IntroducedAt("1") y: Int = 0) {
+            require(x.length >= y)
+        }
+    }
+}
+"#;
+    assert_classes_identical_on_2_5(
+        "SecondaryVersionParameterAnnotations",
+        source,
+        &["Outer$Inner"],
+    );
 }

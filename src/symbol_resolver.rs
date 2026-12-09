@@ -47,6 +47,7 @@ mod member_property_selection;
 pub use member_property_selection::ShadowingKotlinProperty;
 mod member_specialization;
 mod overload_selection;
+pub(super) use overload_selection::parameter_at_least_as_specific;
 mod postponed_lambda_selection;
 mod property_candidates;
 mod property_references;
@@ -93,7 +94,8 @@ pub(crate) use callable_shapes::{
 };
 pub(crate) use declaration_specificity::{
     declaration_dominance_maxima, declarations_equally_specific, declarations_incomparable,
-    declared_call_shape, retain_most_specific_declarations,
+    declared_call_shape, fixed_arity_then_fewer_omitted_defaults,
+    retain_most_specific_declarations,
 };
 use extension_specialization::{
     bind_defaulted_ext_ret, bind_defaulted_ext_ret_slots, bind_ext_ret, bind_ext_ret_tracking,
@@ -112,9 +114,9 @@ pub(crate) use member_hierarchy::{
     apply_inner_alias_outer_in_source, apply_inner_classifier_outer_in_source,
     bound_inner_classifier_in_source, bound_inner_constructor_candidates,
     checked_function_result_refines, declared_member_callables, declared_member_declarations,
-    function_declaration_identity, function_input_shapes_match,
-    function_override_input_slots_match, function_result_refines, imported_object_member_symbols,
-    inherited_nested_classifier_name, inherited_override_inputs,
+    extension_overrides_receiver_parameter, function_declaration_identity,
+    function_input_shapes_match, function_override_input_slots_match, function_result_refines,
+    imported_object_member_symbols, inherited_nested_classifier_name, inherited_override_inputs,
     inherits_nested_classifiers_through, lexical_enclosing_classifier_names,
     member_declarations_in_hierarchy, member_is_inheritable, members_in_hierarchy,
     nested_classifier_supertypes, normalize_inherited_member_functions,
@@ -203,7 +205,7 @@ impl crate::assignable::TypeOracle for SourceOracle<'_> {
         self.0.platform_flexible_upper_bound(lower)
     }
     fn type_variable_bounds(&self, name: &str) -> Vec<Ty> {
-        self.0.type_variable_bounds(name)
+        self.0.type_variable_bounds(name).unwrap_or_default()
     }
 }
 
@@ -491,17 +493,6 @@ fn vararg_parameter_shape_at(
         expanded.push(vararg_expected(argument));
     }
     Some(expanded)
-}
-
-pub(super) fn parameter_at_least_as_specific(
-    src: &dyn SymbolSource,
-    left: Ty,
-    right: Ty,
-    arg: CallArgKind,
-) -> bool {
-    left == right
-        || (left == arg.ty() && arg.adapts_integer_literal_to(right))
-        || semantic_arg_assignable(src, &right, &left)
 }
 
 /// Select the unique most-specific parameter shape from an already-applicable tied family. This is
@@ -1907,9 +1898,18 @@ impl<'a> SymbolResolver<'a> {
         type_args: &[Ty],
         o: &FunctionInfo,
         slots: &[Option<Ty>],
+        whole_array_vararg: bool,
     ) -> Option<LibraryCallable> {
         let binding_receiver = self.extension_binding_receiver(receiver, o);
-        if !self.extension_slots_admit_bounds(receiver, type_args, o, slots) {
+        if !generic_bounds_admit_slots(
+            &self.src,
+            o.generic_sig.as_ref(),
+            &o.call_sig,
+            binding_receiver,
+            slots,
+            whole_array_vararg,
+            type_args,
+        ) {
             return None;
         }
         let slot_arguments = slots
@@ -2018,23 +2018,6 @@ impl<'a> SymbolResolver<'a> {
             return Some(callable);
         }
         None
-    }
-
-    pub(crate) fn extension_slots_admit_bounds(
-        &self,
-        receiver: Ty,
-        type_args: &[Ty],
-        overload: &FunctionInfo,
-        slots: &[Option<Ty>],
-    ) -> bool {
-        generic_bounds_admit_slots(
-            &self.src,
-            overload.generic_sig.as_ref(),
-            &overload.call_sig,
-            self.extension_binding_receiver(receiver, overload),
-            slots,
-            type_args,
-        )
     }
 
     fn arg_fits_or_subtype(&self, param: &Ty, arg: &Ty) -> bool {
@@ -3953,6 +3936,7 @@ mod tests {
                 &[],
                 &overload,
                 &[None],
+                false,
             )
             .expect("an omitted vararg is a direct call with an empty packed array");
 

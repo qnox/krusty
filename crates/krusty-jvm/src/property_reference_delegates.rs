@@ -117,6 +117,8 @@ struct Reference {
     unbound_slot: ReceiverSlot,
     property_type: Ty,
     receiver_type: Option<Ty>,
+    /// The class the reference was written on, which accessor calls dispatch through.
+    reflection_owner: Option<TypeName>,
     operation: IrCheckedOperation,
 }
 
@@ -512,6 +514,7 @@ fn delegate_reference(
                 extension_receiver,
                 property_type,
                 receiver,
+                reflection_owner,
                 ..
             },
         delegated: false,
@@ -556,6 +559,7 @@ fn delegate_reference(
         },
         property_type: property_type.get(),
         receiver_type: receiver.map(krusty::fir::ResolvedTy::get),
+        reflection_owner: *reflection_owner,
         operation: (**operation).clone(),
     })
 }
@@ -903,6 +907,7 @@ fn accessor_value(
                 },
             )));
             ir.set_logical_type(read, reference.property_type);
+            record_dispatch_class(ir, read, reference, dispatch_receiver.is_some());
             coerce(ir, read, reference.property_type, result)
         }
         Some(value) => {
@@ -913,7 +918,7 @@ fn accessor_value(
                 ir.logical_type(value).unwrap_or(reference.property_type),
                 reference.property_type,
             );
-            ir.add_expr(IrExpr::Checked(Box::new(
+            let write = ir.add_expr(IrExpr::Checked(Box::new(
                 IrCheckedOperation::PropertyWrite {
                     target: reference.target,
                     dispatch_receiver,
@@ -922,8 +927,18 @@ fn accessor_value(
                     value,
                     substitutions,
                 },
-            )))
+            )));
+            record_dispatch_class(ir, write, reference, dispatch_receiver.is_some());
+            write
         }
+    }
+}
+
+/// An accessor call the delegate lowering builds dispatches through the class the reference was
+/// written on, as the call it replaces did.
+fn record_dispatch_class(ir: &mut IrFile, access: ExprId, reference: &Reference, dispatched: bool) {
+    if let Some(class) = reference.reflection_owner.filter(|_| dispatched) {
+        ir.dispatch_classes.insert(access, class);
     }
 }
 

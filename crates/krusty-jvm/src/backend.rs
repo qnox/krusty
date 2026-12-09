@@ -1458,6 +1458,7 @@ impl Backend for JvmBackend {
             );
             return Vec::new();
         }
+        crate::constant_when_subjects::realize(&mut file.ir);
         let (spliced_getters, fun_interface_delegates) = match crate::function_references::realize(
             &mut file.ir,
             &file.callables,
@@ -1874,6 +1875,7 @@ pub fn facade_package_metadata_from_ir(
     let classifier_application = |classifier| {
         krusty::metadata::classifier_applications::classifier_application(ir, symbols, classifier)
     };
+    let declaration_names = |key| symbols.classifier_declaration_name(key);
     build_facade_metadata(
         FacadeMembers {
             functions,
@@ -1883,6 +1885,7 @@ pub fn facade_package_metadata_from_ir(
         (module_name, locals),
         param_assertions,
         krusty::metadata::MetadataTypeLookups {
+            declaration_names: Some(&declaration_names),
             intersection_approximation: Some(&approximate),
             classifier_applications: &classifier_application,
             local_classifiers,
@@ -2197,12 +2200,9 @@ mod tests {
             dispatch_receiver: None,
             param_checks: vec![None],
         });
-        ir.fn_params.insert(
-            setter,
-            krusty::ir::FnParamInfo::identities(vec![krusty::ir::IrParameterIdentity::source(
-                "replacement",
-            )]),
-        );
+        ir.facts_mut(setter).params = Some(krusty::ir::FnParamInfo::identities(vec![
+            krusty::ir::IrParameterIdentity::source("replacement"),
+        ]));
         let property_id = krusty::fir::PropertyId::from_raw(0);
         let init = ir.add_expr(krusty::ir::IrExpr::Const(krusty::ir::IrConst::Int(0)));
         ir.statics.push(krusty::ir::IrStatic {

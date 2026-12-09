@@ -1,4 +1,5 @@
 use super::common;
+use krusty::jvm::emit_modes::{LambdaMode, LambdaModes};
 use std::collections::BTreeMap;
 
 /// Every method's `MethodParameters` rows as `name/flags`, keyed by `name+descriptor`.
@@ -95,6 +96,7 @@ fn compile_java_parameters(
     source: &str,
     cp_jars: &[std::path::PathBuf],
     jdk_modules: Option<&std::path::Path>,
+    lambda_mode: LambdaMode,
 ) -> Option<Vec<(String, Vec<u8>)>> {
     use krusty::diag::DiagSink;
     use krusty::source::SourceInput;
@@ -114,7 +116,12 @@ fn compile_java_parameters(
         |files, symbols| krusty::jvm::prepare_module_symbols(files, &stems, symbols),
         &mut diagnostics,
     );
-    let backend = krusty_jvm::JvmBackend::new(classpath).with_java_parameters(true);
+    let backend = krusty_jvm::JvmBackend::new(classpath)
+        .with_java_parameters(true)
+        .with_lambda_modes(LambdaModes {
+            lambdas: lambda_mode,
+            ..LambdaModes::default()
+        });
     let outputs = krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diagnostics);
     (!diagnostics.has_errors()).then(|| {
         outputs
@@ -183,6 +190,7 @@ fn assert_parameter_parity(source_name: &str, source: &str, expected_classes: &[
         source,
         &[stdlib, jdk.clone()],
         Some(jdk.as_path()),
+        LambdaMode::Indy,
     )
     .expect("compile with -java-parameters");
 
@@ -643,7 +651,14 @@ fn method_parameters_remain_opt_in() {
 
 /// Byte-compare `expected_classes` compiled by both compilers under `-java-parameters`.
 fn assert_byte_parity(source_name: &str, source: &str, expected_classes: &[&str]) {
-    assert_byte_parity_with(source_name, source, expected_classes, &[], &[]);
+    assert_byte_parity_with(
+        source_name,
+        source,
+        expected_classes,
+        &[],
+        &[],
+        LambdaMode::Indy,
+    );
 }
 
 /// [`assert_byte_parity`] with `libraries` beside the stdlib on both compilers' classpaths and
@@ -654,10 +669,14 @@ fn assert_byte_parity_with(
     expected_classes: &[&str],
     libraries: &[std::path::PathBuf],
     kotlinc_extra: &[String],
+    lambda_mode: LambdaMode,
 ) {
     let jdk = common::jdk_modules();
     let stdlib = common::stdlib_jar();
     let mut reference_extra = kotlinc_extra.to_vec();
+    if lambda_mode == LambdaMode::Class {
+        reference_extra.push("-Xlambdas=class".to_string());
+    }
     if !libraries.is_empty() {
         reference_extra.push("-classpath".to_string());
         reference_extra.push(
@@ -674,8 +693,14 @@ fn assert_byte_parity_with(
         .cloned()
         .chain([stdlib, jdk.clone()])
         .collect::<Vec<_>>();
-    let classes = compile_java_parameters(source_name, source, &classpath, Some(jdk.as_path()))
-        .expect("compile with -java-parameters");
+    let classes = compile_java_parameters(
+        source_name,
+        source,
+        &classpath,
+        Some(jdk.as_path()),
+        lambda_mode,
+    )
+    .expect("compile with -java-parameters");
     let mismatches: Vec<&str> = expected_classes
         .iter()
         .copied()
@@ -718,6 +743,40 @@ fn java_parameters_skips_a_serializable_classs_synthetic_write_self() {
         &["demo/Domain"],
         &[core],
         &[format!("-Xplugin={}", plugin.display())],
+        LambdaMode::Indy,
+    );
+}
+
+#[test]
+fn java_parameters_names_ignored_lambda_inputs() {
+    assert_byte_parity(
+        "IgnoredParameter",
+        r#"import java.util.function.BiFunction
+
+fun conversion(): BiFunction<String, String, String> =
+    BiFunction { _: String, command: String -> command }
+
+fun ordinary(): (String, String) -> String =
+    { _: String, command: String -> command }
+"#,
+        &["IgnoredParameterKt"],
+    );
+}
+
+#[test]
+fn java_parameters_names_ignored_class_lambda_inputs() {
+    assert_byte_parity_with(
+        "IgnoredClassParameter",
+        r#"fun ordinary(): (String, String) -> String =
+    { _: String, command: String -> command }
+"#,
+        &[
+            "IgnoredClassParameterKt",
+            "IgnoredClassParameterKt$ordinary$1",
+        ],
+        &[],
+        &[],
+        LambdaMode::Class,
     );
 }
 
@@ -806,5 +865,14 @@ fn java_parameters_names_a_companion_property_bridge_parameter() {
          interface I { companion object { @JvmStatic var b: String = \"\"; @JvmStatic fun f(x: Int) = x } }\n\
          class C { companion object { @JvmStatic var b: String = \"\"; @JvmStatic fun f(x: Int) = x } }\n",
         &["demo/I", "demo/C"],
+    );
+}
+
+#[test]
+fn java_parameters_skips_a_reified_inline_declaration() {
+    assert_byte_parity(
+        "ReifiedParameter",
+        "private inline fun <reified T> keep(value: T): T = value\n",
+        &["ReifiedParameterKt"],
     );
 }

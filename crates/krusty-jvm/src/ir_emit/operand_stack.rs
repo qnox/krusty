@@ -422,6 +422,17 @@ impl Emitter<'_> {
                 // operand has its slot. Only an operand that is not an erased scalar result bound
                 // for a reference slot takes the ordinary materialization.
                 let slot = slots[operand_index];
+                // A reference slot takes an array element or a call that already returned its
+                // wrapper. Unboxing that value and boxing a new one is not what kotlinc emits,
+                // and the producer is not a proof the value is non-null.
+                if !ir_ty_to_jvm(&slot).is_jvm_scalar() {
+                    if let Some(wrapper) = self.emit_retained_array_element(o, code) {
+                        return wrapper;
+                    }
+                    if let Some(wrapper) = self.emit_retained_wrapper(o, code) {
+                        return wrapper;
+                    }
+                }
                 match self.emit_erased_scalar_box(o, slot, code) {
                     Some(erased) => erased,
                     None => self.emit_consumed_operand(o, code),
@@ -435,6 +446,13 @@ impl Emitter<'_> {
                 None => match *self.ir.expr(o) {
                     IrExpr::RefGet { holder, elem } if ir_ty_to_jvm(&elem).is_reference() => {
                         self.emit_shared_cell_read(holder, elem, false, code)
+                    }
+                    // A wide function's `invoke` result is compared as the wrapper it returned.
+                    IrExpr::InvokeFunction { .. } if self.wide_function_invocation_result(o) => {
+                        self.erased_results.insert(o);
+                        self.emit_value(o, code);
+                        self.erased_results.remove(&o);
+                        Ty::obj("java/lang/Object")
                     }
                     _ => self.emit_consumed_operand(o, code),
                 },

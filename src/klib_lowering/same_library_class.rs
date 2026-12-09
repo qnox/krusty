@@ -162,6 +162,8 @@ pub(super) struct PreparedMember<'a> {
     pub(super) visibility: Visibility,
     /// The function's own type parameters and their declared bounds, which a call binds.
     pub(super) formals: Vec<(crate::types::TyParamName, Vec<Ty>)>,
+    /// The runtime symbol the library binds this member to, when it declares one.
+    pub(super) runtime_binding: Option<crate::ir::RuntimeBinding>,
 }
 
 /// An overridden member, joined by its checked dependency identity.
@@ -622,16 +624,31 @@ impl crate::assignable::TypeOracle for MaterializedClassModel<'_> {
     }
 }
 
-/// Constructor bounds use serialized local class headers before any instance of the argument
-/// class is needed. A private argument's place in the producer's hierarchy does not depend on
-/// the order in which the consumer links executable bodies.
-pub(super) struct ConstructorClassModel<'a> {
+/// The class model `materialized`, with the hierarchy of each class `module` keeps private read
+/// from its serialized header. A private class's place in the producer's hierarchy does not
+/// depend on the order in which the consumer links executable bodies: a constructor bound, or a
+/// lambda's value of a private class an inline function constructs, is checked before any
+/// instance of the class is needed.
+pub(super) struct DeclaredClassModel<'a> {
     pub(super) bodies: &'a KlibDeclarationBodies,
     pub(super) module: &'a str,
     pub(super) materialized: MaterializedClassModel<'a>,
 }
 
-impl ConstructorClassModel<'_> {
+impl DeclaredClassModel<'_> {
+    /// Whether `sub` is a subtype of `sup`, as [`MaterializedClassModel::is_subtype`] decides it,
+    /// with the header of a private class `sub` names as evidence of its hierarchy.
+    pub(super) fn is_subtype(&self, parameters: &KlibTypeParameters, sub: Ty, sup: Ty) -> bool {
+        let declared = matches!(
+            sub.non_null().kind(),
+            TyKind::Obj(name, _) if self.local_header(name).is_some()
+        );
+        if !declared {
+            return self.materialized.is_subtype(parameters, sub, sup);
+        }
+        super::type_evidence::ordinary_subtype(Some(self), parameters, sub, sup)
+    }
+
     fn local_header(&self, name: TypeName) -> Option<(&KlibIrArena, &KlibIrClass)> {
         self.bodies
             .module_local_classes(self.module)
@@ -651,7 +668,7 @@ impl ConstructorClassModel<'_> {
     }
 }
 
-impl crate::assignable::TypeOracle for ConstructorClassModel<'_> {
+impl crate::assignable::TypeOracle for DeclaredClassModel<'_> {
     fn direct_supertypes(&self, ty: Ty) -> Vec<Ty> {
         let TyKind::Obj(name, arguments) = ty.kind() else {
             return self.materialized.direct_supertypes(ty);
@@ -1058,6 +1075,7 @@ fn prepare_abstract_member<'a>(
         overrides,
         installed_overrides,
         visibility: declaration_visibility(function.base.flags),
+        runtime_binding: None,
     })
 }
 
@@ -1676,12 +1694,22 @@ fn prepare_member<'a>(
     function: &'a KlibIrFunction,
     scope: &MemberScope<'_>,
 ) -> Result<PreparedMember<'a>, KlibBodyDeclineReason> {
-    let statements = match &function.body {
-        Some(KlibIrBody::Block(statements)) => statements.as_slice(),
+    let (statements, runtime_binding) = match &function.body {
+        Some(KlibIrBody::Block(statements)) => (
+            statements.as_slice(),
+            crate::klib_libraries::runtime_export_symbol(arena, function)
+                .map(|symbol| crate::ir::RuntimeBinding::Export(symbol.to_owned())),
+        ),
         Some(KlibIrBody::Synthetic(_)) => {
             return Err(unsupported("a synthetic member of a non-public class"))
         }
-        None => return Err(unsupported("a member of a non-public class without a body")),
+        None => match crate::klib_libraries::runtime_entry_symbol(arena, function) {
+            Some(symbol) => (
+                &[][..],
+                Some(crate::ir::RuntimeBinding::Entry(symbol.to_owned())),
+            ),
+            None => return Err(unsupported("a member of a non-public class without a body")),
+        },
     };
     let header = local_member_header(function, arena, scope.types, scope.self_type, scope.resolve)?;
     let MemberOverrides {
@@ -1697,6 +1725,7 @@ fn prepare_member<'a>(
         overrides,
         installed_overrides,
         visibility: declaration_visibility(function.base.flags),
+        runtime_binding,
     })
 }
 

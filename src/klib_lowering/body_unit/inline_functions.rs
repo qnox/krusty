@@ -89,6 +89,25 @@ impl<'s> super::Linker<'_, 's> {
     }
 }
 
+impl super::super::body_lowering::termination::InlineCompletion for super::Linker<'_, '_> {
+    /// Whether `callee` is an inline function the unit expands whose serialized body never
+    /// reaches its end, so that no expansion of it does.
+    fn inline_never_completes(&self, callee: &crate::metadata::klib_ir::KlibIrSymbol) -> bool {
+        let crate::metadata::klib_ir::KlibIrSignature::Public(signature) = &callee.signature else {
+            return false;
+        };
+        let Ok(identity) = self.callee_identity(signature) else {
+            return false;
+        };
+        let Some((arena, function)) = self.sources.bodies.function(&identity) else {
+            return false;
+        };
+        !function.constructor
+            && declares_inline(function)
+            && super::super::body_lowering::termination::never_completes(arena, function, self)
+    }
+}
+
 /// A function the unit lowered from its serialized body, with the selected declaration it was
 /// lowered for, that is declared as an inline callee when it is inline.
 pub(super) struct Candidate<'a, 's> {
@@ -124,6 +143,19 @@ impl<'a, 's> Candidate<'a, 's> {
         is_interface: &mut dyn FnMut(TypeName) -> Result<bool, KlibBodyDeclineReason>,
     ) -> Result<(), KlibBodyDeclineReason> {
         let root = root.is_some_and(|root| root.identity() == identity);
+        // A reified type parameter has no value outside an expansion: the header admits it only
+        // for a body every call expands.
+        if root
+            && self
+                .function
+                .type_parameters
+                .iter()
+                .any(|parameter| parameter.is_reified())
+        {
+            return Err(KlibBodyDeclineReason::UnsupportedDeclaration(
+                "reified type parameters",
+            ));
+        }
         if root || !declares_inline(self.function) {
             return Ok(());
         }
@@ -163,8 +195,9 @@ pub(super) fn declare(
     };
     let modes = expansion_modes(header.params(), receiver, &modifiers)?;
     let info = ir
-        .fn_params
-        .get_mut(&function)
+        .facts_mut(function)
+        .params
+        .as_mut()
         .expect("a declared function publishes its parameters");
     info.inline_modifiers = modifiers_with_receiver(&modifiers, receiver);
     info.expansion_modes = modes;

@@ -65,6 +65,7 @@ use tail_boxing::{box_nullable_vc_tail, box_ref_tail, box_tail, restore_boxed_su
 mod value_members;
 mod when_merges;
 use crate::operation_relocation::clone_below_representation_wrapper;
+pub(super) use adapter_realization::box_callee;
 use body_scopes::{append_inline_body_scopes, collect_reachable, collect_reachable_scoped};
 use boxing_rewrites::{box_wrap, box_wrap_nullable, to_string_wrap};
 use call_results::CallTypes;
@@ -87,7 +88,7 @@ use operand_nullness::operand_null_only;
 pub(crate) use realization_facts::RealizationFacts;
 pub(crate) use representation::{
     boxed_value_class_carrier, boxed_value_class_underlying, instance_representation,
-    is_boxed_value_class, type_operation_internal_name,
+    is_boxed_value_class, provider_default_stub_value_class_box, type_operation_internal_name,
 };
 use representation::{boxed_vc, erase, is_ref, nullable_is_boxed};
 use result_tail_boxing::box_vc_tail;
@@ -683,8 +684,8 @@ pub(crate) fn lower_value_classes(
     // annotation markers and override bridges that name their own target method.
     let mut mangle_map: HashMap<(TypeName, String, usize), String> = HashMap::default();
     let property_annotation_markers = ir.jvm_property_annotation_markers().collect::<HashSet<_>>();
-    // `(fid, param idx, boxed value-class Ty)` for DEFAULTED nullable-underlying value-class params —
-    // the base method unboxes them (below), but its `$default` stub + call site keep them boxed.
+    // A real method uses the carrier of a nullable-underlying value class or a scalar value-class
+    // bound. Its `$default` stub takes the box for defaulted parameters.
     let mut default_boxed: Vec<(u32, usize, Ty)> = Vec::new();
     // `(fid, declared name, params, ret)`, moved into `ir.vc_declared_sigs` after the loop below.
     let mut declared_sigs: Vec<(u32, String, Vec<Ty>, Ty)> = Vec::new();
@@ -824,10 +825,7 @@ pub(crate) fn lower_value_classes(
         });
         let receivers = usize::from(f.is_static && f.dispatch_receiver.is_some())
             + usize::from(ir.extension_receiver_fns.contains(&(fid as u32)));
-        let defaults = ir
-            .fn_params
-            .get(&(fid as u32))
-            .and_then(|p| p.defaults.as_ref());
+        let defaults = ir.function_facts.param_defaults(fid as u32);
         for (idx, p) in f.params.iter_mut().enumerate() {
             // A lifted lambda's OWN value-class parameter arrives BOXED through the `FunctionN`
             // generic invoke slot, so it must KEEP the boxed `LX;` in the impl signature — erased
@@ -866,8 +864,17 @@ pub(crate) fn lower_value_classes(
                 let defaulted = idx
                     .checked_sub(receivers)
                     .and_then(|i| defaults?.get(i)?.as_ref());
-                if defaulted.is_some() && vc_underlying_nullable(p, &under) {
-                    default_boxed.push((fid as u32, idx, *p));
+                if defaulted.is_some() {
+                    let boxed = default_calls::source_parameter_box(
+                        &under,
+                        *p,
+                        idx - usize::from(f.is_static && f.dispatch_receiver.is_some()),
+                        ir.signatures.get(&(fid as u32)),
+                        ir.member_semantic_sigs.get(&(fid as u32)),
+                    );
+                    if let Some(boxed) = boxed {
+                        default_boxed.push((fid as u32, idx, boxed));
+                    }
                 }
                 *p = erase(p, &under);
             }
@@ -1698,25 +1705,25 @@ pub(crate) fn lower_value_classes(
             if let Callee::Virtual { owner, name, .. } = &**call_callee {
                 if name == "equals" {
                     krusty::trace_compiler!(
-                    "value_classes",
-                    "equals candidate {id} owner={owner} known={} receiver={receiver} repr={} unboxed={:?} semantic={:?} physical={:?} args={:?}",
-                    callable_under.contains_key(owner),
-                    match repr_ctx.repr(*receiver) {
-                        Repr::NotVc => "plain",
-                        Repr::Unboxed(_) => "unboxed",
-                        Repr::Boxed(_) => "boxed",
-                    },
-                    repr_ctx.unboxed_value_class(*receiver, &callable_under),
-                    repr_ctx.types.get(receiver),
-                    repr_ctx.physical.physical(*receiver),
-                    args.iter()
-                        .map(|argument| (
-                            *argument,
-                            repr_ctx.types.get(argument),
-                            repr_ctx.physical.physical(*argument)
-                        ))
-                        .collect::<Vec<_>>()
-                );
+                        "value_classes",
+                        "equals candidate {id} owner={owner} known={} receiver={receiver} repr={} unboxed={:?} semantic={:?} physical={:?} args={:?}",
+                        callable_under.contains_key(owner),
+                        match repr_ctx.repr(*receiver) {
+                            Repr::NotVc => "plain",
+                            Repr::Unboxed(_) => "unboxed",
+                            Repr::Boxed(_) => "boxed",
+                        },
+                        repr_ctx.unboxed_value_class(*receiver, &callable_under),
+                        repr_ctx.types.get(receiver),
+                        repr_ctx.physical.physical(*receiver),
+                        args.iter()
+                            .map(|argument| (
+                                *argument,
+                                repr_ctx.types.get(argument),
+                                repr_ctx.physical.physical(*argument)
+                            ))
+                            .collect::<Vec<_>>()
+                    );
                 }
             }
         }
@@ -2325,35 +2332,18 @@ pub(crate) fn lower_value_classes(
                 } else {
                     receiver
                 };
-                let uses_default_stub = args.iter().any(Option::is_none);
-                let extension_prefix = usize::from(extension_receiver);
-                let logical_parameter_count = args.len().saturating_sub(extension_prefix);
-                let mask_count = logical_parameter_count.div_ceil(32).max(1);
-                let mut masks = vec![0i32; mask_count];
-                let mut call_args = Vec::with_capacity(
-                    1 + args.len() + usize::from(uses_default_stub) * (mask_count + 1),
+                let (mut call_args, masks) = default_calls::impl_arguments(
+                    ir,
+                    receiver,
+                    args,
+                    &parameters,
+                    &default_boxed_parameters,
+                    extension_receiver,
                 );
-                call_args.push(receiver);
-                for (argument, parameter) in args.into_iter().zip(parameters.iter().skip(1)) {
-                    match argument {
-                        Some(argument) => call_args.push(argument),
-                        None => {
-                            let physical_index = call_args.len();
-                            let placeholder_ty = default_boxed_parameters
-                                .iter()
-                                .find_map(|(index, ty)| (*index == physical_index).then_some(*ty))
-                                .unwrap_or(*parameter);
-                            call_args.push(ir.add_expr(IrExpr::Const(
-                                krusty::ir::IrConst::zero_for_value_type(placeholder_ty),
-                            )));
-                            let source_parameter = physical_index - 1;
-                            if let Some(logical) = source_parameter.checked_sub(extension_prefix) {
-                                masks[logical / 32] |= (1u32 << (logical % 32)) as i32;
-                            }
-                        }
-                    }
-                }
-                if !uses_default_stub {
+                let uses_default_stub = !masks.is_empty();
+                if uses_default_stub {
+                    impl_call_parameters::box_stub_slots(ir, id, &default_boxed_parameters);
+                } else {
                     ir.record_realized_member_target(id, function, module_target);
                 }
                 // The `-impl` of an override whose primitive result is boxed returns the wrapper.
@@ -2374,6 +2364,7 @@ pub(crate) fn lower_value_classes(
                 }
                 let descriptor = if uses_default_stub {
                     name.push_str("$default");
+                    let mask_count = masks.len();
                     for mask in masks {
                         call_args.push(ir.add_expr(IrExpr::Const(krusty::ir::IrConst::Int(mask))));
                     }

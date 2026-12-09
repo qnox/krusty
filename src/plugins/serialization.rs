@@ -1326,7 +1326,7 @@ impl IrPlugin for SerializationPlugin {
             if class.is_object {
                 // A plugin-generated member has no source position: kotlinc appends it after the
                 // object's own declarations, in the class file and in `@Metadata` alike.
-                ir.fn_source_order.remove(&accessor);
+                ir.facts_mut(accessor).source_order.take();
                 continue;
             }
             if cached_serializer::is_polymorphic_base(class) {

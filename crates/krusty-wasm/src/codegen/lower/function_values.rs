@@ -166,7 +166,8 @@ impl Body<'_> {
             FunctionEquality::Identity => self.runtime.identity.hash_code,
             FunctionEquality::Declaration { .. } => self.runtime.callable_references.hash_code,
         };
-        let to_string = match function_value_names::named_shape(self.ir.expr(site), instance) {
+        let named_shape = function_value_names::named_shape(self.ir.expr(site), instance);
+        let to_string = match named_shape {
             Some(shape) => {
                 let codes: Vec<String> = params[..captures.len()]
                     .iter()
@@ -334,21 +335,34 @@ impl Body<'_> {
         }
         let body = self.emitted_function(function)?;
         let shape = self.runtime.function_shape(self.module, own.len());
-        let mut entry = Code::default();
-        let mut locals = Vec::new();
-        for field in 0..layout.carriers.len() as u32 {
-            entry
-                .local_get(0)
-                .ref_cast(false, HeapType::Concrete(layout.structure))
-                .struct_get(layout.structure, field + layout.first);
-        }
-        for (index, &param) in own.iter().enumerate() {
-            entry.local_get(index as u32 + 1);
-            self.unpack_argument(&mut entry, param)?;
-        }
-        entry.call(body);
-        let scratch = own.len() as u32 + 1;
-        self.pack_result(&mut entry, &mut locals, scratch, ret)?;
+        let parameters = own.len() as u32 + 1;
+        let (result, mut entry, mut locals) = self.synthetic_code(parameters, |entry| {
+            for field in 0..layout.carriers.len() as u32 {
+                entry
+                    .code
+                    .local_get(0)
+                    .ref_cast(false, HeapType::Concrete(layout.structure))
+                    .struct_get(layout.structure, field + layout.first);
+            }
+            for (index, &param) in own.iter().enumerate() {
+                let slot = index as u32 + 1;
+                let tested = entry
+                    .ir
+                    .function_bridge_parameters(function)
+                    .get(layout.carriers.len() + index)
+                    .copied()
+                    .flatten();
+                if let Some(tested) = tested {
+                    entry.check_function_argument(slot, tested)?;
+                }
+                entry.code.local_get(slot);
+                unpack_argument(entry.module, entry.runtime, &mut entry.code, param)?;
+            }
+            entry.code.call(body);
+            Ok::<_, Unsupported>(())
+        });
+        result?;
+        self.pack_result(&mut entry, &mut locals, parameters, ret)?;
         let invoke = self.module.declare();
         self.module.define(
             invoke,
@@ -411,6 +425,22 @@ impl Body<'_> {
             },
             None,
         )?;
+        // The reference's reflective classifiers were recorded on the node. Map each identity,
+        // and the classifiers above it, onto this object's interface set.
+        for identity in reference
+            .reflective_classifiers
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .copied()
+        {
+            for classifier in classifier_and_supertypes(self.classifiers, identity) {
+                self.runtime
+                    .objects
+                    .interfaces
+                    .instance_of(class, classifier);
+            }
+        }
         // A reference answers `KCallable.name` with its declaration's name, whatever type the
         // program reads it through. One that cannot say its name gets no `name` member.
         if let Some(name) = krusty::backend::reference_names::callable_reference_name(
@@ -667,6 +697,27 @@ impl Body<'_> {
                 LambdaEntry::Body(_) => {
                     return Err("a functional interface member whose body is no function".into())
                 }
+                LambdaEntry::ModuleAccessor { property, setter } => {
+                    let key = if setter {
+                        PlanKey::Setter(property)
+                    } else {
+                        PlanKey::Getter(property)
+                    };
+                    let (operands, value) = self
+                        .numbers
+                        .property_carriers(key)
+                        .ok_or("an interface property default of another file with no carriers")?;
+                    let (params, result) = super::super::interface_members::operand_accessor_types(
+                        operands.iter().copied(),
+                        value,
+                        setter,
+                    );
+                    let body = self
+                        .calls
+                        .module_accessor(property, setter)
+                        .ok_or("an interface property default with no emitted body")?;
+                    (self.sam_numbered_member(number, params, result)?, body)
+                }
                 LambdaEntry::ModuleFunction(callable) => {
                     let (params, result) = self
                         .numbers
@@ -774,12 +825,12 @@ impl Body<'_> {
         match (source, target) {
             (left, right) if left == right => Ok(()),
             (Some(ValType::Ref { .. }), Some(ValType::Ref { .. })) => {
-                self.unpack_argument(code, to)
+                unpack_argument(self.module, self.runtime, code, to)
             }
             (_, Some(ValType::Ref { .. })) | (None, None) => {
                 self.pack_result(code, locals, first, from)
             }
-            (Some(ValType::Ref { .. }), _) => self.unpack_argument(code, to),
+            (Some(ValType::Ref { .. }), _) => unpack_argument(self.module, self.runtime, code, to),
             _ => {
                 Err("an ancestor member whose carriers differ from its default's by scalars".into())
             }
@@ -820,7 +871,7 @@ impl Body<'_> {
         if carrier(result)?.is_none() {
             code.drop_();
         } else {
-            self.unpack_argument(&mut code, result)?;
+            unpack_argument(self.module, self.runtime, &mut code, result)?;
         }
         let ty = self.runtime.objects.interfaces.ty(member);
         let thunk = self.module.declare();
@@ -975,34 +1026,57 @@ impl Body<'_> {
         }
     }
 
-    /// Convert the reference on top of `code`'s stack to the parameter carrier of `ty`. A
-    /// `Nothing` parameter, such as a lambda's for `Function1<*, *>`, stays a reference.
-    fn unpack_argument(&mut self, code: &mut Code, ty: Ty) -> Result<(), Unsupported> {
-        // A `Unit` operand is the `Unit` instance, the reference its parameter's slot holds.
-        match parameter_carrier_of(ty)? {
-            REFERENCE => Ok(()),
-            ValType::Ref { heap, .. } => {
-                code.ref_cast(true, heap);
-                Ok(())
-            }
-            value => {
-                let form = self
-                    .runtime
-                    .box_form(self.module, ty, value)?
-                    .ok_or_else(|| format!("a function value taking a `{}` value", describe(ty)))?;
-                form.emit_unbox(code);
-                Ok(())
+    /// Reject mismatched erased inputs through Kotlin's exception tag before reading a
+    /// narrower carrier or handing the value to the typed function body.
+    fn check_function_argument(&mut self, slot: u32, ty: Ty) -> Result<(), Unsupported> {
+        let tested = ty.non_null();
+        let nullable = ty.is_nullable();
+        // A library value class with no nominal box layout supplies its carrier directly.
+        // Its logical classifier cannot be tested at this boundary.
+        if let Some(classifier) = tested.obj_internal() {
+            if self
+                .classifiers
+                .classifier(classifier)
+                .is_some_and(|fact| fact.value_underlying.is_some())
+                && !crate::boxes::is_boxed_scalar(tested)
+                && self.class_structure(tested)?.is_none()
+                && self
+                    .calls
+                    .instance(&krusty::backend::instance_links::InstanceEntry::TypeTest(
+                        classifier,
+                    ))
+                    .is_none()
+            {
+                return Ok(());
             }
         }
+        self.code.local_get(slot);
+        match tested {
+            Ty::Nothing if !nullable => {
+                self.code.drop_().i32_const(0);
+            }
+            Ty::Nothing | Ty::Null => {
+                self.code.ref_is_null();
+            }
+            scalar if crate::boxes::is_boxed_scalar(scalar) => {
+                let form = self
+                    .boxed_form(scalar)?
+                    .ok_or("a function parameter without its box")?;
+                self.code
+                    .ref_test(nullable, HeapType::Concrete(form.structure));
+            }
+            _ => self.reference_type_test(tested, nullable)?,
+        }
+        self.throw_class_cast_unless()
     }
 
     /// Convert the `ty` value on top of `code`'s stack to a reference, `Unit` to `kotlin.Unit`,
-    /// through locals from `first` on, which this records in `locals`.
+    /// through scratch locals following the parameters, recorded together in `locals`.
     fn pack_result(
         &mut self,
         code: &mut Code,
         locals: &mut Vec<ValType>,
-        first: u32,
+        parameters: u32,
         ty: Ty,
     ) -> Result<(), Unsupported> {
         match carrier(ty)? {
@@ -1020,7 +1094,7 @@ impl Body<'_> {
                     })?;
                 let scratch = form.needs_scratch().then(|| {
                     locals.push(value);
-                    first + locals.len() as u32 - 1
+                    parameters + locals.len() as u32 - 1
                 });
                 form.emit_box(code, scratch);
             }
@@ -1048,4 +1122,27 @@ fn classifier_and_supertypes(
         }
     }
     found
+}
+
+/// Read the physical carrier of an already checked argument or result.
+fn unpack_argument(
+    module: &mut Module,
+    runtime: &mut Runtime,
+    code: &mut Code,
+    ty: Ty,
+) -> Result<(), Unsupported> {
+    match parameter_carrier_of(ty)? {
+        REFERENCE => Ok(()),
+        ValType::Ref { heap, .. } => {
+            code.ref_cast(true, heap);
+            Ok(())
+        }
+        value => {
+            let form = runtime
+                .box_form(module, ty, value)?
+                .ok_or_else(|| format!("a function value taking a `{}` value", describe(ty)))?;
+            form.emit_unbox(code);
+            Ok(())
+        }
+    }
 }

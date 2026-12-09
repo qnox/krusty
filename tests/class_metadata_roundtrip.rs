@@ -49,6 +49,7 @@ fn class_info_within(
         meta: decode_metadata_within(&raw, internal, enclosing)
             .expect("round-trip metadata decodes"),
         signature: None,
+        class_type_nullability: None,
         retention: None,
         annotations: Vec::new(),
         kotlin_targets: Vec::new(),
@@ -164,6 +165,7 @@ fn secondary_constructor_default_flags_round_trip() {
         params: &parameters,
         param_spellings: &[],
         param_defaults: &defaults,
+        parameter_annotations: &[],
         vararg_index: None,
         flags: krusty::metadata::class_builder::SECONDARY_CTOR_FLAGS,
         annotations: &krusty::metadata::NO_ANNOTATIONS,

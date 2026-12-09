@@ -12,12 +12,14 @@ use crate::fir::DeclarationKind;
 /// deprecated declaration reports its level and message.
 pub(crate) fn publish_checked_declaration_annotations(
     files: &[File],
+    target: crate::compilation_target::CompilationTarget,
     index: &mut crate::fir::ResolvedModuleIndex,
     table: &mut SymbolTable,
     diags: &mut DiagSink,
 ) {
     let mut constructor_properties = Vec::new();
     let mut application_retentions = Vec::new();
+    let mut annotation_uses = Vec::new();
     // The header default is published once, here, before a declared `@Retention` replaces it.
     // This pass runs for every header that finalized, including when signature finalization
     // returned early.
@@ -57,7 +59,7 @@ pub(crate) fn publish_checked_declaration_annotations(
         }
         diags.set_file(file_index as u32);
         let no_bodies = crate::fx_hash::HashSet::default();
-        let info = check_file_at_impl_mode_with_index(IndexedFileCheck {
+        let mut info = check_file_at_impl_mode_with_index(IndexedFileCheck {
             file,
             file_index: file_index as u32,
             source_files: Some(files),
@@ -73,6 +75,10 @@ pub(crate) fn publish_checked_declaration_annotations(
             fragment: SourceFragmentMode::DeclarationAnnotations,
             streamed_cache: None,
         });
+        let uses = std::mem::take(&mut info.applied_annotations.deprecation_uses);
+        if !uses.is_empty() {
+            annotation_uses.push((file_index as u32, uses));
+        }
         for (classifier, retention) in info.applied_annotations.retention_facts() {
             application_retentions.push(if index.classifier_declaration(classifier).is_some() {
                 CheckedRetentionEvidence::Source(classifier)
@@ -227,6 +233,25 @@ pub(crate) fn publish_checked_declaration_annotations(
     }
     for property in constructor_properties {
         property.publish(index);
+    }
+    for class in table.classes.values() {
+        if let Some(declaration) = class.stable_declaration {
+            index.publish_declaration_applied_annotations(
+                declaration,
+                class.applied_annotations.iter().cloned(),
+            );
+        }
+    }
+    super::lexical_policies::publish_file_annotations(files, table, target, index, diags);
+    for (file_index, uses) in annotation_uses {
+        super::annotation_applications::emit_annotation_deprecations(
+            &files[file_index as usize],
+            file_index,
+            uses,
+            index,
+            table,
+            diags,
+        );
     }
 }
 
@@ -1381,6 +1406,9 @@ impl Checker<'_> {
                     // identity authoritative and avoids reinterpreting an intrinsic by syntax.
                     if let Some(value) = self.folded_library_constant(e, expected) {
                         return Some(value);
+                    }
+                    if !self.constructs_nested_annotation(e) {
+                        return None;
                     }
                     let owner = self.expr_types[e.0 as usize];
                     let internal = owner.kotlin_class_internal()?;

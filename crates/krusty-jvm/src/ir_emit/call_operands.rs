@@ -479,13 +479,14 @@ impl Emitter<'_> {
                 // A dispatch receiver is materialized at the class the call names only out of an
                 // erased `Object`: kotlinc names the receiver's own class, so it never widens one,
                 // and an `invokespecial` must see the current class, not the interface it calls. A
-                // generated property-reference value is the exception: kotlinc's StackValue
-                // boundary coerces its concrete carrier to the selected KProperty interface before
-                // `invokeinterface`. The IR class identity supplies that fact; the member spelling
+                // generated callable-reference value is the exception: kotlinc's StackValue
+                // boundary coerces its concrete carrier to the selected reflection interface
+                // before `invokeinterface`. The IR class identity supplies that fact; the spelling
                 // does not. A generic call's result still in its declaration's erased bound
                 // (`T : Throwable` read as `Throwable`) is not the receiver's own class yet:
                 // kotlinc coerces it to the substituted type the call names.
-                let property_reference = this.property_ref_class_and_captures(operand).is_some();
+                let callable_reference = this.property_ref_class_and_captures(operand).is_some()
+                    || this.function_ref_class_and_captures(operand).is_some();
                 let annotation_implementation =
                     this.annotation_implementation_interface(source).is_some();
                 let erased_bound = matches!(
@@ -497,7 +498,7 @@ impl Emitter<'_> {
                 let bound_view = this
                     .bound_receiver_slot(operand, krusty::types::type_name(owner))
                     .is_some();
-                let target = if !property_reference
+                let target = if !callable_reference
                     && !annotation_implementation
                     && !erased_bound
                     && !bound_view

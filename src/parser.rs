@@ -47,6 +47,7 @@ mod scripts;
 mod statements;
 mod superclass_references;
 mod syntax_features;
+mod type_aliases;
 mod type_annotations;
 mod type_parameters;
 mod value_parameters;
@@ -1445,10 +1446,7 @@ impl<'a> Parser<'a> {
     /// `class`-body/`object`-body/`enum`-body grammar doesn't support nested types, so the caller
     /// discards the result; a *reference* to the (dropped) nested type then fails to resolve and the
     /// file is cleanly skipped, never miscompiled.
-    /// Whether the statement at the cursor begins a local TYPE declaration: a `class` keyword, an
-    /// `interface Name`, or a soft-keyword class form (`data`/`enum`/`sealed`/`annotation`/`value` +
-    /// `class`, possibly through modifiers like `open`/`abstract`/`inner`/`private`). Lookahead only —
-    /// doesn't consume. Excludes `object` (a bare `object` may be an anonymous-object expression).
+    /// Look ahead through annotations and modifiers for a named local classifier declaration.
     fn looks_like_local_type_decl(&self) -> bool {
         let mut j = self.i;
         loop {
@@ -1458,16 +1456,18 @@ impl<'a> Parser<'a> {
             if tk.kind == TokenKind::KwClass {
                 return true;
             }
+            if tk.kind == TokenKind::At {
+                let Some(end) = self.annotation_end_at(j) else {
+                    return false;
+                };
+                j = end;
+                continue;
+            }
             if tk.kind != TokenKind::Ident {
                 return false;
             }
-            // `interface Name` — a named local interface (the next token is the name).
-            if self.token_keyword_text(*tk, "interface") {
-                return matches!(self.t.get(j + 1), Some(n) if n.kind == TokenKind::Ident);
-            }
-            // `object Name` — a named local object DECLARATION. A bare `object :`/`object {` is an
-            // anonymous-object EXPRESSION (no name), which stays on the expression path.
-            if self.token_keyword_text(*tk, "object") {
+            // A bare `object :` or `object {` starts an expression.
+            if self.token_keyword_text(*tk, "interface") || self.token_keyword_text(*tk, "object") {
                 return matches!(self.t.get(j + 1), Some(n) if n.kind == TokenKind::Ident);
             }
             // A class-introducing soft keyword or a declaration modifier (`open`/`abstract`/`private`/
@@ -1511,38 +1511,6 @@ impl<'a> Parser<'a> {
                 self.parse_nested_type_decl()
             }
             _ => self.parse_class(),
-        }
-    }
-
-    /// Parse a type alias through its target. Each scope registers the declaration itself.
-    fn parse_type_alias_syntax(&mut self, visibility: Visibility) -> crate::ast::TypeAliasDecl {
-        let start = self.tok().span;
-        self.bump(); // `typealias`
-        let name = self.ident_or_error("typealias name");
-        let name_span = self.declaration_name_span;
-        let (type_params, type_param_bound_spans) = if self.at(TokenKind::Lt) {
-            let names = self.parse_type_params(start.lo).0;
-            (names, std::mem::take(&mut self.type_parameter_bound_spans))
-        } else {
-            (Vec::new(), Vec::new())
-        };
-        self.expect(TokenKind::Eq, "'='");
-        let target = self.parse_type();
-        let end = self.t[self.i.saturating_sub(1)].span;
-        let declaration_start = self
-            .file
-            .declaration_prefixes
-            .at(start.lo)
-            .map_or(start.lo, |prefix| prefix.declaration_start);
-        crate::ast::TypeAliasDecl {
-            name,
-            type_params,
-            type_param_bound_spans,
-            target,
-            span: Span::new(start.lo, end.hi),
-            name_span,
-            declaration_span: Span::new(declaration_start, end.hi),
-            visibility,
         }
     }
 
@@ -3456,12 +3424,7 @@ impl<'a> Parser<'a> {
             self.bump();
             // A qualified type name — a nested class `Outer.Inner` (registered as `Outer.Inner`) or a
             // package-qualified type (`kotlin.reflect.KClass`). Consume the dotted path.
-            while self.at(TokenKind::Dot)
-                && self
-                    .t
-                    .get(self.i + 1)
-                    .is_some_and(|t| t.kind == TokenKind::Ident)
-            {
+            while self.at_qualified_type_segment() {
                 self.bump(); // '.'
                 name.push('.');
                 name.push_str(self.text());
@@ -3478,12 +3441,7 @@ impl<'a> Parser<'a> {
             // final classifier's semantic application is ordered own arguments then captured
             // arguments, nearest owner first: `[C, B, A]`. Descriptors erase these, but resolution
             // must retain them so an inner classifier/property is specialized before FIR.
-            while self.at(TokenKind::Dot)
-                && self
-                    .t
-                    .get(self.i + 1)
-                    .is_some_and(|t| t.kind == TokenKind::Ident)
-            {
+            while self.at_qualified_type_segment() {
                 self.bump(); // '.'
                 name.push('.');
                 name.push_str(self.text());

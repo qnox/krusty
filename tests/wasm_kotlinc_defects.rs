@@ -7,7 +7,9 @@
 //! `InvokeCallTakesFirstOfAmbiguousExtensionProperties`,
 //! `KlibSuspendConversionProducesIdentityClosure`,
 //! `StringBuilderReversedRangeIsIllegalArgument`, `SuspendFunctionCastChecksSuspendInterface`,
-//! `NullCastToNonNullTypeIsClassCast`, `NullCastToNonNullTypeParameterIsUnchecked`, `NullReceiverIsNotChecked` (a call on a `null` receiver
+//! `NullCastToNonNullTypeIsClassCast`, `NullCastToNonNullTypeParameterIsUnchecked`,
+//! `NullablePrimitiveUnboxTraps` (unboxing a null `Array<Int?>` element traps),
+//! `NullReceiverIsNotChecked` (a call on a `null` receiver
 //! traps), classes initializing after their constructor arguments,
 //! `KlibBoundReferenceHashIncludesBoundValues`,
 //! the messages of an integer division or remainder by zero,
@@ -106,6 +108,12 @@ const DEFECTS: &[WasmDefect] = &[
         targets: BOTH,
     },
     WasmDefect {
+        stem: "wasmNullArrayElementUnbox",
+        source: include_str!("kotlinc_defects/nullArrayElementUnbox.kt"),
+        observed: Observed::Trap,
+        targets: BOTH,
+    },
+    WasmDefect {
         stem: "wasmLambdaRunInitializesItsFile",
         source: include_str!("kotlinc_defects/lambdaRunInitializesItsFile.kt"),
         observed: Observed::Answer("S;built;initialized;lambda;called;"),
@@ -114,7 +122,7 @@ const DEFECTS: &[WasmDefect] = &[
     WasmDefect {
         stem: "wasmSuspendConversionIdentity",
         source: include_str!("kotlinc_defects/suspendConversionIdentity.kt"),
-        observed: Observed::Answer("false/null/value"),
+        observed: Observed::Answer("false/null/false/value"),
         targets: BOTH,
     },
     WasmDefect {
@@ -190,6 +198,24 @@ fn wasi_throwable_names_follow_the_release() {
         },
         WasmTarget::Wasi,
     );
+}
+
+#[test]
+fn legacy_contextual_extension_receiver_runs_on_wasm() {
+    use krusty::kotlin_version::{environment_release, Quirk, ReferenceProfile};
+
+    let quirk = Quirk::ContextSensitiveResolutionAcceptsUnrelatedExtensionReceiver;
+    if ReferenceProfile::of_release(environment_release()).has(quirk) {
+        let defect = WasmDefect {
+            stem: "contextSensitiveCompanionExtensionReceiver",
+            source: include_str!("kotlinc_defects/contextSensitiveCompanionExtensionReceiver.kt"),
+            observed: Observed::Answer("OK"),
+            targets: BOTH,
+        };
+        for &target in defect.targets {
+            reproduces(&defect, target);
+        }
+    }
 }
 
 fn reproduces(defect: &WasmDefect, target: WasmTarget) {
@@ -354,6 +380,50 @@ fn assert_fixed_reference_hash(source: &str, stem: &str, expected: &str) {
             lane.run_artifacts(&work, stem, target.name(), &program, compiled),
             Outcome::Pass,
             "{} with the JVM-compatible reference hash",
+            target.name()
+        );
+    }
+    std::fs::remove_dir_all(work).unwrap();
+}
+
+#[test]
+fn a_null_array_element_unbox_throws_when_the_defect_is_fixed() {
+    use krusty::features::LangFeatures;
+    use krusty::kotlin_version::{Quirk, QuirkFixes};
+
+    let source = include_str!("kotlinc_defects/nullArrayElementUnbox.kt");
+    let stem = "wasmNullArrayElementUnboxFixed";
+    let named = format!(
+        "-Xfix-kotlinc-defects={}",
+        Quirk::NullablePrimitiveUnboxTraps.name()
+    );
+    let fixes = QuirkFixes::from_argument(&named).unwrap().unwrap();
+    let work = std::env::temp_dir().join(format!("{stem}-{}", std::process::id()));
+    std::fs::create_dir_all(&work).unwrap();
+    for target in [WasmTarget::Js, WasmTarget::Wasi] {
+        let lane = WasmLane { target };
+        assert!(
+            focused_wasm_lane_available(&lane, stem),
+            "{stem} requires its {} lane",
+            target.name()
+        );
+        let backend = lane.backend("").unwrap();
+        let features = LangFeatures::from_environment().with_fixes(fixes);
+        let inputs = [(stem.to_owned(), source.to_owned())];
+        let compiled = super::box_lane::compile_with_features(
+            &inputs,
+            source,
+            lane.test_target(),
+            &backend,
+            "box",
+            super::DECLINE_PREFIX,
+            &features,
+        )
+        .unwrap_or_else(|error| panic!("{stem} on {} did not compile: {error:?}", target.name()));
+        assert_eq!(
+            lane.run_artifacts(&work, stem, "fixed", source, compiled),
+            Outcome::Pass,
+            "{} fixed null array-element unbox",
             target.name()
         );
     }
@@ -604,4 +674,57 @@ fn equal_signatures_of_two_libraries_link_to_the_first_library() {
             std::fs::remove_dir_all(work).unwrap();
         }
     }
+}
+
+#[test]
+fn erased_scalar_result_reads_obey_the_null_cast_profile() {
+    use krusty::features::LangFeatures;
+    use krusty::kotlin_version::{Quirk, QuirkFixes};
+
+    let source = include_str!("kotlinc_defects/nullErasedPrimitiveResult.kt");
+    let default = WasmDefect {
+        stem: "wasmNullErasedPrimitiveResult",
+        source,
+        observed: Observed::Answer("CCE/CCE/CCE"),
+        targets: BOTH,
+    };
+    // The pinned JVM oracle for this outcome lives in kotlinc_defects_e2e.
+    let expected = "NPE/NPE/CCE";
+
+    let source = source.replacen("fun box()", "fun observed()", 1);
+    let stem = default.stem;
+    let quirk = Quirk::NullCastToNonNullTypeIsClassCast;
+    let switch = format!("-Xjvm-platform-behavior={}", quirk.name());
+    let fixes = QuirkFixes::from_argument(&switch).unwrap().unwrap();
+    let work = std::env::temp_dir().join(format!("{stem}-{}", std::process::id()));
+    std::fs::create_dir_all(&work).unwrap();
+
+    let program = format!(
+        "{source}\nfun box(): String {{ val seen = observed(); \
+         return if (seen == {expected:?}) \"OK\" else seen }}\n"
+    );
+    let inputs = [(stem.to_owned(), program.clone())];
+    let features = LangFeatures::from_environment().with_fixes(fixes);
+    for &target in default.targets {
+        reproduces(&default, target);
+        let lane = WasmLane { target };
+        let backend = lane.backend("").unwrap();
+        let compiled = super::box_lane::compile_with_features(
+            &inputs,
+            &program,
+            lane.test_target(),
+            &backend,
+            "box",
+            super::DECLINE_PREFIX,
+            &features,
+        )
+        .unwrap();
+        assert_eq!(
+            lane.run_artifacts(&work, stem, "jvm", &program, compiled),
+            Outcome::Pass,
+            "{} JVM-profile cast exceptions",
+            target.name()
+        );
+    }
+    std::fs::remove_dir_all(work).unwrap();
 }
