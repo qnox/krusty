@@ -5030,12 +5030,7 @@ impl<'a> Checker<'a> {
                     args,
                     arg_tys: &argument_types,
                 },
-                SelectedParameters {
-                    applied: &shape.params,
-                    declared: &shape.params,
-                    callback_declarations: None,
-                    call_site: site_params.as_deref(),
-                },
+                SelectedParameters::new(&shape.params, &shape.params, site_params.as_deref()),
                 &shape.call_sig,
                 None,
             ) {
@@ -6224,12 +6219,7 @@ impl<'a> Checker<'a> {
                 args,
                 arg_tys,
             },
-            SelectedParameters {
-                applied: &params,
-                declared: &params,
-                callback_declarations: None,
-                call_site: None,
-            },
+            SelectedParameters::new(&params, &params, None),
             &cs,
             None,
         ) {
@@ -6948,12 +6938,7 @@ impl<'a> Checker<'a> {
                         args,
                         arg_tys: &argument_types,
                     },
-                    SelectedParameters {
-                        applied: &shape.params,
-                        declared: &shape.params,
-                        callback_declarations: None,
-                        call_site: site_params.as_deref(),
-                    },
+                    SelectedParameters::new(&shape.params, &shape.params, site_params.as_deref()),
                     &shape.call_sig,
                     None,
                 ) {
@@ -7968,12 +7953,7 @@ impl<'a> Checker<'a> {
                                         args,
                                         arg_tys: &arg_tys,
                                     },
-                                    SelectedParameters {
-                                        applied: &m.params,
-                                        declared: &m.params,
-                                        callback_declarations: None,
-                                        call_site: None,
-                                    },
+                                    SelectedParameters::new(&m.params, &m.params, None),
                                     &m.call_sig,
                                     None,
                                 ) {
@@ -8049,12 +8029,7 @@ impl<'a> Checker<'a> {
                                     args,
                                     arg_tys: &arg_tys,
                                 },
-                                SelectedParameters {
-                                    applied: &member.params,
-                                    declared: &member.params,
-                                    callback_declarations: None,
-                                    call_site: None,
-                                },
+                                SelectedParameters::new(&member.params, &member.params, None),
                                 &member.call_sig,
                                 None,
                             ) {
@@ -8249,13 +8224,11 @@ impl<'a> Checker<'a> {
                                 args,
                                 arg_tys: &arg_tys,
                             },
-                            SelectedParameters {
-                                applied: &shape.params,
-                                declared: &shape
-                                    .declared_params(&selected.semantic_signature().params),
-                                callback_declarations: None,
-                                call_site: None,
-                            },
+                            SelectedParameters::new(
+                                &shape.params,
+                                &shape.declared_params(&selected.semantic_signature().params),
+                                None,
+                            ),
                             &shape.call_sig,
                             None,
                         ) {
@@ -28324,12 +28297,11 @@ impl<'a> Checker<'a> {
                         args,
                         arg_tys,
                     },
-                    SelectedParameters {
-                        applied: &shape.params,
-                        declared: &declared_params,
-                        callback_declarations: None,
-                        call_site: site_params.as_deref(),
-                    },
+                    SelectedParameters::new(
+                        &shape.params,
+                        &declared_params,
+                        site_params.as_deref(),
+                    ),
                     &shape.call_sig,
                     (!expectations.is_empty()).then_some(&expectations),
                 )
@@ -29708,11 +29680,7 @@ impl<'a> Checker<'a> {
                 let actual = self.expr_types[argument.0 as usize];
                 self.expect_call_arg_labeled(
                     scope,
-                    ParameterTypeExpectation {
-                        expected,
-                        declared,
-                        callback_declaration: None,
-                    },
+                    ParameterTypeExpectation::new(expected, declared),
                     argument,
                     actual,
                     has_receiver,
@@ -29742,11 +29710,7 @@ impl<'a> Checker<'a> {
             }
             self.expect_call_arg_labeled(
                 scope,
-                ParameterTypeExpectation {
-                    expected,
-                    declared,
-                    callback_declaration: None,
-                },
+                ParameterTypeExpectation::new(expected, declared),
                 argument,
                 self.expr_types[argument.0 as usize],
                 false,
@@ -35673,11 +35637,7 @@ impl<'a> Checker<'a> {
     ) {
         self.expect_call_arg_labeled(
             scope,
-            ParameterTypeExpectation {
-                expected,
-                declared: expected,
-                callback_declaration: None,
-            },
+            ParameterTypeExpectation::new(expected, expected),
             argument,
             actual,
             false,
@@ -36575,11 +36535,7 @@ impl<'a> Checker<'a> {
                 .map_or(*expected, |&(shape, _)| shape);
             self.expect_call_arg_labeled(
                 scope,
-                ParameterTypeExpectation {
-                    expected: substituted,
-                    declared,
-                    callback_declaration: None,
-                },
+                ParameterTypeExpectation::new(substituted, declared),
                 argument,
                 actual,
                 has_receiver,
@@ -43582,12 +43538,7 @@ impl<'a> Checker<'a> {
                 args,
                 arg_tys,
             },
-            SelectedParameters {
-                applied: &shape.params,
-                declared: &declared_params,
-                callback_declarations: None,
-                call_site: site_params.as_deref(),
-            },
+            SelectedParameters::new(&shape.params, &declared_params, site_params.as_deref()),
             &shape.call_sig,
             None,
         ) {
@@ -44382,17 +44333,15 @@ impl<'a> Checker<'a> {
                 args,
                 arg_tys: &arg_tys,
             },
-            SelectedParameters {
-                applied: &visible_params,
-                declared: &declared_params,
-                callback_declarations: selected
-                    .member
-                    .declared_params
-                    .as_deref()
-                    .filter(|params| params.len() == semantic_params.len())
-                    .map(|params| (params, shape.parameter_indices.as_slice())),
-                call_site: None,
-            },
+            SelectedParameters::new(&visible_params, &declared_params, None)
+                .with_callback_declarations(
+                    selected
+                        .member
+                        .declared_params
+                        .as_deref()
+                        .filter(|params| params.len() == semantic_params.len())
+                        .map(|params| (params, shape.parameter_indices.as_slice())),
+                ),
             &shape.call_sig,
             None,
         );
@@ -45722,12 +45671,11 @@ impl<'a> Checker<'a> {
                 args,
                 arg_tys: &arg_tys,
             },
-            SelectedParameters {
-                applied: &contextual.params,
-                declared: &contextual.declared_params(declared.unwrap_or(&member.params)),
-                callback_declarations: None,
-                call_site: None,
-            },
+            SelectedParameters::new(
+                &contextual.params,
+                &contextual.declared_params(declared.unwrap_or(&member.params)),
+                None,
+            ),
             &contextual.call_sig,
             None,
         )

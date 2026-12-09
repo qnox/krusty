@@ -94,6 +94,41 @@ pub(super) struct SelectedParameters<'p> {
     pub(super) call_site: Option<&'p [Ty]>,
 }
 
+impl<'p> SelectedParameters<'p> {
+    /// Parameters of a call whose callbacks are declared where the selection published them.
+    pub(super) fn new(applied: &'p [Ty], declared: &'p [Ty], call_site: Option<&'p [Ty]>) -> Self {
+        Self {
+            applied,
+            declared,
+            callback_declarations: None,
+            call_site,
+        }
+    }
+
+    pub(super) fn with_callback_declarations(
+        mut self,
+        callback_declarations: Option<(&'p [Ty], &'p [usize])>,
+    ) -> Self {
+        self.callback_declarations = callback_declarations;
+        self
+    }
+}
+
+impl ParameterTypeExpectation {
+    pub(super) fn new(expected: Ty, declared: Ty) -> Self {
+        Self {
+            expected,
+            declared,
+            callback_declaration: None,
+        }
+    }
+
+    pub(super) fn with_callback_declaration(mut self, callback_declaration: Option<Ty>) -> Self {
+        self.callback_declaration = callback_declaration;
+        self
+    }
+}
+
 /// Source facts frozen together for one selected argument: the declaration-owned occurrence, its
 /// intersection fact, and the actual type provenance is read from.
 struct SelectedArgumentSource {
@@ -461,11 +496,8 @@ impl Checker<'_> {
                 });
             self.expect_call_arg_labeled(
                 scope,
-                ParameterTypeExpectation {
-                    expected,
-                    declared,
-                    callback_declaration,
-                },
+                ParameterTypeExpectation::new(expected, declared)
+                    .with_callback_declaration(callback_declaration),
                 argument,
                 self.captured_call_argument(
                     scope,

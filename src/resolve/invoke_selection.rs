@@ -904,12 +904,7 @@ impl Checker<'_> {
                 args,
                 arg_tys,
             },
-            SelectedParameters {
-                applied: &shape.params,
-                declared: &shape.params,
-                callback_declarations: None,
-                call_site: None,
-            },
+            SelectedParameters::new(&shape.params, &shape.params, None),
             &shape.call_sig,
             None,
         ) {
@@ -1086,12 +1081,7 @@ impl Checker<'_> {
                 args,
                 arg_tys,
             },
-            SelectedParameters {
-                applied: &validation_params,
-                declared: &validation_params,
-                callback_declarations: None,
-                call_site: None,
-            },
+            SelectedParameters::new(&validation_params, &validation_params, None),
             &candidate.call_sig,
             None,
         ) {
@@ -1426,12 +1416,7 @@ impl Checker<'_> {
                             args,
                             arg_tys,
                         },
-                        SelectedParameters {
-                            applied: &shape.params,
-                            declared: &shape.params,
-                            callback_declarations: None,
-                            call_site: None,
-                        },
+                        SelectedParameters::new(&shape.params, &shape.params, None),
                         &shape.call_sig,
                         None,
                     ) {
@@ -1623,12 +1608,7 @@ impl Checker<'_> {
                             args,
                             arg_tys,
                         },
-                        SelectedParameters {
-                            applied: &shape.params,
-                            declared: &shape.params,
-                            callback_declarations: None,
-                            call_site: None,
-                        },
+                        SelectedParameters::new(&shape.params, &shape.params, None),
                         &shape.call_sig,
                         None,
                     ) {
