@@ -1,8 +1,8 @@
 //! Deferred Java static field initializer references in a mixed source module.
 
-use super::{MemberTypeLookup, Resolver, TypeVariables, ACC_FINAL, ACC_STATIC};
-use crate::java_source::{
-    resolve_internal_name, FileCtx, JavaConstant, JavaFieldInitializer, RawDecl,
+use super::{
+    resolve_internal_name, FileCtx, JavaConstant, JavaFieldInitializer, MemberTypeLookup, RawDecl,
+    Resolver, TypeVariables, ACC_FINAL, ACC_STATIC,
 };
 use crate::libraries::{LibConst, LibraryConst};
 
