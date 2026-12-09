@@ -46,9 +46,13 @@ pub(crate) fn rename(
             }
             ir.insert_lowered_class_signature(from, signature);
         }
-        let name =
-            crate::ir_emit::lambda_class_names::anonymous_class_name(ir, class, facade, modes)
-                .expect("a specialized anonymous object retains complete caller provenance");
+        let name = crate::ir_emit::lambda_class_names::anonymous_class_name(
+            ir,
+            class,
+            facade,
+            crate::ir_emit::LambdaClassLookup::Lowering(modes),
+        )
+        .expect("a specialized anonymous object retains complete caller provenance");
         // Coroutine lowering named each continuation of the copy's methods under the copy's
         // placeholder. kotlinc numbers the classes a regenerated object declares under the copy:
         // its continuations take `{copy}$N`, in the order of the methods they re-enter.

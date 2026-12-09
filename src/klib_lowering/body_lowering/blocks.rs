@@ -121,8 +121,9 @@ pub(in super::super) fn publish_parameter_defaults(
     if let Some(defaults) =
         lower_parameter_defaults_reading(arena, function, header, builtins, ir, linker, fields)?
     {
-        ir.fn_params
-            .get_mut(&function.function)
+        ir.facts_mut(function.function)
+            .params
+            .as_mut()
             .expect("a declared function publishes its parameters")
             .defaults = Some(defaults);
     }

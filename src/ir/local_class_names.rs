@@ -128,7 +128,7 @@ impl<'a> IdentityRemap<'a> {
         }
     }
 
-    fn is_identity(&self) -> bool {
+    pub(crate) fn is_identity(&self) -> bool {
         self.classifiers.is_empty() && self.carriers.is_empty()
     }
 }
@@ -166,7 +166,7 @@ fn captured_receiver(receiver: &mut super::IrCapturedReceiver, names: &IdentityR
     }
 }
 
-fn ty(value: Ty, names: &IdentityRemap<'_>) -> Ty {
+pub(crate) fn ty(value: Ty, names: &IdentityRemap<'_>) -> Ty {
     match value.kind() {
         TyKind::Obj(classifier, arguments) => Ty::obj_args_name(
             remapped_name(classifier, names),
@@ -1220,6 +1220,9 @@ fn remap_class(class: &mut super::IrClass, names: &IdentityRemap<'_>) {
         .for_each(|value| name(value, names));
     for constructor in &mut class.secondary_ctors {
         annotations(&mut constructor.annotations, names);
+        for parameter in &mut constructor.parameter_annotations {
+            annotations(parameter, names);
+        }
         tys(&mut constructor.prefix_params, names);
         tys(&mut constructor.params, names);
         for (_, parameter) in &mut constructor.named_params {
@@ -1362,7 +1365,11 @@ impl super::IrFile {
         for record in self.class_declarations.values_mut().flatten() {
             record.rename_classifiers(&RecordRenaming(names));
         }
-        for parameters in self.fn_params.values_mut() {
+        for parameters in self
+            .function_facts
+            .iter_mut()
+            .filter_map(|facts| facts.params.as_mut())
+        {
             for receiver in &mut parameters.captured_receivers {
                 captured_receiver(receiver, names);
             }
@@ -1407,6 +1414,20 @@ impl super::IrFile {
             }
             for annotation in &mut callable.annotations {
                 name(&mut annotation.identity, names);
+            }
+        }
+        // A constructor entry and every calling file read the same declaration carriers.
+        for constructor in self.module_constructions.records.values_mut() {
+            name(&mut constructor.owner, names);
+            constructor
+                .outer
+                .iter_mut()
+                .for_each(|owner| name(owner, names));
+            tys(&mut constructor.parameters, names);
+            for parameter in &mut constructor.owner_type_parameters {
+                for (bound, _) in &mut parameter.bounds {
+                    *bound = ty(*bound, names);
+                }
             }
         }
         for property in self.referenced_module_properties.values_mut() {
@@ -1466,6 +1487,9 @@ impl super::IrFile {
         }
         for constructor in self.checked_constructor_bodies.values_mut() {
             annotations(&mut constructor.annotations, names);
+            for parameter in &mut constructor.parameter_annotations {
+                annotations(parameter, names);
+            }
             for (_, parameter) in &mut constructor.parameters {
                 *parameter = ty(*parameter, names);
             }
@@ -1713,8 +1737,9 @@ impl super::IrFile {
         self.lambda_class_names
             .values_mut()
             .for_each(|value| name(value, names));
-        self.fn_declared_spellings
-            .values_mut()
+        self.function_facts
+            .iter_mut()
+            .filter_map(|facts| facts.declared_spellings.as_mut())
             .for_each(|value| declared_spellings(value, names));
         self.class_declared_spellings
             .values_mut()

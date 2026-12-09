@@ -807,7 +807,6 @@ impl BodyLowering<'_, '_, '_> {
         ret: Ty,
         physical: &[Ty],
     ) -> Option<Result<Option<Value>, Unsupported>> {
-        let name = signature.name;
         let ty = self.checked_type(receiver)?;
         // Iteration first: a `List` is iterated through the same dispatch an `Iterable` is, so the
         // one member both spellings share is answered in one place.
@@ -817,31 +816,6 @@ impl BodyLowering<'_, '_, '_> {
             // runtime takes the receiver alone, so they are not evaluated here either — the
             // delegation already evaluated whatever they name.
             return Some(self.list_call(symbol, &carried, answer, receiver, &[], ret));
-        }
-        // `comparator.compare(a, b)`. A `Comparator` this runtime makes is a function value of two
-        // arguments, so its one member is the invoke every function value answers; the runtime
-        // entry point is that invoke with the boxed answer unwrapped, which keeps the `Int` the
-        // site asked for out of a box it would only be unwrapped from again.
-        if name == "compare"
-            && matches!(signature.params, [_, _])
-            && signature.ret == Ty::Int
-            && super::super::super::intrinsics::classifier_matches(
-                signature.owner.physical(),
-                "kotlin/Comparator",
-            )
-            && ty
-                .non_null()
-                .obj_internal()
-                .is_some_and(super::super::super::intrinsics::is_comparator)
-        {
-            return Some(self.list_call(
-                "kt_comparator_compare",
-                &[any(), any(), any()],
-                Ty::Int,
-                receiver,
-                args,
-                ret,
-            ));
         }
         if has_standard_identity(ty, super::classifier_shapes::is_pair) {
             let (symbol, carried, answer) = pair_symbol(signature)?;
@@ -1048,16 +1022,6 @@ impl BodyLowering<'_, '_, '_> {
             }
             CollectionAlgorithm::ToTypedArray if args.is_empty() => {
                 ("kt_iterable_to_typed_array", vec![any()], any(), args)
-            }
-            CollectionAlgorithm::SortedWith if args.len() == 1 => {
-                ("kt_iterable_sorted_with", vec![any(), any()], any(), args)
-            }
-            CollectionAlgorithm::SortWith
-                if args.len() == 1
-                    && is_list(self.file, receiver_ty)
-                    && !self.file.implements_collection_of(receiver_ty) =>
-            {
-                ("kt_list_sort_with", vec![any(), any()], Ty::Unit, args)
             }
             CollectionAlgorithm::PlusAssignElement
                 if args.len() == 1

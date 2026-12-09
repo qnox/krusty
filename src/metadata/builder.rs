@@ -6,7 +6,7 @@ use super::class_builder::AnnotationSite;
 use super::version_requirements::{
     needs_definitely_non_null_type, needs_inline_parameter_null_check,
     spelling_contains_definitely_non_null_type, VersionRequirementTable,
-    INLINE_PARAMETER_NULL_CHECK,
+    INLINE_PARAMETER_NULL_CHECK, NESTED_TYPE_ALIAS,
 };
 use crate::kotlin_version::{Quirk, ReferenceProfile};
 use crate::metadata::local_properties::{
@@ -905,6 +905,8 @@ pub struct TypeAliasMeta {
     /// package-member strings in SOURCE DECLARATION order across kinds, so a `typealias` declared
     /// above a function interns before it even though `Package.type_alias` (f5) is written last.
     pub decl_order: usize,
+    /// Declared in a classifier. Nested aliases are a language 2.3 metadata shape.
+    pub nested: bool,
 }
 
 /// A declaration's visibility as the flag words' bits 1-3 hold it (before the shift).
@@ -971,6 +973,9 @@ pub(crate) fn type_alias_pb(
         &mut p,
         spelling_contains_definitely_non_null_type(&alias.expansion_spelling),
     );
+    if alias.nested {
+        p.field_varint(31, requirements.index(NESTED_TYPE_ALIAS));
+    }
     p
 }
 
@@ -998,6 +1003,7 @@ impl AccessorWords {
         let accessors = &m.accessor_annotations;
         let getter = shared
             | not_default(m.modifiers.declared_getter || m.modifiers.delegated)
+            | (u64::from(m.modifiers.getter_inline) * property_flags::ACCESSOR_IS_INLINE)
             | u64::from(accessors.getter.declares_annotations());
         let narrowed = m.setter_visibility != m.visibility;
         let setter_not_default = m.is_var
@@ -1008,6 +1014,7 @@ impl AccessorWords {
         let setter = m.is_var.then(|| {
             (visibility_bits(m.setter_visibility) << 1)
                 | not_default(setter_not_default)
+                | (u64::from(m.modifiers.setter_inline) * property_flags::ACCESSOR_IS_INLINE)
                 | u64::from(accessors.setter.declares_annotations())
         });
         Self {
@@ -1453,6 +1460,7 @@ pub fn build_package_with_intersection_approximation(
         lookups.intersection_approximation,
         lookups.classifier_applications,
     );
+    st.declaration_names = lookups.declaration_names;
     let mut requirements = VersionRequirementTable::for_reference(reference);
     let mut contract_types = ContractTypeTable::default();
     let mut package = Pb::new();

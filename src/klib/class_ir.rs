@@ -358,6 +358,12 @@ fn prepared_class(
         .methods
         .iter()
         .filter(|function| !property_accessors.contains(function))
+        // A lambda or reference implementation is a method of the class only in common IR. A body
+        // that holds one writes it where it is used, as kotlinc does, so it is not a member.
+        .filter(|function| {
+            ir.facts(**function).source_order.is_some()
+                || !ir.lambda_own_params_from.contains_key(*function)
+        })
     {
         let prepared = prepared_function(
             ir,
@@ -369,7 +375,7 @@ fn prepared_class(
             class_parameters,
         )?;
         body_members.push((
-            Some(*ir.fn_source_order.get(&function)?),
+            Some(*ir.facts(function).source_order.as_ref()?),
             None,
             PreparedMember::Function(prepared),
         ));

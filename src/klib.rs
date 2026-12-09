@@ -115,7 +115,7 @@ pub struct KlibArchive {
 enum Source {
     /// `zip::ZipArchive` reads through `&mut self`, so a shared archive needs the lock; the
     /// alternative is reopening the file per entry, which costs a central-directory parse each time.
-    Zip(Mutex<zip::ZipArchive<std::fs::File>>),
+    Zip(Mutex<crate::archive::FileArchive>),
     Directory {
         canonical_root: PathBuf,
     },
