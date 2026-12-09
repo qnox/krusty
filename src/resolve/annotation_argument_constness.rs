@@ -81,10 +81,42 @@ impl<'a> Checker<'a> {
                 ),
                 NonConstantArgument::ResolutionError => continue,
             };
-            self.diags
-                .error_named(self.span(*expression), name, message);
+            self.diags.error_named(
+                self.annotation_argument_diagnostic_span(*expression),
+                name,
+                message,
+            );
         }
         !diagnostics.is_empty()
+    }
+
+    fn annotation_argument_diagnostic_span(&self, expression: ExprId) -> Span {
+        let span = self.span(expression);
+        if !self.reports_on_whole_argument()
+            || constant_evaluation::selected_intrinsic_property_role(
+                self.checked_constant_context(),
+                expression,
+            ) != Some(crate::types::SemanticCallRole::KotlinCallableReferenceName)
+        {
+            return span;
+        }
+        let Expr::Member { receiver, .. } = self.file.expr(expression) else {
+            return span;
+        };
+        let Expr::CallableRef {
+            receiver: Some(bound),
+            ..
+        } = self.file.expr(*receiver)
+        else {
+            return span;
+        };
+        // The parser keeps parentheses separately from the receiver expression. They are part of
+        // the complete annotation argument when the diagnostic covers the callable-name read.
+        let parentheses = &self.file.parenthesized_expression_spans;
+        parentheses
+            .get(&receiver.0)
+            .or_else(|| parentheses.get(&bound.0))
+            .map_or(span, |parentheses| Span::new(parentheses.lo, span.hi))
     }
 
     /// Collect kotlinc's diagnostics for one argument in emission order. An array (a literal, an
@@ -225,7 +257,17 @@ impl<'a> Checker<'a> {
         }
         if let Expr::Member { receiver, .. } = self.file.expr(leaf) {
             use crate::types::SemanticCallRole;
-            match constant_evaluation::selected_member_role(self.checked_constant_context(), leaf) {
+            match constant_evaluation::selected_intrinsic_property_role(
+                self.checked_constant_context(),
+                leaf,
+            ) {
+                Some(SemanticCallRole::KotlinStringLength) => {
+                    if self.annotation_scalar_folds(leaf) {
+                        return None;
+                    }
+                    return self
+                        .non_constant_argument_for(*receiver, ConstantUse::EmbeddedExpression);
+                }
                 Some(SemanticCallRole::KotlinEnumName) => {
                     return self.non_constant_enum_name(leaf, *receiver);
                 }
@@ -246,14 +288,7 @@ impl<'a> Checker<'a> {
         if !self.file.language.intrinsic_const_evaluation {
             return Some((read, NonConstantArgument::NotConst));
         }
-        let ty = self.expr_types[read.0 as usize];
-        if constant_evaluation::checked_constant_expression(
-            self.checked_constant_context(),
-            read,
-            ty,
-        )
-        .is_some()
-        {
+        if self.annotation_scalar_folds(read) {
             return None;
         }
         Some(match self.file.expr(receiver) {
@@ -265,6 +300,15 @@ impl<'a> Checker<'a> {
                 .unwrap_or((*bound, NonConstantArgument::NotConst)),
             _ => (receiver, NonConstantArgument::NotConst),
         })
+    }
+
+    fn annotation_scalar_folds(&self, expression: ExprId) -> bool {
+        constant_evaluation::checked_constant_expression(
+            self.checked_constant_context(),
+            expression,
+            self.expr_types[expression.0 as usize],
+        )
+        .is_some()
     }
 
     /// Without `+IntrinsicConstEvaluation`, `Enum.name` is an ordinary non-constant read. With it,
