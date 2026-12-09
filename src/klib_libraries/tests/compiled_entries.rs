@@ -40,6 +40,28 @@ fn published_in(name: &str) -> Published {
     }
 }
 
+fn published_all(name: &str) -> Vec<(KlibDeclarationSignature, Box<[Ty]>)> {
+    let libraries =
+        KlibLibraries::open(&[KlibLibraryInput::dependency(fixture())]).expect("the fixture opens");
+    let symbols = libraries.symbols(SymbolNamespace::Package(type_name("fixture/compose")), name);
+    symbols
+        .callables
+        .functions()
+        .iter()
+        .map(|function| {
+            let realization = libraries
+                .external_callable(function.callable.external_identity.expect("published"))
+                .expect("the provider answers for the identity it assigned");
+            (
+                realization
+                    .declaration_signature
+                    .expect("a KLIB declaration has its signature"),
+                realization.synthetic_parameters,
+            )
+        })
+        .collect()
+}
+
 fn published(name: &str) -> (KlibDeclarationSignature, Box<[Ty]>) {
     let published = published_in(name);
     (published.signature, published.synthetic)
@@ -97,4 +119,29 @@ fn the_applier_scheme_the_plugin_recorded_is_published() {
     assert_eq!(published_in("Targeted").scheme.as_deref(), Some("[x]"));
     assert_eq!(published_in("Host").scheme.as_deref(), Some("[0[0]]"));
     assert_eq!(published_in("Plain").scheme, None);
+}
+
+#[test]
+fn callbacks_of_different_shapes_pair_with_their_own_compiled_entry() {
+    let trees = read_declaration_trees(&KlibArchive::open(&fixture()).expect("open"))
+        .expect("the fixture's IR decodes");
+    let overloads = published_all("Pick");
+    assert_eq!(overloads.len(), 2);
+    let mut identities = Vec::new();
+    for (signature, synthetic) in overloads {
+        assert_eq!(&*synthetic, &[composer(), Ty::Int]);
+        let KlibDeclarationSignature::Public(signature) = signature else {
+            panic!("a public signature");
+        };
+        assert!(trees
+            .function(&KlibIrSignature::Public(signature.clone()))
+            .is_some());
+        identities.push(signature);
+    }
+    assert_ne!(identities[0], identities[1]);
+}
+
+#[test]
+fn a_vararg_composable_is_paired() {
+    assert_eq!(&*published("Many").1, &[composer(), Ty::Int]);
 }

@@ -156,8 +156,8 @@ impl Library {
             .chain(contexts.iter().zip(&function.context_parameters))
             .chain(values.iter().zip(own));
         for (meta, parameter) in declared {
-            let ty = parameter.vararg_element_type.unwrap_or(parameter.ty);
-            if !agrees(meta, arena, ty) {
+            // A vararg parameter keeps its array type on both sides.
+            if !agrees(meta, arena, parameter.ty) {
                 return None;
             }
         }
@@ -216,10 +216,10 @@ fn agrees(meta: &KotlinType, arena: &KlibIrArena, id: KlibIrTypeId) -> bool {
             } else {
                 format!("{package}/{path}")
             };
-            // The transformation rewrites a function type's parameters, and the nullability of
+            // The transformation widens a function type's parameters, and the nullability of
             // one a default value is declared for.
             if is_function_class(internal) && is_function_class(&named) {
-                return true;
+                return function_agrees(internal, args, &named, arena, arguments);
             }
             *meta_nullable == nullable
                 && *internal == named
@@ -231,6 +231,74 @@ fn agrees(meta: &KotlinType, arena: &KlibIrArena, id: KlibIrTypeId) -> bool {
         }
         _ => false,
     }
+}
+
+/// Whether the serialized function type `arguments` is the metadata function type `args` after the
+/// transformation: the declared parameters lead, some parameters the transformation added follow
+/// them, and the result is the declared one. Two callbacks of different shapes therefore stay
+/// apart. A suspend function type is spelled differently by metadata and IR, so it is compared by
+/// its class alone.
+fn function_agrees(
+    internal: &str,
+    args: &[KotlinType],
+    named: &str,
+    arena: &KlibIrArena,
+    arguments: &[KlibIrTypeArgument],
+) -> bool {
+    let suspend = |name: &str| name.starts_with("kotlin/coroutines/SuspendFunction");
+    if suspend(internal) || suspend(named) {
+        return suspend(internal) == suspend(named);
+    }
+    let ([declared @ .., result], [.., serialized_result]) = (args, arguments) else {
+        return false;
+    };
+    let Some(extras) = arguments.len().checked_sub(args.len()) else {
+        return false;
+    };
+    let (leading, rest) = arguments.split_at(declared.len());
+    let added = &rest[..extras];
+    declared
+        .iter()
+        .zip(leading)
+        .all(|(meta, argument)| argument_agrees(meta, arena, argument))
+        && (extras == 0 || added_slots(arena, added))
+        && argument_agrees(result, arena, serialized_result)
+}
+
+/// Whether `added` is what the transformation puts before a function type's result: one slot
+/// (the composer, a class other than `Int`) followed by the non-null `Int` words of change flags. Requiring that shape
+/// keeps a declared parameter from being read as an added one.
+fn added_slots(arena: &KlibIrArena, added: &[KlibIrTypeArgument]) -> bool {
+    let simple = |argument: &KlibIrTypeArgument| match argument {
+        KlibIrTypeArgument::Type {
+            variance: KlibIrVariance::Invariant,
+            ty,
+        } => match arena.ty(*ty) {
+            KlibIrType::Simple {
+                classifier,
+                nullability,
+                ..
+            } => Some((
+                classifier,
+                *nullability == KlibIrNullability::MarkedNullable,
+            )),
+            _ => None,
+        },
+        _ => None,
+    };
+    let [first, words @ ..] = added else {
+        return false;
+    };
+    !words.is_empty()
+        && simple(first).is_some()
+        && words.iter().all(|word| {
+            simple(word).is_some_and(|(classifier, nullable)| {
+                !nullable
+                    && matches!(&classifier.signature, KlibIrSignature::Public(class)
+                        if class.package().segments().join("/") == "kotlin"
+                            && class.declaration().segments().join(".") == "Int")
+            })
+        })
 }
 
 fn argument_agrees(meta: &KotlinType, arena: &KlibIrArena, argument: &KlibIrTypeArgument) -> bool {
