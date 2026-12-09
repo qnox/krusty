@@ -85,6 +85,33 @@ fun box(): String = use("OK")
 "#);
 }
 
+#[test]
+fn actual_typealias_rejects_declaration_site_variance() {
+    let common_source = r#"expect interface CovariantAlias<out T>
+expect interface RegularCall<out T> { fun invoke(): T }
+expect interface SuspendingCall<out T> { suspend fun invoke(): T }
+expect interface InvariantAlias<T>
+"#;
+    let platform_source = r#"interface Covariant<out T>
+interface Invariant<T>
+typealias Ordinary<T> = Covariant<T>
+actual typealias CovariantAlias<T> = Covariant<T>
+actual typealias RegularCall<T> = () -> T
+actual typealias SuspendingCall<T> = suspend () -> T
+actual typealias InvariantAlias<T> = Invariant<T>
+"#;
+    let sources = &[
+        ("Common.kt", common_source),
+        ("Platform.kt", platform_source),
+    ];
+    let diagnostics = common::source_set_diagnostics(sources, 1);
+    let message = "Aliased class cannot have type parameters with declaration-site variance.";
+    assert_eq!(
+        diagnostics,
+        [4, 5, 6].map(|line| format!("Platform.kt:{line}:1: error: {message}")),
+    );
+}
+
 /// Overloaded expect funs match by arity.
 #[test]
 fn expect_overloads_match_by_arity() {
