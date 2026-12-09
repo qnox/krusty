@@ -107,10 +107,34 @@ pub(crate) fn check_finalized_top_level_type_alias_bounds(
                 &syntax.annotations,
                 &syntax.annotation_args,
             );
+            let directly_names_target = header.expansion_spelling.alias.is_none();
+            if directly_names_target
+                && !header.expansion.get().mentions_error()
+                && index
+                    .declaration_header(header.declaration)
+                    .is_some_and(|declaration| {
+                        declaration.flags.has(crate::fir::DeclarationFlags::ACTUAL)
+                    })
+                && checker
+                    .resolver()
+                    .classifier(header.target)
+                    .is_some_and(|target| {
+                        target
+                            .type_param_variances()
+                            .iter()
+                            .any(|variance| *variance != crate::types::TypeVariance::Invariant)
+                    })
+            {
+                checker.diags.error_named(
+                    syntax.declaration_span,
+                    crate::diag::names::ACTUAL_TYPE_ALIAS_TO_CLASS_WITH_DECLARATION_SITE_VARIANCE,
+                    "Aliased class cannot have type parameters with declaration-site variance.",
+                );
+            }
             checker.check_type_alias_annotation_target(
                 syntax,
                 header.expansion.get(),
-                header.expansion_spelling.alias.is_none(),
+                directly_names_target,
             );
             checker.check_type_alias_exposure(
                 header.declaration_name.as_ref(),
