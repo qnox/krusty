@@ -21,13 +21,15 @@ pub(super) type ValueReferenceCandidates = (
 );
 
 impl ProductionSignatureSemantics<'_> {
-    /// Read the outer value-member level first. A qualified classifier with no match at that
-    /// level can also name a member of its companion, with the singleton already bound.
+    /// The first level of a reference's member lookup that declares `spelling`, in the order the
+    /// shared classifier reference levels give (the companion's bound members before the
+    /// classifier's own when a function type is expected).
     pub(super) fn value_reference_candidates(
         &self,
         scope: crate::fir::SignatureScope,
         receiver: crate::fir::ResolvedTy,
         unbound: bool,
+        expects_function: bool,
         spelling: &str,
     ) -> Result<ValueReferenceCandidates, crate::fir::DiagnosticId> {
         self.with_resolver(scope, |resolver| {
@@ -51,25 +53,38 @@ impl ProductionSignatureSemantics<'_> {
                 (property.is_some() || !candidates.is_empty() || !inaccessible.is_empty())
                     .then_some((receiver, unbound, property, candidates, inaccessible))
             };
-            let outer = match resolver.resolve_symbol(
-                crate::symbol_resolver::SymRecv::Value(receiver.get()),
-                spelling,
-                &[],
-                &[],
-            ) {
-                Some(crate::symbol_resolver::Symbol::Member(facets)) => {
-                    level(receiver, unbound, *facets)
-                }
-                _ => None,
+            let Some(classifier) = unbound
+                .then(|| receiver.get().non_null().obj_internal())
+                .flatten()
+            else {
+                return match resolver.resolve_symbol(
+                    crate::symbol_resolver::SymRecv::Value(receiver.get()),
+                    spelling,
+                    &[],
+                    &[],
+                ) {
+                    Some(crate::symbol_resolver::Symbol::Member(facets)) => {
+                        level(receiver, unbound, *facets)
+                    }
+                    _ => None,
+                };
             };
-            outer.or_else(|| {
-                let classifier = unbound.then(|| receiver.get().non_null().obj_internal())??;
-                let (singleton, facets) =
-                    resolver.classifier_value_member_facets(classifier, spelling)?;
-                let singleton = crate::fir::ResolvedTy::new(singleton).ok()?;
-                (singleton != receiver).then_some(())?;
-                level(singleton, false, *facets?)
-            })
+            resolver
+                .classifier_reference_levels(classifier, receiver.get(), spelling, expects_function)
+                .into_iter()
+                .find_map(|reference_level| {
+                    let facets = *reference_level.facets?;
+                    match reference_level.kind {
+                        crate::symbol_resolver::ClassifierReferenceLevelKind::Outer => {
+                            level(receiver, unbound, facets)
+                        }
+                        crate::symbol_resolver::ClassifierReferenceLevelKind::Companion => {
+                            let singleton =
+                                crate::fir::ResolvedTy::new(reference_level.receiver).ok()?;
+                            level(singleton, false, facets)
+                        }
+                    }
+                })
         })
     }
 

@@ -678,6 +678,22 @@ fn callable_with_return(c: &LibraryCallable, ret: Ty, default_call: bool) -> Lib
     }
 }
 
+/// Which value a classifier-qualified reference reads members from.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ClassifierReferenceLevelKind {
+    /// The classifier's companion or object value, whose members bind it as the receiver.
+    Companion,
+    /// The classifier's own instance members, unbound.
+    Outer,
+}
+
+/// One level of a classifier-qualified reference's member lookup.
+pub(crate) struct ClassifierReferenceLevel {
+    pub(crate) kind: ClassifierReferenceLevelKind,
+    pub(crate) receiver: Ty,
+    pub(crate) facets: Option<Box<MemberFacets>>,
+}
+
 /// The arg-dependent binding layer over a [`SymbolSource`]: it selects overloads and binds generics for
 /// a specific call site. Holds the oracle by reference — cheap to construct per query.
 pub struct SymbolResolver<'a> {
@@ -1199,6 +1215,51 @@ impl<'a> SymbolResolver<'a> {
                 Some(candidate)
             })
             .collect()
+    }
+
+    /// The level for the companion (or object) value `classifier` denotes, whose members a
+    /// reference binds. A classifier whose value is itself has none.
+    pub(crate) fn classifier_companion_reference_level(
+        &self,
+        classifier: TypeName,
+        name: &str,
+    ) -> Option<ClassifierReferenceLevel> {
+        let (singleton, facets) = self.classifier_value_member_facets(classifier, name)?;
+        (singleton.kotlin_class_internal() != Some(classifier)).then_some(
+            ClassifierReferenceLevel {
+                kind: ClassifierReferenceLevelKind::Companion,
+                receiver: singleton,
+                facets,
+            },
+        )
+    }
+
+    /// The levels a reference `Classifier::name` reads members from, in the order kotlinc prefers
+    /// them. The companion (or object) value that `Classifier` denotes binds its own receiver and
+    /// comes first when a function type is expected. The classifier's own instance members, read
+    /// on `outer`, come first otherwise. A classifier whose value is itself has no companion level.
+    /// Checked bodies and compact signature inference both read the levels from here.
+    pub(crate) fn classifier_reference_levels(
+        &self,
+        classifier: TypeName,
+        outer: Ty,
+        name: &str,
+        expects_function: bool,
+    ) -> Vec<ClassifierReferenceLevel> {
+        let companion = self.classifier_companion_reference_level(classifier, name);
+        let outer = ClassifierReferenceLevel {
+            kind: ClassifierReferenceLevelKind::Outer,
+            facets: match self.resolve_symbol(SymRecv::Value(outer), name, &[], &[]) {
+                Some(Symbol::Member(facets)) => Some(facets),
+                _ => None,
+            },
+            receiver: outer,
+        };
+        if expects_function {
+            companion.into_iter().chain([outer]).collect()
+        } else {
+            [outer].into_iter().chain(companion).collect()
+        }
     }
 
     /// Member facets of the exact singleton denoted by a classifier. Keep the receiver even when

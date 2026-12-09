@@ -42622,17 +42622,15 @@ impl<'a> Checker<'a> {
             // remain eligible; the spelling alone does not decide between those two meanings.
             let companion_object = self
                 .resolver()
-                .classifier_value_member_facets(internal, name)
-                .and_then(|(companion_ty, facets)| {
-                    let companion = companion_ty.kotlin_class_internal()?;
-                    (companion != internal).then(|| {
-                        let candidates = self.callable_ref_candidates_from_facets(
-                            companion_ty,
-                            name,
-                            facets.map(|facets| *facets),
-                        );
-                        (companion, companion_ty, candidates)
-                    })
+                .classifier_companion_reference_level(internal, name)
+                .and_then(|level| {
+                    let companion = level.receiver.kotlin_class_internal()?;
+                    let candidates = self.callable_ref_candidates_from_facets(
+                        level.receiver,
+                        name,
+                        level.facets.map(|facets| *facets),
+                    );
+                    Some((companion, level.receiver, candidates))
                 });
             if matches!(expected.map(|ty| ty.kind()), Some(TyKind::Fun(_))) {
                 if let Some((companion, companion_ty, candidates)) = companion_object.as_ref() {

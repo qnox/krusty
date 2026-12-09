@@ -2675,7 +2675,9 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                 .non_null()
                 .obj_internal()
                 .is_none_or(|classifier| !self.classifier_is_singleton(classifier));
-        let candidates = self.value_reference_candidates(scope, receiver, unbound, spelling);
+        let expects_function = expected.is_some_and(|expected| expected.get().non_null().is_fun());
+        let candidates =
+            self.value_reference_candidates(scope, receiver, unbound, expects_function, spelling);
         let (receiver, unbound, property, mut candidates, inaccessible) = match candidates {
             Ok(candidates) => candidates,
             Err(_failure) if unbound => {
