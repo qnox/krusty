@@ -680,6 +680,17 @@ impl JvmLibraries {
             setter.context_count = context_count;
             Some(setter)
         });
+        let metadata_constant_read = mp.annotation_method.as_ref().is_some_and(|signature| {
+            self.cp.find_name(getter.owner).is_some_and(|class| {
+                class
+                    .method(&signature.name, &signature.desc)
+                    .is_some_and(|method| {
+                        crate::libraries::intrinsic_const_numeric::is_intrinsic_const(
+                            &method.annotations,
+                        )
+                    })
+            })
+        });
         let read_stability = self.module_read_stability(mp, owner, &getter);
         let mut property = PropertyInfo {
             stores_backing_field: false,
@@ -709,7 +720,7 @@ impl JvmLibraries {
             is_const: mp.is_const,
             implicit_integer_coercion: false,
             compile_time_constant: None,
-            metadata_constant_read: false,
+            metadata_constant_read,
             deprecated_hidden: self.property_hidden_at_api(mp),
             accessor_availability: Default::default(),
             is_final: mp.is_final,
