@@ -25,6 +25,8 @@ pub(super) fn evaluate(
     result: Ty,
 ) -> Option<EvaluatedConstant> {
     match (operation, arguments) {
+        (ConstNumericOperation::Increment, []) => step(receiver, result, 1),
+        (ConstNumericOperation::Decrement, []) => step(receiver, result, -1),
         (ConstNumericOperation::Conversion, []) => convert(receiver, result),
         (ConstNumericOperation::CompareTo, [other]) => Some(EvaluatedConstant {
             value: FirConstant::Int(unsigned(receiver)?.cmp(&unsigned(other)?) as i64),
@@ -79,8 +81,17 @@ fn wrapping_integral(operation: ConstNumericOperation, lhs: i128, rhs: i128) -> 
                 remainder
             }
         }
-        ConstNumericOperation::Conversion | ConstNumericOperation::CompareTo => return None,
+        ConstNumericOperation::Conversion
+        | ConstNumericOperation::CompareTo
+        | ConstNumericOperation::Increment
+        | ConstNumericOperation::Decrement => return None,
     })
+}
+
+/// A numeric step wraps at the selected declaration's result width.
+fn step(receiver: &EvaluatedConstant, ty: Ty, delta: i8) -> Option<EvaluatedConstant> {
+    let value = crate::fir::numeric_step(&receiver.value, ty, delta)?;
+    Some(EvaluatedConstant { value, ty })
 }
 
 /// An unsigned `and`/`or`/`xor`/`shl`/`shr` at `ty`'s width; a shift distance is masked to it.
