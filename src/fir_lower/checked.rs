@@ -8,8 +8,6 @@ use crate::ir::{
     IrCheckedSubstitution, IrExpr, IrFunction,
 };
 
-use crate::types::Ty;
-
 use super::source_calls::{
     ConstructorExpansion, ExternalConstructorRequest, ModuleConstructorRequest,
 };
