@@ -360,18 +360,6 @@ impl SourceFragments {
         self.compiled_leaf_source
     }
 
-    pub(crate) fn libraries_for_source<'a>(
-        &self,
-        source: u32,
-        platform: &'a dyn crate::libraries::SemanticPlatform,
-    ) -> &'a dyn crate::libraries::SemanticPlatform {
-        self.fragments
-            .get(source as usize)
-            .copied()
-            .flatten()
-            .map_or(platform, |fragment| fragment.libraries(platform))
-    }
-
     /// Whether a reference in source `from` sees the `typealias` `identity`.
     pub(crate) fn sees_alias(&self, from: Option<u32>, identity: crate::types::TypeName) -> bool {
         self.sees(from, self.alias_sources.get(&identity).copied(), None)
