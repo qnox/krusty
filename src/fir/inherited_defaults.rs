@@ -8,6 +8,7 @@
 //! realization (a compatibility forwarder, a holder republication, a value-class static); it never
 //! walks the interface hierarchy or compares members again.
 
+use super::layered_tables::LayeredMap;
 use super::{DeclarationId, ExternalCallableId, ResolvedModuleIndex, ResolvedParameterIdentity};
 use crate::types::{Ty, TypeName};
 
@@ -16,12 +17,24 @@ use crate::types::{Ty, TypeName};
 /// implement an interface member it does not override.
 #[derive(Debug, Default, PartialEq)]
 pub(super) struct InheritedMembers {
-    pub(super) defaults: crate::fx_hash::HashMap<DeclarationId, Box<[ResolvedInheritedDefault]>>,
+    pub(super) defaults: LayeredMap<DeclarationId, Box<[ResolvedInheritedDefault]>>,
     pub(super) superclass_members:
-        crate::fx_hash::HashMap<DeclarationId, Box<[super::ResolvedInheritedSuperclassMember]>>,
+        LayeredMap<DeclarationId, Box<[super::ResolvedInheritedSuperclassMember]>>,
 }
 
 impl InheritedMembers {
+    pub(super) fn freeze(&mut self) {
+        self.defaults.freeze();
+        self.superclass_members.freeze();
+    }
+
+    pub(super) fn fork(&self) -> Self {
+        Self {
+            defaults: self.defaults.fork(),
+            superclass_members: self.superclass_members.fork(),
+        }
+    }
+
     pub(super) fn storage_bytes(&self) -> usize {
         let entry = std::mem::size_of::<DeclarationId>();
         self.defaults
