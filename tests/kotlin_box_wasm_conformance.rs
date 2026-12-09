@@ -1130,6 +1130,13 @@ fn wasm_continuation_interceptor_lookup_in_a_suspension_runs() {
     expect_wasm_box(source, "wasmContinuationInterceptorLookup");
 }
 
+#[test]
+fn wasm_suspension_resumed_with_a_failure_then_a_value_runs() {
+    let source = include_str!("box_regressions/SuspensionResumedWithFailureThenValue.kt");
+    expect_reference_box(source, "wasmSuspensionResumedWithFailureThenValue");
+    expect_wasm_box(source, "wasmSuspensionResumedWithFailureThenValue");
+}
+
 /// Run `src` directly against both Wasm targets' KLIBs and runtimes; every target must answer `OK`.
 /// Skips only where a directly invoked lane cannot run; target-owned harness passes require it.
 fn expect_wasm_box(src: &str, stem: &str) {
