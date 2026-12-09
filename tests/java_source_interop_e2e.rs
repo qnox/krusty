@@ -441,6 +441,61 @@ fn run_kotlin_first(kotlin: &str, java: &[(&str, &str)]) -> String {
     common::run_box(&classes, &box_class, &jars).expect("box run")
 }
 
+#[test]
+fn java_source_constants_resolve_across_kotlin_file_class_names() {
+    let sources = [
+        (
+            "Main.kt",
+            r#"package p
+
+const val START = 3
+const val FINISH = Edges.FROM_RENAMED_FACADE + Edges.SIMPLE_CHAIN
+
+fun readRuntime(): Int = Edges.RUNTIME
+fun readShadowed(): Int = Shadowed.RUNTIME
+"#,
+        ),
+        (
+            "Renamed.kt",
+            r#"@file:JvmName("Custom")
+
+package p
+
+const val MID = Edges.FROM_DEFAULT_FACADE + 4
+"#,
+        ),
+        (
+            "p/Edges.java",
+            r#"package p;
+
+public class Edges {
+    public static final int FROM_DEFAULT_FACADE = MainKt.START;
+    public static final int SIMPLE_CHAIN = FROM_DEFAULT_FACADE;
+    public static final int FROM_RENAMED_FACADE = Custom.MID;
+    public static int MUTABLE = 17;
+    public static final int RUNTIME = MUTABLE;
+}
+"#,
+        ),
+        (
+            "p/Shadowed.java",
+            r#"package p;
+
+public class Shadowed {
+    public static final class Holder {
+        public final int MID = 19;
+    }
+    public static final Holder Custom = new Holder();
+    public static final int RUNTIME = Custom.MID;
+}
+"#,
+        ),
+    ];
+    let classes = common::classes_against_kotlinc_module(&sources);
+    let differences = classes.differences();
+    assert!(differences.is_empty(), "{}", differences.join("\n\n"));
+}
+
 /// One Java source naming a type absent from the classpath (an unbuilt dependency module, a library
 /// that was never downloaded) must not withdraw the module's other Java declarations, nor its own
 /// resolvable members. kotlinc compiles the Kotlin against both Java sources without a diagnostic;

@@ -41,20 +41,7 @@ pub(crate) fn publish_file_annotations(
             &mut diagnostics,
         );
         let policies = checker.file_annotation_policies(&CheckerScope::root());
-        let applications = file
-            .file_annotations
-            .iter()
-            .filter_map(|(annotation, _)| {
-                let key = (annotation.span.lo, annotation.span.hi);
-                let applied = checker.applied_annotations.get(&key)?;
-                Some(crate::types::ResolvedAnnotation {
-                    annotation: applied.internal,
-                    arguments: applied.values.clone(),
-                    facts: applied.facts,
-                    written: None,
-                })
-            })
-            .collect::<Box<[_]>>();
+        let applications = checked_file_applications(&checker);
         check_js_module_vars(&mut checker, target, &applications, &policies, diags);
         if target == CompilationTarget::Jvm
             && applications.iter().any(|application| {
@@ -90,6 +77,26 @@ pub(crate) fn publish_file_annotations(
             },
         );
     }
+}
+
+pub(super) fn checked_file_applications(
+    checker: &Checker<'_>,
+) -> Box<[crate::types::ResolvedAnnotation]> {
+    checker
+        .file
+        .file_annotations
+        .iter()
+        .filter_map(|(annotation, _)| {
+            let key = (annotation.span.lo, annotation.span.hi);
+            let applied = checker.applied_annotations.get(&key)?;
+            Some(crate::types::ResolvedAnnotation {
+                annotation: applied.internal,
+                arguments: applied.values.clone(),
+                facts: applied.facts,
+                written: None,
+            })
+        })
+        .collect()
 }
 
 /// JS and Wasm/JS have different admissible file annotations for mutable imports. Check their
