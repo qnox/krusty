@@ -1,6 +1,7 @@
 //! Class-supertype validity after the frontend has selected the exact superclass identity.
 
 use super::abstract_obligations::UnimplementedDeclaration;
+use super::checker_module_symbols::CheckerModuleSymbols;
 use super::{class_declaration_label, declaration_rendering, Checker};
 use crate::ast::{ClassDecl, Decl, DeclId};
 use crate::fir::{DeclarationFlags, DeclarationId, StreamedModuleSymbols};
@@ -38,7 +39,9 @@ impl Checker<'_> {
         });
         // Expect declarations keep the common hierarchy. Platform diagnostics on every other
         // declaration see the leaf's actualized hierarchy, including classes written in common.
-        let mixed = if let Some(index) = self.resolved_index {
+        let mixed = if let (Some(index), CheckerModuleSymbols::Streamed(lexical_module)) =
+            (self.resolved_index, &self.module)
+        {
             let is_expect = declaration
                 .and_then(|declaration| index.declaration_header(declaration))
                 .is_some_and(|header| header.flags.has(DeclarationFlags::EXPECT));
@@ -46,13 +49,16 @@ impl Checker<'_> {
                 .source_fragments()
                 .compiled_leaf_source()
                 .filter(|_| !is_expect);
-            let module = StreamedModuleSymbols::for_file(index, leaf.unwrap_or(self.file_index));
+            let leaf_module = leaf
+                .filter(|&source| source != self.file_index)
+                .map(|source| StreamedModuleSymbols::for_file(index, source));
+            let module = leaf_module.as_ref().unwrap_or(lexical_module);
             let libraries = leaf.map_or(self.libraries, |source| {
                 index
                     .source_fragments()
                     .libraries_for_source(source, self.compilation_libraries)
             });
-            let source = CompositeSource::new(vec![&module, libraries]);
+            let source = CompositeSource::new(vec![module, libraries]);
             let project = |parent: Ty| {
                 leaf.and_then(|_| parent.kotlin_class_internal())
                     .and_then(|owner| module.expect_actual_alias(owner))
