@@ -230,6 +230,9 @@ impl<'a> Checker<'a> {
                 leaf,
             ) {
                 Some(SemanticCallRole::KotlinStringLength) => {
+                    if self.annotation_scalar_folds(leaf) {
+                        return None;
+                    }
                     return self
                         .non_constant_argument_for(*receiver, ConstantUse::EmbeddedExpression);
                 }
@@ -253,14 +256,7 @@ impl<'a> Checker<'a> {
         if !self.file.language.intrinsic_const_evaluation {
             return Some((read, NonConstantArgument::NotConst));
         }
-        let ty = self.expr_types[read.0 as usize];
-        if constant_evaluation::checked_constant_expression(
-            self.checked_constant_context(),
-            read,
-            ty,
-        )
-        .is_some()
-        {
+        if self.annotation_scalar_folds(read) {
             return None;
         }
         Some(match self.file.expr(receiver) {
@@ -272,6 +268,15 @@ impl<'a> Checker<'a> {
                 .unwrap_or((*bound, NonConstantArgument::NotConst)),
             _ => (receiver, NonConstantArgument::NotConst),
         })
+    }
+
+    fn annotation_scalar_folds(&self, expression: ExprId) -> bool {
+        constant_evaluation::checked_constant_expression(
+            self.checked_constant_context(),
+            expression,
+            self.expr_types[expression.0 as usize],
+        )
+        .is_some()
     }
 
     /// Without `+IntrinsicConstEvaluation`, `Enum.name` is an ordinary non-constant read. With it,
