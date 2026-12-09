@@ -141,6 +141,7 @@ pub(crate) fn lex_java(src: &str) -> LexedJava {
 // --- Parsed shapes ----------------------------------------------------------
 
 /// Per-file context: package (internal form, `""` = root) and imports.
+#[derive(Clone, Debug)]
 pub(crate) struct FileCtx {
     pub(crate) package: String,
     pub(crate) imports: Vec<JavaImport>,
@@ -295,13 +296,23 @@ pub(crate) struct RawDecl {
     pub(crate) permits: Vec<SrcType>,
     pub(crate) ctors: Vec<Member>,
     pub(crate) methods: Vec<Member>,
-    pub(crate) fields: Vec<(String, SrcType, u16, Option<JavaConstant>)>,
+    pub(crate) fields: Vec<(String, SrcType, u16, Option<JavaFieldInitializer>)>,
     pub(crate) enum_constants: Vec<String>,
     /// Whether any enum constant declares an anonymous class body. Such an enum is not `final` even
     /// when it has no abstract member; the classfile and `InnerClasses` flags must agree on that fact.
     pub(crate) enum_has_constant_body: bool,
     pub(crate) record_components: Vec<(String, SrcType)>,
     pub(crate) record_is_varargs: bool,
+}
+
+/// The complete bounded initializer of a Java source field.
+#[derive(Clone, Debug)]
+pub(crate) enum JavaFieldInitializer {
+    Literal(JavaConstant),
+    FieldReference {
+        qualifier: Option<String>,
+        name: String,
+    },
 }
 
 impl RawDecl {
@@ -688,10 +699,9 @@ impl P<'_> {
             }
         }
     }
-    /// Consume one field initializer without consuming its following comma/semicolon. A constant is
-    /// returned only when the complete expression is one literal, a numeric one optionally signed;
-    /// compound Java constant evaluation remains outside this bounded source-header parser.
-    fn field_initializer(&mut self) -> Option<Option<JavaConstant>> {
+    /// Consume one field initializer without consuming its following comma/semicolon. Retain
+    /// literals and direct field references when they are the complete bounded expression.
+    fn field_initializer(&mut self) -> Option<Option<JavaFieldInitializer>> {
         if !self.eat_punct('=') {
             return Some(None);
         }
@@ -719,13 +729,52 @@ impl P<'_> {
             }
             self.i += 1;
         }
-        Some(literal_constant(&self.t[start..self.i]))
+        let tokens = &self.t[start..self.i];
+        Some(
+            literal_constant(tokens)
+                .map(JavaFieldInitializer::Literal)
+                .or_else(|| field_reference(tokens)),
+        )
     }
+}
+
+fn field_reference(tokens: &[Tok]) -> Option<JavaFieldInitializer> {
+    let (Tok::Ident(name), prefix) = tokens.split_last()? else {
+        return None;
+    };
+    if matches!(name.as_str(), "null" | "new" | "this" | "super" | "class") {
+        return None;
+    }
+    let qualifier = if prefix.is_empty() {
+        None
+    } else {
+        let segments = prefix
+            .chunks(2)
+            .map(|pair| match pair {
+                [Tok::Ident(segment), Tok::Punct('.')]
+                    if !matches!(
+                        segment.as_str(),
+                        "null" | "new" | "this" | "super" | "class"
+                    ) =>
+                {
+                    Some(segment.as_str())
+                }
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some(segments.join("."))
+    };
+    Some(JavaFieldInitializer::FieldReference {
+        qualifier,
+        name: name.clone(),
+    })
 }
 
 fn literal_constant(tokens: &[Tok]) -> Option<JavaConstant> {
     match tokens {
-        [Tok::StringLiteral(raw)] => decode_java_string(raw).map(JavaConstant::String),
+        [Tok::StringLiteral(raw)] => {
+            decode_java_string(raw).map(|value| JavaConstant::String(value.into()))
+        }
         [Tok::CharLiteral(raw)] => decode_java_char(raw).map(JavaConstant::Char),
         [Tok::Ident(word)] if word == "true" => Some(JavaConstant::Boolean(true)),
         [Tok::Ident(word)] if word == "false" => Some(JavaConstant::Boolean(false)),

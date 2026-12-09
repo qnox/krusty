@@ -59,6 +59,44 @@ pub fn file_class_name(file_stem: &str, package: Option<&str>) -> String {
     }
 }
 
+/// The JVM package part, public multifile facade, and package computed from checked file
+/// annotations. Both external source references and backend emission use this naming rule.
+pub fn checked_file_class_layout(
+    file_stem: &str,
+    annotations: &[crate::types::ResolvedAnnotation],
+) -> (String, Option<String>, Option<String>) {
+    fn annotation_string(
+        annotations: &[crate::types::ResolvedAnnotation],
+        name: &str,
+    ) -> Option<String> {
+        let annotation = crate::types::type_name(name);
+        annotations.iter().find_map(|application| {
+            if application.annotation != annotation {
+                return None;
+            }
+            match application.arguments.first()? {
+                (_, crate::types::AnnotationValue::String(value)) => Some(value.to_lossy()),
+                _ => None,
+            }
+        })
+    }
+
+    let segment = crate::names::file_part_short_name(file_stem);
+    let name = annotation_string(annotations, "kotlin/jvm/JvmName");
+    let package = annotation_string(annotations, "kotlin/jvm/JvmPackageName");
+    let multifile = crate::types::type_name("kotlin/jvm/JvmMultifileClass");
+    match name {
+        Some(facade)
+            if annotations
+                .iter()
+                .any(|application| application.annotation == multifile) =>
+        {
+            (format!("{facade}__{segment}"), Some(facade), package)
+        }
+        name => (name.unwrap_or(segment), None, package),
+    }
+}
+
 pub use crate::names::property_getter_name;
 
 /// A classifier's class id with `$` between nested segments (`app/Outer.Inner` → `app/Outer$Inner`),

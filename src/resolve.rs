@@ -27873,12 +27873,22 @@ impl<'a> Checker<'a> {
     /// Attach the declaration-owned payload of an already-selected source `const val` to this read.
     /// Selection has finished before this is called; the source key is stable identity, not a name
     /// lookup. Checked FIR can therefore inline the value without reopening the property table.
+    fn selected_property_constant(
+        &self,
+        property: &crate::libraries::PropertyInfo,
+    ) -> Option<crate::libraries::LibraryConst> {
+        property
+            .compile_time_constant
+            .clone()
+            .or_else(|| self.libraries.source_property_constant(property))
+    }
+
     fn record_top_level_source_constant(
         &mut self,
         expression: ExprId,
         property: &crate::libraries::PropertyInfo,
     ) -> Option<Ty> {
-        let constant = property.compile_time_constant.clone()?;
+        let constant = self.selected_property_constant(property)?;
         if let Some(declaration) = property.stable_declaration {
             self.constant_property_reads.insert(expression, declaration);
         }

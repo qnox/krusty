@@ -2,7 +2,21 @@
 //! signature resolution. This module installs them as a stub overlay over the classpath.
 
 use super::JvmLibraries;
-use crate::types::TypeName;
+use crate::fx_hash::{HashMap, HashSet};
+use crate::jvm::java_stub::{JavaConstantQualifier, JavaSourceConstantLink};
+use crate::libraries::{
+    LibConst, LibraryConst, PropertyInfo, PropertyProducer, SourceConstantFile,
+};
+use crate::types::{Ty, TypeName, Visibility};
+
+type JavaFieldValues = HashMap<(String, String, String), LibConst>;
+type FacadeFieldValues<'a> = HashMap<(String, String), Option<&'a LibraryConst>>;
+
+#[derive(Default)]
+pub(super) struct SourceConstants {
+    pub(super) links: Vec<JavaSourceConstantLink>,
+    values: JavaFieldValues,
+}
 
 impl JvmLibraries {
     pub(super) fn install_java_source_headers(
@@ -46,13 +60,163 @@ impl JvmLibraries {
             .collect::<Vec<_>>();
         // Lenient, like kotlinc: one unresolvable Java type must not withdraw every Java header of
         // the module (`an_unresolved_type_in_one_java_source_keeps_the_module_java_headers`).
-        let headers = crate::jvm::java_stub::stub_classes(
+        let headers = crate::jvm::java_stub::stub_classes_with_constants(
             &java_blocks,
             crate::jvm::java_stub::StubMode::Lenient,
             &world,
         )
         .expect("lenient Java header stubbing keeps every source set");
-        *self.source_headers.borrow_mut() = Some(self.cp.push_stub_overlay(headers));
+        *self.source_headers.borrow_mut() = Some(self.cp.push_stub_overlay(headers.classes));
+        self.source_constants.borrow_mut().links = headers.constant_links;
         Ok(())
     }
+}
+
+impl JvmLibraries {
+    pub(super) fn resolve_java_source_constants(&self, files: &[SourceConstantFile<'_>]) -> bool {
+        let mut facade_fields = HashMap::default();
+        let mut facades = HashSet::default();
+        for file in files {
+            let (part, facade, package) =
+                crate::jvm::names::checked_file_class_layout(file.file_stem, &file.annotations);
+            let name = facade.as_deref().unwrap_or(&part);
+            let owner = match package.as_deref().or(file.package) {
+                Some(package) if !package.is_empty() => {
+                    format!("{}/{name}", package.replace('.', "/"))
+                }
+                _ => name.to_owned(),
+            };
+            facades.insert(owner.clone());
+            for &(name, visibility, ref value) in &file.properties {
+                if visibility == Visibility::Private {
+                    continue;
+                }
+                // A conflicting field has no unique declaration payload. Even a field whose value
+                // is not available yet must claim its identity in this round.
+                facade_fields
+                    .entry((owner.clone(), name.to_owned()))
+                    .and_modify(|slot| *slot = None)
+                    .or_insert(value.as_ref());
+            }
+        }
+        let mut state = self.source_constants.borrow_mut();
+        let mut links = std::mem::take(&mut state.links);
+        let mut published = false;
+        loop {
+            let successes = links.len();
+            links.retain(|link| {
+                let Some(value) =
+                    self.java_initializer_value(link, &facades, &facade_fields, &state.values)
+                else {
+                    return true;
+                };
+                state.values.insert(
+                    (
+                        link.owner.clone(),
+                        link.name.clone(),
+                        link.descriptor.clone(),
+                    ),
+                    value,
+                );
+                false
+            });
+            if successes == links.len() {
+                break;
+            }
+            published = true;
+        }
+        state.links = links;
+        published
+    }
+
+    fn java_initializer_value(
+        &self,
+        link: &JavaSourceConstantLink,
+        facades: &HashSet<String>,
+        facade_fields: &FacadeFieldValues<'_>,
+        values: &JavaFieldValues,
+    ) -> Option<LibConst> {
+        let value = match &link.target_owner {
+            JavaConstantQualifier::Resolved(owner) => {
+                let class = self.cp.find(owner)?;
+                let mut fields = class
+                    .fields
+                    .iter()
+                    .filter(|field| field.name == link.target);
+                let field = fields.next()?;
+                use crate::jvm::classfile::{ACC_FINAL, ACC_PRIVATE, ACC_PUBLIC, ACC_STATIC};
+                if fields.next().is_some()
+                    || field.access & (ACC_STATIC | ACC_FINAL) != (ACC_STATIC | ACC_FINAL)
+                    || (owner != &link.owner
+                        && field.access & ACC_PUBLIC == 0
+                        && (field.access & ACC_PRIVATE != 0
+                            || owner.rsplit_once('/').map(|(package, _)| package)
+                                != link.owner.rsplit_once('/').map(|(package, _)| package)))
+                {
+                    return None;
+                }
+                let value = values
+                    .get(&(owner.clone(), link.target.clone(), field.descriptor.clone()))
+                    .cloned()
+                    .or_else(|| field.const_value.as_ref().map(Self::library_const))?;
+                LibraryConst {
+                    ty: constant_type(&field.descriptor)?,
+                    value,
+                }
+            }
+            JavaConstantQualifier::FileClass { context, name } => {
+                let owner = crate::java_source::resolve_internal_name(
+                    &context.package,
+                    &context.imports,
+                    name,
+                    &|candidate| facades.contains(candidate) || self.cp.class_exists(candidate),
+                )?;
+                if self.cp.class_exists(&owner) {
+                    return None;
+                }
+                (*facade_fields.get(&(owner, link.target.clone()))?).cloned()?
+            }
+        };
+        crate::java_source::JavaConstant::from_library_constant(&value)?
+            .field_constant(&link.descriptor)
+            .and_then(crate::java_source::JavaConstant::library_value)
+    }
+
+    pub(super) fn java_source_property_constant(
+        &self,
+        property: &PropertyInfo,
+    ) -> Option<LibraryConst> {
+        if property.producer != PropertyProducer::Field {
+            return None;
+        }
+        let state = self.source_constants.borrow();
+        if state.values.is_empty() {
+            return None;
+        }
+        let getter = &property.getter;
+        let key = (
+            getter.owner.jvm_binary_name(),
+            getter.physical_name().to_owned(),
+            getter.descriptor.clone(),
+        );
+        Some(LibraryConst {
+            ty: property.ty,
+            value: state.values.get(&key)?.clone(),
+        })
+    }
+}
+
+fn constant_type(descriptor: &str) -> Option<Ty> {
+    Some(match descriptor {
+        "Z" => Ty::Boolean,
+        "B" => Ty::Byte,
+        "S" => Ty::Short,
+        "C" => Ty::Char,
+        "I" => Ty::Int,
+        "J" => Ty::Long,
+        "F" => Ty::Float,
+        "D" => Ty::Double,
+        "Ljava/lang/String;" => Ty::String,
+        _ => return None,
+    })
 }
