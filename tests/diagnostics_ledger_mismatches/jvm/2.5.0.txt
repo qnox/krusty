@@ -1435,7 +1435,6 @@ compiler/testData/diagnostics/tests/dataFlowInfoTraversal/TryFinally.kt
 compiler/testData/diagnostics/tests/dataFlowInfoTraversal/UnaryExpression.kt
 compiler/testData/diagnostics/tests/dataFlowInfoTraversal/When.kt
 compiler/testData/diagnostics/tests/dataFlowInfoTraversal/WhenEntryAs.kt
-compiler/testData/diagnostics/tests/dataFlowInfoTraversal/While.kt
 compiler/testData/diagnostics/tests/dataFlowInfoTraversal/WhileCondition.kt
 compiler/testData/diagnostics/tests/dataFlowInfoTraversal/smartcasts/SmartcastAmbiguitites.kt
 compiler/testData/diagnostics/tests/dataFlowInfoTraversal/smartcasts/SmartcastsForStableIdentifiers.kt
@@ -2702,7 +2701,6 @@ compiler/testData/diagnostics/tests/inference/pcla/issues/kt63841.kt
 compiler/testData/diagnostics/tests/inference/pcla/issues/kt64222.kt
 compiler/testData/diagnostics/tests/inference/pcla/issues/kt67875.kt
 compiler/testData/diagnostics/tests/inference/pcla/issues/kt67993.kt
-compiler/testData/diagnostics/tests/inference/pcla/issues/kt69170Original.kt
 compiler/testData/diagnostics/tests/inference/pcla/issues/kt72238.kt
 compiler/testData/diagnostics/tests/inference/pcla/issues/kt72272.kt
 compiler/testData/diagnostics/tests/inference/pcla/issues/kt74819f.kt
@@ -4130,7 +4128,6 @@ compiler/testData/diagnostics/tests/platformTypes/rawTypes/saveRawCapabilitiesAf
 compiler/testData/diagnostics/tests/platformTypes/rawTypes/simple.kt
 compiler/testData/diagnostics/tests/platformTypes/rawTypes/smartCastToClassWithRawSupertype.kt
 compiler/testData/diagnostics/tests/platformTypes/rawTypes/typeEnhancement.kt
-compiler/testData/diagnostics/tests/platformTypes/samAdapterInConstructor.kt
 compiler/testData/diagnostics/tests/platformTypes/starProjectionToFlexibleVariable.kt
 compiler/testData/diagnostics/tests/platformTypes/typeEnhancement/buildFlexibleEnhancement.kt
 compiler/testData/diagnostics/tests/platformTypes/typeEnhancement/overriddenExtensions.kt
@@ -4847,8 +4844,6 @@ compiler/testData/diagnostics/tests/smartCasts/loops/safeCallBreakInsideDoWhile.
 compiler/testData/diagnostics/tests/smartCasts/loops/safeCallInsideDoWhile.kt
 compiler/testData/diagnostics/tests/smartCasts/loops/useInsideDoWhile.kt
 compiler/testData/diagnostics/tests/smartCasts/loops/whenReturnInsideWhileTrue.kt
-compiler/testData/diagnostics/tests/smartCasts/loops/whileNull.kt
-compiler/testData/diagnostics/tests/smartCasts/loops/whileNullAssignToSomething.kt
 compiler/testData/diagnostics/tests/smartCasts/loops/whileTrue.kt
 compiler/testData/diagnostics/tests/smartCasts/loops/whileTrueReturn.kt
 compiler/testData/diagnostics/tests/smartCasts/multipleResolvedCalls.kt
@@ -5383,7 +5378,6 @@ compiler/testData/diagnostics/tests/visibility/smartCastAndSuppressedVisibility.
 compiler/testData/diagnostics/tests/visibility/visibilityWithOverrides.kt
 compiler/testData/diagnostics/tests/visibility/visibleDeclarationThroughInvisibleTypeAlias.kt
 compiler/testData/diagnostics/tests/visibleVsInvisibleQualifier.kt
-compiler/testData/diagnostics/tests/warningsForBreakingChanges/capturedTypes/noWarningOnSAMAdaption.kt
 compiler/testData/diagnostics/tests/when/AnnotatedWhenStatement.kt
 compiler/testData/diagnostics/tests/when/CommaInWhenConditionWithoutArgument.kt
 compiler/testData/diagnostics/tests/when/DuplicatedLabels.kt
