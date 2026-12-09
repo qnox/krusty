@@ -770,7 +770,10 @@ pub(super) fn selected_numeric_step(
     context: CheckedConstantExpression<'_>,
     expression: ExprId,
 ) -> Option<i8> {
-    match selected_member_role(context, expression)? {
+    let ResolvedCall::Member(call) = context.resolved_calls.get(&expression)? else {
+        return None;
+    };
+    match call.member.semantic_role? {
         SemanticCallRole::IntrinsicConstNumeric(ConstNumericOperation::Increment) => Some(1),
         SemanticCallRole::IntrinsicConstNumeric(ConstNumericOperation::Decrement) => Some(-1),
         _ => None,
