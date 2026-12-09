@@ -341,6 +341,11 @@ fn ensure_invoke(
     for member in &mut shape.members {
         if member.name == "invoke" && member.params == parameters && member.ret == result {
             member.semantic_role = role;
+            if suspend {
+                // The applied result can have a different carrier. An overriding dependency
+                // still inherits the synthetic member's own generic declared result.
+                member.declared_ret = Some(result);
+            }
         }
     }
 }
