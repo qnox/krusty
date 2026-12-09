@@ -301,16 +301,16 @@ class Runner(unittest.TestCase):
     def test_the_krusty_build_is_sampled_by_the_name_its_workers_run_under(self):
         with tempfile.TemporaryDirectory() as work:
             # `perf record` runs until interrupted (a background job starts with SIGINT ignored, so
-            # it installs its own handler); `perf script` prints one sample of the processes it was
-            # asked for, under the name it was asked by.
+            # it installs its own handler); `perf script` prints the one sample there is, which is
+            # of a `krusty.bin` process, only when it is asked for the processes of that name.
             perf = Path(work, 'perf')
             perf.write_text('#!/usr/bin/env python3\n'
                             'import signal, sys\n'
                             "if sys.argv[1] == 'record':\n"
                             '    signal.signal(signal.SIGINT, lambda *_: sys.exit(0))\n'
                             '    signal.pause()\n'
-                            "process = sys.argv[sys.argv.index('--comms') + 1]\n"
-                            "sys.stdout.write(f'{process} 1 cycles:\\n\\t1 main+0x1 (/x/{process})\\n\\n')\n")
+                            "if sys.argv[sys.argv.index('--comms') + 1] == 'krusty.bin':\n"
+                            "    sys.stdout.write('krusty.bin 1 cycles:\\n\\t1 main+0x1 (/x/krusty.bin)\\n\\n')\n")
             perf.chmod(0o755)
             flamegraph = Path(work, 'flamegraph')
             flamegraph.write_text('#!/bin/sh\necho "<svg>$2</svg>"\n')
