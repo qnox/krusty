@@ -131,6 +131,8 @@ struct BaseShape {
     /// The class declaring the abstract resume entry.
     entry_owner: &'static str,
     entry: &'static str,
+    /// Whether the constructor taking the completion also takes the context.
+    constructor_takes_context: bool,
     /// Whether the entry takes the resumed `Result<Any?>` as its only parameter.
     takes_result: bool,
 }
@@ -141,12 +143,14 @@ const BASE_SHAPES: [BaseShape; 2] = [
         class: "kotlin/coroutines/CoroutineImpl",
         entry_owner: "kotlin/coroutines/CoroutineImpl",
         entry: "doResume",
+        constructor_takes_context: false,
         takes_result: false,
     },
     BaseShape {
         class: "kotlin/coroutines/native/internal/ContinuationImpl",
         entry_owner: "kotlin/coroutines/native/internal/BaseContinuationImpl",
         entry: "invokeSuspend",
+        constructor_takes_context: true,
         takes_result: true,
     },
 ];
@@ -175,12 +179,15 @@ fn selected_shape(
     if !class.is_abstract() {
         return None;
     }
-    let any = Ty::nullable(Ty::obj_name(crate::types::wk::any()));
-    let completion = Ty::nullable(Ty::obj_args_name(continuation, &[any]));
+    let context = type_name("kotlin/coroutines/CoroutineContext");
+    let parameters = 1 + usize::from(shape.constructor_takes_context);
     let mut constructors = class.constructors.iter().filter(|constructor| {
-        constructor.params.len() == 1
-            && constructor.params[0].non_null().obj_internal()
-                == completion.non_null().obj_internal()
+        constructor.params.len() == parameters
+            && constructor.params[0].non_null().obj_internal() == Some(continuation)
+            && constructor
+                .params
+                .get(1)
+                .is_none_or(|parameter| parameter.non_null().obj_internal() == Some(context))
     });
     let (Some(constructor), None) = (constructors.next(), constructors.next()) else {
         return None;
@@ -206,6 +213,7 @@ fn selected_shape(
     Some(IrCoroutineBase {
         class: name,
         constructor: constructor.external_identity?,
+        constructor_takes_context: shape.constructor_takes_context,
         resume_entry: entry.callable.external_identity?,
         resume_entry_owner: entry_owner,
         resume_entry_parameter: if shape.takes_result {

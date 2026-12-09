@@ -605,6 +605,12 @@ fn native_library_suspend_coroutine_runs() {
 }
 
 #[test]
+fn native_a_coroutine_machine_is_intercepted_through_its_base_class() {
+    let source = include_str!("box_regressions/interceptedContinuation.kt");
+    expect_native_klib_box(source, "nativeInterceptedContinuation");
+}
+
+#[test]
 fn native_suspension_as_library_property_receiver_runs() {
     let source = include_str!("box_regressions/SuspensionAsLibraryPropertyReceiver.kt");
     expect_native_klib_box(source, "nativeSuspensionAsLibraryPropertyReceiver");
