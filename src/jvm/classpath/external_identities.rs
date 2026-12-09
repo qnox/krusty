@@ -118,7 +118,14 @@ impl Classpath {
             return identity;
         }
         let records = self.records();
+        // The realization table is the allocation lock: another thread may have interned this
+        // declaration since the lookup above, and one declaration has one identity.
         let mut callables = records.external_callables.borrow_mut();
+        if let Some(identity) = records.external_callable_ids.borrow().get(&key).copied() {
+            drop(callables);
+            self.enrich_external_callable(identity, callable);
+            return identity;
+        }
         let identity = crate::fir::ExternalCallableId::from_raw(
             u32::try_from(callables.len())
                 .expect("too many external callable declarations for packed FIR identity"),
@@ -185,6 +192,9 @@ impl Classpath {
         let declares_value_class_storage = self.getter_declares_value_class_storage(getter);
         let records = self.records();
         let mut properties = records.external_properties.borrow_mut();
+        if let Some(identity) = records.external_property_ids.borrow().get(&key).copied() {
+            return identity;
+        }
         let identity = crate::fir::ExternalPropertyId::from_raw(
             u32::try_from(properties.len())
                 .expect("too many external property declarations for packed FIR identity"),

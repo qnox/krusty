@@ -10,6 +10,7 @@ use super::versioned_records::{ClassView, ResolvedTypeCache, SymbolMemos};
 use super::EntryKey;
 use super::{ExternalCallableRealization, ExternalPropertyRealization};
 use crate::fx_hash::HashMap;
+use crate::worker_cells::SharedCell;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -18,19 +19,19 @@ pub(super) struct LibraryRecords {
     /// Resolved `LibraryType`s by internal name. One LRU per compilation view: a record withholds
     /// `@SinceKotlin` members newer than the API version it was built for, so one compile's view
     /// never serves another's.
-    pub(super) resolved_types: RefCell<HashMap<ClassView, ResolvedTypeCache>>,
+    pub(super) resolved_types: SharedCell<HashMap<ClassView, ResolvedTypeCache>>,
     /// The `SymbolSource` result memo. Namespace identity is part of the key so a package and a
     /// same-named classifier cannot collide.
-    pub(super) symbol_memos: RefCell<SymbolMemos>,
+    pub(super) symbol_memos: SharedCell<SymbolMemos>,
     /// JVM realizations behind checked identities, shared by the symbol provider and backend.
-    pub(super) external_callables: RefCell<Vec<ExternalCallableRealization>>,
+    pub(super) external_callables: SharedCell<Vec<ExternalCallableRealization>>,
     pub(super) external_callable_ids:
-        RefCell<HashMap<ExternalCallableKey, crate::fir::ExternalCallableId>>,
-    pub(super) declared_java_member_names: RefCell<DeclaredJavaMemberNames>,
+        SharedCell<HashMap<ExternalCallableKey, crate::fir::ExternalCallableId>>,
+    pub(super) declared_java_member_names: SharedCell<DeclaredJavaMemberNames>,
     /// Physical property realizations keyed by the semantic identity published to common FIR.
-    pub(super) external_properties: RefCell<Vec<ExternalPropertyRealization>>,
+    pub(super) external_properties: SharedCell<Vec<ExternalPropertyRealization>>,
     pub(super) external_property_ids:
-        RefCell<HashMap<ExternalPropertyKey, crate::fir::ExternalPropertyId>>,
+        SharedCell<HashMap<ExternalPropertyKey, crate::fir::ExternalPropertyId>>,
 }
 
 /// Compositions kept per thread. A composition is an archive set plus stamps, so an edited jar

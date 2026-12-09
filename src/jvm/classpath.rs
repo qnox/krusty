@@ -76,7 +76,7 @@ use self::property_access::*;
 use self::value_class_erasure::metadata_value_class_underlying;
 
 use crate::fx_hash::{HashMap, HashSet};
-use std::cell::{Cell, RefCell};
+use crate::worker_cells::{SharedCell, WorkerCell};
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -929,7 +929,7 @@ fn merge_alias_part(aliases: &mut TypeIndex, part: &TypeIndex) {
 /// (with the multifile-facade part classes merged in). This is the SINGLE decode of a class's `d1` for the
 /// function lookups below — `meta_functions`, `metadata_call_facts`, and parameter metadata all project
 /// over it instead of each re-decoding and re-merging.
-type MetaFnsCache = RefCell<crate::lru::LruCache<TypeName, std::sync::Arc<ClassMeta>>>;
+type MetaFnsCache = SharedCell<crate::lru::LruCache<TypeName, std::sync::Arc<ClassMeta>>>;
 
 /// The per-function `@Metadata` lookups for one class, all derived from its single decoded function list
 /// (facade parts merged). Computed once per class in [`Classpath::class_meta`].
@@ -1288,7 +1288,7 @@ fn metadata_declared_params(function: &super::metadata::MetaFn) -> Option<Vec<Ty
 /// JVM method (`sumOfInt`/`sumOfLong`/…) from the lambda return type, so the cache only needs membership.
 type LambdaReturnOverloads = crate::fx_hash::HashSet<String>;
 type MetaOverloadCache =
-    RefCell<crate::lru::LruCache<TypeName, std::rc::Rc<LambdaReturnOverloads>>>;
+    SharedCell<crate::lru::LruCache<TypeName, std::rc::Rc<LambdaReturnOverloads>>>;
 
 const OPEN_ARCHIVE_CAP: usize = 16;
 const ALIAS_PACKAGE_CAP: usize = 1024;
@@ -1307,15 +1307,15 @@ pub struct Classpath {
     /// Common-expectation metadata paired with the selected stdlib. Discovery performs filesystem
     /// validation once when this reusable classpath is constructed, never once per source module.
     common_expectation_klib: Option<PathBuf>,
-    // Two-level parsed-class cache: `local_cache` is a per-thread L1 (cheap `RefCell`, no lock —
+    // Two-level parsed-class cache: `local_cache` is a per-thread L1 (a `WorkerCell`, never contended —
     // serves the hot repeated lookups) holding the whole-classpath search result. Backing it,
     // `entry_caches` (parallel to `entries`) are process-global PER-ENTRY L2 caches (`RwLock`), so a
     // class is PARSED once per process — shared across worker threads AND across classpaths that
     // include the same jar. L1 miss → per-entry L2 walk in classpath order → parse.
-    local_cache: RefCell<crate::lru::LruCache<TypeName, Option<std::sync::Arc<ClassInfo>>>>,
+    local_cache: WorkerCell<crate::lru::LruCache<TypeName, Option<std::sync::Arc<ClassInfo>>>>,
     /// First authoritative class parse failure observed by lazy lookup. Lookup stops at that entry;
     /// post-resolution platform validation turns it into one terminal frontend diagnostic.
-    class_load_error: RefCell<Option<ClassMetadataLoadError>>,
+    class_load_error: SharedCell<Option<ClassMetadataLoadError>>,
     entry_caches: Vec<ClassCache>,
     /// Per-entry global body/class-bodies/builtins cache slots, resolved once at construction
     /// (parallel to `entries`); `None` for directory entries, which are per-test/module-local and
@@ -1327,31 +1327,31 @@ pub struct Classpath {
     /// containing a mutable directory stays instance-local; see [`global_plan_cache`].
     shared_inline_plans: Option<PlanCache>,
     /// Open archives are hard-capped because each entry owns a file descriptor.
-    archives: RefCell<crate::lru::LruCache<PathBuf, crate::archive::FileArchive>>,
+    archives: SharedCell<crate::lru::LruCache<PathBuf, crate::archive::FileArchive>>,
     /// Per-entry ext contributions (each cached process-globally by its path), fetched once per
     /// instance. The ext lookups union these per queried name — no composed whole-cp index.
-    ext: RefCell<Option<std::rc::Rc<Vec<std::sync::Arc<EntryExt>>>>>,
-    types: RefCell<Option<std::sync::Arc<TypeIndex>>>,
+    ext: SharedCell<Option<std::rc::Rc<Vec<std::sync::Arc<EntryExt>>>>>,
+    types: SharedCell<Option<std::sync::Arc<TypeIndex>>>,
     /// Composed type aliases for recently queried packages.
-    aliases: RefCell<crate::lru::LruCache<TypeName, std::sync::Arc<TypeIndex>>>,
+    aliases: SharedCell<crate::lru::LruCache<TypeName, std::sync::Arc<TypeIndex>>>,
     /// The composed package table (`package NameId → PackageNode`, each node listing the jars that declare
     /// that package) — the merged classpath view name resolution walks. Composed once from the per-jar
     /// [`JarPackages`] (each cached per jar via [`EntryCache`]) and shared via `Arc` from a process-global
     /// cache keyed by the entry set, so a cp that adds one library reuses every other jar's catalog.
-    pkg_tree: RefCell<Option<std::sync::Arc<PackageTree>>>,
+    pkg_tree: SharedCell<Option<std::sync::Arc<PackageTree>>>,
     /// Lazily-built index of the JDK jimage: internal class-name id → physical resource location, so
     /// JDK class bytes can be seek-read (and inflated, for a compressed image) on demand. Shared via
     /// `Arc` from a process-global cache so the 146 MB parse happens once.
-    jimage: RefCell<Option<(PathBuf, std::sync::Arc<JimageIndex>)>>,
+    jimage: SharedCell<Option<(PathBuf, std::sync::Arc<JimageIndex>)>>,
     /// Cache of lazily-read method bodies (`(internal-name, name, descriptor) → MethodCode`), so the inline
     /// expander reads each inline function's body once even when it's called many times.
-    bodies: RefCell<crate::lru::LruCache<(TypeName, String, String), Option<MethodCode>>>,
+    bodies: SharedCell<crate::lru::LruCache<(TypeName, String, String), Option<MethodCode>>>,
     /// Memoized inline-body plans (`(owner, source name, body descriptor) → plan`). A plan is decoded
     /// purely from the owner's compiled bytecode, so it is stable for the classpath this instance
     /// snapshots — but every candidate overload the provider builds asks for one, which without this
     /// memo re-reads and re-disassembles the same stdlib bodies for every compiled file. A hit
     /// compares the borrowed provider view and does not allocate the key.
-    inline_plans: RefCell<PlanMemo>,
+    inline_plans: SharedCell<PlanMemo>,
     /// Cache of each class's decoded `@Metadata` functions (facade parts merged) — the single decode the
     /// return-type / receiver / nullability / kept-param lookups all project over (see [`MetaFnsCache`]).
     meta_fns: MetaFnsCache,
@@ -1361,38 +1361,39 @@ pub struct Classpath {
     /// [`declaration_annotations`].
     method_annotation_tables: declaration_annotations::MethodAnnotationTables,
     /// Parsed `.kotlin_builtins` fragments by package name.
-    builtins: RefCell<HashMap<TypeName, SelectedBuiltinsFile>>,
+    builtins: SharedCell<HashMap<TypeName, SelectedBuiltinsFile>>,
     /// Complete-catalog validation succeeded once. Failures stay unset and are retried.
-    builtins_validated: Cell<bool>,
+    builtins_validated: std::sync::atomic::AtomicBool,
     /// Resolved builtin member vectors, keyed by Kotlin internal class name. The raw builtins fragment is
     /// already cached, but mapping it to `LibraryMember`s also resolves JVM owners/interface flags and
     /// allocates descriptors. Classifier metadata reads ask for these repeatedly during member/subtype lookup.
-    builtin_members:
-        RefCell<crate::lru::LruCache<TypeName, std::rc::Rc<Vec<crate::libraries::LibraryMember>>>>,
+    builtin_members: SharedCell<
+        crate::lru::LruCache<TypeName, std::rc::Rc<Vec<crate::libraries::LibraryMember>>>,
+    >,
     /// Rebuilt ext/top-level candidates per method name (the lazy [`ExtIndex`]'s `by_name` gives WHERE;
     /// this memoizes the actual rebuilt records so a hot stdlib name isn't re-walked on every query). Two
-    /// levels, like the parsed-class cache: `ext_l1` is a per-thread `RefCell` — a CHEAP borrow on the hot
+    /// levels, like the parsed-class cache: `ext_l1` is a per-thread `WorkerCell` — a CHEAP borrow on the hot
     /// resolver path (`find_extensions` is called per call site) — holding `Arc`s shared from `ext_candidates`,
     /// the process-global L2 where the one-time rebuild lives. Both hold only QUERIED names (the working set).
-    ext_l1: RefCell<crate::lru::LruCache<String, std::sync::Arc<ExtByName>>>,
+    ext_l1: WorkerCell<crate::lru::LruCache<String, std::sync::Arc<ExtByName>>>,
     ext_candidates: ExtCandCache,
     /// Memoized [`Self::facade_statics`] per facade root — `facade_method` walks the same facade's
     /// super chain for every extension emit-handle lookup, so the candidate vec is built once and
     /// shared behind `Rc`. Bounded by the queried facades (the working set).
-    facade_statics_memo: RefCell<crate::lru::LruCache<TypeName, std::rc::Rc<Vec<ExtCandidate>>>>,
+    facade_statics_memo: SharedCell<crate::lru::LruCache<TypeName, std::rc::Rc<Vec<ExtCandidate>>>>,
     /// Public multifile facades of one package. The list is fixed for this classpath snapshot, and
     /// every name lookup in the package used to rebuild it.
-    package_facades_memo: RefCell<HashMap<TypeName, Vec<TypeName>>>,
+    package_facades_memo: SharedCell<HashMap<TypeName, Vec<TypeName>>>,
     /// The normalized library records built over this classpath composition: resolved types,
     /// symbol memos and the external declaration identities FIR carries.
-    records: RefCell<std::rc::Rc<library_records::LibraryRecords>>,
+    records: SharedCell<std::rc::Rc<library_records::LibraryRecords>>,
     /// Process-unique identity for this `Classpath`, assigned at construction. Caches keyed by a
     /// `Classpath` (e.g. the per-classpath library seed) MUST key on this — NOT on the `Rc<Classpath>`
     /// pointer address, which a freed-then-reallocated `Classpath` can reuse, yielding a false cache hit
     /// that serves a DIFFERENT classpath's data (e.g. a cross-module class going unresolved).
     id: u64,
     /// Per-request classes that shadow filesystem entries.
-    stub_overlay: RefCell<HashMap<TypeName, std::sync::Arc<ClassInfo>>>,
+    stub_overlay: SharedCell<HashMap<TypeName, std::sync::Arc<ClassInfo>>>,
 }
 
 impl Classpath {
@@ -1568,7 +1569,7 @@ impl Classpath {
                 Entry::Jimage(_) | Entry::CtSym { .. } | Entry::Dir(_) => None,
             })
             .collect();
-        let records = RefCell::new(match shared_inline_plans {
+        let records = SharedCell::new(match shared_inline_plans {
             Some(_) if !cache_key.is_empty() => {
                 library_records::shared(&cache_key, &friend_entries)
             }
@@ -1581,34 +1582,34 @@ impl Classpath {
             snapshot,
             cache_key: cache_key.clone(),
             common_expectation_klib,
-            local_cache: RefCell::new(crate::lru::LruCache::new(CLASS_CAP)),
-            class_load_error: RefCell::new(None),
+            local_cache: WorkerCell::new(|| crate::lru::LruCache::new(CLASS_CAP)),
+            class_load_error: SharedCell::new(None),
             entry_caches: cache_key.iter().map(global_entry_class_cache).collect(),
             entry_body_caches,
             entry_class_bodies_caches,
             entry_builtins_caches,
             shared_inline_plans,
-            archives: RefCell::new(crate::lru::LruCache::new_fixed(OPEN_ARCHIVE_CAP)),
-            ext: RefCell::new(None),
-            types: RefCell::new(None),
-            aliases: RefCell::new(crate::lru::LruCache::new_fixed(ALIAS_PACKAGE_CAP)),
-            pkg_tree: RefCell::new(None),
-            jimage: RefCell::new(None),
-            bodies: RefCell::new(crate::lru::LruCache::new(BODY_CAP)),
-            inline_plans: RefCell::new(PlanMemo::new(META_CAP)),
-            meta_fns: RefCell::new(crate::lru::LruCache::new(META_CAP)),
-            meta_overloads: RefCell::new(crate::lru::LruCache::new(META_CAP)),
-            method_annotation_tables: RefCell::new(crate::lru::LruCache::new(META_CAP)),
-            builtins: RefCell::new(HashMap::default()),
-            builtins_validated: Cell::new(false),
-            builtin_members: RefCell::new(crate::lru::LruCache::new(META_CAP)),
-            ext_l1: RefCell::new(crate::lru::LruCache::new(FN_CAP)),
+            archives: SharedCell::new(crate::lru::LruCache::new_fixed(OPEN_ARCHIVE_CAP)),
+            ext: SharedCell::new(None),
+            types: SharedCell::new(None),
+            aliases: SharedCell::new(crate::lru::LruCache::new_fixed(ALIAS_PACKAGE_CAP)),
+            pkg_tree: SharedCell::new(None),
+            jimage: SharedCell::new(None),
+            bodies: SharedCell::new(crate::lru::LruCache::new(BODY_CAP)),
+            inline_plans: SharedCell::new(PlanMemo::new(META_CAP)),
+            meta_fns: SharedCell::new(crate::lru::LruCache::new(META_CAP)),
+            meta_overloads: SharedCell::new(crate::lru::LruCache::new(META_CAP)),
+            method_annotation_tables: SharedCell::new(crate::lru::LruCache::new(META_CAP)),
+            builtins: SharedCell::new(HashMap::default()),
+            builtins_validated: std::sync::atomic::AtomicBool::new(false),
+            builtin_members: SharedCell::new(crate::lru::LruCache::new(META_CAP)),
+            ext_l1: WorkerCell::new(|| crate::lru::LruCache::new(FN_CAP)),
             ext_candidates: global_ext_candidates(&cache_key),
-            facade_statics_memo: RefCell::new(crate::lru::LruCache::new(META_CAP)),
-            package_facades_memo: RefCell::new(HashMap::default()),
+            facade_statics_memo: SharedCell::new(crate::lru::LruCache::new(META_CAP)),
+            package_facades_memo: SharedCell::new(HashMap::default()),
             records,
             id,
-            stub_overlay: RefCell::new(HashMap::default()),
+            stub_overlay: SharedCell::new(HashMap::default()),
         }
     }
 
@@ -2628,8 +2629,7 @@ impl Classpath {
     /// Seek-read a class's bytes from the JDK jimage via the lazily-built index.
     fn jimage_bytes(&self, internal: &str) -> Option<Vec<u8>> {
         self.ensure_jimage_index();
-        let guard = self.jimage.borrow();
-        let (_, index) = guard.as_ref()?;
+        let index = self.jimage.borrow().as_ref()?.1.clone();
         index.read_entry(index.entry(internal)?)
     }
 
