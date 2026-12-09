@@ -130,11 +130,7 @@ impl CodeBuilder {
             .push(start..end);
     }
 
-    pub(super) fn split_inline_local(
-        &self,
-        frame: u64,
-        entry: &LocalEntry,
-    ) -> Option<Vec<LocalEntry>> {
+    fn split_inline_local(&self, frame: u64, entry: &LocalEntry) -> Option<Vec<LocalEntry>> {
         let mut gaps = self.inline_scopes.finalizer_ranges.get(&frame)?.clone();
         gaps.sort_unstable_by_key(|range| range.start);
         let mut start = entry.0;
@@ -185,17 +181,48 @@ impl CodeBuilder {
 
     /// The recorded locals, named as the method's table names them.
     pub fn named_local_entries(&self) -> Cow<'_, [LocalEntry]> {
-        if self.inline_scope_frames().is_empty() {
+        let numbered = !self.inline_scope_frames().is_empty();
+        let split = !self.inline_scopes.finalizer_ranges.is_empty();
+        if !numbered && !split {
             return Cow::Borrowed(&self.local_entries);
         }
-        let names = Naming::new(self).names();
-        Cow::Owned(
-            self.local_entries
-                .iter()
-                .zip(names)
-                .map(|(entry, name)| (entry.0, entry.1, entry.2, name, entry.4.clone()))
-                .collect(),
-        )
+        let mut names = numbered.then(|| Naming::new(self).names().into_iter());
+        let mut entries = Vec::with_capacity(self.local_entries.len());
+        let mut resumed = Vec::new();
+        for (entry, placement) in self.local_entries.iter().zip(&self.local_entry_placements) {
+            let name = names.as_mut().and_then(Iterator::next);
+            let mut entry = entry.clone();
+            if let Some(name) = name {
+                entry.3 = name;
+            }
+            // Number the complete lexical table first. A resumed range keeps the lexical
+            // declaration's name. Resumed rows follow the original body locals.
+            let parts = match placement {
+                LocalEntryPlacement::FrameMarker(frame)
+                | LocalEntryPlacement::FrameBeforeMarker(frame)
+                | LocalEntryPlacement::FrameLocal(frame, _) => {
+                    self.split_inline_local(*frame, &entry)
+                }
+                _ => None,
+            };
+            if let Some(parts) = parts {
+                let mut parts = parts.into_iter();
+                entries.extend(parts.next());
+                resumed.extend(parts.map(|part| (entry.0, part)));
+            } else {
+                entries.push(entry);
+            }
+        }
+        resumed.sort_by_key(|(original_start, entry)| (entry.0, *original_start));
+        let body_end = entries
+            .iter()
+            .rposition(|entry| entry.0 != 0 || entry.1.is_some())
+            .map_or(0, |last| last + 1);
+        entries.splice(
+            body_end..body_end,
+            resumed.into_iter().map(|(_, entry)| entry),
+        );
+        Cow::Owned(entries)
     }
 }
 
@@ -290,15 +317,6 @@ impl<'c> Naming<'c> {
 
     fn names(mut self) -> Vec<String> {
         self.spell_unit(None);
-        // All pieces of a split marker describe the same frame and receive the same number.
-        for (index, placement) in self.code.local_entry_placements.iter().enumerate() {
-            if let LocalEntryPlacement::FrameMarker(id) = placement {
-                let first = self.frame(*id).and_then(|frame| self.markers[frame]);
-                if let Some(first) = first.filter(|first| *first != index) {
-                    self.names[index] = self.names[first].clone();
-                }
-            }
-        }
         self.names
     }
 
