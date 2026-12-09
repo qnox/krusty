@@ -1,6 +1,6 @@
 //! Declarations selected for suspend lowering's coroutine runtime operations.
 
-use crate::ir::{IrCoroutineBase, IrCoroutineRuntime};
+use crate::ir::{IrCoroutineBase, IrCoroutineInbox, IrCoroutineRuntime};
 use crate::libraries::{FnKind, PropKind};
 use crate::symbol_source::{SymbolNamespace, SymbolSource};
 use crate::types::{type_name, SemanticCallableOwner, Ty, TyKind};
@@ -221,6 +221,44 @@ fn selected_shape(
         } else {
             None
         },
+        inbox: if shape.takes_result {
+            None
+        } else {
+            Some(selected_inbox(&class, name)?)
+        },
+    })
+}
+
+/// The base's protected `result: Any?` and `exception: Throwable?` a resume fills.
+fn selected_inbox(
+    class: &crate::libraries::LibraryType,
+    owner: crate::types::TypeName,
+) -> Option<IrCoroutineInbox> {
+    let any = Ty::nullable(Ty::obj_name(crate::types::wk::any()));
+    let throwable = Ty::nullable(Ty::obj_name(type_name("kotlin/Throwable")));
+    let select = |name: &str, ty: Ty| {
+        let mut properties = class
+            .declared_callables
+            .get(name)?
+            .properties()
+            .iter()
+            .filter(|property| {
+                property.kind == PropKind::Member
+                    && property.receiver.is_none()
+                    && property.owner == owner
+                    && property.ty == ty
+                    && property.setter.is_some()
+            });
+        let (Some(property), None) = (properties.next(), properties.next()) else {
+            return None;
+        };
+        property.getter.external_property_identity
+    };
+    Some(IrCoroutineInbox {
+        result: select("result", any)?,
+        result_ty: any,
+        exception: select("exception", throwable)?,
+        exception_ty: throwable,
     })
 }
 

@@ -281,6 +281,13 @@ fn each_target_stdlib_selects_its_internal_coroutine_base_class() {
         assert_eq!(base.class, type_name(class), "{target:?}");
         assert_eq!(base.resume_entry_owner, type_name(owner), "{target:?}");
         assert_eq!(base.resume_entry_parameter.is_some(), takes_result);
+        // A target whose entry takes no argument hands the resumed value over in inherited slots.
+        assert_eq!(base.inbox.is_some(), !takes_result, "{target:?}");
+        if let Some(inbox) = base.inbox {
+            for (property, name) in [(inbox.result, "result"), (inbox.exception, "exception")] {
+                assert_eq!(provider.external_property(property).unwrap().name, name);
+            }
+        }
         assert_eq!(
             provider
                 .external_callable(base.resume_entry)
