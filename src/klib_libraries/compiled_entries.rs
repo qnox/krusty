@@ -11,8 +11,8 @@
 //! followed by the parameters the IR function takes after them) and the result must be the
 //! candidate's own signature. Candidates the library declares under a metadata declaration's own
 //! signature are never another's compiled entry, and a candidate that two declarations could both
-//! be is given to the one it is the only candidate of. A declaration with no unique pairing is a
-//! provider error.
+//! be is given to the one it is the only candidate of. A declaration left with several equally good
+//! candidates is a provider error; one with none is declared by metadata alone.
 
 use std::sync::{Arc, OnceLock};
 
@@ -121,18 +121,18 @@ impl CompiledEntries {
             .zip(&settled)
             .filter_map(|(source, declared)| declared.then_some(source))
             .collect();
-        let (unclaimed, mut candidates): (Vec<usize>, Vec<Vec<CompiledEntry>>) = declarations
+        let mut candidates: Vec<Vec<CompiledEntry>> = declarations
             .iter()
             .zip(&sources)
             .zip(&settled)
             .map(|((declaration, source), declared)| {
                 if *declared {
-                    (0, Vec::new())
+                    Vec::new()
                 } else {
                     library.candidates(container, declaration, source, &taken)
                 }
             })
-            .unzip();
+            .collect();
         let mut entries: Vec<Option<CompiledEntry>> = declarations.iter().map(|_| None).collect();
         // A candidate only one declaration can be is that declaration's; the others give it up.
         while let Some(index) =
@@ -147,19 +147,18 @@ impl CompiledEntries {
             settled[index] = true;
             entries[index] = Some(entry);
         }
-        // A function with no IR function of its name left to be its compiled entry is declared by
-        // metadata alone, which is what it was published as before a plugin was involved.
-        let undeclared = |index: usize| !settled[index] && unclaimed[index] == 0;
-        match (0..settled.len()).find(|&index| !settled[index] && !undeclared(index)) {
+        // A function none of whose same-named IR functions is its compiled entry is declared by
+        // metadata alone, as it was published before a plugin was involved: a library's own
+        // metadata and IR disagree about such a function for reasons that are not a plugin's. Only
+        // a function with several equally good compiled entries has no pairing.
+        match (0..settled.len()).find(|&index| !settled[index] && candidates[index].len() > 1) {
             None => Ok(entries),
             Some(index) => Err(PairingError {
                 index,
-                detail: match candidates[index].len() {
-                    0 => "no function the library's IR declares is its compiled entry".to_owned(),
-                    count => format!(
-                        "{count} functions the library's IR declares could each be its compiled entry"
-                    ),
-                },
+                detail: format!(
+                    "{} functions the library's IR declares could each be its compiled entry",
+                    candidates[index].len()
+                ),
             }),
         }
     }
@@ -184,31 +183,26 @@ impl Library {
         })
     }
 
-    /// The IR functions of `declaration`'s package and name that no metadata declaration owns, how
-    /// many there are, and those of them that are its compiled entry.
+    /// The IR functions of `declaration`'s package and name that no metadata declaration owns and
+    /// that are its compiled entry.
     fn candidates(
         &self,
         container: MetadataContainer<'_>,
         declaration: &KotlinFunction,
         source: &KlibPublicIdSignature,
         taken: &HashSet<&KlibPublicIdSignature>,
-    ) -> (usize, Vec<CompiledEntry>) {
+    ) -> Vec<CompiledEntry> {
         let key = (
             source.package().segments().into(),
             source.declaration().segments().into(),
         );
-        let unclaimed: Vec<_> = self
-            .by_path()
+        self.by_path()
             .get(&key)
             .into_iter()
             .flatten()
             .filter(|candidate| !taken.contains(candidate))
-            .collect();
-        let entries = unclaimed
-            .iter()
             .filter_map(|candidate| self.entry(container, declaration, candidate))
-            .collect();
-        (unclaimed.len(), entries)
+            .collect()
     }
 
     /// `candidate` as the compiled entry of `declaration`: the function's metadata mangled with the

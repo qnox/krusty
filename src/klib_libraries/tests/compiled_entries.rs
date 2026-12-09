@@ -173,7 +173,7 @@ fn suspend_callbacks_of_different_shapes_pair_with_their_own_compiled_entry() {
 }
 
 #[test]
-fn a_function_the_library_does_not_declare_has_no_compiled_entry() {
+fn a_function_the_library_does_not_declare_keeps_its_own_signature() {
     let archive = KlibArchive::open(&fixture()).expect("open");
     let trees = read_declaration_trees(&archive).expect("the fixture's IR decodes");
     let compiled = super::super::compiled_entries::CompiledEntries::of(std::sync::Arc::new(trees));
@@ -185,15 +185,32 @@ fn a_function_the_library_does_not_declare_has_no_compiled_entry() {
     };
     let declared = function("Plain", None, vec![KotlinType::class("kotlin/Int")]);
     let undeclared = function("Plain", None, vec![KotlinType::class("kotlin/String")]);
-    let error = compiled
+    let entries = compiled
         .pair(container, &[declared, undeclared])
-        .err()
-        .expect("the String overload is not in the library");
-    assert_eq!(error.index, 1);
-    assert_eq!(
-        error.detail,
-        "no function the library's IR declares is its compiled entry"
-    );
+        .ok()
+        .expect("the String overload is declared by metadata alone");
+    assert!(entries[0].is_some());
+    assert!(entries[1].is_none());
+}
+
+#[test]
+fn a_function_with_several_equally_good_compiled_entries_has_no_pairing() {
+    let archive = KlibArchive::open(&fixture()).expect("open");
+    let trees = read_declaration_trees(&archive).expect("the fixture's IR decodes");
+    let compiled = super::super::compiled_entries::CompiledEntries::of(std::sync::Arc::new(trees));
+    let package = vec!["fixture".to_owned(), "compose".to_owned()];
+    let container = MetadataContainer {
+        package: &package,
+        classes: &[],
+        native_interop_library: false,
+    };
+    // Two declarations that are the same function claim the one compiled entry between them.
+    let int = || function("Plain", None, vec![KotlinType::class("kotlin/Int")]);
+    let entries = compiled
+        .pair(container, &[int(), int()])
+        .ok()
+        .expect("each is the other's only candidate");
+    assert_eq!(entries.iter().flatten().count(), 1);
 }
 
 #[test]
