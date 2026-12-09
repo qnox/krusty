@@ -1170,15 +1170,17 @@ pub(crate) fn map_call_sig_args_with_trailing(
 
 /// The one mapping failure worth reporting, when every candidate failed for the SAME reason.
 ///
-/// Compare the complete error lists. Candidates can place successful arguments in different
-/// parameter slots and still agree on every rejected argument.
+/// Equality is over the whole failure, deliberately. Agreeing only on the first error is not enough:
+/// overloads that reject a call for genuinely different reasons must fall through to the
+/// "none of the following candidates is applicable:" list rather than have one of their reasons
+/// presented as though it were the whole story (`classpath_named_calls_reject_conflicting_overload_mappings`).
 fn take_unanimous_mapping_error<T>(
     failures: &mut Vec<(CallArgMappingFailure, T)>,
 ) -> Option<(CallArgMappingFailure, T)> {
-    let first_errors = &failures.first()?.0.errors;
+    let first = failures.first()?.0.clone();
     failures
         .iter()
-        .all(|(failure, _)| &failure.errors == first_errors)
+        .all(|(failure, _)| *failure == first)
         .then(|| failures.swap_remove(0))
 }
 
@@ -21421,18 +21423,10 @@ fun use() {
             assert_eq!(take_unanimous_mapping_error(&mut conflicts), None);
         }
 
-        let first = CallArgMappingFailure {
-            placed: vec![(0, 0)],
-            ..duplicate.clone()
-        };
-        let second = CallArgMappingFailure {
-            placed: vec![(0, 1)],
-            ..duplicate
-        };
-        let mut unanimous = vec![(first.clone(), 0), (second, 1)];
+        let mut unanimous = vec![(duplicate.clone(), 0), (duplicate.clone(), 1)];
         assert_eq!(
-            take_unanimous_mapping_error(&mut unanimous),
-            Some((first, 0))
+            take_unanimous_mapping_error(&mut unanimous).map(|(failure, _)| failure),
+            Some(duplicate)
         );
     }
 

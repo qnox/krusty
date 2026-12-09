@@ -71,22 +71,34 @@ fun test() {
 }
 
 #[test]
-fn reordered_overloads_report_a_shared_duplicate_argument() {
+fn reordered_receiver_overloads_report_their_shared_argument_errors() {
     let source = r#"class Receiver {
     fun f(a: Int, b: String = "") = a to b
     fun f(b: String = "", a: Int) = a to b
 }
 
-fun reject(receiver: Receiver) {
+class Required {
+    fun f(a: Int, b: String) = a to b
+    fun f(b: String, a: Int) = a to b
+}
+
+fun String.extension(a: Int, b: String = "") = a to b
+fun String.extension(b: String = "", a: Int) = a to b
+
+fun reject(receiver: Receiver, required: Required, text: String) {
     receiver.f(a = 1, a = 2)
+    receiver.f(a = 1, z = 2)
+    required.f(a = 1)
+    receiver.f(a = 1, a = 2, z = 3)
+    text.extension(a = 1, a = 2, z = 3)
 }
 "#;
     let result = common::compiler_diagnostics_with_shared_args(
-        &[("DuplicateOverloads.kt", source)],
+        &[("ReorderedOverloads.kt", source)],
         &[common::stdlib_jar()],
         &["-Xrender-internal-diagnostic-names".to_owned()],
     );
-    common::expect_identical_rejection(&result, "reordered overload duplicate argument");
+    common::expect_identical_rejection(&result, "reordered receiver overload arguments");
     assert_eq!(
         common::reference_error_blocks_from(&result.krusty_stderr),
         common::reference_error_blocks_from(&result.reference_stderr)
