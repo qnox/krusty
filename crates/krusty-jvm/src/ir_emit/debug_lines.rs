@@ -458,24 +458,25 @@ impl Emitter<'_> {
         // several semantic frames, but this physical copy is emitted from the outermost body;
         // kotlinc maps that raw line under the outer call instead of recursively feeding an inner
         // synthetic output line back into the same source map.
-        let Some(frame) = self
-            .ir
-            .inline_copy_provenance(expression)
-            .and_then(|provenance| {
-                provenance
-                    .iter()
-                    .rev()
-                    .find(|frame| frame.call_line.is_some())
-            })
-            .copied()
+        let Some(provenance) = self.ir.inline_copy_provenance(expression) else {
+            return line;
+        };
+        let Some((frame, call_line)) = provenance
+            .iter()
+            .rev()
+            .find_map(|frame| frame.call_line.map(|call_line| (frame, call_line)))
         else {
             return line;
         };
-        let call_line = frame
-            .call_line
-            .expect("an inline frame with a call line was selected");
+        // Nested accessors keep the original accessor's raw source while the outermost expansion
+        // supplies the caller line. Ordinary inline function frames retain their source mapping.
+        let source = if provenance.iter().all(|frame| frame.property_accessor) {
+            &provenance[0]
+        } else {
+            frame
+        };
         let Some((source_file, path)) =
-            self.copied_inline_file(frame.function, frame.owner, frame.source)
+            self.copied_inline_file(source.function, source.owner, source.source)
         else {
             return line;
         };

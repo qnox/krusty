@@ -2338,22 +2338,7 @@ pub(super) fn accept_property_body(
         ));
     }
     let value = body_value(lowered.roots.into_vec(), origin, ir)?;
-    let setter_exit = setter_exit.and_then(|exit| match exit {
-        super::UnitReturnLine::ClosingBrace(line) => {
-            Some(crate::ir::UnitBodyExit::ClosingBrace(line))
-        }
-        super::UnitReturnLine::ExpressionEnd => {
-            super::unit_expression_end(ir, value).map(crate::ir::UnitBodyExit::ExpressionEnd)
-        }
-    });
-    // A getter's expression body returns at the expression's end, as a function's does.
-    let getter_exit = expression_getter
-        .then(|| super::implicit_return_end(ir, value))
-        .flatten()
-        .map(crate::ir::UnitBodyExit::ExpressionEnd);
-    if let Some(exit) = setter_exit.or(getter_exit) {
-        ir.record_accessor_body_exit(value, exit);
-    }
+    record_accessor_body_exit(ir, value, setter_exit, expression_getter);
     let companion_block_member = index
         .declaration_header(property_declaration)
         .is_some_and(|header| header.flags.has(DeclarationFlags::COMPANION_BLOCK_MEMBER));
@@ -2426,6 +2411,29 @@ fn setter_exit_line(body: &FirBody) -> Option<super::UnitReturnLine> {
     (body.close_line() != 0).then(|| super::UnitReturnLine::ClosingBrace(body.close_line()))
 }
 
+fn record_accessor_body_exit(
+    ir: &mut IrFile,
+    value: crate::ir::ExprId,
+    setter_exit: Option<super::UnitReturnLine>,
+    expression_getter: bool,
+) {
+    let setter_exit = setter_exit.and_then(|exit| match exit {
+        super::UnitReturnLine::ClosingBrace(line) => {
+            Some(crate::ir::UnitBodyExit::ClosingBrace(line))
+        }
+        super::UnitReturnLine::ExpressionEnd => {
+            super::unit_expression_end(ir, value).map(crate::ir::UnitBodyExit::ExpressionEnd)
+        }
+    });
+    let getter_exit = expression_getter
+        .then(|| super::implicit_return_end(ir, value))
+        .flatten()
+        .map(crate::ir::UnitBodyExit::ExpressionEnd);
+    if let Some(exit) = setter_exit.or(getter_exit) {
+        ir.record_accessor_body_exit(value, exit);
+    }
+}
+
 /// Attach a retained accessor body to the inline-only function predeclared in a caller's file.
 /// The foreign property itself is not imported into that file: it is only the lexical owner of
 /// this checked template, while the selected accessor identity is the splice boundary.
@@ -2452,6 +2460,8 @@ pub(super) fn accept_inline_accessor_template(
             .ok_or(FirFileLoweringFailure::MissingCallable(declaration))?;
         return Err(FirFileLoweringFailure::DuplicateBody(callable.id));
     }
+    let setter_exit = (!returns_value).then(|| setter_exit_line(&body)).flatten();
+    let expression_getter = returns_value && body.has_implicit_return();
     let origin = body
         .roots()
         .first()
@@ -2472,6 +2482,7 @@ pub(super) fn accept_inline_accessor_template(
     }
     ir.callable_scopes.extend(lowered.root_block);
     let value = body_value(lowered.roots.into_vec(), Some(origin), ir)?;
+    record_accessor_body_exit(ir, value, setter_exit, expression_getter);
     let line = returns_value.then(|| ir.source_line(value)).flatten();
     let returned = ir.add_expr(IrExpr::Return(returns_value.then_some(value)));
     if let Some(line) = line {

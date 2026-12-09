@@ -34,6 +34,34 @@ fun box(): String {
     assert!(differences.is_empty(), "{}", differences.join("\n"));
 }
 
+// PLATFORM-SPECIFIC: JVM inline source maps, local scopes, and closing-line instructions.
+#[test]
+fn nested_cross_file_accessor_frames_keep_their_source_and_closing_line() {
+    let (sources, java) = krusty::conformance::split_files(include_str!(
+        "box_regressions/NestedInlineAccessorFrames.kt"
+    ))
+    .expect("partitioned accessor program");
+    assert!(java.is_empty());
+    let files = sources
+        .into_iter()
+        .map(|(stem, source)| {
+            let name = format!("{stem}.kt");
+            // Compare the original per-file line numbers, without the corpus partition padding.
+            let (_, body) = source
+                .split_once(&format!("// FILE: {name}\n"))
+                .expect("the named partition");
+            (name, body.to_owned())
+        })
+        .collect::<Vec<_>>();
+    let files = files
+        .iter()
+        .map(|(name, source)| (name.as_str(), source.as_str()))
+        .collect::<Vec<_>>();
+    let classes = common::classes_against_kotlinc_module(&files);
+    let differences = classes.differences();
+    assert!(differences.is_empty(), "{}", differences.join("\n"));
+}
+
 #[test]
 fn inline_reified_extension_property_uses_the_call_site_class() {
     const SRC: &str = "\

@@ -94,6 +94,7 @@ pub use generic_signature::{
 };
 mod coroutine_runtime;
 mod inline_copies;
+pub(crate) use inline_copies::IrInlineCopyProvenance;
 mod range_runtime;
 pub use coroutine_runtime::{IrCoroutineBase, IrCoroutineRuntime};
 mod inline_return_frame_bodies;
