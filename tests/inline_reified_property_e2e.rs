@@ -314,18 +314,21 @@ fn compile_files_diagnostics(
         .zip(&stems)
         .map(|((_, source), stem)| SourceInput::kotlin(source).with_file_stem(stem))
         .collect::<Vec<_>>();
-    let cp = common::cached_classpath(cp_jars, jdk_modules);
-    let platform =
-        Box::new(krusty::jvm::jvm_libraries::JvmLibraries::new(cp.clone()).expect("JVM provider"));
-    let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
-        &inputs,
-        common::with_native_plugins(CompilationTarget::Jvm, platform),
-        &krusty::features::Session::from(krusty::features::LangFeatures::from_environment()),
-        |files, symbols| krusty::jvm::prepare_module_symbols(files, &stems, symbols),
-        &mut diags,
-    );
-    let backend = krusty_jvm::JvmBackend::new(cp);
-    let _ = krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diags);
+    common::on_compiler_thread(|| {
+        let cp = common::cached_classpath(cp_jars, jdk_modules);
+        let platform = Box::new(
+            krusty::jvm::jvm_libraries::JvmLibraries::new(cp.clone()).expect("JVM provider"),
+        );
+        let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
+            &inputs,
+            common::with_native_plugins(CompilationTarget::Jvm, platform),
+            &krusty::features::Session::from(krusty::features::LangFeatures::from_environment()),
+            |files, symbols| krusty::jvm::prepare_module_symbols(files, &stems, symbols),
+            &mut diags,
+        );
+        let backend = krusty_jvm::JvmBackend::new(cp);
+        let _ = krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diags);
+    });
     if diags.diags.is_empty() {
         return "lowering/emit bailed without a diagnostic".to_string();
     }
