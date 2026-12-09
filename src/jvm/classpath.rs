@@ -1077,9 +1077,7 @@ struct BuiltinClass {
     /// The builtin's own JVM class access flags, as an `InnerClasses` entry records them.
     access: u16,
     nullable_member_returns: Vec<(String, usize)>,
-    annotations: Vec<crate::metadata::semantic::AnnotationApplication>,
-    /// The entries of a builtin enum, in declaration order.
-    enum_entries: Vec<String>,
+    declared: builtin_declared_members::BuiltinDeclaredFacts,
 }
 
 /// The generic declaration facts decoded from one builtin classifier. They travel together so no
@@ -1209,8 +1207,7 @@ impl BuiltinsFile {
                     is_nested: class.is_nested,
                     access: class.access,
                     nullable_member_returns: class.nullable_member_returns,
-                    annotations: class.annotations,
-                    enum_entries: class.enum_entries,
+                    declared: (class.annotations, class.enum_entries).into(),
                 },
             );
         }

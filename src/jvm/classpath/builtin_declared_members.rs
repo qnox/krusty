@@ -7,6 +7,32 @@ use crate::libraries::{
     DeclaredConstructor, DeclaredFunction, DeclaredMembers, DeclaredParameter, DeclaredProperty,
 };
 
+/// What a classless builtin declares beyond its members: its own annotations, and the entries of
+/// an enum in declaration order.
+pub(super) struct BuiltinDeclaredFacts {
+    pub(super) annotations: Vec<crate::metadata::semantic::AnnotationApplication>,
+    pub(super) enum_entries: Vec<String>,
+}
+
+impl
+    From<(
+        Vec<crate::metadata::semantic::AnnotationApplication>,
+        Vec<String>,
+    )> for BuiltinDeclaredFacts
+{
+    fn from(
+        (annotations, enum_entries): (
+            Vec<crate::metadata::semantic::AnnotationApplication>,
+            Vec<String>,
+        ),
+    ) -> Self {
+        Self {
+            annotations,
+            enum_entries,
+        }
+    }
+}
+
 impl Classpath {
     /// The annotations a Kotlin builtin classifier declares on itself.
     pub fn builtin_class_annotations(
@@ -16,7 +42,7 @@ impl Classpath {
         let file = self.builtins_file_for_package(Self::builtins_package_for(internal));
         file.canonical_name(internal)
             .and_then(|canonical| file.get_name(canonical))
-            .map(|class| class.annotations.clone())
+            .map(|class| class.declared.annotations.clone())
             .unwrap_or_default()
     }
 
@@ -90,7 +116,7 @@ impl Classpath {
     pub fn builtin_enum_entries(&self, internal: TypeName) -> Vec<String> {
         let file = self.builtins_file_for_package(Self::builtins_package_for(internal));
         file.get_name(internal)
-            .map(|class| class.enum_entries.clone())
+            .map(|class| class.declared.enum_entries.clone())
             .unwrap_or_default()
     }
 
