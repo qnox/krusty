@@ -242,6 +242,33 @@ pub fn no_value_for_parameter(parameter: &str) -> NamedMessage {
     }
 }
 
+/// `NO_ELSE_IN_WHEN`: a `when` used as a value that no branch set covers. `missing` lists the
+/// branches the subject's type still needs, or is empty or absent where only `else` can cover it.
+pub(crate) fn no_else_in_when(missing: Option<Vec<String>>) -> NamedMessage {
+    let message = match missing.filter(|branches| !branches.is_empty()) {
+        None => "'when' expression must be exhaustive. Add an 'else' branch.".to_string(),
+        Some(missing) => {
+            let branches = missing
+                .iter()
+                .map(|branch| format!("'{branch}'"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let noun = if missing.len() == 1 {
+                "branch"
+            } else {
+                "branches"
+            };
+            format!(
+                "'when' expression must be exhaustive. Add the {branches} {noun} or an 'else' branch."
+            )
+        }
+    };
+    NamedMessage {
+        name: names::NO_ELSE_IN_WHEN,
+        message,
+    }
+}
+
 /// `UNINITIALIZED_VARIABLE`: a read of a local that no path has definitely assigned yet.
 pub fn uninitialized_variable(name: &str) -> NamedMessage {
     NamedMessage {

@@ -1164,15 +1164,28 @@ impl Resolver<'_> {
             );
         }
         if let Some(default) = &m.annotation_default {
-            let value = match default {
-                crate::java_source::JavaAnnotationDefault::Literal(literal) => desc
-                    .strip_prefix("()")
-                    .and_then(|ty| literal.field_constant(ty)),
-                crate::java_source::JavaAnnotationDefault::Unevaluated => None,
+            let recorded = match default {
+                crate::java_source::JavaAnnotationDefault::Literal(literal) => {
+                    let value = desc
+                        .strip_prefix("()")
+                        .and_then(|ty| literal.field_constant(ty));
+                    if let Some(value) = value {
+                        w.set_last_method_annotation_default(&crate::ir::AnnoValue::Const(value));
+                        true
+                    } else {
+                        false
+                    }
+                }
+                crate::java_source::JavaAnnotationDefault::ClassLiteral(ty) => {
+                    let descriptor = self.desc(ty, &scope);
+                    if let Some(descriptor) = &descriptor {
+                        w.set_last_method_annotation_class_default(descriptor);
+                    }
+                    descriptor.is_some()
+                }
+                crate::java_source::JavaAnnotationDefault::Unevaluated => false,
             };
-            if let Some(value) = value {
-                w.set_last_method_annotation_default(&crate::ir::AnnoValue::Const(value));
-            } else {
+            if !recorded {
                 w.mark_unevaluated_annotation_default(&m.name, &desc);
             }
         }

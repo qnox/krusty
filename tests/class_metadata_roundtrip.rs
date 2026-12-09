@@ -165,6 +165,7 @@ fn secondary_constructor_default_flags_round_trip() {
         params: &parameters,
         param_spellings: &[],
         param_defaults: &defaults,
+        parameter_annotations: &[],
         vararg_index: None,
         flags: krusty::metadata::class_builder::SECONDARY_CTOR_FLAGS,
         annotations: &krusty::metadata::NO_ANNOTATIONS,

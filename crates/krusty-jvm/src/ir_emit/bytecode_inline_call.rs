@@ -1721,7 +1721,7 @@ impl Emitter<'_> {
         // the lambda pushes, as `stack_shapes` follows it.
         let mut brackets: Vec<bool> = Vec::new();
         // A marked return is being written: the protected regions reopen after it.
-        let mut returning = false;
+        let mut returning = None;
         // A marked return that leaves a loop was written as the jump to it: the return goes.
         let mut jumped = false;
         let under = |brackets: &[bool]| {
@@ -1779,8 +1779,7 @@ impl Emitter<'_> {
                             jumped = true;
                         }
                         None => {
-                            self.emit_finalizers_before_return(code);
-                            returning = true;
+                            returning = Some(self.emit_finalizers_before_return(code));
                         }
                     }
                     self.frame.rewind_to(mark);
@@ -1825,7 +1824,8 @@ impl Emitter<'_> {
                         continue;
                     }
                     self.write_inlined_instruction(insn, &labels, code);
-                    if std::mem::take(&mut returning) {
+                    if let Some(transfer) = returning.take() {
+                        transfer.finish(code);
                         self.reopen_finally_segments(code);
                     }
                 }

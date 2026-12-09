@@ -34,6 +34,8 @@ use scope::DeclinedFlowNarrowing;
 use scope::{ContextReceiver, ContextReceiverKind, FlowExclusion, NarrowPath, Ns, ScopeKind};
 mod callable_signature;
 mod class_capture_discovery;
+mod file_check;
+use file_check::{CheckerDeclarationIndex, IndexedFileCheck};
 mod class_names;
 mod common_supertype;
 use class_capture_discovery::*;
@@ -397,6 +399,7 @@ mod lambda_exit_checks;
 mod package_qualifier_forms;
 mod package_qualifier_type_arguments;
 mod receiver_tower;
+mod tower_facts;
 pub use receiver_tower::ImplicitReceiverSelection;
 mod receiver_uses;
 mod reflection_locals;
@@ -2670,10 +2673,10 @@ pub enum ExprLowering {
         target: Ty,
         same_erased_upper_bound: bool,
     },
-    /// Runtime plan of a checked cast `x as T` or `x as? T`. `erased` is the erasure the cast
-    /// checks when `T` is a type parameter.
+    /// Runtime plan of a checked cast `x as T` or `x as? T`; its fields are those of `FirCastPlan`.
     RuntimeCast {
         erased: Option<Ty>,
+        trusts_smart_cast: bool,
         same_erased_upper_bound: bool,
     },
     /// `receiver.(callable)` after the callable has been proven to have an extension-function type.
@@ -7636,7 +7639,7 @@ impl<'a> Checker<'a> {
                             }
                             None => {}
                         }
-                        if call_diagnostics::report_inapplicable_callable_candidates(
+                        if let Some(result) = self.report_inapplicable_candidates(
                             InapplicableTopLevelCall {
                                 call,
                                 name: &name,
@@ -7650,9 +7653,8 @@ impl<'a> Checker<'a> {
                                 explicit_type_args: targs.clone(),
                             },
                             candidates,
-                            self,
                         ) {
-                            return Ty::Error;
+                            return result;
                         }
                     }
                 }
@@ -12556,7 +12558,7 @@ impl<'a> Checker<'a> {
                     _ => None,
                 });
                 if let Some(candidates) = ambiguous {
-                    if !error_argument {
+                    if !error_argument && !self.report_open_formals_of_call_arguments(scope, args) {
                         let message = Self::ambiguous_candidates_message(&fname, &candidates);
                         self.diags
                             .report_error(self.call_callee_name_span(call), message);
@@ -12836,7 +12838,7 @@ impl<'a> Checker<'a> {
                     || !candidates.is_empty()
                     || !local_overloads.is_empty();
                 let explicit_type_args = self.resolved_explicit_type_args(scope, call);
-                if call_diagnostics::report_inapplicable_callable_candidates(
+                if let Some(result) = self.report_inapplicable_candidates(
                     InapplicableTopLevelCall {
                         call,
                         name: &fname,
@@ -12847,9 +12849,8 @@ impl<'a> Checker<'a> {
                         explicit_type_args,
                     },
                     candidates,
-                    self,
                 ) {
-                    return Ty::Error;
+                    return result;
                 }
                 if retained_receiver_call_rejections
                     .as_ref()
@@ -14367,12 +14368,11 @@ impl<'a> Checker<'a> {
         label: Option<String>,
     ) {
         let target = self.lambda_returns.target(label.as_deref());
-        if self.return_is_prohibited(target) {
-            self.diags.error(
-                self.file.stmt_spans[s.0 as usize],
-                "'return' is prohibited here.",
-            );
-        }
+        self.check_return_target(
+            target,
+            self.file.stmt_spans[s.0 as usize],
+            self.file.return_label_spans.statement(s),
+        );
         let Some(target) = target else {
             crate::trace_compiler!(
                 "resolve",
@@ -14425,7 +14425,7 @@ impl<'a> Checker<'a> {
     /// Type-check a local function declaration (`fun` inside a function body). Non-capturing local
     /// functions are lifted to private static methods; captures become leading parameters.
     fn check_local_fun(&mut self, scope: &CheckerScope<'_>, f: &FunDecl, stmt_id: StmtId) {
-        let enclosing_return_frame = self.lambda_returns.enter_function(Some(f.name.clone()));
+        let enclosing_return_frame = self.lambda_returns.enter_function(f);
         self.suspension_points
             .enter_function(self.expectation_frames.len(), f);
         let enclosing_execution = self.local_function_execution.replace(stmt_id);
@@ -17819,7 +17819,7 @@ fun box(): String {
                     constructors: vec![],
                     hidden_member_properties: Default::default(),
                     hidden_deprecated_callables: Default::default(),
-                    declared_callables,
+                    declared_callables: declared_callables.into(),
                     declared_callable_order: if internal == foo {
                         vec!["prop".to_string()]
                     } else {
@@ -23035,6 +23035,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         stable_receiver_callable_cache: Default::default(),
         stable_callable_shape_cache: Default::default(),
         stable_federated_symbol_cache: Default::default(),
+        tower_facts: Default::default(),
         module: resolved_index.map_or_else(
             || {
                 CheckerModuleSymbols::Legacy(crate::module_symbols::ModuleSymbols::for_file(
@@ -23057,6 +23058,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         file_index,
         source_files,
         resolved_index,
+        finalized_declaration_facts: resolved_index,
         active_declarations,
         diags,
         selected_body_declarations: None,
@@ -23703,23 +23705,6 @@ enum CaptureDiscovery<'a> {
     AtConstruction,
 }
 
-struct IndexedFileCheck<'a, S: CheckerSymbolEnvironment + ?Sized> {
-    file: &'a File,
-    file_index: u32,
-    source_files: Option<&'a [File]>,
-    syms: &'a mut S,
-    resolved_index: Option<&'a crate::fir::ResolvedModuleIndex>,
-    diags: &'a mut DiagSink,
-    captures: CaptureDiscovery<'a>,
-    selected_declarations: Option<&'a crate::fx_hash::HashSet<Span>>,
-    selected_body_declarations: Option<&'a crate::fx_hash::HashSet<Span>>,
-    active_declarations: Option<&'a crate::fir::ActiveSourceDeclarations>,
-    selected_stable_roots: Option<&'a crate::fx_hash::HashSet<crate::fir::DeclarationId>>,
-    selected_stable_bodies: Option<&'a crate::fx_hash::HashSet<crate::fir::DeclarationId>>,
-    fragment: SourceFragmentMode,
-    streamed_cache: Option<&'a crate::fir::StreamedModuleProjectionCache>,
-}
-
 fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
     check: IndexedFileCheck<'_, S>,
 ) -> TypeInfo {
@@ -23728,7 +23713,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         file_index,
         source_files,
         syms,
-        resolved_index,
+        declarations,
         diags,
         captures,
         selected_declarations,
@@ -23739,6 +23724,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         fragment,
         streamed_cache,
     } = check;
+    let resolved_index = declarations.lookup_index();
     let capture_discovery = matches!(captures, CaptureDiscovery::Scratch);
     let anonymous_lexical_scope = anonymous_lexical_class_scope(file);
     let mut c = make_checker_with_index(
@@ -23771,6 +23757,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         CaptureDiscovery::Scratch => {}
     }
     c.fragment = fragment;
+    c.finalized_declaration_facts = declarations.finalized_facts();
     if fragment.publishes_annotation_metadata() {
         let symbols = syms
             .pass_one_symbols()
@@ -24577,7 +24564,7 @@ pub(crate) fn check_preinferred_inline_declarations_at_with_index(
             file_index: unit.file_index,
             source_files: None,
             syms,
-            resolved_index: Some(resolved_index),
+            declarations: CheckerDeclarationIndex::Streamed(resolved_index),
             diags,
             captures: CaptureDiscovery::Published,
             selected_declarations: Some(selection.declarations),
@@ -24606,7 +24593,7 @@ pub(crate) fn check_selected_declarations_in_pass_two(
             file_index: unit.file_index,
             source_files: None,
             syms: symbols,
-            resolved_index: Some(index),
+            declarations: CheckerDeclarationIndex::Streamed(index),
             diags,
             captures: CaptureDiscovery::AtConstruction,
             selected_declarations: Some(selection.declarations),
@@ -24637,7 +24624,7 @@ pub(crate) fn check_signature_default_declarations_at_with_index(
             file_index: unit.file_index,
             source_files: None,
             syms,
-            resolved_index: Some(index),
+            declarations: CheckerDeclarationIndex::Streamed(index),
             diags,
             captures: CaptureDiscovery::AtConstruction,
             selected_declarations: None,
@@ -24919,6 +24906,8 @@ struct Checker<'a> {
     /// Finalized stable declarations available to the authoritative Pass-2 checker. Legacy and
     /// inference-only checker callers leave this absent; checked FIR production always supplies it.
     resolved_index: Option<&'a crate::fir::ResolvedModuleIndex>,
+    /// The finalized declarations that provide facts for this check.
+    finalized_declaration_facts: Option<&'a crate::fir::ResolvedModuleIndex>,
     /// Parser-native bindings for the current Pass-2 unit. Production declaration selection uses
     /// these identities and never joins the fresh AST back to Pass-1 source ranges.
     active_declarations: Option<&'a crate::fir::ActiveSourceDeclarations>,
@@ -24987,6 +24976,8 @@ struct Checker<'a> {
     /// Generic inference repeatedly asks for the same classifier while walking one large body; the
     /// bounded checker owns this cache so no syntax, body, or mutable Pass-1 state can enter it.
     stable_federated_symbol_cache: SymbolQueryCache,
+    /// Receiver-tower facts derived from one classifier of the stable source, keyed by it.
+    tower_facts: tower_facts::TowerFacts,
     /// Whether the declaration being typed may not read this name AT ALL. An eager initializer runs
     /// in declaration order, so a module property declared later in the same file has no value yet;
     /// kotlinc rejects `val eager = later` with "Variable 'later' must be initialized". The symbol
@@ -27559,25 +27550,6 @@ impl<'a> Checker<'a> {
         self.module.legacy_symbols().is_some_and(|symbols| {
             symbols.props.contains_key(name) || symbols.context_prop_names.contains(name)
         })
-    }
-
-    fn implicit_receivers(&self, scope: &CheckerScope<'_>) -> Vec<ImplicitReceiver> {
-        let mut receivers = self.declared_implicit_receivers(scope);
-        self.narrow_current_implicit_receiver(scope, &mut receivers);
-        self.capture_implicit_receivers(&mut receivers);
-        receivers
-    }
-
-    /// The receiver tower with each receiver's declared type.
-    fn declared_implicit_receivers(&self, scope: &CheckerScope<'_>) -> Vec<ImplicitReceiver> {
-        receiver_tower::declared_receivers(self, scope)
-    }
-
-    fn implicit_receiver_types(&self, scope: &CheckerScope<'_>) -> Vec<Ty> {
-        self.implicit_receivers(scope)
-            .into_iter()
-            .map(|receiver| receiver.ty)
-            .collect()
     }
 
     fn implicit_receivers_before_value_binding(
@@ -30905,30 +30877,7 @@ impl<'a> Checker<'a> {
                         self.null_branch_narrowings(scope, operand, &mut out, declined);
                     }
                 } else if matches!(op, BinOp::Eq | BinOp::RefEq) != for_else {
-                    // `x == v` holds only when `x` equals a value that cannot be null, so `x` is
-                    // non-null where the equality is known; for a safe-call chain (`x?.p == v`) that
-                    // proves every `?.` receiver non-null.
-                    let never_null = |expression: ExprId| {
-                        self.expr_types
-                            .get(expression.0 as usize)
-                            .is_some_and(|ty| {
-                                !ty.mentions_error()
-                                    && !ty.admits_null()
-                                    && !ty.upper_bound_admits_null()
-                            })
-                    };
-                    if never_null(rhs) {
-                        self.null_check_narrowings(scope, lhs, &mut out, declined);
-                    }
-                    if never_null(lhs) {
-                        self.null_check_narrowings(scope, rhs, &mut out, declined);
-                    }
-                    // When equality is known to hold, the compiler-known bound of the `equals`
-                    // selected for the left operand proves the right operand has that classifier.
-                    // The right operand's own `equals` is never selected, so it narrows nothing.
-                    if let Some(narrowing) = self.equality_bound_narrowing(scope, lhs, rhs, false) {
-                        out.push(narrowing);
-                    }
+                    self.equality_holds_narrowings(scope, lhs, rhs, &mut out, declined);
                 }
             }
             return out;
@@ -31438,7 +31387,7 @@ impl<'a> Checker<'a> {
                     annotation_host_kind::AnnotationHostKind::EnumEntry,
                 );
             }
-            self.check_secondary_constructor_annotations(scope, cl);
+            self.check_secondary_constructor_annotations(scope, cl, &|_| true);
             // Property and primary-constructor annotations are ordinary checked applications. Their
             // selected targets and folded arguments are the same payload handed to lowering.
             for property in cl.body_props.iter() {
@@ -31449,18 +31398,7 @@ impl<'a> Checker<'a> {
                 );
                 self.check_accessor_annotations(scope, property);
             }
-            for parameter in &cl.props {
-                self.check_constructor_parameter_annotations(scope, parameter, cl.is_annotation());
-            }
-            // The primary constructor's own annotations (`class C @Mark constructor(…)`).
-            if let Some(annotations) = &cl.primary_ctor_annotations {
-                self.check_non_property_annotation_applications_in_declaration_scope(
-                    scope,
-                    annotations,
-                    &cl.primary_ctor_annotation_args,
-                    annotation_host_kind::AnnotationHostKind::Constructor,
-                );
-            }
+            self.check_primary_constructor_annotations(scope, cl, &|_| true);
             self.exit_annotation_class_rung(member_rung);
             // Compiler plugins' own class rules read the applications checked just above.
             self.check_plugin_class_rules(scope, cl);
@@ -38183,10 +38121,11 @@ impl<'a> Checker<'a> {
             }
             Expr::Return { value, label } => {
                 let target = self.lambda_returns.target(label.as_deref());
-                if self.return_is_prohibited(target) {
-                    self.diags
-                        .error(self.span(e), "'return' is prohibited here.");
-                }
+                self.check_return_target(
+                    target,
+                    self.span(e),
+                    self.file.return_label_spans.expression(e),
+                );
                 let target = match target {
                     Some(target) => target,
                     None => {
@@ -39276,8 +39215,7 @@ impl<'a> Checker<'a> {
             // must fail in lowering instead of making the frontend reject Kotlin (`42 as T`).
             // A safe cast `x as? T` has type `T?` — `null` on a runtime mismatch. For a primitive `T`
             // (`as? Int`) that nullable form is the boxed wrapper (`Int?`). A plain `x as T` keeps `T`.
-            let tt = self.cast_target_with_operand_arguments(operand_ty, tt);
-            self.plan_runtime_cast(scope, e, operand_ty, tt, nullable);
+            let tt = self.record_runtime_cast(scope, e, operand, operand_ty, tt, nullable);
             if nullable {
                 Ty::nullable(tt)
             } else {
