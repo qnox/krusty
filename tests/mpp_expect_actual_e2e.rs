@@ -130,6 +130,60 @@ interface PlatformSuspendChild : PlatformSuspend
     );
 }
 
+#[test]
+fn a_common_class_checks_function_types_from_platform_only_dependencies() {
+    use krusty::source::{SourceFragment, SourceInput};
+
+    let dependencies = common::scratch_dir().expect("allocate platform dependency directory");
+    let stdlib = common::stdlib_jar();
+    let jdk = common::jdk_modules();
+    common::compile_to_dir(
+        r#"package dependency
+interface RegularTarget : () -> Int { override fun invoke(): Int }
+interface SuspendingTarget : suspend () -> Int { override suspend fun invoke(): Int }
+"#,
+        "Dependency",
+        std::slice::from_ref(&stdlib),
+        Some(jdk.as_path()),
+        &dependencies,
+    )
+    .expect("compile platform dependency");
+    let common = SourceFragment::new(0, []).without_library_provider();
+    let platform = SourceFragment::new(1, [0]);
+    let inputs = [
+        SourceInput::kotlin(
+            r#"// LANGUAGE: +MultiPlatformProjects
+expect interface Regular
+expect interface Suspending
+interface CommonMix : Regular, Suspending
+"#,
+        )
+        .with_file_stem("Common")
+        .common()
+        .with_fragment(common),
+        SourceInput::kotlin(
+            r#"// LANGUAGE: +MultiPlatformProjects
+actual typealias Regular = dependency.RegularTarget
+actual typealias Suspending = dependency.SuspendingTarget
+"#,
+        )
+        .with_file_stem("Platform")
+        .with_fragment(platform),
+    ];
+    let diagnostics = common::front_end_diagnostics_inputs(
+        &inputs,
+        &[stdlib, dependencies.clone()],
+        Some(jdk.as_path()),
+    );
+    let _ = std::fs::remove_dir_all(&dependencies);
+    assert!(
+        diagnostics
+            .iter()
+            .any(|message| message == "Mixing suspend and non-suspend supertypes is not allowed."),
+        "expected a mixed-function-supertype error at CommonMix, got {diagnostics:?}"
+    );
+}
+
 /// Overloaded expect funs match by arity.
 #[test]
 fn expect_overloads_match_by_arity() {
