@@ -112,9 +112,10 @@ impl<'a> Checker<'a> {
         };
         // The parser keeps parentheses separately from the receiver expression. They are part of
         // the complete annotation argument when the diagnostic covers the callable-name read.
-        self.file
-            .parenthesized_expression_spans
-            .get(&bound.0)
+        let parentheses = &self.file.parenthesized_expression_spans;
+        parentheses
+            .get(&receiver.0)
+            .or_else(|| parentheses.get(&bound.0))
             .map_or(span, |parentheses| Span::new(parentheses.lo, span.hi))
     }
 
