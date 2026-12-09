@@ -112,6 +112,7 @@ mod jvm_delegate_realization;
 mod jvm_static_realization;
 mod lambda_classes;
 pub(crate) mod lambda_exits;
+mod lambda_wrapping;
 mod lifting_sequences;
 mod local_class_names;
 pub(crate) use local_class_names::{ty as remap_type, IdentityRemap};
