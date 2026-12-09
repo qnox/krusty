@@ -54,6 +54,9 @@ typedef struct KMap {
     kt_int size;
     /* Structural changes so far, `modCount`, on the unsigned ring. */
     uint32_t modifications;
+    /* `isReadOnly`: set by the `build()` a `buildMap` or `buildSet` block ends in. Every member that
+       writes asks `checkIsMutable` first, so a write afterwards throws. */
+    kt_boolean read_only;
 } KMap;
 
 /* A view: the map it shows. */
@@ -346,6 +349,17 @@ static KMap *kt_map_behind(KRef value) {
    for a map this runtime made and for anything else. */
 static const KMapMembers *kt_program_map(KRef value) {
     return value == NULL ? NULL : value->header.type->map_members;
+}
+
+/* `checkIsMutable`: false, with `UnsupportedOperationException`, once `build()` has made the map
+   read-only. Every member that writes asks it before anything else, even one that would change
+   nothing. */
+static kt_boolean kt_map_check_mutable(const KMap *map) {
+    if (!map->read_only) {
+        return true;
+    }
+    kt_throw(kt_throwable_new(&kt_type_unsupported_operation_exception, NULL));
+    return false;
 }
 
 /* The receiver's map. A receiver that has none is a routing mistake, and fails loudly. */
@@ -775,6 +789,9 @@ kt_boolean kt_map_contains_value(KRef self, KRef value) {
 /* `clear()`: a structural change even when there is nothing to clear. */
 void kt_map_clear(KRef self) {
     KMap *map = kt_map_of_receiver(self);
+    if (!kt_map_check_mutable(map)) {
+        return;
+    }
     for (kt_int i = 0; i < map->length; i++) {
         kt_int hash = kt_ints(map->presence)[i];
         if (hash >= 0) {
@@ -809,11 +826,18 @@ KRef kt_set_new(void) { return kt_map_shaped(&kt_type_hash_set, KT_INITIAL_CAPAC
 KRef kt_hash_map_new(void) { return kt_map_new(); }
 KRef kt_hash_set_new(void) { return kt_set_new(); }
 
-/* The `HashSet.build()` a `buildSet` block ends in: the set the block filled, answered as the
-   read-only set the caller sees. Read-only is a static claim here, as it is for a list. */
-KRef kt_hash_set_build(KRef self) { return self; }
-/* The `HashMap.build()` a `buildMap` block ends in, likewise. */
-KRef kt_hash_map_build(KRef self) { return self; }
+/* `HashMap.build()`, which a `buildMap` block ends in: the map the block filled, made read-only.
+   It asks `checkIsMutable` first, so a second `build()` throws. */
+KRef kt_hash_map_build(KRef self) {
+    KMap *map = kt_map_of_receiver(self);
+    if (!kt_map_check_mutable(map)) {
+        return NULL;
+    }
+    map->read_only = true;
+    return self;
+}
+/* `HashSet.build()`, which a `buildSet` block ends in: its backing map's `build()`. */
+KRef kt_hash_set_build(KRef self) { return kt_hash_map_build(self); }
 
 KRef kt_hash_map_with_capacity(kt_int capacity) {
     return kt_map_with_capacity(&kt_type_hash_map, capacity);
@@ -982,6 +1006,9 @@ KRef kt_map_get_or_default(KRef self, KRef key, KRef fallback) {
    place in the order, and the key object it went in with. */
 KRef kt_map_put(KRef self, KRef key, KRef value) {
     KMap *map = kt_map_of_receiver(self);
+    if (!kt_map_check_mutable(map)) {
+        return NULL;
+    }
     kt_int index = kt_add_key(map, key);
     if (kt_map_raised()) {
         return NULL;
@@ -1006,6 +1033,9 @@ static KMapEntry *kt_entry_argument(KRef value);
    looked for before each result is used, so no further call of the program's runs after it. An
    entry of a class of the program's fails loudly, as it does for every other reader of entries. */
 void kt_map_put_all(KRef self, KRef other) {
+    if (!kt_map_check_mutable(kt_map_of_receiver(self))) {
+        return;
+    }
     KRef entries = kt_map_entries(other);
     if (kt_map_raised()) {
         return;
@@ -1036,6 +1066,9 @@ void kt_map_put_all(KRef self, KRef other) {
 
 KRef kt_map_remove(KRef self, KRef key) {
     KMap *map = kt_map_of_receiver(self);
+    if (!kt_map_check_mutable(map)) {
+        return NULL;
+    }
     kt_int index = kt_find_key(map, key);
     if (index < 0) {
         return NULL;
@@ -1224,12 +1257,18 @@ kt_boolean kt_set_contains(KRef self, KRef value) {
     return kt_find_key(map, value) >= 0;
 }
 
+/* `checkIsMutable` on a set or a map's view, which `addAll` asks before reading its argument. */
+kt_boolean kt_set_check_mutable(KRef self) { return kt_map_check_mutable(kt_map_of_receiver(self)); }
+
 /* `add`: a view has none, `UnsupportedOperationException`. A set's is its map's `addKey`, which
    answers whether the key was new. */
 kt_boolean kt_set_add(KRef self, KRef value) {
     KMap *map = kt_map_of_receiver(self);
     if (kt_is_view_type(self->header.type)) {
         kt_throw(kt_throwable_new(&kt_type_unsupported_operation_exception, NULL));
+        return false;
+    }
+    if (!kt_map_check_mutable(map)) {
         return false;
     }
     kt_int index = kt_add_key(map, value);
@@ -1241,6 +1280,9 @@ kt_boolean kt_set_add(KRef self, KRef value) {
    is there and its stored value equals the entry's. */
 kt_boolean kt_set_remove(KRef self, KRef value) {
     KMap *map = kt_map_of_receiver(self);
+    if (!kt_map_check_mutable(map)) {
+        return false;
+    }
     const KType *type = self->header.type;
     kt_int index = KT_TOMBSTONE;
     if (type == &kt_type_values_view) {
