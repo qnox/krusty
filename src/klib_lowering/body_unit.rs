@@ -2493,6 +2493,18 @@ impl<'s> Linker<'_, 's> {
             return Ok(declared);
         }
         let statements = block_statements(function)?;
+        // A suspend member of a generic materialized class builds a continuation frame that declares
+        // the class's formals, so the class publishes its signature as an installed class does.
+        if header.suspends() {
+            if let Some(member) = &value_member {
+                self.publish_continuation_owner(
+                    ir,
+                    &identity.module,
+                    ir.classes[member.class as usize].fq_name_id(),
+                    header.type_parameters(),
+                )?;
+            }
+        }
         let declared = declare_function(ir, &header);
         let callee = inline_functions::Candidate::new(declared, function, &header, selected);
         callee.declare(ir, self.root, identity, &mut |name| self.is_interface(name))?;
