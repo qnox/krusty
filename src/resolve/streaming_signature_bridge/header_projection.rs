@@ -271,6 +271,25 @@ pub(in crate::resolve) fn streamed_callable_signature_span(
     Some(crate::diag::Span::new(signature_start, signature_end))
 }
 
+/// The whole source range of each parameter of the callable `declaration`, in declaration order.
+pub(in crate::resolve) fn streamed_callable_parameter_spans(
+    headers: &crate::fir::StreamedHeaderModule,
+    declaration: crate::fir::DeclarationId,
+) -> Option<Box<[crate::diag::Span]>> {
+    let declaration = headers.syntax.declaration(declaration)?;
+    let crate::fir::HeaderDeclarationKind::Callable { parameters, .. } = declaration.kind else {
+        return None;
+    };
+    Some(
+        headers
+            .syntax
+            .parameters(parameters)
+            .iter()
+            .map(|parameter| parameter.declaration_span)
+            .collect(),
+    )
+}
+
 pub(in crate::resolve) fn legacy_callable_header(function: &FunDecl) -> StreamedCallableHeader {
     let result = match (&function.ret, &function.body) {
         (Some(_), _) => StreamedResultKind::Explicit,

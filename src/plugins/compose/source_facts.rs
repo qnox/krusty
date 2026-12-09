@@ -209,6 +209,9 @@ pub(super) struct TrackedParameter {
     pub(super) lambda: Option<u32>,
     /// What kotlinc infers of its type's stability, which decides how the function compares it.
     pub(super) stability: ParameterStability,
+    /// The key of the movable group around the comparison of a `vararg` parameter's elements,
+    /// kotlinc's `sourceKey` of the parameter within its function.
+    pub(super) vararg_key: Option<i32>,
 }
 
 /// A composable call directly in a restartable body, and what the caller knows about each argument
@@ -695,6 +698,16 @@ refusal: true,
             }
             used
         };
+        let path = KeyPath {
+            signature: &signature,
+            package: &package,
+            file_name: source.file_name,
+            within: None,
+            class: declaration
+                .member
+                .as_ref()
+                .map(|member| member.simple.as_str()),
+        };
         // The recompose lambda names its captured receiver `this_<function>`.
         let receiver = declaration.receiver.map(|ty| (format!("this_{name}"), ty));
         // The recompose lambda captures a member's receiver as `$tmp0_rcvr`.
@@ -723,6 +736,14 @@ refusal: true,
                     }),
                 lambda: lambdas[frame],
                 stability: stabilities[frame].unwrap_or(ParameterStability::Undecided),
+                vararg_key: declaration
+                    .vararg
+                    .filter(|&(index, _)| {
+                        index + usize::from(declaration.receiver.is_some()) == frame
+                    })
+                    .map(|(_, parameter)| {
+                        vararg_source_key(path.key(), declaration.signature_span, parameter)
+                    }),
             })
             .collect::<Vec<_>>();
         // `parameterNameInformation`: the source parameters' names, which the runtime's tooling
@@ -740,16 +761,6 @@ refusal: true,
                     .collect::<Vec<_>>()
                     .join(",")
             )
-        };
-        let path = KeyPath {
-            signature: &signature,
-            package: &package,
-            file_name: source.file_name,
-            within: None,
-            class: declaration
-                .member
-                .as_ref()
-                .map(|member| member.simple.as_str()),
         };
         scope.register_lambdas(
             ir,
@@ -2704,9 +2715,25 @@ fn lambda_parameters(
                 default: None,
                 lambda: None,
                 stability: super::class_stability::parameter_stability(ir, runtime, ty)?,
+                vararg_key: None,
             })
         })
         .collect()
+}
+
+/// kotlinc's `sourceKey` of a parameter: the function's key folded with where the parameter starts
+/// and ends, counted from the function's `fun` keyword.
+fn vararg_source_key(
+    function_key: i32,
+    signature: crate::diag::Span,
+    parameter: crate::diag::Span,
+) -> i32 {
+    let offset = |position: u32| (position - signature.lo) as i32;
+    function_key
+        .wrapping_mul(31)
+        .wrapping_add(offset(parameter.lo))
+        .wrapping_mul(31)
+        .wrapping_add(offset(parameter.hi))
 }
 
 /// A function's source block and its statements, the value-less last expression included.

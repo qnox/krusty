@@ -46,6 +46,8 @@ pub(super) struct ComposeRuntime {
     pub(super) should_execute: BoundRuntimeFunction,
     pub(super) skip_to_group_end: BoundRuntimeFunction,
     /// `startReplaceGroup(key)` and `endReplaceGroup()`, which bracket a branch.
+    pub(super) start_movable_group: BoundRuntimeFunction,
+    pub(super) end_movable_group: BoundRuntimeFunction,
     pub(super) start_replace_group: BoundRuntimeFunction,
     pub(super) end_replace_group: BoundRuntimeFunction,
     /// `startDefaults()` and `endDefaults()`, which bracket the evaluation of a default argument
@@ -115,6 +117,13 @@ impl ComposeRuntime {
                 Ty::Boolean,
             )?,
             skip_to_group_end: function(member, "skipToGroupEnd", Vec::new(), Ty::Unit)?,
+            start_movable_group: function(
+                member,
+                "startMovableGroup",
+                vec![Ty::Int, nullable_any()],
+                Ty::Unit,
+            )?,
+            end_movable_group: function(member, "endMovableGroup", Vec::new(), Ty::Unit)?,
             start_replace_group: function(member, "startReplaceGroup", vec![Ty::Int], Ty::Unit)?,
             end_replace_group: function(member, "endReplaceGroup", Vec::new(), Ty::Unit)?,
             start_defaults: function(member, "startDefaults", Vec::new(), Ty::Unit)?,

@@ -123,6 +123,9 @@ pub struct HeaderParameter {
     pub context_kind: crate::types::ContextParameterKind,
     pub flags: HeaderParameterFlags,
     pub span: Span,
+    /// The whole parameter as written (annotations, modifiers, name, type and default), which is
+    /// the range kotlinc gives the parameter's IR.
+    pub declaration_span: Span,
     /// Declaration annotations attached to the value parameter.
     pub annotations: HeaderTypeRange,
     /// Annotations written on the parameter's declared type.
@@ -1831,6 +1834,7 @@ pub fn extract_file_header_syntax(
                 context_kind: parameter.context_kind,
                 flags: HeaderParameterFlags::of_value_parameter(parameter),
                 span: parameter.ty.span,
+                declaration_span: parameter.span,
                 annotations,
                 type_annotations,
                 annotation_class_literals,
@@ -1873,6 +1877,7 @@ pub fn extract_file_header_syntax(
                 } else {
                     parameter.span
                 },
+                declaration_span: parameter.span,
                 annotations,
                 type_annotations,
                 annotation_class_literals: HeaderParameterAnnotationClassLiteralRange::default(),
