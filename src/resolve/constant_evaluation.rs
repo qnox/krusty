@@ -11,6 +11,10 @@ use crate::fx_hash::HashMap;
 
 use crate::ast::{BinOp, Expr, ExprId, File, TemplatePart, UnOp};
 use crate::kt_string::{self, KtString, KtStringBuf};
+use crate::libraries::builtin_declaration::BuiltinMemberDeclaration;
+use crate::libraries::builtin_member_realization::{
+    unsigned_bitwise_combination, UnsignedBitwiseCombination,
+};
 use crate::libraries::intrinsic_const_numeric::is_intrinsic_const;
 use crate::libraries::{CompilerIntrinsic, LibConst, LibraryConst, PrimitiveBinaryIntrinsic};
 use crate::types::{ConstStringOperation, SemanticCallRole, SemanticCallableOwner, Ty};
@@ -488,21 +492,21 @@ impl<'a> Evaluator<'a> {
             }
             Expr::Call { callee, args } if args.len() == 1 => {
                 let selected = self.context.resolved_calls.get(&expression)?;
+                let Expr::Member { receiver, .. } = self.context.file.expr(*callee) else {
+                    return None;
+                };
+                if ty.is_unsigned() {
+                    let operation = selected_unsigned_bitwise_combination(selected)?;
+                    let receiver = self.evaluate(*receiver, None)?;
+                    let argument = self.evaluate(args[0], None)?;
+                    return evaluate_unsigned_bitwise_combination(
+                        operation, receiver, argument, ty,
+                    );
+                }
                 let intrinsic = if is_string_get(selected) {
                     None
                 } else {
-                    if ty.is_unsigned()
-                        && !matches!(
-                            selected,
-                            ResolvedCall::Member(call) if is_intrinsic_const(&call.member.annotations)
-                        )
-                    {
-                        return None;
-                    }
                     Some(selected.compiler_intrinsic()?)
-                };
-                let Expr::Member { receiver, .. } = self.context.file.expr(*callee) else {
-                    return None;
                 };
                 let receiver = self.evaluate(*receiver, None)?;
                 let argument = self.evaluate(args[0], None)?;
@@ -790,6 +794,58 @@ fn canonical_nan(constant: LibraryConst) -> LibraryConst {
     LibraryConst { value, ..constant }
 }
 
+fn selected_unsigned_bitwise_combination(
+    selected: &ResolvedCall,
+) -> Option<UnsignedBitwiseCombination> {
+    let ResolvedCall::Member(call) = selected else {
+        return None;
+    };
+    let member = &call.member;
+    let SemanticCallableOwner::Classifier(owner) = member.declaration_owner? else {
+        return None;
+    };
+    if !is_intrinsic_const(&member.annotations) {
+        return None;
+    }
+    unsigned_bitwise_combination(&BuiltinMemberDeclaration {
+        owner,
+        name: &member.name,
+        params: &member.params,
+        ret: member.ret,
+        is_property: false,
+        is_operator: member.is_operator(),
+        is_infix: member.is_infix(),
+        annotations: &member.annotations,
+    })
+}
+
+fn evaluate_unsigned_bitwise_combination(
+    operation: UnsignedBitwiseCombination,
+    receiver: LibraryConst,
+    argument: LibraryConst,
+    ty: Ty,
+) -> Option<LibraryConst> {
+    let (left, right) = match ty.non_null() {
+        Ty::UInt => (
+            i64::from(constant_i32(&receiver)?),
+            i64::from(constant_i32(&argument)?),
+        ),
+        Ty::ULong => (constant_i64(&receiver)?, constant_i64(&argument)?),
+        _ => return None,
+    };
+    let bits = match operation {
+        UnsignedBitwiseCombination::And => left & right,
+        UnsignedBitwiseCombination::Or => left | right,
+        UnsignedBitwiseCombination::Xor => left ^ right,
+    };
+    let value = match ty.non_null() {
+        Ty::UInt => LibConst::Int(bits as i32),
+        Ty::ULong => LibConst::Long(bits),
+        _ => return None,
+    };
+    Some(LibraryConst { ty, value })
+}
+
 fn evaluate_primitive_intrinsic(
     intrinsic: CompilerIntrinsic,
     receiver: LibraryConst,
@@ -797,22 +853,22 @@ fn evaluate_primitive_intrinsic(
     ty: Ty,
 ) -> Option<LibraryConst> {
     let value = match (ty.non_null(), intrinsic) {
-        (Ty::Int | Ty::UInt | Ty::Boolean, CompilerIntrinsic::PrimitiveBitAnd) => {
+        (Ty::Int | Ty::Boolean, CompilerIntrinsic::PrimitiveBitAnd) => {
             LibConst::Int(constant_i32(&receiver)? & constant_i32(&argument)?)
         }
-        (Ty::Int | Ty::UInt | Ty::Boolean, CompilerIntrinsic::PrimitiveBitOr) => {
+        (Ty::Int | Ty::Boolean, CompilerIntrinsic::PrimitiveBitOr) => {
             LibConst::Int(constant_i32(&receiver)? | constant_i32(&argument)?)
         }
-        (Ty::Int | Ty::UInt | Ty::Boolean, CompilerIntrinsic::PrimitiveBitXor) => {
+        (Ty::Int | Ty::Boolean, CompilerIntrinsic::PrimitiveBitXor) => {
             LibConst::Int(constant_i32(&receiver)? ^ constant_i32(&argument)?)
         }
-        (Ty::Long | Ty::ULong, CompilerIntrinsic::PrimitiveBitAnd) => {
+        (Ty::Long, CompilerIntrinsic::PrimitiveBitAnd) => {
             LibConst::Long(constant_i64(&receiver)? & constant_i64(&argument)?)
         }
-        (Ty::Long | Ty::ULong, CompilerIntrinsic::PrimitiveBitOr) => {
+        (Ty::Long, CompilerIntrinsic::PrimitiveBitOr) => {
             LibConst::Long(constant_i64(&receiver)? | constant_i64(&argument)?)
         }
-        (Ty::Long | Ty::ULong, CompilerIntrinsic::PrimitiveBitXor) => {
+        (Ty::Long, CompilerIntrinsic::PrimitiveBitXor) => {
             LibConst::Long(constant_i64(&receiver)? ^ constant_i64(&argument)?)
         }
         (Ty::Int, CompilerIntrinsic::PrimitiveShiftLeft) => {
