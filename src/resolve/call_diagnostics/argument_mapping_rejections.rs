@@ -81,8 +81,12 @@ impl Checker<'_> {
                 site.callee_name,
                 crate::diag::names::NONE_APPLICABLE,
                 Self::render_member_candidates(
-                    INAPPLICABLE_OVERLOAD_PREFIX,
-                    self.member_candidate_displays_in_order(name, candidates),
+                    "None of the following candidates is applicable:",
+                    Self::ordered_distinct_candidate_displays(
+                        candidates
+                            .iter()
+                            .map(|candidate| self.mapping_candidate_display(name, candidate)),
+                    ),
                 ),
             );
             self.report_argument_mapping_errors(
@@ -124,12 +128,7 @@ impl Checker<'_> {
         let mut message = String::from("None of the following candidates is applicable:");
         for (failure, index) in failures.iter().take(MAX_OVERLOAD_DIAGNOSTIC_CANDIDATES) {
             let candidate = &candidates[*index];
-            let display = candidate
-                .constructor
-                .is_none()
-                .then(|| self.module_source_display(candidate, candidate.callable.ret))
-                .flatten()
-                .unwrap_or_else(|| Checker::callable_candidate_display(name, candidate));
+            let display = self.mapping_candidate_display(name, candidate);
             let mut detail = format!("\n\n{display}:");
             for error in &failure.errors {
                 use std::fmt::Write as _;
@@ -157,6 +156,19 @@ impl Checker<'_> {
             crate::diag::names::NONE_APPLICABLE,
             message,
         );
+    }
+
+    fn mapping_candidate_display(
+        &self,
+        name: &str,
+        candidate: &crate::libraries::FunctionInfo,
+    ) -> String {
+        candidate
+            .constructor
+            .is_none()
+            .then(|| self.module_source_display(candidate, candidate.callable.ret))
+            .flatten()
+            .unwrap_or_else(|| Self::callable_candidate_display(name, candidate))
     }
 }
 

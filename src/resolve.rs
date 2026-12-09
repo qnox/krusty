@@ -26639,18 +26639,19 @@ impl<'a> Checker<'a> {
         candidates: &[crate::libraries::FunctionInfo],
     ) -> crate::diag::NamedMessage {
         crate::diagnostic_wording::overload_resolution_ambiguity(
-            self.member_candidate_displays_in_order(name, candidates),
+            Self::ordered_distinct_candidate_displays(
+                candidates
+                    .iter()
+                    .map(|candidate| self.member_candidate_display(name, candidate)),
+            ),
         )
     }
 
-    fn member_candidate_displays_in_order(
-        &self,
-        name: &str,
-        candidates: &[crate::libraries::FunctionInfo],
+    fn ordered_distinct_candidate_displays(
+        rendered: impl IntoIterator<Item = String>,
     ) -> Vec<String> {
         let mut displays = Vec::new();
-        for candidate in candidates {
-            let display = self.member_candidate_display(name, candidate);
+        for display in rendered {
             if !displays.contains(&display) {
                 displays.push(display);
             }
