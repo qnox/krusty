@@ -1,5 +1,6 @@
 //! Checked bodies retained across Pass 2 sources: inline templates and signature defaults.
 
+use super::layered_tables::Shared;
 use super::signature::ResolvedModuleIndex;
 use super::{
     BodyOwnerId, CallableId, DeclarationId, FirBody, ResolvedCallableHeader, SourceFileId,
@@ -30,6 +31,17 @@ impl RetainedCheckedParameters {
         self.0.remove(&source).unwrap_or_default()
     }
 
+    /// The facts of `source` alone, for the fork that source is checked with.
+    fn of_source(&self, source: SourceFileId) -> Self {
+        Self(
+            self.0
+                .get(&source)
+                .map(|types| (source, types.clone()))
+                .into_iter()
+                .collect(),
+        )
+    }
+
     fn storage_payload_bytes(&self) -> usize {
         self.0
             .values()
@@ -41,21 +53,35 @@ impl RetainedCheckedParameters {
 
 /// Persistent checked bodies required by call-site inlining. The only insertion path checks the
 /// resolved declaration header and rejects every ordinary body.
+///
+/// Pass 1 retains the bodies every source can inline. Each source file then checks its bodies
+/// with a [fork](Self::fork_for_source), which reads those and keeps to itself the inline
+/// callables it meets inside its own bodies: no other file can name them.
 #[derive(Debug, Default)]
 pub struct InlineBodyStore {
     pub(crate) checked_parameters: RetainedCheckedParameters,
-    bodies: std::collections::BTreeMap<CallableId, FirBody>,
+    /// The bodies Pass 1 retained, shared by every fork.
+    bodies: Shared<InlineBodies>,
+    /// Whether this store is one source file's fork, whose insertions stay in `local_bodies`.
+    forked: bool,
+    /// The bodies a fork retained while checking its own source file.
+    local_bodies: InlineBodies,
     /// The checked defaults of the retained inline callables. A call from another source expands
     /// them inside the inlined body, after their owning source drained its own default store.
-    defaults: std::collections::BTreeMap<CallableId, Vec<FirBody>>,
+    defaults: Shared<std::collections::BTreeMap<CallableId, Vec<FirBody>>>,
     /// The retained inline callables each callable's checked defaults call, by the declaration
     /// that owns those defaults. They must be templates before the defaults are lowered.
-    default_dependencies: std::collections::BTreeMap<CallableId, (BodyOwnerId, Vec<CallableId>)>,
-    builtin_implementations: crate::fx_hash::HashMap<
-        crate::fir::ExternalCallableId,
-        Box<[crate::fir::BuiltinImplementation]>,
+    default_dependencies:
+        Shared<std::collections::BTreeMap<CallableId, (BodyOwnerId, Vec<CallableId>)>>,
+    builtin_implementations: Shared<
+        crate::fx_hash::HashMap<
+            crate::fir::ExternalCallableId,
+            Box<[crate::fir::BuiltinImplementation]>,
+        >,
     >,
 }
+
+type InlineBodies = std::collections::BTreeMap<CallableId, FirBody>;
 
 /// Checked signature expressions retained from Pass 1 until their owning source is lowered. Unlike
 /// an ordinary body, a default is callable signature payload: callers and the generated default ABI
@@ -71,6 +97,35 @@ pub struct DefaultArgumentStore {
 }
 
 impl InlineBodyStore {
+    /// The store `source` checks its bodies with: every body retained so far, the checked
+    /// parameter facts of `source`, and room for what its own bodies retain.
+    pub(crate) fn fork_for_source(&self, source: SourceFileId) -> Self {
+        assert!(
+            self.local_bodies.is_empty(),
+            "a source file's fork is not forked again"
+        );
+        Self {
+            checked_parameters: self.checked_parameters.of_source(source),
+            bodies: self.bodies.fork(),
+            forked: true,
+            local_bodies: InlineBodies::new(),
+            defaults: self.defaults.fork(),
+            default_dependencies: self.default_dependencies.fork(),
+            builtin_implementations: self.builtin_implementations.fork(),
+        }
+    }
+
+    /// Every retained body in callable order: the shared ones and this fork's own.
+    fn retained(&self) -> impl Iterator<Item = (&CallableId, &FirBody)> {
+        let mut shared = self.bodies.iter().peekable();
+        let mut local = self.local_bodies.iter().peekable();
+        std::iter::from_fn(move || match (shared.peek(), local.peek()) {
+            (Some((shared_id, _)), Some((local_id, _))) if local_id < shared_id => local.next(),
+            (Some(_), _) => shared.next(),
+            (None, _) => local.next(),
+        })
+    }
+
     pub(crate) fn record_builtin_implementations(
         &mut self,
         facts: &crate::fx_hash::HashMap<
@@ -108,13 +163,20 @@ impl InlineBodyStore {
             body.default_values().len(),
         );
         assert!(
-            self.bodies.insert(callable.id, body).is_none(),
+            self.get(callable.id).is_none(),
             "an inline callable body may be inserted only once"
         );
+        if self.forked {
+            self.local_bodies.insert(callable.id, body);
+        } else {
+            self.bodies.insert(callable.id, body);
+        }
     }
 
     pub fn get(&self, callable: CallableId) -> Option<&FirBody> {
-        self.bodies.get(&callable)
+        self.local_bodies
+            .get(&callable)
+            .or_else(|| self.bodies.get(&callable))
     }
 
     /// Keep a copy of each retained inline callable's checked defaults, and record the retained
@@ -127,6 +189,7 @@ impl InlineBodyStore {
             &mut self.builtin_implementations,
             &defaults.builtin_implementations,
         )?;
+        assert!(!self.forked, "Pass 1 retains defaults before any fork");
         for (callable, fragments) in &defaults.bodies {
             if self.bodies.contains_key(callable) {
                 self.defaults.insert(*callable, fragments.clone());
@@ -173,6 +236,10 @@ impl InlineBodyStore {
     }
 
     pub(crate) fn attach_nested_declaration_body(&mut self, callable: CallableId, body: FirBody) {
+        assert!(
+            !self.forked,
+            "Pass 1 attaches nested bodies before any fork"
+        );
         self.bodies
             .get_mut(&callable)
             .expect("an inline root must be retained before its nested declarations")
@@ -184,7 +251,7 @@ impl InlineBodyStore {
         index: &'a ResolvedModuleIndex,
         source: SourceFileId,
     ) -> impl Iterator<Item = &'a FirBody> + 'a {
-        self.bodies.values().filter(move |body| {
+        self.retained().map(|(_, body)| body).filter(move |body| {
             index
                 .declaration_anchor(DeclarationId::from_raw(body.owner().raw()))
                 .is_some_and(|anchor| anchor.source == source)
@@ -199,8 +266,7 @@ impl InlineBodyStore {
         index: &ResolvedModuleIndex,
         source: SourceFileId,
     ) -> Vec<(CallableId, FirBody)> {
-        self.bodies
-            .iter()
+        self.retained()
             .filter(|(_, body)| {
                 index
                     .declaration_anchor(DeclarationId::from_raw(body.owner().raw()))
@@ -211,18 +277,17 @@ impl InlineBodyStore {
     }
 
     pub fn len(&self) -> usize {
-        self.bodies.len()
+        self.bodies.len() + self.local_bodies.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.bodies.is_empty()
+        self.bodies.is_empty() && self.local_bodies.is_empty()
     }
 
     pub fn storage_payload_bytes(&self) -> usize {
         let bodies = self
-            .bodies
-            .values()
-            .map(|body| std::mem::size_of::<CallableId>() + body.storage_payload_bytes())
+            .retained()
+            .map(|(_, body)| std::mem::size_of::<CallableId>() + body.storage_payload_bytes())
             .sum::<usize>();
         bodies
             + self.checked_parameters.storage_payload_bytes()

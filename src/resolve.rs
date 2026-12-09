@@ -399,6 +399,7 @@ mod lambda_exit_checks;
 mod package_qualifier_forms;
 mod package_qualifier_type_arguments;
 mod receiver_tower;
+mod tower_facts;
 pub use receiver_tower::ImplicitReceiverSelection;
 mod receiver_uses;
 mod reflection_locals;
@@ -17818,7 +17819,7 @@ fun box(): String {
                     constructors: vec![],
                     hidden_member_properties: Default::default(),
                     hidden_deprecated_callables: Default::default(),
-                    declared_callables,
+                    declared_callables: declared_callables.into(),
                     declared_callable_order: if internal == foo {
                         vec!["prop".to_string()]
                     } else {
@@ -23034,6 +23035,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         stable_receiver_callable_cache: Default::default(),
         stable_callable_shape_cache: Default::default(),
         stable_federated_symbol_cache: Default::default(),
+        tower_facts: Default::default(),
         module: resolved_index.map_or_else(
             || {
                 CheckerModuleSymbols::Legacy(crate::module_symbols::ModuleSymbols::for_file(
@@ -24974,6 +24976,8 @@ struct Checker<'a> {
     /// Generic inference repeatedly asks for the same classifier while walking one large body; the
     /// bounded checker owns this cache so no syntax, body, or mutable Pass-1 state can enter it.
     stable_federated_symbol_cache: SymbolQueryCache,
+    /// Receiver-tower facts derived from one classifier of the stable source, keyed by it.
+    tower_facts: tower_facts::TowerFacts,
     /// Whether the declaration being typed may not read this name AT ALL. An eager initializer runs
     /// in declaration order, so a module property declared later in the same file has no value yet;
     /// kotlinc rejects `val eager = later` with "Variable 'later' must be initialized". The symbol
@@ -27604,18 +27608,6 @@ impl<'a> Checker<'a> {
         self.module.legacy_symbols().is_some_and(|symbols| {
             symbols.props.contains_key(name) || symbols.context_prop_names.contains(name)
         })
-    }
-
-    /// The receiver tower with each receiver's declared type.
-    fn declared_implicit_receivers(&self, scope: &CheckerScope<'_>) -> Vec<ImplicitReceiver> {
-        receiver_tower::declared_receivers(self, scope)
-    }
-
-    fn implicit_receiver_types(&self, scope: &CheckerScope<'_>) -> Vec<Ty> {
-        self.implicit_receivers(scope)
-            .into_iter()
-            .map(|receiver| receiver.ty)
-            .collect()
     }
 
     fn implicit_receivers_before_value_binding(
