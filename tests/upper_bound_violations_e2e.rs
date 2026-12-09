@@ -137,6 +137,49 @@ fn declared_types_supertypes_and_classifier_bounds_are_checked() {
     );
 }
 
+#[test]
+fn written_supertype_bounds_survive_implicit_and_rejected_hierarchy_edges() {
+    let source = r#"interface Bound<T : Number>
+enum class EnumWithBound : Bound<String> { Entry }
+open class Base<T : Number>
+interface Other<T : Number>
+abstract class Mixed : Bound<String>, Base<String>(), Other<String>
+abstract class Invalid : Missing, Bound<String>
+"#;
+    assert_matches_kotlinc(
+        source,
+        &[],
+        &[
+            violation(
+                "2:34",
+                "T (of interface Bound<T : Number>)",
+                "Number",
+                "String",
+            ),
+            violation(
+                "5:30",
+                "T (of interface Bound<T : Number>)",
+                "Number",
+                "String",
+            ),
+            violation("5:44", "T (of class Base<T : Number>)", "Number", "String"),
+            violation(
+                "5:61",
+                "T (of interface Other<T : Number>)",
+                "Number",
+                "String",
+            ),
+            "6:26: unresolved reference 'Missing'.".to_owned(),
+            violation(
+                "6:41",
+                "T (of interface Bound<T : Number>)",
+                "Number",
+                "String",
+            ),
+        ],
+    );
+}
+
 const TYPE_PARAMETER_ARGUMENTS: &str = "\
 class B<T : Number>
 interface I<T : Comparable<T>>

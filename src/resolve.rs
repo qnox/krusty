@@ -31630,17 +31630,6 @@ impl<'a> Checker<'a> {
                 }
             }
         }
-        if let Some((span, superclass)) = cl.base_class_span.zip(
-            stable_classifier_header
-                .and_then(|declaration| {
-                    self.resolved_index?
-                        .classifier_header(declaration)?
-                        .superclass
-                })
-                .map(|superclass| superclass.get()),
-        ) {
-            self.record_finalized_superclass_type(span, superclass);
-        }
         if let Some(declaration) = stable_classifier_header {
             if !self.check_finalized_supertype_bounds(scope, cl, declaration)
                 && finalized_local_classifier_header
