@@ -400,7 +400,6 @@ fn emit_interface_storage_class(
         &holder,
         group,
     ));
-    cw.seed_inner_class_names();
     Some((holder, env.run.finish_class(cw)))
 }
 
