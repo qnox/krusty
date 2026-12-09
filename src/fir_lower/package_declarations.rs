@@ -185,6 +185,10 @@ pub(super) fn publish(
                         index.callable_signature_span(declaration),
                         declaration,
                     )?,
+                    parameter_spans: index
+                        .callable_parameter_spans(declaration)
+                        .map(Box::from)
+                        .unwrap_or_default(),
                 });
             }
             DeclarationKind::Property => {
