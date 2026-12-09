@@ -613,9 +613,18 @@ impl Resolver<'_> {
                     }
                     Some(qualifier) => {
                         let head = qualifier.split('.').next()?;
-                        // A field with this name makes the qualifier a value expression.
+                        // This header pass can rule out a value qualifier only when it can
+                        // account for every visible field with this spelling.
                         if type_variables.contains(head)
                             || declaration.fields.iter().any(|(name, ..)| name == head)
+                            || declaration.superclass.is_some()
+                            || !declaration.interfaces.is_empty()
+                            || declaration.outer_internal.is_some()
+                            || self.ctx.imports.iter().any(|import| {
+                                import.is_static
+                                    && (import.wildcard
+                                        || import.path.rsplit('.').next() == Some(head))
+                            })
                         {
                             return None;
                         }
