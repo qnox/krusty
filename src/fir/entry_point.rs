@@ -102,3 +102,25 @@ impl ResolvedModuleIndex {
         );
     }
 }
+
+/// Whether `result`, as source unit `source` sees it, is a subtype of `String?`. A fragment that
+/// actualizes an `expect` class by a typealias sees the class as the alias's target.
+pub fn result_is_string_in_source(
+    index: &ResolvedModuleIndex,
+    libraries: &dyn crate::symbol_source::SymbolSource,
+    source: SourceFileId,
+    result: Ty,
+) -> bool {
+    let module = super::StreamedModuleSymbols::for_file(index, source.raw());
+    let federation = crate::symbol_source::CompositeSource::new(vec![
+        &module as &dyn crate::symbol_source::SymbolSource,
+        libraries,
+    ]);
+    let oracle = crate::symbol_resolver::SourceOracle(&federation);
+    crate::assignable::is_subtype(
+        &crate::assignable::TyCtx::new(),
+        &oracle,
+        result,
+        Ty::nullable(Ty::String),
+    )
+}

@@ -16,10 +16,10 @@ impl Checkouts {
             std::process::id()
         ));
         fs::create_dir(&root).unwrap();
-        Self(root)
+        Self(root.canonicalize().unwrap())
     }
 
-    fn write(&self, name: &str, field: &str) -> PathBuf {
+    fn write(&self, name: &str, field: &str, probe_crate: &str) -> PathBuf {
         let root = self.0.join(name);
         fs::create_dir(&root).unwrap();
         fs::create_dir(root.join("src")).unwrap();
@@ -32,33 +32,40 @@ impl Checkouts {
         fs::write(
             root.join("Cargo.toml"),
             "[package]\nname = \"checkout-consumer\"\nversion = \"0.0.1\"\nedition = \"2021\"\n\
-             [dependencies]\nkrusty-plugin-api = { path = \"crates/krusty-plugin-api\" }\n\
+             [dependencies]\nkrusty-core = { path = \"crates/krusty-core\" }\nkrusty-plugin-api = { path = \"crates/krusty-plugin-api\" }\n\
              [workspace]\nmembers = [\"crates/krusty-plugin-api\", \"crates/krusty-core\"]\n",
         )
         .unwrap();
         // Distinct compatible checkouts publish distinct APIs. Copy the actual crates, laid out as
         // the workspace lays them out, so a cache-identity fix must live in production code.
         let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        fs::copy(
+            crates.parent().unwrap().join("kotlin-versions"),
+            root.join("kotlin-versions"),
+        )
+        .unwrap();
         for krate in ["krusty-plugin-api", "krusty-core"] {
             copy_crate(&crates.join(krate), &root.join("crates").join(krate));
         }
-        let source = root.join("crates/krusty-plugin-api/src");
+        let source = root.join("crates").join(probe_crate).join("src");
         let library = fs::read_to_string(source.join("lib.rs")).unwrap();
         fs::write(
             source.join("lib.rs"),
             format!("{library}\npub struct CheckoutProbe {{ pub {field}: u8 }}\n"),
         )
         .unwrap();
+        let probe_module = probe_crate.replace('-', "_");
         fs::write(
             root.join("src/main.rs"),
             format!(
                 "fn main() {{\n\
-                 let value = krusty_plugin_api::CheckoutProbe {{ {field}: 1 }};\n\
+                 let value = {probe_module}::CheckoutProbe {{ {field}: 1 }};\n\
                  println!(\"{field}:{{}}\", value.{field});\n\
                  }}\n"
             ),
         )
         .unwrap();
+        older_source_times(&root);
         root
     }
 
@@ -189,10 +196,19 @@ fn run(checkout: &Path, target: &Path, field: &str) {
 
 #[test]
 fn shared_target_rebuilds_plugin_api_when_checkout_changes() {
+    assert_checkout_switch("krusty-plugin-api");
+}
+
+#[test]
+fn shared_target_rebuilds_core_when_checkout_changes() {
+    assert_checkout_switch("krusty-core");
+}
+
+fn assert_checkout_switch(probe_crate: &str) {
     let checkouts = Checkouts::new();
     // Create both before either build: a sibling's older mtimes cannot prove its contents match.
-    let first = checkouts.write("first", "first");
-    let second = checkouts.write("second", "second");
+    let first = checkouts.write("first", "first", probe_crate);
+    let second = checkouts.write("second", "second", probe_crate);
     let target = checkouts.0.join("target");
     run(&first, &target, "first");
     run(&second, &target, "second");

@@ -470,7 +470,7 @@ pub(super) fn prepared_function(
         | u64::from(inline_only);
     Some(PreparedFunction {
         signature: signature.clone(),
-        name: ir.fn_source_names.get(&function)?.clone(),
+        name: ir.facts(function).source_name.as_ref()?.clone(),
         origin: "DEFINED",
         file_name: file_name.to_owned(),
         flags,
@@ -486,7 +486,7 @@ pub(super) fn prepared_function(
             .map(PreparedTypeParameter::of)
             .collect(),
         overridden,
-        source_order: ir.fn_source_order.get(&function).copied(),
+        source_order: ir.facts(function).source_order.as_ref().copied(),
         body,
     })
 }

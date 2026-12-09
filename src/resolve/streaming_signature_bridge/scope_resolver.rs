@@ -20,19 +20,10 @@ impl ProductionSignatureSemantics<'_> {
             .ok_or_else(Self::failure)?;
         let package = self
             .headers
-            .scopes
-            .path(file.package)
-            .iter()
-            .map(|segment| self.headers.lookup_names.get(*segment))
-            .collect::<Option<Vec<_>>>()
-            .map(|segments| {
-                if segments.is_empty() {
-                    crate::types::TypeName::ROOT
-                } else {
-                    crate::types::type_name(&segments.join("/"))
-                }
-            })
-            .ok_or_else(Self::failure)?;
+            .sources
+            .get(scope.source)
+            .ok_or_else(Self::failure)?
+            .package;
         let mut lexical_classes = Vec::new();
         let mut owner = Some(scope.owner);
         while let Some(declaration) = owner {
@@ -54,6 +45,7 @@ impl ProductionSignatureSemantics<'_> {
         .with_access_context(package, scope.source.raw(), lexical_classes)
         .with_visibility_suppression(self.scope_suppresses_visibility(scope))
         .with_type_variables(&type_variables)
+        .with_reference_visibility(self.table.reference())
         .with_file_features(file.eager_lambda_analysis, file.companion_extensions);
         select(&resolver).ok_or_else(Self::failure)
     }

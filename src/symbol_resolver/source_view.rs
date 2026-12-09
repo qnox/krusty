@@ -41,6 +41,7 @@ impl<'a> SymbolResolver<'a> {
             access_package: None,
             access_file: None,
             visibility_suppressed: false,
+            inherits_protected_companion_block_access: false,
             type_variables: &[],
             eager_lambda_results: false,
             companion_extensions: false,
@@ -59,6 +60,7 @@ impl<'a> SymbolResolver<'a> {
             access_package: None,
             access_file: None,
             visibility_suppressed: false,
+            inherits_protected_companion_block_access: false,
             type_variables: &[],
             eager_lambda_results: false,
             companion_extensions: false,
@@ -81,6 +83,7 @@ impl<'a> SymbolResolver<'a> {
             access_package: None,
             access_file: None,
             visibility_suppressed: false,
+            inherits_protected_companion_block_access: false,
             type_variables: &[],
             eager_lambda_results: false,
             companion_extensions: false,
@@ -102,6 +105,7 @@ impl<'a> SymbolResolver<'a> {
             access_package: None,
             access_file: None,
             visibility_suppressed: false,
+            inherits_protected_companion_block_access: false,
             type_variables: &[],
             eager_lambda_results: false,
             companion_extensions: false,
@@ -199,7 +203,7 @@ impl SymbolSource for ResolverSource<'_> {
         }
     }
 
-    fn type_variable_bounds(&self, name: &str) -> Vec<Ty> {
+    fn type_variable_bounds(&self, name: &str) -> Option<Vec<Ty>> {
         match self {
             Self::Direct(source) => source.type_variable_bounds(name),
             Self::Memoized(source) => source.type_variable_bounds(name),

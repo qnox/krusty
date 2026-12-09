@@ -145,6 +145,20 @@ impl Checker<'_> {
         self.publish_reference_diagnostic(expression, candidate, kind);
     }
 
+    fn top_level_reference_target(
+        selected: &crate::libraries::FunctionInfo,
+    ) -> crate::libraries::LibraryCallable {
+        let mut target = selected.callable.clone();
+        target.vararg_index = selected.call_sig.vararg_index;
+        target.vararg_elem = target.vararg_index.and_then(|parameter| {
+            target
+                .params
+                .get(parameter)
+                .and_then(|ty| ty.array_read_elem())
+        });
+        target
+    }
+
     pub(super) fn record_top_level_function_ref(
         &mut self,
         expression: ExprId,
@@ -152,7 +166,7 @@ impl Checker<'_> {
         selected: &crate::libraries::FunctionInfo,
         ty: Ty,
     ) -> Ty {
-        let target = selected.callable.clone();
+        let target = Self::top_level_reference_target(selected);
         if let Some(source_key) = selected.source_key {
             self.resolved_source_calls.insert(expression, source_key);
         }
@@ -197,7 +211,7 @@ impl Checker<'_> {
         let resolved_argument_mapping = self
             .callable_ref_argument_plan(selected, expected)
             .expect("a selected adapted reference must retain its complete argument plan");
-        let target = selected.callable.clone();
+        let target = Self::top_level_reference_target(selected);
         if let Some(source_key) = selected.source_key {
             self.resolved_source_calls.insert(expression, source_key);
         }
@@ -509,7 +523,7 @@ impl Checker<'_> {
                         extension_receiver: property
                             .extension_facade
                             .as_ref()
-                            .and_then(|_| property.getter.params.first().copied()),
+                            .map(|_| property.reflection_owner),
                         property_type: property.prop_ty,
                         mutable: property.setter.is_some(),
                     },

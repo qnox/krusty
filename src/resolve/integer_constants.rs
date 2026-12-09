@@ -3,12 +3,78 @@
 use crate::ast::{BinOp, Expr, ExprId, File, UnOp};
 use crate::integer_constant::{IntegerConstant, IntegerConstantOp};
 use crate::libraries::{CompilerIntrinsic, LibConst, PrimitiveBinaryIntrinsic};
+use crate::symbol_source::SymbolSource;
 use crate::types::Ty;
 
 use super::{
     checked_constant_expression, BuiltinUnaryOperation, CallArgKind, CheckedConstantExpression,
     ResolvedCall, SyntheticOperatorCall,
 };
+
+impl super::Checker<'_> {
+    pub(super) fn implicit_integer_coercion_applies(
+        &self,
+        argument: ExprId,
+        expected: Ty,
+        marked_parameter: bool,
+    ) -> bool {
+        self.implicit_integer_coercion_target(argument, expected, marked_parameter)
+            .is_some()
+    }
+
+    /// The selected argument converts to the unsigned type the calling fragment sees. Probe
+    /// applicability and commit the same carrier, including when a visible actual alias supplies it.
+    pub(super) fn commit_implicit_integer_coercion(
+        &mut self,
+        argument: ExprId,
+        expected: Ty,
+        marked_parameter: bool,
+    ) -> bool {
+        let Some(target) =
+            self.implicit_integer_coercion_target(argument, expected, marked_parameter)
+        else {
+            return false;
+        };
+        self.selected_numeric_conversions.insert(argument, target);
+        true
+    }
+
+    fn implicit_integer_coercion_target(
+        &self,
+        argument: ExprId,
+        expected: Ty,
+        marked_parameter: bool,
+    ) -> Option<Ty> {
+        if !self
+            .file
+            .language
+            .implicit_signed_to_unsigned_integer_conversion
+            || !marked_parameter
+        {
+            return None;
+        }
+        let expected = expected
+            .non_null()
+            .kotlin_class_internal()
+            .and_then(|classifier| self.module.actualized_expect(classifier))
+            .map_or(expected, |actual| {
+                expected.rewrap_nullability(Ty::obj_name(actual).canonical_semantic())
+            });
+        if !expected.non_null().is_unsigned() {
+            return None;
+        }
+        let literal =
+            super::call_arg_kind(self.file, argument, self.expr_types[argument.0 as usize]);
+        let coercible = literal.adapts_signed_integer_literal_to_unsigned(expected)
+            || self.constant_integer_coercion_reads.contains(&argument)
+            || matches!(
+                self.expr_lowers.get(&argument),
+                Some(super::ExprLowering::TopLevelPropertyGet(access))
+                    if access.property.is_const && access.property.implicit_integer_coercion
+            );
+        coercible.then_some(expected)
+    }
+}
 
 /// Branch values of a conditional integer constant: an `if` that has an `else`, a `when` that has
 /// an `else` arm, or a block through its trailing expression. A missing `else` is not a value.

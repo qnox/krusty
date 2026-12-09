@@ -4,6 +4,9 @@
 //! declaration, and every call of a target-stdlib intrinsic such as a bit reinterpretation, arrives
 //! as an external call instead, retaining the provider's exact compiler-intrinsic fact. This
 //! boundary consumes that identity; it never reconstructs one from an owner or callable spelling.
+//! The one exception is the raw pointer operations (`native_pointers`), which the platform stdlib
+//! declares as bodyless externals without a provider fact: Native recognizes each by the complete
+//! declaration signature of its callee.
 
 use super::*;
 use krusty::backend::throwable_storage::{suppression_list_type, SuppressionAccessor};
@@ -38,6 +41,36 @@ impl<'a> BodyLowering<'a, '_, '_> {
             .clif()
             .expect("a validated reinterpretation target has a scalar carrier");
         Ok(Some(self.bits_of(value, clif)))
+    }
+
+    /// C promotes a signed operand with its sign intact even when the destination is unsigned.
+    fn c_integer_conversion(
+        &mut self,
+        receiver: u32,
+        operand: Ty,
+        ret: Ty,
+    ) -> Result<Option<Value>, Unsupported> {
+        let target = ret.canonical_semantic();
+        if !matches!(
+            target,
+            Ty::Byte
+                | Ty::Short
+                | Ty::Int
+                | Ty::Long
+                | Ty::UByte
+                | Ty::UShort
+                | Ty::UInt
+                | Ty::ULong
+        ) {
+            return Err(declined!("a C integer conversion to `{ret:?}`"));
+        }
+        let Some(value) = self.coerce(receiver, operand)? else {
+            return Err("a C integer conversion of `Unit`".into());
+        };
+        if self.terminated {
+            return Ok(None);
+        }
+        self.convert_carriers(value, Some(operand), target)
     }
 
     /// Whether a `Char` code unit lies in one half of the UTF-16 surrogate block: one unsigned
@@ -171,10 +204,30 @@ impl<'a> BodyLowering<'a, '_, '_> {
                 ret,
             ));
         }
+        if let Some(operand) = realization
+            .declared_signature()
+            .and_then(krusty::backend::DependencyCallableSignature::native_c_integer_conversion)
+        {
+            let Some(receiver) =
+                exact_extension_operand(dispatch_receiver, args, extension_receiver_parameter)
+            else {
+                return Some(Err("a C integer conversion with malformed operands".into()));
+            };
+            return Some(self.c_integer_conversion(receiver, operand, ret));
+        }
         let intrinsic = realization
             .compiler_intrinsic
             .or(realization.member_realization.compiler_intrinsic())
             .or_else(|| self.unsigned_array_carrier_access(realization));
+        if let Some(operation) = super::native_pointers::pointer_operation(
+            realization.declaration_owner,
+            &realization.name,
+            realization.source_receiver,
+            &realization.params,
+            realization.ret,
+        ) {
+            return Some(self.native_pointer(operation, dispatch_receiver, args, ret));
+        }
         self.compiler_intrinsic_call(
             site,
             intrinsic,

@@ -20,8 +20,9 @@ mod declaration;
 mod executable_owners;
 mod flags;
 mod inventory_args;
+mod multiplatform_declarations;
 mod nested_classifiers;
-mod property_flags;
+pub(crate) mod property_flags;
 mod source_classifiers;
 mod type_use_annotations;
 mod visibility_suppressions;
@@ -1326,7 +1327,7 @@ fn extract_file_stub_inventory(
                 signature_inference: None,
                 initialization_order: None,
                 kind: DeclarationKind::TypeAlias,
-                visibility: Visibility::Public,
+                visibility: alias.visibility,
                 flags: DeclarationFlags::default(),
             });
         }
@@ -1500,24 +1501,19 @@ fn extract_file_stub_inventory(
                 .flags
                 .with(DeclarationFlags::ANONYMOUS_OBJECT, true);
         }
-        if let Some(expect) = file
-            .expect_decls
-            .iter()
-            .find(|expect| expect.declaration == *declaration)
-        {
-            stubs[first_stub].flags = stubs[first_stub].flags.with(DeclarationFlags::EXPECT, true);
-            expect_keywords.push((stubs[first_stub].id, expect.keyword));
-        }
-        // The mirror of the `expect` keyword: the parser records which declaration WROTE `actual`,
-        // including a classifier hoisted out of a body, which carries the modifier only when it
-        // wrote one itself. Nothing later can recover it — the keyword is gone by then, and the
-        // shape a declaration happens to have says nothing about whether it claimed to implement
-        // anything.
-        if file.actual_decls.contains(declaration) {
-            stubs[first_stub].flags = stubs[first_stub].flags.with(DeclarationFlags::ACTUAL, true);
-        }
+        multiplatform_declarations::record(
+            file,
+            *declaration,
+            &mut stubs[first_stub],
+            &mut expect_keywords,
+        );
         declaration_blocks.push((*declaration, first_stub..stubs.len()));
     }
+    multiplatform_declarations::retain_expect_constructor_signatures(
+        &mut stubs,
+        ids,
+        &expect_keywords,
+    );
     // A companion classifier is emitted recursively with its owning class rather than as a second
     // file-root block. Its stable anchor is nevertheless exact and occupies its parser declaration
     // slot, so later signature publication does not need to rediscover it from names or ranges.
@@ -1589,11 +1585,7 @@ fn extract_file_stub_inventory(
             signature_inference: None,
             initialization_order: None,
             kind: DeclarationKind::TypeAlias,
-            visibility: file
-                .type_alias_visibility
-                .get(&alias.name)
-                .copied()
-                .unwrap_or(Visibility::Public),
+            visibility: alias.visibility,
             // `actual typealias S = String` is how an `expect class` is actualized, so the alias
             // carries the same flag every other implementation does.
             flags: DeclarationFlags::default().with(
@@ -2117,18 +2109,18 @@ pub fn extract_file_header_syntax(
             |_| false,
             |_| false,
         );
-        let target = headers.add_type(&alias.target, names);
-        headers.insert_declaration(HeaderDeclaration {
+        let header = HeaderDeclaration {
             declaration,
             name_span: Some(alias.name_span),
-            annotations: HeaderTypeRange::default(),
-            annotation_class_literals: HeaderParameterAnnotationClassLiteralRange::default(),
             kind: HeaderDeclarationKind::TypeAlias {
                 type_parameters,
-                target,
+                target: headers.add_type(&alias.target, names),
                 declaration: alias.declaration_span,
             },
-        });
+            annotations: annotation_types(headers, names, &alias.annotations),
+            annotation_class_literals: HeaderParameterAnnotationClassLiteralRange::default(),
+        };
+        headers.insert_declaration(header);
     }
 
     fn classifier(
@@ -2674,48 +2666,6 @@ impl StreamedHeaderModule {
         self.local_classifier_lexical_roots
             .get(&declaration)
             .copied()
-    }
-
-    /// Remove declaration subtrees selected out of the module before signature extraction. Stable
-    /// anchors remain interned, but no excluded header can contribute lookup candidates,
-    /// constraints, or ordinary body-unit work. This is used by expect/actual actualization after compact
-    /// matching has selected an actual declaration and before ordinary signature resolution runs.
-    pub fn exclude_declaration_subtrees(&mut self, roots: &crate::fx_hash::HashSet<DeclarationId>) {
-        fn is_excluded(
-            declarations: &DeclarationIds,
-            roots: &crate::fx_hash::HashSet<DeclarationId>,
-            declaration: DeclarationId,
-        ) -> bool {
-            let mut current = Some(declaration);
-            let mut remaining = declarations.len().saturating_add(1);
-            while let Some(candidate) = current {
-                if roots.contains(&candidate) {
-                    return true;
-                }
-                if remaining == 0 {
-                    panic!("stable declaration ownership graph contains a cycle");
-                }
-                remaining -= 1;
-                current = declarations
-                    .anchor(candidate)
-                    .and_then(|anchor| anchor.owner);
-            }
-            false
-        }
-
-        let excluded = self
-            .stubs
-            .iter()
-            .filter(|stub| is_excluded(&self.declarations, roots, stub.id))
-            .map(|stub| stub.id)
-            .collect::<Vec<_>>();
-        self.excluded.extend(excluded);
-        self.stubs.retain(|stub| !self.excluded.contains(&stub.id));
-        self.reindex_stubs();
-        // `source_declarations` is positional with the transient parser's `File::decls` array.
-        // Keep excluded identities in that positional map; consumers cross-check `stubs`, where
-        // exclusion is authoritative. Removing an element here would shift every later source
-        // declaration onto the preceding parser sibling during compact signature publication.
     }
 
     /// Persistent payload controlled by this header inventory. Source text and transient AST arenas

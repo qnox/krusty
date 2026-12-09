@@ -54,8 +54,9 @@ pub(super) fn declared_nullability(ir: &IrFile, fid: u32) -> DeclaredNullability
     // An inferred Java result retains its flexible declaration type and therefore commits to
     // neither nullability face.
     let flexible_result = ir
-        .fn_declared_spellings
-        .get(&fid)
+        .facts(fid)
+        .declared_spellings
+        .as_ref()
         .is_some_and(|spellings| spellings.ret.flexible_upper_bound.is_some())
         || matches!(
             gsig.and_then(|signature| signature.ret)

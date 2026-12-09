@@ -135,18 +135,20 @@ pub fn realize(ir: &mut IrFile) -> Result<Vec<RealizedLocalPropertyAccess>, Prop
                 _ => {}
             }
         }
-        let first_operand = match &replacement {
+        // A positionless dispatch receiver is the call's own start, so it takes the call's line.
+        // A leading context argument does not: kotlinc reads that parameter with no offsets, and
+        // the next operand (or the invoke) marks the line. Painting the argument would open the
+        // line on the context load.
+        let receiver_operand = match &replacement {
             IrExpr::Call {
-                dispatch_receiver,
-                args,
-                ..
-            } => dispatch_receiver.or_else(|| args.first().copied()),
+                dispatch_receiver, ..
+            } => *dispatch_receiver,
             IrExpr::PropertyRead { receiver, .. } | IrExpr::PropertyWrite { receiver, .. } => {
                 *receiver
             }
             _ => None,
         };
-        if let (Some(operand), Some(line)) = (first_operand, ir.source_line(operation)) {
+        if let (Some(operand), Some(line)) = (receiver_operand, ir.source_line(operation)) {
             if ir.is_positionless(operand) && line != 0 {
                 ir.build_operand_at_operation_start(operand, line);
             }

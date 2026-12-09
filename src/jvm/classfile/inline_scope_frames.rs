@@ -29,6 +29,7 @@ pub(super) struct EmittedInlineScopes {
     reference: ReferenceProfile,
     open_local_ranges: Vec<(usize, u16)>,
     local_ranges: Vec<(Range<usize>, u16)>,
+    finalizer_ranges: crate::fx_hash::HashMap<u64, Vec<Range<u16>>>,
 }
 
 /// One inline frame the method's body expands.
@@ -114,6 +115,59 @@ impl CodeBuilder {
         &self.inline_scopes.local_ranges
     }
 
+    /// A transfer's cleanup is outside every inline frame it left before running that cleanup.
+    pub fn exclude_inline_local_range(&mut self, frame: u64, bytes: Range<usize>) {
+        let (Ok(start), Ok(end)) = (u16::try_from(bytes.start), u16::try_from(bytes.end)) else {
+            return;
+        };
+        if start >= end {
+            return;
+        }
+        self.inline_scopes
+            .finalizer_ranges
+            .entry(frame)
+            .or_default()
+            .push(start..end);
+    }
+
+    fn split_inline_local(&self, frame: u64, entry: &LocalEntry) -> Option<Vec<LocalEntry>> {
+        let mut gaps = self.inline_scopes.finalizer_ranges.get(&frame)?.clone();
+        gaps.sort_unstable_by_key(|range| range.start);
+        let mut start = entry.0;
+        let end = entry.1.map_or(u16::MAX, |len| start.saturating_add(len));
+        let ranges = gaps
+            .into_iter()
+            .filter(|gap| gap.end > entry.0 && gap.start < end);
+        let mut parts = Vec::new();
+        let mut changed = false;
+        for gap in ranges {
+            changed = true;
+            if start < gap.start {
+                parts.push((
+                    start,
+                    Some(gap.start - start),
+                    entry.2,
+                    entry.3.clone(),
+                    entry.4.clone(),
+                ));
+            }
+            start = start.max(gap.end);
+        }
+        if !changed {
+            return None;
+        }
+        if start < end {
+            parts.push((
+                start,
+                entry.1.map(|_| end - start),
+                entry.2,
+                entry.3.clone(),
+                entry.4.clone(),
+            ));
+        }
+        Some(parts)
+    }
+
     /// Where the marker of `frame` starts, once it is recorded.
     pub fn inline_frame_start(&self, frame: u64) -> Option<u16> {
         self.local_entries
@@ -127,17 +181,48 @@ impl CodeBuilder {
 
     /// The recorded locals, named as the method's table names them.
     pub fn named_local_entries(&self) -> Cow<'_, [LocalEntry]> {
-        if self.inline_scope_frames().is_empty() {
+        let numbered = !self.inline_scope_frames().is_empty();
+        let split = !self.inline_scopes.finalizer_ranges.is_empty();
+        if !numbered && !split {
             return Cow::Borrowed(&self.local_entries);
         }
-        let names = Naming::new(self).names();
-        Cow::Owned(
-            self.local_entries
-                .iter()
-                .zip(names)
-                .map(|(entry, name)| (entry.0, entry.1, entry.2, name, entry.4.clone()))
-                .collect(),
-        )
+        let mut names = numbered.then(|| Naming::new(self).names().into_iter());
+        let mut entries = Vec::with_capacity(self.local_entries.len());
+        let mut resumed = Vec::new();
+        for (entry, placement) in self.local_entries.iter().zip(&self.local_entry_placements) {
+            let name = names.as_mut().and_then(Iterator::next);
+            let mut entry = entry.clone();
+            if let Some(name) = name {
+                entry.3 = name;
+            }
+            // Number the complete lexical table first. A resumed range keeps the lexical
+            // declaration's name. Resumed rows follow the original body locals.
+            let parts = match placement {
+                LocalEntryPlacement::FrameMarker(frame)
+                | LocalEntryPlacement::FrameBeforeMarker(frame)
+                | LocalEntryPlacement::FrameLocal(frame, _) => {
+                    self.split_inline_local(*frame, &entry)
+                }
+                _ => None,
+            };
+            if let Some(parts) = parts {
+                let mut parts = parts.into_iter();
+                entries.extend(parts.next());
+                resumed.extend(parts.map(|part| (entry.0, part)));
+            } else {
+                entries.push(entry);
+            }
+        }
+        resumed.sort_by_key(|(original_start, entry)| (entry.0, *original_start));
+        let body_end = entries
+            .iter()
+            .rposition(|entry| entry.0 != 0 || entry.1.is_some())
+            .map_or(0, |last| last + 1);
+        entries.splice(
+            body_end..body_end,
+            resumed.into_iter().map(|(_, entry)| entry),
+        );
+        Cow::Owned(entries)
     }
 }
 
@@ -185,8 +270,9 @@ impl ClassWriter {
         let mapped = class.copied_lines(map, &written, &queries);
         let mut entries = entries.into_owned();
         for ((index, _), line) in calls.into_iter().zip(mapped) {
-            entries[index].3 =
-                inline_scopes::with_call_site_line(&entries[index].3, |_| i32::from(line));
+            entries[index].3 = inline_scopes::with_call_site_line(&entries[index].3, |_| {
+                i32::try_from(line).expect("SMAP outputs are bounded by i32::MAX")
+            });
         }
         Cow::Owned(entries)
     }
@@ -259,7 +345,7 @@ impl<'c> Naming<'c> {
             .iter()
             .enumerate()
             .filter(move |(_, placement)| match placement {
-                LocalEntryPlacement::FrameLocal(owner)
+                LocalEntryPlacement::FrameLocal(owner, _)
                 | LocalEntryPlacement::FrameBeforeMarker(owner) => *owner == frame,
                 _ => false,
             })
@@ -402,7 +488,7 @@ impl<'c> Naming<'c> {
             }
             let inside = match placement {
                 LocalEntryPlacement::FrameMarker(owner)
-                | LocalEntryPlacement::FrameLocal(owner)
+                | LocalEntryPlacement::FrameLocal(owner, _)
                 | LocalEntryPlacement::FrameBeforeMarker(owner) => self.within(*owner, this.id),
                 LocalEntryPlacement::Plain => {
                     let at = self.code.local_entries[entry].0;

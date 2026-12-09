@@ -94,6 +94,13 @@ impl Emitter<'_> {
             true,
             code,
         );
+        let mut discard_after_frame = discard_after_frame;
+        if discard_after_frame.is_some() && self.active_safe_call_selector_contains(block) {
+            // The guard restores the caller's line after the copied selector discards its result.
+            if let Some(words) = discard_after_frame.take() {
+                discard_stack_words(words, code);
+            }
+        }
         let mut anchored = false;
         if !self.ir.callable_scopes.contains(&block) {
             self.close_external_inline_frame(block, code);
@@ -2140,13 +2147,20 @@ impl Emitter<'_> {
         let mut frames = Vec::new();
         for local in locals {
             if local.opens_inline_frame {
-                frames.extend(local.inline_frame);
+                frames.extend(
+                    local
+                        .inline_frame
+                        .map(|frame| (frame, local.destructured_lambda)),
+                );
             }
             let length = length(&local);
             local.record(length, code);
         }
         frames.sort_unstable();
-        for frame in frames.into_iter().rev() {
+        for (frame, destructured_lambda) in frames.into_iter().rev() {
+            if destructured_lambda {
+                code.order_destructured_lambda_locals(frame);
+            }
             self.close_inline_scope_frame(frame, code);
         }
     }
@@ -2685,6 +2699,8 @@ pub(super) struct OpenLocal {
     /// follows locals of its frame whose ranges ended before the marker. A local that ends with
     /// the marker stays after `$i$f$`, and operands still open are recorded after it.
     pub(super) precedes_recorded_locals: bool,
+    pub(super) destructured_parameter_component: bool,
+    pub(super) destructured_lambda: bool,
     /// Where the range ends when that is before its block does: a `do…while` body's local that the
     /// condition does not read ends where the condition starts.
     pub(super) explicit_end: Option<u16>,
@@ -2701,7 +2717,13 @@ impl OpenLocal {
                 .expect("an inline frame marker has a frame identity");
             code.insert_inline_frame_marker(frame, self.precedes_recorded_locals, entry);
         } else if let Some(frame) = self.inline_frame {
-            code.add_inline_frame_local(frame, entry);
+            if self.destructured_parameter_component {
+                code.add_inline_frame_parameter_component(frame, entry);
+            } else if self.inline_operand {
+                code.add_inline_frame_operand(frame, entry);
+            } else {
+                code.add_inline_frame_local(frame, entry);
+            }
         } else {
             code.add_local_entry(entry.0, entry.1, entry.2, &entry.3, &entry.4);
         }

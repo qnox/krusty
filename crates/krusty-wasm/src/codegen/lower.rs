@@ -224,7 +224,7 @@ pub(super) fn lower_file(
         runtime
             .callable_references
             .begin_file(module_name, ir, dependency_exports)?;
-    let call_targets = callable_registry.file_calls(
+    let mut call_targets = callable_registry.file_calls(
         ir,
         callables,
         module_facts,
@@ -232,6 +232,7 @@ pub(super) fn lower_file(
         laid_out_classes,
         module,
     )?;
+    callable_registry.reserve_lambda_accessors(ir, plan.interfaces(), module, &mut call_targets);
     let inert_singleton_bindings = krusty::backend::inert_staged_singleton_bindings(
         ir,
         |expression| {
@@ -326,10 +327,32 @@ pub(super) fn lower_file(
             continue;
         }
         if let Some(js) = js_code_functions::js_code_function(ir, callables, id as FunId)? {
+            let import = if let Some(initializer) = js.dependency_initializer {
+                let initializer = indices[initializer as usize]
+                    .ok_or("a JavaScript function with an un-emitted file initializer")?;
+                let import = module.declare();
+                let mut code = Code::default();
+                code.call(initializer);
+                for parameter in 0..function.params.len() as u32 {
+                    code.local_get(parameter);
+                }
+                code.call(import);
+                module.define(
+                    index,
+                    Function {
+                        ty: signature,
+                        locals: Vec::new(),
+                        code,
+                    },
+                );
+                import
+            } else {
+                index
+            };
             runtime.js_functions.import(
                 module,
                 (runtime.chars, runtime.string),
-                index,
+                import,
                 signature,
                 js.code,
                 js.crossings,
@@ -810,6 +833,9 @@ struct Loop {
     label: Option<String>,
     exit: u32,
     next: u32,
+    /// Whether the loop's post-test condition is being lowered. kotlinc-wasm cannot compile a
+    /// `continue` written there, so none is realized.
+    in_condition: bool,
 }
 
 struct Body<'a> {
@@ -978,6 +1004,24 @@ impl<'a> Body<'a> {
         self.locals.push(ty);
         self.next_local += 1;
         self.next_local - 1
+    }
+
+    /// Emit a synthetic function with a separate instruction stream and local indices.
+    fn synthetic_code<T>(
+        &mut self,
+        parameters: u32,
+        emit: impl FnOnce(&mut Self) -> T,
+    ) -> (T, Code, Vec<ValType>) {
+        let saved_code = std::mem::take(&mut self.code);
+        let saved_locals = std::mem::take(&mut self.locals);
+        let saved_next = std::mem::replace(&mut self.next_local, parameters);
+        let saved_depth = std::mem::replace(&mut self.depth, 0);
+        let result = emit(self);
+        let code = std::mem::replace(&mut self.code, saved_code);
+        let locals = std::mem::replace(&mut self.locals, saved_locals);
+        self.next_local = saved_next;
+        self.depth = saved_depth;
+        (result, code, locals)
     }
 
     /// The checked Kotlin type of an expression, or `None` when it does not complete (`return`,
@@ -1363,7 +1407,11 @@ impl<'a> Body<'a> {
                 self.control_transfer(exceptions::Transfer::Branch(target), None)?;
             }
             IrExpr::Continue { label } => {
-                let target = self.find_loop(label.as_deref())?.next;
+                let frame = self.find_loop(label.as_deref())?;
+                if frame.in_condition {
+                    return Err("a `continue` in a do/while condition".to_string());
+                }
+                let target = frame.next;
                 self.control_transfer(exceptions::Transfer::Branch(target), None)?;
             }
             IrExpr::PrimitiveBinOp { op, lhs, rhs, zero_divisor } => {
@@ -2435,6 +2483,7 @@ impl<'a> Body<'a> {
             label: label.clone(),
             exit,
             next,
+            in_condition: false,
         });
         self.statement(body)?;
         self.loops.pop();
@@ -2443,15 +2492,25 @@ impl<'a> Body<'a> {
             // The update is still the loop's own code: a counted loop over an inclusive bound
             // leaves from it before stepping past the last value.
             self.loops.push(Loop {
-                label,
+                label: label.clone(),
                 exit,
                 next: top,
+                in_condition: false,
             });
             self.statement(update)?;
             self.loops.pop();
         }
         if post_test {
+            // A post-test condition is still inside its loop: kotlinc resolves a `break` written
+            // there to this `do`/`while`.
+            self.loops.push(Loop {
+                label,
+                exit,
+                next: top,
+                in_condition: true,
+            });
             self.value(cond, Ty::Boolean)?;
+            self.loops.pop();
             let depth = self.relative(top);
             self.code.br_if(depth);
         } else {

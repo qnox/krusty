@@ -3,6 +3,8 @@
 //! `test$nested$default(Test, Character, int, Object)` with `Character.valueOf`, and the stub
 //! unboxes with `charValue` before the real `char` method. The same boundary holds for a member.
 //! Only a parameter with a default is the wrapper on the stub; one without stays the primitive.
+//! A type parameter bounded by a value class over a primitive is likewise the value class's box on
+//! the stub, while a value class over a reference stays that reference.
 
 use super::common;
 
@@ -203,6 +205,116 @@ fn only_defaulted_primitive_bound_parameters_are_boxed_and_run() {
         common::kotlinc_box_files_result(&sources, "mixedbounds.UseKt"),
         "OK",
         "kotlinc reference for defaulted and plain primitive bounds",
+    );
+}
+
+const VALUE_CLASS_PROGRAM: &str =
+    include_str!("box_regressions/defaultedValueClassBoundParameters.kt");
+
+/// The files of the shared regression, split at its `// FILE:` markers, with the marker the box
+/// corpus expands per backend spelled as the JVM annotation.
+fn value_class_sources(program: &str) -> Vec<(String, String)> {
+    program
+        .split("// FILE: ")
+        .skip(1)
+        .map(|file| {
+            let (name, text) = file.split_once('\n').expect("a file name line");
+            (
+                name.to_string(),
+                text.replace("OPTIONAL_JVM_INLINE_ANNOTATION", "@JvmInline"),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_defaulted_value_class_bound_parameter_is_its_box_on_the_stub_like_kotlinc() {
+    let owned = value_class_sources(VALUE_CLASS_PROGRAM);
+    let sources: Vec<(&str, &str)> = owned
+        .iter()
+        .map(|(name, text)| (name.as_str(), text.as_str()))
+        .collect();
+    let classes = common::classes_against_kotlinc_module(&sources);
+    let members: [(&str, &[&str]); 3] = [
+        (
+            "vcbounds/Host",
+            &["int member-KYBhEoQ$default(vcbounds.Host, vcbounds.IW, int, int, java.lang.Object);"],
+        ),
+        (
+            "vcbounds/LibraryKt",
+            &[
+                "int intBound-YVxC690$default(int, vcbounds.IW, int, java.lang.Object);",
+                "long longBound-xplqLTs$default(vcbounds.LW, int, java.lang.Object);",
+                "java.lang.String referenceBound-hd5ttT0$default(java.lang.String, int, java.lang.Object);",
+            ],
+        ),
+        ("vcbounds/UseKt", &["java.lang.String box();"]),
+    ];
+    for (class, markers) in members {
+        let reference = disassemble(&classes.reference, class);
+        let emitted = disassemble(&classes.krusty, class);
+        for marker in markers {
+            let expected = common::method_instructions(&reference, marker);
+            assert!(!expected.is_empty(), "kotlinc emits {class}.{marker}");
+            assert_eq!(
+                common::method_instructions(&emitted, marker),
+                expected,
+                "{class}.{marker}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_defaulted_value_class_bound_parameter_runs_across_files() {
+    let owned = value_class_sources(VALUE_CLASS_PROGRAM);
+    let sources: Vec<(&str, &str)> = owned
+        .iter()
+        .map(|(name, text)| (name.as_str(), text.as_str()))
+        .collect();
+    common::expect_box_ok_files_with_stdlib(&sources, "defaulted value-class bounds");
+    assert_eq!(
+        common::kotlinc_box_files_result(&sources, "vcbounds.UseKt"),
+        "OK",
+        "kotlinc reference for defaulted value-class bounds",
+    );
+}
+
+#[test]
+fn scalar_value_class_bounds_use_the_value_class_box_in_default_stubs() {
+    let owned = value_class_sources(include_str!(
+        "box_regressions/defaultedValueClassBoundMemberCalls.kt"
+    ));
+    let sources: Vec<(&str, &str)> = owned
+        .iter()
+        .map(|(name, text)| (name.as_str(), text.as_str()))
+        .collect();
+    let classes = common::classes_against_kotlinc_module(&sources);
+    for outputs in [&classes.reference, &classes.krusty] {
+        let library = disassemble(outputs, "valueclassbounds/LibraryKt");
+        let digit_stub = library
+            .lines()
+            .find(|line| line.contains(" pick-") && line.contains("$default("))
+            .expect("Digit-bounded default stub");
+        assert!(
+            digit_stub.ends_with(
+                "$default(int, valueclassbounds.Digit, java.lang.String, int, java.lang.Object);"
+            ),
+            "{digit_stub}"
+        );
+        let text_stub = library
+            .lines()
+            .find(|line| line.contains(" text-") && line.contains("$default("))
+            .expect("Text-bounded default stub");
+        assert!(
+            text_stub.ends_with("$default(java.lang.String, int, java.lang.Object);"),
+            "{text_stub}"
+        );
+    }
+    common::expect_box_ok_files_with_stdlib(&sources, "value-class bounds in JVM default stubs");
+    assert_eq!(
+        common::kotlinc_box_files_result(&sources, "valueclassbounds.UseKt"),
+        "OK"
     );
 }
 

@@ -56,7 +56,12 @@ impl Checker<'_> {
                         }) {
                             return None;
                         }
-                        return Some(self.record_property_read(scope, Some(expression), selection));
+                        return Some(self.refined_property_read(
+                            scope,
+                            Some(expression),
+                            receiver.ty,
+                            selection,
+                        ));
                     }
                     Err(PropertyReadAmbiguity::MissingContext) => {
                         self.diags.error(

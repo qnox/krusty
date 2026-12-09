@@ -95,8 +95,8 @@ jobs:
     runs-on: ${{ fromJSON(needs.route.outputs.runs-on || '{}')['lint'] || fromJSON('["self-hosted", "rust-4c-8gb"]') }}
     permissions:
       contents: read
-      # Cancels the rest of a merge queue run after a lint failure.
-      actions: write
+    outputs:
+      check-failed: ${{ steps.check_failed.outputs.check-failed }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -204,17 +204,35 @@ jobs:
       - name: lint
         id: lint
         run: just lint
-      # A queue branch that fails a check cannot land, and its run would otherwise keep every other
-      # job queued for the shared runners. Cancel the rest of the run; the required aggregate still
-      # reports the failure, which the queue reads. Only a failed check cancels: a runner or setup
-      # failure (such as setup-java) leaves the run alone. Master runs always run to completion.
-      - name: cancel the rest of a merge queue run after a lint failure
+      # Only a failed check counts: a runner or setup failure (such as setup-java) leaves the rest
+      # of the run alone. `cancel-after-lint` reads this output once the job has failed.
+      - name: record a failed lint check
+        id: check_failed
         if: >-
-          failure() && startsWith(github.ref, 'refs/heads/mq/')
+          failure()
           && (steps.attribution.outcome == 'failure' || steps.intellij_patch.outcome == 'failure'
           || steps.gradle_wrappers.outcome == 'failure' || steps.action_pins.outcome == 'failure'
           || steps.outcome_lists.outcome == 'failure'
           || steps.lint.outcome == 'failure')
+        run: echo "check-failed=true" >> "$GITHUB_OUTPUT"
+
+  # A queue branch that fails a check cannot land, and its run would otherwise keep every other job
+  # queued for the shared runners. Cancel the rest of the run; the required aggregate still reports
+  # the failure, which the queue reads. The cancel runs in its own job so that `lint` itself ends
+  # as failed and shows red: cancelling from a lint step marked lint cancelled, which left the
+  # whole run grey with no failed job. Master runs always run to completion.
+  cancel-after-lint:
+    needs: [lint]
+    if: >-
+      always() && needs.lint.result == 'failure'
+      && needs.lint.outputs.check-failed == 'true'
+      && startsWith(github.ref, 'refs/heads/mq/')
+    runs-on: [self-hosted, utility]
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: cancel the rest of a merge queue run after a lint failure
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -691,7 +709,6 @@ jobs:
       # what it was.
       - name: start runner profile
         run: scripts/runner-profile.sh start "$RUNNER_TEMP/runner-profile"
-      - *mq-base
       # The Native runtime cache tests build a standalone fixture with Cargo.
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
@@ -731,29 +748,41 @@ jobs:
       - name: forbid corpus fetches after a cache hit
         if: steps.box-corpus.outputs.cache-hit == 'true'
         run: echo KRUSTY_BOX_CORPUS_OFFLINE=1 >> "$GITHUB_ENV"
+      # The archive holds one recording per fixture, named by a fingerprint of that fixture's
+      # inputs (source, flags, toolchain content) and the exact kotlinc version, so it is keyed by
+      # that version alone and grows by the fixtures a run had to compile. The restore key never
+      # matches, so the newest archive of this version always restores through the prefix; a
+      # master run that added or dropped entries saves the merged archive under a fresh key. A
+      # new or edited test then costs the one compile of its own fixture, not every recording.
       - name: restore recorded kotlinc bytes
         id: recorded-bytes
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target/cache/class-dumps
-          key: recorded-kotlinc-bytes-${{ steps.max-version.outputs.version }}-${{ steps.base.outputs.sha }}
+          key: recorded-kotlinc-bytes-${{ steps.max-version.outputs.version }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             recorded-kotlinc-bytes-${{ steps.max-version.outputs.version }}-
       - name: select recorded-byte cache mode
         id: recorded-mode
         env:
-          CACHE_HIT: ${{ steps.recorded-bytes.outputs.cache-hit }}
           MASTER_PUSH: ${{ github.ref == 'refs/heads/master' }}
         run: |
           set -euo pipefail
           # A restored entry is replayed. A test absent from this job's archive compiles
-          # with kotlinc instead of failing. Master publishes the archive, including that
-          # new recording, under this commit. A queue branch does not write it.
+          # with kotlinc instead of failing. Master records those compiles and drops the
+          # entries no test used, then saves the result if it differs from what it restored.
+          # A queue branch does not write the archive.
           write=0
-          if [ "$MASTER_PUSH" = true ] && [ "$CACHE_HIT" != true ]; then
+          if [ "$MASTER_PUSH" = true ]; then
             write=1
           fi
           echo "write=$write" >> "$GITHUB_OUTPUT"
+          archive=target/cache/class-dumps/recorded-bytes.zz
+          if [ -f "$archive" ]; then
+            echo "restored=$(sha256sum "$archive" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          else
+            echo "restored=none" >> "$GITHUB_OUTPUT"
+          fi
       # The KLIB semantics, value-class and kotlinc-native oracle tests run against the
       # maximum-version Native distribution, fetched through Infragnite's package cache.
       - name: send the Kotlin/Native download through the package cache
@@ -807,14 +836,12 @@ jobs:
           # seven. Here it shares four cores with every test thread's compiles and other box()
           # calls, and on 2026-11-28 it ran past the 10s default.
           KRUSTY_BOX_TIMEOUT_MS: "60000"
-          # The suite's deadline on the slowest runner it lands on. The pool's 4-CPU runners finish
-          # it in 800-1500s, but those on the pool's overcommitted host run every job about twice as
-          # long (build-tool-bins 1053s against 490s) and stopped at the 1800s default with about
-          # 7800 of 12900 tests done, every time: ten runs on 2026-12-02. They need about 2500s,
-          # and their slow tail is 1.3 times their median.
-          KRUSTY_E2E_TIMEOUT_SECONDS: "3600"
+          # Self-hosted workers can take more than an hour with a restored archive.
+          # A cold archive needs the same longer deadline for live kotlinc compilation.
+          KRUSTY_E2E_TIMEOUT_SECONDS: ${{ (runner.environment == 'self-hosted' || steps.recorded-bytes.outputs.cache-matched-key == '') && '6000' || '3600' }}
           KRUSTY_CLASS_DUMP_DIR: ${{ github.workspace }}/target/cache/class-dumps
           KRUSTY_CLASS_DUMP_WRITE: ${{ steps.recorded-mode.outputs.write }}
+          KRUSTY_CLASS_DUMP_PRUNE: ${{ steps.recorded-mode.outputs.write }}
           KRUSTY_CLASS_DUMP_COMPILE_MISSING: "1"
           KRUSTY_REQUIRE_KLIB: "1"
           KRUSTY_REQUIRE_KOTLIN_NATIVE: "1"
@@ -830,14 +857,30 @@ jobs:
           phase_log_prefix=e2e
           chmod +x e2e-bin krusty
           export KRUSTY_BIN="$PWD/krusty"
-          # One thread per CPU, as many as memory holds: four on the 8 GB runners were OOM-killed.
-          run_test_binary e2e "$KRUSTY_E2E_TIMEOUT_SECONDS" ./e2e-bin --test-threads="$(bash scripts/memory-workers.sh 2048)"
-      - name: save recorded kotlinc bytes
+          # Reserve memory for the shared suite process as well as each worker's children.
+          # The suite reached 3 GiB while compiling against a cold Kotlin 2.5.0 archive.
+          run_test_binary e2e "$KRUSTY_E2E_TIMEOUT_SECONDS" ./e2e-bin --test-threads="$(bash scripts/memory-workers.sh 2048 3072)"
+      - name: detect a changed recorded-byte archive
+        id: recorded-changed
         if: steps.recorded-mode.outputs.write == '1'
+        env:
+          RESTORED: ${{ steps.recorded-mode.outputs.restored }}
+        run: |
+          set -euo pipefail
+          archive=target/cache/class-dumps/recorded-bytes.zz
+          now=none
+          if [ -f "$archive" ]; then
+            now=$(sha256sum "$archive" | cut -d' ' -f1)
+          fi
+          if [ "$now" != none ] && [ "$now" != "$RESTORED" ]; then
+            echo "changed=1" >> "$GITHUB_OUTPUT"
+          fi
+      - name: save recorded kotlinc bytes
+        if: steps.recorded-changed.outputs.changed == '1'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target/cache/class-dumps
-          key: recorded-kotlinc-bytes-${{ steps.max-version.outputs.version }}-${{ github.sha }}
+          key: recorded-kotlinc-bytes-${{ steps.max-version.outputs.version }}-${{ github.run_id }}-${{ github.run_attempt }}
       # The same binary's ignored plugin and KSP controls.
       - *plugin-host-runtime-cache
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0

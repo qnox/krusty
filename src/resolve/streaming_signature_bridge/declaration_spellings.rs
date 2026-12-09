@@ -477,6 +477,7 @@ fn selected_empty_spelling() -> crate::spelling::DeferredSpellingRole {
 pub(in crate::resolve) fn finalized_compact_declared_spellings(
     semantics: &super::ProductionSignatureSemantics<'_>,
     index: &crate::fir::ResolvedModuleIndex,
+    classifier_parents: &super::classifier_parents::ParentInventory,
     deferred_headers: &crate::fx_hash::HashSet<DeclarationId>,
     deferred_roles: &crate::fx_hash::HashMap<DeclarationId, crate::fx_hash::HashSet<HeaderTypeId>>,
 ) -> FinalizedCompactDeclaredSpellings {
@@ -791,6 +792,13 @@ pub(in crate::resolve) fn finalized_compact_declared_spellings(
                             deferred_headers.contains(&constructor)
                                 || deferred_roles.contains_key(&constructor)
                         });
+                    let supertypes = headers.syntax.type_operands(supertypes);
+                    let listed_superclass = classifier_parents
+                        .get(&stub.id)
+                        .and_then(|facts| facts.parents.as_ref())
+                        .and_then(|parents| parents.listed_superclass);
+                    let superclass =
+                        base.or_else(|| listed_superclass.map(|ordinal| supertypes[ordinal]));
                     Some(DeclaredSpellings {
                         params: if primary_parameters_deferred {
                             Vec::new()
@@ -826,17 +834,19 @@ pub(in crate::resolve) fn finalized_compact_declared_spellings(
                                 )
                             })
                             .collect::<Option<Vec<_>>>()?,
-                        superclass: match base {
+                        superclass: match superclass {
                             Some(ty) => {
                                 spelling(headers, semantics, stub.id, ty, &scope, &context)?
                             }
                             None => Spelled::default(),
                         },
-                        supertypes: headers
-                            .syntax
-                            .type_operands(supertypes)
+                        supertypes: supertypes
                             .iter()
-                            .map(|ty| spelling(headers, semantics, stub.id, *ty, &scope, &context))
+                            .enumerate()
+                            .filter(|(ordinal, _)| Some(*ordinal) != listed_superclass)
+                            .map(|(_, ty)| {
+                                spelling(headers, semantics, stub.id, *ty, &scope, &context)
+                            })
                             .collect::<Option<Vec<_>>>()?,
                         type_param_bounds: bound_spellings(
                             semantics, stub.id, bounds, &own, &scope, &context,
