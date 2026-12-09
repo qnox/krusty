@@ -31,6 +31,7 @@ pub(super) struct CheckedCallableReference<'a> {
 struct MaterializedCallableReference {
     ty: crate::types::Ty,
     reflection_owner: Option<crate::types::TypeName>,
+    bound_member_vararg: Option<crate::fir::ResolvedTy>,
 }
 
 /// Dispatch and extension receivers already lowered for one callable reference.
@@ -252,7 +253,11 @@ impl BodyLowering<'_> {
                 reference_ty,
             );
         }
-        let crate::fir::FirCallableReferenceTarget::Module(target) = target else {
+        let crate::fir::FirCallableReferenceTarget::Module {
+            callable: target,
+            bound_member_vararg,
+        } = target
+        else {
             return self.checked_external_callable_reference(
                 target,
                 binding,
@@ -296,6 +301,7 @@ impl BodyLowering<'_> {
             MaterializedCallableReference {
                 ty: reference_ty,
                 reflection_owner,
+                bound_member_vararg,
             },
         )? {
             return Ok(reference);
@@ -320,6 +326,7 @@ impl BodyLowering<'_> {
         let MaterializedCallableReference {
             ty: reference_ty,
             reflection_owner,
+            bound_member_vararg,
         } = reference;
         let crate::types::TyKind::Fun(reference) = reference_ty.non_null().kind() else {
             return Ok(None);
@@ -449,6 +456,13 @@ impl BodyLowering<'_> {
                 .callable_parameter(callable.id, parameter)
                 .is_some_and(|parameter| parameter.flags().is_vararg())
         });
+        let adapter_target = |declared: Ty, whole_vararg: bool| {
+            if whole_vararg {
+                bound_member_vararg.map_or(declared, crate::fir::ResolvedTy::get)
+            } else {
+                declared
+            }
+        };
         let arguments = if let Some(adaptation) = adaptation {
             if adaptation.arguments.len() != signature_parameters.len() {
                 return Ok(None);
@@ -462,15 +476,17 @@ impl BodyLowering<'_> {
                             return Ok(None);
                         };
                         let ty = signature_parameters[parameter as usize];
+                        let whole_vararg = vararg_parameter == Some(parameter);
+                        let adapter_type = adapter_target(ty, whole_vararg);
                         crate::ir::IrCallableReference::apply_vararg_adapter_target_type(
                             &mut adapter_input_types[*source as usize],
-                            ty,
-                            vararg_parameter == Some(parameter),
+                            adapter_type,
+                            whole_vararg,
                         );
                         let value = self.adapted_reference_argument_read(
                             own_start + *source,
                             source_ty,
-                            ty,
+                            adapter_type,
                         );
                         super::checked_arguments::reference_argument(
                             self.ir,
@@ -506,6 +522,7 @@ impl BodyLowering<'_> {
                                 FirLoweringFailure::UnsupportedCallableReference(callable.id),
                             )?
                         };
+                        let adapter_type = adapter_target(element_type, *whole_array);
                         let mut elements = Vec::with_capacity(values.len());
                         for source in values.iter().copied() {
                             let Some(&source_type) = reference.params.get(source as usize) else {
@@ -513,14 +530,14 @@ impl BodyLowering<'_> {
                             };
                             crate::ir::IrCallableReference::apply_vararg_adapter_target_type(
                                 &mut adapter_input_types[source as usize],
-                                element_type,
+                                adapter_type,
                                 *whole_array,
                             );
                             elements.push((
                                 self.adapted_reference_argument_read(
                                     own_start + source,
                                     source_type,
-                                    element_type,
+                                    adapter_type,
                                 ),
                                 *whole_array,
                             ));
@@ -543,13 +560,18 @@ impl BodyLowering<'_> {
                 .enumerate()
                 .map(|(parameter, (&source_type, source))| {
                     let ty = signature_parameters[parameter];
+                    let whole_vararg = vararg_parameter == Some(parameter as u32);
+                    let adapter_type = adapter_target(ty, whole_vararg);
                     crate::ir::IrCallableReference::apply_vararg_adapter_target_type(
                         &mut adapter_input_types[source as usize],
-                        ty,
-                        vararg_parameter == Some(parameter as u32),
+                        adapter_type,
+                        whole_vararg,
                     );
-                    let value =
-                        self.adapted_reference_argument_read(own_start + source, source_type, ty);
+                    let value = self.adapted_reference_argument_read(
+                        own_start + source,
+                        source_type,
+                        adapter_type,
+                    );
                     super::checked_arguments::reference_argument(
                         self.ir,
                         parameter as u32,

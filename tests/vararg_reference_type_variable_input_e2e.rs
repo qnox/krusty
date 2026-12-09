@@ -155,6 +155,32 @@ fn assert_reference_binding(program: &str, nullable: bool) {
 }
 
 #[test]
+fn bound_member_whole_vararg_references_use_the_receivers_selected_array() {
+    let source = r#"fun <T> applyIt(t: T, f: (T) -> Int): Int = f(t)
+class Counter<E> { fun count(vararg values: E): Int = values.size }
+
+fun box(): String {
+    val array = arrayOf("a", "b")
+    val concrete = applyIt(array, Counter<String>()::count)
+    val broad = applyIt(array, Counter<Any?>()::count)
+    return if (concrete == 2 && broad == 2) "OK" else "FAIL"
+}
+"#;
+    for name in [
+        "BoundMemberVarargReferenceKt$box$concrete$1",
+        "BoundMemberVarargReferenceKt$box$broad$1",
+    ] {
+        let classes =
+            common::ModuleClassPair::compile(&[("BoundMemberVarargReference.kt", source)], name);
+        assert!(
+            classes.kotlinc == classes.krusty,
+            "{}",
+            common::exact_class_difference(name, &classes.kotlinc, &classes.krusty)
+        );
+    }
+}
+
+#[test]
 fn the_whole_vararg_reference_invokes_with_its_selected_declaration_array() {
     // PLATFORM-SPECIFIC: compare the generated JVM wrapper bytecode for the shared program.
     let source = include_str!("box_regressions/wholeVarargReference.kt");
