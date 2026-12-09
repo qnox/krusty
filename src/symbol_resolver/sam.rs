@@ -142,7 +142,7 @@ impl SamSignature {
             .enumerate()
             .map(|(index, &parameter)| {
                 self.rigid_inputs.get(index).copied().unwrap_or(false)
-                    || parameter.is_platform_nullable()
+                    || parameter.spells_enhanced_flexible()
                         && writes_enhanced_argument(declaration, parameter)
             })
             .collect();
@@ -189,9 +189,13 @@ fn applies_type_argument(target: Ty, argument: Ty) -> bool {
     })
 }
 
-/// Whether `declaration` writes an enhanced (annotated not-null) type argument whose lower bound
-/// is `parameter`'s, through a projection.
+/// Whether a Java `declaration` writes a not-null type argument equal to `parameter`'s lower
+/// bound, through a projection: the enhancement of an annotated argument. A Kotlin declaration's
+/// argument is no enhancement, and a platform one is flexible as written.
 fn writes_enhanced_argument(declaration: Ty, parameter: Ty) -> bool {
+    if !declaration.is_platform_nullable() {
+        return false;
+    }
     let TyKind::Obj(_, arguments) = declaration.non_null().kind() else {
         return false;
     };
@@ -200,8 +204,7 @@ fn writes_enhanced_argument(declaration: Ty, parameter: Ty) -> bool {
             TyKind::InProjection(inner) | TyKind::OutProjection(inner) => inner,
             _ => applied,
         };
-        applied.spells_enhanced_flexible()
-            && applied.platform_lower_bound() == parameter.platform_lower_bound()
+        matches!(applied.kind(), TyKind::Obj(..)) && applied == parameter.platform_lower_bound()
     })
 }
 
