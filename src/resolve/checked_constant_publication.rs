@@ -265,17 +265,5 @@ fn fold_member_constant(
         carries_outer: false,
     });
     let _ = checker.expr_expected(&scope, initializer, declared_ty);
-    checked_constant_expression(
-        CheckedConstantExpression {
-            file,
-            expression_types: &checker.expr_types,
-            resolved_constants: &checker.resolved_constants,
-            resolved_calls: &checker.resolved_calls,
-            resolved_operator_calls: &checker.resolved_operator_calls,
-            resolved_enum_entries: &checker.resolved_enum_entries,
-            expr_lowers: &checker.expr_lowers,
-        },
-        initializer,
-        declared_ty,
-    )
+    checked_constant_expression(checker.checked_constant_context(), initializer, declared_ty)
 }
