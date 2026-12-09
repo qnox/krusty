@@ -1,0 +1,321 @@
+//! A library body kotlinc-native compiled against an interop KLIB, lowered by krusty: its calls of
+//! the KLIB's C functions bind by exact signature to the interop declarations the consumer links,
+//! and are made as direct C calls.
+//!
+//! PLATFORM-SPECIFIC: cinterop and `platform.posix` exist only on Kotlin/Native, and the producer
+//! is the official Kotlin/Native compiler.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use krusty::backend::Backend as _;
+use krusty::diag::{DiagSink, DiagnosticNames};
+use krusty::klib_libraries::{KlibLibraryInput, KlibSignatureLink, KlibStdlibSemantics};
+use krusty::source::SourceInput;
+use krusty_native::{Arch, CraneliftBackend, Entry, NativeTarget};
+
+use super::common;
+use super::interop::{c_compiler, c_object, fixture, Scratch};
+use krusty::features::Session;
+
+const SUM_PRODUCER: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+package lib
+
+import fixture.directc.krusty_fixture_sum
+
+fun answer(): Int = krusty_fixture_sum(19, 23)
+";
+
+const SUM_CONSUMER: &str = "\
+import lib.answer
+
+fun box(): String = if (answer() == 42) \"OK\" else \"wrong: ${answer()}\"
+";
+
+const THREAD_PRODUCER: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+package lib
+
+import platform.posix.pthread_self
+
+fun thread(): ULong = pthread_self()
+";
+
+const THREAD_CONSUMER: &str = "\
+import lib.thread
+
+fun box(): String = if (thread() != 0UL) \"OK\" else \"fail: ${thread()}\"
+";
+
+const PROCESS_PRODUCER: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+package lib
+
+import platform.posix.getpid
+
+fun process(): Int = getpid()
+";
+
+const PROCESS_CONSUMER: &str = "\
+import lib.process
+
+fun box(): String = if (process() > 0) \"OK\" else \"fail\"
+";
+
+/// The host target the regressions link and run on, when this machine can.
+fn host() -> Option<NativeTarget> {
+    NativeTarget::host()
+        .filter(|target| target.arch == Arch::X86_64 && krusty_native::can_link(*target))
+}
+
+fn require(what: &str) {
+    assert!(
+        std::env::var_os("KRUSTY_REQUIRE_KOTLIN_NATIVE").is_none(),
+        "{what} is required"
+    );
+}
+
+/// The library kotlinc-native compiles from `source` with `arguments`, or `None` without a
+/// Kotlin/Native distribution.
+fn official_library(work: &Path, source: &str, arguments: &[String]) -> Option<PathBuf> {
+    let file = work.join("lib.kt");
+    std::fs::write(&file, source).expect("write the producer source");
+    let mut arguments = arguments.to_vec();
+    arguments.push("-nopack".to_owned());
+    let (produced, library) = crate::reference_invocation_support::run_reference(
+        krusty::compilation_target::CompilationTarget::Native,
+        work,
+        &[file],
+        &arguments,
+        false,
+    )?;
+    assert_eq!(produced.status, 0, "official producer: {}", produced.stderr);
+    Some(library)
+}
+
+/// What kotlinc-native's own program over the producer and consumer prints.
+fn official_program_output(work: &Path, producer: &str, consumer: &str) -> String {
+    let library = work.join("lib.kt");
+    let main = work.join("main.kt");
+    std::fs::write(&library, producer).expect("write the producer source");
+    std::fs::write(
+        &main,
+        format!("{consumer}\nfun main() {{ println(box()) }}\n"),
+    )
+    .expect("write the consumer source");
+    let (built, _) = crate::reference_invocation_support::run_reference(
+        krusty::compilation_target::CompilationTarget::Native,
+        work,
+        &[library, main],
+        &[],
+        true,
+    )
+    .expect("the Kotlin/Native distribution built the producer");
+    assert_eq!(built.status, 0, "official program: {}", built.stderr);
+    let output = common::run_freshly_written(&mut Command::new(work.join("program.kexe")))
+        .expect("run the official program");
+    assert!(
+        output.status.success(),
+        "official program exit {:?}",
+        output.status
+    );
+    String::from_utf8(output.stdout).expect("the official output is UTF-8")
+}
+
+/// The consumer's objects compiled by krusty against `libraries`, or its rendered diagnostics.
+fn compile_consumer(
+    target: NativeTarget,
+    libraries: &[KlibLibraryInput],
+    consumer: &str,
+) -> Result<Vec<Vec<u8>>, String> {
+    let (libraries, imports) =
+        krusty_native::NativeKlibInputs::open(libraries, target, KlibSignatureLink::default())
+            .map(krusty_native::NativeKlibInputs::into_parts)
+            .expect("open the consumer's KLIBs");
+    assert!(imports.is_empty(), "the consumer links no shared library");
+    let inputs = [SourceInput::kotlin(consumer).with_file_stem("main")];
+    let stems = ["main".to_owned()];
+    let mut diags = DiagSink::new();
+    let backend = CraneliftBackend::new(target)
+        .with_entry(Entry::Box)
+        .with_entry_module("main".to_owned())
+        .verified();
+    let analysis = krusty::frontend::analyze_source_set_streaming(
+        &inputs,
+        krusty::frontend::PlatformProvider::new(
+            backend.compilation_target(),
+            Box::new(libraries.for_compilation()),
+        ),
+        &Session::new(krusty::features::LangFeatures::from_environment(), "main"),
+        &mut diags,
+    );
+    let artifacts = krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diags);
+    if !diags.diags.is_empty() {
+        return Err(diags.render_all(&[("main.kt", consumer)], DiagnosticNames::Hidden));
+    }
+    Ok(artifacts
+        .into_iter()
+        .filter(|(name, _)| name.ends_with(".o"))
+        .map(|(_, bytes)| bytes)
+        .collect())
+}
+
+/// Link `objects` as a static program and return what it prints.
+fn run_static(target: NativeTarget, scratch: &Path, objects: &[Vec<u8>]) -> String {
+    let objects = objects.iter().map(Vec::as_slice).collect::<Vec<_>>();
+    let image = krusty_native::link_program(&objects, target).expect("link the Native program");
+    let executable = scratch.join("program");
+    std::fs::write(&executable, image).expect("write the Native program");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755))
+            .expect("make the Native program executable");
+    }
+    let output = common::run_freshly_written(Command::new(&executable).env_clear())
+        .expect("run the Native program");
+    assert!(output.status.success(), "exit {:?}", output.status.code());
+    String::from_utf8(output.stdout).expect("the Native output is UTF-8")
+}
+
+/// `krusty cinterop` over the `pthread.h` part of Kotlin/Native's posix.def, under the platform
+/// library's own unique name.
+fn krusty_posix(scratch: &Path) -> PathBuf {
+    let klib = scratch.join("posix.klib");
+    let built = Command::new(common::krusty_binary())
+        .arg("cinterop")
+        .arg("-def")
+        .arg(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/native_cinterop/posix_pthread.def"),
+        )
+        .args(["-Xccall-mode", "direct"])
+        .args([
+            "-Xmodule-name",
+            "org.jetbrains.kotlin.native.platform.posix",
+        ])
+        .arg("-o")
+        .arg(&klib)
+        .output()
+        .expect("run krusty cinterop");
+    assert_eq!(
+        (
+            built.status.code(),
+            String::from_utf8_lossy(&built.stdout).into_owned(),
+            String::from_utf8_lossy(&built.stderr).into_owned()
+        ),
+        (Some(0), String::new(), String::new()),
+        "krusty cinterop builds the posix KLIB silently"
+    );
+    klib
+}
+
+fn stdlib() -> Option<KlibLibraryInput> {
+    krusty::toolchain::kotlin_stdlib_klib(krusty::compilation_target::CompilationTarget::Native)
+        .map(|stdlib| KlibLibraryInput::platform_stdlib(stdlib, KlibStdlibSemantics::Native))
+}
+
+#[test]
+fn an_official_library_body_calls_its_interop_klib_c_function_directly() {
+    let Some(target) = host() else { return };
+    let Some(stdlib) = stdlib() else {
+        return require("the Native stdlib KLIB");
+    };
+    let scratch = Scratch::new();
+    let Some(library) = official_library(
+        &scratch.0,
+        SUM_PRODUCER,
+        &["-l".to_owned(), fixture().display().to_string()],
+    ) else {
+        return require("the Kotlin/Native distribution");
+    };
+    let mut objects = compile_consumer(
+        target,
+        &[
+            stdlib,
+            KlibLibraryInput::dependency(fixture()),
+            KlibLibraryInput::dependency(library),
+        ],
+        SUM_CONSUMER,
+    )
+    .unwrap_or_else(|diagnostics| panic!("{diagnostics}"));
+    objects.push(c_object(
+        &c_compiler().expect("a host C compiler"),
+        &scratch.0,
+    ));
+    assert_eq!(
+        run_static(target, &scratch.0, &objects),
+        format!("{}OK", krusty_native::BOX_RESULT_FRAME),
+        "the library body's C call answers through the real fixture"
+    );
+}
+
+#[test]
+fn an_official_library_body_calls_platform_posix_served_by_the_runtime() {
+    let Some(target) = host() else { return };
+    let Some(stdlib) = stdlib() else {
+        return require("the Native stdlib KLIB");
+    };
+    let scratch = Scratch::new();
+    let oracle = scratch.0.join("oracle");
+    std::fs::create_dir_all(&oracle).expect("create the oracle directory");
+    if crate::reference_recording_support::kotlin_native_root().is_none() {
+        return require("the Kotlin/Native distribution");
+    }
+    assert_eq!(
+        official_program_output(&oracle, THREAD_PRODUCER, THREAD_CONSUMER),
+        "OK\n"
+    );
+    let producer = scratch.0.join("producer");
+    std::fs::create_dir_all(&producer).expect("create the producer directory");
+    let library = official_library(&producer, THREAD_PRODUCER, &[])
+        .expect("the Kotlin/Native distribution built the oracle");
+    let posix = krusty_posix(&scratch.0);
+    let objects = compile_consumer(
+        target,
+        &[
+            stdlib,
+            KlibLibraryInput::dependency(posix),
+            KlibLibraryInput::dependency(library),
+        ],
+        THREAD_CONSUMER,
+    )
+    .unwrap_or_else(|diagnostics| panic!("{diagnostics}"));
+    assert_eq!(
+        run_static(target, &scratch.0, &objects),
+        format!("{}OK", krusty_native::BOX_RESULT_FRAME),
+        "the runtime's own POSIX layer serves the library body's pthread_self"
+    );
+}
+
+#[test]
+fn an_official_library_body_calling_an_undeclared_interop_function_declines_exactly() {
+    let Some(target) = host() else { return };
+    let Some(stdlib) = stdlib() else {
+        return require("the Native stdlib KLIB");
+    };
+    let scratch = Scratch::new();
+    let Some(library) = official_library(&scratch.0, PROCESS_PRODUCER, &[]) else {
+        return require("the Kotlin/Native distribution");
+    };
+    // The `pthread.h` KLIB declares no `getpid`: the body's call names a declaration no reachable
+    // library has, whatever the stock platform library declared.
+    let posix = krusty_posix(&scratch.0);
+    let diagnostics = compile_consumer(
+        target,
+        &[
+            stdlib,
+            KlibLibraryInput::dependency(posix),
+            KlibLibraryInput::dependency(library),
+        ],
+        PROCESS_CONSUMER,
+    )
+    .expect_err("the consumer declines the library body");
+    assert_eq!(
+        diagnostics,
+        "main.kt:1:1: error: cannot lower a selected KLIB dependency body: the KLIB body of \
+         `lib.process` (it calls `platform.posix.getpid`, which no reachable library serializes \
+         its declaration)\nimport lib.process\n^\n"
+    );
+}

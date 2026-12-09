@@ -303,11 +303,14 @@ unchanged.
   rather than compile C.
 - **The library is metadata only** (`src/native/cinterop/library/`), laid out as
   `cinterop -Xccall-mode direct` lays one out: manifest, module header and package fragments, with
-  no IR and no bitcode. Its declarations are those of the `.def` file's own headers (all of them,
-  or those its `headerFilter` names) and of its code, plus every struct, enum and typedef they
-  reference. The library depends only on the standard library, so a referenced type from another
-  header (`size_t`, `__va_list_tag`) is declared in it too, as Kotlin/Native declares it with
-  `-no-default-libs`. Types from the platform libraries are not yet imported from them.
+  no IR and no bitcode. A dependency KLIB's body that calls one of its C functions links to that
+  function's metadata declaration by exact signature, as to one a library serializes, and the call
+  is the same direct call a source call is. The library's declarations are those of the `.def`
+  file's own headers (all of them, or those its `headerFilter` names) and of its code, plus every
+  struct, enum and typedef they reference. The library depends only on the standard library, so a
+  referenced type from another header (`size_t`, `__va_list_tag`) is declared in it too, as
+  Kotlin/Native declares it with `-no-default-libs`. Types from the platform libraries are not yet
+  imported from them.
 - **Per-target ABI, never the host's.** Struct layout, integer widths (`long` is 64-bit on LP64
   Linux and macOS, 32-bit on LLP64 Windows) and how a struct is passed by value are computed for
   the target: SysV x86-64, AAPCS64 (and Apple's variant), RISC-V LP64D, and Win64.

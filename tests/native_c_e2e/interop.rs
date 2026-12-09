@@ -35,10 +35,10 @@ fun box(): String {
 }
 ";
 
-struct Scratch(PathBuf);
+pub(super) struct Scratch(pub(super) PathBuf);
 
 impl Scratch {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let path = std::env::temp_dir().join(format!(
             "krusty-native-cinterop-{}-{:?}",
             std::process::id(),
@@ -56,7 +56,7 @@ impl Drop for Scratch {
     }
 }
 
-fn fixture() -> PathBuf {
+pub(super) fn fixture() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/native_cinterop/direct_call.klib")
 }
 
@@ -80,7 +80,7 @@ fn libraries(target: NativeTarget) -> Option<krusty_native::NativeKlibInputs> {
     )
 }
 
-fn c_compiler() -> Option<String> {
+pub(super) fn c_compiler() -> Option<String> {
     if let Ok(compiler) = std::env::var("KRUSTY_RUNTIME_CC") {
         if !compiler.trim().is_empty() {
             return Some(compiler);
@@ -96,7 +96,7 @@ fn c_compiler() -> Option<String> {
     })
 }
 
-fn c_object(compiler: &str, scratch: &Path) -> Vec<u8> {
+pub(super) fn c_object(compiler: &str, scratch: &Path) -> Vec<u8> {
     let source = scratch.join("direct_call.c");
     std::fs::write(
         &source,

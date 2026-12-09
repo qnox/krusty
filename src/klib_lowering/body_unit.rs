@@ -46,6 +46,7 @@ pub(crate) use fake_overrides::emitted_body;
 mod initializer_capability_tests;
 pub(super) mod inline_functions;
 mod local_class;
+mod metadata_functions;
 mod pending_bodies;
 use pending_bodies::{lower_pending_body, PendingBody, PendingInitialization};
 mod private_members;
@@ -203,6 +204,13 @@ impl EmittedDependencyCallable {
         matches!(
             self.realization,
             DependencyExternalRealization::TargetMember
+        )
+    }
+
+    fn is_provider_leaf(self) -> bool {
+        matches!(
+            self.realization,
+            DependencyExternalRealization::ProviderLeaf
         )
     }
 
@@ -1741,6 +1749,11 @@ impl<'s> CallLinker for Linker<'_, 's> {
                 reason,
             )))
         };
+        if self.sources.bodies.declares_in_metadata(&identity) {
+            return self
+                .metadata_function(&identity, selected)
+                .map_err(callee_declined);
+        }
         let (arena, declaration) = self
             .sources
             .bodies
