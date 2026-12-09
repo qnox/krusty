@@ -28,6 +28,8 @@ mod runtime_bindings;
 pub(crate) use runtime_bindings::{
     is_runtime_entry_ir, runtime_entry_symbol, runtime_export_symbol,
 };
+mod native_memory_access;
+pub(crate) use native_memory_access::is_native_memory_access_ir;
 mod unchecked_array_elements;
 mod wasm_imports;
 mod wasm_operations;
@@ -1138,6 +1140,9 @@ fn native(
     if !declaration.is_external {
         return None;
     }
+    if let Some(shape) = native_memory_access(placement, declaration) {
+        return Some(shape);
+    }
     if let Some(entry) = string_annotation(
         &declaration.annotation_applications,
         type_name("kotlin/native/internal/GCUnsafeCall"),
@@ -1400,6 +1405,20 @@ fn native(
                 Ty::Double,
             )
         }
+        // `getPointerSize(): Int` is the width in bytes of the target's pointers.
+        ("INTEROP_GET_POINTER_SIZE", crate::libraries::CallablePlacement::Package(package))
+            if package == type_name("kotlinx/cinterop")
+                && declaration.params.is_empty()
+                && exact_type(&declaration.ret, "kotlin/Int") =>
+        {
+            return Some(KlibIntrinsicShape {
+                operation: CompilerIntrinsic::NativePointerSize,
+                kind: ExternalCallableKind::TopLevel,
+                receiver: None,
+                params: vec![],
+                ret: Ty::Int,
+            });
+        }
         // `areEqualByValue(first: T, second: T): Boolean` compares two operands of one integral
         // scalar by value, which is the scalar's own equality.
         ("ARE_EQUAL_BY_VALUE", crate::libraries::CallablePlacement::Package(package))
@@ -1424,6 +1443,76 @@ fn native(
         receiver: shape.1,
         params: shape.2,
         ret: shape.3,
+    })
+}
+
+/// `kotlinx.cinterop.nativeMemUtils.get<Scalar>(mem: NativePointed): Scalar` and
+/// `put<Scalar>(mem: NativePointed, value: Scalar)`: external members of that exact object whose
+/// `TypedIntrinsic` kind is `INTEROP_READ_PRIMITIVE` or `INTEROP_WRITE_PRIMITIVE`.
+fn native_memory_access(
+    placement: crate::libraries::CallablePlacement,
+    declaration: &KotlinFunction,
+) -> Option<KlibIntrinsicShape> {
+    use crate::libraries::{NativeMemoryAccess, NativeMemoryScalar};
+    let owner = type_name("kotlinx/cinterop/nativeMemUtils");
+    let crate::libraries::CallablePlacement::Member {
+        owner: declaring, ..
+    } = placement
+    else {
+        return None;
+    };
+    if declaring != owner || declaration.receiver.is_some() {
+        return None;
+    }
+    let kind = string_annotation(
+        &declaration.annotation_applications,
+        type_name("kotlin/native/internal/TypedIntrinsic"),
+        "kind",
+    )?;
+    let pointer = Ty::obj_name(type_name("kotlin/native/internal/NativePtr"));
+    let pointed = Ty::obj_name(type_name("kotlinx/cinterop/NativePointed"));
+    let typed = |ty: &KotlinType, scalar: NativeMemoryScalar| match scalar {
+        NativeMemoryScalar::Pointer => exact_type(ty, "kotlin/native/internal/NativePtr"),
+        _ => semantic_type(ty) == Some(scalar.ty(pointer)),
+    };
+    let (access, params, ret) = match kind {
+        "INTEROP_READ_PRIMITIVE" => {
+            let scalar =
+                NativeMemoryScalar::of_member_suffix(declaration.name.strip_prefix("get")?)?;
+            if !matches!(declaration.params.as_slice(), [mem] if exact_type(mem, "kotlinx/cinterop/NativePointed"))
+                || !typed(&declaration.ret, scalar)
+            {
+                return None;
+            }
+            (
+                NativeMemoryAccess::Read(scalar),
+                vec![pointed],
+                scalar.ty(pointer),
+            )
+        }
+        "INTEROP_WRITE_PRIMITIVE" => {
+            let scalar =
+                NativeMemoryScalar::of_member_suffix(declaration.name.strip_prefix("put")?)?;
+            if !matches!(declaration.params.as_slice(), [mem, value]
+                if exact_type(mem, "kotlinx/cinterop/NativePointed") && typed(value, scalar))
+                || !exact_type(&declaration.ret, "kotlin/Unit")
+            {
+                return None;
+            }
+            (
+                NativeMemoryAccess::Write(scalar),
+                vec![pointed, scalar.ty(pointer)],
+                Ty::Unit,
+            )
+        }
+        _ => return None,
+    };
+    Some(KlibIntrinsicShape {
+        operation: CompilerIntrinsic::NativeMemory(access),
+        kind: ExternalCallableKind::Member,
+        receiver: Some(Ty::obj_name(owner)),
+        params,
+        ret,
     })
 }
 
@@ -1637,6 +1726,67 @@ mod tests {
                 AnnotationArgument::String(kind.to_owned()),
             )],
         }
+    }
+
+    #[test]
+    fn native_memory_accesses_are_the_exact_members_of_native_mem_utils() {
+        use crate::libraries::{NativeMemoryAccess, NativeMemoryScalar};
+        let native = Some(TargetIntrinsicPlatform::Native);
+        let member = |owner: &str| crate::libraries::CallablePlacement::Member {
+            owner: type_name(owner),
+            owner_is_interface: false,
+        };
+        let utils = member("kotlinx/cinterop/nativeMemUtils");
+        let pointed = "kotlinx/cinterop/NativePointed";
+        let read = declaration(
+            "getInt",
+            &[pointed],
+            "kotlin/Int",
+            native_annotation("INTEROP_READ_PRIMITIVE"),
+        );
+        let object = Ty::obj_name(type_name("kotlinx/cinterop/nativeMemUtils"));
+        assert_eq!(
+            authenticate(native, utils, &read),
+            Some(KlibIntrinsicShape {
+                operation: CompilerIntrinsic::NativeMemory(NativeMemoryAccess::Read(
+                    NativeMemoryScalar::Int
+                )),
+                kind: ExternalCallableKind::Member,
+                receiver: Some(object),
+                params: vec![Ty::obj_name(type_name(pointed))],
+                ret: Ty::Int,
+            })
+        );
+        let write = declaration(
+            "putLong",
+            &[pointed, "kotlin/Long"],
+            "kotlin/Unit",
+            native_annotation("INTEROP_WRITE_PRIMITIVE"),
+        );
+        assert_eq!(
+            authenticate(native, utils, &write).map(|shape| shape.operation),
+            Some(CompilerIntrinsic::NativeMemory(NativeMemoryAccess::Write(
+                NativeMemoryScalar::Long
+            )))
+        );
+        // Another owner, another scalar's result, another kind, or no Native platform.
+        assert!(authenticate(native, member("spoof/nativeMemUtils"), &read).is_none());
+        let narrow = declaration(
+            "getInt",
+            &[pointed],
+            "kotlin/Long",
+            native_annotation("INTEROP_READ_PRIMITIVE"),
+        );
+        assert!(authenticate(native, utils, &narrow).is_none());
+        let other_kind = declaration(
+            "getInt",
+            &[pointed],
+            "kotlin/Int",
+            native_annotation("INTEROP_WRITE_PRIMITIVE"),
+        );
+        assert!(authenticate(native, utils, &other_kind).is_none());
+        assert!(authenticate(None, utils, &read).is_none());
+        assert!(authenticate(Some(TargetIntrinsicPlatform::Wasm), utils, &read).is_none());
     }
 
     #[test]

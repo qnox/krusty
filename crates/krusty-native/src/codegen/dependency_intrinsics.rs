@@ -21,6 +21,11 @@ pub(super) enum DependencyOperation {
     AssertionSwitch,
     /// One integral scalar's own equality of two operands of the same type.
     ScalarEquality,
+    /// One scalar load or store at the address of a `NativePointed` operand, which
+    /// `kotlinx.cinterop.nativeMemUtils` declares as its own implementation.
+    NativeMemory(krusty::libraries::NativeMemoryAccess),
+    /// The byte width of this target's pointers.
+    NativePointerSize,
 }
 
 pub(super) fn operation_plan(operation: CompilerIntrinsic) -> Option<DependencyOperation> {
@@ -41,6 +46,8 @@ pub(super) fn operation_plan(operation: CompilerIntrinsic) -> Option<DependencyO
         CompilerIntrinsic::ScalarInstruction(ScalarInstruction::Compare(
             ScalarComparison::Equal,
         )) => Some(DependencyOperation::ScalarEquality),
+        CompilerIntrinsic::NativeMemory(access) => Some(DependencyOperation::NativeMemory(access)),
+        CompilerIntrinsic::NativePointerSize => Some(DependencyOperation::NativePointerSize),
         _ => None,
     }
 }
@@ -73,6 +80,20 @@ mod tests {
         for &target in NativeTarget::ALL {
             assert!(CraneliftBackend::new(target)
                 .realizes_dependency_intrinsic(CompilerIntrinsic::StringPlus));
+        }
+    }
+
+    #[test]
+    fn klib_native_memory_accesses_are_a_native_dependency_capability() {
+        use krusty::libraries::{NativeMemoryAccess, NativeMemoryScalar};
+        let access = NativeMemoryAccess::Read(NativeMemoryScalar::Int);
+        assert_eq!(
+            operation_plan(CompilerIntrinsic::NativeMemory(access)),
+            Some(DependencyOperation::NativeMemory(access))
+        );
+        for &target in NativeTarget::ALL {
+            assert!(CraneliftBackend::new(target)
+                .realizes_dependency_intrinsic(CompilerIntrinsic::NativeMemory(access)));
         }
     }
 

@@ -210,6 +210,13 @@ pub enum CompilerIntrinsic {
     /// over the exact operand and result types the provider authenticated. As with
     /// [`Self::ScalarInstruction`], only the target emitter replaces its call.
     LinearMemory(super::LinearMemoryOperation),
+    /// One scalar read from or written to the address of a `NativePointed` operand, which
+    /// Kotlin/Native's stdlib declares as `@TypedIntrinsic(INTEROP_READ_PRIMITIVE)` or
+    /// `INTEROP_WRITE_PRIMITIVE`. Only the target emitter replaces its call.
+    NativeMemory(super::NativeMemoryAccess),
+    /// `kotlinx.cinterop.getPointerSize()`, `@TypedIntrinsic(INTEROP_GET_POINTER_SIZE)`: the byte
+    /// width of the target's pointers, an `Int` the target emitter supplies.
+    NativePointerSize,
     /// Native's exact `GCUnsafeCall` floating-point predicate declaration. The provider
     /// authenticates the runtime entry and complete extension-receiver shape while it still owns
     /// the platform KLIB; target lowering consumes only this operation and scalar type.

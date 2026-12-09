@@ -43,6 +43,8 @@ pub(super) fn binary_operation(intrinsic: CompilerIntrinsic) -> Option<FirBinary
         | CompilerIntrinsic::ReinterpretBits
         | CompilerIntrinsic::ScalarInstruction(_)
         | CompilerIntrinsic::LinearMemory(_)
+        | CompilerIntrinsic::NativeMemory(_)
+        | CompilerIntrinsic::NativePointerSize
         | CompilerIntrinsic::FloatingIsNaN { .. }
         | CompilerIntrinsic::FloatingIsInfinite { .. }
         | CompilerIntrinsic::FloatingAdjacent { .. }

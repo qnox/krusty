@@ -49,7 +49,8 @@ pub use serialized_references::{
     KlibReferenceBinding, KlibReferenceBindings, KlibReferenceDispatch, KlibReferenceOrigin,
 };
 pub(crate) use target_intrinsics::{
-    is_runtime_entry_ir, runtime_entry_symbol, runtime_export_symbol, wasm_import,
+    is_native_memory_access_ir, is_runtime_entry_ir, runtime_entry_symbol, runtime_export_symbol,
+    wasm_import,
 };
 pub use target_intrinsics::{KlibIntrinsicCallable, KlibIntrinsicFacts};
 

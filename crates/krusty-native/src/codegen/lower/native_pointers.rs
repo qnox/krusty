@@ -117,6 +117,48 @@ impl BodyLowering<'_, '_, '_> {
         }
     }
 
+    /// One scalar read from, or written to, the address of the `NativePointed` operand
+    /// (`nativeMemUtils.get<X>(mem)` and `put<X>(mem, value)`). A `NativePointed` is carried as the
+    /// address it points at, so the operand is that machine word.
+    pub(super) fn native_memory_access(
+        &mut self,
+        access: krusty::libraries::NativeMemoryAccess,
+        args: &[u32],
+        ret: Ty,
+    ) -> Result<Option<Value>, Unsupported> {
+        use krusty::libraries::{NativeMemoryAccess, NativeMemoryScalar};
+        let pointer = Ty::obj_name(krusty::types::type_name(NATIVE_PTR));
+        match (access, args) {
+            (NativeMemoryAccess::Read(scalar), [mem]) if ret == scalar.ty(pointer) => {
+                let Some(address) = self.address_operand(*mem)? else {
+                    return Ok(None);
+                };
+                let Some(loaded) = self.carrier(ret).clif() else {
+                    return Err(format!("a native memory read of `{ret:?}`").into());
+                };
+                if scalar == NativeMemoryScalar::Pointer && loaded != types::I64 {
+                    return Err("a native pointer read that is not one machine word".into());
+                }
+                Ok(Some(self.builder.ins().load(loaded, trusted(), address, 0)))
+            }
+            (NativeMemoryAccess::Write(scalar), [mem, value]) if ret == Ty::Unit => {
+                let Some(address) = self.address_operand(*mem)? else {
+                    return Ok(None);
+                };
+                let value_type = scalar.ty(pointer);
+                let Some(value) = self.coerce(*value, value_type)? else {
+                    return Err("a native memory write of `Unit`".into());
+                };
+                if self.terminated {
+                    return Ok(None);
+                }
+                self.builder.ins().store(trusted(), value, address, 0);
+                Ok(None)
+            }
+            _ => Err(format!("a malformed native memory access {access:?}").into()),
+        }
+    }
+
     /// Whether `target` reads the address a pointer class wraps: a property an address class
     /// declares whose declared type is itself an address class — `NativePtr`'s and `CPointer`'s
     /// stored address, or `CPointer.rawValue`, which is that address as a `NativePtr`. Every
