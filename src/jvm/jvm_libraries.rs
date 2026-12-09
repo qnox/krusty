@@ -1609,12 +1609,11 @@ impl JvmLibraries {
                             m.descriptor.as_str(),
                         )),
                     );
-                    if let Some(declaration) = (uses_java_type_semantics
+                    if uses_java_type_semantics
                         && !m.is_static()
                         && m.name != "<init>"
-                        && !super::jvm_class_map::is_mapped_collection_face(internal_name))
-                    .then(|| {
-                        self.type_safe_builtin_override_params(
+                        && !super::jvm_class_map::is_mapped_collection_face(internal_name)
+                        && self.apply_type_safe_builtin_override(
                             &ci,
                             &class_bounds,
                             type_safe_builtin_overrides::JavaMethod {
@@ -1622,24 +1621,10 @@ impl JvmLibraries {
                                 descriptor: &m.descriptor,
                                 parameter_nullability: &m.parameter_nullability,
                             },
+                            &mut member,
                         )
-                    })
-                    .flatten()
                     {
-                        if declaration.hidden {
-                            continue;
-                        }
-                        member
-                            .generic_sig
-                            .get_or_insert_with(|| GenericSig {
-                                formals: Vec::new(),
-                                formal_bounds: Vec::new(),
-                                receiver: None,
-                                params: Vec::new(),
-                                ret: member.ret,
-                                return_policy: Default::default(),
-                            })
-                            .params = declaration.params;
+                        continue;
                     }
                 }
                 let value_arity = member.params.len();

@@ -16,6 +16,7 @@ use crate::jvm::mapped_builtin_declarations::{
     collection_bridge_policy_for_declaration, MappedBuiltinMemberKind,
 };
 use crate::jvm::JavaNullability;
+use crate::libraries::{GenericSig, LibraryMember};
 use crate::types::{ty_subst, Ty, TypeName};
 
 /// One Java method's classfile identity, with the declared nullability of its parameters.
@@ -58,12 +59,43 @@ fn is_shadowed_by_explicit_declaration(
 }
 
 impl JvmLibraries {
+    /// Gives `member` the parameters of the type-safe collection declaration `method` overrides,
+    /// and answers whether the class hides `member` behind an explicit declaration of those
+    /// parameters, in which case the provider publishes no member for it.
+    pub(super) fn apply_type_safe_builtin_override(
+        &self,
+        class: &ClassInfo,
+        class_bounds: &crate::fx_hash::HashMap<String, Ty>,
+        method: JavaMethod<'_>,
+        member: &mut LibraryMember,
+    ) -> bool {
+        let Some(declaration) = self.type_safe_builtin_override_params(class, class_bounds, method)
+        else {
+            return false;
+        };
+        if declaration.hidden {
+            return true;
+        }
+        member
+            .generic_sig
+            .get_or_insert_with(|| GenericSig {
+                formals: Vec::new(),
+                formal_bounds: Vec::new(),
+                receiver: None,
+                params: Vec::new(),
+                ret: member.ret,
+                return_policy: Default::default(),
+            })
+            .params = declaration.params;
+        false
+    }
+
     /// The type-safe collection declaration `method` overrides, with its parameter types as `class`
     /// applies them, or `None` when `method` overrides no such declaration.
     ///
     /// A raw supertype (`implements Deque`) applies no arguments; the method then keeps its erased
     /// Java parameters, which is what the raw supertype's substitution would give.
-    pub(super) fn type_safe_builtin_override_params(
+    fn type_safe_builtin_override_params(
         &self,
         class: &ClassInfo,
         class_bounds: &crate::fx_hash::HashMap<String, Ty>,
