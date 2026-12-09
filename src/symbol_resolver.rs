@@ -3066,12 +3066,18 @@ mod tests {
         let expected = Ty::obj_args("kotlin/collections/List", &[formal]);
 
         assert_eq!(
-            infer_generic_symbolic_return_constraints(declared, expected, &[TyParamName::new("T")])
-                .bindings
-                .get("T"),
+            infer_generic_symbolic_return_constraints(
+                &crate::libraries::EmptySymbolSource,
+                declared,
+                expected,
+                &[TyParamName::new("T")],
+            )
+            .bindings
+            .get("T"),
             Some(&formal)
         );
         assert!(infer_generic_symbolic_return_constraints(
+            &crate::libraries::EmptySymbolSource,
             Ty::obj_args("kotlin/collections/Set", &[formal]),
             expected,
             &[TyParamName::new("T")],
@@ -3087,9 +3093,14 @@ mod tests {
         let expected = Ty::obj_args("kotlin/collections/List", &[Ty::nullable(formal)]);
 
         assert_eq!(
-            infer_generic_symbolic_return_constraints(declared, expected, &[TyParamName::new("T")])
-                .bindings
-                .get("T"),
+            infer_generic_symbolic_return_constraints(
+                &crate::libraries::EmptySymbolSource,
+                declared,
+                expected,
+                &[TyParamName::new("T")],
+            )
+            .bindings
+            .get("T"),
             Some(&Ty::nullable(formal))
         );
     }
@@ -3101,8 +3112,12 @@ mod tests {
         let declared = Ty::obj_args("fixtures/Duo", &[callee, callee, callee]);
         let expected = Ty::obj_args("fixtures/Duo", &[caller, Ty::nullable(caller), caller]);
 
-        let constraints =
-            infer_generic_symbolic_return_constraints(declared, expected, &[TyParamName::new("T")]);
+        let constraints = infer_generic_symbolic_return_constraints(
+            &crate::libraries::EmptySymbolSource,
+            declared,
+            expected,
+            &[TyParamName::new("T")],
+        );
         assert!(constraints.bindings.is_empty());
         assert!(constraints.constrained_formals.contains("T"));
         assert!(constraints.conflicting_formals.contains("T"));
@@ -3130,8 +3145,12 @@ mod tests {
             ],
         );
 
-        let constraints =
-            infer_generic_symbolic_return_constraints(declared, expected, &[TyParamName::new("T")]);
+        let constraints = infer_generic_symbolic_return_constraints(
+            &crate::libraries::EmptySymbolSource,
+            declared,
+            expected,
+            &[TyParamName::new("T")],
+        );
 
         assert!(constraints.conflicting_formals.is_empty());
         assert!(constraints.bindings.is_empty());
@@ -3143,6 +3162,7 @@ mod tests {
         let callee = Ty::ty_param("T", Ty::obj("kotlin/Any"));
         let caller = Ty::ty_param("U", Ty::obj("kotlin/Any"));
         let constraints = infer_generic_symbolic_return_constraints(
+            &crate::libraries::EmptySymbolSource,
             Ty::obj_args("fixtures/Duo", &[callee, callee]),
             Ty::obj_args("fixtures/Duo", &[caller, Ty::String]),
             &[TyParamName::new("T")],
