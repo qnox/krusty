@@ -23006,8 +23006,9 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         active_declarations,
         streamed_cache,
     } = indexes;
-    let libraries = file.fragment.map_or(syms.libraries(), |fragment| {
-        fragment.libraries(syms.libraries())
+    let compilation_libraries = syms.libraries();
+    let libraries = file.fragment.map_or(compilation_libraries, |fragment| {
+        fragment.libraries(compilation_libraries)
     });
     let imports = import_map(file);
     let function_import_scope = resolved_index.map_or_else(
@@ -23027,6 +23028,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         file,
         source_package: source_package::identity(file.package.as_deref()),
         libraries,
+        compilation_libraries,
         native_plugins: syms.native_plugins(),
         session: syms.session(),
         compilation_id: syms.compilation_id(),
@@ -24910,6 +24912,8 @@ struct Checker<'a> {
     /// External declarations and platform semantics. This provider is independent of the
     /// temporary current-module signature graph and remains valid after that graph is destroyed.
     libraries: &'a dyn SemanticPlatform,
+    /// The provider before a fragment restricts visibility of external declarations.
+    compilation_libraries: &'a dyn SemanticPlatform,
     /// The compilation's native plugins, whose frontend checkers see each source class
     /// (`plugin_class_checks`).
     native_plugins: &'a crate::plugins::registry::NativePlugins,

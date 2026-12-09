@@ -51,7 +51,12 @@ impl Checker<'_> {
                 .compiled_leaf_source()
                 .filter(|_| !is_expect);
             let module = StreamedModuleSymbols::for_file(index, leaf.unwrap_or(self.file_index));
-            let source = CompositeSource::new(vec![&module, self.libraries]);
+            let libraries = leaf.map_or(self.libraries, |source| {
+                index
+                    .source_fragments()
+                    .libraries_for_source(source, self.compilation_libraries)
+            });
+            let source = CompositeSource::new(vec![&module, libraries]);
             let project = |parent: Ty| {
                 leaf.and_then(|_| parent.kotlin_class_internal())
                     .and_then(|owner| module.expect_actual_alias(owner))
