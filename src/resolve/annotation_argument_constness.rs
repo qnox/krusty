@@ -223,26 +223,47 @@ impl<'a> Checker<'a> {
         if self.expr_types[leaf.0 as usize] == Ty::Error {
             return Some((leaf, NonConstantArgument::ResolutionError));
         }
-        if let Some(receiver) = self.enum_name_receiver(leaf) {
-            return self.non_constant_enum_name(leaf, receiver);
+        if let Expr::Member { receiver, .. } = self.file.expr(leaf) {
+            use crate::types::SemanticCallRole;
+            match constant_evaluation::selected_member_role(self.checked_constant_context(), leaf) {
+                Some(SemanticCallRole::KotlinEnumName) => {
+                    return self.non_constant_enum_name(leaf, *receiver);
+                }
+                Some(SemanticCallRole::KotlinCallableReferenceName) => {
+                    return self.non_constant_callable_name(leaf, *receiver);
+                }
+                _ => {}
+            }
         }
         self.non_constant_expression(leaf, constant_use)
             .map(|(at, kind)| (at, Self::kind_for_constant_use(kind, constant_use)))
     }
 
-    /// The receiver of an `Enum.name` read.
-    fn enum_name_receiver(&self, expression: ExprId) -> Option<ExprId> {
-        match self.file.expr(expression) {
-            Expr::Member { receiver, .. }
-                if constant_evaluation::selected_member_role(
-                    self.checked_constant_context(),
-                    expression,
-                ) == Some(crate::types::SemanticCallRole::KotlinEnumName) =>
-            {
-                Some(*receiver)
-            }
-            _ => None,
+    /// A callable name is an intrinsic only when constant evaluation succeeds for the selected
+    /// reference. When it cannot fold, kotlinc points at the bound value, or at the reference
+    /// itself when there is no written bound value.
+    fn non_constant_callable_name(&self, read: ExprId, receiver: ExprId) -> Option<Located> {
+        if !self.file.language.intrinsic_const_evaluation {
+            return Some((read, NonConstantArgument::NotConst));
         }
+        let ty = self.expr_types[read.0 as usize];
+        if constant_evaluation::checked_constant_expression(
+            self.checked_constant_context(),
+            read,
+            ty,
+        )
+        .is_some()
+        {
+            return None;
+        }
+        let at = match self.file.expr(receiver) {
+            Expr::CallableRef {
+                receiver: Some(bound),
+                ..
+            } => *bound,
+            _ => receiver,
+        };
+        Some((at, NonConstantArgument::NotConst))
     }
 
     /// Without `+IntrinsicConstEvaluation`, `Enum.name` is an ordinary non-constant read. With it,
