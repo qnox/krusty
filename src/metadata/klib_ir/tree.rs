@@ -67,18 +67,6 @@ impl KlibIrArena {
         &self.functions[id.index()]
     }
 
-    /// The local function this arena declares under `symbol`: a function a body declares as one
-    /// of its statements. Only a file-local signature names one.
-    pub(crate) fn local_function(&self, symbol: &KlibIrSymbol) -> Option<&KlibIrFunction> {
-        if !matches!(symbol.signature, KlibIrSignature::FileLocal { .. }) {
-            return None;
-        }
-        self.functions.iter().find(|function| {
-            function.base.symbol == *symbol
-                && crate::metadata::semantic::declares_local_visibility(function.base.flags)
-        })
-    }
-
     /// The class of this arena that declares `class` as a member.
     pub(crate) fn enclosing_class(&self, class: &KlibIrClass) -> Option<&KlibIrClass> {
         self.classes.iter().find(|candidate| {
@@ -342,7 +330,7 @@ impl KlibIrArena {
                 return;
             }
             if let Some(KlibIrBody::Block(statements)) = &function.body {
-                push_statement_expressions(self, statements, roots);
+                push_executable_statements(self, statements, roots);
             }
             roots.extend(
                 function
@@ -391,10 +379,48 @@ impl KlibIrArena {
             }
             KlibIrMember::Field(field) => roots.extend(field.initializer),
             KlibIrMember::AnonymousInitializer { statements, .. } => {
-                push_statement_expressions(self, statements, roots);
+                push_executable_statements(self, statements, roots);
             }
             _ => {}
         }
+    }
+}
+
+/// The expressions `statements` evaluate, with those of the bodies and parameter defaults of the
+/// local functions they declare: a local function is lowered with the body declaring it, whether
+/// or not a call reaches it.
+fn push_executable_statements(
+    arena: &KlibIrArena,
+    statements: &[KlibIrStatement],
+    pending: &mut Vec<KlibIrExprId>,
+) {
+    push_statement_expressions(arena, statements, pending);
+    push_local_function_roots(arena, statements, pending);
+}
+
+/// The expressions of the bodies and parameter defaults of the local functions `statements`
+/// declare, and of the local functions those bodies declare in turn.
+fn push_local_function_roots(
+    arena: &KlibIrArena,
+    statements: &[KlibIrStatement],
+    pending: &mut Vec<KlibIrExprId>,
+) {
+    for statement in statements {
+        let KlibIrStatement::Function(function) = statement else {
+            continue;
+        };
+        let function = arena.function(*function);
+        if let Some(KlibIrBody::Block(statements)) = &function.body {
+            push_executable_statements(arena, statements, pending);
+        }
+        pending.extend(
+            function
+                .context_parameters
+                .iter()
+                .chain(&function.extension_receiver)
+                .chain(&function.regular_parameters)
+                .filter_map(|parameter| parameter.default_value),
+        );
     }
 }
 
@@ -1216,7 +1242,7 @@ mod tests {
     }
 
     #[test]
-    fn emitted_callable_inventory_follows_only_selected_closure_roots_once() {
+    fn emitted_callable_inventory_follows_selected_closures_once_and_every_local_function() {
         let mut arena = KlibIrArena::default();
         let ty = arena.push_type(KlibIrType::Error {
             annotations: vec![],
@@ -1232,10 +1258,10 @@ mod tests {
         };
         let executed = local(KlibIrSymbolKind::Constructor, 1);
         let helper = local(KlibIrSymbolKind::Function, 2);
-        let excluded = local(KlibIrSymbolKind::Constructor, 3);
+        let declared = local(KlibIrSymbolKind::Constructor, 3);
         let defaulted = local(KlibIrSymbolKind::Constructor, 4);
         let call = arena.push_expr(Some(ty), constructor(executed.clone()));
-        let excluded_call = arena.push_expr(Some(ty), constructor(excluded));
+        let declared_call = arena.push_expr(Some(ty), constructor(declared.clone()));
         let default_call = arena.push_expr(Some(ty), constructor(defaulted.clone()));
         let helper_call = arena.push_expr(
             Some(ty),
@@ -1279,16 +1305,17 @@ mod tests {
                 origin: Some("LAMBDA".into()),
             },
         );
-        let unrelated = arena.push_function(function(
+        // A local function is lowered with the body declaring it, though nothing calls it.
+        let uncalled = arena.push_function(function(
             local(KlibIrSymbolKind::Function, 13),
             ty,
-            excluded_call,
+            declared_call,
         ));
         let root_block = arena.push_expr(
             Some(ty),
             KlibIrExprKind::Block {
                 statements: vec![
-                    KlibIrStatement::Function(unrelated),
+                    KlibIrStatement::Function(uncalled),
                     KlibIrStatement::Expression(outer_expression),
                     KlibIrStatement::Expression(outer_expression),
                 ],
@@ -1328,7 +1355,7 @@ mod tests {
                 .into_iter()
                 .cloned()
                 .collect::<Vec<_>>(),
-            [defaulted.clone(), helper, executed]
+            [defaulted.clone(), declared.clone(), helper, executed]
         );
         assert_eq!(
             arena
@@ -1345,7 +1372,7 @@ mod tests {
                 .into_iter()
                 .cloned()
                 .collect::<Vec<_>>(),
-            [defaulted]
+            [defaulted, declared]
         );
         assert_eq!(arena.callable_symbols_in_body(selected).count(), 0);
         assert_eq!(arena.call_symbols_in_body(selected).count(), 0);
