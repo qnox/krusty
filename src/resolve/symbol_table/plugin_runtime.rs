@@ -63,8 +63,6 @@ struct Declared {
     deprecated_hidden: bool,
     params: Vec<Ty>,
     ret: Ty,
-    /// The result over the declaration's own type parameters, when it has one.
-    generic_ret: Option<Ty>,
     identity: Option<ExternalCallableId>,
 }
 
@@ -120,23 +118,20 @@ fn declared_overloads(
         .map(|candidate| Declared {
             deprecated_hidden: candidate.flags.deprecated_hidden,
             params: candidate.callable.params.clone(),
-            ret: candidate.callable.ret,
-            generic_ret: declared_generic_result(candidate),
+            ret: declared_result(candidate),
             identity: candidate.callable.external_identity,
         })
         .collect()
 }
 
-/// The result a function declares over its own type parameters (`fun <T> remember(...): T` is `T`),
-/// as every provider normalizes it into the declaration's generic signature. A provider's call-site
-/// `ret` of the same declaration may be its target's erasure of that result (`Any`, a raw Java
-/// class), so a requirement names the declaration by either spelling of its one result.
-fn declared_generic_result(candidate: &FunctionInfo) -> Option<Ty> {
+/// The result a function declares: the one its generic signature records, which every provider
+/// normalizes over the declaration's own type parameters (`fun <T> remember(...): T` is `T`). A
+/// provider's call-site `ret` may be its target's erasure of it, which a requirement never spells.
+fn declared_result(candidate: &FunctionInfo) -> Ty {
     candidate
         .generic_sig
         .as_ref()
-        .map(|signature| signature.ret)
-        .filter(|declared| declared.mentions_ty_param())
+        .map_or(candidate.callable.ret, |signature| signature.ret)
 }
 
 /// Whether two declarations name the same type; type-use annotations do not distinguish types.
@@ -170,7 +165,6 @@ fn declared_getters(source: &dyn SymbolSource, owner: TypeName, name: &str) -> V
             deprecated_hidden: property.deprecated_hidden,
             params: property.getter.params.clone(),
             ret: property.ty,
-            generic_ret: None,
             identity: property.getter.external_identity,
         })
         .collect()
@@ -188,7 +182,6 @@ fn constructor_overloads(source: &dyn SymbolSource, owner: TypeName) -> Vec<Decl
                     deprecated_hidden: constructor.deprecated_hidden(),
                     params: constructor.params.clone(),
                     ret: Ty::obj_name(owner),
-                    generic_ret: None,
                     identity: constructor.external_identity,
                 })
                 .collect()
@@ -219,10 +212,7 @@ fn select(
                 .iter()
                 .zip(&requirement.params)
                 .all(|(declared, required)| same_declared_type(*declared, *required))
-            && [Some(overload.ret), overload.generic_ret]
-                .into_iter()
-                .flatten()
-                .any(|declared| same_declared_type(declared, requirement.ret))
+            && same_declared_type(overload.ret, requirement.ret)
     });
     let (Some(candidate), None) = (candidates.next(), candidates.next()) else {
         return Err(format!(

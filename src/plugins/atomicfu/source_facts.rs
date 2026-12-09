@@ -453,13 +453,19 @@ fn new_updater_function(value: AtomicValue) -> RuntimeFunction {
     let updater = value.updater();
     let class = Ty::platform_nullable(Ty::obj("java/lang/Class"));
     let classes = if value.is_reference() { 2 } else { 1 };
+    // `static <U> newUpdater(Class<U>, String)` declares its result over its own type variables,
+    // `<U, W>` for a reference updater, each bounded by the platform `Any`.
+    let variables: Vec<Ty> = ["U", "W"][..classes]
+        .iter()
+        .map(|name| Ty::ty_param(name, Ty::platform_nullable(Ty::obj("kotlin/Any"))))
+        .collect();
     RuntimeFunction {
         declaration: RuntimeDeclaration::Static(updater),
         name: "newUpdater",
         params: std::iter::repeat_n(class, classes)
             .chain([Ty::platform_nullable(Ty::String)])
             .collect(),
-        ret: Ty::platform_nullable(Ty::obj_name(updater)),
+        ret: Ty::platform_nullable(Ty::obj_args_name(updater, &variables)),
         appended: Vec::new(),
     }
 }
