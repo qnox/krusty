@@ -66,6 +66,50 @@ fn a_fork_publishes_declarations_the_frozen_module_and_its_other_forks_never_see
     assert_eq!(module, module.fork());
 }
 
+#[test]
+fn a_source_fork_keeps_the_inline_bodies_it_retains_from_the_module_and_other_forks() {
+    let declarations = (0..3).map(DeclarationId::from_raw).collect::<Vec<_>>();
+    let signatures = declarations
+        .iter()
+        .map(|declaration| {
+            let signature = ResolvedSignature::new([], crate::types::Ty::Unit).unwrap();
+            (*declaration, SignatureState::Resolved(signature))
+        })
+        .collect();
+    let mut index = finalize_signatures(declarations, signatures).unwrap();
+    let mut inline = |raw: u32, name: &str| {
+        index.publish_function(
+            CallableId::from_raw(raw),
+            DeclarationId::from_raw(raw),
+            name,
+            true,
+        )
+    };
+    let shared = inline(0, "shared");
+    let first_local = inline(1, "firstLocal");
+    let second_local = inline(2, "secondLocal");
+    let body = |callable: &ResolvedCallableHeader| {
+        FirBody::new(BodyOwnerId::from_raw(callable.declaration.raw()))
+    };
+    let mut module = InlineBodyStore::default();
+    module.insert(shared, body(&shared));
+
+    let source = SourceFileId::from_raw(0);
+    let mut first = module.fork_for_source(source);
+    let mut second = module.fork_for_source(source);
+    first.insert(first_local, body(&first_local));
+    second.insert(second_local, body(&second_local));
+
+    assert!(first.get(shared.id).is_some());
+    assert!(first.get(first_local.id).is_some());
+    assert!(first.get(second_local.id).is_none());
+    assert!(second.get(shared.id).is_some());
+    assert!(second.get(second_local.id).is_some());
+    assert!(second.get(first_local.id).is_none());
+    assert!(module.get(first_local.id).is_none());
+    assert_eq!((module.len(), first.len(), second.len()), (1, 2, 2));
+}
+
 /// The inherited defaults override planning publishes for each named classifier of `source`.
 fn published_inherited_defaults(
     source: &str,

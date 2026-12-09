@@ -42,6 +42,7 @@ impl Drop for StubOverlayGuard {
 impl Classpath {
     /// Replace the in-memory class overlay and invalidate dependent lookups.
     pub fn set_stub_overlay(&self, classes: Vec<(String, Vec<u8>)>) {
+        self.detach_records();
         let mut map = HashMap::default();
         for (_, bytes) in classes {
             if let Ok(ci) = parse_class(&bytes) {
@@ -67,6 +68,7 @@ impl Classpath {
         self: &std::rc::Rc<Self>,
         classes: Vec<(String, Vec<u8>)>,
     ) -> StubOverlayGuard {
+        self.detach_records();
         let mut parsed = HashMap::default();
         for (_, bytes) in classes {
             if let Ok(class) = parse_class(&bytes) {
@@ -98,7 +100,8 @@ impl Classpath {
         }
         self.forget_external_identities(&classifiers.iter().copied().collect());
         {
-            let mut resolved = self.resolved_types.borrow_mut();
+            let records = self.records();
+            let mut resolved = records.resolved_types.borrow_mut();
             for types in resolved.values_mut() {
                 for classifier in &classifiers {
                     types.remove(classifier);
@@ -120,7 +123,10 @@ impl Classpath {
             SymbolNamespace::Package(package) => !packages.contains(package),
             SymbolNamespace::Classifier(classifier) => !classifier_namespaces.contains(classifier),
         };
-        self.symbol_memos.borrow_mut().forget_namespaces(unaffected);
+        self.records()
+            .symbol_memos
+            .borrow_mut()
+            .forget_namespaces(unaffected);
     }
 
     /// Remove all in-memory classes.
