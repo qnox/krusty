@@ -150,9 +150,6 @@ impl super::Checker<'_> {
             .and_then(|declaration| self.source_property_flags(declaration));
         if !ty.can_be_used_for_const_val()
             || (!precise && failure.kind == ConstantFailureKind::StringIndexOutOfBounds)
-            || (failure.kind == ConstantFailureKind::PropertyRead
-                && property_flags
-                    .is_some_and(|flags| flags.has(crate::fir::DeclarationFlags::CONST)))
         {
             return;
         }
@@ -721,7 +718,7 @@ pub(super) fn ordinary_property_declaration(
         ExprLowering::TopLevelPropertyGet(access)
         | ExprLowering::ExtensionPropertyGet { access } => {
             let property = &access.property;
-            (!property.is_const && !is_intrinsic_const(&property.getter.annotations))
+            (!is_intrinsic_const(&property.getter.annotations))
                 .then_some(property.stable_declaration)
         }
         ExprLowering::MemberPropertyRead {

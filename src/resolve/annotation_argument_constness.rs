@@ -563,7 +563,6 @@ impl<'a> Checker<'a> {
             return Some(NonConstantArgument::NotEnumConstant);
         }
         match self.source_property_flags(declaration) {
-            Some(flags) if flags.has(crate::fir::DeclarationFlags::CONST) => None,
             flags if Self::is_literal_val_candidate(flags) => {
                 Some(NonConstantArgument::NonConstVal)
             }
