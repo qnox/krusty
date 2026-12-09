@@ -23,6 +23,8 @@
 //! are named by `InterfaceMethodref`s.
 
 mod outer_instance_accessor;
+#[cfg(test)]
+mod tests;
 
 use super::access_bridges::ProtectedMemberAccessBridge;
 use super::*;
@@ -186,8 +188,9 @@ pub(super) fn emission_contexts(
             .collect::<Vec<_>>();
         for fid in &class.methods {
             if let Some(defaults) = ir
-                .fn_params
-                .get(fid)
+                .facts(*fid)
+                .params
+                .as_ref()
                 .and_then(|parameters| parameters.defaults.as_ref())
             {
                 roots.extend(defaults.iter().flatten().copied());
@@ -378,11 +381,13 @@ pub(super) fn body_exports_private_access(
     exporting: &HashSet<u32>,
     root: krusty::ir::ExprId,
 ) -> bool {
-    ir.functions.iter().enumerate().any(|(index, function)| {
-        let function_id = index as u32;
-        exporting.contains(&function_id)
-            && (function.body == Some(root)
-                || default_expression_roots(ir, function_id).any(|default| default == root))
+    exporting.iter().any(|&function_id| {
+        ir.functions
+            .get(function_id as usize)
+            .is_some_and(|function| {
+                function.body == Some(root)
+                    || default_expression_roots(ir, function_id).any(|default| default == root)
+            })
     })
 }
 
@@ -392,8 +397,9 @@ fn default_expression_roots(
     ir: &IrFile,
     function: u32,
 ) -> impl Iterator<Item = krusty::ir::ExprId> + '_ {
-    ir.fn_params
-        .get(&function)
+    ir.facts(function)
+        .params
+        .as_ref()
         .and_then(|parameters| parameters.defaults.as_ref())
         .into_iter()
         .flat_map(|defaults| defaults.iter().flatten().copied())

@@ -48,6 +48,7 @@ mod interface_holders;
 use interface_holders::{attach_interface_holder, interface_holder_method};
 mod java_field_types;
 mod java_nullability;
+mod java_nullness_scope;
 mod java_operator_convention;
 mod mapped_builtin_member_status;
 mod member_function_declarations;
@@ -146,6 +147,7 @@ pub struct JvmLibraries {
     /// by accessor owner, name and JVM descriptor. The shared property record carries the
     /// compilation-wide answer for ordinary source sets.
     scoped_property_stability: std::cell::RefCell<PropertyStabilityByAccessor>,
+    java_package_nullness: java_nullness_scope::JavaPackageNullness,
 }
 
 type PropertyStabilityByAccessor =
@@ -999,6 +1001,7 @@ impl JvmLibraries {
             api_withheld: Default::default(),
             building_types: Default::default(),
             scoped_property_stability: Default::default(),
+            java_package_nullness: Default::default(),
         })
     }
 
@@ -1177,6 +1180,7 @@ impl JvmLibraries {
             let mut enum_entries_accessor = None;
             let has_kotlin_metadata = ci.meta.is_present();
             let uses_java_type_semantics = !has_kotlin_metadata;
+            let class_nullness = self.java_nullness_scope(&ci);
             let application_header = self.class_application_header(internal_name).ok()?;
             let class_bounds = self.member_class_formal_bounds(&ci);
             let constructor_outer = application_header.outer_instance;
@@ -1207,7 +1211,6 @@ impl JvmLibraries {
                 "resolve",
                 "classifier constructor metadata owner={internal_name:?} declarations={ctor_param_lists:?}",
             );
-            // Metadata owns Kotlin declarations; a method absent from it is compiler ABI.
             let declared_methods: Vec<_> = if has_kotlin_metadata {
                 meta_fns
                     .iter()
@@ -1285,21 +1288,13 @@ impl JvmLibraries {
                                 == Some(outer)
                         }),
                 );
+                let nullness = if uses_java_type_semantics {
+                    class_nullness.for_method(m)
+                } else {
+                    class_nullness
+                };
                 if uses_java_type_semantics {
-                    // A descriptor names a generic classifier bare whether or not the source
-                    // applied it; only a method without a generic `Signature` wrote it raw.
-                    let raw = |ty: Ty| match m.signature {
-                        Some(_) => ty,
-                        None => self.java_raw_occurrences(ty),
-                    };
-                    java_nullability::qualify_descriptor_types(
-                        &mut params,
-                        &mut ret,
-                        &m.parameter_nullability,
-                        m.return_nullability,
-                        &m.type_argument_nullability,
-                        &raw,
-                    );
+                    self.qualify_java_descriptor(&mut params, &mut ret, m, nullness);
                     params.drain(..constructor_enclosing_prefix);
                 }
                 // Kotlin metadata defines the SOURCE declarations. The class file only realizes
@@ -1315,6 +1310,7 @@ impl JvmLibraries {
                         m,
                         constructor_enclosing_prefix,
                         ci.this_class,
+                        nullness,
                     )
                 });
                 let mut member =
@@ -1602,12 +1598,8 @@ impl JvmLibraries {
                         m.parameter_nullability_after(constructor_enclosing_prefix),
                         m.return_nullability,
                         &m.type_argument_nullability_after(constructor_enclosing_prefix),
-                        uses_java_type_semantics.then_some((
-                            ci.signature.as_deref(),
-                            ci.this_class,
-                            m.name.as_str(),
-                            m.descriptor.as_str(),
-                        )),
+                        uses_java_type_semantics
+                            .then(|| generic_signatures::JavaGenericMethod::new(&ci, m, nullness)),
                     );
                     if uses_java_type_semantics
                         && !m.is_static()
@@ -1661,7 +1653,13 @@ impl JvmLibraries {
                     );
                 }
                 if let Some(java_nullable) = platform_nullable_params {
-                    java_nullability::publish_call(&mut member, java_nullable, internal_name, m);
+                    java_nullability::publish_call(
+                        &mut member,
+                        java_nullable,
+                        internal_name,
+                        m,
+                        nullness,
+                    );
                 }
                 let is_constructor = constructor_declaration.is_some()
                     || (!has_kotlin_metadata && m.name == "<init>");
@@ -2137,9 +2135,7 @@ impl JvmLibraries {
                 .as_ref()
                 .map(|(_, bounds, _)| bounds.clone())
                 .or_else(|| {
-                    ci.signature
-                        .as_deref()
-                        .and_then(parse_class_gsig)
+                    self.java_class_signature(&ci, class_nullness)
                         .map(|(_, bounds, _)| bounds)
                 })
                 .unwrap_or_else(|| vec![Vec::new(); type_params.len()]);
@@ -2170,9 +2166,7 @@ impl JvmLibraries {
                 .as_ref()
                 .map(|(_, _, supertypes)| supertypes.clone())
                 .or_else(|| {
-                    ci.signature
-                        .as_deref()
-                        .and_then(parse_class_gsig)
+                    self.java_class_signature(&ci, class_nullness)
                         .map(|(_, _, supertypes)| supertypes)
                 })
                 .unwrap_or_default();
@@ -2191,7 +2185,8 @@ impl JvmLibraries {
                 declared_supertype_templates,
                 &purely_implemented,
                 is_mapped_builtin,
-                has_kotlin_metadata,
+                &ci,
+                class_nullness,
             );
             let mut callable_signatures = declared_supertype_templates
                 .iter()

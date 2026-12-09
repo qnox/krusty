@@ -210,9 +210,28 @@ impl CodeBuilder {
     /// A line of dead code is not written, but kotlinc's source-map copier reads the inlined body
     /// before its dead code is removed, so the line is kept for [`Self::copier_lines`].
     pub fn inlined_line(&mut self, line: u16) {
+        self.record_inlined_line(line, None);
+    }
+
+    /// Keep a copied line's earlier start while visiting it at the current instruction boundary.
+    pub fn copy_inlined_line(&mut self, line: u16, start: super::Label) {
+        let start = self
+            .labels
+            .get(start.index as usize)
+            .copied()
+            .filter(|&offset| start.builder == self.id && offset < self.bytes.len())
+            .and_then(|offset| u16::try_from(offset).ok());
+        self.record_inlined_line(line, start);
+    }
+
+    fn record_inlined_line(&mut self, line: u16, start: Option<u16>) {
         if self.push_line_entry(line) {
             let pc = self.bytes.len() as u16;
             self.inlined_line_marks.push((pc, line));
+            if let Some(start) = start {
+                self.copied_line_starts
+                    .push((self.line_marks.len() - 1, start));
+            }
         } else if self.dead {
             self.dropped_inlined_lines
                 .push((self.line_marks.len(), line));
@@ -231,10 +250,27 @@ impl CodeBuilder {
             return false;
         }
         let pc = self.bytes.len() as u16;
-        self.dead_line.settle(&mut self.line_marks, pc);
+        self.settle_dead_line(pc);
         self.line_marks.push((pc, line));
         self.line_binds.entry(pc).or_insert(self.next_bind);
         true
+    }
+
+    fn settle_dead_line(&mut self, pc: u16) {
+        if let Some(removed) = self.dead_line.settle(&mut self.line_marks, pc) {
+            self.remove_copied_line(removed);
+        }
+    }
+
+    fn remove_copied_line(&mut self, removed: usize) {
+        self.copied_line_starts.retain_mut(|(index, _)| {
+            if *index > removed {
+                *index -= 1;
+                true
+            } else {
+                *index != removed
+            }
+        });
     }
 
     /// Reachable code resumes here after dead code: the line that code last marked becomes an
@@ -273,9 +309,14 @@ impl CodeBuilder {
         if !self.lines.mark(line) || self.dead || self.bytes.len() > u16::MAX as usize {
             return;
         }
-        self.dead_line.settle(&mut self.line_marks, pc);
+        self.settle_dead_line(pc);
         let index = index.min(self.line_marks.len());
         self.line_marks.insert(index, (pc, line));
+        for (start, _) in &mut self.copied_line_starts {
+            if *start >= index {
+                *start += 1;
+            }
+        }
     }
 
     /// kotlinc's `markLineNumberAfterInlineIfNeeded` once an inlined body ends: inside a
@@ -299,13 +340,14 @@ impl CodeBuilder {
         if self.bytes.len() > u16::MAX as usize || pc as usize >= self.bytes.len() {
             return;
         }
-        self.dead_line.settle(&mut self.line_marks, pc);
+        self.settle_dead_line(pc);
         match self.line_marks.last() {
             Some((last_pc, _)) if *last_pc > pc => {}
             Some((last_pc, last_line)) if *last_pc == pc => {
                 if *last_line != line {
-                    let entry = self.line_marks.last_mut().expect("just observed");
-                    entry.1 = line;
+                    let index = self.line_marks.len() - 1;
+                    self.line_marks[index].1 = line;
+                    self.copied_line_starts.retain(|&(entry, _)| entry != index);
                 }
             }
             // The line already in effect needs no entry of its own.
@@ -373,6 +415,7 @@ impl CodeBuilder {
         let anchor = (next - 1, line);
         if self.line_marks.ends_with(&[anchor, anchor]) {
             self.line_marks.pop();
+            self.remove_copied_line(self.line_marks.len());
             if let Some(position) = self
                 .inlined_line_marks
                 .iter()
@@ -437,11 +480,13 @@ impl DeadLine {
 
     /// An entry is about to be recorded at `pc`. Reached before any instruction, a different line
     /// removes the revived one.
-    fn settle(&mut self, marks: &mut Vec<(u16, u16)>, pc: u16) {
-        if let Some((index, revived_at)) = self.revived.take() {
-            if revived_at == pc && index < marks.len() {
-                marks.remove(index);
-            }
+    fn settle(&mut self, marks: &mut Vec<(u16, u16)>, pc: u16) -> Option<usize> {
+        let (index, revived_at) = self.revived.take()?;
+        if revived_at == pc && index < marks.len() {
+            marks.remove(index);
+            Some(index)
+        } else {
+            None
         }
     }
 }

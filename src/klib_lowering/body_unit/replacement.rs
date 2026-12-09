@@ -49,7 +49,7 @@ impl DependencyBodyUnit {
         // leaves its new body, its new identity and the defaults its body publishes in place: keep
         // the originals to put back.
         let replaced = self.ir.functions[function as usize].clone();
-        let parameters = self.ir.fn_params.get(&function).cloned();
+        let facts = self.ir.facts(function).clone();
         let previous = self.functions.get(root.identity()).copied();
         let lowered = self.lower_seeded(
             Some(root),
@@ -73,10 +73,7 @@ impl DependencyBodyUnit {
         lowered.map(drop).inspect_err(|_| {
             checkpoint.restore(self);
             self.ir.functions[function as usize] = replaced;
-            match parameters {
-                Some(parameters) => self.ir.fn_params.insert(function, parameters),
-                None => self.ir.fn_params.remove(&function),
-            };
+            *self.ir.facts_mut(function) = facts;
             match previous {
                 Some(previous) => self.functions.insert(root.identity().clone(), previous),
                 None => self.functions.remove(root.identity()),

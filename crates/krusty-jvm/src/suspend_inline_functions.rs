@@ -164,8 +164,9 @@ pub(crate) fn inlined_invokes(
     let function = &ir.functions[fid as usize];
     let receiver = usize::from(!function.is_static);
     let modes = ir
-        .fn_params
-        .get(&fid)
+        .facts(fid)
+        .params
+        .as_ref()
         .map_or(&[][..], |info| info.expansion_modes.as_slice());
     let captures = function.dispatch_receiver.and_then(|owner| {
         let class = ir.class_id_by_name(owner)?;

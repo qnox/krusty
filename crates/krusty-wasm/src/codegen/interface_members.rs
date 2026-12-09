@@ -471,6 +471,26 @@ impl FileRecorder<'_, '_, '_> {
                 .map(Some)
             }
             InterfaceEntry::Slot(slot) => self.slot_entry(slot).map(Some),
+            InterfaceEntry::ModuleAccessor { property, setter } => {
+                let (operands, value) = self
+                    .recording
+                    .numbers
+                    .property_carriers(if *setter {
+                        PlanKey::Setter(*property)
+                    } else {
+                        PlanKey::Getter(*property)
+                    })
+                    .ok_or("an interface property default of another file with no carriers")?;
+                let (params, result) =
+                    operand_accessor_types(operands.iter().copied(), value, *setter);
+                let signature = member_signature(&params, result)?;
+                let function = self.program.callables.module_accessor_index(
+                    *property,
+                    *setter,
+                    self.program.module,
+                );
+                Ok(Some((function, signature)))
+            }
             InterfaceEntry::ModuleFunction(callable) => {
                 let (params, result) = self
                     .recording

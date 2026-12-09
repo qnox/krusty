@@ -44,6 +44,7 @@ mod call_operands;
 pub(crate) mod capture_order;
 mod captured_storage;
 mod checked_facts;
+pub(crate) use checked_facts::emit_all_with_checked_classifiers;
 mod class_lambda_reflection;
 mod class_literals;
 mod class_mode_lambda_members;
@@ -135,12 +136,14 @@ mod lambda_class;
 pub(super) mod lambda_class_names;
 mod lambda_implementation_placement;
 pub(crate) use lambda_implementation_placement::reparent_lambda_impls;
+mod lambda_class_lookup;
 mod local_updates;
 mod local_variable_representation;
 mod loop_emission;
 mod member_dispatch;
 mod member_schedule;
 mod metadata_policy;
+pub(crate) use lambda_class_lookup::{ClassLambdaMethods, LambdaClassLookup};
 mod method_access;
 pub(crate) use method_access::is_reifiable;
 mod method_defaults;
@@ -520,6 +523,7 @@ pub(super) struct EmitEnv<'a> {
     jvm_default: JvmDefaultMode,
     /// The independently selected plain-lambda and SAM-conversion strategies.
     lambda_modes: LambdaModes,
+    class_lambda_methods: &'a ClassLambdaMethods,
     /// JVM-only realizations for already-resolved current-module property operations. Kept beside
     /// the emitter rather than on common IR so a backend field/accessor choice cannot leak into FIR.
     property_realizations: &'a crate::property_realizations::PropertyRealizations,
@@ -984,23 +988,6 @@ fn new_writer_generic(
     cw.set_value_classes(opts.value_classes.clone());
     cw.set_optimizer_quirks(opts.optimizer_quirks);
     cw
-}
-
-/// Emit a whole IR file: the facade class of top-level `static` functions, plus one `.class` per
-/// `IrClass`. Returns `(internal_name, bytes)` for each, or `None` when the IR uses a construct the
-/// JVM backend can't represent (so every emission path skips it rather than miscompiling).
-pub(crate) fn emit_all_with_checked_classifiers(
-    ir: &IrFile,
-    (facade_class, facade): (TypeName, &str),
-    bodies: &dyn MethodBodies,
-    facts: CheckedEmitFacts<'_>,
-    opts: &EmitOptions,
-    run: &EmitRun,
-) -> Option<Vec<(String, Vec<u8>)>> {
-    let metadata = facts.metadata.facade;
-    let bodies = bytecode_inline_call::ModuleClassBodies::new(bodies, run, ir.reference);
-    let env = facts.environment(ir, (facade_class, facade), &bodies, opts, run);
-    emit_all_with_class_meta(ir, facade, &env, metadata, opts, &|_| None)
 }
 
 /// `class_meta` may supply per-class `@kotlin.Metadata` keyed by the class's internal name. This
@@ -3777,7 +3764,7 @@ fn emit_placed_method(
         owner,
         instance,
         holder_receiver.is_some(),
-        env.lambda_modes,
+        LambdaClassLookup::Finalized(env.class_lambda_methods),
     ));
     let reserved_sig = method_signatures::written_signature(
         access,
@@ -4405,6 +4392,7 @@ struct Emitter<'a> {
     this_uninitialized: bool,
     /// Independent realization strategies for plain lambdas and SAM conversions.
     lambda_modes: LambdaModes,
+    class_lambda_methods: &'a ClassLambdaMethods,
     /// `-Xstring-concat=inline`: never build a concatenation with `invokedynamic`.
     string_concat: StringConcatMode,
     /// The scope numbering of the method being emitted, under `-Xuse-inline-scopes-numbers`.
@@ -4536,6 +4524,7 @@ impl<'a> Emitter<'a> {
             operand_lines: Default::default(),
             this_uninitialized: false,
             lambda_modes: env.lambda_modes,
+            class_lambda_methods: env.class_lambda_methods,
             string_concat: env.string_concat,
             inline_scopes: env
                 .inline_scopes_numbers
@@ -4917,25 +4906,6 @@ impl<'a> Emitter<'a> {
 
     fn completes_bottom_value(&self, expression: u32) -> bool {
         !self.in_default_argument || self.ir.is_inline_copy(expression)
-    }
-
-    fn emit_value_expression(&mut self, e: u32, code: &mut CodeBuilder) {
-        self.mark_value_entry_lines(e, code);
-        // Mark a machine-owned suspension at its post-splice location.
-        let suspension = self.machine_before(e, code);
-        self.open_transformed_suspension(e, code);
-        let node = self.ir.expr(e).clone();
-        self.emit_value_node(e, &node, code);
-        self.mark_after_inlined_call(e, code);
-        self.probe_intrinsic_suspension(e, code);
-        self.machine_after(suspension, code);
-        self.close_declared_suspension(e, code);
-        if !code.is_dead() {
-            if let Some(line) = self.ir.evaluated_result_end_line(e) {
-                self.mark_expression_line(e, line, code);
-                code.nop();
-            }
-        }
     }
 
     /// Realize `IrExpr::PropertyRead` — the one place that decides what reading a Kotlin property

@@ -205,9 +205,81 @@ impl Checker<'_> {
         call: ExprId,
     ) -> bool {
         let failed_to_apply = self.callee_failed_to_apply(call);
-        let reported = self.report_call_open_formals(scope, call);
+        let result_formals = self.open_call_result_formals(scope, call);
+        let reported = self.report_ordered_open_call_formals(
+            call,
+            result_formals,
+            !self.joined_branch_values.contains(&call),
+        );
         let nested = !failed_to_apply && self.report_argument_open_formals(scope, call);
         reported || nested
+    }
+
+    /// Report both kinds of open formal at the selected call's declaration ordinals.
+    pub(super) fn report_ordered_open_call_formals(
+        &mut self,
+        call: ExprId,
+        result_formals: impl IntoIterator<Item = (usize, crate::types::TyParamName)>,
+        include_non_result_formals: bool,
+    ) -> bool {
+        let mut open = if include_non_result_formals {
+            self.unbound_non_result_type_parameters(call)
+        } else {
+            Vec::new()
+        };
+        open.extend(result_formals);
+        open.sort_unstable_by_key(|(index, _)| *index);
+        let reported = !open.is_empty();
+        for (index, formal) in open {
+            self.report_uninferred_call_formal(call, index, formal);
+        }
+        reported
+    }
+
+    /// Find a missing substitution for a formal the selected call's signature cannot
+    /// constrain. A formal reachable through a parameter, receiver, result or another formal's
+    /// bounds is still owned by the call constraint system.
+    fn unbound_non_result_type_parameters(
+        &self,
+        call: ExprId,
+    ) -> Vec<(usize, crate::types::TyParamName)> {
+        // The raw member view erases the method formals. No inference variable remains merely
+        // because their declared ordinal still accepts a written type argument.
+        if matches!(self.resolved_calls.get(&call), Some(ResolvedCall::Member(selected))
+            if selected.declaring_receiver.unwrap_or(selected.receiver).non_null().is_raw_application())
+        {
+            return Vec::new();
+        }
+        let Some(signature) = self.selected_generic_call_signature(call) else {
+            return Vec::new();
+        };
+        let Some(arguments) = self.selected_call_type_arguments(call) else {
+            return Vec::new();
+        };
+        let actual = self.expr_types[call.0 as usize];
+        signature
+            .formals
+            .iter()
+            .zip(arguments)
+            .enumerate()
+            .filter_map(|(index, (formal, argument))| {
+                let mentions_formal = |ty| ty_mentions_param(ty, std::slice::from_ref(formal));
+                let signature_types = signature
+                    .params
+                    .iter()
+                    .copied()
+                    .chain(signature.receiver)
+                    .chain([signature.ret, actual]);
+                let other_bounds = signature
+                    .formal_bounds
+                    .iter()
+                    .enumerate()
+                    .filter(|(other, _)| *other != index)
+                    .flat_map(|(_, bounds)| bounds.iter().copied());
+                (argument.is_none() && !signature_types.chain(other_bounds).any(mentions_formal))
+                    .then_some((index, *formal))
+            })
+            .collect()
     }
 
     /// Report the open formals of an initializer's call, including those an expected type leaves
@@ -262,12 +334,16 @@ impl Checker<'_> {
         reported
     }
 
-    fn report_call_open_formals(&mut self, scope: &CheckerScope<'_>, call: ExprId) -> bool {
+    fn open_call_result_formals(
+        &self,
+        scope: &CheckerScope<'_>,
+        call: ExprId,
+    ) -> Vec<(usize, crate::types::TyParamName)> {
         let Some(signature) = self
             .unbound_call_result_signature(call)
             .map(std::borrow::Cow::into_owned)
         else {
-            return false;
+            return Vec::new();
         };
         let actual = self.expr_types[call.0 as usize];
         let resolved = self.selected_call_type_arguments(call);
@@ -320,7 +396,7 @@ impl Checker<'_> {
         };
         // kotlinc reports every formal the call leaves open, in declaration order
         // (`emptyMap()` reports both `K` and `V`).
-        let uninferred = signature
+        signature
             .formals
             .iter()
             .enumerate()
@@ -375,14 +451,7 @@ impl Checker<'_> {
                         })
             })
             .map(|(index, formal)| (index, *formal))
-            .collect::<Vec<_>>();
-        if uninferred.is_empty() {
-            return false;
-        }
-        for (index, formal) in uninferred {
-            self.report_uninferred_call_formal(call, index, formal);
-        }
-        true
+            .collect()
     }
 
     /// Report one open formal of `call`. With written type arguments, only a `_` placeholder

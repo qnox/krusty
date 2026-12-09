@@ -152,10 +152,19 @@ pub(super) fn bind(
             .declared_signature()
             .and_then(crate::libraries::DependencyCallableSignature::native_c_integer_conversion)
             .is_some();
-    if !reified.is_empty() && !compiler_implements_call {
+    // An inline body is expanded at each call, which binds its reified parameters to the call's
+    // type arguments; it is never emitted as an ordinary generic function.
+    let expanded = matches!(purpose, HeaderPurpose::Body(_))
+        && function.base.flags & crate::metadata::function_flags::IS_INLINE != 0;
+    if !reified.is_empty() && !compiler_implements_call && !expanded {
         return Err(KlibBodyDeclineReason::UnsupportedDeclaration(
             "reified type parameters",
         ));
+    }
+    if expanded {
+        for &index in &reified {
+            types.mark_reified(selected.type_parameters()[index]);
+        }
     }
     Ok(types)
 }
@@ -280,13 +289,6 @@ pub(in super::super) fn file_private_formals(
             .map(|bound| semantic_type(arena, &types, *bound))
             .collect::<Result<Vec<_>, _>>()?;
         let declared = normalized_bounds(&declared);
-        // The formal carries its erasure as its bound; only the implicit `Any?` is known before
-        // the bounds that may name the formals themselves are read.
-        if declared != normalized_bounds(&[]) {
-            return Err(KlibBodyDeclineReason::UnsupportedDeclaration(
-                "a bounded type parameter of a file-private declaration",
-            ));
-        }
         if !types.record_bounds(
             Ty::ty_param(name, Ty::nullable(Ty::obj("kotlin/Any"))),
             declared.clone(),

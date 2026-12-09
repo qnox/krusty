@@ -23,29 +23,62 @@ impl Checker<'_> {
             &property.annotation_args,
         );
         self.check_lateinit_accessor_applicability(property);
-        self.check_accessor_annotation_site(
-            scope,
-            &property.getter_annotations,
-            KotlinTarget::PropertyGetter,
-        );
         if let Some(setter) = &property.setter {
             let setter_depth =
                 self.push_accessor_policies(scope, property, PropertyAnnotationSite::Setter);
             self.check_written_setter(property, setter);
+            self.active_lexical_policies.truncate(setter_depth);
+        }
+        self.check_selected_accessor_annotations(scope, property, &|_| true);
+        self.active_lexical_policies.truncate(policy_depth);
+    }
+
+    pub(super) fn check_selected_accessor_annotations(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        property: &PropDecl,
+        include: &dyn Fn(&AnnotationRef) -> bool,
+    ) {
+        let getter_depth = self.push_selected_accessor_policies(
+            scope,
+            property,
+            PropertyAnnotationSite::Getter,
+            include,
+        );
+        self.check_accessor_annotation_site(
+            scope,
+            &property.getter_annotations,
+            KotlinTarget::PropertyGetter,
+            include,
+        );
+        self.active_lexical_policies.truncate(getter_depth);
+        if let Some(setter) = &property.setter {
+            let setter_depth = self.push_selected_accessor_policies(
+                scope,
+                property,
+                PropertyAnnotationSite::Setter,
+                include,
+            );
             self.check_accessor_annotation_site(
                 scope,
                 &setter.annotations,
                 KotlinTarget::PropertySetter,
+                include,
             );
-            self.push_accessor_policies(scope, property, PropertyAnnotationSite::SetterParameter);
+            self.push_selected_accessor_policies(
+                scope,
+                property,
+                PropertyAnnotationSite::SetterParameter,
+                include,
+            );
             self.check_accessor_annotation_site(
                 scope,
                 &setter.param_annotations,
                 KotlinTarget::ValueParameter,
+                include,
             );
             self.active_lexical_policies.truncate(setter_depth);
         }
-        self.active_lexical_policies.truncate(policy_depth);
     }
 
     /// A setter's value is required regardless of where its annotation was written.
@@ -133,8 +166,12 @@ impl Checker<'_> {
         scope: &CheckerScope<'_>,
         annotations: &[crate::ast::AccessorAnnotation],
         target: KotlinTarget,
+        include: &dyn Fn(&AnnotationRef) -> bool,
     ) {
-        for entry in annotations {
+        for entry in annotations
+            .iter()
+            .filter(|entry| include(&entry.annotation))
+        {
             let applied = self.check_non_property_annotation_application(
                 scope,
                 &entry.annotation,

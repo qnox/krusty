@@ -20,6 +20,7 @@ impl Checker<'_> {
         anonymous: bool,
     ) {
         self.report_local_enum(class);
+        self.check_inherited_equality_implementation(class, owner);
         tailrec::check_members(self.diags, class, self.file.language.reference);
         let host = self.jvm_static_host(class, owner, anonymous);
         for method in &class.methods {

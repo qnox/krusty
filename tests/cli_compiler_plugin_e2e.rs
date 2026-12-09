@@ -609,6 +609,14 @@ fn the_compose_pass_rejects_what_it_does_not_cover() {
         42,
     );
     assert_compose_rejects(
+        "compose-open-member",
+        "open class Holder {\n@Composable open fun Render() {}\n}\n",
+        &[],
+        "1:1: error: krusty's Compose compiler plugin does not support the composable member or \
+         local function `Render` yet",
+        1,
+    );
+    assert_compose_rejects(
         "compose-function-type-with-result",
         "fun keep(content: @Composable () -> Int) {}\n",
         &[],
@@ -2045,6 +2053,17 @@ fn assert_compose_rejects(
     error: &str,
     width: usize,
 ) {
+    assert_compose_rejects_all(name, declarations, others, &[(error, width)]);
+}
+
+/// [`assert_compose_rejects`] for a source the plugin declines in several places: the complete
+/// diagnostics, in order.
+fn assert_compose_rejects_all(
+    name: &str,
+    declarations: &str,
+    others: &[(&str, &str)],
+    errors: &[(&str, usize)],
+) {
     let compose = reference_plugin_jar("compose-compiler-plugin.jar");
     let source =
         format!("package probe\nimport androidx.compose.runtime.Composable\n{declarations}");
@@ -2063,16 +2082,42 @@ fn assert_compose_rejects(
         plugin_id: krusty::plugins::cli::COMPOSE_PLUGIN_ID.to_string(),
     }
     .message();
-    assert_eq!(
-        compiled.stderr,
-        format!(
-            "info: {partial}\n{}:{error}; compile this module with kotlinc\n{}\n",
-            probe.shown(),
-            refusal_excerpt(&source, error, width)
-        )
-    );
+    let reported: String = errors
+        .iter()
+        .map(|&(error, width)| {
+            format!(
+                "{}:{error}; compile this module with kotlinc\n{}\n",
+                probe.shown(),
+                refusal_excerpt(&source, error, width)
+            )
+        })
+        .collect();
+    assert_eq!(compiled.stderr, format!("info: {partial}\n{reported}"));
     assert_eq!(compiled.code, Some(3));
     assert_eq!(compiled.classes, Vec::<String>::new());
+}
+
+/// An `if` branch that holds another branch needs groups of its own, which the pass does not place
+/// yet, so every composable call in the statement is declined and none is left untransformed.
+#[test]
+fn a_composable_call_in_a_nested_branch_is_declined() {
+    assert_compose_rejects_all(
+        "compose-nested-branch",
+        "@Composable fun Leaf() {}\n@Composable fun Screen(a: Boolean, b: Boolean) {\nif (a) {\nLeaf()\n} else if (b) {\nLeaf()\n}\n}\n",
+        &[],
+        &[
+            (
+                "6:1: error: krusty's Compose compiler plugin does not support a composable call \
+                 outside the statements of a composable body yet",
+                6,
+            ),
+            (
+                "8:1: error: krusty's Compose compiler plugin does not support a composable call \
+                 outside the statements of a composable body yet",
+                6,
+            ),
+        ],
+    );
 }
 
 #[path = "cli_compiler_plugin_e2e/atomic_visibility.rs"]
