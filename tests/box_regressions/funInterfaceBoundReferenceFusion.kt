@@ -10,6 +10,12 @@ class C(val v: String) {
     fun m(): String = v
 }
 
+fun interface Num {
+    fun num(): Int
+}
+
+fun num(f: Num): Num = f
+
 object O {
     fun m(): String = "o"
 }
@@ -33,5 +39,12 @@ fun box(): String {
     val o1 = named(O::m)
     if (o1.name() != "o") return "FAIL object receiver ${o1.name()}"
     if (o1 != named(O::m)) return "FAIL same object receiver compares unequal"
+    val u = 7u
+    val t1 = num(u::hashCode)
+    if (t1.num() != 7) return "FAIL unsigned receiver ${t1.num()}"
+    val stored = u::hashCode
+    val t2: Num = num(stored)
+    if (t1 != t2) return "FAIL fused unsigned receiver differs from a stored reference"
+    if (t1.hashCode() != t2.hashCode()) return "FAIL fused unsigned receiver hashes differ"
     return "OK"
 }
