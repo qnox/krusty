@@ -90,12 +90,7 @@ fn wrapping_integral(operation: ConstNumericOperation, lhs: i128, rhs: i128) -> 
 
 /// A numeric step wraps at the selected declaration's result width.
 fn step(receiver: &EvaluatedConstant, ty: Ty, delta: i8) -> Option<EvaluatedConstant> {
-    let value = match receiver.value {
-        FirConstant::Char(value) => FirConstant::Char(value.wrapping_add_signed(i16::from(delta))),
-        FirConstant::Float(value) => FirConstant::Float(value + f32::from(delta)),
-        FirConstant::Double(value) => FirConstant::Double(value + f64::from(delta)),
-        _ => return integral_constant(integral(receiver)? + i128::from(delta), ty),
-    };
+    let value = crate::fir::numeric_step(&receiver.value, ty, delta)?;
     Some(EvaluatedConstant { value, ty })
 }
 
