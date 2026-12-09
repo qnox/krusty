@@ -356,6 +356,29 @@ kotlinc-arguments VERSION=`just max-version`:
 kotlin-native VERSION=`just max-version`:
     @scripts/kotlin-native.sh "{{VERSION}}" "$PWD/target/cache/kotlin-native"
 
+# Regenerate krusty's platform libraries (its direct-mode builds of Kotlin/Native's `platform.*`
+# interop libraries) for one release into crates/krusty-native/platform, the bytes the compiler
+# carries. The second recipe is CI's check that the carried bytes are what the first makes.
+platform-libraries VERSION=`just max-version`:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    root="$(just kotlin-native "{{VERSION}}")"
+    cargo build --profile gate -p krusty-cli --bin krusty
+    scripts/platform-libraries.sh make "{{VERSION}}" "$PWD/target/gate/krusty" "$root" \
+      "$PWD/crates/krusty-native/platform"
+
+platform-libraries-check VERSION=`just max-version`:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ ! -d "crates/krusty-native/platform/{{VERSION}}" ]; then
+      echo "krusty carries no platform libraries for {{VERSION}}"
+      exit 0
+    fi
+    root="$(just kotlin-native "{{VERSION}}")"
+    cargo build --profile gate -p krusty-cli --bin krusty
+    scripts/platform-libraries.sh check "{{VERSION}}" "$PWD/target/gate/krusty" "$root" \
+      "$PWD/crates/krusty-native/platform"
+
 # Focused local KLIB check: this recipe provisions the distribution and turns absence or an
 # undecodable fragment into a failure. Ordinary CI runs the same decoder, value-class and
 # kotlinc-native oracle coverage in its maximum-version Native conformance row.

@@ -532,6 +532,10 @@ jobs:
           KRUSTY_REQUIRE_KOTLIN_NATIVE: "1"
           KRUSTY_DEPS_CACHE: ${{ github.workspace }}/target/cache/krusty-deps
         run: scripts/own-tests.sh
+      # The platform libraries the compiler carries are byte for byte what their recipe makes from
+      # the maximum release's Native distribution; a release with none carried has nothing to check.
+      - name: check the carried platform libraries
+        run: just platform-libraries-check
       # Holds every release's exact Native and Wasm stdlib to its implementation backlog with the
       # compiler unit binary the step above built and ran.
       - name: enforce exact KLIB implementation coverage for every release

@@ -41,6 +41,11 @@ pub struct CinteropOptions {
     pub no_pack: bool,
     /// `-Xmodule-name`: the library's unique name, in place of the output's file name.
     pub module_name: Option<String>,
+    /// `-Xstock-only-signatures`: for krusty's replacement of a Kotlin/Native platform library,
+    /// the signatures only the replaced library declares, one per line as Kotlin/Native's
+    /// `klib dump-metadata-signatures` renders them. The library records them so that a call of one
+    /// is declined by saying so.
+    pub stock_only_signatures: Option<PathBuf>,
     /// The kotlinc release this invocation reproduces, chosen once by its driver. The library is
     /// stamped as that release's cinterop writes it.
     pub release: KotlinVersion,
@@ -60,9 +65,34 @@ impl CinteropOptions {
             linker_options: Vec::new(),
             no_pack: false,
             module_name: None,
+            stock_only_signatures: None,
             release,
         }
     }
+}
+
+/// The stock-only signatures listed in `path`, checked to be rendered signatures, sorted.
+fn stock_only_signatures(path: &Path) -> Result<Vec<u8>, CinteropError> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|error| CinteropError(format!("cannot read {}: {error}", path.display())))?;
+    let mut lines = Vec::new();
+    for (index, line) in text.lines().enumerate() {
+        if krusty::metadata::id_signature::KlibPublicIdSignature::from_rendered(line).is_none() {
+            return Err(CinteropError(format!(
+                "line {} of {} is not a signature: {line:?}",
+                index + 1,
+                path.display()
+            )));
+        }
+        lines.push(line);
+    }
+    lines.sort_unstable();
+    lines.dedup();
+    Ok(lines
+        .iter()
+        .map(|line| format!("{line}\n"))
+        .collect::<String>()
+        .into_bytes())
 }
 
 /// Build the interop library `options` describe and write it; returns where it was written.
@@ -136,6 +166,12 @@ pub fn build_interop_library(options: &CinteropOptions) -> Result<PathBuf, Cinte
         extra_headers: options.headers.clone(),
         extra_compiler_options: options.compiler_options.clone(),
     })?;
+    if let Some(path) = &options.stock_only_signatures {
+        writer.add_file(
+            krusty::klib::STOCK_ONLY_SIGNATURES_ENTRY,
+            stock_only_signatures(path)?,
+        );
+    }
     if !imports.is_empty() {
         writer.add_file(
             &link_facts::entry(konan_target),

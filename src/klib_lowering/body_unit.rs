@@ -2297,9 +2297,19 @@ impl<'s> Linker<'_, 's> {
                     "a call of a member no library serializes, such as a fake override",
                 ))
             }
-            KlibCalleeOrigin::Missing => Err(KlibBodyDeclineReason::UndeclaredCallee(Box::new(
-                callee.clone(),
-            ))),
+            KlibCalleeOrigin::Missing => Err(
+                match self
+                    .sources
+                    .bodies
+                    .stock_only_declarer(&self.active_module, &signature)
+                {
+                    Some(module) => KlibBodyDeclineReason::StockOnlyCallee(Box::new((
+                        callee.clone(),
+                        module.to_owned(),
+                    ))),
+                    None => KlibBodyDeclineReason::UndeclaredCallee(Box::new(callee.clone())),
+                },
+            ),
         }
     }
 

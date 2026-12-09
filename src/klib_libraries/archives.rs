@@ -18,6 +18,7 @@ use super::{
 use crate::metadata::klib_ir::KlibIrDecodeError;
 
 /// One compiler input KLIB and the authority the compilation assigned to it.
+#[derive(Clone)]
 pub struct KlibLibraryInput {
     path: PathBuf,
     role: KlibLibraryRole,
@@ -87,6 +88,20 @@ impl KlibLibraryInput {
             role: KlibLibraryRole::PlatformStdlib(semantics),
         }
     }
+
+    /// The archive this input names.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// The same input, in the same role, read from the archive at `path` instead: a library input
+    /// assembly substitutes for the one selected.
+    pub fn substituted(&self, path: PathBuf) -> Self {
+        Self {
+            path,
+            role: self.role,
+        }
+    }
 }
 
 /// One opened input before module authority selects the records visible to this compilation.
@@ -144,6 +159,9 @@ pub enum KlibLibrariesOpenError {
     MissingUniqueName { library: PathBuf },
     /// A selected KLIB's consumed channels changed after this open froze and decoded them.
     ChangedDuringOpen { library: PathBuf },
+    /// A replacement platform library's list of the declarations only the library it replaces
+    /// declares is malformed.
+    StockOnlySignatures { library: PathBuf, detail: String },
 }
 
 impl std::fmt::Display for KlibLibrariesOpenError {
@@ -177,6 +195,9 @@ impl std::fmt::Display for KlibLibrariesOpenError {
                 "KLIB {} has no manifest unique_name",
                 library.display()
             ),
+            Self::StockOnlySignatures { library, detail } => {
+                write!(formatter, "KLIB {}: {detail}", library.display())
+            }
             Self::ChangedDuringOpen { library } => write!(
                 formatter,
                 "KLIB {} changed while its declarations, bodies, and backend facts were being opened",
@@ -385,6 +406,7 @@ impl<'a> OpenedKlibLibraries<'a> {
                 record.native_interop_library,
             )?);
         }
+        let stock_only = stock_only_declarations(records)?;
         let mut inventory = PackageInventory::from_target_package_inputs(packages)
             .map_err(KlibLibrariesOpenError::Declaration)?;
         // Only a declaration metadata marks as defaulted has a default to read from the IR.
@@ -500,7 +522,8 @@ impl<'a> OpenedKlibLibraries<'a> {
         };
         let bodies = KlibDeclarationBodies::from_body_libraries(body_libraries)
             .map_err(KlibLibrariesOpenError::Bodies)?
-            .linked_by(signature_link);
+            .linked_by(signature_link)
+            .with_stock_only(stock_only);
         // The prepared-inline copies come from the same libraries in the same order, so a call
         // inside one links to the declaration the ordinary bodies link it to.
         let inline_bodies = KlibDeclarationBodies::from_body_libraries(inline_body_libraries)
@@ -525,6 +548,45 @@ impl<'a> OpenedKlibLibraries<'a> {
         )
         .into_shared())
     }
+}
+
+/// The declarations each replacement platform library records that only the library it replaces
+/// declares, by its module.
+fn stock_only_declarations(
+    records: &[LibraryRecord<'_>],
+) -> Result<
+    Vec<(
+        String,
+        crate::fx_hash::HashSet<crate::metadata::id_signature::KlibPublicIdSignature>,
+    )>,
+    KlibLibrariesOpenError,
+> {
+    let entry = crate::klib::STOCK_ONLY_SIGNATURES_ENTRY;
+    let mut declarations = Vec::new();
+    for record in records {
+        if record
+            .archive
+            .entries()
+            .binary_search_by(|known| known.as_str().cmp(entry))
+            .is_err()
+        {
+            continue;
+        }
+        let library = record.input.path.clone();
+        let refused = |detail: String| KlibLibrariesOpenError::StockOnlySignatures {
+            library: library.clone(),
+            detail,
+        };
+        let bytes = record
+            .archive
+            .read(entry)
+            .map_err(KlibLibrariesOpenError::Archive)?;
+        let text =
+            std::str::from_utf8(&bytes).map_err(|_| refused(format!("{entry} is not UTF-8")))?;
+        let signatures = super::declaration_bodies::parse_stock_only(text).map_err(refused)?;
+        declarations.push((record.module.clone(), signatures));
+    }
+    Ok(declarations)
 }
 
 fn shared_trees_error(
