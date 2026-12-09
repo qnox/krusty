@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use krusty::conformance::TestTarget;
+use krusty::kotlin_version::KotlinVersion;
 
 fn regressions() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/box_regressions")
@@ -14,9 +15,11 @@ pub fn owned(file: &Path) -> bool {
     file.starts_with(regressions())
 }
 
-/// Whether the tested file has exactly its contents in the official Kotlin 2.5.0 tree.
-pub fn matches_kotlin_2_5_0_source(corpus: &Path, file: &Path) -> bool {
-    const RELEASE_REVISION: &str = "9e595e8c8769c928d75875e38cf9daa27f10105e";
+/// Whether the tested file matches the release tag that the corpus provisioner checks out.
+pub fn matches_release_source(version: KotlinVersion, corpus: &Path, file: &Path) -> bool {
+    if !KotlinVersion::modeled().contains(&version) {
+        return false;
+    }
     let Ok(root) = checkout(corpus) else {
         return false;
     };
@@ -32,7 +35,7 @@ pub fn matches_kotlin_2_5_0_source(corpus: &Path, file: &Path) -> bool {
         .args([
             "cat-file",
             "blob",
-            &format!("{RELEASE_REVISION}:{relative}"),
+            &format!("refs/tags/v{version}:{relative}"),
         ])
         .output();
     expected.is_ok_and(|expected| {

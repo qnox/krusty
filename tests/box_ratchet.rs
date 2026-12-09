@@ -64,7 +64,7 @@ impl Outcome {
 pub fn source_exclusion(version: KotlinVersion, corpus: &Path, file: &Path) -> Outcome {
     Outcome::SourceExcluded {
         matches_release_source: version == KotlinVersion::V2_5_0
-            && super::box_inventory::matches_kotlin_2_5_0_source(corpus, file),
+            && super::box_inventory::matches_release_source(version, corpus, file),
     }
 }
 
