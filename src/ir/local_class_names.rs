@@ -1233,6 +1233,9 @@ fn remap_class(class: &mut super::IrClass, names: &IdentityRemap<'_>) {
         .for_each(|value| name(value, names));
     for constructor in &mut class.secondary_ctors {
         annotations(&mut constructor.annotations, names);
+        for parameter in &mut constructor.parameter_annotations {
+            annotations(parameter, names);
+        }
         tys(&mut constructor.prefix_params, names);
         tys(&mut constructor.params, names);
         for (_, parameter) in &mut constructor.named_params {
@@ -1503,6 +1506,9 @@ impl super::IrFile {
         }
         for constructor in self.checked_constructor_bodies.values_mut() {
             annotations(&mut constructor.annotations, names);
+            for parameter in &mut constructor.parameter_annotations {
+                annotations(parameter, names);
+            }
             for (_, parameter) in &mut constructor.parameters {
                 *parameter = ty(*parameter, names);
             }

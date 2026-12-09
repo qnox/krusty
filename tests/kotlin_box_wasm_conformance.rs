@@ -1217,6 +1217,36 @@ fn wasm_class_properties_export_their_checked_accessors() {
 }
 
 #[test]
+fn wasm_a_lambda_converted_to_a_dependency_fun_interface_inherits_its_defaults() {
+    let programs = [
+        (
+            "dependencyFunInterfaceDefaultProperty",
+            include_str!("box_regressions/multimodule/dependencyFunInterfaceDefaultProperty.kt"),
+        ),
+        (
+            "dependencyFunInterfaceDefaultVarSetter",
+            include_str!("box_regressions/multimodule/dependencyFunInterfaceDefaultVarSetter.kt"),
+        ),
+    ];
+    for (stem, source) in programs {
+        super::box_reference_classes::checked_box(source, stem)
+            .expect("pinned kotlinc must run the exact module graph");
+        let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
+        let units = krusty::conformance::module_units(&modules);
+        for target in WasmTarget::ALL {
+            let lane = WasmLane { target };
+            assert!(focused_wasm_lane_available(&lane, stem));
+            assert_eq!(
+                lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
+                Outcome::Pass,
+                "{stem} {}",
+                target.name()
+            );
+        }
+    }
+}
+
+#[test]
 fn wasm_source_library_superclasses_keep_their_layout_and_dispatch() {
     let source = include_str!("box_regressions/multimodule/sourceLibraryClassLayout.kt");
     let stem = "sourceLibraryClassLayout";
@@ -2558,6 +2588,13 @@ fn the_kotlinc_wasm_programs_answer_for_an_owned_regression() {
     }
 }
 
+/// The Compose runtime publishes a `wasm-js` KLIB and no `wasm-wasi` one, so only the JS lane has a
+/// composition to drive.
+#[test]
+fn the_kotlinc_wasm_js_program_drives_a_compose_composition() {
+    super::box_klib_bytes::assert_reference_composes(TestTarget::WasmJs);
+}
+
 #[test]
 fn wasm_links_a_library_function_that_reads_an_object_from_its_klib() {
     expect_wasm_klib_route(
@@ -2570,6 +2607,8 @@ fn wasm_links_a_library_function_that_reads_an_object_from_its_klib() {
 fn shared_strict_equality_library_bound_runs_with_both_pinned_wasm_stdlibs() {
     let source = include_str!("box_regressions/multimodule/strictEqualsLibraryBound.kt");
     let stem = "strictEqualsLibraryBound";
+    super::box_reference_classes::check_box_if_applicable(source, stem)
+        .expect("compatible pinned kotlinc must run the complete equality-bound module graph");
     let modules = krusty::conformance::split_modules(source).expect("valid equality-bound fixture");
     let units = krusty::conformance::module_units(&modules);
     for target in WasmTarget::ALL {

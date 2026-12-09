@@ -417,19 +417,34 @@ fn actual_java_annotation_defaults_keep_unsigned_class_tokens_distinct() {
         let java = format!(
             "package p; public @interface JavaDefaulted {{ Class<?> type() default {java_class}.class; }}"
         );
-        let compiled = compile_classpath_annotation_default(&common, platform, &java);
-        let (reference_exit, reference_stderr, _) = &compiled.kotlinc;
-        assert_eq!(*reference_exit, 1, "{reference_stderr}");
-        assert_eq!(
-            common::compiler_errors(reference_stderr),
-            [common::CompilerError {
-                file: "Second.kt".to_string(),
-                line: 2,
-                column: 1,
-                message: "[ACTUAL_ANNOTATION_CONFLICTING_DEFAULT_ARGUMENT_VALUE] Parameter 'type' has conflicting values in 'expect' and 'actual' annotations.".to_string(),
-            }],
+        let source = compile_sources_with_java(
+            &common,
+            platform,
+            Some(("JavaDefaulted.java", &java)),
+            |first, second| {
+                let mut arguments = common_and_jvm(first, second);
+                arguments.extend([
+                    "-nowarn".to_string(),
+                    "-Xrender-internal-diagnostic-names".to_string(),
+                ]);
+                arguments
+            },
         );
-        assert_eq!(compiled.krusty, compiled.kotlinc);
+        let classpath = compile_classpath_annotation_default(&common, platform, &java);
+        for compiled in [source, classpath] {
+            let (reference_exit, reference_stderr, _) = &compiled.kotlinc;
+            assert_eq!(*reference_exit, 1, "{reference_stderr}");
+            assert_eq!(
+                common::compiler_errors(reference_stderr),
+                [common::CompilerError {
+                    file: "Second.kt".to_string(),
+                    line: 2,
+                    column: 1,
+                    message: "[ACTUAL_ANNOTATION_CONFLICTING_DEFAULT_ARGUMENT_VALUE] Parameter 'type' has conflicting values in 'expect' and 'actual' annotations.".to_string(),
+                }],
+            );
+            assert_eq!(compiled.krusty, compiled.kotlinc);
+        }
     }
 }
 

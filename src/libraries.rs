@@ -51,7 +51,7 @@ mod property_producer;
 mod provider_override;
 mod resolved_symbols;
 mod result_nullability;
-pub use resolved_symbols::{Callables, ResolvedSymbols};
+pub use resolved_symbols::{Callables, ClassifierFacet, ResolvedSymbols};
 mod runtime_exception;
 mod sam_application;
 mod scalar_instruction;
@@ -620,6 +620,12 @@ pub trait SemanticPlatform: crate::symbol_source::SymbolSource {
     /// Whether a suspension point inside a `synchronized` or `withLock` block is an error on this
     /// platform: the JVM releases a monitor only on the thread that acquired it.
     fn rejects_suspension_in_critical_sections(&self) -> bool {
+        false
+    }
+
+    /// Whether this platform's kotlinc publishes the false edge of a `while` that exits through
+    /// `break`. Kotlin/Native does; the JVM does not.
+    fn while_break_publishes_false_edge(&self) -> bool {
         false
     }
 

@@ -12,7 +12,8 @@ mod reference;
 mod reference_cache;
 mod reference_program;
 pub(super) use reference_program::{
-    answer as reference_answer, assert_reference_program_answers, ReferenceAnswer,
+    answer as reference_answer, assert_reference_composes, assert_reference_program_answers,
+    ReferenceAnswer,
 };
 
 use std::collections::BTreeMap;

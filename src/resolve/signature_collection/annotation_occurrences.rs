@@ -240,12 +240,18 @@ fn install_lexical_type_aliases(
                 settled[index] = true;
                 continue;
             }
-            // An unresolved target is already an alias expansion, so it is not still waiting to
-            // be seeded. A name with no binding and no expansion may be.
-            let pending = aliases.iter().any(|(_, _, other)| {
-                other.name == alias.target.name
-                    && class_names.alias_expansion(&other.name).is_none()
-                    && class_names.get(&other.name).is_none()
+            // A sibling that this snapshot has not installed, including one named only inside a
+            // function parameter or another nested part. The alias itself is not that sibling.
+            let pending = reference_waits_for_alias(&alias.target, &mut |name| {
+                aliases
+                    .iter()
+                    .enumerate()
+                    .any(|(other, (_, _, candidate))| {
+                        other != index
+                            && candidate.name == name
+                            && class_names.alias_expansion(name).is_none()
+                            && class_names.get(name).is_none()
+                    })
             });
             let identity = crate::types::type_name_child(*owner, &alias.name);
             match source_alias_expansion(

@@ -535,7 +535,7 @@ impl BackendModuleFacts {
                 }
             }
             let companion = source_companion(index, declaration);
-            let qualified_name = source_qualified_name(index, declaration);
+            let qualified_name = index.source_qualified_classifier_name(declaration);
             let fact = BackendClassifierFact {
                 klib_identity: None,
                 runtime_exception: None,
@@ -971,28 +971,15 @@ fn source_companion(
     ))
 }
 
-/// The dotted Kotlin declaration name of a source classifier. The stable declaration name already
-/// contains its lexical classifier path, so no JVM/internal name needs to be reinterpreted.
-fn source_qualified_name(
-    index: &crate::fir::ResolvedModuleIndex,
-    declaration: crate::fir::DeclarationId,
-) -> Option<Box<str>> {
-    let source = index.declaration_anchor(declaration)?.source;
-    let declaration = index.declaration_name(declaration)?;
-    let package = index.source_package(source)?.render().replace('/', ".");
-    Some(if package.is_empty() {
-        Box::from(declaration)
-    } else {
-        format!("{package}.{declaration}").into_boxed_str()
-    })
-}
-
 /// A per-call view federating the frozen current module with dependency classifier metadata.
 /// Dependency records are validated before they are returned, so even a malformed provider cannot
 /// put an undetermined semantic type in a backend.
 pub struct CheckedBackendClassifiers<'a> {
     module: &'a BackendModuleFacts,
     dependencies: &'a dyn SymbolSource,
+    /// Dependency facts already validated and built by this view, so each classifier crosses the
+    /// boundary once however often the backend asks for it.
+    dependency_facts: std::sync::Mutex<HashMap<TypeName, Arc<BackendClassifierFact>>>,
 }
 
 impl<'a> CheckedBackendClassifiers<'a> {
@@ -1000,6 +987,7 @@ impl<'a> CheckedBackendClassifiers<'a> {
         Self {
             module,
             dependencies,
+            dependency_facts: Default::default(),
         }
     }
 
@@ -1045,15 +1033,19 @@ impl BackendClassifierSource for CheckedBackendClassifiers<'_> {
         if self.module.is_body_local(classifier) {
             return None;
         }
+        let mut cache = self.dependency_facts.lock().unwrap();
+        if let Some(fact) = cache.get(&classifier) {
+            return Some(fact.clone());
+        }
         let shape = self.dependencies.classifier(classifier)?;
         validate_classifier(classifier, &shape).unwrap_or_else(|error| {
             panic!(
                 "dependency classifier crossed the backend boundary with invalid types: {error:?}"
             )
         });
-        Some(Arc::new(BackendClassifierFact::from_library(
-            classifier, &shape,
-        )))
+        let fact = Arc::new(BackendClassifierFact::from_library(classifier, &shape));
+        cache.insert(classifier, fact.clone());
+        Some(fact)
     }
 }
 
@@ -1832,7 +1824,7 @@ mod tests {
             .expect("nested classifier declaration");
 
         assert_eq!(
-            source_qualified_name(index, inner).as_deref(),
+            index.source_qualified_classifier_name(inner).as_deref(),
             Some("demo.Outer.Inner")
         );
     }
@@ -1868,5 +1860,29 @@ mod tests {
                 crate::types::type_name("demo/Outer.Named")
             ))
         );
+    }
+
+    #[test]
+    fn dependency_classifier_fact_is_built_once_per_view() {
+        let mut diagnostics = crate::diag::DiagSink::new();
+        let analysis = crate::frontend::analyze_source_set_in(
+            &[crate::frontend::SourceInput::kotlin(
+                "package dep\nclass A\n",
+            )],
+            crate::frontend::PlatformProvider::jvm(Box::new(crate::libraries::EmptySymbolSource)),
+            &crate::features::Session::default(),
+            &mut diagnostics,
+        );
+        assert!(!diagnostics.has_errors(), "{:?}", diagnostics.diags);
+        let index = analysis.streamed.as_ref().unwrap().module.index();
+        let dependency = crate::fir::StreamedModuleSymbols::for_file(index, 0);
+        let module = BackendModuleFacts::from_classifiers([], []).unwrap();
+        let checked = CheckedBackendClassifiers::new(&module, &dependency);
+        let first = BackendClassifierSource::classifier(&checked, crate::types::type_name("dep/A"))
+            .unwrap();
+        let second =
+            BackendClassifierSource::classifier(&checked, crate::types::type_name("dep/A"))
+                .unwrap();
+        assert!(Arc::ptr_eq(&first, &second));
     }
 }

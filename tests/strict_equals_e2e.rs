@@ -595,6 +595,71 @@ class Narrow : Related {
 }
 
 #[test]
+fn an_inherited_equality_contract_uses_the_declaration_owner() {
+    use krusty::diag::{names, Severity, Span};
+    use krusty::features::LangFeatures;
+    use krusty::kotlin_version::KotlinVersion;
+
+    let source = include_str!("fixtures/InheritedAndDelegatedEqualityContracts.kt");
+    // Run the modeled stable contract even when the provisioned stdlib is from 2.4.21.
+    let mut features = LangFeatures::for_release_default(KotlinVersion::V2_5_0);
+    features.apply_directive("+StrictEquals");
+    let diagnostics = common::front_end_diagnostic_records_with_features_for(
+        krusty::compilation_target::CompilationTarget::Jvm,
+        source,
+        &[common::stdlib_jar()],
+        Some(common::jdk_modules().as_path()),
+        &features,
+    );
+    let declaration_span = |declaration: &str| {
+        let start = source.find(declaration).unwrap() as u32;
+        Span::new(start, start + declaration.len() as u32)
+    };
+    let expected = [
+        (
+            names::EQUALITY_BOUND_MISMATCH_BY_DELEGATION,
+            "class ForwardFromNarrower(impl: Both) : Left by impl, Right",
+            "ForwardFromNarrower",
+            " from delegation",
+        ),
+        (
+            names::EQUALITY_BOUND_MISMATCH_ON_INHERITANCE,
+            "class InheritedConcrete : Parent(), Right",
+            "Parent",
+            "",
+        ),
+        (
+            names::EQUALITY_BOUND_MISMATCH_ON_INHERITANCE,
+            "enum class InheritedEnum : Right { VALUE }",
+            "InheritedEnum",
+            "",
+        ),
+    ];
+    assert_eq!(diagnostics.len(), expected.len(), "{diagnostics:#?}");
+    for (diagnostic, (name, declaration, owner, delegation)) in diagnostics.iter().zip(expected) {
+        assert_eq!(diagnostic.severity, Severity::Error);
+        assert_eq!(diagnostic.name, Some(name));
+        assert_eq!(diagnostic.span, declaration_span(declaration));
+        assert_eq!(
+            diagnostic.msg,
+            format!(
+                "'fun equals(other: Any?): Boolean' defined in 'delegation.contract.{owner}' clashes with \
+                 'fun equals(other: Any?): Boolean' defined in 'delegation.contract.Right'{delegation}: equality bounds are incompatible."
+            ),
+        );
+    }
+
+    if kotlinc_admits_equality_bound() {
+        let mut args = common::language_directives::kotlinc_args(source);
+        args.push("-Xrender-internal-diagnostic-names".into());
+        common::assert_error_blocks_match_kotlinc(
+            &[("InheritedAndDelegatedEqualityContracts.kt", source)],
+            &args,
+        );
+    }
+}
+
+#[test]
 fn a_generic_inner_class_is_its_own_equality_bound() {
     if !kotlinc_admits_equality_bound() {
         return;

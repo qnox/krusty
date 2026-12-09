@@ -31,6 +31,41 @@ fn duplicate_classifier_identity_is_ambiguous_without_losing_forward_identities(
     assert_eq!(index.classifier_declaration(identity), None);
 }
 
+#[test]
+fn a_fork_publishes_declarations_the_frozen_module_and_its_other_forks_never_see() {
+    let header = ResolvedDeclarationHeader {
+        kind: DeclarationKind::Classifier,
+        owner: None,
+        name: None,
+        visibility: crate::types::Visibility::Public,
+        flags: DeclarationFlags::default(),
+        initialization_order: None,
+    };
+    let module_class = DeclarationId::from_raw(0);
+    let first_local = DeclarationId::from_raw(1);
+    let second_local = DeclarationId::from_raw(2);
+    let mut module = ResolvedModuleIndex::default();
+    module.publish_declaration_header(module_class, header, Some("Module"));
+    module.freeze();
+
+    let mut first = module.fork();
+    let mut second = module.fork();
+    first.publish_declaration_header(first_local, header, Some("FirstLocal"));
+    second.publish_declaration_header(second_local, header, Some("SecondLocal"));
+
+    assert_eq!(first.declaration_name(module_class), Some("Module"));
+    assert_eq!(first.declaration_name(first_local), Some("FirstLocal"));
+    assert_eq!(first.declaration_header(second_local), None);
+    assert!(first.declarations_named("SecondLocal").is_empty());
+    assert_eq!(second.declaration_name(module_class), Some("Module"));
+    assert_eq!(second.declaration_name(second_local), Some("SecondLocal"));
+    assert_eq!(second.declaration_header(first_local), None);
+    assert_eq!(module.declaration_header(first_local), None);
+    assert_eq!(module.declaration_header(second_local), None);
+    assert!(module.declarations_named("FirstLocal").is_empty());
+    assert_eq!(module, module.fork());
+}
+
 /// The inherited defaults override planning publishes for each named classifier of `source`.
 fn published_inherited_defaults(
     source: &str,

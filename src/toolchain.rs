@@ -542,6 +542,17 @@ pub fn fetch_maven_artifact_or_reason(
     fetch_repository_artifact(MAVEN_CENTRAL, group, artifact, version, extension)
 }
 
+/// A file of any extension from Google's Maven repository, as [`fetch_maven_artifact_or_reason`]
+/// fetches one from Maven Central: the Compose runtime publishes its Native and Wasm KLIBs there.
+pub fn fetch_google_maven_artifact_or_reason(
+    group: &str,
+    artifact: &str,
+    version: &str,
+    extension: &str,
+) -> Result<PathBuf, String> {
+    fetch_repository_artifact(GOOGLE_MAVEN, group, artifact, version, extension)
+}
+
 /// [`ensure_google_maven`] that says why the jar is unavailable.
 pub fn fetch_google_maven_or_reason(
     group: &str,
