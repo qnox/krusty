@@ -712,6 +712,16 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             wasm: None,
             otherwise: &[],
         }),
+        Quirk::WasmFusedFunInterfaceReferenceIgnoresContexts => Some(Defect {
+            fixed_on: &[],
+            source: include_str!("kotlinc_defects/funInterfaceContextConversionEquality.kt"),
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Answer("equal=true different=true".to_string()),
+            fixed: Outcome::Answer("equal=true different=false".to_string()),
+            wasm: None,
+            otherwise: &[],
+        }),
         Quirk::NativeAtomicAddAndGetEvaluatesDeltaTwice => Some(Defect {
             fixed_on: &[],
             source: ATOMIC_ADD_AND_GET,
@@ -1777,6 +1787,20 @@ fn contextual_reference_hash_follows_the_native_and_jvm_profiles() {
         }
         if let Some(outcome) = krusty_outcome(platform, &case, &[&fix]) {
             assert_eq!(outcome, case.fixed, "krusty fix on {platform:?}");
+        }
+    }
+}
+
+/// kotlinc on the JVM and Kotlin/Native compares the contexts a reference converted in place to a
+/// fun interface binds, so conversions over different contexts differ. krusty's own JVM and Native
+/// backends do not convert such a reference yet, so only kotlinc is asked.
+#[test]
+fn kotlinc_jvm_and_native_compare_the_contexts_of_a_fused_conversion() {
+    let case = defect(Quirk::WasmFusedFunInterfaceReferenceIgnoresContexts)
+        .expect("the fused conversion defect has a program");
+    for platform in [KotlincPlatform::Jvm, KotlincPlatform::Native] {
+        if let Some(outcome) = kotlinc_outcome(platform, &case) {
+            assert_eq!(outcome, case.fixed, "kotlinc on {platform:?}");
         }
     }
 }

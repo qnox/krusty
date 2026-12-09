@@ -787,6 +787,16 @@ quirks! {
         kind: Defect,
         platforms: [Native, WasmJs, WasmWasi],
     }
+    /// kotlinc-wasm compares a callable reference converted in place to a Kotlin fun interface
+    /// without the context arguments the reference binds, so two such conversions of one
+    /// declaration over different contexts are equal. The same reference held in a value first
+    /// keeps its contexts in its identity, and the JVM compares them either way.
+    WasmFusedFunInterfaceReferenceIgnoresContexts {
+        since: None,
+        fixed_in: None,
+        kind: Defect,
+        platforms: [WasmJs, WasmWasi],
+    }
     /// Kotlin/Wasm 2.4 can construct the same singleton twice when its superclass initializer
     /// reads the singleton before publication. From 2.5 the recursive read sees null.
     WasmReentersSingletonConstruction {
