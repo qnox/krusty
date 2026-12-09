@@ -153,7 +153,7 @@ impl DefaultStub {
             name: format!("{name}$default"),
             descriptor: method_descriptor(&parameters, result),
             parameters,
-            declared_parameters: declaration.parameters.clone(),
+            declared_parameters: declaration.parameters.to_vec(),
             result,
             declared_result: declaration.result,
             masks,
