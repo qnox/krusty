@@ -760,3 +760,47 @@ fun box(): String {
 "#;
     common::expect_box_same_as_kotlinc(SRC, "BuiltinToStringAnnotationConstant");
 }
+
+#[test]
+fn numeric_step_constant_contexts_follow_the_intrinsic_evaluation_feature() {
+    use krusty::kotlin_version::{environment_release, KotlinVersion};
+
+    let source = r#"
+const val narrow: Byte = Byte.MAX_VALUE.inc()
+const val char = Char.MIN_VALUE.dec()
+const val big = Long.MAX_VALUE.inc()
+const val floats = Float.NaN.inc()
+const val unsigned = UInt.MAX_VALUE.inc()
+const val smallUnsigned = UByte.MIN_VALUE.dec()
+annotation class StepAnn(val value: Int)
+@StepAnn(2.dec()) class Annotated
+"#;
+    let enabled_by_default = environment_release() >= KotlinVersion::V2_5_0;
+    for (feature, enabled) in [
+        (None, enabled_by_default),
+        (Some("+"), true),
+        (Some("-"), false),
+    ] {
+        let mut flags = vec!["-Xrender-internal-diagnostic-names".to_owned()];
+        if let Some(feature) = feature {
+            flags.push(format!("-XXLanguage:{feature}IntrinsicConstEvaluation"));
+        }
+        let result = common::compiler_diagnostics_with_shared_args(
+            &[("ConstantNumericStepContexts.kt", source)],
+            &[common::stdlib_jar()],
+            &flags,
+        );
+        let reference = common::compiler_errors(&result.reference_stderr);
+        let actual = format!("{}{}", result.krusty_stderr, result.krusty_stdout);
+        assert_eq!(
+            reference.len(),
+            if enabled { 0 } else { 7 },
+            "{}",
+            result.reference_stderr,
+        );
+        assert_eq!(common::compiler_errors(&actual), reference);
+    }
+    if enabled_by_default {
+        assert_matches_kotlinc("ConstantNumericStepContexts", source);
+    }
+}
