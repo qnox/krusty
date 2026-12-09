@@ -694,7 +694,9 @@ impl<'a> Evaluator<'a> {
 }
 
 /// The source declaration, if available, behind a selected ordinary property access.
-/// Intrinsic properties are evaluated by their selected accessor instead.
+/// Intrinsic properties are evaluated by their selected accessor instead. Java field metadata can
+/// mark a read without a compile-time value. A usable value was already recorded by the checker
+/// and consumed before classifying a read as ordinary.
 pub(super) fn ordinary_property_declaration(
     lowering: &ExprLowering,
 ) -> Option<Option<crate::fir::DeclarationId>> {
@@ -702,23 +704,13 @@ pub(super) fn ordinary_property_declaration(
         ExprLowering::TopLevelPropertyGet(access)
         | ExprLowering::ExtensionPropertyGet { access } => {
             let property = &access.property;
-            (!property.is_const
-                && !property.metadata_constant_read
-                && !is_intrinsic_const(&property.getter.annotations))
-            .then_some(property.stable_declaration)
+            (!property.is_const && !is_intrinsic_const(&property.getter.annotations))
+                .then_some(property.stable_declaration)
         }
         ExprLowering::MemberPropertyRead {
             accessor: Some(accessor),
             ..
         } if is_intrinsic_const(&accessor.annotations) => None,
-        ExprLowering::MemberPropertyRead {
-            metadata_constant_read: true,
-            ..
-        }
-        | ExprLowering::AssociatedPropertyRead {
-            metadata_constant_read: true,
-            ..
-        } => None,
         ExprLowering::MemberPropertyRead {
             stable_declaration, ..
         }
