@@ -80,7 +80,8 @@ pub(crate) fn function_operation(
     }
 }
 
-fn is_intrinsic_const(annotations: &[TypeName]) -> bool {
+/// Whether the selected declaration allows intrinsic constant evaluation.
+pub(crate) fn is_intrinsic_const(annotations: &[TypeName]) -> bool {
     annotations.contains(&crate::types::wk::intrinsic_const_evaluation())
 }
 

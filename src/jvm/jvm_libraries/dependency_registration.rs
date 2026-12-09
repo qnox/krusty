@@ -145,7 +145,7 @@ impl JvmLibraries {
         property: &mut PropertyInfo,
         declaration_owner: Option<SemanticCallableOwner>,
     ) {
-        property.metadata_constant_read = self.java_field_is_metadata_constant_read(property);
+        property.metadata_constant_read |= self.java_field_is_metadata_constant_read(property);
         if property.producer == crate::libraries::PropertyProducer::KotlinAccessor {
             self.publish_accessor_method_annotations(&mut property.getter);
             if let Some(setter) = &mut property.setter {
