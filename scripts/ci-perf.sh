@@ -48,7 +48,12 @@ stop() {
     local pid
     pid=$(cat "$dir/perf.pid")
     kill -INT "$pid" 2> /dev/null || true
-    wait "$pid" 2> /dev/null || true
+    # `start` ran in an earlier step, so perf is not this shell's child and `wait` cannot wait for
+    # it: poll until it has written its header and exited.
+    for _ in $(seq 1 300); do
+        kill -0 "$pid" 2> /dev/null || break
+        sleep 0.2
+    done
     rm -f "$dir/perf.pid"
     # Sampling never fails the lane: a perf that cannot read its own recording says why and leaves
     # no folded file.
