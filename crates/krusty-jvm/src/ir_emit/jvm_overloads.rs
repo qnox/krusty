@@ -353,6 +353,7 @@ impl FunctionOverloads<'_> {
 
         cw.add_method_sig(access, name, &descriptor, &code, signature.as_deref());
         if copied_inline {
+            cw.set_method_lines(name, &descriptor, &[]);
             cw.omit_method_lines(name, &descriptor);
         }
         cw.set_method_parameters(name, &descriptor, &method_parameters);
