@@ -17,6 +17,7 @@ fn runtime(result: Ty) -> crate::ir::IrCoroutineRuntime {
         context_getter: ExternalCallableId::from_raw(2),
         context_ty: Ty::obj_name(type_name("kotlin/coroutines/CoroutineContext")),
         context_receiver_ty: Ty::obj_name(wk::continuation()),
+        base: None,
     }
 }
 

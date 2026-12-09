@@ -21,9 +21,8 @@ pub(super) type ValueReferenceCandidates = (
 );
 
 impl ProductionSignatureSemantics<'_> {
-    /// The first level of a reference's member lookup that declares `spelling`, in the order the
-    /// shared classifier reference levels give (the companion's bound members before the
-    /// classifier's own when a function type is expected).
+    /// The first step of a reference's member lookup that declares `spelling`, in the shared
+    /// classifier reference order.
     pub(super) fn value_reference_candidates(
         &self,
         scope: crate::fir::SignatureScope,
@@ -53,39 +52,28 @@ impl ProductionSignatureSemantics<'_> {
                 (property.is_some() || !candidates.is_empty() || !inaccessible.is_empty())
                     .then_some((receiver, unbound, property, candidates, inaccessible))
             };
+            let outer = || match resolver.resolve_symbol(
+                crate::symbol_resolver::SymRecv::Value(receiver.get()),
+                spelling,
+                &[],
+                &[],
+            ) {
+                Some(crate::symbol_resolver::Symbol::Member(facets)) => {
+                    level(receiver, unbound, &facets)
+                }
+                _ => None,
+            };
             let Some(classifier) = unbound
                 .then(|| receiver.get().non_null().obj_internal())
                 .flatten()
             else {
-                return match resolver.resolve_symbol(
-                    crate::symbol_resolver::SymRecv::Value(receiver.get()),
-                    spelling,
-                    &[],
-                    &[],
-                ) {
-                    Some(crate::symbol_resolver::Symbol::Member(facets)) => {
-                        level(receiver, unbound, &facets)
-                    }
-                    _ => None,
-                };
+                return outer();
             };
             let companion = resolver.classifier_companion_reference_level(classifier, spelling);
             crate::symbol_resolver::SymbolResolver::classifier_reference_steps(expects_function)
                 .into_iter()
                 .find_map(|step| match step {
-                    crate::symbol_resolver::ClassifierReferenceStep::Outer => {
-                        match resolver.resolve_symbol(
-                            crate::symbol_resolver::SymRecv::Value(receiver.get()),
-                            spelling,
-                            &[],
-                            &[],
-                        ) {
-                            Some(crate::symbol_resolver::Symbol::Member(facets)) => {
-                                level(receiver, unbound, &facets)
-                            }
-                            _ => None,
-                        }
-                    }
+                    crate::symbol_resolver::ClassifierReferenceStep::Outer => outer(),
                     crate::symbol_resolver::ClassifierReferenceStep::CompanionMembers
                     | crate::symbol_resolver::ClassifierReferenceStep::CompanionExtensions => {
                         let companion = companion.as_ref()?;

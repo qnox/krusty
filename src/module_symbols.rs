@@ -1397,8 +1397,9 @@ impl SymbolSource for ModuleSymbols<'_> {
         )
     }
 
-    fn type_variable_bounds(&self, name: &str) -> Vec<Ty> {
-        self.type_parameter_bounds(name)
+    fn type_variable_bounds(&self, name: &str) -> Option<Vec<Ty>> {
+        // This table records only a parameter that declares several bounds.
+        Some(self.type_parameter_bounds(name)).filter(|bounds| !bounds.is_empty())
     }
 
     fn annotation_conventions(&self) -> &crate::symbol_source::AnnotationConventions {

@@ -576,12 +576,37 @@ impl Body<'_> {
             }
             implemented.push(member);
         }
-        if target
-            .default_methods
-            .iter()
-            .any(|frame| !matches!(frame.method, Some(krusty::ir::IrSamMethod::Module(_))))
-        {
-            return Err("a functional interface inheriting a dependency's default".into());
+        // A default of a dependency's interface is implemented by the body its module published,
+        // as it is for a class that inherits it.
+        for default in krusty::backend::class_tables::lambda_object::inherited_dependency_defaults(
+            self.callables,
+            target,
+        )? {
+            let Some(member) = crate::codegen::interface_members::dependency_member(
+                &mut self.runtime.objects.interfaces,
+                self.module,
+                default.fact,
+                super::library_members::MemberRole::Function,
+            )?
+            else {
+                continue;
+            };
+            if self
+                .runtime
+                .objects
+                .interfaces
+                .implements(record, member.member)
+            {
+                continue;
+            }
+            let body = self
+                .calls
+                .external(default.declaration)
+                .ok_or("a default a dependency's interface declares with no body")?;
+            self.runtime
+                .objects
+                .interfaces
+                .implement(record, member.member, body)?;
         }
         let interfaces = &mut self.runtime.objects.interfaces;
         let hierarchy = self
@@ -1028,7 +1053,11 @@ impl Body<'_> {
 
     /// Reject mismatched erased inputs through Kotlin's exception tag before reading a
     /// narrower carrier or handing the value to the typed function body.
-    fn check_function_argument(&mut self, slot: u32, ty: Ty) -> Result<(), Unsupported> {
+    pub(in crate::codegen::lower) fn check_function_argument(
+        &mut self,
+        slot: u32,
+        ty: Ty,
+    ) -> Result<(), Unsupported> {
         let tested = ty.non_null();
         let nullable = ty.is_nullable();
         // A library value class with no nominal box layout supplies its carrier directly.

@@ -1165,7 +1165,16 @@ impl<'a> BodyLowering<'a> {
             Some(mut supertypes) => {
                 supertypes.find_map(|supertype| self.linker.applied_supertype(supertype, owner))
             }
-            None => self.linker.applied_supertype(sub, owner),
+            None => match sub.non_null().kind() {
+                // A type parameter is a subtype of `owner` through its declared bounds.
+                crate::types::TyKind::TyParam(name, _) => self
+                    .header
+                    .type_parameters()
+                    .declared_bounds(name.as_str())?
+                    .iter()
+                    .find_map(|&bound| self.applied_supertype(bound, owner)),
+                _ => self.linker.applied_supertype(sub, owner),
+            },
         }
     }
 

@@ -215,12 +215,14 @@ impl Emitter<'_> {
             );
             return;
         }
-        if self.emit_finalizers_with_value(result, 0, code) {
+        let transfer = self.emit_finalizers_with_value(result, 0, code);
+        if transfer.survives {
             self.non_local_jumps
                 .exits
                 .push((code.bytes.len(), marker_name(position, exit)));
             emit_return(result, code);
         }
+        transfer.finish(code);
         self.reopen_finally_segments(code);
     }
 
@@ -288,9 +290,11 @@ impl Emitter<'_> {
         // synthetic trailing break is emitted with the frame and is not a jump out of a nested
         // lambda; it alone falls through the closing brace.
         let target = if brk { end } else { cont };
-        if self.emit_transfer_finalizers(depth, code) {
+        let transfer = self.emit_transfer_finalizers(depth, code);
+        if transfer.survives {
             self.finish_loop_transfer(&label, target, brk, None, code);
         }
+        transfer.finish(code);
         self.reopen_finally_segments(code);
     }
 }

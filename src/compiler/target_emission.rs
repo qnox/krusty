@@ -41,6 +41,26 @@ pub(super) struct CheckedModule {
     files: Vec<RetainedSourceFile>,
 }
 
+impl CheckedModule {
+    /// Let `transform` rewrite the IR of every file of this module, once, before any is lowered.
+    pub(super) fn transform(
+        &mut self,
+        transform: &mut dyn super::CheckedModuleTransform,
+        diags: &mut DiagSink,
+    ) {
+        let mut files = self
+            .files
+            .iter_mut()
+            .map(|file| super::ModuleFile {
+                source: file.source,
+                ir: &mut file.ir,
+                callables: &mut file.callables,
+            })
+            .collect::<Vec<_>>();
+        transform.transform(&mut files, diags);
+    }
+}
+
 /// The checked files of one module, in source order, as Pass 2 hands them off.
 #[derive(Default)]
 pub(super) struct RetainedFiles(Vec<RetainedSourceFile>);

@@ -702,7 +702,7 @@ impl JvmLibraries {
                 .map(|parameter| parameter.name.clone())
                 .collect(),
             context_parameter_identities,
-            getter,
+            getter: mp.with_intrinsic_getter_annotation(getter),
             setter: setter.map(Box::new),
             setter_visibility: mp.visibility,
             setter_parameter_name: mp.setter_parameter_name.clone(),

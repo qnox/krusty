@@ -408,15 +408,30 @@ pub(crate) fn string_sub_sequence_intrinsic(
     .then_some(CompilerIntrinsic::StringSubSequence)
 }
 
-/// The primitive operation implemented by one exact unsigned bitwise member signature.
-///
-/// This is deliberately the same declaration-to-intrinsic mapping used for signed builtin
-/// operations: no intermediate semantic role is needed once the provider has the owner, full
-/// parameter list, result and modifiers together. A same-named overload remains an ordinary
-/// stdlib declaration with its own implementation.
-pub(crate) fn unsigned_bitwise_intrinsic(
+/// The binary bit combinations shared by constant evaluation and runtime realization.
+#[derive(Clone, Copy)]
+pub(crate) enum UnsignedBitwiseCombination {
+    And,
+    Or,
+    Xor,
+}
+
+pub(crate) fn unsigned_bitwise_combination(
     facts: &BuiltinMemberDeclaration<'_>,
-) -> Option<CompilerIntrinsic> {
+) -> Option<UnsignedBitwiseCombination> {
+    let element = unsigned_bitwise_element(facts)?;
+    if !facts.is_infix || facts.params != [element] {
+        return None;
+    }
+    Some(match facts.name {
+        "and" => UnsignedBitwiseCombination::And,
+        "or" => UnsignedBitwiseCombination::Or,
+        "xor" => UnsignedBitwiseCombination::Xor,
+        _ => return None,
+    })
+}
+
+fn unsigned_bitwise_element(facts: &BuiltinMemberDeclaration<'_>) -> Option<Ty> {
     use crate::types::wk;
     let element = if facts.owner == wk::uint() {
         Ty::UInt
@@ -425,18 +440,15 @@ pub(crate) fn unsigned_bitwise_intrinsic(
     } else {
         return None;
     };
-    if facts.is_property || facts.ret != element {
-        return None;
-    }
+    (!facts.is_property && facts.ret == element).then_some(element)
+}
+
+/// The primitive operation implemented by one exact unsigned bitwise member signature.
+pub(crate) fn unsigned_bitwise_intrinsic(
+    facts: &BuiltinMemberDeclaration<'_>,
+) -> Option<CompilerIntrinsic> {
+    unsigned_bitwise_element(facts)?;
     match facts.name {
-        "and" | "or" | "xor" if facts.is_infix && facts.params == [element] => {
-            Some(match facts.name {
-                "and" => CompilerIntrinsic::PrimitiveBitAnd,
-                "or" => CompilerIntrinsic::PrimitiveBitOr,
-                "xor" => CompilerIntrinsic::PrimitiveBitXor,
-                _ => unreachable!(),
-            })
-        }
         "shl" | "shr" if facts.is_infix && facts.params == [Ty::Int] => {
             Some(if facts.name == "shl" {
                 CompilerIntrinsic::PrimitiveShiftLeft
@@ -447,7 +459,11 @@ pub(crate) fn unsigned_bitwise_intrinsic(
         "inv" if !facts.is_infix && facts.params.is_empty() => {
             Some(CompilerIntrinsic::PrimitiveBitNot)
         }
-        _ => None,
+        _ => Some(match unsigned_bitwise_combination(facts)? {
+            UnsignedBitwiseCombination::And => CompilerIntrinsic::PrimitiveBitAnd,
+            UnsignedBitwiseCombination::Or => CompilerIntrinsic::PrimitiveBitOr,
+            UnsignedBitwiseCombination::Xor => CompilerIntrinsic::PrimitiveBitXor,
+        }),
     }
 }
 
