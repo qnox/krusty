@@ -9,6 +9,29 @@ use crate::types::Ty;
 
 use super::FirConstant;
 
+/// A unary numeric constant operation proved from the selected declaration.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FirConstNumericUnary {
+    Increment,
+    Decrement,
+    Conversion,
+}
+
+impl FirConstNumericUnary {
+    pub(crate) fn evaluate(
+        self,
+        value: &FirConstant,
+        receiver: Ty,
+        result: Ty,
+    ) -> Option<FirConstant> {
+        match self {
+            Self::Increment => numeric_step(value, receiver, 1),
+            Self::Decrement => numeric_step(value, receiver, -1),
+            Self::Conversion => convert_intrinsic_numeric(value, receiver, result),
+        }
+    }
+}
+
 /// A library constant's value as checked FIR carries it: the constant's declared type decides how
 /// its stored integer reads (a `Boolean`, a `Char`, or an unsigned value).
 pub fn library_constant_value(constant: &LibraryConst) -> FirConstant {

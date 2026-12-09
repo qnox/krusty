@@ -11,9 +11,7 @@
 //! (at least `UInt`), and a signed `floorDiv`/`mod` computes at the wider of `Int` and its operands
 //! before converting to its declared result.
 
-use crate::fir::{
-    convert_intrinsic_numeric, wrap_integral_constant, FirBinaryOperation, FirConstant,
-};
+use crate::fir::{wrap_integral_constant, FirBinaryOperation, FirConstant};
 use crate::types::{ConstNumericOperation, Ty};
 
 use super::{unsigned, EvaluatedConstant};
@@ -27,12 +25,6 @@ pub(super) fn evaluate(
     result: Ty,
 ) -> Option<EvaluatedConstant> {
     match (operation, arguments) {
-        (ConstNumericOperation::Increment, []) => step(receiver, result, 1),
-        (ConstNumericOperation::Decrement, []) => step(receiver, result, -1),
-        (ConstNumericOperation::Conversion, []) => {
-            let value = convert_intrinsic_numeric(&receiver.value, receiver.ty, result)?;
-            Some(EvaluatedConstant { value, ty: result })
-        }
         (ConstNumericOperation::CompareTo, [other]) => Some(EvaluatedConstant {
             value: FirConstant::Int(unsigned(receiver)?.cmp(&unsigned(other)?) as i64),
             ty: Ty::Int,
@@ -86,17 +78,8 @@ fn wrapping_integral(operation: ConstNumericOperation, lhs: i128, rhs: i128) -> 
                 remainder
             }
         }
-        ConstNumericOperation::Conversion
-        | ConstNumericOperation::CompareTo
-        | ConstNumericOperation::Increment
-        | ConstNumericOperation::Decrement => return None,
+        ConstNumericOperation::CompareTo => return None,
     })
-}
-
-/// A numeric step wraps at the selected declaration's result width.
-fn step(receiver: &EvaluatedConstant, ty: Ty, delta: i8) -> Option<EvaluatedConstant> {
-    let value = crate::fir::numeric_step(&receiver.value, ty, delta)?;
-    Some(EvaluatedConstant { value, ty })
 }
 
 /// An unsigned `and`/`or`/`xor`/`shl`/`shr` at `ty`'s width; a shift distance is masked to it.
@@ -267,14 +250,16 @@ mod tests {
         );
         let byte = constant(FirConstant::Int(-1), Ty::Byte);
         assert_eq!(
-            evaluate(ConstNumericOperation::Conversion, &byte, &[], Ty::UInt)
-                .map(|value| value.value),
+            crate::fir::FirConstNumericUnary::Conversion.evaluate(&byte.value, byte.ty, Ty::UInt),
             Some(FirConstant::UInt(4_294_967_295))
         );
         let double = constant(FirConstant::Double(-3.5), Ty::Double);
         assert_eq!(
-            evaluate(ConstNumericOperation::Conversion, &double, &[], Ty::UInt)
-                .map(|value| value.value),
+            crate::fir::FirConstNumericUnary::Conversion.evaluate(
+                &double.value,
+                double.ty,
+                Ty::UInt
+            ),
             Some(FirConstant::UInt(0))
         );
     }

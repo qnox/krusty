@@ -200,6 +200,8 @@ mod condition_exclusions;
 mod condition_narrowings;
 mod conditional_branch;
 mod constant_evaluation;
+mod selected_numeric_unary;
+pub(crate) use selected_numeric_unary::selected_numeric_unary;
 mod constructor_arguments;
 mod constructor_commitment;
 mod declined_header_receiver;

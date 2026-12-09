@@ -349,8 +349,10 @@ pub enum FirCallTarget {
         /// may inherit the role without changing its stable dependency identity.
         semantic_role: Option<crate::types::SemanticCallRole>,
         /// The selected declaration carries `@IntrinsicConstEvaluation`: with constant operands,
-        /// its call is a compile-time constant whose operation `semantic_role` names.
+        /// its call can be a compile-time constant.
         intrinsic_const: bool,
+        /// Constant semantics proved by the checker for this selected unary numeric call.
+        const_numeric_unary: Option<super::FirConstNumericUnary>,
         /// Exact identities of the declarations the selected declaration overrides, as the member
         /// hierarchy proved them. Lowering freezes them with the stable dependency identity, so a
         /// target keys a specially implemented language declaration on them, never on the call.

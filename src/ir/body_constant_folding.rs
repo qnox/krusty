@@ -10,6 +10,11 @@ impl IrFile {
         self.reference.has(Quirk::NanOperandFoldedToConstant)
     }
 
+    /// Whether this release recognizes numeric steps in its ordinary body evaluator.
+    pub(crate) fn folds_numeric_step_calls(&self) -> bool {
+        self.reference.has(Quirk::NumericStepCallsAreFolded)
+    }
+
     /// Record the target's folding decisions before any body is lowered.
     pub(crate) fn record_body_constant_folding(&mut self, target: CompilationTarget) {
         let string_length = Quirk::StringLengthIsFoldedInBodies;

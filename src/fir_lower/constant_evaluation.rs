@@ -17,7 +17,7 @@
 use crate::fx_hash::{HashMap, HashSet};
 
 use crate::kt_string::{KtString, KtStringBuf};
-use crate::types::{ConstNumericOperation, SemanticCallRole, Ty};
+use crate::types::{SemanticCallRole, Ty};
 
 mod numeric_operations;
 
@@ -114,8 +114,7 @@ impl ConstantEvaluation {
             ir.folds_nan_operands(),
             !ir.string_length_at_run_time,
             ir.folds_inlined_conversions(),
-            ir.reference
-                .has(crate::kotlin_version::Quirk::NumericStepCallsAreFolded),
+            ir.folds_numeric_step_calls(),
         )
     }
 
@@ -450,21 +449,31 @@ impl ConstantEvaluation {
                 intrinsic(operation, receiver, &arguments, self.text)
                     .filter(|folded| self.folds(folded))
             }
-            // The newer builtin-table evaluator also knows numeric steps whose declarations
-            // have no intrinsic-const annotation. All other calls keep the annotation gate.
+            FirCallTarget::External {
+                const_numeric_unary: Some(operation),
+                result,
+                ..
+            } => {
+                if *operation != crate::fir::FirConstNumericUnary::Conversion
+                    && !self.folds_numeric_steps
+                {
+                    return None;
+                }
+                let (receiver, arguments) = self.call_operands(body, call)?;
+                if !arguments.is_empty() || !self.folds_numeric_operands(&receiver, &arguments) {
+                    return None;
+                }
+                let ty = result.get().canonical_semantic().non_null();
+                let value = operation.evaluate(&receiver.value, receiver.ty, ty)?;
+                Some(EvaluatedConstant { value, ty }).filter(|folded| self.folds(folded))
+            }
             FirCallTarget::External {
                 semantic_role,
-                intrinsic_const,
+                intrinsic_const: true,
                 overridden_declarations,
                 result,
                 ..
-            } if match semantic_role {
-                Some(SemanticCallRole::IntrinsicConstNumeric(
-                    ConstNumericOperation::Increment | ConstNumericOperation::Decrement,
-                )) => self.folds_numeric_steps,
-                _ => *intrinsic_const,
-            } =>
-            {
+            } => {
                 let (receiver, arguments) = self.call_operands(body, call)?;
                 match semantic_role {
                     Some(

@@ -64,8 +64,6 @@ pub enum SemanticCallRole {
 /// wider operand type, then converts to the declared result.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConstNumericOperation {
-    Increment,
-    Decrement,
     Add,
     Subtract,
     Multiply,
@@ -77,8 +75,6 @@ pub enum ConstNumericOperation {
     Modulo,
     /// `compareTo` between two unsigned values of different widths.
     CompareTo,
-    /// A conversion to the declared result type (`toUInt()`, `UInt.toLong()`).
-    Conversion,
 }
 
 /// The operation of an [`SemanticCallRole::IntrinsicConstString`] declaration. Every operation

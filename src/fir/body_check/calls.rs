@@ -1148,6 +1148,7 @@ impl BodyFirChecker<'_> {
                             .into_boxed_slice(),
                         semantic_role: selected.member.semantic_role,
                         intrinsic_const: targets::is_intrinsic_const(&selected.member.annotations),
+                        const_numeric_unary: None,
                         overridden_declarations: selected.member.overridden_declarations.clone(),
                         suspend: selected.member.suspend(),
                         inline: selected.member.inline,
@@ -1247,6 +1248,7 @@ impl BodyFirChecker<'_> {
                         intrinsic_const: targets::is_intrinsic_const(
                             &selected.callable.annotations,
                         ),
+                        const_numeric_unary: None,
                         overridden_declarations: selected.callable.overridden_declarations.clone(),
                         suspend: selected.callable.suspend,
                         inline: selected.callable.inline,
@@ -1349,6 +1351,7 @@ impl BodyFirChecker<'_> {
                             .into_boxed_slice(),
                         semantic_role: None,
                         intrinsic_const: false,
+                        const_numeric_unary: None,
                         overridden_declarations: Box::new([]),
                         suspend: *suspend,
                         inline: *inline,
@@ -1619,6 +1622,14 @@ impl BodyFirChecker<'_> {
                     .into_boxed_slice(),
                 semantic_role,
                 intrinsic_const,
+                const_numeric_unary: self
+                    .info
+                    .resolved_calls
+                    .get(&expression)
+                    .and_then(crate::resolve::selected_numeric_unary)
+                    .and_then(|(selected, operation)| {
+                        (selected == declaration).then_some(operation)
+                    }),
                 overridden_declarations: overridden_declarations.into(),
                 suspend,
                 inline,

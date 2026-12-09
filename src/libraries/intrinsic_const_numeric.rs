@@ -4,10 +4,9 @@
 //! kotlinc's `ConstEvaluationLowering` folds a call to any declaration marked
 //! `@IntrinsicConstEvaluation` once its operands are constants. Most of those declarations are
 //! already compiler intrinsics or carry an override role (`toString`, `equals`, `compareTo`). The
-//! unsigned value classes' operations and conversions, the signed-to-unsigned conversions, and
-//! `floorDiv`/`mod` are ordinary stdlib declarations, so this module names their operation from
-//! the complete declaration: the annotation, the qualified owner or package, the receiver, every
-//! parameter, and the result. A same-named declaration with any other shape stays unclassified.
+//! unsigned value classes' binary operations and `floorDiv`/`mod` are ordinary stdlib declarations,
+//! so this module names their operation from the complete declaration: the annotation, the
+//! qualified owner or package, the receiver, every parameter, and the result.
 
 use crate::libraries::builtin_declaration::{BuiltinFunctionDeclaration, BuiltinMemberDeclaration};
 use crate::libraries::FnKind;
@@ -20,26 +19,11 @@ pub(crate) fn member_operation(
     if declaration.is_property || declaration.is_infix {
         return None;
     }
-    if declaration.is_operator
-        && declaration.params.is_empty()
-        && crate::types::builtin_semantic(declaration.owner) == Some(declaration.ret)
-        && (is_numeric(declaration.ret) || declaration.ret == Ty::Char)
-    {
-        // The 2.5 evaluator recognizes these exact declarations from its builtin table.
-        match declaration.name {
-            "inc" => return Some(ConstNumericOperation::Increment),
-            "dec" => return Some(ConstNumericOperation::Decrement),
-            _ => {}
-        }
-    }
     if !is_intrinsic_const(declaration.annotations) {
         return None;
     }
     let owner = unsigned_owner(declaration.owner)?;
     match (declaration.name, declaration.params) {
-        (name, []) => (conversion_target(name) == Some(declaration.ret)
-            && is_numeric(declaration.ret))
-        .then_some(ConstNumericOperation::Conversion),
         ("compareTo", [other]) => (declaration.is_operator
             && is_unsigned(*other)
             && *other != owner
@@ -53,8 +37,7 @@ pub(crate) fn member_operation(
     }
 }
 
-/// The operation of an annotated `kotlin` package extension: a conversion of a signed value to an
-/// unsigned type, or `floorDiv`/`mod` on signed values.
+/// The operation of an annotated `floorDiv` or `mod` in the `kotlin` package.
 pub(crate) fn function_operation(
     declaration: &BuiltinFunctionDeclaration<'_>,
     annotations: &[TypeName],
@@ -76,9 +59,6 @@ pub(crate) fn function_operation(
         return None;
     }
     match (declaration.name, declaration.params) {
-        (name, []) => (conversion_target(name) == Some(declaration.ret)
-            && is_unsigned(declaration.ret))
-        .then_some(ConstNumericOperation::Conversion),
         ("floorDiv", [other]) => {
             (is_integral(receiver) && is_integral(*other) && is_integral(declaration.ret))
                 .then_some(ConstNumericOperation::FloorDivide)
@@ -110,23 +90,6 @@ fn binary_operation(name: &str, is_operator: bool) -> Option<ConstNumericOperati
     })
 }
 
-/// The type a `toX()` conversion's name promises; the declaration's result must agree with it.
-fn conversion_target(name: &str) -> Option<Ty> {
-    Some(match name {
-        "toByte" => Ty::Byte,
-        "toShort" => Ty::Short,
-        "toInt" => Ty::Int,
-        "toLong" => Ty::Long,
-        "toFloat" => Ty::Float,
-        "toDouble" => Ty::Double,
-        "toUByte" => Ty::UByte,
-        "toUShort" => Ty::UShort,
-        "toUInt" => Ty::UInt,
-        "toULong" => Ty::ULong,
-        _ => return None,
-    })
-}
-
 fn unsigned_owner(owner: TypeName) -> Option<Ty> {
     use crate::types::wk;
     [
@@ -153,10 +116,6 @@ fn is_floating(ty: Ty) -> bool {
 
 fn is_signed(ty: Ty) -> bool {
     is_integral(ty) || is_floating(ty)
-}
-
-fn is_numeric(ty: Ty) -> bool {
-    is_signed(ty) || is_unsigned(ty)
 }
 
 #[cfg(test)]
@@ -198,10 +157,6 @@ mod tests {
         );
         assert_eq!(
             member_operation(&member("toLong", &[], Ty::Long, &annotated)),
-            Some(ConstNumericOperation::Conversion)
-        );
-        assert_eq!(
-            member_operation(&member("toLong", &[], Ty::Int, &annotated)),
             None
         );
         // `UInt.compareTo(UInt)` is the `Comparable` override, named by its own role.

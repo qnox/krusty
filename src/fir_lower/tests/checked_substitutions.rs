@@ -33,6 +33,7 @@ fn external_call_keeps_checked_type_substitutions_until_provider_realization() {
                 extension_receiver_parameter: None,
                 semantic_role: Some(crate::types::SemanticCallRole::KotlinAnyToString),
                 intrinsic_const: false,
+                const_numeric_unary: None,
                 overridden_declarations: Box::new([]),
             },
             dispatch_receiver: None,

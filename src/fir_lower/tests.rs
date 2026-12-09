@@ -606,6 +606,7 @@ fn external_default_call_keeps_only_supplied_common_operands() {
                 extension_receiver_parameter: None,
                 semantic_role: None,
                 intrinsic_const: false,
+                const_numeric_unary: None,
                 overridden_declarations: Box::new([]),
             },
             dispatch_receiver: None,
