@@ -133,7 +133,7 @@ fn run_live(
     if !linked.status.success() {
         return Some(Err(format!(
             "reference program: {}",
-            String::from_utf8_lossy(&linked.stderr)
+            crate::reference_invocation_support::reference_stderr(&linked.stderr)
         )));
     }
     let run = Command::new("node")
