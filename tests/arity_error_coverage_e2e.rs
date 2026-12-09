@@ -69,3 +69,26 @@ fun test() {
         2
     );
 }
+
+#[test]
+fn duplicate_names_leave_other_required_arguments_unfilled() {
+    let source = r#"fun overloaded(a: Int, c: Int): Int = a + c
+fun overloaded(b: String, d: String): Int = b.length + d.length
+fun single(a: Int, c: Int): Int = a + c
+fun calls() {
+    overloaded(a = 1, a = 2)
+    single(a = 1, a = 2)
+    single(a = 1, a = 2, bad = 3)
+}
+"#;
+    let result = common::compiler_diagnostics_with_shared_args(
+        &[("DuplicateNamedArguments.kt", source)],
+        &[common::stdlib_jar()],
+        &["-Xrender-internal-diagnostic-names".to_owned()],
+    );
+    common::expect_identical_rejection(&result, "duplicate and missing arguments");
+    assert_eq!(
+        common::reference_error_blocks_from(&result.krusty_stderr),
+        common::reference_error_blocks_from(&result.reference_stderr),
+    );
+}

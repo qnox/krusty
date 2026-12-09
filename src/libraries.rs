@@ -1244,7 +1244,6 @@ pub fn map_call_args<T: Copy>(
     let mut positional_vararg_active = false;
     let mut named_order_matches = true;
     let mut errors = Vec::new();
-    let mut recovery_argument = None;
 
     for (argument_index, &argument) in args.iter().enumerate() {
         match names
@@ -1327,7 +1326,6 @@ pub fn map_call_args<T: Copy>(
                         positional_vararg_active = vararg == Some(parameter_index) && !vararg_named;
                         named_order_matches &= parameter_index == argument_index;
                     } else {
-                        recovery_argument.get_or_insert(argument_index);
                         errors.push(CallArgMappingError::PositionalAfterNamed {
                             argument: argument_index,
                         });
@@ -1353,37 +1351,24 @@ pub fn map_call_args<T: Copy>(
         }
     }
 
-    // kotlinc names every unfilled required parameter beside an unknown argument name. Other
-    // structural rejections leave the call's parameters unmatched, so they report nothing more.
-    let unknown_names_only = !errors.is_empty()
-        && errors
-            .iter()
-            .all(|error| matches!(error, CallArgMappingError::NoParameterNamed { .. }));
-    if errors.is_empty()
-        || unknown_names_only
-        || (recovery_argument.is_some()
-            && errors
-                .iter()
-                .all(|error| matches!(error, CallArgMappingError::PositionalAfterNamed { .. })))
-    {
-        for (parameter_index, slot) in slots.iter().enumerate() {
-            let has_default = vararg == Some(parameter_index)
-                || if param_defaults.is_empty() {
-                    parameter_index >= required
-                } else {
-                    param_defaults
-                        .get(parameter_index)
-                        .copied()
-                        .unwrap_or(false)
-                };
-            if slot.is_none() && !has_default {
-                errors.push(CallArgMappingError::MissingRequired {
-                    name: param_names
-                        .get(parameter_index)
-                        .cloned()
-                        .unwrap_or_else(|| format!("p{parameter_index}")),
-                });
-            }
+    // A structural rejection does not supply an unfilled parameter. Report both facts.
+    for (parameter_index, slot) in slots.iter().enumerate() {
+        let has_default = vararg == Some(parameter_index)
+            || if param_defaults.is_empty() {
+                parameter_index >= required
+            } else {
+                param_defaults
+                    .get(parameter_index)
+                    .copied()
+                    .unwrap_or(false)
+            };
+        if slot.is_none() && !has_default {
+            errors.push(CallArgMappingError::MissingRequired {
+                name: param_names
+                    .get(parameter_index)
+                    .cloned()
+                    .unwrap_or_else(|| format!("p{parameter_index}")),
+            });
         }
     }
 
