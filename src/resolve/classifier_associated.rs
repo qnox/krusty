@@ -135,7 +135,7 @@ impl Checker<'_> {
             }
             return Ty::Error;
         }
-        if let Some(constant) = self.selected_property_constant(&property) {
+        if let Some(constant) = property.compile_time_constant.clone() {
             let ty = constant.ty;
             if let Some(expr) = expr {
                 self.resolved_constants.insert(expr, constant);

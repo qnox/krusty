@@ -497,11 +497,6 @@ pub trait SemanticPlatform: crate::symbol_source::SymbolSource {
         false
     }
 
-    /// A proved value for the exact external property already selected by the checker.
-    fn source_property_constant(&self, _property: &PropertyInfo) -> Option<LibraryConst> {
-        None
-    }
-
     fn klib_dependency_body_facts(&self) -> Option<DependencyBodyFacts<'_>> {
         None
     }
