@@ -832,6 +832,7 @@ dependencies = [
  "krusty-plugin-noarg",
  "krusty-plugin-sam-with-receiver",
  "krusty-test-modules",
+ "krusty-test-support",
  "krusty-wasm",
  "libc",
  "object 0.41.0",

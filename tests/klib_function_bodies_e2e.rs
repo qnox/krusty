@@ -242,7 +242,7 @@ fn dump_inlinable(library: &Path) -> String {
 fn dump(library: &Path, command: &str) -> String {
     common::klib_tool_output(command, library)
         .lines()
-        .filter(|line| !line.starts_with("Picked up "))
+        .filter(|line| !krusty_test_support::jvm_launcher_banner::is_launcher_banner(line))
         .map(|line| {
             if let Some(file) = line.trim_start().strip_prefix("FILE fqName:") {
                 return format!(

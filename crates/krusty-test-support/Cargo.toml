@@ -3,5 +3,5 @@ name = "krusty-test-support"
 version = "0.0.1"
 edition = "2021"
 publish = false
-description = "Shared invocation ownership for build integration fixtures"
+description = "Shared invocation ownership and JVM launcher output filtering for test fixtures"
 license = "Apache-2.0"

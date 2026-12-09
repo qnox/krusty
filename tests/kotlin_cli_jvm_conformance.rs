@@ -338,8 +338,7 @@ fn normalize(toolchain: &Toolchain, output: &str, test_data: &Path, temp: &Path)
     text.lines()
         .filter(|line| {
             !line.starts_with("log4j:WARN")
-                && !line.starts_with("Picked up JAVA_TOOL_OPTIONS:")
-                && !line.starts_with("Picked up _JAVA_OPTIONS:")
+                && !krusty_test_support::jvm_launcher_banner::is_launcher_banner(line)
         })
         .map(|line| match line.find(DURATION) {
             Some(at) => format!("{}{DURATION}[time]", &line[..at]),
