@@ -83,6 +83,11 @@ const val c = "c"
        (if (true) "a" else "b")::length.name, (c + "a")::length.name)
 class Compound
 
+@Names(((notConst + "a"))::length.name,
+       (((notConst + "b"))::length.name),
+       (((notConst + "c"))::length).name)
+class Parenthesized
+
 enum class E { One }
 val enumValue = E.One
 val kClass = String::class
