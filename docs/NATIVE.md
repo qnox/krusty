@@ -384,8 +384,8 @@ unchanged.
   makes them under `crates/krusty-native/platform/<release>/<target>/` with
   `scripts/platform-libraries.sh`: a first `krusty cinterop` build from the distribution's `.def`
   file, the stock-only signatures as `comm -23` of the two libraries' signature dumps, then the
-  packed build that records them. CI checks the carried bytes are what the recipe makes
-  (`just platform-libraries-check`). The compiler writes a carried library to
+  packed build that records them. `just platform-libraries-check` checks the carried bytes are what
+  the recipe makes. The compiler writes a carried library to
   `$XDG_CACHE_HOME/krusty/platform-libraries/` (or `~/.cache/…`) once, under a name made from its
   bytes, and rewrites it whenever what is there is not those bytes.
 
