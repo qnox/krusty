@@ -4371,6 +4371,8 @@ struct Emitter<'a> {
     /// The operand binding of a same-module inline call being emitted: kotlinc stores the operand
     /// into its parameter slot without marking a line.
     copied_operand_binding: Option<ExprId>,
+    /// An explicit caller-line restoration awaiting this value expression's after-inline hook.
+    copied_caller_line: Option<debug_lines::CopiedCallerLine>,
     /// The same-module callee frames that have opened but not yet reached their frame marker,
     /// innermost last. A default evaluated ahead of the marker can run an inline call of its own,
     /// so each expansion keeps its own entry.
@@ -4508,6 +4510,7 @@ impl<'a> Emitter<'a> {
             guard_receiver_declaration: None,
             receivers_reserved_ahead: Default::default(),
             copied_operand_binding: None,
+            copied_caller_line: None,
             copied_frames: Default::default(),
             operand_lines: Default::default(),
             this_uninitialized: false,

@@ -9,6 +9,24 @@ use krusty::jvm::classfile::CodeBuilder;
 
 use super::Emitter;
 
+pub(super) struct CopiedCallerLine {
+    expression: ExprId,
+    line: u16,
+    pc: usize,
+    entries: usize,
+}
+
+impl CopiedCallerLine {
+    pub(super) fn at(expression: ExprId, line: u16, code: &CodeBuilder) -> Self {
+        Self {
+            expression,
+            line,
+            pc: code.bytes.len(),
+            entries: code.line_entry_count(),
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct OperandLines {
     /// The `&&`/`||` operand whose line is marked again before the jump that consumes it.
@@ -626,7 +644,8 @@ impl Emitter<'_> {
     /// Inside a condition the line in effect is written again at once, for the jump that follows;
     /// anywhere else it is forgotten, so the next mark of any line is written — kotlinc resets its
     /// last line number after an inlined body, which ran under the callee's lines.
-    pub(super) fn mark_after_inlined_call(&self, expression: ExprId, code: &mut CodeBuilder) {
+    pub(super) fn mark_after_inlined_call(&mut self, expression: ExprId, code: &mut CodeBuilder) {
+        let copied_caller_line = self.copied_caller_line.take();
         if !crate::line_numbers::realizes_inlined_call(self.ir, expression) {
             return;
         }
@@ -634,6 +653,17 @@ impl Emitter<'_> {
             // The real checkcast/unbox instruction already restored the caller line. Leave it in
             // effect for a following store or conditional jump; writing it again at that consumer
             // would add a LineNumberTable entry kotlinc does not emit.
+            return;
+        }
+        // The value block may already have registered this call's return to the caller.
+        if self.inside_condition
+            && copied_caller_line.is_some_and(|restored| {
+                expression == restored.expression
+                    && code.current_line() == Some(restored.line)
+                    && code.bytes.len() == restored.pc
+                    && code.line_entry_count() == restored.entries
+            })
+        {
             return;
         }
         code.line_after_inline(self.inside_condition);

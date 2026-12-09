@@ -197,7 +197,7 @@ pub(super) fn emit_function_overloads(
                 .map(|parameter| defaults.get(parameter).is_some_and(Option::is_some))
                 .collect::<Vec<_>>();
             for kept in kept_parameters(&has_default) {
-                overloads.emit(&kept, annotations, None, cw);
+                overloads.emit(&kept, annotations, None, None, cw);
             }
         }
         version_wrappers::emit(&overloads, &versions, defaults, None, cw);
@@ -237,6 +237,7 @@ impl FunctionOverloads<'_> {
         kept: &[usize],
         annotations: &krusty::ir::DeclarationAnnotations,
         inherited: Option<&inherited_version_defaults::DefaultStub>,
+        version_defaults: Option<&[Option<ExprId>]>,
         cw: &mut ClassWriter,
     ) {
         let Self {
@@ -335,17 +336,26 @@ impl FunctionOverloads<'_> {
         }
         let mut code = CodeBuilder::new(next);
         self.emit_parameter_checks(kept, &slots, cw, &mut code);
-        if let Some(stub) = inherited {
-            stub.emit(self, kept, &slots, ret, cw, &mut code);
-        } else {
-            self.emit_own_default_call(kept, &slots, ret, cw, &mut code);
+        let copied_inline = version_defaults.is_some_and(|defaults| {
+            version_wrappers::emit_short_inline_body(self, name, kept, defaults, ret, cw, &mut code)
+        });
+        if !copied_inline {
+            if let Some(stub) = inherited {
+                stub.emit(self, kept, &slots, ret, cw, &mut code);
+            } else {
+                self.emit_own_default_call(kept, &slots, ret, cw, &mut code);
+            }
+            emit_return(ret, &mut code);
         }
-        emit_return(ret, &mut code);
         self.record_locals(kept, &kept_tys, &slots, &mut code);
         code.ensure_locals(next);
         code.link();
 
         cw.add_method_sig(access, name, &descriptor, &code, signature.as_deref());
+        if copied_inline {
+            cw.set_method_lines(name, &descriptor, &[]);
+            cw.omit_method_lines(name, &descriptor);
+        }
         cw.set_method_parameters(name, &descriptor, &method_parameters);
         if nullability_annotated
             && (result_nullability.is_some() || parameter_nullability.iter().any(Option::is_some))
