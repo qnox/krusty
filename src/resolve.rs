@@ -26658,7 +26658,17 @@ impl<'a> Checker<'a> {
         name: &str,
         candidates: &[crate::libraries::FunctionInfo],
     ) -> crate::diag::NamedMessage {
-        let mut displays = Vec::<String>::new();
+        crate::diagnostic_wording::overload_resolution_ambiguity(
+            self.member_candidate_displays_in_order(name, candidates),
+        )
+    }
+
+    fn member_candidate_displays_in_order(
+        &self,
+        name: &str,
+        candidates: &[crate::libraries::FunctionInfo],
+    ) -> Vec<String> {
+        let mut displays = Vec::new();
         for candidate in candidates {
             let display = self.member_candidate_display(name, candidate);
             if !displays.contains(&display) {
@@ -26666,7 +26676,7 @@ impl<'a> Checker<'a> {
             }
         }
         displays.truncate(MAX_OVERLOAD_DIAGNOSTIC_CANDIDATES);
-        crate::diagnostic_wording::overload_resolution_ambiguity(displays)
+        displays
     }
 
     fn member_candidates_message(
@@ -26682,7 +26692,10 @@ impl<'a> Checker<'a> {
         displays.sort_unstable();
         displays.dedup();
         displays.truncate(MAX_OVERLOAD_DIAGNOSTIC_CANDIDATES);
+        Self::render_member_candidates(prefix, displays)
+    }
 
+    fn render_member_candidates(prefix: &str, displays: Vec<String>) -> String {
         let mut message = String::from(prefix);
         for display in displays {
             let separator = if message.len() == prefix.len() {
