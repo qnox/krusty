@@ -52,6 +52,31 @@ impl Checker<'_> {
             self.report_competing_argument_mappings(call, name, candidates, &failures);
             return true;
         };
+        if let [CallArgMappingError::AlreadyPassed { argument }] = failure.errors.as_slice() {
+            if failures
+                .iter()
+                .any(|(other, _)| other.placed != failure.placed)
+            {
+                let site = self.call_mapping_site(call, args);
+                self.diags.error_named(
+                    site.callee_name,
+                    crate::diag::names::NONE_APPLICABLE,
+                    self.inapplicable_member_candidates_message(name, candidates),
+                );
+                let span = site
+                    .argument_names
+                    .get(*argument)
+                    .copied()
+                    .flatten()
+                    .unwrap_or(site.argument_list);
+                self.diags.error_named(
+                    span,
+                    crate::diag::names::ARGUMENT_PASSED_TWICE,
+                    "Argument already passed for this parameter.",
+                );
+                return true;
+            }
+        }
         let candidate = &candidates[index];
         // A missing-argument diagnostic names the missing declaration parameter. Java bytecode may
         // expose the arity without exposing source parameter names; in that case kotlinc reports the
