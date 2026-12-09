@@ -158,7 +158,6 @@ callableReference/bound/genericValOnLHS.kt
 callableReference/bound/kCallableNameIntrinsic.kt
 callableReference/bound/kt15446.kt
 callableReference/bound/kt44636_localExtension.kt
-callableReference/bound/multiCase.kt
 callableReference/callableReferenceOfCompanionConst.kt
 callableReference/funInterfaceConstructor/funInterfaceConstructor.kt
 callableReference/funInterfaceConstructor/funInterfaceConstructorEquality.kt
@@ -174,7 +173,6 @@ callableReference/function/genericCallableReferenceWithReifiedTypeParam.kt
 callableReference/function/innerClassConstructorWithTwoReceivers.kt
 callableReference/function/kt32462.kt
 callableReference/function/local/enumExtendsTrait.kt
-callableReference/function/local/extensionWithClosure.kt
 callableReference/function/local/localLocal.kt
 callableReference/function/nestedExtensionInSAMInterface.kt
 callableReference/function/referenceToStaticOrStaticLike.kt
@@ -247,7 +245,6 @@ classes/privateOuterFunctions.kt
 classes/privateOuterProperty.kt
 classes/typedDelegation.kt
 closures/captureExtensionReceiver.kt
-closures/captureExtensionReceiverX2.kt
 closures/captureInSuperConstructorCall/constructorParameterAndLocalCapturedInLambdaInLocalClass.kt
 closures/captureInSuperConstructorCall/kt4174a.kt
 closures/captureInSuperConstructorCall/localCapturedInAnonymousObjectInLocalClass2.kt
@@ -787,7 +784,6 @@ extensionFunctions/kt1953.kt
 extensionFunctions/kt23675.kt
 extensionFunctions/kt3298.kt
 extensionFunctions/kt4228.kt
-extensionFunctions/kt5467.kt
 extensionProperties/extensionPropertyWithAnonymoesExtensionWithALabel.kt
 extensionProperties/extensionPropertyWithExtensionNestedType.kt
 extensionProperties/extensionPropertyWithInline.kt
@@ -860,7 +856,6 @@ functions/kt2481.kt
 functions/kt47449.kt
 functions/kt47527.kt
 functions/kt58825_arrayOverloads.kt
-functions/localFunction.kt
 functions/localFunctions/callBetweenLocalFunctions.kt
 functions/localFunctions/kt2895.kt
 functions/localFunctions/kt4783.kt
@@ -1178,7 +1173,6 @@ inlineEvaluationOrder/propertiesInitializationOrder.kt
 inlineSizeReduction/propertyReassignment.kt
 innerClass/inCallableReferenceLHSclassReference.kt
 innerClass/qualifiedThis.kt
-innerNested/kt3927.kt
 innerNested/kt63732.kt
 innerNested/superConstructorCall/localClassOuterDiffersFromInnerOuter.kt
 innerNested/superConstructorCall/localExtendsLocalWithClosure.kt

@@ -851,12 +851,10 @@ fn local_capture_fields(
     let krusty::ir::IrCallableReferenceTarget::Local { function, .. } = reference.target else {
         return None;
     };
-    let identities = ir.function_parameter_identities(function)?;
+    let captures = lifted_capture_identities(ir, function)?;
     (skip..reference.captures.len())
         .map(|capture| {
-            // The lifted function declares its captured values first, and the reference's own
-            // vector puts the bound contexts ahead of them.
-            let identity = identities.get(capture - skip)?;
+            let identity = captures.get(capture - skip)?;
             matches!(
                 identity.role,
                 krusty::ir::IrParameterRole::CapturedValue { .. }
@@ -865,6 +863,27 @@ fn local_capture_fields(
             .flatten()
         })
         .collect()
+}
+
+/// The capture parameters of the lifted local `function`, in the order a reference to it holds
+/// them after its bound contexts. A local function takes them after its own context parameters
+/// and extension receiver, so they are found by their role rather than at the front.
+fn lifted_capture_identities(
+    ir: &IrFile,
+    function: krusty::ir::FunId,
+) -> Option<Vec<&krusty::ir::IrParameterIdentity>> {
+    Some(
+        ir.function_parameter_identities(function)?
+            .iter()
+            .filter(|identity| {
+                matches!(
+                    identity.role,
+                    krusty::ir::IrParameterRole::CapturedValue { .. }
+                        | krusty::ir::IrParameterRole::CapturedReceiver { .. }
+                )
+            })
+            .collect(),
+    )
 }
 
 /// Whether a structural reference's adapter can become the carrier's own `invoke`.

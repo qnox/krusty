@@ -133,6 +133,15 @@ impl super::ProductionSignatureSemantics<'_> {
         arguments: &[crate::fir::ResolvedSigCallArgument<'_>],
         trailing_lambda: bool,
     ) -> Option<Vec<(crate::symbol_resolver::CandidateCall, Vec<crate::types::Ty>)>> {
+        Self::separately_mapped_candidates_with_kinds(candidates, arguments, trailing_lambda, None)
+    }
+
+    pub(super) fn separately_mapped_candidates_with_kinds(
+        candidates: &[crate::libraries::FunctionInfo],
+        arguments: &[crate::fir::ResolvedSigCallArgument<'_>],
+        trailing_lambda: bool,
+        captured_kinds: Option<&[crate::symbol_resolver::CallArgKind]>,
+    ) -> Option<Vec<(crate::symbol_resolver::CandidateCall, Vec<crate::types::Ty>)>> {
         let names = arguments
             .iter()
             .map(|argument| argument.name.map(str::to_owned))
@@ -155,10 +164,11 @@ impl super::ProductionSignatureSemantics<'_> {
         candidates
             .iter()
             .map(|candidate| {
-                let (args, types) = Self::mapped_call_arguments(
+                let (args, types) = Self::mapped_call_arguments_with_kinds(
                     std::slice::from_ref(candidate),
                     arguments,
                     trailing_lambda,
+                    captured_kinds,
                 )?;
                 Self::candidate_call_slots(
                     candidate,

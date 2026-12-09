@@ -975,10 +975,26 @@ impl ProductionSignatureSemantics<'_> {
         arguments: &[crate::fir::ResolvedSigCallArgument<'_>],
         trailing_lambda: bool,
     ) -> Option<(Vec<crate::symbol_resolver::CallArgKind>, Vec<Ty>)> {
+        Self::mapped_call_arguments_with_kinds(candidates, arguments, trailing_lambda, None)
+    }
+
+    fn mapped_call_arguments_with_kinds(
+        candidates: &[crate::libraries::FunctionInfo],
+        arguments: &[crate::fir::ResolvedSigCallArgument<'_>],
+        trailing_lambda: bool,
+        captured_kinds: Option<&[crate::symbol_resolver::CallArgKind]>,
+    ) -> Option<(Vec<crate::symbol_resolver::CallArgKind>, Vec<Ty>)> {
+        let kind = |index: usize, argument| {
+            captured_kinds.map_or_else(
+                || Self::call_argument_kind(argument),
+                |kinds| kinds[index].clone(),
+            )
+        };
         let ordinary = || {
             let kinds = arguments
                 .iter()
-                .map(Self::call_argument_kind)
+                .enumerate()
+                .map(|(index, argument)| kind(index, argument))
                 .collect::<Vec<_>>();
             let types = arguments
                 .iter()
@@ -1015,19 +1031,21 @@ impl ProductionSignatureSemantics<'_> {
         };
         let reordered = mapping
             .iter()
-            .map(|source| source.and_then(|source| arguments.get(source).copied()))
+            .map(|source| {
+                source.and_then(|source| arguments.get(source).map(|argument| (source, argument)))
+            })
             .collect::<Vec<_>>();
         let kinds = reordered
             .iter()
             .map(|argument| match argument {
-                Some(argument) => Self::call_argument_kind(argument),
+                Some((source, argument)) => kind(*source, argument),
                 None => crate::symbol_resolver::CallArgKind::OmittedDefault,
             })
             .collect();
         let types = reordered
             .iter()
             .map(|argument| {
-                argument.map_or(Ty::Error, |argument| {
+                argument.map_or(Ty::Error, |(_, argument)| {
                     let ty = argument.ty.get();
                     if argument.spread {
                         ty.array_read_elem().unwrap_or(ty)
@@ -1689,6 +1707,7 @@ impl ProductionSignatureSemantics<'_> {
         source: (u32, u32),
         receiver: Ty,
         signature: &crate::fir::ResolvedSignature,
+        captures: &super::projection_capture::CallCaptures<'_>,
     ) -> Result<crate::fir::ResolvedTy, crate::fir::DiagnosticId> {
         let Some(property) = self
             .table
@@ -1705,11 +1724,9 @@ impl ProductionSignatureSemantics<'_> {
         };
         let mut bindings = crate::symbol_resolver::GSigBinds::default();
         crate::symbol_resolver::unify_inferred_ty(property.receiver, receiver, &mut bindings);
-        crate::fir::ResolvedTy::new(crate::symbol_resolver::ty_subst_keep_unbound(
-            signature.result.get(),
-            &bindings,
-        ))
-        .map_err(|_| Self::failure())
+        let result =
+            crate::symbol_resolver::ty_subst_keep_unbound(signature.result.get(), &bindings);
+        crate::fir::ResolvedTy::new(captures.published_result(result)).map_err(|_| Self::failure())
     }
 
     fn direct_super_receivers(
@@ -1897,26 +1914,11 @@ impl ProductionSignatureSemantics<'_> {
             selected.next().is_none().then_some(candidate)
         });
         let (receiver, member, argument_types) = selected.ok_or_else(Self::failure)?;
-        if let Some(declaration) = member.stable_declaration {
-            if self
-                .headers
-                .stub(declaration)
-                .is_some_and(|stub| stub.signature_inference.is_some())
-            {
-                let signature = demand(declaration)?;
-                return self.apply_demanded_member(
-                    receiver,
-                    &member,
-                    &signature,
-                    &argument_types,
-                    type_arguments,
-                );
-            }
-        }
         if let Some(signature) =
             self.demanded_member_signature(member.stable_declaration, demand)?
         {
             return self.apply_demanded_member(
+                scope,
                 receiver,
                 &member,
                 &signature,
