@@ -530,6 +530,18 @@ impl SymbolSource for DependencyPlatform {
 }
 
 impl SemanticPlatform for DependencyPlatform {
+    fn has_pending_source_constants(&self) -> bool {
+        self.platform.has_pending_source_constants()
+    }
+
+    fn advance_source_constants(&self, files: &[crate::libraries::SourceConstantFile<'_>]) -> bool {
+        let changed = self.platform.advance_source_constants(files);
+        if changed {
+            self.symbols_memo.borrow_mut().clear();
+        }
+        changed
+    }
+
     fn klib_dependency_body_facts(&self) -> Option<crate::libraries::DependencyBodyFacts<'_>> {
         self.platform.klib_dependency_body_facts()
     }

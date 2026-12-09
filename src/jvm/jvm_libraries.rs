@@ -126,6 +126,7 @@ pub struct JvmLibraries {
     /// Java source declarations for the current mixed-source module. The guard owns only parsed,
     /// normalized class headers and restores any outer request overlay when this provider drops.
     source_headers: std::cell::RefCell<Option<super::classpath::StubOverlayGuard>>,
+    source_constants: std::cell::RefCell<source_module_headers::SourceConstants>,
     common_expectations: std::sync::Arc<super::common_metadata::CommonExpectationIndex>,
     optional_annotations: super::optional_annotations::OptionalAnnotationIndex,
     builtins_customizer: JvmBuiltInsCustomizer,
@@ -984,6 +985,7 @@ impl JvmLibraries {
         Ok(JvmLibraries {
             cp,
             source_headers: Default::default(),
+            source_constants: Default::default(),
             common_expectations,
             optional_annotations,
             builtins_customizer: JvmBuiltInsCustomizer,
@@ -3657,6 +3659,14 @@ impl crate::libraries::SemanticPlatform for JvmLibraries {
     /// kotlinc's JVM `FirJvmSuspensionPointInsideMutexLockChecker`.
     fn rejects_suspension_in_critical_sections(&self) -> bool {
         true
+    }
+
+    fn has_pending_source_constants(&self) -> bool {
+        !self.source_constants.borrow().links.is_empty()
+    }
+
+    fn advance_source_constants(&self, files: &[crate::libraries::SourceConstantFile<'_>]) -> bool {
+        self.resolve_java_source_constants(files)
     }
 
     fn install_source_module_headers(

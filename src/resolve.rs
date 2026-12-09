@@ -27851,9 +27851,6 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// Attach the declaration-owned payload of an already-selected source `const val` to this read.
-    /// Selection has finished before this is called; the source key is stable identity, not a name
-    /// lookup. Checked FIR can therefore inline the value without reopening the property table.
     fn record_top_level_source_constant(
         &mut self,
         expression: ExprId,
