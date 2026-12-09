@@ -141,6 +141,45 @@ fn a_numeric_class_converts_to_the_integers_its_actualization_fits_into() {
         0
     };
     assert_eq!(code, expected);
+
+    // Check the stable conversion through the compiler even when the CI matrix has only 2.4.21.
+    use krusty::language_settings::LanguageSettings;
+    use krusty::language_version::LanguageVersion;
+    use krusty::source::{SourceFragment, SourceInput};
+
+    let common_fragment = SourceFragment::new(0, []);
+    let jvm_fragment = SourceFragment::new(1, [0]);
+    let common_source = format!("{DECLARATIONS}{body}");
+    let sources = [
+        SourceInput::kotlin(ANNOTATIONS)
+            .with_file_stem("Annotations")
+            .common()
+            .with_fragment(common_fragment),
+        SourceInput::kotlin(&common_source)
+            .with_file_stem("Common")
+            .common()
+            .with_fragment(common_fragment),
+        SourceInput::kotlin(PLATFORM)
+            .with_file_stem("Platform")
+            .with_fragment(jvm_fragment),
+    ];
+    let stems = ["Annotations", "Common", "Platform"].map(str::to_owned);
+    let mut settings =
+        LanguageSettings::for_release(KotlinVersion::V2_5_0, LanguageVersion::V2_5, None, &[])
+            .expect("stable Kotlin 2.5.0 settings");
+    settings.features.enable("MultiPlatformProjects");
+    let libs = common::kotlinc_server::kotlinc_lib_for_release("2.5.0")
+        .expect("pinned Kotlin 2.5.0 compiler");
+    common::source_set_compile::compile_inputs(
+        &sources,
+        &stems,
+        &[libs.join("kotlin-stdlib.jar")],
+        Some(common::jdk_modules().as_path()),
+        None,
+        None,
+        &settings,
+    )
+    .expect("Kotlin 2.5.0 accepts the checked conversions and overload selection");
 }
 
 /// The conversion never narrows: each of these is kotlinc's mismatch.
