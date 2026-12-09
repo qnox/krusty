@@ -250,6 +250,49 @@ fn common_and_jvm(first: &str, second: &str) -> Vec<String> {
 }
 
 #[test]
+fn actual_typealias_rejects_declaration_site_variance() {
+    let common_source = r#"expect interface CovariantAlias<out T>
+expect interface RegularCall<out T> { fun invoke(): T }
+expect interface SuspendingCall<out T> { suspend fun invoke(): T }
+expect interface InvariantAlias<T>
+"#;
+    let platform_source = r#"interface Covariant<out T>
+interface Invariant<T>
+typealias Ordinary<T> = Covariant<T>
+actual typealias CovariantAlias<T> = Covariant<T>
+actual typealias RegularCall<T> = () -> T
+actual typealias SuspendingCall<T> = suspend () -> T
+actual typealias InvariantAlias<T> = Invariant<T>
+"#;
+    let compiled = compile_sources(common_source, platform_source, |common, platform| {
+        let mut arguments = common_and_jvm(common, platform);
+        arguments.extend([
+            "-Xrender-internal-diagnostic-names".into(),
+            "-no-reflect".into(),
+            "-no-stdlib".into(),
+            "-classpath".into(),
+            common::stdlib_jar()
+                .into_os_string()
+                .into_string()
+                .expect("UTF-8 stdlib path"),
+        ]);
+        arguments
+    });
+    let (code, stderr, output) = &compiled.kotlinc;
+    assert_eq!(*code, 1, "kotlinc: {stderr}");
+    assert!(output.is_empty(), "kotlinc emitted {output:?}");
+    let errors = common::compiler_errors(stderr);
+    assert_eq!(errors.len(), 3, "kotlinc: {stderr}");
+    assert!(
+        errors.iter().all(|error| error
+            .message
+            .starts_with("[ACTUAL_TYPE_ALIAS_TO_CLASS_WITH_DECLARATION_SITE_VARIANCE]")),
+        "kotlinc: {stderr}"
+    );
+    assert_eq!(compiled.krusty, compiled.kotlinc);
+}
+
+#[test]
 fn actual_annotation_typealiases_compare_their_declared_defaults() {
     let common = "package p\nexpect annotation class Defaulted(val count: Int = 42, val label: String = \"OK\")\n@Defaulted fun useDefault() {}\n";
     let platform = "package p\nactual typealias Defaulted = JavaDefaulted\n";
