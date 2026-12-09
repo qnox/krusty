@@ -23,6 +23,35 @@ pub(super) struct SelectedSamConstructor {
 pub(super) enum FixedSamTarget {
     Explicit(Ty),
     Expected(Ty),
+    /// An expected type whose `out` or star projections leave some arguments to the operand.
+    Partial(ExpectedSamApplication),
+}
+
+/// What an enclosing expected type says about a SAM constructor's type arguments.
+#[derive(Clone)]
+pub(super) struct ExpectedSamApplication {
+    /// The application the operand is checked against. A fixed slot is its type; an open slot is
+    /// the classifier's own formal, which constrains nothing the operand produces.
+    pub application: Ty,
+    /// Per slot: `None` when the expected type fixes it, or the bound of the `out` or star
+    /// projection that leaves it open.
+    pub open: Vec<Option<Ty>>,
+    /// The operand is a lambda, whose body the caller checks again against the completed result.
+    pub rechecked_lambda: bool,
+}
+
+impl ExpectedSamApplication {
+    pub(super) fn has_open_slots(&self) -> bool {
+        self.open.iter().any(Option::is_some)
+    }
+
+    pub(super) fn into_target(self) -> FixedSamTarget {
+        if self.has_open_slots() {
+            FixedSamTarget::Partial(self)
+        } else {
+            FixedSamTarget::Expected(self.application)
+        }
+    }
 }
 
 /// Written type arguments fix the constructed type. An empty argument list leaves it to inference.
@@ -32,31 +61,118 @@ pub(super) fn explicit_sam_application(present: bool, target: Ty) -> Option<Fixe
 
 /// The application an enclosing expected type fixes for a SAM constructor call.
 ///
-/// A constructor's type arguments are types, never projections. An expected `I<in X>` constrains
-/// the constructor's argument from below by `X`, and kotlinc fixes it to that `X`:
+/// A constructor's type arguments are types, never projections. An expected `I<in X>` bounds the
+/// constructor's argument from below by `X`, and kotlinc fixes it to that `X`:
 /// `sortWith(Comparator { a, b -> … })` constructs `Comparator<String>`, whose method the lambda
-/// implements directly, not `Comparator<in String>`. An `out X` or star projection only bounds the
-/// argument from above, so the application is inferred from the operand (`Source { "s" }` under
-/// `Source<out CharSequence>` is a `Source<String>`).
-pub(super) fn expected_sam_application(expected: Ty) -> Option<Ty> {
+/// implements directly, not `Comparator<in String>`. An invariant argument is the type. An `out X`
+/// or star projection only bounds the argument from above, so the operand decides it
+/// (`Source { "s" }` under `Source<out CharSequence>` is a `Source<String>`), while the fixed
+/// arguments still type the operand (`Mapper<String, out CharSequence>` gives `it` its `String`).
+pub(super) fn expected_sam_application(
+    source: &dyn SymbolSource,
+    expected: Ty,
+) -> ExpectedSamApplication {
     let TyKind::Obj(internal, arguments) = expected.kind() else {
-        return Some(expected);
+        return ExpectedSamApplication {
+            application: expected,
+            open: Vec::new(),
+            rechecked_lambda: false,
+        };
     };
     if !arguments
         .iter()
         .any(|argument| argument.projection_inner().is_some())
     {
-        return Some(expected);
+        return ExpectedSamApplication {
+            application: expected,
+            open: vec![None; arguments.len()],
+            rechecked_lambda: false,
+        };
     }
-    let arguments = arguments
+    // An open slot is the classifier's own formal, as an unapplied constructor sees it, so the
+    // operand's result is its own type rather than the slot's bound.
+    let classifier = source.classifier(internal);
+    let open_formal = |index: usize, fallback: Ty| {
+        classifier
+            .as_ref()
+            .and_then(|classifier| {
+                let name = classifier.type_params.get(index)?;
+                let bound = classifier
+                    .type_param_bounds
+                    .get(index)
+                    .and_then(|bounds| bounds.first())
+                    .copied()
+                    .unwrap_or_else(|| Ty::nullable(Ty::obj("kotlin/Any")));
+                Some(Ty::ty_param(name, bound))
+            })
+            .unwrap_or(fallback)
+    };
+    let (checked, open): (Vec<_>, Vec<_>) = arguments
         .iter()
-        .map(|&argument| match argument.kind() {
-            TyKind::InProjection(bound) => Some(bound),
-            TyKind::OutProjection(_) | TyKind::StarProjection(_) => None,
-            _ => Some(argument),
+        .enumerate()
+        .map(|(index, &argument)| match argument.kind() {
+            TyKind::InProjection(bound) => (bound, None),
+            TyKind::OutProjection(bound) | TyKind::StarProjection(bound) => {
+                (open_formal(index, bound), Some(bound))
+            }
+            _ => (argument, None),
         })
-        .collect::<Option<Vec<_>>>()?;
-    Some(Ty::obj_args_name(internal, &arguments))
+        .unzip();
+    ExpectedSamApplication {
+        application: Ty::obj_args_name(internal, &checked),
+        open,
+        rechecked_lambda: false,
+    }
+}
+
+/// Complete an expected application from the operand. Each open slot takes the argument the
+/// operand implies; one it leaves at `Nothing` takes its projection's bound instead, as kotlinc
+/// fixes a variable with only a `Nothing` lower constraint to its upper one (`{ _, _ -> null }`
+/// under `Remap<…, out String?>` implements `Remap<…, String?>`).
+fn complete_expected_application(
+    source: &dyn SymbolSource,
+    signature: SamSignature,
+    expected: ExpectedSamApplication,
+    actual: Ty,
+) -> Option<SelectedSamConstructor> {
+    let inferred = open_sam_signature(source, &signature)
+        .and_then(|open| infer_application(source, open, actual));
+    let fixed = expected.application.type_args();
+    let arguments = expected
+        .open
+        .iter()
+        .enumerate()
+        .map(|(index, open)| match open {
+            None => fixed[index],
+            Some(bound) => inferred
+                .as_ref()
+                .and_then(|selected| selected.result.type_args().get(index).copied())
+                .filter(|argument| {
+                    // `null` is the nullable `Nothing`: a lower constraint that fixes nothing.
+                    *argument != Ty::Null
+                        && argument.non_null() != Ty::Nothing
+                        && !argument.mentions_error()
+                        && crate::assignable::is_assignable(
+                            &crate::assignable::TyCtx::new(),
+                            &crate::symbol_resolver::SourceOracle(source),
+                            *argument,
+                            *bound,
+                        )
+                })
+                .unwrap_or(*bound),
+        })
+        .collect::<Vec<_>>();
+    let result = Ty::obj_args_name(signature.internal, &arguments);
+    let applied = crate::symbol_resolver::semantic_sam_signature(source, result)?;
+    // A lambda's result was checked against an open slot's declared bound. The caller checks its
+    // body again against the completed result, so only its inputs are validated here.
+    let actual = match actual.non_null().kind() {
+        TyKind::Fun(function) if expected.rechecked_lambda => {
+            function.with_components(function.params.to_vec(), applied.ret)
+        }
+        _ => actual,
+    };
+    validate_fixed_application(source, applied, result, actual)
 }
 
 /// Select a SAM construction: validate the operand against `fixed`, or infer the application from
@@ -78,6 +194,9 @@ pub(super) fn select_sam_constructor(
                 // classifier formal from the written parameter. Infer from the open method.
                 infer_application(source, open_sam_signature(source, &signature)?, actual)
             })
+        }
+        Some(FixedSamTarget::Partial(expected)) => {
+            complete_expected_application(source, signature, expected, actual)
         }
         None => infer_application(source, signature, actual),
     }
