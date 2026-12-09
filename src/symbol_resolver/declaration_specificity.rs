@@ -151,12 +151,14 @@ fn classifier_at_least_as_specific(src: &dyn SymbolSource, left: Ty, right: Ty) 
 }
 
 /// kotlinc compares builtin numeric declarations even when neither type is a subtype.
-/// The literal's default integer type wins over the types the same literal can adapt to.
+/// The literal's default integer type wins over the types the same literal can adapt to, and `Int`
+/// outranks `Long`, `Short` and `Byte` for any argument.
 fn builtin_numeric_is_more_specific(left: Ty, right: Ty) -> bool {
     super::call_argument::integer_literal_type_adapts_to(left, right)
         || matches!(
             (left, right),
             (Ty::Short, Ty::Byte)
+                | (Ty::Int, Ty::Long | Ty::Short | Ty::Byte)
                 | (Ty::UShort, Ty::UByte)
                 | (Ty::Double, Ty::Float)
                 | (
