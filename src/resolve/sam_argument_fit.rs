@@ -62,9 +62,12 @@ impl Checker<'_> {
         let TyKind::Fun(signature) = function.kind() else {
             return false;
         };
-        let function = if sam_function.fun_ret() == Some(Ty::Unit)
-            && self.sam_argument_allows_unit_coercion(argument)
-        {
+        let function = if sam_function.fun_ret().is_some_and(|result| {
+            crate::symbol_resolver::sam_result_is_discarded(
+                result,
+                self.sam_argument_allows_unit_coercion(argument),
+            )
+        }) {
             signature.with_components(signature.params.clone(), Ty::Unit)
         } else {
             function

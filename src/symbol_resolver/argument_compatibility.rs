@@ -130,13 +130,22 @@ pub(crate) fn sam_parameters_admit(source: &dyn SymbolSource, sam: &[Ty], functi
     })
 }
 
+/// Whether a SAM method's `Unit` result discards the function value's own result: the one
+/// Unit-coercion rule, for arguments that are lambdas, callable references, or any expression once
+/// `unit_conversions_on_arbitrary_expressions` is on.
+pub(crate) fn sam_result_is_discarded(expected: Ty, allows_unit_coercion: bool) -> bool {
+    expected == Ty::Unit && allows_unit_coercion
+}
+
 pub(crate) fn sam_return_matches(
     source: &dyn SymbolSource,
     expected: Ty,
     actual: Ty,
     allows_unit_coercion: bool,
 ) -> bool {
-    if (expected == Ty::Unit && allows_unit_coercion) || matches!(actual, Ty::Error | Ty::Nothing) {
+    if sam_result_is_discarded(expected, allows_unit_coercion)
+        || matches!(actual, Ty::Error | Ty::Nothing)
+    {
         return true;
     }
     let expected = match expected.kind() {
