@@ -483,6 +483,7 @@ pub struct SourceConstantFile<'a> {
     pub file_stem: &'a str,
     pub package: Option<&'a str>,
     pub annotations: Box<[crate::types::ResolvedAnnotation]>,
+    pub pending_annotations: Box<[TypeName]>,
     pub properties: Vec<(&'a str, Visibility, Option<LibraryConst>)>,
 }
 

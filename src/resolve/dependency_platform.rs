@@ -535,7 +535,11 @@ impl SemanticPlatform for DependencyPlatform {
     }
 
     fn advance_source_constants(&self, files: &[crate::libraries::SourceConstantFile<'_>]) -> bool {
-        self.platform.advance_source_constants(files)
+        let changed = self.platform.advance_source_constants(files);
+        if changed {
+            self.symbols_memo.borrow_mut().clear();
+        }
+        changed
     }
 
     fn klib_dependency_body_facts(&self) -> Option<crate::libraries::DependencyBodyFacts<'_>> {

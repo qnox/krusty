@@ -18,11 +18,20 @@ pub(crate) struct JavaSourceConstantLink {
 }
 
 impl JavaSourceConstantLink {
-    pub(crate) fn resolve_target(&self, exists: &impl Fn(&str) -> bool) -> Option<String> {
+    pub(crate) fn resolve_target(
+        &self,
+        exists: &impl Fn(&str) -> bool,
+        all_file_classes_available: bool,
+    ) -> Option<String> {
         match &self.target_owner {
             JavaConstantQualifier::Lexical(owner) => Some(owner.clone()),
             JavaConstantQualifier::Scoped { context, name } => {
-                resolve_internal_name(&context.package, &context.imports, name, exists)
+                let owner =
+                    resolve_internal_name(&context.package, &context.imports, name, exists)?;
+                // A later file-class name may preempt a wildcard or implicit import. An exact
+                // selection can supply a constant needed to finish another file's annotations.
+                (all_file_classes_available || fixed_qualifier_binding(context, name, &owner))
+                    .then_some(owner)
             }
         }
     }
@@ -37,6 +46,17 @@ impl JavaSourceConstantLink {
 enum JavaConstantQualifier {
     Lexical(String),
     Scoped { context: FileCtx, name: String },
+}
+
+fn fixed_qualifier_binding(context: &FileCtx, name: &str, owner: &str) -> bool {
+    let owner_package = owner.rsplit_once('/').map_or("", |(package, _)| package);
+    if owner_package == context.package || (name.contains('.') && owner == name.replace('.', "/")) {
+        return true;
+    }
+    let head = name.split('.').next().unwrap_or(name);
+    context.imports.iter().any(|import| {
+        !import.is_static && !import.wildcard && import.path.rsplit('.').next() == Some(head)
+    })
 }
 
 impl Resolver<'_> {
