@@ -356,6 +356,11 @@ kotlinc-arguments VERSION=`just max-version`:
 kotlin-native VERSION=`just max-version`:
     @scripts/kotlin-native.sh "{{VERSION}}" "$PWD/target/cache/kotlin-native"
 
+# Install the toolchain dependency holding one Kotlin/Native target's sysroot, which `krusty
+# cinterop` reads headers from. KONAN_DATA_DIR/dependencies, as kotlinc-native keeps it.
+kotlin-native-sysroot TARGET="linux_x64" VERSION=`just max-version`:
+    @scripts/kotlin-native-sysroot.sh "$(just kotlin-native "{{VERSION}}")" "{{TARGET}}"
+
 # Focused local KLIB check: this recipe provisions the distribution and turns absence or an
 # undecodable fragment into a failure. Ordinary CI runs the same decoder, value-class and
 # kotlinc-native oracle coverage in its maximum-version Native conformance row.
