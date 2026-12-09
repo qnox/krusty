@@ -60,11 +60,12 @@ impl Outcome {
     }
 }
 
-/// Only the exact stable 2.5.0 upstream sources can establish a new source exclusion.
+/// A directive exclusion is approved only for a source byte-identical to the release tag of a
+/// release the `kotlin-versions` manifest models; a release tag never changes, so such a case
+/// cannot gain a directive between runs.
 pub fn source_exclusion(version: KotlinVersion, corpus: &Path, file: &Path) -> Outcome {
     Outcome::SourceExcluded {
-        matches_release_source: version == KotlinVersion::V2_5_0
-            && super::box_inventory::matches_release_source(version, corpus, file),
+        matches_release_source: super::box_inventory::matches_release_source(version, corpus, file),
     }
 }
 
