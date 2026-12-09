@@ -248,6 +248,13 @@ fn published_capture_argument(
             _ => {}
         }
     }
+    // A covariant slot reads what a capture of `in X` holds as the bound the capture is read
+    // through: `Holder<in String>.items` is `List<Any?>`.
+    if matches!(bounds.projection.kind(), TyKind::InProjection(_))
+        && declared() == TypeVariance::Out
+    {
+        return Some(upper());
+    }
     let source = bounds
         .origin
         .filter(|_| bounds.projection.is_star_projection())?;
