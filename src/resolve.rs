@@ -7638,7 +7638,7 @@ impl<'a> Checker<'a> {
                             }
                             None => {}
                         }
-                        if call_diagnostics::report_inapplicable_callable_candidates(
+                        if let Some(result) = self.report_inapplicable_candidates(
                             InapplicableTopLevelCall {
                                 call,
                                 name: &name,
@@ -7652,9 +7652,8 @@ impl<'a> Checker<'a> {
                                 explicit_type_args: targs.clone(),
                             },
                             candidates,
-                            self,
                         ) {
-                            return Ty::Error;
+                            return result;
                         }
                     }
                 }
@@ -12558,7 +12557,7 @@ impl<'a> Checker<'a> {
                     _ => None,
                 });
                 if let Some(candidates) = ambiguous {
-                    if !error_argument {
+                    if !error_argument && !self.report_open_formals_of_call_arguments(scope, args) {
                         let message = Self::ambiguous_candidates_message(&fname, &candidates);
                         self.diags
                             .report_error(self.call_callee_name_span(call), message);
@@ -12838,7 +12837,7 @@ impl<'a> Checker<'a> {
                     || !candidates.is_empty()
                     || !local_overloads.is_empty();
                 let explicit_type_args = self.resolved_explicit_type_args(scope, call);
-                if call_diagnostics::report_inapplicable_callable_candidates(
+                if let Some(result) = self.report_inapplicable_candidates(
                     InapplicableTopLevelCall {
                         call,
                         name: &fname,
@@ -12849,9 +12848,8 @@ impl<'a> Checker<'a> {
                         explicit_type_args,
                     },
                     candidates,
-                    self,
                 ) {
-                    return Ty::Error;
+                    return result;
                 }
                 if retained_receiver_call_rejections
                     .as_ref()

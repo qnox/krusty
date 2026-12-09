@@ -173,7 +173,6 @@ callableReference/function/kt32462.kt
 callableReference/function/local/enumExtendsTrait.kt
 callableReference/function/local/localLocal.kt
 callableReference/function/nestedExtensionInSAMInterface.kt
-callableReference/function/sortListOfStrings.kt
 callableReference/function/specialCalls.kt
 callableReference/function/topLevelFromTopLevelUnitManyArgs.kt
 callableReference/genericConstructorReference.kt
@@ -1733,8 +1732,6 @@ sam/approximation/approxToIntermediateType.kt
 sam/approximation/approxToSingleUpperBound.kt
 sam/approximation/impossibleToApproxToRepresentable.kt
 sam/approximation/impossibleToApproxToRepresentable2.kt
-sam/constructors/comparator.kt
-sam/constructors/nonLiteralComparator.kt
 sam/constructors/sameWrapperClass2.kt
 sam/constructors/suspendSamConstructorAdaptation.kt
 sam/kt64116.kt

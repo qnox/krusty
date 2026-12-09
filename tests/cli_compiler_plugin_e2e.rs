@@ -1085,6 +1085,21 @@ fn the_atomicfu_pass_rejects_what_it_does_not_cover() {
          yet",
         20,
     );
+    // kotlinc's JVM and Native transforms lower no read of an atomic array but its elements'.
+    assert_atomicfu_rejects(
+        "atomicfu-array-size",
+        "class Slots {\nprivate val slots = AtomicIntArray(3)\nfun size() = slots.size\n}\n",
+        "5:14: error: krusty's atomicfu compiler plugin does not support the atomic array member \
+         `size` yet",
+        10,
+    );
+    assert_atomicfu_rejects(
+        "atomicfu-array-element",
+        "class Slots {\nprivate val slots = AtomicIntArray(3)\nfun first(): Any = slots[0]\n}\n",
+        "5:20: error: krusty's atomicfu compiler plugin does not support an atomic array element \
+         used as a value yet",
+        8,
+    );
 }
 
 /// The line an error names, and a run of `width` carets under it, as kotlinc's renderer prints a

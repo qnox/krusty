@@ -2489,7 +2489,6 @@ compiler/testData/diagnostics/tests/inference/commonSystem/lessSpecificTypeForAr
 compiler/testData/diagnostics/tests/inference/commonSystem/lessSpecificTypeForArgumentCallWithExactAnnotation_ni.kt
 compiler/testData/diagnostics/tests/inference/commonSystem/postponedCompletionWithExactAnnotation.kt
 compiler/testData/diagnostics/tests/inference/commonSystem/postponedCompletionWithExactAnnotation_ni.kt
-compiler/testData/diagnostics/tests/inference/completeInferenceIfManyFailed.kt
 compiler/testData/diagnostics/tests/inference/completion/anonymousFunction.kt
 compiler/testData/diagnostics/tests/inference/completion/anonymousFunctionAsRunArgumentInAssignment.kt
 compiler/testData/diagnostics/tests/inference/completion/basic.kt
@@ -4477,7 +4476,6 @@ compiler/testData/diagnostics/tests/regressions/SpecififcityByReceiver.kt
 compiler/testData/diagnostics/tests/regressions/TypeMismatchOnUnaryOperations.kt
 compiler/testData/diagnostics/tests/regressions/TypeParameterAsASupertype.kt
 compiler/testData/diagnostics/tests/regressions/UnavaliableQualifiedThis.kt
-compiler/testData/diagnostics/tests/regressions/WrongTraceInCallResolver.kt
 compiler/testData/diagnostics/tests/regressions/correctResultSubstitutorForErrorCandidate.kt
 compiler/testData/diagnostics/tests/regressions/crashWithStarProjection.kt
 compiler/testData/diagnostics/tests/regressions/ea40964.kt
@@ -5452,9 +5450,7 @@ compiler/testData/diagnostics/tests/unqualifiedEnum/unqualifiedEnum.kt
 compiler/testData/diagnostics/tests/unresolvedNameInBackticksInReceiver.kt
 compiler/testData/diagnostics/tests/unsignedTypes/allowedVarargsOfUnsignedTypes.kt
 compiler/testData/diagnostics/tests/unsignedTypes/conversions/conversionOfSignedToUnsigned.kt
-compiler/testData/diagnostics/tests/unsignedTypes/conversions/implicitIntegerCoercionOverloading.kt
 compiler/testData/diagnostics/tests/unsignedTypes/conversions/inferenceForSignedAndUnsignedTypes.kt
-compiler/testData/diagnostics/tests/unsignedTypes/conversions/overloadResolutionForSignedAndUnsignedTypes.kt
 compiler/testData/diagnostics/tests/unsignedTypes/conversions/signedToUnsignedConversionWithExpectedType.kt
 compiler/testData/diagnostics/tests/unsignedTypes/explicitUnsignedLongTypeCheck.kt
 compiler/testData/diagnostics/tests/unsignedTypes/forbiddenEqualsOnUnsignedTypes.kt
@@ -5764,7 +5760,6 @@ compiler/testData/diagnostics/testsWithStdLib/comparingSmartCastValueToBoolean.k
 compiler/testData/diagnostics/testsWithStdLib/comparingTripleWithPair.kt
 compiler/testData/diagnostics/testsWithStdLib/contextParametersFunctions.kt
 compiler/testData/diagnostics/testsWithStdLib/contracts/controlflow/flowInlining/safeCallAndInPlaceReturn.kt
-compiler/testData/diagnostics/testsWithStdLib/contracts/controlflow/flowInlining/typeMismatch.kt
 compiler/testData/diagnostics/testsWithStdLib/contracts/controlflow/initialization/exactlyOnce/valDefiniteInitialization.kt
 compiler/testData/diagnostics/testsWithStdLib/contracts/controlflow/initialization/exactlyOnce/valIndefiniteInitialization.kt
 compiler/testData/diagnostics/testsWithStdLib/contracts/dsl/accessorsAllowedInK2.kt
