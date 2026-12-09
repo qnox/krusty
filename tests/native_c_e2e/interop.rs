@@ -337,6 +337,9 @@ fn a_program_against_a_krusty_built_interop_klib_links_and_calls_its_shared_libr
         );
         return;
     };
+    if !native_sysroot_installed(target) {
+        return;
+    }
     let scratch = Scratch::new();
     shared_library(&c_compiler().expect("a host C compiler"), &scratch.0);
 
@@ -491,5 +494,103 @@ fn a_program_against_a_krusty_built_interop_klib_links_and_calls_its_shared_libr
             String::new()
         ),
         "the program calls both C functions through the imported shared library"
+    );
+}
+
+/// Whether `krusty cinterop` can read `target`'s headers: the Kotlin/Native sysroot is installed.
+/// Without it the test is skipped, unless `KRUSTY_REQUIRE_KOTLIN_NATIVE` demands it.
+fn native_sysroot_installed(target: NativeTarget) -> bool {
+    let release = krusty::kotlin_version::environment_release();
+    match krusty_native::cinterop::target_sysroot(target, release) {
+        Ok(_) => true,
+        Err(error) => {
+            assert!(
+                std::env::var_os("KRUSTY_REQUIRE_KOTLIN_NATIVE").is_none(),
+                "the Kotlin/Native sysroot is required: {error}"
+            );
+            false
+        }
+    }
+}
+
+/// `krusty cinterop` builds the stock `posix.def` header set from Kotlin/Native's own sysroot, so
+/// every header it records is a sysroot header the stock library records too: none comes from the
+/// build machine's own C library.
+#[test]
+fn posix_headers_are_read_from_the_kotlin_native_sysroot() {
+    let Some(target) = NativeTarget::host().filter(|target| target.arch == Arch::X86_64) else {
+        return;
+    };
+    if !native_sysroot_installed(target) {
+        return;
+    }
+    let release = krusty::kotlin_version::environment_release();
+    let distribution = krusty::toolchain::kotlin_native_distribution_for_release(release)
+        .expect("the Kotlin/Native distribution");
+    let scratch = Scratch::new();
+    // The stock definition without its `linkerOpts`, which name glibc itself.
+    let stock_def =
+        std::fs::read_to_string(distribution.join("konan/platformDef/linux_x64/posix.def"))
+            .expect("the stock posix.def");
+    let def = scratch.0.join("posix.def");
+    std::fs::write(
+        &def,
+        stock_def
+            .lines()
+            .filter(|line| !line.starts_with("linkerOpts"))
+            .map(|line| format!("{line}\n"))
+            .collect::<String>(),
+    )
+    .expect("write the definition");
+    let library = scratch.0.join("posix");
+    let built = Command::new(common::krusty_binary())
+        .args(["cinterop", "-Xccall-mode", "direct", "-nopack", "-def"])
+        .arg(&def)
+        .arg("-o")
+        .arg(&library)
+        .output()
+        .expect("run krusty cinterop");
+    assert_eq!(
+        (
+            built.status.code(),
+            String::from_utf8_lossy(&built.stdout).into_owned(),
+            String::from_utf8_lossy(&built.stderr).into_owned()
+        ),
+        (Some(0), String::new(), String::new()),
+        "krusty cinterop builds posix from the sysroot silently"
+    );
+
+    let included = |manifest: &Path| -> Vec<String> {
+        let text = std::fs::read_to_string(manifest).expect("a manifest");
+        text.lines()
+            .find_map(|line| line.strip_prefix("includedHeaders="))
+            .expect("the manifest lists its headers")
+            .split(' ')
+            .filter(|id| id.starts_with("usr/"))
+            .map(str::to_owned)
+            .collect()
+    };
+    let ours = included(&library.join("default/manifest"));
+    let stock = included(&distribution.join(
+        "klib/platform/linux_x64/org.jetbrains.kotlin.native.platform.posix/default/manifest",
+    ));
+    assert!(!ours.is_empty(), "posix reads headers from the sysroot");
+    let foreign: Vec<_> = ours.iter().filter(|id| !stock.contains(id)).collect();
+    assert_eq!(
+        foreign,
+        Vec::<&String>::new(),
+        "every sysroot header krusty records is one the stock library records"
+    );
+    assert_eq!(
+        ours[..7],
+        [
+            "usr/include/alloca.h",
+            "usr/include/features.h",
+            "usr/include/stdc-predef.h",
+            "usr/include/sys/cdefs.h",
+            "usr/include/bits/wordsize.h",
+            "usr/include/gnu/stubs.h",
+            "usr/include/gnu/stubs-64.h",
+        ]
     );
 }

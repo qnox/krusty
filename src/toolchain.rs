@@ -275,21 +275,38 @@ fn kotlin_native_distribution_host(os: &str, arch: &str) -> Option<&'static str>
 /// names a distribution root; otherwise `just kotlin-native` provisions this host's distribution
 /// under `target/cache/kotlin-native/<version>/`.
 fn kotlin_native_stdlib_klib(version: &str, use_environment: bool) -> Option<PathBuf> {
+    let root = kotlin_native_root(version, use_environment)?;
+    let stdlib = root.join("klib/common/stdlib");
+    stdlib.join("default/manifest").is_file().then_some(stdlib)
+}
+
+/// The root of the Kotlin/Native distribution of one release: `KRUSTY_KOTLIN_NATIVE` for the
+/// environment release, else the one `just kotlin-native` provisions for this host.
+fn kotlin_native_root(version: &str, use_environment: bool) -> Option<PathBuf> {
     let host = kotlin_native_distribution_host(std::env::consts::OS, std::env::consts::ARCH)?;
     let suffix = format!("kotlin-native-prebuilt-{host}-{version}");
     let configured = use_environment
         .then(|| nonempty_path(std::env::var_os("KRUSTY_KOTLIN_NATIVE")))
         .flatten();
-    let root = configured.or_else(|| {
+    configured.or_else(|| {
         Some(provisioned_path(
             &workspace_root()?,
             "kotlin-native",
             version,
             &suffix,
         ))
-    })?;
-    let stdlib = root.join("klib/common/stdlib");
-    stdlib.join("default/manifest").is_file().then_some(stdlib)
+    })
+}
+
+/// The Kotlin/Native distribution of `release`, whose `konan/konan.properties` names that
+/// release's target toolchains. It is the one whose stdlib KLIB serves the release.
+pub fn kotlin_native_distribution_for_release(
+    release: crate::kotlin_version::KotlinVersion,
+) -> Result<PathBuf, String> {
+    let use_environment = release == crate::kotlin_version::environment_release();
+    kotlin_native_root(&release.to_string(), use_environment)
+        .filter(|root| root.join("konan/konan.properties").is_file())
+        .ok_or_else(|| format!("the Kotlin/Native {release} distribution is not provisioned"))
 }
 
 /// The `lib/` dir of the reference kotlinc dist we differential-test against — its jars are the

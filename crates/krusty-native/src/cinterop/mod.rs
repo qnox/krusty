@@ -9,6 +9,7 @@
 mod compiler_headers;
 mod declarations;
 mod def_file;
+mod konan_properties;
 mod layout;
 mod lexer;
 mod library;
@@ -18,4 +19,4 @@ mod preprocessor;
 mod tool;
 
 pub use library::CinteropError;
-pub use tool::{build_interop_library, CinteropOptions};
+pub use tool::{build_interop_library, target_sysroot, CinteropOptions};

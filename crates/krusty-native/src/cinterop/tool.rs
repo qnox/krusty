@@ -4,11 +4,13 @@
 //! The library is the one [`super::library`] builds, in Kotlin/Native's direct-call format, plus
 //! the link facts of the C libraries the `.def` file's `linkerOpts` name ([`super::link_facts`]),
 //! so that a Native program built against it later links with nothing but its libraries. The
-//! headers are read from the build machine's include directories, below the sysroot `/`.
+//! headers are read below the target's own sysroot: the toolchain dependency the Kotlin/Native
+//! distribution's `konan.properties` names, not the build machine's root.
 
 use std::path::{Path, PathBuf};
 
 use super::def_file::DefFile;
+use super::konan_properties;
 use super::library::{interop_library, CinteropError, InteropRequest};
 use super::link_facts::{self, LinkerOptions};
 use super::preprocessor::IncludeDir;
@@ -67,6 +69,35 @@ impl CinteropOptions {
 
 /// Build the interop library `options` describe and write it; returns where it was written.
 pub fn build_interop_library(options: &CinteropOptions) -> Result<PathBuf, CinteropError> {
+    let sysroot = target_sysroot(options.target, options.release)?;
+    build_below_sysroot(options, sysroot)
+}
+
+/// The sysroot of `target` in the Kotlin/Native `release` distribution: the toolchain dependency
+/// its `konan.properties` names, below Kotlin/Native's dependencies directory. Absent, it is
+/// refused by name.
+pub fn target_sysroot(
+    target: NativeTarget,
+    release: KotlinVersion,
+) -> Result<PathBuf, CinteropError> {
+    let konan_target = target.konan_name().ok_or_else(|| {
+        CinteropError(format!(
+            "Kotlin/Native has no interop library format for {target}"
+        ))
+    })?;
+    let distribution = krusty::toolchain::kotlin_native_distribution_for_release(release)
+        .map_err(CinteropError)?;
+    let properties = distribution.join("konan/konan.properties");
+    let text = std::fs::read_to_string(&properties)
+        .map_err(|error| CinteropError(format!("cannot read {}: {error}", properties.display())))?;
+    konan_properties::target_sysroot(&text, konan_target, &konan_properties::dependencies_dir()?)
+}
+
+/// [`build_interop_library`] reading the target's headers below `sysroot`.
+fn build_below_sysroot(
+    options: &CinteropOptions,
+    sysroot: PathBuf,
+) -> Result<PathBuf, CinteropError> {
     let def =
         match &options.def {
             Some(path) => DefFile::parse(&std::fs::read_to_string(path).map_err(|error| {
@@ -127,8 +158,8 @@ pub fn build_interop_library(options: &CinteropOptions) -> Result<PathBuf, Cinte
         unique_name: &unique_name,
         default_package: &default_package,
         target: options.target,
-        system_dirs: system_include_dirs(options.target),
-        sysroot: Some(PathBuf::from("/")),
+        system_dirs: vec![IncludeDir::Disk(sysroot.join("usr/include"))],
+        sysroot: Some(sysroot),
         stamp: KlibStamp::new(
             options.release,
             LanguageVersion::default_for(options.release),
@@ -176,12 +207,42 @@ pub fn build_interop_library(options: &CinteropOptions) -> Result<PathBuf, Cinte
     }
 }
 
-/// The directories a C compiler for `target` searches for the C library's headers on this
-/// machine: the local ones, the target's multiarch ones, then the common ones.
-fn system_include_dirs(target: NativeTarget) -> Vec<IncludeDir> {
-    let multiarch = format!("/usr/include/{}-linux-gnu", target.arch.triple_name());
-    ["/usr/local/include", multiarch.as_str(), "/usr/include"]
-        .iter()
-        .map(|dir| IncludeDir::Disk(PathBuf::from(dir)))
-        .collect()
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Arch, Os};
+
+    /// A library built from a header found only below a fake sysroot: the headers are read from
+    /// there, and the manifest names them relative to it, as Kotlin/Native's does.
+    #[test]
+    fn headers_are_read_below_the_sysroot_and_named_relative_to_it() {
+        let root = std::env::temp_dir().join(format!("cinterop-sysroot-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let sysroot = root.join("sysroot");
+        std::fs::create_dir_all(sysroot.join("usr/include")).expect("fake sysroot");
+        std::fs::write(
+            sysroot.join("usr/include/fake.h"),
+            "int fake_answer(void);\n",
+        )
+        .expect("fake header");
+        let def = root.join("fake.def");
+        std::fs::write(&def, "headers = fake.h\npackage = fake\n").expect("def file");
+
+        let mut options = CinteropOptions::new(
+            root.join("out"),
+            NativeTarget::new(Arch::X86_64, Os::Linux),
+            KotlinVersion::V2_4_21,
+        );
+        options.def = Some(def);
+        options.no_pack = true;
+        let written = build_below_sysroot(&options, sysroot).expect("builds the library");
+        let manifest =
+            std::fs::read_to_string(written.join("default/manifest")).expect("the manifest");
+        assert!(
+            manifest
+                .lines()
+                .any(|line| line == "includedHeaders=usr/include/fake.h builtins"),
+            "{manifest}"
+        );
+    }
 }
