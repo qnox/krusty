@@ -546,6 +546,14 @@ quirks! {
         kind: Output,
         platforms: [],
     }
+    /// The body constant evaluator recognizes numeric `inc` and `dec` by builtin callable
+    /// identity, independently of the language feature for constant initializers.
+    NumericStepCallsAreFolded {
+        since: Some(KotlinVersion::V2_5_0),
+        fixed_in: None,
+        kind: Output,
+        platforms: [],
+    }
     /// The IR constant folder folds `Char.code` of a constant (`f('a'.code)` loads `97` with no
     /// inlined call). From 2.5 it leaves the inline getter to run, so the call ends an inlined
     /// call and the line table marks the caller's line again; a `const val` initializer is still

@@ -13,14 +13,26 @@ use crate::libraries::builtin_declaration::{BuiltinFunctionDeclaration, BuiltinM
 use crate::libraries::FnKind;
 use crate::types::{ConstNumericOperation, Ty, TypeName};
 
-/// The operation of an annotated member of `UByte`, `UShort`, `UInt` or `ULong`.
+/// The operation of a checked numeric builtin eligible for constant evaluation.
 pub(crate) fn member_operation(
     declaration: &BuiltinMemberDeclaration<'_>,
 ) -> Option<ConstNumericOperation> {
-    if declaration.is_property
-        || declaration.is_infix
-        || !is_intrinsic_const(declaration.annotations)
+    if declaration.is_property || declaration.is_infix {
+        return None;
+    }
+    if declaration.is_operator
+        && declaration.params.is_empty()
+        && crate::types::builtin_semantic(declaration.owner) == Some(declaration.ret)
+        && (is_numeric(declaration.ret) || declaration.ret == Ty::Char)
     {
+        // The 2.5 evaluator recognizes these exact declarations from its builtin table.
+        match declaration.name {
+            "inc" => return Some(ConstNumericOperation::Increment),
+            "dec" => return Some(ConstNumericOperation::Decrement),
+            _ => {}
+        }
+    }
+    if !is_intrinsic_const(declaration.annotations) {
         return None;
     }
     let owner = unsigned_owner(declaration.owner)?;

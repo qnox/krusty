@@ -17,7 +17,7 @@
 use crate::fx_hash::{HashMap, HashSet};
 
 use crate::kt_string::{KtString, KtStringBuf};
-use crate::types::{SemanticCallRole, Ty};
+use crate::types::{ConstNumericOperation, SemanticCallRole, Ty};
 
 mod numeric_operations;
 
@@ -75,6 +75,7 @@ pub(super) struct ConstantEvaluation {
     folds_nan_operands: bool,
     folds_string_length: bool,
     folds_inlined_conversions: bool,
+    folds_numeric_steps: bool,
 }
 
 /// Which constants folding renders as text. A constant it does not render stays a value that the
@@ -113,11 +114,13 @@ impl ConstantEvaluation {
             ir.folds_nan_operands(),
             !ir.string_length_at_run_time,
             ir.folds_inlined_conversions(),
+            ir.reference
+                .has(crate::kotlin_version::Quirk::NumericStepCallsAreFolded),
         )
     }
 
     pub(super) fn for_const_initializer() -> Self {
-        Self::new(true, true, true, true, true)
+        Self::new(true, true, true, true, true, false)
     }
 
     fn new(
@@ -126,6 +129,7 @@ impl ConstantEvaluation {
         folds_nan_operands: bool,
         folds_string_length: bool,
         folds_inlined_conversions: bool,
+        folds_numeric_steps: bool,
     ) -> Self {
         Self {
             values: HashMap::default(),
@@ -138,6 +142,7 @@ impl ConstantEvaluation {
             folds_nan_operands,
             folds_string_length,
             folds_inlined_conversions,
+            folds_numeric_steps,
         }
     }
 
@@ -445,18 +450,21 @@ impl ConstantEvaluation {
                 intrinsic(operation, receiver, &arguments, self.text)
                     .filter(|folded| self.folds(folded))
             }
-            // A declaration marked `@IntrinsicConstEvaluation` that is not a compiler
-            // intrinsic is an override of one of `Any`'s or `Comparable`'s operations on a
-            // builtin (`String.compareTo`, `Boolean.equals`). A role names the operation of
-            // `Any`'s, `String`'s and unsigned comparisons. The exact `Comparable.compareTo`
-            // override also identifies unsigned comparisons when the provider recorded no role.
+            // The newer builtin-table evaluator also knows numeric steps whose declarations
+            // have no intrinsic-const annotation. All other calls keep the annotation gate.
             FirCallTarget::External {
                 semantic_role,
-                intrinsic_const: true,
+                intrinsic_const,
                 overridden_declarations,
                 result,
                 ..
-            } => {
+            } if match semantic_role {
+                Some(SemanticCallRole::IntrinsicConstNumeric(
+                    ConstNumericOperation::Increment | ConstNumericOperation::Decrement,
+                )) => self.folds_numeric_steps,
+                _ => *intrinsic_const,
+            } =>
+            {
                 let (receiver, arguments) = self.call_operands(body, call)?;
                 match semantic_role {
                     Some(
