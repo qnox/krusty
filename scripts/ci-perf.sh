@@ -7,7 +7,7 @@
 # With sampling enabled (KRUSTY_CI_PERF_DIR in the job's environment), `run_with_deadline`
 # (test-deadline.sh), which runs every test binary of a lane, wraps its command in
 # `perf record -e cpu-clock:u` at a low rate. That samples the command and every process it
-# spawns, in user space, which the default `perf_event_paranoid` of a CI runner allows without root.
+# spawns, in user space, which `start` makes possible by lifting `perf_event_paranoid` when the runner restricts it.
 # The folded stacks keep only the samples with a frame in a krusty binary (the compiler, the e2e and
 # the conformance test binaries), so the JVM and kotlinc started beside them do not appear. The
 # svg and hotspot summary are drawn by the `flamegraphs` job, not in the lane. Sampling is best
@@ -19,6 +19,18 @@ krusty_objects='/(krusty|e2e-bin|conformance-bin)$'
 
 notice() { echo "ci-perf: $*" >&2; }
 
+# The command line the job's wrapper uses (test-deadline.sh), so the probe fails where the real
+# recording would.
+probe() {
+    perf record -q -e cpu-clock:u -F "${KRUSTY_CI_PERF_FREQUENCY:-49}" -g -o "$1/probe.data" -- true > "$1/perf.log" 2>&1
+}
+
+# Hosted runners restrict unprivileged sampling (`kernel.perf_event_paranoid`, which Ubuntu raises
+# to 4) but give the job passwordless sudo, so lift the restriction when the probe is refused.
+allow_sampling() {
+    sudo -n sysctl -w kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0 >> "$1/perf.log" 2>&1
+}
+
 start() {
     local dir=$1
     mkdir -p "$dir"
@@ -27,10 +39,16 @@ start() {
         notice "perf is not installed on this runner; the job is not sampled"
         return 0
     fi
-    if ! perf record -q -e cpu-clock:u -o "$dir/probe.data" -- true > "$dir/perf.log" 2>&1; then
-        notice "perf cannot sample here ($(tail -n 1 "$dir/perf.log")); the job is not sampled"
-        rm -f "$dir/probe.data"
-        return 0
+    if ! probe "$dir"; then
+        local refusal
+        refusal=$(tail -n 1 "$dir/perf.log")
+        if allow_sampling "$dir" && probe "$dir"; then
+            notice "perf was restricted ($refusal); lifted it with sysctl"
+        else
+            notice "perf cannot sample here ($(tail -n 1 "$dir/perf.log")); the job is not sampled"
+            rm -f "$dir/probe.data"
+            return 0
+        fi
     fi
     rm -f "$dir/probe.data"
     [ -z "${GITHUB_ENV:-}" ] || echo "KRUSTY_CI_PERF_DIR=$dir" >> "$GITHUB_ENV"
