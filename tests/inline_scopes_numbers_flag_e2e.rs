@@ -107,6 +107,25 @@ fn the_cli_numbers_inline_scopes_like_kotlinc() {
 }
 
 #[test]
+fn a_resumed_inline_range_keeps_its_lexical_scope_number() {
+    assert_classfiles(
+        "FinalizerScopes.kt",
+        r#"fun sideEffect(n: Int) { if (n < 0) error("$n") }
+
+fun split(flag: Boolean): String {
+    try {
+        run {
+            if (flag) return "body"
+            val resumed = 2
+            sideEffect(resumed)
+        }
+    } finally { return "outer" }
+}
+"#,
+    );
+}
+
+#[test]
 fn default_scopes_keep_their_own_numbers_and_lines() {
     assert_classfiles(
         "MultipleDefaults.kt",
