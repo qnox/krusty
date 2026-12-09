@@ -1696,6 +1696,21 @@ impl BodyLowering<'_> {
                 continue;
             }
             let slot = self.allocate_temporary();
+            // The inlined parameter is the lambda's own: a written parameter type narrower or
+            // wider than the call's operand (`receiver.let { value: Supertype -> }`) types the
+            // local, and the stored value is coerced to it, as kotlinc's `invoke` expansion does.
+            let ty = if callable_reference {
+                ty
+            } else {
+                self.ir
+                    .functions
+                    .get(implementation as usize)
+                    .and_then(|function| function.params.get(parameter as usize))
+                    .copied()
+                    .expect(
+                        "an inlined lambda's implementation declares each parameter it receives",
+                    )
+            };
             let declaration = self.ir.add_expr(IrExpr::Variable {
                 index: slot,
                 ty,

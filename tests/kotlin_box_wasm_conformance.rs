@@ -1096,6 +1096,13 @@ fn wasm_library_suspend_coroutine_runs() {
 }
 
 #[test]
+fn wasm_suspension_as_library_property_receiver_runs() {
+    let source = include_str!("box_regressions/SuspensionAsLibraryPropertyReceiver.kt");
+    expect_reference_box(source, "wasmSuspensionAsLibraryPropertyReceiver");
+    expect_wasm_box(source, "wasmSuspensionAsLibraryPropertyReceiver");
+}
+
+#[test]
 fn wasm_annotation_and_data_class_equality_canonicalizes_nan_payloads() {
     let source = include_str!("fixtures/annotation_float_equality/FloatEquality.kt");
     let program = format!(
@@ -1107,6 +1114,13 @@ fun box(): String {{
 "#
     );
     expect_wasm_box(&program, "AnnotationFloatPayloads");
+}
+
+#[test]
+fn wasm_start_coroutine_unintercepted_with_receiver_runs() {
+    let source = include_str!("box_regressions/StartCoroutineUninterceptedOrReturnWithReceiver.kt");
+    expect_reference_box(source, "wasmStartCoroutineUninterceptedWithReceiver");
+    expect_wasm_box(source, "wasmStartCoroutineUninterceptedWithReceiver");
 }
 
 /// Run `src` directly against both Wasm targets' KLIBs and runtimes; every target must answer `OK`.
@@ -1125,6 +1139,24 @@ fn expect_wasm_box(src: &str, stem: &str) {
         );
         assert_eq!(outcome, Outcome::Pass, "{stem} on {}", target.name());
     }
+}
+
+/// `Array<out T>.sorted()` called on an `Array<String>`: the receiver's projection is captured once.
+#[test]
+fn wasm_an_array_receiver_projection_is_captured_for_sorted() {
+    expect_wasm_box(
+        include_str!("box_regressions/arraySortedProjectedReceiver.kt"),
+        "arraySortedProjectedReceiver",
+    );
+}
+
+/// `Array<out T>.reduce` has `T : S`: the capture's bound names a peer read at its serialized argument.
+#[test]
+fn wasm_an_array_receiver_projection_is_captured_for_a_peer_dependent_bound() {
+    expect_wasm_box(
+        include_str!("box_regressions/arrayReduceProjectedReceiver.kt"),
+        "arrayReduceProjectedReceiver",
+    );
 }
 
 // PLATFORM-SPECIFIC: exercise the shared box representation at Wasm's dependency call boundary.
@@ -1178,6 +1210,36 @@ fn wasm_class_properties_export_their_checked_accessors() {
                 lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
                 Outcome::Pass,
                 "{stem} on {}",
+                target.name()
+            );
+        }
+    }
+}
+
+#[test]
+fn wasm_a_lambda_converted_to_a_dependency_fun_interface_inherits_its_defaults() {
+    let programs = [
+        (
+            "dependencyFunInterfaceDefaultProperty",
+            include_str!("box_regressions/multimodule/dependencyFunInterfaceDefaultProperty.kt"),
+        ),
+        (
+            "dependencyFunInterfaceDefaultVarSetter",
+            include_str!("box_regressions/multimodule/dependencyFunInterfaceDefaultVarSetter.kt"),
+        ),
+    ];
+    for (stem, source) in programs {
+        super::box_reference_classes::checked_box(source, stem)
+            .expect("pinned kotlinc must run the exact module graph");
+        let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
+        let units = krusty::conformance::module_units(&modules);
+        for target in WasmTarget::ALL {
+            let lane = WasmLane { target };
+            assert!(focused_wasm_lane_available(&lane, stem));
+            assert_eq!(
+                lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
+                Outcome::Pass,
+                "{stem} {}",
                 target.name()
             );
         }
@@ -2532,4 +2594,24 @@ fn wasm_links_a_library_function_that_reads_an_object_from_its_klib() {
         include_str!("box_regressions/multimodule/libraryObjectRead.kt"),
         "wasmLibraryObjectRead",
     );
+}
+
+#[test]
+fn shared_strict_equality_library_bound_runs_with_both_pinned_wasm_stdlibs() {
+    let source = include_str!("box_regressions/multimodule/strictEqualsLibraryBound.kt");
+    let stem = "strictEqualsLibraryBound";
+    super::box_reference_classes::check_box_if_applicable(source, stem)
+        .expect("compatible pinned kotlinc must run the complete equality-bound module graph");
+    let modules = krusty::conformance::split_modules(source).expect("valid equality-bound fixture");
+    let units = krusty::conformance::module_units(&modules);
+    for target in WasmTarget::ALL {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        assert_eq!(
+            lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
+            Outcome::Pass,
+            "{stem} on {}",
+            target.name(),
+        );
+    }
 }

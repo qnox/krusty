@@ -36,6 +36,7 @@ impl Checker<'_> {
         operand: Ty,
         target: Ty,
         safe_cast: bool,
+        trusts_smart_cast: bool,
     ) {
         let erased = self.runtime_cast_erasure(scope, target, safe_cast);
         let same_erased_upper_bound =
@@ -44,6 +45,7 @@ impl Checker<'_> {
             e,
             ExprLowering::RuntimeCast {
                 erased,
+                trusts_smart_cast,
                 same_erased_upper_bound,
             },
         );

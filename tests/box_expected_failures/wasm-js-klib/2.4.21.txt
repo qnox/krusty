@@ -67,7 +67,6 @@ closures/closuresAsSingleton.kt
 collections/clashWithInternalMapMethod.kt
 constants/kt9532.kt
 contracts/referenceToGenericInDeserializedContract.kt
-controlStructures/breakContinueInExpressions/breakInLoopConditions.kt
 controlStructures/kt416.kt
 coroutines/asyncIteratorNullMerge_1_3.kt
 coroutines/asyncIteratorToList_1_3.kt
@@ -140,7 +139,6 @@ delegation/kt30102_comparable.kt
 elvis/primitive.kt
 enum/defaultCtor/noPrimaryConstructor.kt
 enum/enumEntriesNameClashes.kt
-enum/sortEnumEntries.kt
 evaluate/ubyteOperations.kt
 evaluate/ushortOperations.kt
 extensionFunctions/extensionFunctionDifferentReceivers.kt
@@ -162,7 +160,6 @@ inference/overrideDefaultProperty.kt
 inference/pcla/memberScope.kt
 inline/crossModuleTypeOf.kt
 inline/crossinlineLambdaAllocation.kt
-inline/inline17.kt
 inline/localObjectReturnedFromWhen.kt
 inline/typeParameterSymbolIsUnbound.kt
 inlineArgsInPlace/arrayDequeRemoveAll.kt
@@ -249,11 +246,6 @@ reflection/typeOf/nonReifiedTypeParameters/innerGeneric.kt
 reflection/typeOf/nonReifiedTypeParameters/typeParameterFlags.kt
 reflection/typeOf/nonReifiedTypeParameters/upperBoundUsesOuterClassParameter.kt
 reflection/typeOf/nonReifiedTypeParameters/upperBounds.kt
-reflection/typeOf/typeOfCapturedStar.kt
-regressions/kt2017.kt
-regressions/kt5056.kt
-regressions/kt6434.kt
-reified/callableReferenceInlinedFun.kt
 reified/callableReferenceInlinedFunFromOtherModule.kt
 reified/reifiedIntersectionTypeArgumentCrossModule.kt
 safeCall/kt3430.kt

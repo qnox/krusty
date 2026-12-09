@@ -47,6 +47,9 @@ mod reified_inline_calls;
 #[path = "klib_closure_frames_e2e/local_superclass_arguments.rs"]
 mod local_superclass_arguments;
 
+#[path = "klib_closure_frames_e2e/local_class_constructor_parameters.rs"]
+mod local_class_constructor_parameters;
+
 #[path = "klib_closure_frames_e2e/private_inline_members.rs"]
 mod private_inline_members;
 

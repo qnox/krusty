@@ -1080,8 +1080,17 @@ mod tests {
             assert_eq!(pair[0].span, pair[1].span);
             assert_eq!(pair[1].severity, Severity::Error);
         }
-        assert!(diagnostics[1].msg.starts_with("operator '=='"));
-        assert!(diagnostics[3].msg.starts_with("operator '!='"));
+        for (error, operator) in [(&diagnostics[1], "=="), (&diagnostics[3], "!=")] {
+            assert_eq!(error.kind, DiagnosticKind::IncompatibleEquality);
+            assert_eq!(
+                error.name,
+                Some(krusty::diag::names::EQUALITY_NOT_APPLICABLE)
+            );
+            assert_eq!(
+                error.msg,
+                format!("Operator '{operator}' cannot be applied to 'Int' and 'String'."),
+            );
+        }
     }
 
     #[test]

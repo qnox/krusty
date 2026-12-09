@@ -1,11 +1,11 @@
 //! The outermost scope of an inline lambda's own method.
 //!
 //! kotlinc compiles an inline lambda to a method whose body block is the method's outermost scope:
-//! its locals close at the method's end, after the marker the inliner declares first, while a
-//! nested block's locals close where that block ends, ahead of the marker. A lambda that returns
-//! locally is prepared as an inline-return frame around its body, so the body's block is nested in
-//! the frame and closes where the returns join. Its locals still belong to the outermost scope:
-//! they are held here when the block closes and recorded after the marker.
+//! its locals close at the method's end, while a nested block's locals close where that block ends.
+//! A destructured parameter keeps its component rows with the parameters. A lambda that returns
+//! locally is prepared as an inline-return frame around its body, so the body's block closes where
+//! the returns join. Its locals still belong to the outermost scope and are held here until the
+//! lambda's table is recorded.
 
 use super::block_scope::OpenLocal;
 use super::{CodeBuilder, Emitter};
@@ -14,6 +14,8 @@ use krusty::ir::ExprId;
 /// The body block of the inline lambda whose method is being compiled, and the locals it closed.
 #[derive(Default)]
 pub(super) struct LambdaBodyScope {
+    /// A scratch lambda method is being emitted, including templates without local returns.
+    active: bool,
     /// The body's block, once the lambda's template is known to wrap it in a frame.
     root: Option<ExprId>,
     /// The block depth the body's block opened at.
@@ -26,13 +28,14 @@ impl LambdaBodyScope {
     /// The scope of a lambda whose template is `template`: the body a local return frame wraps.
     pub(super) fn of_template(ir: &krusty::ir::IrFile, template: ExprId) -> Self {
         Self {
+            active: true,
             root: ir.inline_return_frame_body(template),
             depth: None,
             closed: Vec::new(),
         }
     }
 
-    /// The body's locals, ended where its block closed, to record after the marker.
+    /// The locals whose ranges closed before the lambda's table was recorded.
     pub(super) fn into_closed(self) -> Vec<OpenLocal> {
         self.closed
     }
@@ -47,24 +50,28 @@ impl Emitter<'_> {
         }
     }
 
-    /// Hold `local`, closing with the block at `depth`, when that block is the lambda body's: it
-    /// ends at `end` and is recorded after the marker. `None` when the caller records it.
+    /// Hold a lambda body local or destructured parameter component with its original range end.
+    /// Return the local to the caller for immediate recording when it belongs to another scope.
     pub(super) fn hold_lambda_body_local(
         &mut self,
         depth: usize,
         mut local: OpenLocal,
         end: u16,
     ) -> Option<OpenLocal> {
-        if self.lambda_body_scope.depth != Some(depth) || local.depth != depth {
+        let scope = &mut self.lambda_body_scope;
+        let parameter_component =
+            scope.active && local.destructured_parameter_component && local.inline_frame.is_none();
+        let body_local = scope.depth == Some(depth) && local.depth == depth;
+        if !body_local && !parameter_component {
             return Some(local);
         }
         local.explicit_end.get_or_insert(end);
-        self.lambda_body_scope.closed.push(local);
+        scope.closed.push(local);
         None
     }
 }
 
-/// Record the lambda body's held `locals` after its marker, through the method's end `end` unless
+/// Record the lambda body's held `locals` through the method's end `end` unless
 /// they ended earlier.
 pub(super) fn record_body_locals(locals: Vec<OpenLocal>, end: u16, code: &mut CodeBuilder) {
     for local in locals {
