@@ -33,7 +33,7 @@ impl ProductionSignatureSemantics<'_> {
         spelling: &str,
     ) -> Result<ValueReferenceCandidates, crate::fir::DiagnosticId> {
         self.with_resolver(scope, |resolver| {
-            let level = |receiver, unbound, facets: crate::symbol_resolver::MemberFacets| {
+            let level = |receiver, unbound, facets: &crate::symbol_resolver::MemberFacets| {
                 let property = facets
                     .property_ref
                     .clone()
@@ -64,25 +64,33 @@ impl ProductionSignatureSemantics<'_> {
                     &[],
                 ) {
                     Some(crate::symbol_resolver::Symbol::Member(facets)) => {
-                        level(receiver, unbound, *facets)
+                        level(receiver, unbound, &facets)
                     }
                     _ => None,
                 };
             };
-            resolver
-                .classifier_reference_levels(classifier, receiver.get(), spelling, expects_function)
+            let companion = resolver.classifier_companion_reference_level(classifier, spelling);
+            crate::symbol_resolver::SymbolResolver::classifier_reference_steps(expects_function)
                 .into_iter()
-                .find_map(|reference_level| {
-                    let facets = *reference_level.facets?;
-                    match reference_level.kind {
-                        crate::symbol_resolver::ClassifierReferenceLevelKind::Outer => {
-                            level(receiver, unbound, facets)
+                .find_map(|step| match step {
+                    crate::symbol_resolver::ClassifierReferenceStep::Outer => {
+                        match resolver.resolve_symbol(
+                            crate::symbol_resolver::SymRecv::Value(receiver.get()),
+                            spelling,
+                            &[],
+                            &[],
+                        ) {
+                            Some(crate::symbol_resolver::Symbol::Member(facets)) => {
+                                level(receiver, unbound, &facets)
+                            }
+                            _ => None,
                         }
-                        crate::symbol_resolver::ClassifierReferenceLevelKind::Companion => {
-                            let singleton =
-                                crate::fir::ResolvedTy::new(reference_level.receiver).ok()?;
-                            level(singleton, false, facets)
-                        }
+                    }
+                    crate::symbol_resolver::ClassifierReferenceStep::CompanionMembers
+                    | crate::symbol_resolver::ClassifierReferenceStep::CompanionExtensions => {
+                        let companion = companion.as_ref()?;
+                        let singleton = crate::fir::ResolvedTy::new(companion.receiver).ok()?;
+                        level(singleton, false, companion.facets.as_ref()?)
                     }
                 })
         })

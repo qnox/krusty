@@ -678,18 +678,19 @@ fn callable_with_return(c: &LibraryCallable, ret: Ty, default_call: bool) -> Lib
     }
 }
 
-/// Which value a classifier-qualified reference reads members from.
+/// One step of a classifier-qualified reference's member lookup.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum ClassifierReferenceLevelKind {
-    /// The classifier's companion or object value, whose members bind it as the receiver.
-    Companion,
-    /// The classifier's own instance members, unbound.
+pub(crate) enum ClassifierReferenceStep {
+    /// The members of the companion (or object) value the classifier denotes, bound to it.
+    CompanionMembers,
+    /// The classifier's own instance members, unbound, and the extensions on it.
     Outer,
+    /// The extensions callable on the companion value.
+    CompanionExtensions,
 }
 
-/// One level of a classifier-qualified reference's member lookup.
+/// The companion (or object) value a classifier reference binds, with its member facets.
 pub(crate) struct ClassifierReferenceLevel {
-    pub(crate) kind: ClassifierReferenceLevelKind,
     pub(crate) receiver: Ty,
     pub(crate) facets: Option<Box<MemberFacets>>,
 }
@@ -1227,38 +1228,32 @@ impl<'a> SymbolResolver<'a> {
         let (singleton, facets) = self.classifier_value_member_facets(classifier, name)?;
         (singleton.kotlin_class_internal() != Some(classifier)).then_some(
             ClassifierReferenceLevel {
-                kind: ClassifierReferenceLevelKind::Companion,
                 receiver: singleton,
                 facets,
             },
         )
     }
 
-    /// The levels a reference `Classifier::name` reads members from, in the order kotlinc prefers
-    /// them. The companion (or object) value that `Classifier` denotes binds its own receiver and
-    /// comes first when a function type is expected. The classifier's own instance members, read
-    /// on `outer`, come first otherwise. A classifier whose value is itself has no companion level.
-    /// Checked bodies and compact signature inference both read the levels from here.
-    pub(crate) fn classifier_reference_levels(
-        &self,
-        classifier: TypeName,
-        outer: Ty,
-        name: &str,
+    /// The steps a reference `Classifier::name` takes, in kotlinc's precedence order. The
+    /// companion's bound members come first when a function type is expected; the classifier's
+    /// own instance members (and the extensions on it) come first otherwise; the companion's
+    /// extensions always come last. Checked bodies and compact signature inference both walk this
+    /// order, so the precedence has one definition.
+    pub(crate) fn classifier_reference_steps(
         expects_function: bool,
-    ) -> Vec<ClassifierReferenceLevel> {
-        let companion = self.classifier_companion_reference_level(classifier, name);
-        let outer = ClassifierReferenceLevel {
-            kind: ClassifierReferenceLevelKind::Outer,
-            facets: match self.resolve_symbol(SymRecv::Value(outer), name, &[], &[]) {
-                Some(Symbol::Member(facets)) => Some(facets),
-                _ => None,
-            },
-            receiver: outer,
-        };
+    ) -> [ClassifierReferenceStep; 3] {
         if expects_function {
-            companion.into_iter().chain([outer]).collect()
+            [
+                ClassifierReferenceStep::CompanionMembers,
+                ClassifierReferenceStep::Outer,
+                ClassifierReferenceStep::CompanionExtensions,
+            ]
         } else {
-            [outer].into_iter().chain(companion).collect()
+            [
+                ClassifierReferenceStep::Outer,
+                ClassifierReferenceStep::CompanionMembers,
+                ClassifierReferenceStep::CompanionExtensions,
+            ]
         }
     }
 
