@@ -2,6 +2,29 @@
 
 use super::*;
 
+impl Checker<'_> {
+    /// Attach the declaration-owned payload of an already-selected constant to this read.
+    /// Checked FIR can inline it without reopening the property table.
+    pub(super) fn record_selected_property_constant(
+        &mut self,
+        expression: Option<ExprId>,
+        property: &crate::libraries::PropertyInfo,
+    ) -> Option<Ty> {
+        let constant = property.compile_time_constant.clone()?;
+        let ty = constant.ty;
+        if let Some(expression) = expression {
+            if let Some(declaration) = property.stable_declaration {
+                self.constant_property_reads.insert(expression, declaration);
+            }
+            if property.is_const && property.implicit_integer_coercion {
+                self.constant_integer_coercion_reads.insert(expression);
+            }
+            self.resolved_constants.insert(expression, constant);
+        }
+        Some(ty)
+    }
+}
+
 /// Check and publish the compile-time payloads of top-level and companion-block `const val`
 /// declarations after stable signature finalization.
 ///

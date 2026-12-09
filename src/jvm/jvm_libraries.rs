@@ -123,10 +123,7 @@ const PLATFORM_DEFAULT_IMPORT_PACKAGES: &[&str] = &["java.lang", "kotlin.jvm"];
 /// abstraction.
 pub struct JvmLibraries {
     cp: std::rc::Rc<Classpath>,
-    /// Java source declarations for the current mixed-source module. The guard owns only parsed,
-    /// normalized class headers and restores any outer request overlay when this provider drops.
-    source_headers: std::cell::RefCell<Option<super::classpath::StubOverlayGuard>>,
-    source_constants: std::cell::RefCell<source_module_headers::SourceConstants>,
+    source_headers: std::cell::RefCell<source_module_headers::SourceModuleHeaders>,
     common_expectations: std::sync::Arc<super::common_metadata::CommonExpectationIndex>,
     optional_annotations: super::optional_annotations::OptionalAnnotationIndex,
     builtins_customizer: JvmBuiltInsCustomizer,
@@ -994,7 +991,6 @@ impl JvmLibraries {
         Ok(JvmLibraries {
             cp,
             source_headers: Default::default(),
-            source_constants: Default::default(),
             common_expectations,
             optional_annotations,
             builtins_customizer: JvmBuiltInsCustomizer,
@@ -1004,71 +1000,6 @@ impl JvmLibraries {
             building_types: Default::default(),
             scoped_property_stability: Default::default(),
             java_package_nullness: Default::default(),
-        })
-    }
-
-    fn metadata_static_companion_consts_for_class(
-        &self,
-        ci: &crate::jvm::classreader::ClassInfo,
-    ) -> crate::fx_hash::HashMap<String, LibraryConst> {
-        let Some(companion) = self
-            .cp
-            .find_nested_class(ci.this_class, crate::names::COMPANION_OBJECT_NAME)
-        else {
-            return crate::fx_hash::HashMap::default();
-        };
-        let prop_rets: crate::fx_hash::HashMap<_, _> = self
-            .cp
-            .class_members(&companion)
-            .class_properties
-            .iter()
-            .filter_map(|p| p.ret_class.map(|ret| (p.name.clone(), ret)))
-            .collect();
-        Self::const_fields(&ci.fields, |f| {
-            prop_rets
-                .get(&f.name)
-                .map(|&ret| kotlin_type_name_to_ty(ret))
-        })
-    }
-
-    fn constants_for_class(
-        &self,
-        semantic: TypeName,
-        ci: &crate::jvm::classreader::ClassInfo,
-    ) -> crate::fx_hash::HashMap<String, LibraryConst> {
-        if let Some(owner) = semantic.nested_owner() {
-            if self
-                .cp
-                .builtin_companion_object(owner)
-                .is_some_and(|(_, companion)| companion == semantic)
-            {
-                return Self::const_fields(&ci.fields, |field| {
-                    Some(declared_desc_to_ty(&field.descriptor))
-                });
-            }
-            if let Some(outer) = self.cp.find_name(owner) {
-                let is_companion = super::metadata::class_companion_name(&outer)
-                    .and_then(|name| crate::types::existing_type_name_nested_child(owner, &name))
-                    == Some(semantic);
-                if is_companion {
-                    return self.metadata_static_companion_consts_for_class(&outer);
-                }
-            }
-        }
-        let declared: crate::fx_hash::HashMap<_, _> = self
-            .cp
-            .class_members(ci)
-            .class_properties
-            .iter()
-            .filter(|property| property.is_const)
-            .filter_map(|property| {
-                property
-                    .ret_class
-                    .map(|ty| (property.name.as_str(), kotlin_type_name_to_ty(ty)))
-            })
-            .collect();
-        Self::const_fields(&ci.fields, |field| {
-            declared.get(field.name.as_str()).copied()
         })
     }
 
@@ -3671,7 +3602,7 @@ impl crate::libraries::SemanticPlatform for JvmLibraries {
     }
 
     fn has_pending_source_constants(&self) -> bool {
-        !self.source_constants.borrow().links.is_empty()
+        !self.source_headers.borrow().links.is_empty()
     }
 
     fn advance_source_constants(&self, files: &[crate::libraries::SourceConstantFile<'_>]) -> bool {
