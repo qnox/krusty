@@ -380,6 +380,22 @@ fn builtin_operations_over_constants_fold() {
     );
 }
 
+#[test]
+fn numeric_step_folding_follows_the_reference_release() {
+    assert_matches_kotlinc(
+        "ConstantNumericStepParity",
+        r#"fun narrow() = Byte.MAX_VALUE.inc()
+fun intStep() = Int.MAX_VALUE.inc()
+fun character() = Char.MAX_VALUE.inc()
+fun doubleStep() = 0.5.inc()
+fun unsigned() = 0u.dec().toLong()
+fun unsignedLong() = ULong.MAX_VALUE.inc()
+fun unsignedByte() = UByte.MAX_VALUE.inc()
+fun unsignedShort() = 0u.toUShort().dec()
+"#,
+    );
+}
+
 /// A builtin's `toString`, `equals` and `compareTo` are `@IntrinsicConstEvaluation` too, so a call
 /// on constant operands folds: `(1 == 2).toString()` is `"false"`, not `String.valueOf(false)`.
 /// `equals` is the boxed value's (`1.equals(1L)` and `1.0.equals(-0.0)` are false, NaN equals
@@ -743,4 +759,117 @@ fun box(): String {
 }
 "#;
     common::expect_box_same_as_kotlinc(SRC, "BuiltinToStringAnnotationConstant");
+}
+
+#[test]
+fn numeric_step_constant_contexts_follow_the_intrinsic_evaluation_feature() {
+    use krusty::kotlin_version::{environment_release, KotlinVersion};
+
+    let source = r#"
+const val narrow: Byte = Byte.MAX_VALUE.inc()
+const val char = Char.MIN_VALUE.dec()
+const val big = Long.MAX_VALUE.inc()
+const val floats = Float.NaN.inc()
+const val unsigned = UInt.MAX_VALUE.inc()
+const val smallUnsigned = UByte.MIN_VALUE.dec()
+const val narrowUnsigned = 255u.toUByte().inc()
+const val narrowShortUnsigned = 1u.toUShort().dec().dec()
+const val unsignedToLong = UInt.MAX_VALUE.toLong()
+const val unsignedToULong = UInt.MAX_VALUE.toULong()
+const val unsignedToDouble = ULong.MAX_VALUE.toDouble()
+const val floatingToUnsigned = Double.POSITIVE_INFINITY.toUInt()
+annotation class StepAnn(val value: Int)
+@StepAnn(2.dec()) class Annotated
+"#;
+    let enabled_by_default = environment_release() >= KotlinVersion::V2_5_0;
+    for (feature, enabled) in [
+        (None, enabled_by_default),
+        (Some("+"), true),
+        (Some("-"), false),
+    ] {
+        let mut flags = vec!["-Xrender-internal-diagnostic-names".to_owned()];
+        if let Some(feature) = feature {
+            flags.push(format!("-XXLanguage:{feature}IntrinsicConstEvaluation"));
+        }
+        let result = common::compiler_diagnostics_with_shared_args(
+            &[("ConstantNumericStepContexts.kt", source)],
+            &[common::stdlib_jar()],
+            &flags,
+        );
+        let reference = common::compiler_errors(&result.reference_stderr);
+        let actual = format!("{}{}", result.krusty_stderr, result.krusty_stdout);
+        assert_eq!(
+            reference.len(),
+            if enabled { 0 } else { 13 },
+            "{}",
+            result.reference_stderr,
+        );
+        assert_eq!(common::compiler_errors(&actual), reference);
+    }
+    if enabled_by_default {
+        assert_matches_kotlinc("ConstantNumericStepContexts", source);
+    }
+}
+
+#[test]
+fn numeric_step_annotation_defaults_use_the_checked_constant_context() {
+    let source = r#"
+annotation class StepAnn(val value: Int = 1.inc().dec())
+@StepAnn class UsesDefault
+@StepAnn(2.dec()) class UsesExplicit
+
+fun box(): String {
+    val constructed = StepAnn()
+    return if (constructed.value == 1) "OK" else "unexpected default"
+}
+"#;
+    common::expect_box_same_as_kotlinc_with_args(
+        source,
+        "NumericStepAnnotationDefaults",
+        &["-XXLanguage:+IntrinsicConstEvaluation"],
+    );
+}
+
+#[test]
+fn numeric_steps_preserve_non_constant_annotation_receiver_diagnostics() {
+    let source = r#"
+val runtime = 3
+var changing = 3
+annotation class StepAnn(val value: Int)
+@StepAnn(runtime) class Plain
+@StepAnn(runtime.inc()) class Direct
+@StepAnn(runtime.inc().dec()) class Nested
+@StepAnn(changing) class Mutable
+"#;
+    let flags = [
+        "-Xrender-internal-diagnostic-names",
+        "-XXLanguage:+IntrinsicConstEvaluation",
+    ]
+    .map(str::to_owned);
+    let diagnostics = common::compiler_diagnostics_with_shared_args(
+        &[("NumericStepAnnotationReceivers.kt", source)],
+        &[common::stdlib_jar()],
+        &flags,
+    );
+    let non_const = "[NON_CONST_VAL_USED_IN_CONSTANT_EXPRESSION] Only 'const val' can be used in constant expressions.";
+    let not_constant =
+        "[ANNOTATION_ARGUMENT_MUST_BE_CONST] Annotation argument must be a compile-time constant.";
+    let expected = [
+        (5, non_const),
+        (6, non_const),
+        (7, non_const),
+        (8, not_constant),
+    ]
+    .map(|(line, message)| common::CompilerError {
+        file: "NumericStepAnnotationReceivers.kt".to_owned(),
+        line,
+        column: 10,
+        message: message.to_owned(),
+    });
+    let actual = format!("{}{}", diagnostics.krusty_stderr, diagnostics.krusty_stdout);
+    assert_eq!(
+        common::compiler_errors(&diagnostics.reference_stderr),
+        expected
+    );
+    assert_eq!(common::compiler_errors(&actual), expected);
 }

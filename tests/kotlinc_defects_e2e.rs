@@ -908,6 +908,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         | Quirk::LambdaContextParametersOmittedFromLocals
         | Quirk::StringLengthIsFoldedInBodies
         | Quirk::CharCodeOfConstantIsFolded
+        | Quirk::NumericStepCallsAreFolded
         | Quirk::FeaturePreReleaseBoundIsInclusive
         | Quirk::ConstantGotoNotThreadedToComparison
         | Quirk::NanResultFoldedToConstant
