@@ -72,10 +72,10 @@ pub(crate) fn publish_checked_type_use_annotations(
             })
         });
         diags.with_authoritative_ranges(&owned_ranges, |diags| {
-            super::annotation_applications::emit_annotation_deprecations(
+            super::annotation_applications::emit_annotation_classifier_uses(
                 file,
                 file_index,
-                std::mem::take(&mut info.applied_annotations.deprecation_uses),
+                std::mem::take(&mut info.applied_annotations.classifier_uses),
                 index,
                 table,
                 diags,
