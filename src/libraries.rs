@@ -53,7 +53,7 @@ mod provider_override;
 mod resolved_symbols;
 mod result_nullability;
 pub use declared_callable_table::DeclaredCallableTable;
-pub use resolved_symbols::{Callables, ResolvedSymbols};
+pub use resolved_symbols::{Callables, ClassifierFacet, ResolvedSymbols};
 mod runtime_exception;
 mod sam_application;
 mod scalar_instruction;
