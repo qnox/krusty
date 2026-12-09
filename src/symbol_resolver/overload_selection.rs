@@ -1601,7 +1601,7 @@ pub(crate) fn parameter_at_least_as_specific(
 /// `Long?`, when both parameters are applicable.
 /// `nullable_numeric_specificity_matches_kotlinc_diagnostics` records kotlinc 2.4.21's complete
 /// diagnostic list for both directions.
-fn numeric_parameter_at_least_as_specific(specific: Ty, general: Ty) -> bool {
+pub(super) fn numeric_parameter_at_least_as_specific(specific: Ty, general: Ty) -> bool {
     let specific = specific.non_null();
     let general = general.non_null();
     if signed_integer(specific) && unsigned_integer(general) {

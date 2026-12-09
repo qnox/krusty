@@ -991,6 +991,16 @@ fn native_official_dependency_lambda_destructures_its_parameter() {
     );
 }
 
+/// A library's private class implements an interface member with a member it inherits, and no body
+/// calls that member.
+#[test]
+fn native_official_dependency_inherited_implementation_nothing_calls() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/inheritedInterfaceImplementationNeverCalled.kt"),
+        "inheritedInterfaceImplementationNeverCalled",
+    );
+}
+
 /// Run the shared two-module program's consumer against the library the pinned kotlinc-native
 /// produces, after kotlinc has established the program's result.
 fn run_native_against_official_producer(source: &str, stem: &str) {
