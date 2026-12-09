@@ -50,6 +50,16 @@ pub(super) fn array_type(array: Ty) -> Result<(&'static str, u32), Unsupported> 
     })
 }
 
+/// The type a slot of `array` holds: `Any?` for a reference array, the element type otherwise.
+pub(super) fn stored_element(array: Ty) -> Option<Ty> {
+    let element = array.non_null().array_read_elem()?;
+    Some(if array.non_null().is_reference_array() {
+        any()
+    } else {
+        element
+    })
+}
+
 /// What an array holds, which is not always what its element type says. An `Array<Int>` STORES
 /// references — boxed `Int`s — while an `IntArray` stores the `Int`s themselves, and the two have
 /// different strides and different carriers at every load and store. Conflating them reads four
@@ -71,15 +81,7 @@ pub(super) enum IndexCheck {
 impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
     pub(super) fn array_shape(&mut self, array: Ty) -> Result<Shape, Unsupported> {
         let (symbol, stride) = array_type(array)?;
-        let element = array
-            .non_null()
-            .array_read_elem()
-            .ok_or_else(|| format!("an array of `{array:?}`"))?;
-        let stored = if array.non_null().is_reference_array() {
-            any()
-        } else {
-            element
-        };
+        let stored = stored_element(array).ok_or_else(|| format!("an array of `{array:?}`"))?;
         let descriptor = self.file.import_data(symbol)?;
         Ok(Shape {
             descriptor,

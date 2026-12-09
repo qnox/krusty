@@ -15,7 +15,7 @@ use krusty::source::SourceInput;
 use krusty_native::{Arch, CraneliftBackend, Entry, NativeTarget};
 
 use super::common;
-use super::interop::{c_compiler, c_object, fixture, Scratch};
+use super::interop::{c_compiler, c_object, fixture, Scratch, SUM_IMPLEMENTATION};
 use krusty::features::Session;
 
 const SUM_PRODUCER: &str = "\
@@ -243,6 +243,7 @@ fn an_official_library_body_calls_its_interop_klib_c_function_directly() {
     objects.push(c_object(
         &c_compiler().expect("a host C compiler"),
         &scratch.0,
+        SUM_IMPLEMENTATION,
     ));
     assert_eq!(
         run_static(target, &scratch.0, &objects),
