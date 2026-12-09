@@ -114,9 +114,45 @@ pub enum CompanionMemberDeclaration<'a> {
     Dependency(crate::fir::ExternalCallableId),
 }
 
+/// A provider's builtin implementation facts by the member they were derived for. A fact is a
+/// function of the provider's declarations alone, so the memo lives exactly as long as the provider
+/// and a checked unit only looks it up. The member's owner and name are determined by its identity.
+#[derive(Default)]
+pub struct BuiltinImplementationMemo {
+    facts: std::cell::RefCell<
+        crate::fx_hash::HashMap<
+            crate::fir::ExternalCallableId,
+            Box<[crate::fir::BuiltinImplementation]>,
+        >,
+    >,
+}
+
+impl BuiltinImplementationMemo {
+    /// The fact recorded for `identity`, from `compute` on its first request. `compute` reads the
+    /// provider and may reenter the memo for another identity, so no borrow is held across it.
+    pub(crate) fn get_or_compute(
+        &self,
+        identity: crate::fir::ExternalCallableId,
+        compute: impl FnOnce() -> Box<[crate::fir::BuiltinImplementation]>,
+    ) -> Box<[crate::fir::BuiltinImplementation]> {
+        if let Some(facts) = self.facts.borrow().get(&identity) {
+            return facts.clone();
+        }
+        let facts = compute();
+        self.facts.borrow_mut().insert(identity, facts.clone());
+        facts
+    }
+}
+
 /// A provider of declarations — a module's AST or a compiled library. The arg-independent metadata
 /// surface that federates across sources; arg-dependent selection/binding lives above (the resolver).
 pub trait SymbolSource {
+    /// The provider's memo of builtin implementation facts, for a provider whose declarations are
+    /// fixed for its lifetime. A source that combines others, or whose declarations change, has none.
+    fn builtin_implementation_memo(&self) -> Option<&BuiltinImplementationMemo> {
+        None
+    }
+
     /// `+PreciseSimplificationToFlexibleLowerConstraint` for the file this source is checking.
     /// A library or module source has no file, so the constraint keeps its ordinary shape.
     fn precise_flexible_lower_constraint(&self) -> bool {
