@@ -50,6 +50,8 @@ pub struct KotlinFunctionTypeShape {
     pub receiver: bool,
     pub context_count: usize,
     pub suspend: bool,
+    /// The type is annotated `@Composable`.
+    pub composable: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -888,6 +890,7 @@ mod tests {
                 receiver: true,
                 context_count: 0,
                 suspend: false,
+                composable: false,
             },
         };
         let TyKind::Fun(signature) = semantic_ty(&extension, &HashMap::default()).kind() else {

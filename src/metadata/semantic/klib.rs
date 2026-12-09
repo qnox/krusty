@@ -673,6 +673,7 @@ impl SemanticTables<'_> {
             };
             match semantic_qname(self.strings, self.qnames, id, context)?.as_str() {
                 "kotlin/ExtensionFunctionType" => shape.receiver = true,
+                "androidx/compose/runtime/Composable" => shape.composable = true,
                 "kotlin/ContextFunctionTypeParams" => {
                     let count = annotation
                         .int_arguments()

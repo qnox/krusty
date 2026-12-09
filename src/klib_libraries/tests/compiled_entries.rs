@@ -13,7 +13,14 @@ fn fixture() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/klib_compose/composable.klib")
 }
 
-fn published(name: &str) -> (KlibDeclarationSignature, Box<[Ty]>) {
+struct Published {
+    signature: KlibDeclarationSignature,
+    synthetic: Box<[Ty]>,
+    composable: Vec<bool>,
+    scheme: Option<Box<str>>,
+}
+
+fn published_in(name: &str) -> Published {
     let libraries =
         KlibLibraries::open(&[KlibLibraryInput::dependency(fixture())]).expect("the fixture opens");
     let symbols = libraries.symbols(SymbolNamespace::Package(type_name("fixture/compose")), name);
@@ -23,12 +30,19 @@ fn published(name: &str) -> (KlibDeclarationSignature, Box<[Ty]>) {
     let realization = libraries
         .external_callable(function.callable.external_identity.expect("published"))
         .expect("the provider answers for the identity it assigned");
-    (
-        realization
+    Published {
+        signature: realization
             .declaration_signature
             .expect("a KLIB declaration has its signature"),
-        realization.synthetic_parameters,
-    )
+        synthetic: realization.synthetic_parameters,
+        composable: realization.composable_parameters.as_slice().to_vec(),
+        scheme: realization.target_scheme,
+    }
+}
+
+fn published(name: &str) -> (KlibDeclarationSignature, Box<[Ty]>) {
+    let published = published_in(name);
+    (published.signature, published.synthetic)
 }
 
 fn composer() -> Ty {
@@ -67,4 +81,18 @@ fn a_function_typed_parameter_the_plugin_rewrote_is_still_paired() {
 #[test]
 fn a_function_the_plugin_left_alone_appends_nothing() {
     assert!(published("ordinary").1.is_empty());
+}
+
+#[test]
+fn a_composable_function_typed_parameter_is_published_as_composable() {
+    assert_eq!(published_in("Host").composable, [true]);
+    assert_eq!(published_in("Item").composable, [false, true]);
+    assert!(published_in("Plain").composable.iter().all(|flag| !flag));
+}
+
+#[test]
+fn the_applier_scheme_the_plugin_recorded_is_published() {
+    assert_eq!(published_in("Targeted").scheme.as_deref(), Some("[x]"));
+    assert_eq!(published_in("Host").scheme.as_deref(), Some("[0[0]]"));
+    assert_eq!(published_in("Plain").scheme, None);
 }

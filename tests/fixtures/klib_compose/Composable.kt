@@ -20,3 +20,8 @@ fun Item(label: String, content: @Composable (Int) -> Unit = {}) {
 }
 
 fun ordinary(value: Int): Int = value
+
+@Composable
+@androidx.compose.runtime.ComposableTarget("x")
+fun Targeted() {
+}

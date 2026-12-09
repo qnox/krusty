@@ -80,6 +80,8 @@ pub(super) struct SignedFunction {
     /// compiler plugin appended before the library serialized it. `signature` is the identity of
     /// that compiled entry; empty for a function the plugin left as the source wrote it.
     pub(super) synthetic_parameters: Box<[crate::types::Ty]>,
+    /// The applier scheme the plugin recorded on the compiled function.
+    pub(super) target_scheme: Option<Box<str>>,
 }
 
 /// A property joined with the identities its library serialized it and its accessors under, and
@@ -211,6 +213,7 @@ pub(super) fn sign_function(
     let CompiledEntry {
         signature,
         synthetic_parameters,
+        target_scheme,
     } = compiled.resolve(&declaration, signature);
     let parameters = if declaration.is_static {
         associated_function_parameter_identities(&declaration)
@@ -232,6 +235,7 @@ pub(super) fn sign_function(
         file_local: None,
         defaults: Vec::new(),
         synthetic_parameters,
+        target_scheme,
     })
 }
 

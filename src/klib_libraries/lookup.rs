@@ -239,6 +239,16 @@ pub(super) fn published_function(
         enclosing,
     );
     function.default_values = signed.defaults.clone();
+    function.call_sig.composable_params = signed.declaration.params
+        [signed.declaration.context_count..]
+        .iter()
+        .map(|parameter| {
+            matches!(
+                parameter,
+                crate::metadata::semantic::KotlinType::Class { shape, .. } if shape.composable
+            )
+        })
+        .collect();
     // KLIB has no default-argument symbol: a declaration's defaults belong to its body, which the
     // declaring module's compilation realizes.
     function.callable.defaults_from_declaration =

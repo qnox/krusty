@@ -15,10 +15,14 @@ use std::sync::{Arc, OnceLock};
 
 use crate::fx_hash::HashMap;
 use crate::metadata::id_signature::KlibPublicIdSignature;
+use crate::metadata::klib_ir::semantic_types::annotation_classifier;
 use crate::metadata::klib_ir::tree::{
-    KlibIrArena, KlibIrNullability, KlibIrType, KlibIrTypeArgument, KlibIrTypeId, KlibIrVariance,
+    KlibIrArena, KlibIrArguments, KlibIrExprKind, KlibIrFunction, KlibIrNullability, KlibIrType,
+    KlibIrTypeArgument, KlibIrTypeId, KlibIrVariance,
 };
-use crate::metadata::klib_ir::{KlibIrModuleTrees, KlibIrSignature, KlibIrSymbolKind};
+use crate::metadata::klib_ir::{
+    KlibIrConstant, KlibIrModuleTrees, KlibIrSignature, KlibIrSymbolKind,
+};
 use crate::metadata::semantic::{KotlinFunction, KotlinType};
 use crate::types::Ty;
 
@@ -27,6 +31,8 @@ use crate::types::Ty;
 pub(super) struct CompiledEntry {
     pub(super) signature: KlibPublicIdSignature,
     pub(super) synthetic_parameters: Box<[Ty]>,
+    /// The applier scheme the plugin recorded on the compiled function.
+    pub(super) target_scheme: Option<Box<str>>,
 }
 
 /// The serialized IR functions of one library, by which a metadata function finds its compiled
@@ -69,6 +75,7 @@ impl CompiledEntries {
         let plain = |signature| CompiledEntry {
             signature,
             synthetic_parameters: Box::default(),
+            target_scheme: None,
         };
         let Some(library) = &self.library else {
             return plain(signature);
@@ -169,6 +176,7 @@ impl Library {
         Some(CompiledEntry {
             signature: candidate.clone(),
             synthetic_parameters,
+            target_scheme: target_scheme(arena, function),
         })
     }
 }
@@ -257,4 +265,26 @@ fn argument_agrees(meta: &KotlinType, arena: &KlibIrArena, argument: &KlibIrType
 fn is_function_class(internal: &str) -> bool {
     internal.starts_with("kotlin/Function")
         || internal.starts_with("kotlin/coroutines/SuspendFunction")
+}
+
+/// The applier scheme recorded by the annotations of the compiled function.
+fn target_scheme(arena: &KlibIrArena, function: &KlibIrFunction) -> Option<Box<str>> {
+    crate::libraries::applier_target::compiled_target_scheme(|class, _| {
+        function.base.annotations.iter().find_map(|annotation| {
+            if annotation_classifier(annotation)? != class {
+                return None;
+            }
+            // Each annotation of a scheme has one parameter, which is a string.
+            let KlibIrArguments::Flat(arguments) = &annotation.access.arguments else {
+                return None;
+            };
+            let [Some(argument)] = arguments.as_slice() else {
+                return None;
+            };
+            match &arena.expr(*argument).kind {
+                KlibIrExprKind::Const(KlibIrConstant::String(text)) => Some(text.clone()),
+                _ => None,
+            }
+        })
+    })
 }

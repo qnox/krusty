@@ -241,39 +241,29 @@ impl JvmLibraries {
         }
     }
 
-    /// The applier scheme a Compose compiler recorded on the compiled declaration of `callable`:
-    /// the `scheme` of its `@ComposableInferredTarget`, which a function whose composable lambdas
-    /// it bound to an applier carries, or else `@ComposableTarget`'s `applier` as the one-applier
-    /// scheme `[applier]`.
+    /// The applier scheme a Compose compiler recorded on the compiled declaration of `callable`.
     fn compiled_target_scheme(&self, callable: &LibraryCallable) -> Option<Box<str>> {
-        const INFERRED_TARGET: &str = "androidx/compose/runtime/ComposableInferredTarget";
-        const TARGET: &str = "androidx/compose/runtime/ComposableTarget";
         let annotations = self.cp.method_annotations(
             callable.owner,
             callable.physical_name(),
             &callable.descriptor,
         )?;
-        let string_argument = |annotation: &str, argument: &str| {
+        crate::libraries::applier_target::compiled_target_scheme(|class, argument| {
             annotations
                 .iter()
-                .filter(|applied| applied.annotation == crate::types::type_name(annotation))
+                .filter(|applied| applied.annotation == class)
                 .find_map(|applied| {
                     applied
                         .arguments
                         .iter()
                         .find_map(|(name, value)| match value {
                             crate::types::AnnotationValue::String(text) if name == argument => {
-                                text.as_str()
+                                text.as_str().map(str::to_owned)
                             }
                             _ => None,
                         })
                 })
-        };
-        string_argument(INFERRED_TARGET, "scheme")
-            .map(Box::from)
-            .or_else(|| {
-                string_argument(TARGET, "applier").map(|applier| format!("[{applier}]").into())
-            })
+        })
     }
 
     pub(super) fn register_external_callables(
