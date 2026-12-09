@@ -783,7 +783,12 @@ pub enum FirCallableReferenceBinding {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum FirCallableReferenceTarget {
-    Module(CallableId),
+    Module {
+        callable: CallableId,
+        /// The selected vararg array when its element is specialized by a bound receiver's
+        /// classifier. The referenced declaration retains its own JVM signature.
+        bound_member_vararg: Option<ResolvedTy>,
+    },
     /// Reference to an exact compiler-supplied Kotlin array-factory declaration. The provider tag
     /// proves the declaration identity; these checked semantic types are the complete construction
     /// plan, so common lowering never reopens lookup or asks a backend for a nonexistent method.
@@ -850,14 +855,17 @@ pub enum FirCallableReferenceTarget {
 
 impl From<CallableId> for FirCallableReferenceTarget {
     fn from(target: CallableId) -> Self {
-        Self::Module(target)
+        Self::Module {
+            callable: target,
+            bound_member_vararg: None,
+        }
     }
 }
 
 impl FirCallableReferenceTarget {
     pub const fn module(&self) -> Option<CallableId> {
         match self {
-            Self::Module(target) => Some(*target),
+            Self::Module { callable, .. } => Some(*callable),
             Self::ArrayFactory { .. }
             | Self::Constructor { .. }
             | Self::External { .. }
@@ -867,7 +875,7 @@ impl FirCallableReferenceTarget {
 
     fn storage_payload_bytes(&self) -> usize {
         match self {
-            Self::Module(_) => 0,
+            Self::Module { .. } => 0,
             Self::ArrayFactory { parameters, .. } => {
                 (2 + parameters.len()) * std::mem::size_of::<ResolvedTy>()
             }
