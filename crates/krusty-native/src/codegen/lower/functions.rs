@@ -463,14 +463,7 @@ impl<'a> FileLowering<'a> {
             let sam_identity = {
                 sam.as_ref().and_then(|target| {
                     target.compares_wrapped_value(captures.len()).then(|| {
-                        // kotlinc-native's conversion written directly over a reference is
-                        // never equal to the conversion of a stored function value, so the two
-                        // share no identity marker.
-                        let fused = target.function_adapter
-                            && self.ir.reference.has(
-                                krusty::kotlin_version::Quirk::
-                                    NativeFusedFunInterfaceReferenceDiffersFromWrappedValue,
-                            );
+                        let fused = self.fused_reference_conversion_is_distinct(target);
                         ReferenceIdentity::Local(format!(
                             "kt_refid_sam{}_{}",
                             if fused { "_fused" } else { "" },
