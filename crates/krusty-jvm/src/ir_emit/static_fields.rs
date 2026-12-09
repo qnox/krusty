@@ -1463,9 +1463,12 @@ impl Emitter<'_> {
             let owner_name = owner.render();
             let emitted_by_owner = self.static_owner == Some(StaticOwner::Class(owner));
             // A block property's default lateinit getter owns the initialization check even
-            // inside the class. The initialization probe still reads its field.
+            // inside the class. An interface also uses the getter to read from its storage class.
+            // The initialization probe still reads the field.
             if !probe
-                && (!emitted_by_owner || is_lateinit)
+                && (!emitted_by_owner
+                    || is_lateinit
+                    || companion_blocks::in_interface_storage_class(self.ir, i))
                 && companion_blocks::getter_owned(self.ir, i)
             {
                 let m = companion_blocks::accessor_methodref(

@@ -2,8 +2,8 @@
 
 use super::*;
 
-/// Check and publish the compile-time payloads of top-level `const val` declarations after stable
-/// signature finalization.
+/// Check and publish the compile-time payloads of top-level and companion-block `const val`
+/// declarations after stable signature finalization.
 ///
 /// This is Pass-1 dependency work, not an ordinary-body retention path: each initializer is checked
 /// as one bounded declaration fragment, its AST-local decisions are immediately discarded, and only
@@ -62,11 +62,10 @@ pub(crate) fn publish_checked_compile_time_constants(
                 let Decl::Property(property) = file.decl(declaration) else {
                     return None;
                 };
-                (property.is_const && property.receiver.is_none()).then_some((
-                    file_index as u32,
-                    declaration,
-                    property.init?,
-                ))
+                // Block properties carry their classifier as a synthetic extension receiver.
+                (property.is_const
+                    && (property.receiver.is_none() || property.is_companion_block_member))
+                    .then_some((file_index as u32, declaration, property.init?))
             })
         })
         .collect::<Vec<_>>();
