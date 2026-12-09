@@ -221,7 +221,7 @@ impl Emitter<'_> {
         (has_else || exhaustive_result.is_some())
             && result_ty == Ty::Unit
             && !self.machine_suspensions.contains_key(&expression)
-            && self.switch_plan(branches).is_some()
+            && self.switch_plan(expression, branches).is_some()
     }
 
     /// A statement [`Self::is_unit_switch`] `when` that leaves its joined `Unit` on the stack: the
@@ -278,7 +278,11 @@ impl Emitter<'_> {
         // A `when` comparing ONE Int, Char or String local against constants is a JVM switch in kotlinc, not a chain
         // of comparisons. Everything above (the result type, the statement/value decision, the entry
         // height) applies unchanged; only the dispatch differs.
-        if let Some(mut plan) = self.switch_plan(branches) {
+        if let Some(mut plan) = self.switch_plan(expression, branches) {
+            // A nullable Unit join uses the same class descriptor as boxed Unit. Its arms still
+            // supply their own values, including null.
+            let coerces_to_unit = result_ty == Ty::Unit
+                || self.ir.when_result_type(expression) == Some(krusty::types::Ty::Unit);
             let (is_stmt, result_ty, keeps_value, terminal_target) =
                 if discarded && exhaustive && result_ty == Ty::Unit {
                     (false, Ty::obj("kotlin/Unit"), !keeps_unit, None)
@@ -290,6 +294,7 @@ impl Emitter<'_> {
             }
             self.emit_switch(
                 &plan,
+                coerces_to_unit,
                 Emission::new(is_stmt, result_ty, entry_height, end, terminal_target),
                 code,
             );

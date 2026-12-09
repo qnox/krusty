@@ -2819,6 +2819,20 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                             .or_default()
                             .push(copy.signature());
                     }
+                    let written = split_written(file, c, &classifier_header, diags, |supertype| {
+                        declared_supertype_name(
+                            c,
+                            &supertype.name,
+                            &header_class_names,
+                            &lexical_inheritors,
+                        )
+                        .is_some_and(|internal| {
+                            user_base_classes.contains(&internal)
+                                || libraries
+                                    .classifier(internal)
+                                    .is_some_and(|ty| !ty.is_interface() && !ty.is_object())
+                        })
+                    });
                     let mut resolve_super = |s: &str| -> String {
                         let resolved =
                             declared_supertype_name(c, s, &header_class_names, &lexical_inheritors)
@@ -2840,20 +2854,6 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                             }
                         }
                     };
-                    let written = WrittenSupertypes::split(c, &classifier_header, |supertype| {
-                        declared_supertype_name(
-                            c,
-                            &supertype.name,
-                            &header_class_names,
-                            &lexical_inheritors,
-                        )
-                        .is_some_and(|internal| {
-                            user_base_classes.contains(&internal)
-                                || libraries
-                                    .classifier(internal)
-                                    .is_some_and(|ty| !ty.is_interface() && !ty.is_object())
-                        })
-                    });
                     let mut interfaces: Vec<String> = written
                         .interfaces
                         .iter()
@@ -4029,10 +4029,10 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
     // than after resolution for the same reason `libraries` is — a table the checker reads
     // must be complete before the checker runs.
 
-    // Retain source aliases as per-file name-resolution edges. A copied `ClassSig` under a simple
-    // alias key would violate the class table's internal-name invariant and make hierarchy walks,
-    // module providers, and direct lookups disagree about the same table.
+    // Per-file alias edges. The walk above leaves the diagnostic sink on the last file, so each
+    // alias's right-hand side is reported against the file that declares it.
     for file_index in 0..source_packages.len() {
+        diags.set_file(file_index as u32);
         for (alias, _, _) in &file_type_aliases[file_index] {
             if let Some(internal) = file_class_names[file_index]
                 .get_class(alias)
