@@ -52,6 +52,7 @@ impl super::Classpath {
         // Deliberately per instance: a LibraryType embeds facts from the whole classpath
         // composition, so no entry-keyed process-global layer can serve it safely.
         let hit = self
+            .records
             .resolved_types
             .borrow_mut()
             .get_mut(&view)
@@ -70,7 +71,8 @@ impl super::Classpath {
         if !self.catalog_complete() {
             return;
         }
-        self.resolved_types
+        self.records
+            .resolved_types
             .borrow_mut()
             .entry(view)
             .or_insert_with(|| crate::lru::LruCache::new(RESOLVED_TYPES_CAP))
@@ -89,6 +91,7 @@ impl super::Classpath {
             return None;
         }
         let hit = self
+            .records
             .symbols_memo
             .borrow_mut()
             .get_mut(&(view, namespace))
@@ -108,7 +111,8 @@ impl super::Classpath {
     ) -> std::rc::Rc<crate::libraries::ResolvedSymbols> {
         let symbols = std::rc::Rc::new(symbols);
         if self.catalog_complete() {
-            self.symbols_memo
+            self.records
+                .symbols_memo
                 .borrow_mut()
                 .entry((view, namespace))
                 .or_insert_with(|| crate::lru::LruCache::new(SYMBOLS_CAP))

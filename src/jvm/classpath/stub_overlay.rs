@@ -98,14 +98,14 @@ impl Classpath {
         }
         self.forget_external_identities(&classifiers.iter().copied().collect());
         {
-            let mut resolved = self.resolved_types.borrow_mut();
+            let mut resolved = self.records.resolved_types.borrow_mut();
             for types in resolved.values_mut() {
                 for classifier in &classifiers {
                     types.remove(classifier);
                 }
             }
         }
-        let mut symbols = self.symbols_memo.borrow_mut();
+        let mut symbols = self.records.symbols_memo.borrow_mut();
         let mut packages = crate::fx_hash::HashSet::default();
         let mut classifier_namespaces = crate::fx_hash::HashSet::default();
         for classifier in classifiers {

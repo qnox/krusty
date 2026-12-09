@@ -35,6 +35,7 @@ mod jar_package_census;
 mod jimage_catalog;
 mod jimage_locations;
 mod jimage_modules;
+mod library_records;
 pub(crate) mod module_descriptor;
 use builtin_signatures::{
     builtin_bounds, builtin_declared_return, builtin_descriptor, builtin_erased, builtin_ty,
@@ -62,7 +63,6 @@ pub use crate::libraries::{ExternalCallableKind, ExternalCallableRealization};
 pub use call_metadata::MetadataCallFacts;
 
 use self::ct_sym_index::cached_ct_sym_index;
-use self::external_identities::{ExternalCallableKey, ExternalPropertyKey};
 use self::jimage_catalog::{cached_jimage_index, JimageIndex};
 use self::metadata_alignment::{aligned_meta_callable, aligned_meta_index};
 use self::metadata_indexes::{
@@ -360,7 +360,6 @@ pub(in crate::jvm) mod versioned_records;
 
 pub(super) use inline_plan_cache::InlinePlanCacheInput;
 use inline_plan_cache::{global_plan_cache, PlanCache, PlanMemo};
-use versioned_records::{ClassView, ResolvedTypeCache, SymbolsMemo};
 
 /// Hit/miss counter for one cache, aggregated across every `Classpath` and worker thread (per-instance
 /// caches are short-lived, so only a process-global tally shows whole-run efficiency).
@@ -1361,13 +1360,6 @@ pub struct Classpath {
     /// Each class's method annotation table, read once per class for this classpath; see
     /// [`declaration_annotations`].
     method_annotation_tables: declaration_annotations::MethodAnnotationTables,
-    /// Cache of resolved `LibraryType`s by global internal-name id. Kept on the reused-per-thread
-    /// `Classpath` (NOT the per-compile `JvmLibraries`) so repeated classifier metadata reads — which
-    /// asks for the same stdlib types across thousands of snippets — warms across compiles instead of
-    /// rebuilding each `LibraryType` (descriptor parses + `@Metadata` decodes) from cold every file.
-    /// One LRU per compilation API version: a record withholds `@SinceKotlin` members newer than
-    /// the API version it was built for, so one compile's view never serves another's.
-    resolved_types: RefCell<HashMap<ClassView, ResolvedTypeCache>>,
     /// Parsed `.kotlin_builtins` fragments by package name.
     builtins: RefCell<HashMap<TypeName, SelectedBuiltinsFile>>,
     /// Complete-catalog validation succeeded once. Failures stay unset and are retried.
@@ -1391,18 +1383,9 @@ pub struct Classpath {
     /// Public multifile facades of one package. The list is fixed for this classpath snapshot, and
     /// every name lookup in the package used to rebuild it.
     package_facades_memo: RefCell<HashMap<TypeName, Vec<TypeName>>>,
-    /// The classpath `SymbolSource` result memo. Namespace identity is the first key so a package and a
-    /// same-named classifier cannot collide; the nested LRU accepts `&str` leaves without allocating on
-    /// cache hits. The API version is part of that first key for the same reason as
-    /// [`Self::resolved_types`].
-    symbols_memo: RefCell<HashMap<(ClassView, SymbolNamespace), SymbolsMemo>>,
-    /// JVM realizations behind checked identities, shared by the symbol provider and backend.
-    external_callables: RefCell<Vec<ExternalCallableRealization>>,
-    external_callable_ids: RefCell<HashMap<ExternalCallableKey, crate::fir::ExternalCallableId>>,
-    declared_java_member_names: RefCell<external_identities::DeclaredJavaMemberNames>,
-    /// Physical property realizations keyed by the semantic identity published to common FIR.
-    external_properties: RefCell<Vec<ExternalPropertyRealization>>,
-    external_property_ids: RefCell<HashMap<ExternalPropertyKey, crate::fir::ExternalPropertyId>>,
+    /// The normalized library records built over this classpath composition: resolved types,
+    /// symbol memos and the external declaration identities FIR carries.
+    records: std::rc::Rc<library_records::LibraryRecords>,
     /// Process-unique identity for this `Classpath`, assigned at construction. Caches keyed by a
     /// `Classpath` (e.g. the per-classpath library seed) MUST key on this — NOT on the `Rc<Classpath>`
     /// pointer address, which a freed-then-reallocated `Classpath` can reuse, yielding a false cache hit
@@ -1610,7 +1593,6 @@ impl Classpath {
             meta_fns: RefCell::new(crate::lru::LruCache::new(META_CAP)),
             meta_overloads: RefCell::new(crate::lru::LruCache::new(META_CAP)),
             method_annotation_tables: RefCell::new(crate::lru::LruCache::new(META_CAP)),
-            resolved_types: RefCell::new(HashMap::default()),
             builtins: RefCell::new(HashMap::default()),
             builtins_validated: Cell::new(false),
             builtin_members: RefCell::new(crate::lru::LruCache::new(META_CAP)),
@@ -1618,12 +1600,7 @@ impl Classpath {
             ext_candidates: global_ext_candidates(&cache_key),
             facade_statics_memo: RefCell::new(crate::lru::LruCache::new(META_CAP)),
             package_facades_memo: RefCell::new(HashMap::default()),
-            symbols_memo: RefCell::new(HashMap::default()),
-            external_callables: RefCell::new(Vec::new()),
-            external_callable_ids: RefCell::new(HashMap::default()),
-            declared_java_member_names: RefCell::new(HashMap::default()),
-            external_properties: RefCell::new(Vec::new()),
-            external_property_ids: RefCell::new(HashMap::default()),
+            records: Default::default(),
             id,
             stub_overlay: RefCell::new(HashMap::default()),
         }
