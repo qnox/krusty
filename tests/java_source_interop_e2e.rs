@@ -456,6 +456,7 @@ fun readShadowed(): Int = Shadowed.RUNTIME
 fun readInherited(): Int = Inherited.RUNTIME
 fun readEnclosing(): Int = Shadowed.Nested.RUNTIME
 fun readImported(): Int = Imported.RUNTIME
+fun readWildcardImported(): Int = WildcardImported.RUNTIME
 "#,
         ),
         (
@@ -512,6 +513,17 @@ public class Inherited extends Shadowed {
 import static p.Shadowed.Custom;
 
 public class Imported {
+    public static final int RUNTIME = Custom.MID;
+}
+"#,
+        ),
+        (
+            "p/WildcardImported.java",
+            r#"package p;
+
+import static p.Shadowed.*;
+
+public class WildcardImported {
     public static final int RUNTIME = Custom.MID;
 }
 "#,
