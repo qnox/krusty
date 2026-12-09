@@ -160,6 +160,40 @@ fn version_wrappers_match_kotlinc() {
 }
 
 #[test]
+fn a_short_inline_version_wrapper_copies_the_checked_body() {
+    let source = r#"@file:OptIn(ExperimentalVersionOverloading::class)
+
+private fun identity(x: Int): Int = x
+internal inline fun versioned(@IntroducedAt("1") x: Int = 0): Int = identity(x)
+
+fun box(): String {
+    if (versioned() != 0) return "fail"
+    return "OK"
+}
+
+fun splitComparison(amount: Int): Int {
+    if (amount !=
+        versioned()) return 1
+    return 0
+}
+"#;
+    assert_classes_identical_on_2_5("InlineVersionWrapper", source, &["InlineVersionWrapperKt"]);
+}
+
+#[test]
+fn short_inline_wrapper_markers_use_their_own_jvm_names() {
+    let source = r#"@file:OptIn(ExperimentalVersionOverloading::class)
+@file:Suppress("NOTHING_TO_INLINE")
+
+@JvmName("renamed")
+inline fun originalName(@IntroducedAt("1") x: Int = 7): Int = x
+
+inline fun uintReturn(@IntroducedAt("1") x: UInt = 71u): UInt = x
+"#;
+    assert_classes_identical_on_2_5("MarkerNames", source, &["MarkerNamesKt"]);
+}
+
+#[test]
 fn versioned_primary_constructors_match_kotlinc() {
     let source = r#"@file:OptIn(ExperimentalVersionOverloading::class)
 package p
@@ -544,38 +578,4 @@ fun descending(@IntroducedAt("2") a: Int = 0, @IntroducedAt("1") b: Int = 1) = a
         assert_eq!(lines.next(), Some(line));
         assert_eq!(lines.next(), Some(expected.as_str()));
     }
-}
-
-#[test]
-fn a_short_inline_version_wrapper_copies_the_checked_body() {
-    let source = r#"@file:OptIn(ExperimentalVersionOverloading::class)
-
-private fun identity(x: Int): Int = x
-internal inline fun versioned(@IntroducedAt("1") x: Int = 0): Int = identity(x)
-
-fun box(): String {
-    if (versioned() != 0) return "fail"
-    return "OK"
-}
-
-fun splitComparison(amount: Int): Int {
-    if (amount !=
-        versioned()) return 1
-    return 0
-}
-"#;
-    assert_classes_identical_on_2_5("InlineVersionWrapper", source, &["InlineVersionWrapperKt"]);
-}
-
-#[test]
-fn short_inline_wrapper_markers_use_their_own_jvm_names() {
-    let source = r#"@file:OptIn(ExperimentalVersionOverloading::class)
-@file:Suppress("NOTHING_TO_INLINE")
-
-@JvmName("renamed")
-inline fun originalName(@IntroducedAt("1") x: Int = 7): Int = x
-
-inline fun uintReturn(@IntroducedAt("1") x: UInt = 71u): UInt = x
-"#;
-    assert_classes_identical_on_2_5("MarkerNames", source, &["MarkerNamesKt"]);
 }
