@@ -33,6 +33,8 @@ use scope::DeclinedFlowNarrowing;
 use scope::{ContextReceiver, ContextReceiverKind, FlowExclusion, NarrowPath, Ns, ScopeKind};
 mod callable_signature;
 mod class_capture_discovery;
+mod file_check;
+use file_check::{CheckerDeclarationIndex, IndexedFileCheck};
 mod class_names;
 mod common_supertype;
 use class_capture_discovery::*;
@@ -23063,6 +23065,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         file_index,
         source_files,
         resolved_index,
+        finalized_declaration_facts: resolved_index,
         active_declarations,
         diags,
         selected_body_declarations: None,
@@ -23710,23 +23713,6 @@ enum CaptureDiscovery<'a> {
     AtConstruction,
 }
 
-struct IndexedFileCheck<'a, S: CheckerSymbolEnvironment + ?Sized> {
-    file: &'a File,
-    file_index: u32,
-    source_files: Option<&'a [File]>,
-    syms: &'a mut S,
-    resolved_index: Option<&'a crate::fir::ResolvedModuleIndex>,
-    diags: &'a mut DiagSink,
-    captures: CaptureDiscovery<'a>,
-    selected_declarations: Option<&'a crate::fx_hash::HashSet<Span>>,
-    selected_body_declarations: Option<&'a crate::fx_hash::HashSet<Span>>,
-    active_declarations: Option<&'a crate::fir::ActiveSourceDeclarations>,
-    selected_stable_roots: Option<&'a crate::fx_hash::HashSet<crate::fir::DeclarationId>>,
-    selected_stable_bodies: Option<&'a crate::fx_hash::HashSet<crate::fir::DeclarationId>>,
-    fragment: SourceFragmentMode,
-    streamed_cache: Option<&'a crate::fir::StreamedModuleProjectionCache>,
-}
-
 fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
     check: IndexedFileCheck<'_, S>,
 ) -> TypeInfo {
@@ -23735,7 +23721,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         file_index,
         source_files,
         syms,
-        resolved_index,
+        declarations,
         diags,
         captures,
         selected_declarations,
@@ -23746,6 +23732,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         fragment,
         streamed_cache,
     } = check;
+    let resolved_index = declarations.lookup_index();
     let capture_discovery = matches!(captures, CaptureDiscovery::Scratch);
     let anonymous_lexical_scope = anonymous_lexical_class_scope(file);
     let mut c = make_checker_with_index(
@@ -23778,6 +23765,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         CaptureDiscovery::Scratch => {}
     }
     c.fragment = fragment;
+    c.finalized_declaration_facts = declarations.finalized_facts();
     if fragment.publishes_annotation_metadata() {
         let symbols = syms
             .pass_one_symbols()
@@ -24586,7 +24574,7 @@ pub(crate) fn check_preinferred_inline_declarations_at_with_index(
             file_index: unit.file_index,
             source_files: None,
             syms,
-            resolved_index: Some(resolved_index),
+            declarations: CheckerDeclarationIndex::Streamed(resolved_index),
             diags,
             captures: CaptureDiscovery::Published,
             selected_declarations: Some(selection.declarations),
@@ -24615,7 +24603,7 @@ pub(crate) fn check_selected_declarations_in_pass_two(
             file_index: unit.file_index,
             source_files: None,
             syms: symbols,
-            resolved_index: Some(index),
+            declarations: CheckerDeclarationIndex::Streamed(index),
             diags,
             captures: CaptureDiscovery::AtConstruction,
             selected_declarations: Some(selection.declarations),
@@ -24646,7 +24634,7 @@ pub(crate) fn check_signature_default_declarations_at_with_index(
             file_index: unit.file_index,
             source_files: None,
             syms,
-            resolved_index: Some(index),
+            declarations: CheckerDeclarationIndex::Streamed(index),
             diags,
             captures: CaptureDiscovery::AtConstruction,
             selected_declarations: None,
@@ -24928,6 +24916,8 @@ struct Checker<'a> {
     /// Finalized stable declarations available to the authoritative Pass-2 checker. Legacy and
     /// inference-only checker callers leave this absent; checked FIR production always supplies it.
     resolved_index: Option<&'a crate::fir::ResolvedModuleIndex>,
+    /// The finalized declarations that provide facts for this check.
+    finalized_declaration_facts: Option<&'a crate::fir::ResolvedModuleIndex>,
     /// Parser-native bindings for the current Pass-2 unit. Production declaration selection uses
     /// these identities and never joins the fresh AST back to Pass-1 source ranges.
     active_declarations: Option<&'a crate::fir::ActiveSourceDeclarations>,

@@ -63,7 +63,7 @@ pub(crate) fn publish_checked_declaration_annotations(
             file_index: file_index as u32,
             source_files: Some(files),
             syms: table,
-            resolved_index: None,
+            declarations: CheckerDeclarationIndex::AnnotationPublication(index),
             diags,
             captures: CaptureDiscovery::Published,
             selected_declarations: Some(&selected),
