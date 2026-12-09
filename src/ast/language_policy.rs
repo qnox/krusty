@@ -177,6 +177,8 @@ pub struct FileLanguagePolicy {
     /// The separate `CompanionBlocks` feature checks properties of a companion block as static.
     /// The earlier combined feature checks them as members of the surrounding classifier.
     pub companion_blocks_use_static_members: bool,
+    /// Whether a collection literal can resolve `of` in its classifier's associated scope.
+    pub companion_blocks: bool,
     /// `+CompanionExtensions` (or the combined `+CompanionBlocksAndExtensions`): a written
     /// `companion fun/val C.name` is named through `C`. A file that turned the feature off cannot
     /// name one, whichever file or dependency declared it.
