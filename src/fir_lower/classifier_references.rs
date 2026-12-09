@@ -194,9 +194,10 @@ impl BodyLowering<'_> {
                         FirAdaptedReferenceArgument::Value(source)
                             if reference.params.get(*source as usize).is_some() =>
                         {
-                            IrCallableReference::apply_adapter_target_type(
+                            IrCallableReference::apply_vararg_adapter_target_type(
                                 &mut adapter_input_types[*source as usize],
                                 parameters[parameter as usize].get(),
+                                vararg_parameter == Some(parameter),
                             );
                             let value = self.ir.add_expr(IrExpr::GetValue(own_start + *source));
                             super::checked_arguments::reference_argument(
@@ -263,9 +264,10 @@ impl BodyLowering<'_> {
                 .map(|(parameter, ty)| {
                     let source = u32::try_from(parameter + identity_source_start)
                         .expect("too many constructor-reference parameters");
-                    IrCallableReference::apply_adapter_target_type(
+                    IrCallableReference::apply_vararg_adapter_target_type(
                         &mut adapter_input_types[source as usize],
                         ty.get(),
+                        vararg_parameter == Some(parameter as u32),
                     );
                     let value = self.ir.add_expr(IrExpr::GetValue(own_start + source));
                     super::checked_arguments::reference_argument(
