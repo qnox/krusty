@@ -197,17 +197,17 @@ impl<'a> StreamedModuleSymbols<'a> {
             .checked_parents
             .as_ref()?;
         let shape = self.stable_classifier(owner)?;
-        let bindings = crate::symbol_resolver::classifier_bindings(&shape, receiver);
-        Some(
-            parents
-                .explicit_superclass
-                .into_iter()
-                .chain(parents.supertypes.iter().copied().flatten())
-                .map(|parent| {
-                    crate::symbol_resolver::ty_subst_keep_unbound(parent.get(), &bindings)
-                })
-                .collect(),
-        )
+        let templates = parents
+            .explicit_superclass
+            .into_iter()
+            .chain(parents.supertypes.iter().copied().flatten())
+            .map(|parent| parent.get())
+            .collect::<Vec<_>>();
+        Some(crate::assignable::applied_supertype_templates(
+            &shape.type_parameters,
+            &templates,
+            receiver,
+        ))
     }
 
     /// The `actual typealias` of the `expect` classifier `internal`, whichever source sees the
