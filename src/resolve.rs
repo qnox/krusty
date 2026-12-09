@@ -36915,12 +36915,26 @@ impl<'a> Checker<'a> {
                 }
             }
         }
-        // Function types are assignable by arity — both lower to the same `FunctionN`; parameter and
-        // return variance is handled by erasure/boxing at the JVM level (the call still recovers the
-        // declared return type from `expected`).
+        // Function types of one arity are related by their parameters (contravariant) and result
+        // (covariant): `(Int) -> Int?` is not a `(String) -> String?`. A type that still names an
+        // unsolved variable, a type parameter, or an error is decided where it is solved.
         if let (TyKind::Fun(e), TyKind::Fun(a)) = (expected.kind(), actual.kind()) {
             if e.params.len() == a.params.len() {
-                if self.function_value_needs_conversion(ctx, e, a) {
+                let settled = |ty: Ty| {
+                    !ty.mentions_ty_param()
+                        && !ty.mentions_type_variable()
+                        && !ty.mentions_pending()
+                        && !ty.mentions_error()
+                };
+                let mismatched = settled(expected)
+                    && settled(actual)
+                    && !crate::assignable::is_assignable(
+                        &crate::assignable::TyCtx::new(),
+                        self,
+                        actual,
+                        expected,
+                    );
+                if mismatched || self.function_value_needs_conversion(ctx, e, a) {
                     self.report_assignability_error(declared_expected, declared_actual, span, ctx);
                 }
                 return;
