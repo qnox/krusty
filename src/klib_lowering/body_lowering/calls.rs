@@ -218,6 +218,9 @@ impl BodyLowering<'_> {
                 context_count: 0,
                 class_type_parameters: &primitive.class_type_parameters,
                 parameter_defaults: &[],
+                // An array factory's one parameter is its vararg.
+                vararg: (primitive.operation == CommonPrimitive::ArrayLiteral || reference_literal)
+                    .then_some(0),
                 declaration: None,
             },
         )?;
@@ -969,6 +972,7 @@ impl BodyLowering<'_> {
                 context_count: linked.context_count,
                 class_type_parameters: &linked.class_type_parameters,
                 parameter_defaults: &linked.parameter_defaults,
+                vararg: None,
                 declaration: Some((&declared_parameters, &declared_formals)),
             },
         )?;
@@ -1151,6 +1155,7 @@ impl BodyLowering<'_> {
                 context_count: local.context_count,
                 class_type_parameters: &[],
                 parameter_defaults: &[],
+                vararg: None,
                 declaration: None,
             },
         )?;
@@ -1219,6 +1224,7 @@ impl BodyLowering<'_> {
                 context_count: 0,
                 class_type_parameters: &[],
                 parameter_defaults: &[],
+                vararg: None,
                 declaration: None,
             },
         )?;
@@ -1293,6 +1299,7 @@ impl BodyLowering<'_> {
                 context_count: 0,
                 class_type_parameters: &[],
                 parameter_defaults: &[],
+                vararg: None,
                 declaration: None,
             },
         )?;
@@ -1345,6 +1352,7 @@ impl BodyLowering<'_> {
                 context_count: 0,
                 class_type_parameters: &[],
                 parameter_defaults: &[],
+                vararg: None,
                 declaration: None,
             },
         )?;
@@ -1494,6 +1502,7 @@ impl BodyLowering<'_> {
                 class_type_parameters: &linked.class_type_parameters,
                 // An accessor declares no default a call may leave to.
                 parameter_defaults: &[],
+                vararg: None,
                 declaration: None,
             },
         )?;
@@ -1651,6 +1660,16 @@ impl BodyLowering<'_> {
                 // A serialized call leaves out exactly the arguments the callee's defaults supply.
                 None if callee.parameter_defaults.get(index).copied() == Some(true) => {
                     omitted.push(u32::try_from(index).expect("a parameter list fits u32"));
+                }
+                // A vararg left out without a default is an empty pack, as checked FIR lowers a
+                // source call that passes no element.
+                None if callee.vararg == Some(index) => {
+                    args.push(self.ir.add_expr(IrExpr::Vararg {
+                        array_type: parameter,
+                        elements: Vec::new(),
+                        spreads: Vec::new(),
+                        spreads_read_when_filled: Default::default(),
+                    }));
                 }
                 None => {
                     return unsupported("a call that leaves a parameter to its default");
@@ -2093,6 +2112,9 @@ struct CalleeShape<'a> {
     class_type_parameters: &'a [String],
     /// Whether each parameter declares a default a call may leave it to.
     parameter_defaults: &'a [bool],
+    /// The callee's vararg parameter, when the shape names it: a call that leaves it out without
+    /// a default passes an empty pack.
+    vararg: Option<usize>,
     /// The callee's parameters and type parameters as declared, before the call binds them.
     declaration: Option<(&'a [Ty], &'a [crate::types::TyParamName])>,
 }

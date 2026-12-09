@@ -1084,6 +1084,17 @@ fn native_official_dependency_override_call_takes_the_inherited_default() {
     );
 }
 
+/// A library body calls an array factory with no elements: the omitted vararg is an empty pack.
+#[test]
+fn native_official_dependency_array_factory_with_no_elements_is_empty() {
+    run_native_against_official_producer(
+        include_str!(
+            "box_regressions/multimodule/DependencyBodyCallsArrayFactoryWithNoElements.kt"
+        ),
+        "DependencyBodyCallsArrayFactoryWithNoElements",
+    );
+}
+
 /// Run the shared two-module program's consumer against the library the pinned kotlinc-native
 /// produces, after kotlinc has established the program's result.
 fn run_native_against_official_producer(source: &str, stem: &str) {
