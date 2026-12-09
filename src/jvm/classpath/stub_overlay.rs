@@ -105,9 +105,6 @@ impl Classpath {
                 }
             }
         }
-        self.declared_classifiers_memo.borrow_mut().clear();
-        let mut symbols = self.symbols_memo.borrow_mut();
-        let mut facets = self.classifier_facets_memo.borrow_mut();
         let mut packages = crate::fx_hash::HashSet::default();
         let mut classifier_namespaces = crate::fx_hash::HashSet::default();
         for classifier in classifiers {
@@ -123,8 +120,7 @@ impl Classpath {
             SymbolNamespace::Package(package) => !packages.contains(package),
             SymbolNamespace::Classifier(classifier) => !classifier_namespaces.contains(classifier),
         };
-        symbols.retain(|(_, namespace), _| unaffected(namespace));
-        facets.retain(|(_, namespace), _| unaffected(namespace));
+        self.symbol_memos.borrow_mut().forget_namespaces(unaffected);
     }
 
     /// Remove all in-memory classes.

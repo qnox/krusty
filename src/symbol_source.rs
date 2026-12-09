@@ -156,9 +156,7 @@ pub trait SymbolSource {
     fn declared_classifier(&self, internal: TypeName) -> Option<std::sync::Arc<LibraryType>> {
         let (namespace, name) = SymbolNamespace::classifier_key(internal);
         let facet = self.classifier_symbols(namespace, name);
-        (facet.classifier_name == Some(internal))
-            .then(|| facet.classifier.clone())
-            .flatten()
+        facet.declared_at(internal)
     }
 
     /// The classifier half of [`Self::symbols`] for one `(namespace, name)` key. A query that reads
@@ -753,9 +751,7 @@ impl SymbolSource for CachedCompositeSource<'_> {
         }
         let (namespace, name) = SymbolNamespace::classifier_key(internal);
         let facet = self.classifier_symbols(namespace, name);
-        let declared = (facet.classifier_name == Some(internal))
-            .then(|| facet.classifier.clone())
-            .flatten();
+        let declared = facet.declared_at(internal);
         self.cache
             .declared
             .borrow_mut()

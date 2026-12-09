@@ -126,6 +126,16 @@ pub struct ClassifierFacet {
     pub builtin_classifier: bool,
 }
 
+impl ClassifierFacet {
+    /// The classifier this key declares at `internal`. A typealias occupies its source key but
+    /// names its expanded classifier, so a different `classifier_name` declares nothing here.
+    pub fn declared_at(&self, internal: TypeName) -> Option<std::sync::Arc<LibraryType>> {
+        (self.classifier_name == Some(internal))
+            .then(|| self.classifier.clone())
+            .flatten()
+    }
+}
+
 impl ResolvedSymbols {
     /// The classifier half of this record.
     pub fn classifier_facet(&self) -> ClassifierFacet {

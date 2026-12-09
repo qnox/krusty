@@ -84,9 +84,7 @@ impl SymbolSource for JvmLibraries {
         }
         let (namespace, name) = SymbolNamespace::classifier_key(internal);
         let facet = self.classifier_symbols(namespace, name);
-        let declared = (facet.classifier_name == Some(internal))
-            .then(|| facet.classifier.clone())
-            .flatten();
+        let declared = facet.declared_at(internal);
         self.cp
             .memoize_declared_classifier(self.class_view(), internal, declared.clone());
         declared
