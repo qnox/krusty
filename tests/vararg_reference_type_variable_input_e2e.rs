@@ -62,28 +62,36 @@ fn expected(element: bool, nullable: bool) -> String {
 
 #[test]
 fn constructor_and_classpath_references_keep_the_selected_whole_vararg_array() {
-    let library = common::kotlinc_lib_out(&[(
-        "Library.kt",
-        "package fixtures
-fun libraryCount(vararg values: Any?): Int = values.size",
-    )])
-    .expect("compile the classpath fixture");
-    let source = r#"import fixtures.libraryCount
-fun <T, R> applyIt(value: T, f: (T) -> R): R = f(value)
-class Counter(vararg values: Any?) { val size = values.size }
-fun box(): String {
-    val array = arrayOf("a", "b")
-    val external = applyIt(array, ::libraryCount)
-    val constructor = applyIt(array, ::Counter)
-    return if (external == 2 && constructor.size == 2) "OK" else "FAIL"
-}
-"#;
+    use krusty::conformance::{prepare_test_source, split_modules, TestTarget};
+
+    // PLATFORM-SPECIFIC: compare the JVM callable-reference carrier names and descriptors.
+    let modules = split_modules(include_str!(
+        "box_regressions/multimodule/wholeVarargTargets.kt"
+    ))
+    .expect("parse the shared box fixture");
+    let [library, main] = modules.as_slice() else {
+        panic!("one library and one executable module");
+    };
+    let body = |module: &krusty::conformance::ModuleBlock, file: &str| {
+        let [(_, source)] = module.files.as_slice() else {
+            panic!("one Kotlin file in {}", module.name);
+        };
+        let header = format!("// FILE: {file}\n");
+        let (_, source) = source
+            .split_once(&header)
+            .expect("find the named fixture file");
+        prepare_test_source(source, TestTarget::Jvm)
+    };
+    let library_source = body(library, "Library.kt");
+    let source = body(main, "WholeVarargTargets.kt");
+    let library = common::kotlinc_lib_out(&[("Library.kt", &library_source)])
+        .expect("compile the classpath fixture");
     for name in [
         "WholeVarargTargetsKt$box$external$1",
         "WholeVarargTargetsKt$box$constructor$1",
     ] {
         let classes = common::ModuleClassPair::compile_with_classpath(
-            &[("WholeVarargTargets.kt", source)],
+            &[("WholeVarargTargets.kt", &source)],
             std::slice::from_ref(&library),
             name,
         );
@@ -148,17 +156,8 @@ fn assert_reference_binding(program: &str, nullable: bool) {
 
 #[test]
 fn the_whole_vararg_reference_invokes_with_its_selected_declaration_array() {
-    let source = r#"fun <T> applyIt(t: T, f: (T) -> Int): Int = f(t)
-fun count(vararg values: Any?): Int = values.size
-fun <E> countGeneric(vararg values: E): Int = values.size
-
-fun box(): String {
-    val array = arrayOf("a", "b")
-    val concrete = applyIt(array, ::count)
-    val generic = applyIt(array, ::countGeneric)
-    return if (concrete == 2 && generic in 1..2) "OK" else "FAIL"
-}
-"#;
+    // PLATFORM-SPECIFIC: compare the generated JVM wrapper bytecode for the shared program.
+    let source = include_str!("box_regressions/wholeVarargReference.kt");
     for name in [
         "WholeVarargReferenceKt$box$concrete$1",
         "WholeVarargReferenceKt$box$generic$1",
