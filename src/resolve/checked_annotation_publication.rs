@@ -65,6 +65,7 @@ pub(crate) fn publish_checked_declaration_annotations(
             source_files: Some(files),
             syms: table,
             resolved_index: None,
+            annotation_declaration_facts: Some(index),
             diags,
             captures: CaptureDiscovery::Published,
             selected_declarations: Some(&selected),

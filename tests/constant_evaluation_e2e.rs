@@ -828,9 +828,12 @@ fun box(): String {
 fn numeric_steps_preserve_non_constant_annotation_receiver_diagnostics() {
     let source = r#"
 val runtime = 3
+var changing = 3
 annotation class StepAnn(val value: Int)
+@StepAnn(runtime) class Plain
 @StepAnn(runtime.inc()) class Direct
 @StepAnn(runtime.inc().dec()) class Nested
+@StepAnn(changing) class Mutable
 "#;
     let flags = [
         "-Xrender-internal-diagnostic-names",
@@ -842,11 +845,20 @@ annotation class StepAnn(val value: Int)
         &[common::stdlib_jar()],
         &flags,
     );
-    let expected = [4, 5].map(|line| common::CompilerError {
+    let non_const = "[NON_CONST_VAL_USED_IN_CONSTANT_EXPRESSION] Only 'const val' can be used in constant expressions.";
+    let not_constant =
+        "[ANNOTATION_ARGUMENT_MUST_BE_CONST] Annotation argument must be a compile-time constant.";
+    let expected = [
+        (5, non_const),
+        (6, non_const),
+        (7, non_const),
+        (8, not_constant),
+    ]
+    .map(|(line, message)| common::CompilerError {
         file: "NumericStepAnnotationReceivers.kt".to_owned(),
         line,
         column: 10,
-        message: "[NON_CONST_VAL_USED_IN_CONSTANT_EXPRESSION] Only 'const val' can be used in constant expressions.".to_owned(),
+        message: message.to_owned(),
     });
     let actual = format!("{}{}", diagnostics.krusty_stderr, diagnostics.krusty_stdout);
     assert_eq!(
