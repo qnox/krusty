@@ -14,7 +14,7 @@ use krusty::types::{Ty, TypeName};
 
 /// The value class and the carrier it unboxes to, when `result` crosses as that carrier. A nullable
 /// value class whose carrier cannot hold `null` crosses as its own box, which needs neither.
-pub(super) fn unboxed_carrier(result: Option<IrValueClassSuspendResult>) -> Option<(TypeName, Ty)> {
+pub(crate) fn unboxed_carrier(result: Option<IrValueClassSuspendResult>) -> Option<(TypeName, Ty)> {
     match result? {
         IrValueClassSuspendResult::Carrier {
             classifier,

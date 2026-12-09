@@ -2615,11 +2615,18 @@ impl Body<'_> {
                 .ctor_args
                 .get(parameter as usize)
                 .ok_or_else(|| format!("a pre-super store from an unknown parameter (`{name}`)"))?;
-            let stored = declaration
+            declaration
                 .fields
                 .get(field as usize)
                 .ok_or_else(|| format!("a pre-super store to an unknown field (`{name}`)"))?;
-            if argument.field_index != Some(field) || carrier(argument.ty)? != carrier(stored.ty)? {
+            if argument.field_index != Some(field)
+                || !self.constructor_parameter_fits_field(
+                    class,
+                    parameter as usize,
+                    argument.ty,
+                    field,
+                )?
+            {
                 return Err(format!(
                     "a pre-super constructor parameter stored at another field (`{name}`)"
                 ));
@@ -2677,7 +2684,7 @@ impl Body<'_> {
                 {
                     continue;
                 }
-                if carrier(argument.ty)? != carrier(declaration.fields[field as usize].ty)? {
+                if !self.constructor_parameter_fits_field(class, index, argument.ty, field)? {
                     return Err(format!(
                         "a constructor parameter stored at another type (`{name}`)"
                     ));
@@ -2694,6 +2701,24 @@ impl Body<'_> {
             self.statement(init)?;
         }
         Ok(())
+    }
+
+    fn constructor_parameter_fits_field(
+        &mut self,
+        class: ClassId,
+        parameter: usize,
+        ty: Ty,
+        field: u32,
+    ) -> Result<bool, Unsupported> {
+        let incoming = super::super::classes::constructor_argument_carrier(
+            self.module,
+            self.ir,
+            class,
+            parameter,
+            ty,
+        )?;
+        let stored = super::super::classes::field_carrier(self.module, self.ir, class, field)?;
+        Ok(incoming == stored)
     }
 
     /// A delegation to a runtime exception class's constructor, which this module has no body

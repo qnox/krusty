@@ -1688,7 +1688,7 @@ pub(super) fn constructor_argument_carrier(
                 )
             })
         }
-        _ => carrier(declared)?.ok_or_else(|| "a `Unit` constructor parameter".to_string()),
+        _ => super::lower::parameter_carrier_of(declared),
     }
 }
 
