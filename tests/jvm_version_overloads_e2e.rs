@@ -185,6 +185,29 @@ fn version_wrappers_match_kotlinc() {
 }
 
 #[test]
+fn suspend_version_wrappers_preserve_the_tail_call_frame() {
+    let source = r#"@file:OptIn(ExperimentalVersionOverloading::class)
+package traces
+
+suspend fun versioned(value: Int, @IntroducedAt("1") suffix: String = "K"): String = "$value$suffix"
+
+class Holder {
+    suspend fun member(value: Long, @IntroducedAt("1") suffix: String = "K"): String = "$value$suffix"
+
+    @JvmOverloads
+    suspend fun ordinary(value: Int, suffix: String = "K"): String = "$value$suffix"
+}
+
+suspend fun String.extension(@IntroducedAt("1") suffix: Long = 2L): String = this + suffix
+"#;
+    common::assert_classes_identical_to_kotlinc(
+        "SuspendOverloadTraces",
+        source,
+        &["traces/SuspendOverloadTracesKt", "traces/Holder"],
+    );
+}
+
+#[test]
 fn versioned_primary_constructors_match_kotlinc() {
     let source = r#"@file:OptIn(ExperimentalVersionOverloading::class)
 package p
@@ -311,6 +334,66 @@ class ValueChild : ValueBase() {
             ("VersionedChildren.kt", children),
         ],
         &["p/PrimitiveChild", "p/InternalChild", "p/ValueChild"],
+    );
+}
+
+#[test]
+fn suspend_version_wrappers_keep_annotations_on_erased_bridges() {
+    let parents = r#"package p
+open class Base<T> {
+    open suspend fun render(value: T, suffix: String = "K"): String = error("wrong owner")
+}
+"#;
+    let children = r#"@file:OptIn(ExperimentalVersionOverloading::class)
+package p
+@JvmInline value class Count(val value: Int)
+class Child : Base<Count>() {
+    override suspend fun render(value: Count, @IntroducedAt("1") suffix: String): String = "${value.value}$suffix"
+}
+"#;
+    assert_source_set_classes_identical_on_2_5(
+        &[("GenericDefaults.kt", parents), ("Child.kt", children)],
+        &["p/Child"],
+    );
+}
+
+#[test]
+fn versioned_overrides_adapt_value_classes_to_inherited_generic_stubs() {
+    let parents = r#"package p
+open class Base<T> {
+    open fun roundTrip(value: T, suffix: String = "K"): T = value
+    open fun roundTripNullable(value: T?, suffix: String = "K"): T? = value
+}
+interface Token
+open class TokenBase<T : Token> {
+    open fun roundTrip(value: T, suffix: String = "K"): T = value
+}
+"#;
+    let children = r#"@file:OptIn(ExperimentalVersionOverloading::class)
+package p
+@JvmInline value class Count(val value: Int)
+@JvmInline value class Text(val value: String)
+@JvmInline value class WrappedToken(val value: Token) : Token
+class CountChild : Base<Count>() {
+    override fun roundTrip(value: Count, @IntroducedAt("1") suffix: String): Count = Count(value.value + suffix.length)
+}
+class TextChild : Base<Text>() {
+    override fun roundTrip(value: Text, @IntroducedAt("1") suffix: String): Text = Text(value.value + suffix)
+    override fun roundTripNullable(value: Text?, @IntroducedAt("1") suffix: String): Text? = value
+}
+class TokenChild : TokenBase<WrappedToken>() {
+    override fun roundTrip(value: WrappedToken, @IntroducedAt("1") suffix: String): WrappedToken = value
+}
+"#;
+    let classes = &["p/CountChild", "p/TextChild", "p/TokenChild"];
+    assert_source_set_classes_identical_on_2_5(
+        &[("GenericDefaults.kt", parents), ("Children.kt", children)],
+        classes,
+    );
+    assert_source_set_classes_with_dependency(
+        &[("Children.kt", children)],
+        Some(("GenericDefaults.kt", parents)),
+        classes,
     );
 }
 

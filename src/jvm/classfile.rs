@@ -1308,8 +1308,9 @@ impl ClassWriter {
         // Every method's tables are final now: the coroutine transformer runs over the suspend
         // functions it was asked for, the operand stack is saved around the other methods' inline
         // calls, then kotlinc's bytecode rewrites run over the rest.
-        let coroutines = self.transform_coroutines();
-        let failures = self.fix_inline_call_stacks();
+        let mut failures = Vec::new();
+        let coroutines = self.transform_coroutines(&mut failures);
+        failures.extend(self.fix_inline_call_stacks());
         let bytes = if failures.is_empty() {
             self.write()
         } else {
