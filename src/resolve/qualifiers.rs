@@ -66,7 +66,7 @@ pub(super) fn classifier_identity<S: SymbolSource + ?Sized>(
     namespace: SymbolNamespace,
     name: &str,
 ) -> Option<TypeName> {
-    source.symbols(namespace, name).classifier_name
+    source.classifier_symbols(namespace, name).classifier_name
 }
 
 pub(super) fn walk_qualifier<S: SymbolSource + ?Sized>(
@@ -102,7 +102,7 @@ fn walk_qualifier_with_binding_identity<S: SymbolSource + ?Sized>(
             }
             ResolvedQualifier::Package(package) => {
                 let namespace = SymbolNamespace::Package(package);
-                let record = source.symbols(namespace, segment);
+                let record = source.classifier_symbols(namespace, segment);
                 if let Some(classifier) = record.classifier_name {
                     declaration_identity = record.classifier_declaration.clone();
                     classifier_segment.get_or_insert(
@@ -121,7 +121,7 @@ fn walk_qualifier_with_binding_identity<S: SymbolSource + ?Sized>(
             }
             ResolvedQualifier::Classifier(owner) => {
                 let namespace = SymbolNamespace::Classifier(owner);
-                let record = source.symbols(namespace, segment);
+                let record = source.classifier_symbols(namespace, segment);
                 let Some(classifier) = record.classifier_name else {
                     return Err(QualifierError::UnresolvedSegment {
                         expression: *segment_expression,
@@ -275,7 +275,7 @@ pub(super) fn classifier_path_with_binding_identity<S: SymbolSource + ?Sized>(
         (ResolvedQualifier::Classifier(classifier), None)
     } else {
         let namespace = SymbolNamespace::Package(TypeName::ROOT);
-        let record = source.symbols(namespace, root_name);
+        let record = source.classifier_symbols(namespace, root_name);
         if let Some(classifier) = record.classifier_name {
             (
                 ResolvedQualifier::Classifier(classifier),

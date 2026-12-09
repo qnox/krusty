@@ -175,6 +175,7 @@ impl<'s> Linker<'_, 's> {
             local_body: None,
             static_initialization: None,
             constructor_instance: None,
+            abstract_slot: false,
         });
     }
 }

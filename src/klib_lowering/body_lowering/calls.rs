@@ -912,17 +912,26 @@ impl BodyLowering<'_> {
         if leaves_undeclared {
             if let Some(supplier) = self.linker.defaults_supplier(callee)? {
                 let supplied = self.linker.link(self.ir, &supplier)?;
-                // The override stays the selected callee, with its own result and parameters;
-                // the supplier only provides the default entry the omitted arguments go through.
-                if let (
-                    Callee::External {
-                        default_provider, ..
-                    },
-                    Callee::External { target, .. },
-                ) = (&mut linked.callee, &supplied.callee)
-                {
-                    *default_provider = Some(*target);
-                    linked.parameter_defaults = supplied.parameter_defaults;
+                // The override keeps its own parameters and result; the supplier only provides
+                // the default entry the omitted arguments go through.
+                match (&mut linked.callee, &supplied.callee) {
+                    (
+                        Callee::External {
+                            default_provider, ..
+                        },
+                        Callee::External { target, .. },
+                    ) => {
+                        *default_provider = Some(*target);
+                        linked.parameter_defaults = supplied.parameter_defaults;
+                    }
+                    // A supplier the unit declares is a member of a class it materializes. Its
+                    // entry fills the defaults and dispatches through its slot, which the
+                    // override implements, as kotlinc's `$default` entry of that declaration does.
+                    (Callee::Local(_), &Callee::Local(provider)) => {
+                        linked.callee = Callee::Local(provider);
+                        linked.parameter_defaults = supplied.parameter_defaults;
+                    }
+                    _ => {}
                 }
             }
         }

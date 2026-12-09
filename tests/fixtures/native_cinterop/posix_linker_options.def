@@ -1,0 +1,6 @@
+package = platform.posix
+headers = pthread.h
+
+compilerOpts = -D_ANSI_SOURCE -D_POSIX_C_SOURCE=199309 -D_BSD_SOURCE \
+               -D_XOPEN_SOURCE=700 -D__need_error_t
+linkerOpts = -lresolv -lm -lpthread -lutil -lcrypt -lrt

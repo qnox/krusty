@@ -9,6 +9,15 @@
 use super::*;
 use crate::libraries::LibConst;
 
+/// Read stability of a member property accessor, keyed by accessor owner, name and JVM descriptor.
+pub(super) type PropertyStabilityByAccessor =
+    crate::fx_hash::HashMap<(TypeName, String, String), PropertyStabilityByModule>;
+
+pub(super) struct PropertyStabilityByModule {
+    pub(super) within_module: crate::libraries::PropertyReadStability,
+    pub(super) across_modules: crate::libraries::PropertyReadStability,
+}
+
 impl JvmLibraries {
     /// Metadata declaration realized by one exact JVM field. The field name and descriptor are a
     /// single provider-boundary identity; source spelling alone is not enough because companion and
