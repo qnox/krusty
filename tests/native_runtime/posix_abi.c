@@ -7,7 +7,9 @@
 
 #include <fcntl.h>
 #include <signal.h>
+#include <linux/futex.h>
 #include <sys/syscall.h>
+#include <time.h>
 
 #include "krusty_posix.h"
 
@@ -46,6 +48,17 @@ SAME(KT_ENOMEM, ENOMEM);
 SAME(KT_EBUSY, EBUSY);
 SAME(KT_EINVAL, EINVAL);
 SAME(KT_ETIMEDOUT, ETIMEDOUT);
+SAME(KT_EDEADLK, EDEADLK);
+SAME(KT_EPERM, EPERM);
+
+SAME(KT_FUTEX_WAIT_BITSET, FUTEX_WAIT_BITSET);
+SAME(KT_FUTEX_PRIVATE_FLAG, FUTEX_PRIVATE_FLAG);
+SAME(KT_FUTEX_CLOCK_REALTIME, FUTEX_CLOCK_REALTIME);
+SAME(KT_CLOCK_REALTIME_ID, CLOCK_REALTIME);
+SAME(KT_CLOCK_MONOTONIC_ID, CLOCK_MONOTONIC);
+_Static_assert(sizeof(KTimespec) == sizeof(struct timespec), "timespec size");
+_Static_assert(sizeof(((KOsThread *)0)->error_text) >= sizeof("Unknown error -2147483648"),
+               "strerror buffer");
 
 SAME(KT_SC_CLK_TCK, _SC_CLK_TCK);
 SAME(KT_SC_OPEN_MAX, _SC_OPEN_MAX);

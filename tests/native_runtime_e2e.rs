@@ -976,6 +976,11 @@ fn posix_threads_keep_their_own_errno_and_share_mutexes() {
     run_driver_everywhere_building_only_on("posix_threads", SIGNAL_ACTIONS_NOT_EMULATED);
 }
 
+#[test]
+fn posix_sync_attributes_timed_waits_and_messages_answer_as_glibc_does() {
+    run_driver_everywhere_building_only_on("posix_sync", SIGNAL_ACTIONS_NOT_EMULATED);
+}
+
 /// The layer's hand-copied numbers, each checked by `_Static_assert` against the target's own glibc
 /// and kernel headers: building the driver for a target is the check.
 #[test]
