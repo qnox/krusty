@@ -109,7 +109,7 @@ pub(super) struct PackageInventory {
     /// `WasmPlatformAnalyzerServices` does.
     default_import_packages: &'static [&'static str],
     /// The exact-identity index of the finished inventory, built on the first dependency lookup.
-    dependency_identities: std::cell::OnceCell<DependencyIdentities>,
+    dependency_identities: std::sync::OnceLock<DependencyIdentities>,
 }
 
 /// Exact prepared-inline declarations selected by metadata, grouped by declaring module.
@@ -196,7 +196,7 @@ impl PackageInventory {
             intrinsics: KlibIntrinsicFacts::default(),
             private_externals: Vec::new(),
             default_import_packages: &[],
-            dependency_identities: std::cell::OnceCell::new(),
+            dependency_identities: std::sync::OnceLock::new(),
         };
         // A type alias's qualified identity omits its declaring archive. When an ordinary
         // dependency and an exact friend both publish the same identity, keep the friend-owned

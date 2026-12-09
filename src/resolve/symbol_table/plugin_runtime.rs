@@ -109,6 +109,7 @@ fn declared_overloads(
                 .clone(),
             FnKind::TopLevel,
         ),
+        RuntimeDeclaration::Constructor(owner) => return constructor_overloads(source, owner),
     };
     declared
         .functions()
@@ -148,6 +149,25 @@ fn declared_getters(source: &dyn SymbolSource, owner: TypeName, name: &str) -> V
             identity: property.getter.external_identity,
         })
         .collect()
+}
+
+/// A classifier's constructors, normalized by its provider.
+fn constructor_overloads(source: &dyn SymbolSource, owner: TypeName) -> Vec<Declared> {
+    source
+        .classifier(owner)
+        .map(|classifier| {
+            classifier
+                .constructors
+                .iter()
+                .map(|constructor| Declared {
+                    deprecated_hidden: constructor.deprecated_hidden(),
+                    params: constructor.params.clone(),
+                    ret: Ty::obj_name(owner),
+                    identity: constructor.external_identity,
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// The one overload with the requirement's exact signature.
@@ -295,5 +315,73 @@ mod tests {
             inventory.select(&runtime).unwrap_err(),
             "the runtime on the classpath declares no single `example.Runtime.run(Int): Unit`"
         );
+    }
+
+    #[test]
+    fn a_constructor_is_selected_by_its_exact_parameter_types() {
+        let owner = type_name("example/Descriptor");
+        let mut classifier = crate::libraries::LibraryType::declaration_header();
+        for (params, id) in [(vec![Ty::String], 3), (vec![Ty::String, Ty::Int], 4)] {
+            let mut constructor = crate::libraries::LibraryMember::new(
+                "<init>".to_string(),
+                params,
+                Ty::Unit,
+                String::new(),
+            );
+            constructor.external_identity = Some(ExternalCallableId::from_raw(id));
+            classifier.constructors.push(constructor);
+        }
+        let declared = Declarations {
+            symbols: ResolvedSymbols {
+                classifier_name: Some(owner),
+                classifier: Some(std::sync::Arc::new(classifier)),
+                ..ResolvedSymbols::default()
+            },
+            queries: Cell::new(0),
+        };
+        let runtime = RuntimeFunction {
+            declaration: RuntimeDeclaration::Constructor(owner),
+            name: crate::plugins::runtime_declarations::CONSTRUCTOR_NAME,
+            params: vec![Ty::String, Ty::Int],
+            ret: Ty::obj_name(owner),
+            appended: Vec::new(),
+        };
+        let inventory = PluginRuntimeInventory::freeze(&declared, &[runtime.requirement()]);
+        assert_eq!(
+            inventory.select(&runtime).unwrap().target,
+            ExternalCallableId::from_raw(4)
+        );
+    }
+
+    #[test]
+    fn a_hidden_constructor_is_never_selected() {
+        let owner = type_name("example/Descriptor");
+        let mut classifier = crate::libraries::LibraryType::declaration_header();
+        let mut constructor = crate::libraries::LibraryMember::new(
+            "<init>".to_string(),
+            vec![Ty::String],
+            Ty::Unit,
+            String::new(),
+        );
+        constructor.external_identity = Some(ExternalCallableId::from_raw(3));
+        constructor.set_deprecated_hidden(true);
+        classifier.constructors.push(constructor);
+        let declared = Declarations {
+            symbols: ResolvedSymbols {
+                classifier_name: Some(owner),
+                classifier: Some(std::sync::Arc::new(classifier)),
+                ..ResolvedSymbols::default()
+            },
+            queries: Cell::new(0),
+        };
+        let runtime = RuntimeFunction {
+            declaration: RuntimeDeclaration::Constructor(owner),
+            name: crate::plugins::runtime_declarations::CONSTRUCTOR_NAME,
+            params: vec![Ty::String],
+            ret: Ty::obj_name(owner),
+            appended: Vec::new(),
+        };
+        let inventory = PluginRuntimeInventory::freeze(&declared, &[runtime.requirement()]);
+        assert!(inventory.select(&runtime).is_err());
     }
 }

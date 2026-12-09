@@ -678,7 +678,7 @@ fn superclass_method_bridges(
             (internal_name_bridge || bridge_name != target_name).then_some(target_name);
         order.push(
             own_fid
-                .and_then(|function| ir.fn_source_order.get(&function).copied())
+                .and_then(|function| ir.facts(function).source_order.as_ref().copied())
                 .unwrap_or(u32::MAX),
         );
         ir.classes[cid].bridges.push(Bridge {
@@ -873,7 +873,7 @@ fn property_bridges(
         // class's members, as a forwarding function does; the property it implements is another
         // class's declaration.
         let position = match edge.implementation_getter {
-            Some(getter) if declared_here => ir.fn_source_order.get(&getter).copied(),
+            Some(getter) if declared_here => ir.facts(getter).source_order.as_ref().copied(),
             _ => implementation_property
                 .filter(|_| declared_here)
                 .map(|property| property.source_order),

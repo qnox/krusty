@@ -37,6 +37,29 @@ impl<'a> CheckerModuleSymbols<'a> {
         }
     }
 
+    pub(super) fn expect_actual_alias(
+        &self,
+        internal: TypeName,
+    ) -> Option<crate::libraries::AliasExpansion> {
+        match self {
+            Self::Legacy(source) => source.expect_actual_alias(internal),
+            Self::Streamed(source) => source.expect_actual_alias(internal),
+        }
+    }
+
+    pub(super) fn actualized_alias_callable(
+        &self,
+        declaration: crate::fir::DeclarationId,
+    ) -> Option<crate::source::ActualizedAliasCallable> {
+        match self {
+            Self::Legacy(source) => source
+                .pass_one_symbols()
+                .source_fragments
+                .actualized_alias_callable(declaration),
+            Self::Streamed(source) => source.actualized_alias_callable(declaration),
+        }
+    }
+
     pub(super) fn type_parameter_extra_bounds(&self, identity: &str) -> Vec<Ty> {
         match self {
             Self::Legacy(source) => source.type_parameter_extra_bounds(identity),
@@ -125,8 +148,11 @@ impl SymbolSource for CheckerModuleSymbols<'_> {
         }
     }
 
-    fn type_variable_bounds(&self, name: &str) -> Vec<Ty> {
-        self.type_parameter_bounds(name)
+    fn type_variable_bounds(&self, name: &str) -> Option<Vec<Ty>> {
+        match self {
+            Self::Legacy(source) => source.type_variable_bounds(name),
+            Self::Streamed(source) => source.type_variable_bounds(name),
+        }
     }
 
     fn package_exists(&self, parent: TypeName, name: &str) -> bool {

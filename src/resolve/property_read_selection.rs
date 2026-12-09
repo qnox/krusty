@@ -341,7 +341,14 @@ impl Checker<'_> {
                         stable_declaration: local.stable_declaration,
                         access: Some((local.visibility, local.owner)),
                         shadowing_kotlin_property: None,
-                        read_stability: PropertyPathStability::Unstable,
+                        read_stability: PropertyPathStability::for_read(
+                            local.read_stability,
+                            receiver
+                                .obj_internal()
+                                .and_then(|owner| self.resolver().classifier(owner))
+                                .is_some_and(|class| class.is_final()),
+                            self.file.language.smart_cast_value_class_components,
+                        ),
                     },
                 ))));
             }
@@ -435,7 +442,9 @@ impl Checker<'_> {
                     (None, None)
                 };
                 let member = PropertyReadSelection::Member(Box::new(PropertyReadMemberSelection {
-                    name: name.to_string(),
+                    name: selected_property
+                        .as_ref()
+                        .map_or_else(|| name.to_owned(), |declaration| declaration.name.clone()),
                     ty,
                     owner,
                     interface: selected.interface,

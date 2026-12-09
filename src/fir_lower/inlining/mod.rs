@@ -10,7 +10,8 @@ use crate::types::{stored_value_ty, ty_subst_keep_unbound, Ty};
 
 use super::BodyLowering;
 use crate::inline_expansion::{
-    mark_subtree, produce_sole_tail_return, rebase_values, specialize_inline_copy, InlineReturn,
+    mark_subtree, produce_sole_tail_return, rebase_values, record_returned_result_end,
+    specialize_inline_copy, InlineReturn,
 };
 
 mod caller_sites;
@@ -778,8 +779,9 @@ impl BodyLowering<'_> {
             );
             let modifiers = self
                 .ir
-                .fn_params
-                .get(&function)
+                .facts(function)
+                .params
+                .as_ref()
                 .map(|info| info.inline_modifiers.clone())
                 .unwrap_or_default();
             (0..operands.len())
@@ -1138,7 +1140,47 @@ impl BodyLowering<'_> {
             nested: false,
         }] = returns[..]
         {
+            // An expression body that constructs an anonymous object has no closing brace. The
+            // inlined body returns that object as the callee's declared result: kotlinc narrows it
+            // to that type before the frame ends, so the coercion belongs to the returned value
+            // rather than to the call site that follows the frame, and the expansion ends on a
+            // `nop` at the object's last line. A block body's `return` keeps both after the frame.
+            let constructed = |ir: &crate::ir::IrFile, value: ExprId| {
+                close_line.is_none()
+                    && matches!(ir.expr(value), IrExpr::New { internal, .. }
+                    if ir.class_id_by_name(*internal).is_some_and(|class| {
+                        ir.classes[class as usize].is_anonymous_object
+                    }))
+            };
+            let constructs_object = value.is_some_and(|returned| constructed(self.ir, returned));
+            let value = value.map(|returned| {
+                if constructed(self.ir, returned)
+                    && self.ir.logical_type(returned).is_some_and(|actual| {
+                        actual != result_ty && actual.is_reference() && result_ty.is_reference()
+                    })
+                {
+                    let coerced = self.ir.add_expr(IrExpr::type_op(
+                        crate::ir::IrTypeOp::ImplicitCoercion,
+                        returned,
+                        result_ty,
+                    ));
+                    self.ir.set_logical_type(coerced, result_ty);
+                    if let Some(line) = self.ir.source_line(returned) {
+                        self.ir.set_source_line(coerced, line);
+                    }
+                    if let Some(line) = self.ir.end_line(returned) {
+                        self.ir.set_end_line(coerced, line);
+                    }
+                    self.ir.copy_inline_copy_mark(returned, coerced);
+                    coerced
+                } else {
+                    returned
+                }
+            });
             if produce_sole_tail_return(self.ir, cloned_root, tail, value, result_ty, close_line) {
+                if let Some(result) = value.filter(|_| constructs_object) {
+                    record_returned_result_end(self.ir, result);
+                }
                 let mut statements = operand_declarations;
                 statements.push(cloned_root);
                 let value = statements.pop();
@@ -1329,6 +1371,51 @@ impl BodyLowering<'_> {
         Some(())
     }
 
+    /// Evaluate each operand of a reference invoked in place where the adapted call reads it.
+    ///
+    /// kotlinc gives such an invocation no temporaries: the operands are the call's own
+    /// arguments, evaluated in order. That holds only while `body` reads every operand exactly
+    /// once and in the order they were written, so evaluating at the read changes nothing.
+    /// Returns `false`, having changed nothing, when it does not.
+    fn place_in_place_operands(&mut self, body: ExprId, operands: &[(u32, ExprId, Ty)]) -> bool {
+        fn reads(
+            ir: &crate::ir::IrFile,
+            expression: ExprId,
+            operands: &[(u32, ExprId, Ty)],
+            found: &mut Vec<(usize, ExprId)>,
+        ) {
+            if let IrExpr::GetValue(slot) = ir.expr(expression) {
+                if let Some(ordinal) = operands.iter().position(|&(held, ..)| held == *slot) {
+                    found.push((ordinal, expression));
+                }
+            }
+            crate::ir::for_each_child(&ir.exprs, expression, &mut |child| {
+                reads(ir, child, operands, found);
+            });
+        }
+        let mut found = Vec::new();
+        reads(self.ir, body, operands, &mut found);
+        if found.len() != operands.len()
+            || found
+                .iter()
+                .enumerate()
+                .any(|(position, &(ordinal, _))| position != ordinal)
+        {
+            return false;
+        }
+        for (&(_, read), &(_, value, _)) in found.iter().zip(operands) {
+            let logical = self.ir.logical_type(value);
+            self.ir.exprs[read as usize] = IrExpr::Block {
+                stmts: Vec::new(),
+                value: Some(value),
+            };
+            if let Some(logical) = logical {
+                self.ir.set_logical_type(read, logical);
+            }
+        }
+        true
+    }
+
     /// Record an inline-depth frame boundary named `callee`, live to the end of the block that
     /// declares it. It is not a value: the JVM debug boundary materializes the slot, the zero
     /// store, and the spelling.
@@ -1399,12 +1486,17 @@ impl BodyLowering<'_> {
         // The declarations holding the invocation's own operands, after the captures'.
         let mut operand_declarations = None;
         let mut formal_slots = Vec::with_capacity(parameter_types.len());
+        let mut in_place_operands: Vec<(u32, ExprId, Ty)> = Vec::new();
         // A lambda's own VALUE parameters are locals of the splice and keep their source names, so a
         // suspension inside the body spills them under those names. Captures are not: they are the
         // enclosing locals, already named where they were declared. No provenance is attached here —
         // a lambda written at source level renders its parameter bare, and cloning the body into an
         // enclosing expansion is what raises the typed inline depth the JVM boundary formats.
         let capture_count = captures.len();
+        let in_place = matches!(
+            binding,
+            LambdaParameterBinding::Declared { callee: None, .. }
+        );
         let lambda_parameter_identities = self
             .ir
             .function_parameter_identities(impl_fn)
@@ -1437,7 +1529,10 @@ impl BodyLowering<'_> {
                 declarations.push(declaration);
                 slot
             } else {
-                let reference_parameter = indexed_parameters
+                // A reference passed to an inline function names its parameters `pN` and keeps
+                // them as locals. One invoked in place has no such frame: kotlinc calls what it
+                // adapts with the operands as they are evaluated.
+                let reference_parameter = (indexed_parameters && !in_place)
                     .then(|| (parameter as usize).checked_sub(capture_count))
                     .flatten();
                 let source_name = if reference_parameter.is_some() {
@@ -1453,6 +1548,17 @@ impl BodyLowering<'_> {
                         .flatten()
                 };
                 match (self.ir.expr(value), &source_name, binding) {
+                    // An operand of a reference invoked in place is read once by the call it
+                    // adapts: it waits for that read instead of taking a local.
+                    (expression, None, _)
+                        if in_place
+                            && indexed_parameters
+                            && !matches!(expression, IrExpr::GetValue(_)) =>
+                    {
+                        let slot = self.allocate_temporary();
+                        in_place_operands.push((slot, value, ty));
+                        slot
+                    }
                     // A callable-reference parameter is `pN` even when the argument already
                     // lives in a slot. Reusing that slot would drop the local kotlinc writes.
                     (IrExpr::GetValue(slot), None, _) if reference_parameter.is_none() => *slot,
@@ -1578,6 +1684,20 @@ impl BodyLowering<'_> {
             local_base,
         )?;
         self.next_temporary = local_base.checked_add(local_count)?;
+        if !in_place_operands.is_empty() && !self.place_in_place_operands(body, &in_place_operands)
+        {
+            // An operand the call does not read once, in order, keeps its evaluation here.
+            for &(slot, value, ty) in &in_place_operands {
+                let declaration = self.ir.add_expr(IrExpr::Variable {
+                    index: slot,
+                    ty,
+                    init: Some(value),
+                    named: false,
+                });
+                self.ir.call_operand_bindings.insert(declaration);
+                declarations.push(declaration);
+            }
+        }
         // A callable-reference adapter may still be the invoke of a carrier realized for another
         // use of the same reference. Only a source lambda's implementation is consumed by the splice.
         if !indexed_parameters {

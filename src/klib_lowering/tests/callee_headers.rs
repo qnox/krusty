@@ -42,7 +42,7 @@ fn declarations(unit: &DependencyBodyUnit) -> Vec<String> {
                 function.ret,
                 function.is_static,
                 function.dispatch_receiver,
-                ir.fn_params[&id].identities,
+                ir.facts(id).params.as_ref().unwrap().identities,
                 ir.extension_receiver_fns.contains(&id),
                 ir.declared_parameters(id).context_count,
             )
@@ -1066,7 +1066,7 @@ fn a_header_declared_function_is_cross_checked_when_selected_later() {
     let b = demo.lower(&mut unit, "b", &[]).expect("the record agrees");
     assert_eq!(unit.ir().functions.len(), functions);
     assert_eq!(unit.ir().exprs.len(), expressions);
-    assert_eq!(unit.ir().fn_source_names[&b], "b");
+    assert_eq!(unit.ir().facts(b).source_name.as_ref().unwrap(), "b");
     validated(unit.ir());
 }
 

@@ -13,7 +13,11 @@ use krusty::types::{Ty, TyKind, TypeName};
 /// primitive-bounded type parameter, as its JDK wrapper.
 pub(super) fn record_defaulted_primitive_bounds(ir: &mut IrFile) {
     let mut boxed = Vec::new();
-    for (&function, parameters) in &ir.fn_params {
+    for (function, parameters) in ir
+        .function_facts
+        .iter()
+        .filter_map(|(function, facts)| Some((function, facts.params.as_ref()?)))
+    {
         let Some(defaults) = &parameters.defaults else {
             continue;
         };

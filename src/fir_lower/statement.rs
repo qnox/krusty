@@ -1,7 +1,8 @@
 use crate::fir::{
-    FirLocalClassCapture, FirLocalClassCaptureSource, FirStatementId, FirStatementKind,
+    FirExprKind, FirLocalClassCapture, FirLocalClassCaptureSource, FirStatementId,
+    FirStatementKind, FirValueParameterName,
 };
-use crate::ir::{ExprId, IrCtorArg, IrExpr, IrField};
+use crate::ir::{ExprId, IrCtorArg, IrDebugLocalProvenance, IrExpr, IrField};
 
 use super::{BodyLowering, FirLoweringFailure, LoweringState};
 
@@ -71,6 +72,15 @@ impl BodyLowering<'_> {
                 initializer,
                 entries,
             } => {
+                let parameter_destructuring = self.body.expr(*initializer).is_some_and(|expr| {
+                    let FirExprKind::ValueRead(value) = expr.kind else {
+                        return false;
+                    };
+                    self.body.parameters().iter().any(|parameter| {
+                        parameter.value == value
+                            && parameter.name == FirValueParameterName::Destructured
+                    })
+                });
                 let initializer_value = self.expression(*initializer)?;
                 // The container of a destructuring declaration is a compiler temporary. A read of
                 // an immutable binding is its own snapshot, so each component call reads that
@@ -123,6 +133,14 @@ impl BodyLowering<'_> {
                             });
                             if let Some(name) = self.body.debug_value_name(target) {
                                 self.ir.value_names.insert(variable, name.to_owned());
+                            }
+                            if parameter_destructuring {
+                                self.ir.set_debug_local_provenance(
+                                    variable,
+                                    IrDebugLocalProvenance::DestructuredParameterComponent {
+                                        depth: 0,
+                                    },
+                                );
                             }
                             statements.push(variable);
                         }

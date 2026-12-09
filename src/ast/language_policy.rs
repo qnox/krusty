@@ -52,6 +52,8 @@ pub struct FileLanguagePolicy {
     /// `+BareArrayClassLiteral`: permit builtin `Array` without explicit type arguments on the
     /// left of `::class`; semantic resolution supplies its star projection.
     pub bare_array_class_literal: bool,
+    /// Treat a non-local return to an inferred expression body as an error.
+    pub forbid_return_in_inferred_expression_body_edge_cases: bool,
     /// `+DnnTypeForUnboundedReifiedTypeParameters`: a class literal of a reified parameter
     /// represents its definitely non-null type.
     pub dnn_type_for_unbounded_reified_type_parameters: bool,
@@ -112,6 +114,9 @@ pub struct FileLanguagePolicy {
     pub unsupported_full_value_classes: Option<crate::diag::NamedMessage>,
     /// `+ExplicitInlineValueClassesSyntax`: `inline value class` declares an inline class.
     pub explicit_inline_value_classes: bool,
+    /// `+AllowExpectValueClassesWithNoPrimaryConstructor`: an `expect value class` may omit its
+    /// primary constructor; its `actual` fixes the representation.
+    pub expect_value_classes_without_primary_constructor: bool,
     /// `+AllowSmartCastsOnValueClassUnderlyingProperties`: a value class's component declared in
     /// another module is a stable smart-cast subject.
     pub smart_cast_value_class_components: bool,

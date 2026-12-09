@@ -13,10 +13,11 @@
 //! traps), classes initializing after their constructor arguments,
 //! `KlibBoundReferenceHashIncludesBoundValues`,
 //! the messages of an integer division or remainder by zero,
-//! `WasmFloatingPointTextIsNotConstantFolded` (a body template prints `1e-5` as `0.00001`), and
+//! `WasmFloatingPointTextIsNotConstantFolded` (a body template prints `1e-5` as `0.00001`),
 //! `LinkBindsASignatureToTheFirstLibraryDeclaringIt` (a program links each signature several of its
-//! libraries serialize to the first of them). `wasmThrowableCapturesJavaScriptHostFrames`
-//! observes JavaScript host frames on `wasm-js`.
+//! libraries serialize to the first of them), and `WasmAtomicArrayAnswersItsSize` (an atomic
+//! array's `size`, which kotlinc's JVM and Native atomicfu transforms reject).
+//! `wasmThrowableCapturesJavaScriptHostFrames` observes JavaScript host frames on `wasm-js`.
 //! `tests/kotlinc_defects_e2e.rs` pins kotlinc's answer on every platform and krusty's on the JVM
 //! and Native, through krusty's CLI. krusty compiles Kotlin/Wasm in process only, so this owning
 //! test runs the same programs under each target's exact kotlinc-wasm and requires the product
@@ -123,6 +124,12 @@ const DEFECTS: &[WasmDefect] = &[
         stem: "wasmSuspendConversionIdentity",
         source: include_str!("kotlinc_defects/suspendConversionIdentity.kt"),
         observed: Observed::Answer("false/null/false/value"),
+        targets: BOTH,
+    },
+    WasmDefect {
+        stem: "wasmAtomicArraySize",
+        source: include_str!("kotlinc_defects/wasmAtomicArraySize.kt"),
+        observed: Observed::Answer("3 4 2 6 4"),
         targets: BOTH,
     },
     WasmDefect {
@@ -428,6 +435,52 @@ fn a_null_array_element_unbox_throws_when_the_defect_is_fixed() {
         );
     }
     std::fs::remove_dir_all(work).unwrap();
+}
+
+/// Under `-Xjvm-platform-behavior`, atomicfu rejects an atomic array's `size` on Wasm as kotlinc's
+/// JVM and Native transforms do.
+#[test]
+fn an_atomic_array_size_is_rejected_with_the_jvm_platform_behavior() {
+    use krusty::features::LangFeatures;
+    use krusty::kotlin_version::{Quirk, QuirkFixes};
+
+    let source = include_str!("kotlinc_defects/wasmAtomicArraySize.kt");
+    let stem = "wasmAtomicArraySizeJvmBehavior";
+    let named = format!(
+        "-Xjvm-platform-behavior={}",
+        Quirk::WasmAtomicArrayAnswersItsSize.name()
+    );
+    let fixes = QuirkFixes::from_argument(&named).unwrap().unwrap();
+    let features = LangFeatures::from_source_in_environment(source).with_fixes(fixes);
+    for target in [WasmTarget::Js, WasmTarget::Wasi] {
+        let lane = WasmLane { target };
+        assert!(
+            focused_wasm_lane_available(&lane, stem),
+            "{stem} requires its {} lane",
+            target.name()
+        );
+        let backend = lane.backend("").unwrap();
+        let inputs = [(stem.to_owned(), source.to_owned())];
+        let compiled = super::box_lane::compile_with_features(
+            &inputs,
+            source,
+            lane.test_target(),
+            &backend,
+            "box",
+            super::DECLINE_PREFIX,
+            &features,
+        );
+        assert_eq!(
+            compiled.err(),
+            Some(Outcome::Frontend(
+                "krusty's atomicfu compiler plugin does not support the atomic array member \
+                 `size` yet; compile this module with kotlinc"
+                    .to_owned()
+            )),
+            "{} with the JVM platform behavior",
+            target.name()
+        );
+    }
 }
 
 #[test]

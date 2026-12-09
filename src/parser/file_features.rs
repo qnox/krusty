@@ -46,6 +46,9 @@ pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
         "only named arguments are available for Java annotations.",
     );
     file.language.bare_array_class_literal = features.has("BareArrayClassLiteral");
+    file.language
+        .forbid_return_in_inferred_expression_body_edge_cases =
+        features.has("ForbidReturnInExpressionBodyWithoutExplicitTypeEdgeCases");
     file.language.dnn_type_for_unbounded_reified_type_parameters =
         features.has("DnnTypeForUnboundedReifiedTypeParameters");
     file.language
@@ -89,6 +92,9 @@ pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
         features.language_version() < crate::language_version::LanguageVersion::V2_4;
     file.language.unsupported_full_value_classes =
         crate::diag::unsupported_feature(features, "FullValueClasses");
+    file.language
+        .expect_value_classes_without_primary_constructor =
+        features.has("AllowExpectValueClassesWithNoPrimaryConstructor");
     file.language.explicit_inline_value_classes = features.has("ExplicitInlineValueClassesSyntax");
     file.language.smart_cast_value_class_components =
         features.has("AllowSmartCastsOnValueClassUnderlyingProperties");

@@ -345,7 +345,7 @@ pub(crate) fn overload_name(
 mod tests {
     use super::{module_call_jvm_name, Under};
     use krusty::ir::IrCallableTypeParameter;
-    use krusty::types::{type_name, Ty};
+    use krusty::types::{type_name, Ty, TypeVariance};
 
     #[test]
     fn module_call_replaces_only_value_class_bounded_type_parameters() {
@@ -359,12 +359,18 @@ mod tests {
         ];
         let type_parameters = [
             IrCallableTypeParameter {
+                name: "U".into(),
                 semantic_name: "U".to_string(),
                 bounds: Box::new([(Ty::UInt, false)]),
+                variance: TypeVariance::Invariant,
+                reified: false,
             },
             IrCallableTypeParameter {
+                name: "T".into(),
                 semantic_name: "T".to_string(),
                 bounds: Box::new([(Ty::obj("kotlin/Any"), false)]),
+                variance: TypeVariance::Invariant,
+                reified: false,
             },
         ];
 
