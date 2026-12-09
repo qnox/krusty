@@ -113,6 +113,9 @@ class First {
 class Second {
     companion object { const val VALUE = Cycle.VALUE + 1 }
 }
+annotation class Mark(val value: Int)
+@Mark(First.VALUE) fun rejectedAnnotation() {}
+annotation class Default(val value: Int = Second.VALUE)
 "#;
     let result = common::compiler_diagnostics_with_shared_args(
         &[
@@ -123,7 +126,7 @@ class Second {
         &[common::stdlib_jar()],
         &["-Xrender-internal-diagnostic-names".into()],
     );
-    assert_eq!(common::compiler_errors(&result.reference_stderr).len(), 3);
+    assert_eq!(common::compiler_errors(&result.reference_stderr).len(), 5);
     common::expect_identical_rejection(&result, "Java field constant initializers");
 }
 
