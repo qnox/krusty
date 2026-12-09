@@ -17,7 +17,6 @@ basics/kt7972.kt
 basics/superGetterCall.kt
 basics/superSetterCall.kt
 basics/unchecked_cast11.kt
-basics/unchecked_cast12.kt
 basics/unchecked_cast5.kt
 basics/unchecked_cast6x.kt
 binaryOp/eqNullableDoublesWithTP.kt
