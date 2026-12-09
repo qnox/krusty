@@ -2251,7 +2251,7 @@ fn check_jvm_outcomes(
                 TestResult::Fail(_) => Outcome::Fail,
                 TestResult::NotApplicable {
                     excluded_by_target: true,
-                } => Outcome::SourceExcluded,
+                } => box_ratchet::source_exclusion(version, box_dir, file),
                 TestResult::NotApplicable {
                     excluded_by_target: false,
                 } => Outcome::NotApplicable,
