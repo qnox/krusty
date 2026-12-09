@@ -135,6 +135,8 @@ pub struct JvmLibraries {
     /// `ConcurrentMapPurelyImplemented` for this compilation: whether `ConcurrentHashMap` and
     /// `ConcurrentSkipListMap` purely implement `ConcurrentMap`.
     concurrent_map_purely_implemented: bool,
+    /// Builtin implementation facts, which depend only on this compilation's declarations.
+    builtin_implementations: crate::symbol_source::BuiltinImplementationMemo,
     /// Classifiers whose `@SinceKotlin` callable of a given name this compilation withheld.
     /// Keyed by the declaration's receiver or owner, not by the shared classpath cache.
     api_withheld:
@@ -146,16 +148,8 @@ pub struct JvmLibraries {
     /// Kotlin metadata for selecting a member read's stability in separate friend scopes, keyed
     /// by accessor owner, name and JVM descriptor. The shared property record carries the
     /// compilation-wide answer for ordinary source sets.
-    scoped_property_stability: std::cell::RefCell<PropertyStabilityByAccessor>,
+    scoped_property_stability: std::cell::RefCell<static_properties::PropertyStabilityByAccessor>,
     java_package_nullness: java_nullness_scope::JavaPackageNullness,
-}
-
-type PropertyStabilityByAccessor =
-    crate::fx_hash::HashMap<(TypeName, String, String), PropertyStabilityByModule>;
-
-struct PropertyStabilityByModule {
-    within_module: crate::libraries::PropertyReadStability,
-    across_modules: crate::libraries::PropertyReadStability,
 }
 
 /// JVM-only description of a classfile field used to realize an already-normalized Kotlin
@@ -989,6 +983,7 @@ impl JvmLibraries {
             builtins_customizer: JvmBuiltInsCustomizer,
             api_version: LanguageVersion::default(),
             concurrent_map_purely_implemented: false,
+            builtin_implementations: Default::default(),
             api_withheld: Default::default(),
             building_types: Default::default(),
             scoped_property_stability: Default::default(),

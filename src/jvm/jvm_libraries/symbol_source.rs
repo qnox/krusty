@@ -1,6 +1,12 @@
 use super::*;
 
 impl SymbolSource for JvmLibraries {
+    fn builtin_implementation_memo(
+        &self,
+    ) -> Option<&crate::symbol_source::BuiltinImplementationMemo> {
+        Some(&self.builtin_implementations)
+    }
+
     fn classifier_declaration_name(
         &self,
         declaration: crate::libraries::ClassifierDeclarationKey,
