@@ -3710,6 +3710,8 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                                 receiver: declared_receiver,
                                 ty,
                                 is_var: property_header.mutable,
+                                is_const,
+                                compile_time_constant: None,
                                 is_companion_extension: companion_extension,
                                 is_companion_block_member: p.is_companion_block_member,
                                 getter_name: property_getter_name(&property_name),

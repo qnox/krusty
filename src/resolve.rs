@@ -5364,7 +5364,9 @@ impl<'a> Checker<'a> {
             TopLevelPropertySelection::None => return None,
         };
         self.record_static_scope_property_read(expression, name, &property.property);
-        if let Some(ty) = self.record_top_level_source_constant(expression, &property.property) {
+        if let Some(ty) =
+            self.record_selected_property_constant(Some(expression), &property.property)
+        {
             return Some(ty);
         }
         let ty = property.property.ty;
@@ -27851,20 +27853,23 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn record_top_level_source_constant(
+    /// Keep a selected constant's value and declaration identity together through checking.
+    fn record_selected_property_constant(
         &mut self,
-        expression: ExprId,
+        expression: Option<ExprId>,
         property: &crate::libraries::PropertyInfo,
     ) -> Option<Ty> {
         let constant = property.compile_time_constant.clone()?;
-        if let Some(declaration) = property.stable_declaration {
-            self.constant_property_reads.insert(expression, declaration);
-        }
-        if property.is_const && property.implicit_integer_coercion {
-            self.constant_integer_coercion_reads.insert(expression);
-        }
         let ty = constant.ty;
-        self.resolved_constants.insert(expression, constant);
+        if let Some(expression) = expression {
+            if let Some(declaration) = property.stable_declaration {
+                self.constant_property_reads.insert(expression, declaration);
+            }
+            if property.is_const && property.implicit_integer_coercion {
+                self.constant_integer_coercion_reads.insert(expression);
+            }
+            self.resolved_constants.insert(expression, constant);
+        }
         Some(ty)
     }
 
@@ -40611,7 +40616,7 @@ impl<'a> Checker<'a> {
                         }
                         TopLevelPropertySelection::Selected(property) => {
                             if let Some(ty) =
-                                self.record_top_level_source_constant(e, &property.property)
+                                self.record_selected_property_constant(Some(e), &property.property)
                             {
                                 return self.set(e, ty);
                             }
@@ -40712,7 +40717,7 @@ impl<'a> Checker<'a> {
                     .resolve_symbol(crate::symbol_resolver::SymRecv::TopLevel, &n, &[], &[])
                     .and_then(crate::symbol_resolver::Symbol::value)
                 {
-                    if let Some(ty) = self.record_top_level_source_constant(e, &property) {
+                    if let Some(ty) = self.record_selected_property_constant(Some(e), &property) {
                         return self.set(e, ty);
                     }
                     // A TOP-LEVEL property read (`import pkg.plugin; plugin`): its value is its declaring
