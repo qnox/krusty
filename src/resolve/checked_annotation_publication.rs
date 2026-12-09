@@ -1474,10 +1474,14 @@ impl Checker<'_> {
         let declared = expected.unwrap_or(self.expr_types[e.0 as usize]).non_null();
         // A constant reference was resolved by checking; any other constant expression (`-1`,
         // `LIMIT * 2`) folds through the same checked constant language as a `const val`.
-        let constant = match self.resolved_constants.get(&e) {
-            Some(constant) => constant.clone(),
-            None => self.checked_constant(e, declared)?,
-        };
+        if self.resolved_constant_receivers.contains_key(&e) {
+            return None;
+        }
+        let constant = self
+            .resolved_constants
+            .get(&e)
+            .cloned()
+            .or_else(|| self.checked_constant(e, declared))?;
         let unsigned = unsigned_constant_magnitude(&constant);
         Some(match &constant.value {
             LibConst::Int(value) => match declared {
