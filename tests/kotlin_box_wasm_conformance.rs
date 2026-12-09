@@ -2591,6 +2591,13 @@ fn the_kotlinc_wasm_programs_answer_for_an_owned_regression() {
     }
 }
 
+/// The Compose runtime publishes a `wasm-js` KLIB and no `wasm-wasi` one, so only the JS lane has a
+/// composition to drive.
+#[test]
+fn the_kotlinc_wasm_js_program_drives_a_compose_composition() {
+    super::box_klib_bytes::assert_reference_composes(TestTarget::WasmJs);
+}
+
 #[test]
 fn wasm_links_a_library_function_that_reads_an_object_from_its_klib() {
     expect_wasm_klib_route(

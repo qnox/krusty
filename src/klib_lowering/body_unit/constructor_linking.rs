@@ -157,6 +157,7 @@ impl<'s> Linker<'_, 's> {
             local_body: None,
             static_initialization: None,
             constructor_instance: Some(this),
+            abstract_slot: false,
         });
         Ok(Some(declared))
     }

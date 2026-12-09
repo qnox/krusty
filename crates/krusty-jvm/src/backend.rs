@@ -1319,6 +1319,16 @@ impl JvmBackend {
     }
 }
 
+/// kotlinc 2.4 fails lowering a reference that binds several values
+/// ([`krusty::kotlin_version::Quirk::JvmContextualReferenceBindingSeveralValuesCrashes`]); a
+/// compilation that fixes kotlinc's defects realizes it with the array carrier instead.
+fn report_kotlinc_reference_lowering_failure(diags: &mut DiagSink) {
+    diags.error(
+        krusty::diag::Span::new(0, 0),
+        "Backend Internal error: Exception during IR lowering of a callable reference that binds several values".to_string(),
+    );
+}
+
 fn report_backend_pass_failure(reason: SkipReason, diags: &mut DiagSink) {
     match reason {
         SkipReason::DefaultCalls => {
@@ -1468,6 +1478,10 @@ impl Backend for JvmBackend {
             },
         ) {
             Ok(realized) => realized,
+            Err(crate::function_references::FunctionReferenceRealizationTarget::KotlincLoweringFails) => {
+                report_kotlinc_reference_lowering_failure(diags);
+                return Vec::new();
+            }
             Err(target) => {
                 diags.error(
                     krusty::diag::Span::new(0, 0),
@@ -1537,6 +1551,10 @@ impl Backend for JvmBackend {
             spliced_getters,
         ) {
             Ok(realizations) => realizations,
+            Err(crate::property_references::PropertyReferenceRealizationTarget::KotlincLoweringFails) => {
+                report_kotlinc_reference_lowering_failure(diags);
+                return Vec::new();
+            }
             Err(target) => {
                 diags.error(
                     krusty::diag::Span::new(0, 0),

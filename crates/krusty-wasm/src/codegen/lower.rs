@@ -894,6 +894,9 @@ struct Body<'a> {
     /// `kotlin.Enum`'s `name` and `ordinal` for the enum constant whose construction is being
     /// lowered, taken by that construction's allocation.
     enum_base: Option<(Box<str>, u32)>,
+    /// The callable reference a fun-interface conversion is wrapping in place while its operand is
+    /// emitted, whose context arguments kotlinc-wasm leaves out of the reference's identity.
+    fused_reference: Option<krusty::ir::ExprId>,
 }
 
 impl<'a> Body<'a> {
@@ -963,6 +966,7 @@ impl<'a> Body<'a> {
             cleanups: Vec::new(),
             scope: krusty::ir::IrEnclosure::File,
             enum_base: None,
+            fused_reference: None,
         }
     }
 
@@ -2328,7 +2332,21 @@ impl<'a> Body<'a> {
                     Some(target) => self.sam_conversion_equality(target, captures.len())?,
                     None => function_values::FunctionEquality::Identity,
                 };
-                self.function_value(id, impl_fn, &captures, equality, sam.as_deref())?;
+                // kotlinc-wasm drops the contexts a reference converted in place binds from the
+                // conversion's equality and hash.
+                self.fused_reference = sam
+                    .as_deref()
+                    .filter(|target| {
+                        target.function_adapter
+                            && self
+                                .runtime
+                                .library()
+                                .fused_conversion_ignores_reference_contexts
+                    })
+                    .and_then(|_| captures.first().copied());
+                let value = self.function_value(id, impl_fn, &captures, equality, sam.as_deref());
+                self.fused_reference = None;
+                value?;
             }
             IrExpr::CallableReference(reference) => self.callable_reference(id, &reference)?,
             IrExpr::InvokeFunction {

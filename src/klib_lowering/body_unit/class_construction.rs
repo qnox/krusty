@@ -270,6 +270,7 @@ impl<'u, 's> Linker<'u, 's> {
             local_body: None,
             static_initialization: None,
             constructor_instance: None,
+            abstract_slot: false,
         });
         for function in storage_accessors {
             self.declare_storage_accessor(ir, &contract.module, arena, function)?;
@@ -474,6 +475,7 @@ impl<'u, 's> Linker<'u, 's> {
             local_body: None,
             static_initialization: None,
             constructor_instance: None,
+            abstract_slot: false,
         });
         Ok(())
     }
@@ -1331,11 +1333,28 @@ impl<'u, 's> Linker<'u, 's> {
                 },
             )?
         } else {
-            // An abstract member is a slot without an implementation.
+            // An abstract member is a slot without an implementation. Its parameter defaults
+            // still lower, for the entry a call leaving them out goes through.
             let declared = declare_function(ir, &header);
             self.functions.insert(identity.clone(), declared);
             if let Some(receiver) = header.value_receiver() {
                 self.member_receivers.insert(identity.clone(), receiver);
+            }
+            if header.defaults().iter().any(Option::is_some) {
+                self.pending.push_back(super::PendingBody {
+                    identity: identity.clone(),
+                    arena,
+                    symbol: &function.base.symbol,
+                    statements: &[],
+                    header,
+                    function: declared,
+                    initialization: None,
+                    value_member: Some(member),
+                    local_body: None,
+                    static_initialization: None,
+                    constructor_instance: None,
+                    abstract_slot: true,
+                });
             }
             declared
         };
