@@ -73,6 +73,38 @@ const val stringLength = "abc".length
 }
 
 #[test]
+fn bound_extension_names_fold_without_eliding_runtime_receiver_effects() {
+    let source = r#"
+annotation class Name(val value: String)
+annotation class Names(vararg val values: String)
+
+var calls = 0
+fun receiver(): Int = ++calls
+fun Int.extension() = this
+val Int.extensionProperty get() = this
+const val functionName = receiver()::extension.name
+const val propertyName = receiver()::extensionProperty.name
+
+@Name(receiver()::extension.name) fun annotated() {}
+@Names("prefix", receiver()::extensionProperty.name) fun annotatedVararg() {}
+fun containing() {
+    fun Int.localExtension() = this
+    @Name(receiver()::localExtension.name) fun local() {}
+}
+fun box(): String {
+    val observed = receiver()::extensionProperty.name
+    return if (calls == 1 && functionName == "extension" &&
+        propertyName == "extensionProperty" && observed == propertyName) "OK" else "FAIL"
+}
+"#;
+    common::expect_box_same_as_kotlinc_with_args(
+        source,
+        "BoundExtensionConstantNames",
+        &["-XXLanguage:+IntrinsicConstEvaluation"],
+    );
+}
+
+#[test]
 fn nonconstant_property_reads_in_constant_initializers() {
     let source = r#"
 val code = 65

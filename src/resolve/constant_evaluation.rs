@@ -26,7 +26,9 @@ use super::{ExprLowering, ResolvedCall, ResolvedEnumEntry, SyntheticOperatorCall
 mod callable_reference_name;
 
 pub(super) use callable_reference_name::reference_name_reads;
-use callable_reference_name::{selected_reference_name, ReferenceReceiver};
+use callable_reference_name::{
+    binds_extension_receiver, selected_reference_name, ReferenceReceiver,
+};
 
 /// Extract a literal's value after checking has fixed its semantic type.
 ///
@@ -569,15 +571,17 @@ impl<'a> Evaluator<'a> {
         }
     }
 
-    /// The name of the declaration a reference literal selected. kotlinc evaluates it only when
-    /// the reference has no value receiver or its explicit receiver is itself a constant; a
-    /// reference bound to an implicit `this` or to any other value is not a constant.
+    /// The selected declaration's name is constant when its dispatch receiver is absent or folds.
+    /// The extension receiver still runs when ordinary runtime lowering replaces the reference.
     fn reference_name(&self, reference: ExprId) -> Option<&'a str> {
         let Expr::CallableRef { receiver, .. } = self.context.file.expr(reference) else {
             return None;
         };
-        let selected =
-            selected_reference_name(self.context.file, self.context.expr_lowers.get(&reference)?)?;
+        let lowering = self.context.expr_lowers.get(&reference)?;
+        let selected = selected_reference_name(self.context.file, lowering)?;
+        if binds_extension_receiver(lowering) {
+            return Some(selected.name);
+        }
         match selected.receiver {
             ReferenceReceiver::None => {}
             ReferenceReceiver::Value => {
