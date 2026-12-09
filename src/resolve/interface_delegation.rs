@@ -1212,6 +1212,30 @@ pub(super) fn publish_forwarding_surface(
     Ok(())
 }
 
+/// The checked interface can name an actual classifier through its expect declaration. Its
+/// platform-only members are visible to generated forwarders on the leaf, not to source lookups.
+fn actual_interface_surface_source(
+    symbols: &dyn SymbolSource,
+    fragments: &crate::source::SourceFragments,
+    source_file: u32,
+    interface: Ty,
+) -> Option<u32> {
+    let leaf = fragments.compiled_leaf_source()?;
+    let source = Some(source_file);
+    if fragments.sees(source, Some(leaf), None) {
+        return None;
+    }
+    let uses_actual_surface = crate::symbol_resolver::applied_hierarchy(symbols, interface)
+        .into_iter()
+        .filter_map(|(classifier, _, _)| symbols.classifier(classifier))
+        .any(|classifier| {
+            let declared = classifier.source_file;
+            fragments.sees(source, declared, classifier.stable_declaration)
+                && !fragments.sees(source, declared, None)
+        });
+    uses_actual_surface.then_some(leaf)
+}
+
 pub(super) fn resolve_interface_delegation(
     table: &SymbolTable,
     index: &ResolvedModuleIndex,
@@ -1220,18 +1244,15 @@ pub(super) fn resolve_interface_delegation(
     interface: Ty,
     source: ResolvedInterfaceDelegateSource,
 ) -> Option<ResolvedInterfaceDelegation> {
-    let module = crate::module_symbols::ModuleSymbols::for_file(table, source_file);
-    let symbols = CompositeSource::new(vec![
-        &module as &dyn SymbolSource,
-        table.libraries.as_ref() as &dyn SymbolSource,
-    ]);
-    let plan = delegation_members(&symbols, index, delegating_classifier, interface)?;
-    Some(ResolvedInterfaceDelegation {
-        interface: ResolvedTy::new(interface).ok()?,
-        source,
-        members: plan.members,
-        error_signature_declarations: plan.error_signature_declarations,
-    })
+    resolve_delegation(
+        index,
+        &table.source_fragments,
+        table.libraries.as_ref(),
+        source_file,
+        delegating_classifier,
+        (interface, source),
+        |file| crate::module_symbols::ModuleSymbols::for_file(table, file),
+    )
 }
 
 pub(super) fn resolve_streamed_interface_delegation(
@@ -1242,15 +1263,44 @@ pub(super) fn resolve_streamed_interface_delegation(
     interface: Ty,
     source: ResolvedInterfaceDelegateSource,
 ) -> Option<ResolvedInterfaceDelegation> {
-    let module = crate::fir::StreamedModuleSymbols::for_file(index, source_file);
-    let symbols = CompositeSource::new(vec![
-        &module as &dyn SymbolSource,
-        platform as &dyn SymbolSource,
-    ]);
-    let plan = delegation_members(&symbols, index, delegating_classifier, interface)?;
+    resolve_delegation(
+        index,
+        index.source_fragments(),
+        platform,
+        source_file,
+        delegating_classifier,
+        (interface, source),
+        |file| crate::fir::StreamedModuleSymbols::for_file(index, file),
+    )
+}
+
+fn resolve_delegation<Module: SymbolSource>(
+    index: &ResolvedModuleIndex,
+    fragments: &crate::source::SourceFragments,
+    platform: &dyn crate::libraries::SemanticPlatform,
+    source_file: u32,
+    delegating_classifier: TypeName,
+    (interface, source): (Ty, ResolvedInterfaceDelegateSource),
+    module_for_file: impl Fn(u32) -> Module,
+) -> Option<ResolvedInterfaceDelegation> {
+    let source_module = module_for_file(source_file);
+    let source_symbols = CompositeSource::new(vec![&source_module, platform]);
+    let actual_surface_source =
+        actual_interface_surface_source(&source_symbols, fragments, source_file, interface);
+    let actual_module = actual_surface_source.map(module_for_file);
+    let actual_symbols = actual_module
+        .as_ref()
+        .map(|module| CompositeSource::new(vec![module, platform]));
+    let plan = delegation_members(
+        actual_symbols.as_ref().unwrap_or(&source_symbols),
+        index,
+        delegating_classifier,
+        interface,
+    )?;
     Some(ResolvedInterfaceDelegation {
         interface: ResolvedTy::new(interface).ok()?,
         source,
+        actual_surface_source,
         members: plan.members,
         error_signature_declarations: plan.error_signature_declarations,
     })

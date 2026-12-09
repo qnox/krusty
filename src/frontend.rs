@@ -30,6 +30,7 @@ mod no_expect_for_actual;
 mod published_declarations;
 mod published_overrides;
 mod reserved_declaration_names;
+mod type_alias_annotation_defaults;
 pub use declaration_outline::{DeclarationOutline, OutlineKind, OutlineNode};
 pub use published_overrides::OverriddenMember;
 mod retained_syntax;
@@ -311,6 +312,10 @@ impl ReparseSource {
         &self.text
     }
 
+    pub(crate) fn is_common(&self) -> bool {
+        self.is_common
+    }
+
     pub(crate) fn is_java(&self) -> bool {
         self.kind == SourceKind::Java
     }
@@ -405,18 +410,21 @@ impl StreamedPassState {
 /// provider→target work. Matched expect syntax remains in the active Pass-1 parser stream only
 /// until those defaults become checked FIR; compact-header exclusion keeps it out of signatures.
 struct ActualizedHeaders {
+    actualized_declarations: Vec<crate::fir::ActualizedDeclarationPair>,
     /// Top-level `expect` declarations an `actual` replaced. Their subtrees are excluded.
     matched: crate::fx_hash::HashSet<crate::fir::DeclarationId>,
     /// Top-level `expect` classifiers an `actual typealias` actualized, each with that alias's
     /// declaration. A common source types them as their own classifiers, so their subtrees stay in
     /// the inventory.
     aliased: crate::fx_hash::HashMap<crate::fir::DeclarationId, crate::fir::DeclarationId>,
-    /// Top-level `expect` functions and properties of a refined fragment hierarchy, each with its
-    /// `actual`. A common source binds the `expect` and types it by its own signature, so these
-    /// stay in the inventory; a source that sees the `actual` sees it in their place.
+    /// Refined-fragment expect roots whose lexical declarations survive in the signature inventory.
+    /// A common source sees the expect signature, and a source that sees the actual binds that
+    /// declaration instead.
     common_expects: crate::fx_hash::HashMap<crate::fir::DeclarationId, crate::fir::DeclarationId>,
-    /// [`Self::common_expects`], each with the source of its `actual`.
+    /// Retained expect declarations, each with the source of its replacing declaration.
     replaced_expects: Vec<crate::source::ReplacedExpect>,
+    alias_callables:
+        crate::fx_hash::HashMap<crate::fir::DeclarationId, crate::source::ActualizedAliasCallable>,
     /// The `actual` declarations that actualized something.
     targets: crate::fx_hash::HashSet<crate::fir::DeclarationId>,
     /// Each `actual`, members included, and the source of the `expect` it stands for.
@@ -443,11 +451,13 @@ fn actualize_headers_and_collect_inherited_defaults(
 ) -> ActualizedHeaders {
     let crate::fir::Actualization {
         pairs,
+        alias_callables,
         unmarked,
         incompatible,
         unactualized_members,
         incompatible_members,
         incompatible_actuals,
+        lexical_classifiers,
     } = actualization;
     let matched = pairs
         .iter()
@@ -489,26 +499,38 @@ fn actualize_headers_and_collect_inherited_defaults(
                         stub.kind,
                         crate::fir::DeclarationKind::Function
                             | crate::fir::DeclarationKind::Property
-                    )
+                    ) || lexical_classifiers.contains(&pair.expect)
                 })
         })
+        .filter(|pair| !aliased.contains_key(&pair.expect))
         .map(|pair| (pair.expect, pair.actual))
         .collect::<crate::fx_hash::HashMap<_, _>>();
-    let replaced_expects = common_expects
-        .iter()
-        .filter_map(|(&expect, &actual)| {
-            Some(crate::source::ReplacedExpect {
-                expect,
-                actual,
-                actual_source: headers.declarations.anchor(actual)?.source.raw(),
-            })
+    let belongs_to_retained_expect = |expect| {
+        std::iter::successors(Some(expect), |&declaration| {
+            headers.declarations.anchor(declaration)?.owner
         })
+        .any(|declaration| {
+            common_expects.contains_key(&declaration) || aliased.contains_key(&declaration)
+        })
+    };
+    let replaced_expects = pairs
+        .iter()
+        .filter(|pair| belongs_to_retained_expect(pair.expect))
+        .filter_map(
+            |&crate::fir::ActualizedDeclarationPair { expect, actual }| {
+                Some(crate::source::ReplacedExpect {
+                    expect,
+                    actual,
+                    actual_source: headers.declarations.anchor(actual)?.source.raw(),
+                })
+            },
+        )
         .collect();
     let actualized_targets = pairs.iter().map(|pair| pair.actual).collect();
     let expect_sources = pairs
         .iter()
         .filter(|pair| {
-            !aliased.contains_key(&pair.expect) && !common_expects.contains_key(&pair.expect)
+            !aliased.contains_key(&pair.expect) && !belongs_to_retained_expect(pair.expect)
         })
         .filter_map(|pair| {
             let anchor = headers.declarations.anchor(pair.expect)?;
@@ -519,7 +541,7 @@ fn actualize_headers_and_collect_inherited_defaults(
         })
         .collect();
     let mut work = Vec::new();
-    for pair in pairs {
+    for &pair in &pairs {
         let Some(source_declaration) = headers.syntax.declaration(pair.expect) else {
             continue;
         };
@@ -589,10 +611,12 @@ fn actualize_headers_and_collect_inherited_defaults(
     // provider declaration long enough to become checked target-owned FIR. Removing the parser
     // declaration here forced later code to recover it by `(file, TextRange)`.
     ActualizedHeaders {
+        actualized_declarations: pairs,
         matched,
         aliased,
         common_expects,
         replaced_expects,
+        alias_callables,
         targets: actualized_targets,
         expect_sources,
         defaults: work,
@@ -1539,11 +1563,13 @@ where
         diags.set_file(error.source as u32);
         diags.error(Span::new(0, 0), error.message);
     }
+    let mut aliased_annotation_defaults = Vec::new();
     let (
+        actualized_declarations,
         mut signature_default_work_items,
         matched_expect_declarations,
         actualized_targets,
-        (actual_expect_sources, aliased_expects, replaced_expects),
+        (actual_expect_sources, aliased_expects, replaced_expects, alias_callables),
         incompatible_expects,
         unactualized_members,
         incompatible_members,
@@ -1552,11 +1578,15 @@ where
         let bindings =
             crate::resolve::actualization_type_bindings(&pass1_headers, platform.as_ref());
         let actualization = crate::fir::actualization(&pass1_headers, &bindings);
+        aliased_annotation_defaults =
+            type_alias_annotation_defaults::collect(&actualization.pairs, &pass1_headers, &files);
         let ActualizedHeaders {
+            actualized_declarations,
             matched,
             aliased,
             common_expects,
             replaced_expects,
+            alias_callables,
             targets: actualized_targets,
             expect_sources,
             defaults,
@@ -1608,6 +1638,7 @@ where
             }
         }
         (
+            actualized_declarations,
             signature_default_work_items,
             matched,
             actualized_targets,
@@ -1618,6 +1649,7 @@ where
                     .filter_map(|alias| pass1_headers.type_alias_identity(alias))
                     .collect::<Vec<_>>(),
                 replaced_expects,
+                alias_callables,
             ),
             incompatible,
             unactualized_members,
@@ -1626,10 +1658,11 @@ where
         )
     } else {
         (
+            Vec::new(),
             signature_default_work(&pass1_headers, &[]),
             crate::fx_hash::HashSet::default(),
             crate::fx_hash::HashSet::default(),
-            (Vec::new(), Vec::new(), Vec::new()),
+            (Vec::new(), Vec::new(), Vec::new(), Default::default()),
             crate::fx_hash::HashSet::default(),
             Vec::new(),
             crate::fx_hash::HashMap::default(),
@@ -1677,6 +1710,9 @@ where
         target,
         diags,
     );
+    symbols
+        .source_fragments
+        .publish_actualized_declarations(actualized_declarations);
     symbols.record_type_parameter_annotations(&files[..inferred_end]);
     symbols
         .source_fragments
@@ -1697,6 +1733,9 @@ where
             diags,
         );
     }
+    symbols
+        .source_fragments
+        .publish_actualized_alias_callables(alias_callables);
     prepare_symbols(&files, &mut symbols);
     crate::resolve::install_streamed_plugin_declarations(&mut pass1_headers, &mut symbols);
     let bound_imports =
@@ -1731,6 +1770,7 @@ where
         source_contracts,
         diags,
     );
+    symbols.record_only_input_type_parameters(&streamed_index.index);
     let mut recovery_streamed = None;
     let pending_streamed = if streamed_index.failures.is_empty() {
         let mut index = streamed_index.index;
@@ -1840,6 +1880,11 @@ where
         index.publish_return_value_checker_mode(project_features.return_value_checker_mode());
         crate::resolve::publish_override_plans(&mut index, &mut symbols);
         crate::resolve::operator_override_relations::publish_module(&mut index, &symbols);
+        crate::resolve::equality_bounds::publish_inherited(
+            &files[..inferred_end],
+            &mut index,
+            &symbols,
+        );
         crate::resolve::function_type_parameters::publish_function_type_parameters(
             &mut index, &symbols,
         );
@@ -1869,6 +1914,14 @@ where
         match default_arguments {
             Some(default_arguments) => {
                 crate::fir::publish_checked_annotation_defaults(&mut index, &default_arguments);
+                if !diags.has_errors() {
+                    type_alias_annotation_defaults::check(
+                        &aliased_annotation_defaults,
+                        &index,
+                        symbols.libraries.as_ref(),
+                        diags,
+                    );
+                }
                 let (index, sources, body_work) = pass1_headers.finish(index);
                 let bodies = body_work.partition_by_inline(&index);
                 let module = crate::fir::FrontendModule::new(

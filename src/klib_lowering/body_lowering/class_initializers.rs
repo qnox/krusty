@@ -280,6 +280,7 @@ impl<'a> BodyLowering<'a> {
                     index: outer.field,
                     class_name,
                     outer_instance: true,
+                    cell: None,
                 },
             );
         }

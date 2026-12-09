@@ -142,6 +142,42 @@ fn a_receiver_annotated_in_its_function_type_hides_the_outer_receiver() {
 }
 
 #[test]
+fn a_receiver_alias_inherits_its_declared_dsl_marker() {
+    common::assert_error_blocks_match_kotlinc(
+        &[(
+            "test.kt",
+            "
+@DslMarker
+@Target(AnnotationTarget.CLASS, AnnotationTarget.TYPEALIAS)
+annotation class Marker
+
+@Marker
+class Outer { fun access() {} }
+class Leaf
+
+@Marker
+typealias ScopedLeaf = Leaf
+typealias IndirectLeaf = ScopedLeaf
+
+fun outer(block: Outer.() -> Unit) = Outer().block()
+fun scoped(block: ScopedLeaf.() -> Unit) = Leaf().block()
+fun indirect(block: IndirectLeaf.() -> Unit) = Leaf().block()
+fun plain(block: Leaf.() -> Unit) = Leaf().block()
+
+fun test() {
+    outer {
+        plain { access() }
+        scoped { access() }
+        indirect { access() }
+    }
+}
+",
+        )],
+        &[],
+    );
+}
+
+#[test]
 fn an_annotated_function_type_hides_the_outer_receiver() {
     assert_type_use_matches_kotlinc(
         "fun withA(block: @TypeDsl A.() -> Unit) {}\n\

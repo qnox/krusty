@@ -62,10 +62,22 @@ struct Defect {
     fixed: Outcome,
     /// The program that shows the quirk on Kotlin/Wasm, where `source` does not.
     wasm: Option<WasmShowing>,
-    /// Quirks that give `source` another outcome in a release without this one: the defect this
-    /// one succeeds or is succeeded by. kotlinc gives the outcome of the first of them the release
-    /// has.
-    otherwise: &'static [(Quirk, &'static str)],
+    /// Outcomes of remaining quirks, in order, when this fixture's main quirk is absent.
+    /// A missing answer means that quirk rejects the program.
+    otherwise: &'static [(Quirk, Option<&'static str>)],
+}
+
+impl Defect {
+    fn outcome_after_fix(&self, has: impl Fn(Quirk) -> bool) -> Outcome {
+        for &(quirk, answer) in self.otherwise {
+            if has(quirk) {
+                return answer.map_or(Outcome::Rejected, |answer| {
+                    Outcome::Answer(answer.to_owned())
+                });
+            }
+        }
+        self.fixed.clone()
+    }
 }
 
 /// A program that shows a quirk on Kotlin/Wasm only while the release also has another quirk,
@@ -270,6 +282,44 @@ const FLOATING_POINT_TEMPLATE_TEXT: &str =
 const INTEGER_DIVISION_BY_ZERO_MESSAGE: &str =
     include_str!("kotlinc_defects/integerDivisionByZeroMessage.kt");
 
+/// `WhileBreakPublishesFalseEdge`: `while (x !is String) break` then `(x as? String)`.
+const WHILE_BREAK_FALSE_EDGE: &str = "fun afterBreak(x: Any): String {\n\
+    while (x !is String) break\n\
+    return (x as? String) ?: \"kept\"\n\
+}\n\
+fun afterReassign(x: Any): String {\n\
+    var y = x\n\
+    while (y !is String) break\n\
+    y = 2\n\
+    return (y as? String) ?: \"kept\"\n\
+}\n\
+fun afterJoin(x: Any): String {\n\
+    var y = x\n\
+    if (y == x) {\n\
+        while (y !is String) break\n\
+    }\n\
+    return (y as? String) ?: \"kept\"\n\
+}\n\
+fun afterInner(x: Any): String {\n\
+    while (x !is String) break\n\
+    fun inner(): String = (x as? String) ?: \"kept\"\n\
+    return inner()\n\
+}\n\
+fun afterClosure(x: Any): String {\n\
+    var y: Any = x\n\
+    while (y !is String) break\n\
+    val g = { y = 2 }\n\
+    g()\n\
+    return (y as? String) ?: \"kept\"\n\
+}\n\
+fun box(): String {\n\
+    if (afterReassign(1) != \"kept\") return \"reassign\"\n\
+    if (afterJoin(1) != \"kept\") return \"join\"\n\
+    if (afterInner(1) != \"kept\") return \"inner\"\n\
+    if (afterClosure(1) != \"kept\") return \"closure\"\n\
+    return afterBreak(1)\n\
+}\n";
+
 /// `LinkBindsASignatureToTheLastLibraryDeclaringIt`: two libraries each declare `shared.answer`,
 /// under different parameter names, and each of two others calls its own dependency's by name.
 /// kotlinc-native orders the final module's libraries `first, viaFirst, second, viaSecond`, so
@@ -298,6 +348,29 @@ const INTERFACE_BLOCK_STORED_PROPERTY: &str = "// LANGUAGE: +CompanionBlocksAndE
 /// new one has to say here which program shows it, unless it is an output detail.
 fn defect(quirk: Quirk) -> Option<Defect> {
     match quirk {
+        Quirk::ContextSensitiveResolutionStopsAtClassifierWithoutValue => Some(Defect {
+            fixed_on: &[],
+            source: include_str!("kotlinc_defects/contextSensitiveClassifierWithoutValue.kt"),
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Rejected,
+            fixed: Outcome::Answer("OK".to_string()),
+            wasm: None,
+            otherwise: &[],
+        }),
+        Quirk::ContextSensitiveResolutionStopsAtHiddenQualifier => Some(Defect {
+            fixed_on: &[],
+            source: include_str!("kotlinc_defects/contextSensitiveHiddenQualifier.kt"),
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Rejected,
+            fixed: Outcome::Answer("OK".to_string()),
+            wasm: None,
+            otherwise: &[(
+                Quirk::ContextSensitiveResolutionIgnoresUninferredTypeParameterBounds,
+                None,
+            )],
+        }),
         Quirk::ContextSensitiveResolutionAcceptsUnrelatedExtensionReceiver => Some(Defect {
             fixed_on: &[],
             source: include_str!("kotlinc_defects/contextSensitiveCompanionExtensionReceiver.kt"),
@@ -305,6 +378,16 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             separate_fragments: false,
             with_defect: Outcome::Answer("OK".to_string()),
             fixed: Outcome::Rejected,
+            wasm: None,
+            otherwise: &[],
+        }),
+        Quirk::ContextSensitiveResolutionIgnoresUninferredTypeParameterBounds => Some(Defect {
+            fixed_on: &[],
+            source: include_str!("kotlinc_defects/contextSensitiveUninferredTypeBound.kt"),
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Rejected,
+            fixed: Outcome::Answer("OK".to_string()),
             wasm: None,
             otherwise: &[],
         }),
@@ -331,6 +414,19 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             separate_fragments: false,
             with_defect: Outcome::Answer("<absent>".to_string()),
             fixed: Outcome::Answer("null".to_string()),
+            wasm: None,
+            otherwise: &[],
+        }),
+        Quirk::NativeReflectionRejectsRecursiveTypeParameterBounds => Some(Defect {
+            fixed_on: &[KotlincPlatform::Jvm],
+            source: include_str!("kotlinc_defects/recursiveCallableReturnType.kt"),
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Answer(
+                "Type parameters with recursive bounds are not yet supported in reflection"
+                    .to_string(),
+            ),
+            fixed: Outcome::Answer("OK".to_string()),
             wasm: None,
             otherwise: &[],
         }),
@@ -559,7 +655,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             wasm: None,
             otherwise: &[(
                 Quirk::NativeLinkBindsANonInlineSignatureToTheFirstLibraryDeclaringIt,
-                "first/first first/second",
+                Some("first/first first/second"),
             )],
         }),
         Quirk::NativeLinkBindsANonInlineSignatureToTheFirstLibraryDeclaringIt => Some(Defect {
@@ -572,7 +668,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             wasm: None,
             otherwise: &[(
                 Quirk::LinkBindsASignatureToTheLastLibraryDeclaringIt,
-                "second/second second/second",
+                Some("second/second second/second"),
             )],
         }),
         Quirk::SeparateKmpCompilationCannotActualizeAFragmentLibraryClass => Some(Defect {
@@ -724,6 +820,20 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             wasm: None,
             otherwise: &[],
         }),
+        Quirk::WhileBreakPublishesFalseEdge => Some(Defect {
+            fixed_on: &[
+                KotlincPlatform::Jvm,
+                KotlincPlatform::WasmJs,
+                KotlincPlatform::WasmWasi,
+            ],
+            source: WHILE_BREAK_FALSE_EDGE,
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Answer("1".to_string()),
+            fixed: Outcome::Answer("kept".to_string()),
+            wasm: None,
+            otherwise: &[],
+        }),
         Quirk::FunctionReferenceEqualityAsksItsReceiver => Some(Defect {
             fixed_on: &[
                 KotlincPlatform::Jvm,
@@ -773,6 +883,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         | Quirk::CompanionExtensionMetadataUsesStaticFlag
         | Quirk::TailrecDotlessCallReportedAtOperator
         | Quirk::BoundFunctionReferenceNumbersReceiver
+        | Quirk::ContextualFunctionReferenceUsesReceiverSlot
         | Quirk::TailrecUnitObjectReturnFollowsCall
         | Quirk::NamedArgumentsMoveUnboundCallableReferences
         | Quirk::ValueMismatchUsesOuterExpressionSpan
@@ -796,6 +907,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         | Quirk::ReturnValueCheckerHasNoDefaultMode
         | Quirk::LambdaContextParametersOmittedFromLocals
         | Quirk::StringLengthIsFoldedInBodies
+        | Quirk::CharCodeOfConstantIsFolded
         | Quirk::FeaturePreReleaseBoundIsInclusive
         | Quirk::ConstantGotoNotThreadedToComparison
         | Quirk::NanResultFoldedToConstant
@@ -812,14 +924,8 @@ fn defects() -> Vec<(Quirk, Defect, Outcome)> {
             let defect = defect(quirk)?;
             let reference = if release.has(quirk) {
                 defect.with_defect.clone()
-            } else if let Some(&(_, answer)) = defect
-                .otherwise
-                .iter()
-                .find(|&&(other, _)| release.has(other))
-            {
-                Outcome::Answer(answer.to_string())
             } else {
-                defect.fixed.clone()
+                defect.outcome_after_fix(|other| release.has(other))
             };
             Some((quirk, defect, reference))
         })
@@ -907,15 +1013,13 @@ fn the_flag_of_each_quirks_kind_fixes_it() {
         let named = format!("{flag}={}", quirk.name());
         for &platform in quirk.platforms() {
             for arguments in [flag, named.as_str()] {
-                // Naming a quirk the release lacks fixes nothing, so what another quirk of the
-                // release gives stays.
-                let expected = if arguments == named && !release.has(quirk) {
-                    &reference
-                } else {
-                    &defect.fixed
-                };
+                // A named fix leaves the other quirks in the release active for this program.
+                let named_only = arguments == named;
+                let expected = defect.outcome_after_fix(|remaining| {
+                    release.has(remaining) && (named_only || remaining.kind() != quirk.kind())
+                });
                 if let Some(outcome) = krusty_outcome(platform, &defect, &[arguments]) {
-                    assert_eq!(&outcome, expected, "{quirk:?} on {platform:?} {arguments}");
+                    assert_eq!(outcome, expected, "{quirk:?} on {platform:?} {arguments}");
                 }
             }
             if let Some(outcome) = krusty_outcome(platform, &defect, &[other]) {
@@ -1050,18 +1154,15 @@ fn kotlinc_outcome(platform: KotlincPlatform, defect: &Defect) -> Option<Outcome
     let source = defect.source;
     match platform {
         KotlincPlatform::Jvm => {
-            let java = java_classes(defect);
+            let classpath = jvm_dependencies(defect);
             let mut arguments = common::language_directives::kotlinc_args(source);
-            if let Some(java) = &java {
-                arguments.extend(["-cp".to_string(), path_text(java)]);
-            }
+            arguments.extend(classpath_flag(&classpath).into_iter().flatten());
             let (code, _) = common::reference_compiler_run(&[("Main.kt", source)], &arguments);
             Some(if code != 0 {
                 Outcome::Rejected
             } else {
                 Outcome::Answer(common::kotlinc_box_result_with_classpath(
-                    source,
-                    java.as_slice(),
+                    source, &classpath,
                 ))
             })
         }
@@ -1168,18 +1269,32 @@ fn krusty_outcome(
     }
 }
 
-/// The directory javac compiles `defect`'s Java sources into, when it has any.
-fn java_classes(defect: &Defect) -> Option<std::path::PathBuf> {
-    if defect.java.is_empty() {
-        return None;
+/// Dependencies the fixture requires for both JVM compilation and execution.
+fn jvm_dependencies(defect: &Defect) -> Vec<std::path::PathBuf> {
+    let mut dependencies = Vec::new();
+    if krusty::conformance::extra_libs(defect.source).reflect {
+        dependencies.push(
+            krusty::toolchain::dist_jar("kotlin-reflect.jar")
+                .expect("the fixture requests the pinned kotlin-reflect.jar"),
+        );
     }
-    let sources = defect
-        .java
-        .iter()
-        .map(|(name, text)| (name.to_string(), text.to_string()))
-        .collect::<Vec<_>>();
-    let (classes, _) = common::javac_compile(&sources, &[]).expect("javac compiles the Java");
-    Some(classes)
+    if !defect.java.is_empty() {
+        let sources = defect
+            .java
+            .iter()
+            .map(|(name, text)| (name.to_string(), text.to_string()))
+            .collect::<Vec<_>>();
+        let (classes, _) = common::javac_compile(&sources, &[]).expect("javac compiles the Java");
+        dependencies.push(classes);
+    }
+    dependencies
+}
+
+fn classpath_flag(classpath: &[std::path::PathBuf]) -> Option<[String; 2]> {
+    (!classpath.is_empty()).then(|| {
+        let paths = std::env::join_paths(classpath).expect("join the JVM fixture classpath");
+        ["-cp".to_owned(), path_text(Path::new(&paths))]
+    })
 }
 
 /// The source directive spellings that the Krusty CLI accepts for either release.
@@ -1198,17 +1313,14 @@ fn path_text(path: &Path) -> String {
 
 fn krusty_jvm_outcome(defect: &Defect, arguments: &[&str]) -> Outcome {
     let source = defect.source;
-    let java = java_classes(defect);
+    let dependencies = jvm_dependencies(defect);
     let work = common::scratch_dir().expect("allocate the CLI fixture");
     let path = work.join("Main.kt");
     let output = work.join("out");
     std::fs::write(&path, source).expect("write the CLI fixture");
     let result = std::process::Command::new(common::krusty_binary())
         .args(["-d", output.to_str().expect("UTF-8 output"), "-no-reflect"])
-        .args(
-            java.iter()
-                .flat_map(|java| ["-cp".to_string(), path_text(java)]),
-        )
+        .args(classpath_flag(&dependencies).into_iter().flatten())
         .args(language_arguments(source))
         .args(arguments)
         .arg(&path)
@@ -1223,7 +1335,7 @@ fn krusty_jvm_outcome(defect: &Defect, arguments: &[&str]) -> Outcome {
     let _ = std::fs::remove_dir_all(work);
     let box_class = common::find_box_class(&classes).expect("a box() class");
     let mut classpath = vec![common::stdlib_jar()];
-    classpath.extend(java);
+    classpath.extend(dependencies);
     Outcome::Answer(common::run_box(&classes, &box_class, &classpath).expect("box() answers"))
 }
 

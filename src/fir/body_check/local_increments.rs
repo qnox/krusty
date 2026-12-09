@@ -286,7 +286,7 @@ impl BodyFirChecker<'_> {
             .or_else(|| {
                 (storage_ty != receiver_ty).then_some(FirConversion {
                     origin,
-                    kind: FirConversionKind::SmartCast { to: receiver_ty },
+                    kind: super::arguments::checked_smart_cast(storage_ty, receiver_ty),
                 })
             });
         let site = IncrementSite::Statement(statement);

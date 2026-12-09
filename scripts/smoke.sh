@@ -258,9 +258,20 @@ if [ -z "$lanes" ]; then
   exit 0
 fi
 bin="$(binary conformance test)"
-# The CLI the non-box corpus drives is the one built beside the binary, as in CI.
+# The CLI the non-box corpus drives is the one built beside the binary, as in CI. A local build
+# puts the test binary under target/gate/deps and the CLI one level up, so there is no sibling;
+# without KRUSTY_BIN the corpus test would build the CLI itself, inside a parallel job and under a
+# different feature set, and be killed at its deadline. Build it once, here.
 sibling="$(cd "$(dirname "$bin")" && pwd)/krusty"
-[ -x "$sibling" ] && export KRUSTY_BIN="${KRUSTY_BIN:-$sibling}"
+if [ -z "${KRUSTY_BIN:-}" ]; then
+  if [ -x "$sibling" ]; then
+    export KRUSTY_BIN="$sibling"
+  else
+    step "building the CLI the non-box corpus drives"
+    cargo build --profile gate -p krusty-cli --bin krusty
+    export KRUSTY_BIN="${CARGO_TARGET_DIR:-$repo_root/target}/gate/krusty"
+  fi
+fi
 
 # Every conformance entry CI runs, for the newest Kotlin version first (then the others if it fails), as parallel jobs:
 #   <v> <lane>        the sampled corpus slice, then the owned regressions (run_lane)

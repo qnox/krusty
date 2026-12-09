@@ -417,6 +417,9 @@ impl BackendModuleFacts {
                 };
                 continue;
             }
+            if index.source_fragments().is_replaced_expect(declaration) {
+                continue;
+            }
             for generated in index.generated_classifiers(declaration) {
                 assert_eq!(
                     generated.lexical_owner, classifier.classifier,
@@ -544,7 +547,7 @@ impl BackendModuleFacts {
                 }
             }
             let companion = source_companion(index, declaration);
-            let qualified_name = source_qualified_name(index, declaration);
+            let qualified_name = index.source_qualified_classifier_name(declaration);
             let fact = BackendClassifierFact {
                 klib_identity: None,
                 runtime_exception: None,
@@ -806,8 +809,13 @@ impl BackendModuleFacts {
         index: &crate::fir::ResolvedModuleIndex,
         represents: &dyn Fn(TypeName) -> bool,
     ) -> Self {
+        let names = crate::ir::actualized_classifier_identities(
+            &self.actualized_expects,
+            &self.actualized_nested_expects,
+        );
+        let realizes = crate::ir::IdentityRemap::classifiers(&names);
         self.classes = super::class_tables::module_classes::ModuleClasses::from_resolved_index(
-            index, represents,
+            index, represents, &realizes,
         );
         self
     }
@@ -973,22 +981,6 @@ fn source_companion(
         Box::from(classifier.nested_segment_within(owner)?),
         classifier,
     ))
-}
-
-/// The dotted Kotlin declaration name of a source classifier. The stable declaration name already
-/// contains its lexical classifier path, so no JVM/internal name needs to be reinterpreted.
-fn source_qualified_name(
-    index: &crate::fir::ResolvedModuleIndex,
-    declaration: crate::fir::DeclarationId,
-) -> Option<Box<str>> {
-    let source = index.declaration_anchor(declaration)?.source;
-    let declaration = index.declaration_name(declaration)?;
-    let package = index.source_package(source)?.render().replace('/', ".");
-    Some(if package.is_empty() {
-        Box::from(declaration)
-    } else {
-        format!("{package}.{declaration}").into_boxed_str()
-    })
 }
 
 /// A per-call view federating the frozen current module with dependency classifier metadata.
@@ -1440,10 +1432,10 @@ fn visit_inline_plan(plan: &InlineBodyPlan, visit: &mut impl FnMut(Ty)) {
     }
 }
 
-/// Whether `constructor` is a constructor of an ordinary class that another file builds an
-/// instance through its declaring file's entry: a non-private constructor without context
-/// parameters of a class that is not abstract, `sealed`, an `enum`, an object, an annotation or an
-/// interface. An `inner` class's entry takes its enclosing instance first.
+/// Whether `constructor` is published so another file can construct the class through its
+/// declaring file's entry: a non-private constructor without context
+/// parameters of a class that is not abstract, `sealed`, an `enum`, an object, or an interface.
+/// An `inner` class entry takes its enclosing instance first.
 fn constructible_from_another_file(
     index: &crate::fir::ResolvedModuleIndex,
     constructor: crate::fir::DeclarationId,
@@ -1472,7 +1464,6 @@ fn constructible_from_another_file(
     };
     ![
         Flag::INTERFACE,
-        Flag::ANNOTATION_CLASS,
         Flag::ENUM,
         Flag::SINGLETON,
         Flag::ABSTRACT,
@@ -1488,6 +1479,9 @@ fn constructible_from_another_file(
             .is_some_and(|callable| callable.shape.context_parameter_count == 0)
         && !index.is_body_local_declaration(owner)
 }
+
+#[cfg(test)]
+mod actualized_dispatch_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1834,7 +1828,7 @@ mod tests {
             .expect("nested classifier declaration");
 
         assert_eq!(
-            source_qualified_name(index, inner).as_deref(),
+            index.source_qualified_classifier_name(inner).as_deref(),
             Some("demo.Outer.Inner")
         );
     }

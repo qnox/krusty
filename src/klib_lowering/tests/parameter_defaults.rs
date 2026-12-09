@@ -253,7 +253,12 @@ fn a_body_call_that_leaves_a_parameter_to_its_default_carries_the_omission() {
         .filter_map(|expression| match expression {
             IrExpr::Call { callee, .. } => match &**callee {
                 Callee::LocalWithDefaults { function, defaults } => Some((
-                    unit.ir().fn_source_names[function].clone(),
+                    unit.ir()
+                        .facts(*function)
+                        .source_name
+                        .as_ref()
+                        .unwrap()
+                        .clone(),
                     defaults.to_vec(),
                 )),
                 other => panic!("the body makes no other call: {other:?}"),

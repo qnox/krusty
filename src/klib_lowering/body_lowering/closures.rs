@@ -33,13 +33,20 @@ impl BodyLowering<'_> {
         let mut operands = Vec::new();
         let mut receivers = Vec::new();
         let mut seen = HashSet::default();
+        // The captures that hold a shared cell, by ordinal, with the cell's element type.
+        let mut cells = Vec::new();
         for symbol in self.arena.lexical_value_symbols(function) {
             if !seen.insert(symbol.clone()) {
                 continue;
             }
             let ordinal = u32::try_from(captures.len()).expect("a capture list fits u32");
+            let cell = match self.locals.get(symbol) {
+                Some(local) if local.shared => Some((local.index, local.ty)),
+                Some(_) => None,
+                None => self.captured_cell(symbol),
+            };
             let mut capture = if let Some(local) = self.locals.get(symbol) {
-                if local.mutable {
+                if local.mutable && !local.shared {
                     return unsupported("a mutable closure capture");
                 }
                 CaptureParameter {
@@ -62,8 +69,9 @@ impl BodyLowering<'_> {
                 capturer,
                 &self
                     .ir
-                    .fn_params
-                    .get(&self.function.function)
+                    .facts(self.function.function)
+                    .params
+                    .as_ref()
                     .expect("a body publishes its parameters")
                     .captured_receivers,
                 self.ir
@@ -118,12 +126,18 @@ impl BodyLowering<'_> {
                 );
                 receivers.push(receiver);
             }
-            let read = self.read(symbol)?;
-            // A prepared enclosing body may read an erased carrier. The closure stores the
-            // declaration's value, using the ordinary conversion back to that declared type.
-            let read = match self.header.value(symbol) {
-                Some(value) if value.erased.is_some() => self.coercion(read, capture.ty),
-                _ => read,
+            let read = if let Some((index, element)) = cell {
+                // The closure captures the cell itself, which it reads and writes through.
+                cells.push((ordinal, element));
+                self.ir.add_expr(IrExpr::GetValue(index))
+            } else {
+                let read = self.read(symbol)?;
+                // A prepared enclosing body may read an erased carrier. The closure stores the
+                // declaration's value, using the ordinary conversion back to that declared type.
+                match self.header.value(symbol) {
+                    Some(value) if value.erased.is_some() => self.coercion(read, capture.ty),
+                    _ => read,
+                }
             };
             operands.push(self.typed(read, capture.ty));
             captures.push(capture);
@@ -160,6 +174,11 @@ impl BodyLowering<'_> {
         if signature.suspend {
             self.ir.suspend_funs.push(implementation);
         }
+        for (ordinal, element) in cells {
+            self.ir
+                .shared_capture_parameters
+                .insert((implementation, ordinal), element);
+        }
         self.ir.lambda_own_params_from.insert(
             implementation,
             u32::try_from(captures.len()).expect("a capture list fits u32"),
@@ -167,17 +186,17 @@ impl BodyLowering<'_> {
         self.ir
             .set_method_visibility(implementation, crate::types::Visibility::Private);
         self.ir
-            .fn_params
-            .get_mut(&implementation)
+            .facts_mut(implementation)
+            .params
+            .as_mut()
             .expect("a closure publishes its parameters")
             .captured_receivers = receivers;
-        // The body may return from this declaration when the closure is inlined into it. An
-        // inline function's own body is expanded before the closures it passes, so a return from
-        // it stays unsupported; so does one from an object literal's member, or from a body whose
-        // result is not its declared one.
+        // The body may return from this declaration when the closure is inlined into it, an
+        // inline function included: its own inline calls are expanded in its body before any call
+        // of it is. A return from an object literal's member, or from a body whose result is not
+        // its declared one, stays unsupported.
         let mut enclosing_returns = self.enclosing_returns.clone();
         if self.member_return.is_none()
-            && !self.ir.inline_only_fns.contains(&self.function.function)
             && !self.header.erases_result()
             && self.header.body_result() == self.header.result()
         {

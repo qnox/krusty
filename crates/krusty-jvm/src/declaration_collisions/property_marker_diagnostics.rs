@@ -16,7 +16,11 @@ pub(super) fn member_method_group_source_order(
             | MemberMethodDeclaration::CompanionBridge { offset, function }
             | MemberMethodDeclaration::GeneratedDataMember { offset, function }
             | MemberMethodDeclaration::DelegationForwarder { offset, function } => (
-                ir.fn_source_order.get(&function).copied().unwrap_or(offset),
+                ir.facts(function)
+                    .source_order
+                    .as_ref()
+                    .copied()
+                    .unwrap_or(offset),
                 0,
                 function,
             ),
