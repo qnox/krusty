@@ -20,20 +20,7 @@ pub(super) struct LambdaValueArity<'a> {
 pub(super) fn sam_lambda_argument_parameters(
     signature: &crate::symbol_resolver::SamSignature,
 ) -> Vec<Ty> {
-    signature
-        .params
-        .iter()
-        .copied()
-        .map(sam_lambda_argument_parameter)
-        .collect()
-}
-
-pub(super) fn sam_lambda_argument_parameter(parameter: Ty) -> Ty {
-    if parameter.spells_enhanced_flexible() {
-        parameter.platform_lower_bound()
-    } else {
-        parameter
-    }
+    signature.argument_parameters()
 }
 
 impl Checker<'_> {
