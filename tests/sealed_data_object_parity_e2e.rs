@@ -123,20 +123,14 @@ data object ContextHash {
             "-Xrender-internal-diagnostic-names".to_owned(),
         ],
     );
-    let named_errors = |stderr: &str| {
-        common::compiler_errors(stderr)
-            .into_iter()
-            .map(|report| {
-                let (name, _) = report.message.split_once(']').expect("named diagnostic");
-                (report.line, report.column, name.to_owned())
-            })
-            .collect::<Vec<_>>()
-    };
-    let expected = named_errors(&result.reference_stderr);
+    let expected = common::compiler_errors(&result.reference_stderr);
     assert_eq!(
-        expected,
-        [3, 8, 13].map(|line| (line, 5, "[NOTHING_TO_OVERRIDE".to_owned()))
+        expected
+            .iter()
+            .map(|report| report.line)
+            .collect::<Vec<_>>(),
+        [3, 8, 13]
     );
     assert_eq!(result.krusty_code, result.reference_code);
-    assert_eq!(named_errors(&result.krusty_stderr), expected);
+    result.assert_identical_stderr("contextual data object overrides");
 }
