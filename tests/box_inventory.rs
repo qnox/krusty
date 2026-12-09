@@ -14,6 +14,33 @@ pub fn owned(file: &Path) -> bool {
     file.starts_with(regressions())
 }
 
+/// Whether the tested file has exactly its contents in the official Kotlin 2.5.0 tree.
+pub fn matches_kotlin_2_5_0_source(corpus: &Path, file: &Path) -> bool {
+    const RELEASE_REVISION: &str = "9e595e8c8769c928d75875e38cf9daa27f10105e";
+    let Ok(root) = checkout(corpus) else {
+        return false;
+    };
+    let Some(relative) = file.strip_prefix(root).ok().and_then(Path::to_str) else {
+        return false;
+    };
+    if owned(file) {
+        return false;
+    }
+    let expected = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args([
+            "cat-file",
+            "blob",
+            &format!("{RELEASE_REVISION}:{relative}"),
+        ])
+        .output();
+    expected.is_ok_and(|expected| {
+        expected.status.success()
+            && std::fs::read(file).is_ok_and(|actual| actual == expected.stdout)
+    })
+}
+
 /// Locate the pinned Kotlin repository containing the canonical codegen/box directory.
 pub(super) fn checkout(corpus: &Path) -> Result<&Path, String> {
     if !corpus.ends_with("compiler/testData/codegen/box") {
