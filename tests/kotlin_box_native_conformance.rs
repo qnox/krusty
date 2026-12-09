@@ -979,6 +979,18 @@ fn native_official_dependency_file_private_class_inherited_property_runs() {
     );
 }
 
+// PLATFORM-SPECIFIC: official Kotlin/Native KLIB production and linking, as above. The complete
+// portable Kotlin input is the shared multi-module regression.
+//
+/// A library lambda destructures its parameter: each named component is a local of the lambda.
+#[test]
+fn native_official_dependency_lambda_destructures_its_parameter() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyBodyDestructuresLambdaParameter.kt"),
+        "DependencyBodyDestructuresLambdaParameter",
+    );
+}
+
 /// Run the shared two-module program's consumer against the library the pinned kotlinc-native
 /// produces, after kotlinc has established the program's result.
 fn run_native_against_official_producer(source: &str, stem: &str) {
