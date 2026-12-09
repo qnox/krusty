@@ -100,7 +100,7 @@ use crate::jvm::names::type_descriptor;
 use crate::libraries::{
     CallSig, EmptySymbolSource, FnFlags, FnKind, FunctionInfo, FunctionSet, GenericReturnPolicy,
     GenericSig, InlineKind, LibraryCallable, LibraryConst, LibraryMember, LibraryType, PropKind,
-    PropertyInfo, PropertyProducer, PropertySet, ReturnInfo, Visibility,
+    PropertyInfo, PropertyProducer, PropertySet, ReturnInfo, SourceConstantInputs, Visibility,
 };
 use crate::runtime::{PlatformRangeCtor, RangeConstruction};
 use crate::symbol_source::{SymbolNamespace, SymbolSource};
@@ -3605,8 +3605,8 @@ impl crate::libraries::SemanticPlatform for JvmLibraries {
         !self.source_headers.borrow().links.is_empty()
     }
 
-    fn advance_source_constants(&self, files: &[crate::libraries::SourceConstantFile<'_>]) -> bool {
-        self.resolve_java_source_constants(files)
+    fn advance_source_constants(&self, inputs: SourceConstantInputs<'_>) -> bool {
+        self.resolve_java_source_constants(inputs)
     }
 
     fn install_source_module_headers(
