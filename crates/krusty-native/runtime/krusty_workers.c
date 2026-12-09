@@ -173,13 +173,31 @@ static KWorker *kt_worker_by_id(int32_t id) {
     return NULL;
 }
 
+/* Free a job list and the handle of every job on it: the worker will never run them. */
+static void kt_worker_drop_jobs(KWorkerJob *job) {
+    while (job != NULL) {
+        KWorkerJob *next = job->next;
+        Kotlin_native_internal_ref_disposeExternalRCRef(job->operation);
+        kt_job_release(job);
+        job = next;
+    }
+}
+
 void kt_workers_thread_ended(KThread *thread) {
     for (KWorker *worker = kt_workers; worker != NULL; worker = worker->next) {
         if (worker->thread == thread) {
             worker->terminated = true;
             worker->thread = NULL;
+            kt_worker_drop_jobs(worker->queue_head);
+            kt_worker_drop_jobs(worker->delayed);
+            worker->queue_head = worker->queue_tail = worker->delayed = NULL;
         }
     }
+}
+
+/* `now + delay`, saturating: a delay too long to represent is one that never comes due. */
+static int64_t kt_deadline_after(int64_t now, int64_t delay) {
+    return delay > INT64_MAX - now ? INT64_MAX : now + delay;
 }
 
 static void kt_worker_wake(KWorker *worker) {
@@ -256,7 +274,7 @@ void Kotlin_Worker_executeAfterInternal(int32_t id, void *operation, int64_t aft
         }
         worker->queue_tail = job;
     } else {
-        job->due_us = kt_now_micros() + after_us;
+        job->due_us = kt_deadline_after(kt_now_micros(), after_us);
         KWorkerJob **link = &worker->delayed;
         /* After every job with the same time, as a multiset keeps its insertion order. */
         while (*link != NULL && (*link)->due_us <= job->due_us) {
@@ -278,7 +296,7 @@ bool Kotlin_Worker_parkInternal(int32_t id, int64_t timeout_us, bool process) {
     if (worker == NULL) {
         return false;
     }
-    int64_t deadline = timeout_us >= 0 ? kt_now_micros() + timeout_us : 0;
+    int64_t deadline = timeout_us >= 0 ? kt_deadline_after(kt_now_micros(), timeout_us) : 0;
     bool arrived;
     for (;;) {
         kt_worker_promote_due(worker);

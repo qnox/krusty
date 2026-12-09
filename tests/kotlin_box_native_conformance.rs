@@ -722,6 +722,10 @@ fun box(): String {
     if (!worker.park(-1, process = true) || !worker.park(-1, process = true)) return "fail: delayed jobs not run"
     if (log.toString() != "abcdef") return "fail: ran ${log}"
 
+    // A delay too long to represent never comes due, and does not wrap into the past.
+    worker.executeAfter(Long.MAX_VALUE) { log.append('x') }
+    if (worker.park(0, process = true) || worker.processQueue()) return "fail: unreachable delay ran"
+
     return "OK"
 }
 "#;
