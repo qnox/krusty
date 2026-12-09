@@ -1458,6 +1458,7 @@ impl<'a> FileLowering<'a> {
                 (parameters, *result),
                 (&forwarded, forwarded_ret),
                 super::object_entries::BridgeTarget::Slot(*target_slot),
+                &[],
                 &format!("bridge to `{}`", self.ir.functions[*target as usize].name),
                 id,
             );

@@ -85,6 +85,23 @@ fn a_small_method_drops_the_switch_arms_unit() {
     }
 }
 
+/// Labels and line entries put this method above the old all-node estimate even though
+/// kotlinc admits it to source analysis and removes the discarded Unit producers.
+#[test]
+fn a_method_below_kotlinc_source_analysis_limit_drops_switch_unit() {
+    let source = large_function(36);
+    let comparison = common::byte_diff_against_kotlinc_cp(
+        "ExhaustiveSwitchUnitAtSourceLimit",
+        &source,
+        "ExhaustiveSwitchUnitAtSourceLimitKt",
+        &[common::stdlib_jar()],
+    )
+    .expect("reference class comparison must be available");
+    if let Err(diff) = comparison {
+        panic!("{diff}");
+    }
+}
+
 /// A `Unit` switch whose `when` is `Unit` only because it ends in an open `else -> if`: its other
 /// arms keep their `String` type, so each discards its value and the join gets a `Unit`, with a
 /// `box()` that takes such an arm. `slots` sizes the method as [`large_function`] does.

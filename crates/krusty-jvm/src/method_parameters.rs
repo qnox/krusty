@@ -88,7 +88,7 @@ pub(super) fn function(
     physical_parameters: &[Ty],
     holder_receiver: Option<TypeName>,
 ) -> Vec<MethodParameter> {
-    if ir.synthetic_methods.contains(&function) {
+    if ir.synthetic_methods.contains(&function) || crate::ir_emit::is_reifiable(ir, function) {
         return Vec::new();
     }
     let Some(identities) = ir
@@ -137,7 +137,9 @@ pub(super) fn function(
 fn function_parameter_flags(role: IrParameterRole, moved_receivers: bool) -> u16 {
     match role {
         IrParameterRole::Generated(
-            IrGeneratedParameterRole::HolderReceiver | IrGeneratedParameterRole::ValueClassCarrier,
+            IrGeneratedParameterRole::HolderReceiver
+            | IrGeneratedParameterRole::ValueClassCarrier
+            | IrGeneratedParameterRole::SamAdapterCapture { .. },
         )
         | IrParameterRole::CapturedValue { .. }
         | IrParameterRole::CapturedReceiver { .. } => SYNTHETIC,

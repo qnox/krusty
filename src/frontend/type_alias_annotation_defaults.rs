@@ -154,6 +154,9 @@ fn same_default(expect: &DefaultValue, actual: &DefaultValue) -> bool {
                 && expect_members == actual_members
                 && same_arguments(expect, actual)
         }
+        (DefaultValue::KClass(expect), DefaultValue::KClass(actual)) => {
+            same_class_literal(*expect, *actual)
+        }
         (DefaultValue::Float(expect), DefaultValue::Float(actual)) => {
             expect.to_bits() == actual.to_bits() || (expect.is_nan() && actual.is_nan())
         }
@@ -161,6 +164,28 @@ fn same_default(expect: &DefaultValue, actual: &DefaultValue) -> bool {
             expect.to_bits() == actual.to_bits() || (expect.is_nan() && actual.is_nan())
         }
         _ => expect == actual,
+    }
+}
+
+/// A class literal names the selected classifier, independently of implicit star projections.
+/// A reference-array literal also names its component class, so retain every dimension.
+fn same_class_literal(left: crate::types::Ty, right: crate::types::Ty) -> bool {
+    if left == right {
+        return true;
+    }
+    let Some(classifier) = left.kotlin_class_internal() else {
+        return false;
+    };
+    if Some(classifier) != right.kotlin_class_internal() {
+        return false;
+    }
+    if !left.is_reference_array() {
+        return true;
+    }
+    match (left.array_elem(), right.array_elem()) {
+        (Some(left), Some(right)) => same_class_literal(left, right),
+        (None, None) => true,
+        _ => false,
     }
 }
 

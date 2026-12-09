@@ -126,7 +126,7 @@ impl<'a> FileLowering<'a> {
         source: krusty::fir::SourceFileId,
         linkage: Linkage,
     ) -> Result<(), Unsupported> {
-        let void = Signature::new(CallConv::SystemV);
+        let void = self.module.make_signature();
         let symbol = super::super::super::symbols::file_init_symbol(self.module_name, source);
         let id = self
             .module
@@ -147,7 +147,7 @@ impl<'a> FileLowering<'a> {
         source: krusty::fir::SourceFileId,
         statics: Option<FuncId>,
     ) -> Result<FuncId, Unsupported> {
-        let void = Signature::new(CallConv::SystemV);
+        let void = self.module.make_signature();
         let id = self
             .file_init
             .ok_or_else(|| "a file initializer defined before it was declared".to_string())?;

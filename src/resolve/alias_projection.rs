@@ -197,6 +197,17 @@ impl Checker<'_> {
         }
     }
 
+    pub(super) fn applied_alias_type(
+        &mut self,
+        reference: &TypeRef,
+        applied: AppliedAlias,
+        conflicts: &mut Vec<Span>,
+    ) -> Ty {
+        self.retain_selected_alias_application(reference, &applied);
+        *conflicts = applied.conflicts;
+        applied.ty
+    }
+
     /// Restore alias provenance for a declaration occurrence whose semantic type and spelling were
     /// finalized by Pass 1. `Spelled::alias` is the qualified identity selected there, so this walk
     /// never repeats scope lookup from a source name.
