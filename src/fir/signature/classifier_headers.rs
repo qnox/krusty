@@ -21,12 +21,24 @@ pub struct ResolvedClassifierHeader {
     /// How many of [`Self::interfaces`] the declaration lists before its superclass.
     interfaces_before_superclass: u32,
     pub interfaces: Box<[ResolvedTy]>,
+    /// Resolutions of written parent occurrences for checking their type uses.
+    pub(crate) checked_parents: Option<CheckedClassifierParents>,
     pub interface_delegations: Box<[ResolvedInterfaceDelegation]>,
     /// Constructor-supplied implicit receivers available to every instance body, in source order.
     pub context_parameters: Box<[ResolvedClassifierContextParameter]>,
     /// Closed direct subclass identities for a sealed classifier. Pass 1 computes this from stable
     /// declarations; common-IR lowering copies it without reopening a symbol table.
     pub sealed_subclasses: Box<[TypeName]>,
+}
+
+/// Parent types checked at their original source ordinals. Hierarchy normalization may drop a
+/// written edge or add an implicit one, so the final inheritance slots cannot identify type uses.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct CheckedClassifierParents {
+    /// The separately parsed parent written with constructor arguments.
+    pub(crate) explicit_superclass: Option<ResolvedTy>,
+    /// One slot per other written parent, including failed type resolutions.
+    pub(crate) supertypes: Box<[Option<ResolvedTy>]>,
 }
 
 /// A classifier's resolved superclass and how many declared interfaces precede it.
@@ -232,6 +244,29 @@ impl ResolvedModuleIndex {
         );
     }
 
+    pub(crate) fn publish_checked_classifier_parents(
+        &mut self,
+        declaration: DeclarationId,
+        explicit_superclass: Option<Ty>,
+        supertypes: &[Ty],
+    ) {
+        let header = self
+            .classifiers
+            .get_mut(&declaration)
+            .expect("written parents belong to a published classifier header");
+        let parents = CheckedClassifierParents {
+            explicit_superclass: explicit_superclass.and_then(|ty| ResolvedTy::new(ty).ok()),
+            supertypes: supertypes
+                .iter()
+                .map(|&ty| ResolvedTy::new(ty).ok())
+                .collect(),
+        };
+        assert!(
+            header.checked_parents.replace(parents).is_none(),
+            "a classifier may publish its checked parent occurrences only once"
+        );
+    }
+
     pub(crate) fn publish_classifier_header(
         &mut self,
         declaration: DeclarationId,
@@ -288,6 +323,7 @@ impl ResolvedModuleIndex {
                         superclass,
                         interfaces_before_superclass,
                         interfaces,
+                        checked_parents: None,
                         interface_delegations,
                         context_parameters,
                         sealed_subclasses,

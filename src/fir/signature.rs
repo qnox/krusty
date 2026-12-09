@@ -2909,7 +2909,12 @@ impl ResolvedModuleIndex {
             + self
                 .classifiers
                 .values()
-                .map(|classifier| classifier.interfaces.len() * std::mem::size_of::<ResolvedTy>())
+                .map(|classifier| {
+                    classifier.interfaces.len() * std::mem::size_of::<ResolvedTy>()
+                        + classifier.checked_parents.as_ref().map_or(0, |parents| {
+                            parents.supertypes.len() * std::mem::size_of::<Option<ResolvedTy>>()
+                        })
+                })
                 .sum::<usize>()
             + self
                 .classifiers
