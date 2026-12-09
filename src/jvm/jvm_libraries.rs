@@ -938,18 +938,20 @@ impl JvmLibraries {
                 context_count: 0,
                 context_param_names: Vec::new(),
                 context_parameter_identities: Vec::new(),
-                getter: crate::libraries::LibraryCallable {
-                    result_alias: property.ret_alias,
-                    ..accessor(
-                        crate::names::property_getter_name(&property.name),
-                        &getter_sig.name,
-                        &getter_sig.desc,
-                        getter_params,
-                        property_ty,
-                        getter_ret,
-                        getter_inline,
-                    )
-                },
+                getter: property.with_intrinsic_getter_annotation(
+                    crate::libraries::LibraryCallable {
+                        result_alias: property.ret_alias,
+                        ..accessor(
+                            crate::names::property_getter_name(&property.name),
+                            &getter_sig.name,
+                            &getter_sig.desc,
+                            getter_params,
+                            property_ty,
+                            getter_ret,
+                            getter_inline,
+                        )
+                    },
+                ),
                 setter: setter.map(Box::new),
                 setter_visibility: property.visibility,
                 setter_parameter_name: None,
@@ -2750,7 +2752,7 @@ impl JvmLibraries {
                             .map(|parameter| parameter.name.clone())
                             .collect(),
                         context_parameter_identities: mp.context_parameter_identities(),
-                        getter,
+                        getter: mp.with_intrinsic_getter_annotation(getter),
                         setter: setter.map(Box::new),
                         setter_visibility: mp.visibility,
                         setter_parameter_name: mp.setter_parameter_name.clone(),
@@ -2914,7 +2916,7 @@ impl JvmLibraries {
                         .map(|parameter| parameter.name.clone())
                         .collect(),
                     context_parameter_identities: mp.context_parameter_identities(),
-                    getter,
+                    getter: mp.with_intrinsic_getter_annotation(getter),
                     setter: setter.map(Box::new),
                     setter_visibility: mp.visibility,
                     setter_parameter_name: mp.setter_parameter_name.clone(),
