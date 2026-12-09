@@ -82,11 +82,16 @@ pub(crate) fn publish_checked_compile_time_constants(
         let mut changed = false;
         for &(file_index, declaration, initializer) in &declarations {
             let source = (file_index, declaration.0);
-            let already_published = table
+            let previous = table
                 .source_props
                 .get(&source)
-                .is_none_or(|property| property.compile_time_constant.is_some());
-            if already_published {
+                .map(|property| &property.compile_time_constant)
+                .or_else(|| {
+                    table
+                        .source_extension_property(source)
+                        .map(|property| &property.compile_time_constant)
+                });
+            if previous.is_none_or(Option::is_some) {
                 continue;
             }
             let folded = {
@@ -105,6 +110,14 @@ pub(crate) fn publish_checked_compile_time_constants(
                 continue;
             };
             if let Some(property) = table.source_props.get_mut(&source) {
+                property.compile_time_constant = Some(folded);
+                changed = true;
+            } else if let Some(property) = table
+                .ext_props
+                .values_mut()
+                .flatten()
+                .find(|property| property.source == source)
+            {
                 property.compile_time_constant = Some(folded);
                 changed = true;
             }
