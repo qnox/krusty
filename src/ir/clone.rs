@@ -832,7 +832,7 @@ fn copy_function_implementation_facts(
             .collect::<Vec<_>>()
     });
     if let Some(positions) = type_variable_positions.filter(|positions| !positions.is_empty()) {
-        ir.type_variable_parameters.insert(target, positions);
+        ir.function_facts.get_mut(target).type_variable_parameters = Some(positions);
     }
     if let Some(signature) = ir.signatures.get_mut(&target) {
         for parameter in &mut signature.params {

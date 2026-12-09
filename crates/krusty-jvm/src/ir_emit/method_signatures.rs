@@ -154,7 +154,7 @@ fn wrapper_for_type_variable_parameters<'a>(
     fid: u32,
     generic: &'a krusty::ir::IrGenericSig,
 ) -> std::borrow::Cow<'a, krusty::ir::IrGenericSig> {
-    let Some(positions) = ir.type_variable_parameters.get(&fid) else {
+    let Some(positions) = ir.function_facts.get(fid).type_variable_parameters.as_ref() else {
         return std::borrow::Cow::Borrowed(generic);
     };
     let mut wrapped = generic.clone();
