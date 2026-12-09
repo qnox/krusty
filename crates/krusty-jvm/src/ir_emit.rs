@@ -2597,9 +2597,10 @@ fn emit_class(
     // and simple name, at kotlinc's post-metadata pool position, in the table's sorted order. An
     // ANONYMOUS class has neither for its own row; its enclosing refs use the window in `finish`.
     if !state_machine && !c.is_anonymous_object {
-        cw.intern_post_metadata_attribute_refs();
+        env.run.finish_class_with_post_metadata_refs(cw)
+    } else {
+        env.run.finish_class(cw)
     }
-    env.run.finish_class(cw)
 }
 
 pub(crate) fn parse_physical_method_desc(desc: &str) -> Option<(Vec<Ty>, Ty)> {
@@ -3494,8 +3495,7 @@ fn emit_enum_class(
     }
     // The `EnclosingMethod` refs, then each retained row's outer-class ref and simple name, intern
     // at kotlinc's post-metadata window — the same step every other classifier path takes.
-    cw.intern_post_metadata_attribute_refs();
-    env.run.finish_class(cw)
+    env.run.finish_class_with_post_metadata_refs(cw)
 }
 
 /// Emit function `fid` as a method on `owner`. `instance` = an instance method (`this` in slot 0).
