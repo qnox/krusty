@@ -1719,7 +1719,6 @@ regressions/rangeEqualityThroughProgression.kt
 regressions/referenceArrayStoreEvaluatesValueBeforeBoundsCheck.kt
 regressions/safeCallLambdaImplicitLabel.kt
 regressions/sizedArrayAllocation.kt
-regressions/sortWithThrowingComparator.kt
 regressions/sourceKCallableNameAcrossFiles.kt
 regressions/sourceKPropertyName.kt
 regressions/suspendCoroutineResultInTypedLocal.kt
