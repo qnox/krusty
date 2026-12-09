@@ -159,6 +159,10 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.CORPUS_PACKAGES_TOKEN || github.token }}
         run: |
           set -euo pipefail
+          # The package cache action has used the job's OIDC request credentials by now; the
+          # third-party builds below get the cache token (their Gradle init script needs it) but
+          # not the means to mint another one.
+          unset ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN
           chmod +x corpus-tools/krusty corpus-tools/inferno/bin/*
           export CORPUS_FLAMEGRAPH=$PWD/corpus-tools/inferno/bin/inferno-flamegraph
           version=$(cat corpus-tools/plugin-version)
