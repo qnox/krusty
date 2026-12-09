@@ -185,17 +185,16 @@ impl DefaultStub {
                 let specialized = self
                     .declared_parameters
                     .get(index)
-                    .filter(|provider| provider.is_ty_param())
+                    .filter(|provider| provider.non_null().is_ty_param())
                     .zip(value_class_signature.and_then(|signature| signature.1.get(index)));
-                if let Some(value_class) = specialized
-                    .and_then(|(&provider, &value)| {
+                if let Some((value_class, nullable)) =
+                    specialized.and_then(|(&provider, &value)| {
                         specialized_value_class(ir, provider, value, real, stub)
                     })
-                    .or_else(|| {
-                        crate::default_parameter_representation::scalar_stub_value_class(
-                            ir, real, stub,
-                        )
-                    })
+                {
+                    emit_value_class_box_adapter(cw, code, value_class, real, nullable);
+                } else if let Some(value_class) =
+                    crate::default_parameter_representation::scalar_stub_value_class(ir, real, stub)
                 {
                     emit_box_impl(ir, cw, &Ty::obj_name(value_class), code);
                 } else if type_descriptor(real) != type_descriptor(stub) {
@@ -229,9 +228,8 @@ impl DefaultStub {
                 specialized_value_class(ir, self.declared_result, signature.2, result, self.result)
             })
         };
-        if let Some(value_class) = value_class {
-            code.checkcast(cw.class_ref(&value_class.render()));
-            emit_unbox_impl(ir, cw, &Ty::obj_name(value_class), code);
+        if let Some((value_class, nullable)) = value_class {
+            emit_value_class_unbox_adapter(cw, code, value_class, result, nullable);
         } else if type_descriptor(self.result) != type_descriptor(result) {
             adapt_inherited_result(cw, code, self.result, result);
         }
@@ -246,7 +244,7 @@ fn specialized_value_class(
     value: Ty,
     real: Ty,
     stub: Ty,
-) -> Option<TypeName> {
+) -> Option<(TypeName, bool)> {
     let classifier = value.kotlin_class_internal()?;
     if !stub.is_reference()
         || (provider.kotlin_class_internal() == Some(classifier)
@@ -256,5 +254,6 @@ fn specialized_value_class(
         return None;
     }
     let carrier = boxed_value_class_carrier(ir, classifier)?;
-    (type_descriptor(real) == type_descriptor(carrier)).then_some(classifier)
+    (type_descriptor(real) == type_descriptor(carrier))
+        .then_some((classifier, value.is_nullable() && real.is_reference()))
 }

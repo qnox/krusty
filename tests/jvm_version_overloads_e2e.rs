@@ -294,6 +294,7 @@ fn versioned_overrides_adapt_value_classes_to_inherited_generic_stubs() {
     let parents = r#"package p
 open class Base<T> {
     open fun roundTrip(value: T, suffix: String = "K"): T = value
+    open fun roundTripNullable(value: T?, suffix: String = "K"): T? = value
 }
 interface Token
 open class TokenBase<T : Token> {
@@ -310,6 +311,7 @@ class CountChild : Base<Count>() {
 }
 class TextChild : Base<Text>() {
     override fun roundTrip(value: Text, @IntroducedAt("1") suffix: String): Text = Text(value.value + suffix)
+    override fun roundTripNullable(value: Text?, @IntroducedAt("1") suffix: String): Text? = value
 }
 class TokenChild : TokenBase<WrappedToken>() {
     override fun roundTrip(value: WrappedToken, @IntroducedAt("1") suffix: String): WrappedToken = value
