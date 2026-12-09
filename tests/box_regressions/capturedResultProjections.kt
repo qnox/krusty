@@ -98,7 +98,11 @@ fun invariantNestedRead(value: TextBound<*>) = wrapNested(value)
 fun covariantNestedRead(value: TextBound<*>) = listNested(value)
 fun contravariantNestedRead(value: TextBound<*>) = consumeNested(value)
 
-fun <T> collect(emit: MutableList<T>.() -> Unit): List<T> = mutableListOf<T>().apply(emit)
+fun <T> collect(emit: MutableList<T>.() -> Unit): List<T> {
+    val list = mutableListOf<T>()
+    list.emit()
+    return list
+}
 fun combined(left: Slot<*>, right: Slot<*>) = collect {
     add(fromArgument(left))
     add(fromArgument(right))
