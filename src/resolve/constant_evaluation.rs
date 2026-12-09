@@ -179,7 +179,8 @@ impl super::Checker<'_> {
         &self,
         declaration: Option<crate::fir::DeclarationId>,
     ) -> Option<crate::fir::DeclarationFlags> {
-        self.resolved_index?
+        self.resolved_index
+            .or(self.annotation_declaration_facts)?
             .declaration_header(declaration?)
             .map(|header| header.flags)
     }

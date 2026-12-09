@@ -410,6 +410,7 @@ pub(super) fn discover_anonymous_object_captures_at(
         source_files: None,
         syms,
         resolved_index: None,
+        annotation_declaration_facts: None,
         diags: &mut scratch,
         captures: CaptureDiscovery::Scratch,
         selected_declarations,
