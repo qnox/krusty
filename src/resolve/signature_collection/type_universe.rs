@@ -33,6 +33,38 @@ fn bootstrap_enclosing_names(
     enclosing
 }
 
+impl BootstrapSymbolSource<'_> {
+    /// The classifier a source declaration or alias of this module occupies at the key, which
+    /// shadows whatever the libraries declare there. `None` when the key is not source-declared.
+    fn declared_facet(
+        &self,
+        namespace: crate::symbol_source::SymbolNamespace,
+        name: &str,
+    ) -> Option<crate::libraries::ClassifierFacet> {
+        let declaration = match namespace {
+            crate::symbol_source::SymbolNamespace::Package(package) => {
+                crate::types::existing_type_name_child(package, name)
+            }
+            crate::symbol_source::SymbolNamespace::Classifier(owner) => {
+                crate::types::existing_type_name_nested_child(owner, name)
+            }
+        }
+        .filter(|declaration| {
+            self.declarations.contains(declaration) || self.aliases.contains(declaration)
+        })?;
+        Some(crate::libraries::ClassifierFacet {
+            classifier_name: Some(declaration),
+            classifier_declaration: Some(crate::libraries::ClassifierDeclaration::Ordinary(
+                declaration,
+            )),
+            classifier: Some(std::sync::Arc::new(
+                crate::libraries::LibraryType::declaration_header(),
+            )),
+            builtin_classifier: false,
+        })
+    }
+}
+
 impl SymbolSource for BootstrapSymbolSource<'_> {
     fn classifier_declaration_name(
         &self,
@@ -54,37 +86,34 @@ impl SymbolSource for BootstrapSymbolSource<'_> {
         self.libraries.platform_flexible_upper_bound(lower)
     }
 
+    fn classifier_symbols(
+        &self,
+        namespace: crate::symbol_source::SymbolNamespace,
+        name: &str,
+    ) -> std::rc::Rc<crate::libraries::ClassifierFacet> {
+        self.declared_facet(namespace, name).map_or_else(
+            || self.libraries.classifier_symbols(namespace, name),
+            std::rc::Rc::new,
+        )
+    }
+
     fn symbols(
         &self,
         namespace: crate::symbol_source::SymbolNamespace,
         name: &str,
     ) -> std::rc::Rc<crate::libraries::ResolvedSymbols> {
         let library = self.libraries.symbols(namespace, name);
-        let declaration = match namespace {
-            crate::symbol_source::SymbolNamespace::Package(package) => {
-                crate::types::existing_type_name_child(package, name)
-            }
-            crate::symbol_source::SymbolNamespace::Classifier(owner) => {
-                crate::types::existing_type_name_nested_child(owner, name)
-            }
-        };
-        if declaration.is_some_and(|declaration| {
-            self.declarations.contains(&declaration) || self.aliases.contains(&declaration)
-        }) {
-            std::rc::Rc::new(crate::libraries::ResolvedSymbols {
-                classifier_name: declaration,
-                classifier_declaration: declaration
-                    .map(crate::libraries::ClassifierDeclaration::Ordinary),
-                classifier: Some(std::sync::Arc::new(
-                    crate::libraries::LibraryType::declaration_header(),
-                )),
+        match self.declared_facet(namespace, name) {
+            Some(facet) => std::rc::Rc::new(crate::libraries::ResolvedSymbols {
+                classifier_name: facet.classifier_name,
+                classifier_declaration: facet.classifier_declaration,
+                classifier: facet.classifier,
+                builtin_classifier: facet.builtin_classifier,
                 callables: library.callables.clone(),
                 companion_extensions: library.companion_extensions.clone(),
-                builtin_classifier: false,
                 importable_declaration: library.importable_declaration,
-            })
-        } else {
-            library
+            }),
+            None => library,
         }
     }
 
@@ -513,7 +542,7 @@ pub(in crate::resolve) fn source_type_universe(
                                 .packages
                                 .iter()
                                 .filter_map(|&package| {
-                                    let record = source.symbols(
+                                    let record = source.classifier_symbols(
                                         crate::symbol_source::SymbolNamespace::Package(package),
                                         &source_name,
                                     );
