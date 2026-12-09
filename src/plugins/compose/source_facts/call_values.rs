@@ -139,6 +139,8 @@ pub(super) fn argument_state(
     }
     match ir.exprs[argument as usize] {
         _ if is_static_value(ir, argument) => Some(ArgumentState::Static),
+        // The array a call packs its trailing arguments into is a new value every time.
+        IrExpr::Vararg { .. } => Some(ArgumentState::Uncertain),
         // A captured value is not a parameter: its callee compares it itself.
         IrExpr::GetValue(index)
             if matches!(values, CallValues::Captures(kinds, _)
