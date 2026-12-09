@@ -95,9 +95,7 @@ mod enum_entry_construction;
 mod enum_entry_subclass;
 mod enum_reflection_call;
 mod enum_synthetic_fields;
-pub use emit_options::{
-    EmitOptions, StringConcatMode, WhenExpressionMode, DEFAULT_METADATA_VERSION,
-};
+pub use emit_options::{EmitOptions, StringConcatMode, DEFAULT_METADATA_VERSION};
 mod explicit_backing_fields;
 mod field_read;
 mod field_visibility;
@@ -541,9 +539,8 @@ pub(super) struct EmitEnv<'a> {
     inner_classes: crate::inner_classes::InnerClasses,
     /// `-java-parameters`: name each declared parameter in a `MethodParameters` attribute.
     java_parameters: bool,
-    /// `-Xstring-concat=inline`: build string concatenations with `StringBuilder` at every target.
-    string_concat: StringConcatMode,
-    indy_when_expressions: bool,
+    /// `-Xstring-concat` and `-Xwhen-expressions`, resolved for this target.
+    expression_modes: emit_options::ExpressionModes,
     /// `-Xuse-inline-scopes-numbers`: name inlined locals by their inline scope's number.
     inline_scopes_numbers: bool,
     /// The `@kotlin.Metadata` `mv` (`-language-version`, or [`DEFAULT_METADATA_VERSION`]) and
@@ -552,7 +549,7 @@ pub(super) struct EmitEnv<'a> {
 }
 
 use crate::override_results::boxes_sam_result;
-pub use krusty::jvm::emit_modes::{JvmDefaultMode, LambdaMode, LambdaModes};
+pub use krusty::jvm::emit_modes::{JvmDefaultMode, LambdaMode, LambdaModes, WhenExpressionMode};
 
 /// How the closure of a lambda (or a conversion to `sam`) of `arity` parameters is realized under
 /// `modes`. A callable-reference adapter, a high-arity function, and a SAM method with a boxed
@@ -4396,9 +4393,8 @@ struct Emitter<'a> {
     /// Independent realization strategies for plain lambdas and SAM conversions.
     lambda_modes: LambdaModes,
     class_lambda_methods: &'a ClassLambdaMethods,
-    /// `-Xstring-concat=inline`: never build a concatenation with `invokedynamic`.
-    string_concat: StringConcatMode,
-    indy_when_expressions: bool,
+    /// `-Xstring-concat` and `-Xwhen-expressions`, resolved for this target.
+    expression_modes: emit_options::ExpressionModes,
     /// The scope numbering of the method being emitted, under `-Xuse-inline-scopes-numbers`.
     inline_scopes: Option<krusty::jvm::inliner::InlineScopes>,
     /// Placed lambdas whose bodies are being emitted, innermost last, with their callers' numbering.
@@ -4529,8 +4525,7 @@ impl<'a> Emitter<'a> {
             this_uninitialized: false,
             lambda_modes: env.lambda_modes,
             class_lambda_methods: env.class_lambda_methods,
-            string_concat: env.string_concat,
-            indy_when_expressions: env.indy_when_expressions,
+            expression_modes: env.expression_modes,
             inline_scopes: env
                 .inline_scopes_numbers
                 .then(|| krusty::jvm::inliner::InlineScopes {
@@ -4911,25 +4906,6 @@ impl<'a> Emitter<'a> {
 
     fn completes_bottom_value(&self, expression: u32) -> bool {
         !self.in_default_argument || self.ir.is_inline_copy(expression)
-    }
-
-    fn emit_value_expression(&mut self, e: u32, code: &mut CodeBuilder) {
-        self.mark_value_entry_lines(e, code);
-        // Mark a machine-owned suspension at its post-splice location.
-        let suspension = self.machine_before(e, code);
-        self.open_transformed_suspension(e, code);
-        let node = self.ir.expr(e).clone();
-        self.emit_value_node(e, &node, code);
-        self.mark_after_inlined_call(e, code);
-        self.probe_intrinsic_suspension(e, code);
-        self.machine_after(suspension, code);
-        self.close_declared_suspension(e, code);
-        if !code.is_dead() {
-            if let Some(line) = self.ir.evaluated_result_end_line(e) {
-                self.mark_expression_line(e, line, code);
-                code.nop();
-            }
-        }
     }
 
     /// Realize `IrExpr::PropertyRead` — the one place that decides what reading a Kotlin property

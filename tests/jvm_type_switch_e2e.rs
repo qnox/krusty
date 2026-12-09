@@ -128,3 +128,53 @@ fn explicit_modes_match_kotlinc_and_preserve_first_match() {
     }
     std::fs::remove_dir_all(dir).expect("remove fixture files");
 }
+
+#[test]
+fn indy_mode_below_the_type_switch_target_warns_like_kotlinc() {
+    let dir = common::scratch_dir().expect("allocate warning fixture");
+    let source = dir.join("JvmTypeSwitch.kt");
+    std::fs::write(&source, SOURCE).expect("write fixture");
+    for target in ["17", "1.8"] {
+        let args = [
+            "-jvm-target".to_owned(),
+            target.to_owned(),
+            "-Xwhen-expressions=indy".to_owned(),
+            source.to_string_lossy().into_owned(),
+        ];
+        let reference = dir.join(format!("reference-{target}"));
+        let reference_args = ["-d".to_owned(), reference.to_string_lossy().into_owned()]
+            .into_iter()
+            .chain(args.iter().cloned())
+            .collect::<Vec<_>>();
+        let (code, reference_stderr) =
+            common::kotlinc_compile(&reference_args).expect("reference compiler is provisioned");
+        assert_eq!(code, 0, "{target}: {reference_stderr}");
+        let actual = dir.join(format!("krusty-{target}"));
+        let result = std::process::Command::new(common::krusty_binary())
+            .arg("-d")
+            .arg(&actual)
+            .args(&args)
+            .output()
+            .expect("run krusty");
+        assert!(result.status.success(), "{target}");
+        // The JVM's own `Picked up` notice is not part of either compiler's output.
+        let diagnostics = |text: &str| {
+            text.lines()
+                .filter(|line| !line.starts_with("Picked up "))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let expected = diagnostics(&reference_stderr);
+        assert_eq!(
+            expected,
+            format!("warning: `-Xwhen-expressions=indy` does nothing with JVM target `{target}`."),
+            "{target}: reference warning"
+        );
+        assert_eq!(
+            diagnostics(&String::from_utf8_lossy(&result.stderr)),
+            expected,
+            "{target}"
+        );
+    }
+    std::fs::remove_dir_all(dir).expect("remove fixture files");
+}

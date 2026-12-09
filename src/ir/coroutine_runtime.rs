@@ -37,4 +37,18 @@ pub struct IrCoroutineRuntime {
     pub context_ty: crate::types::Ty,
     /// The selected property's receiver type, retained for its checked read.
     pub context_receiver_ty: crate::types::Ty,
+    /// The stdlib class a target's coroutine machine extends, when the target's runtime has one.
+    pub base: Option<IrCoroutineBase>,
+}
+
+/// The target stdlib's internal coroutine base class: the class whose `intercepted()` wrapper and
+/// resume protocol a machine inherits instead of re-implementing.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct IrCoroutineBase {
+    /// The base class identity.
+    pub class: crate::types::TypeName,
+    /// Its constructor taking the completion continuation.
+    pub constructor: ExternalCallableId,
+    /// Its abstract resume entry point (`doResume`), which the machine overrides.
+    pub resume_entry: ExternalCallableId,
 }

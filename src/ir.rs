@@ -95,7 +95,7 @@ pub use generic_signature::{
 mod coroutine_runtime;
 mod inline_copies;
 mod range_runtime;
-pub use coroutine_runtime::IrCoroutineRuntime;
+pub use coroutine_runtime::{IrCoroutineBase, IrCoroutineRuntime};
 mod inline_return_frame_bodies;
 mod specialized_copies;
 pub use range_runtime::{IrRangeRuntime, IrRuntimeProperty};
@@ -380,6 +380,8 @@ pub struct IrCheckedConstructorBody {
     /// metadata handoff attaches them by stable declaration identity before finalization turns a
     /// secondary constructor into its durable common-IR form.
     pub annotations: DeclarationAnnotations,
+    /// Checked annotations in written value parameter order.
+    pub parameter_annotations: Vec<DeclarationAnnotations>,
     pub parameters: Vec<(String, Ty)>,
     pub defaults: Vec<Option<ExprId>>,
     pub delegation: Option<ExprId>,
@@ -2681,6 +2683,13 @@ impl IrFile {
     pub fn folds_nan_results(&self) -> bool {
         self.reference
             .has(crate::kotlin_version::Quirk::NanResultFoldedToConstant)
+    }
+
+    /// Whether the IR constant folder folds `Char.code` of a constant, as kotlinc before 2.5 does
+    /// ([`crate::kotlin_version::Quirk::CharCodeOfConstantIsFolded`]).
+    pub fn folds_inlined_conversions(&self) -> bool {
+        self.reference
+            .has(crate::kotlin_version::Quirk::CharCodeOfConstantIsFolded)
     }
 
     /// Whether unbound callable references can move into parameter order with stable operands.

@@ -1,6 +1,6 @@
 //! Invocation-owned JVM emission settings.
 
-use super::{InnerClassResolver, JvmDefaultMode, LambdaModes};
+use super::{InnerClassResolver, JvmDefaultMode, LambdaModes, WhenExpressionMode};
 
 /// kotlinc's `-Xstring-concat`. The default is `indy-with-constants` from JVM 9 on, where the
 /// `StringConcatFactory` bootstrap exists, and `inline` below it.
@@ -15,21 +15,13 @@ pub enum StringConcatMode {
     Indy,
 }
 
-/// kotlinc's `-Xwhen-expressions` dispatch mode. JVM type switches require Java 21.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum WhenExpressionMode {
-    #[default]
-    TargetDefault,
-    Inline,
-    Indy,
-}
-
-impl WhenExpressionMode {
-    pub const MIN_INDY_MAJOR: u16 = 21 + 44;
-
-    pub(crate) fn uses_type_switch(self, target: Option<u16>) -> bool {
-        self != Self::Inline && target.is_some_and(|major| major >= Self::MIN_INDY_MAJOR)
-    }
+/// The expression strategies a body is emitted with, resolved once for its class-file target.
+#[derive(Clone, Copy)]
+pub(super) struct ExpressionModes {
+    /// `-Xstring-concat=inline`: build string concatenations with `StringBuilder` at every target.
+    pub(super) string_concat: StringConcatMode,
+    /// `-Xwhen-expressions`: dispatch type tests through `SwitchBootstraps.typeSwitch`.
+    pub(super) type_switches: bool,
 }
 
 /// Per-file emission configuration passed explicitly down the emit callgraph and stamped onto every

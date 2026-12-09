@@ -528,6 +528,7 @@ pub(super) struct CompletedFlow {
     shadows: Vec<(String, Ty)>,
     paths: Vec<(NarrowPath, Ty)>,
     locals: Vec<(String, Ty)>,
+    defect_casts: Vec<(NarrowPath, Ty)>,
 }
 
 impl CompletedFlow {
@@ -555,6 +556,7 @@ impl CompletedFlow {
             shadows,
             paths: scope.own_path_narrowings(),
             locals,
+            defect_casts: scope.own_defect_casts(),
         }
     }
 
@@ -566,6 +568,9 @@ impl CompletedFlow {
         }
         for (path, ty) in self.paths {
             checker.apply_narrowing_unchecked(scope, &path, ty);
+        }
+        for (path, ty) in self.defect_casts {
+            scope.note_defect_cast(path, ty);
         }
         for (name, ty) in self.locals {
             // This is a fact proved by a completed expression, not a source write. Actual
@@ -601,6 +606,12 @@ impl CompletedFlow {
             common
                 .paths
                 .retain(|(path, ty)| other.paths.iter().any(|(p, t)| p == path && t == ty));
+            common.defect_casts.retain(|(path, ty)| {
+                other
+                    .defect_casts
+                    .iter()
+                    .any(|(candidate, candidate_ty)| candidate == path && candidate_ty == ty)
+            });
             common
                 .locals
                 .retain(|(name, ty)| other.locals.iter().any(|(n, t)| n == name && t == ty));

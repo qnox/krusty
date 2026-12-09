@@ -7,6 +7,7 @@
 
 use super::*;
 
+mod declaration_pairs;
 mod dependency_members;
 
 pub use dependency_members::{
@@ -104,6 +105,7 @@ pub struct ActualizedDeclarationPair {
 /// What one module's `expect` headers were matched with.
 #[derive(Clone, Debug, Default)]
 pub struct Actualization {
+    pub(crate) lexical_classifiers: crate::fx_hash::HashSet<DeclarationId>,
     pub pairs: Vec<ActualizedDeclarationPair>,
     pub(crate) alias_callables:
         crate::fx_hash::HashMap<DeclarationId, crate::source::ActualizedAliasCallable>,
@@ -1783,25 +1785,79 @@ pub fn actualization(
             });
         }
     }
-    // Only a TOP-LEVEL implementation can be reported this way: the `actual` a member writes is
-    // recorded on the member itself, which compact headers do not carry a flag for, so a member
-    // pair says nothing about its modifier here.
-    let unmarked = pairs
-        .iter()
-        .filter(|pair| {
-            headers
-                .declarations
-                .anchor(pair.actual)
-                .is_some_and(|anchor| anchor.owner.is_none())
-                && headers
-                    .stubs
-                    .iter()
-                    .find(|stub| stub.id == pair.actual)
-                    .is_some_and(|stub| !stub.flags.has(DeclarationFlags::ACTUAL))
+    let unmarked = declaration_pairs::unmarked_actuals(headers, &pairs);
+    // A common reference needs the expect classifier's declared supertypes if the actual
+    // declaration reaches them through a different graph. Use the same checked type-shape
+    // comparison as member pairing, since an equal qualified name alone loses type arguments.
+    let distinct_supertype_views = pairs.iter().filter_map(|pair| {
+        let expect_anchor = headers.declarations.anchor(pair.expect)?;
+        let actual_anchor = headers.declarations.anchor(pair.actual)?;
+        let HeaderDeclarationKind::Classifier {
+            type_parameters: expected_parameters,
+            supertypes: expected,
+            base: expected_base,
+            ..
+        } = headers.syntax.declaration(pair.expect)?.kind
+        else {
+            return None;
+        };
+        let expected = || {
+            expected_base
+                .into_iter()
+                .chain(headers.syntax.type_operands(expected).iter().copied())
+        };
+        expected().next()?;
+        let HeaderDeclarationKind::Classifier {
+            type_parameters: actual_parameters,
+            supertypes: actual,
+            base: actual_base,
+            ..
+        } = headers.syntax.declaration(pair.actual)?.kind
+        else {
+            return None;
+        };
+        let own = headers
+            .syntax
+            .type_parameters(expected_parameters)
+            .iter()
+            .zip(headers.syntax.type_parameters(actual_parameters))
+            .map(|(expected, actual)| (expected.name, actual.name))
+            .collect::<Vec<_>>();
+        let parameters = positional_type_parameters(headers, pair.expect, pair.actual, &own)?;
+        let scope = MatchScope {
+            bindings,
+            expect: expect_anchor.source,
+            candidate: actual_anchor.source,
+            type_parameters: TypeParameterScope::Positional,
+        };
+        let difference = expected().any(|expected| {
+            !actual_base
+                .into_iter()
+                .chain(headers.syntax.type_operands(actual).iter().copied())
+                .any(|actual| {
+                    type_shape_matches(headers, expected, actual, &parameters, &[], scope)
+                })
+        });
+        difference.then(|| {
+            std::iter::successors(Some(pair.expect), |&declaration| {
+                headers.declarations.anchor(declaration)?.owner
+            })
+            .last()
+            .expect("a classifier pair has an expect root")
         })
-        .map(|pair| pair.actual)
-        .collect::<Vec<_>>();
+    });
+    let mut lexical_classifiers = declaration_pairs::with_nominal_aliases(
+        headers,
+        bindings,
+        &pairs,
+        actualized_aliases.iter().map(|(name, ..)| *name),
+    );
+    lexical_classifiers.extend(declaration_pairs::with_inherited_actual_members(
+        headers, &pairs,
+    ));
+    lexical_classifiers.extend(distinct_supertype_views);
     Actualization {
+        lexical_classifiers,
         pairs,
         alias_callables,
         unmarked,

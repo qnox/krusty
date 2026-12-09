@@ -179,7 +179,7 @@ impl Checker<'_> {
         call: ExprId,
         conclusion: &crate::contracts::Condition,
         out: &mut Vec<(NarrowPath, Ty)>,
-        declined: &mut Vec<(String, Ty)>,
+        declined: &mut Vec<DeclinedFlowNarrowing>,
     ) {
         use crate::contracts::{Condition, ConditionType};
         match conclusion {
@@ -350,7 +350,7 @@ impl Checker<'_> {
         cond: ExprId,
         truth: bool,
         out: &mut Vec<(NarrowPath, Ty)>,
-        declined: &mut Vec<(String, Ty)>,
+        declined: &mut Vec<DeclinedFlowNarrowing>,
     ) {
         // A call compared with `null` proves its `returnsNotNull()`/`returns(null)` effects through
         // the null proof of its value (`null_check_narrowings`, `null_branch_narrowings`).
@@ -366,7 +366,7 @@ impl Checker<'_> {
         call: ExprId,
         result: crate::contracts::ReturnsValue,
         out: &mut Vec<(NarrowPath, Ty)>,
-        declined: &mut Vec<(String, Ty)>,
+        declined: &mut Vec<DeclinedFlowNarrowing>,
     ) {
         let Some(contract) = self.contract_for_call(call) else {
             return;

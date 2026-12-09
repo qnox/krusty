@@ -70,6 +70,7 @@ impl Emitter<'_> {
         }
         Some(SwitchPlan {
             subject,
+            literal_subject_line: None,
             dispatch: Dispatch::Type(TypeDispatch { types, cases }),
             bodies,
             default,

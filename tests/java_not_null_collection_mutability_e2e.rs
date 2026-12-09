@@ -21,6 +21,8 @@ const API: &str = "package jn;\n\
     public class Api {\n\
         public static int take(@NotNull List<String> xs) { return xs.size(); }\n\
         public static @NotNull List<String> give() { return new ArrayList<>(Arrays.asList(\"a\")); }\n\
+        public @NotNull Map<String, Object> getAttributes() { return Collections.emptyMap(); }\n\
+        public static int entries(@NotNull Map<String, Object> values) { return values.size(); }\n\
         public static int keys(@NotNull Set<String> keys) { return keys.size(); }\n\
         public static <T> @NotNull List<T> same(@NotNull List<T> xs) { return xs; }\n\
         public static int count(@NotNull Iterable<String> xs) { int n = 0; for (String x : xs) n++; return n; }\n\
@@ -90,6 +92,54 @@ fun box(): String {\n\
     n += r.size + mm.size + generic(ro).size + given.size\n\
     return if (n == 15) \"OK\" else \"n=$n\"\n\
 }\n";
+
+#[test]
+fn a_non_null_java_map_infers_the_read_only_result() {
+    const SOURCE: &str = r#"
+import jn.Api
+
+fun box(): String {
+    val ready: Map<String, String> = mapOf("k" to "v")
+    check(Api.entries(ready) == 1)
+    check(Api.entries(emptyMap()) == 0)
+    return "OK"
+}
+"#;
+    let classpath = classpath();
+    let reference = common::kotlinc_box_result_with_classpath(SOURCE, &classpath[..1]);
+    assert_eq!(reference, "OK");
+    let jdk = common::jdk_modules();
+    assert_eq!(
+        common::expect_box_run(SOURCE, "NonNullJavaMap", &classpath, Some(&jdk)),
+        reference,
+    );
+}
+
+#[test]
+fn rechecking_a_lambda_keeps_the_java_collection_result_flexible() {
+    const SOURCE: &str = r#"
+import jn.Api
+
+class Stub<T> { infix fun returns(value: T): T = value }
+fun <T> every(block: () -> T): Stub<T> = Stub()
+
+fun box(): String {
+    val api = Api()
+    val ready: Map<String, String> = mapOf("k" to "v")
+    val supplied = every { api.attributes } returns ready
+    val inferred = every { api.attributes } returns mapOf("k" to "v")
+    return if (supplied == inferred && supplied.size == 1) "OK" else "FAIL"
+}
+"#;
+    let classpath = classpath();
+    let reference = common::kotlinc_box_result_with_classpath(SOURCE, &classpath[..1]);
+    assert_eq!(reference, "OK");
+    let jdk = common::jdk_modules();
+    assert_eq!(
+        common::expect_box_run(SOURCE, "FlexibleJavaMapResult", &classpath, Some(&jdk)),
+        reference,
+    );
+}
 
 #[test]
 fn a_not_null_java_collection_accepts_both_faces_like_kotlinc() {
