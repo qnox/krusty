@@ -38,25 +38,28 @@ impl Checker<'_> {
         });
         // Expect declarations keep the common hierarchy. Platform diagnostics on every other
         // declaration see the leaf's actualized hierarchy, including classes written in common.
-        let leaf = self.resolved_index.and_then(|index| {
+        let mixed = if let Some(index) = self.resolved_index {
             let is_expect = declaration
                 .and_then(|declaration| index.declaration_header(declaration))
                 .is_some_and(|header| header.flags.has(DeclarationFlags::EXPECT));
-            let source = index.source_fragments().compiled_leaf_source()?;
-            (!is_expect).then(|| StreamedModuleSymbols::for_file(index, source))
-        });
-        let mixed = if let Some(leaf) = &leaf {
-            let source = CompositeSource::new(vec![leaf, self.libraries]);
+            let leaf = index
+                .source_fragments()
+                .compiled_leaf_source()
+                .filter(|_| !is_expect);
+            let module = StreamedModuleSymbols::for_file(index, leaf.unwrap_or(self.file_index));
+            let source = CompositeSource::new(vec![&module, self.libraries]);
             let project = |parent: Ty| {
-                parent
-                    .kotlin_class_internal()
-                    .and_then(|owner| leaf.expect_actual_alias(owner))
+                leaf.and_then(|_| parent.kotlin_class_internal())
+                    .and_then(|owner| module.expect_actual_alias(owner))
                     .and_then(|alias| alias.apply(parent.type_args()))
                     .unwrap_or(parent)
             };
             mixes_function_supertypes(parents.map(project), |applied| {
                 let mut parents = self.body_local_supertypes(applied);
-                parents.extend(crate::symbol_resolver::direct_supertypes(&source, applied));
+                let inherited = module
+                    .checked_written_parents(applied)
+                    .unwrap_or_else(|| crate::symbol_resolver::direct_supertypes(&source, applied));
+                parents.extend(inherited);
                 parents.into_iter().map(project).collect()
             })
         } else {

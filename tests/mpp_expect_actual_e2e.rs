@@ -93,12 +93,16 @@ fn a_common_class_checks_mixed_function_types_in_the_platform_hierarchy() {
 expect interface Regular { fun invoke(): Int }
 expect interface Suspending { suspend fun invoke(): Int }
 interface CommonMix : Regular, Suspending
+interface CommonSuspend : Suspending
+interface CommonSuspendChild : CommonSuspend
 "#;
     let platform_source = r#"// LANGUAGE: +MultiPlatformProjects
 interface PlatformRegular : () -> Int { override fun invoke(): Int }
 interface PlatformSuspending : suspend () -> Int { override suspend fun invoke(): Int }
 actual typealias Regular = PlatformRegular
 actual typealias Suspending = PlatformSuspending
+interface PlatformSuspend : Suspending
+interface PlatformSuspendChild : PlatformSuspend
 "#;
     let common = SourceFragment::new(0, []);
     let platform = SourceFragment::new(1, [0]);
@@ -116,11 +120,13 @@ actual typealias Suspending = PlatformSuspending
         &[common::stdlib_jar()],
         Some(common::jdk_modules().as_path()),
     );
-    assert!(
-        diagnostics
-            .iter()
-            .any(|message| message == "Mixing suspend and non-suspend supertypes is not allowed."),
-        "expected a mixed-function-supertype error at CommonMix, got {diagnostics:?}"
+    let mixed = diagnostics.iter().filter(|message| {
+        message.as_str() == "Mixing suspend and non-suspend supertypes is not allowed."
+    });
+    assert_eq!(
+        mixed.count(),
+        1,
+        "expected one error at CommonMix, got {diagnostics:?}"
     );
 }
 
