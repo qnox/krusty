@@ -373,8 +373,34 @@ fn realize_adapter_reference(
             reference.adapter,
         ))?
         .clone();
-    let TyKind::Fun(function_type) = reference.function_type.non_null().kind() else {
+    let semantic_type = reference.function_type.non_null();
+    let TyKind::Fun(function_type) = semantic_type.kind() else {
         return Err(FunctionReferenceRealizationTarget::Invalid);
+    };
+    let invoke_type = if own_invoke {
+        let inputs = function_type
+            .params
+            .iter()
+            .enumerate()
+            .map(|(index, source)| {
+                reference
+                    .adapter_input_types
+                    .get(index)
+                    .copied()
+                    .filter(|target| {
+                        source.non_null().is_reference_array()
+                            && target.non_null().is_reference_array()
+                            && physical_array_type(*source) != physical_array_type(*target)
+                    })
+                    .unwrap_or(*source)
+            })
+            .collect();
+        function_type.with_components(inputs, function_type.ret)
+    } else {
+        semantic_type
+    };
+    let TyKind::Fun(function_type) = invoke_type.kind() else {
+        unreachable!("the carrier's invoke has a function type");
     };
     let arity = u8::try_from(function_type.params.len())
         .map_err(|_| FunctionReferenceRealizationTarget::Invalid)?;
@@ -643,7 +669,7 @@ fn realize_adapter_reference(
             staticbound_recv_unbox: None,
             bound_context_unbox: Vec::new(),
             invoke: None,
-            function_type: reference.function_type.non_null(),
+            function_type: invoke_type,
             reflection_signature,
             reflected,
             reflected_function,
@@ -886,6 +912,10 @@ fn lifted_capture_identities(
     )
 }
 
+fn physical_array_type(array: Ty) -> String {
+    krusty::jvm::names::type_descriptor(krusty::jvm::physical_type::ir_ty_to_jvm(&array))
+}
+
 /// Whether a structural reference's adapter can become the carrier's own `invoke`.
 fn own_invoke_realizable(ir: &IrFile, reference: &krusty::ir::IrCallableReference) -> bool {
     local_capture_fields(ir, reference).is_some()
@@ -957,6 +987,38 @@ fn realize_own_invoke(
             });
     let mut context_reads = vec![Vec::new(); bound_contexts];
     let stored = bound_contexts + capture_fields.len() + usize::from(bound);
+    for &current in &expressions {
+        let IrExpr::TypeOp {
+            op: krusty::ir::IrTypeOp::ImplicitCoercion,
+            arg,
+            type_operand,
+            ..
+        } = ir.exprs[current as usize]
+        else {
+            continue;
+        };
+        let IrExpr::GetValue(slot) = ir.exprs[arg as usize] else {
+            continue;
+        };
+        let Some(input) = (slot as usize)
+            .checked_sub(stored)
+            .and_then(|ordinal| function_type.params.get(ordinal))
+            .copied()
+        else {
+            continue;
+        };
+        let original = ir.functions[adapter as usize].params[slot as usize];
+        if original.non_null().is_reference_array()
+            && input.non_null().is_reference_array()
+            && physical_array_type(original) != physical_array_type(input)
+            && physical_array_type(type_operand) == physical_array_type(input)
+        {
+            // The carrier already accepts the declaration's array type. Treat its spread input
+            // as a local read so JVM copyOf can load it twice without an artificial spill.
+            ir.exprs[current as usize] = IrExpr::GetValue(slot);
+            ir.set_logical_type(current, input);
+        }
+    }
     let stored_reads = expressions
         .iter()
         .filter_map(|&current| match ir.exprs[current as usize] {

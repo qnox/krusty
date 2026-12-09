@@ -110,3 +110,30 @@ fn assert_reference_binding(program: &str, nullable: bool) {
     );
     assert_eq!(krusty.as_deref(), Some(reference.as_str()), "krusty");
 }
+
+#[test]
+fn the_whole_vararg_reference_invokes_with_its_selected_declaration_array() {
+    let source = r#"fun <T> applyIt(t: T, f: (T) -> Int): Int = f(t)
+fun count(vararg values: Any?): Int = values.size
+fun <E> countGeneric(vararg values: E): Int = values.size
+
+fun box(): String {
+    val array = arrayOf("a", "b")
+    val concrete = applyIt(array, ::count)
+    val generic = applyIt(array, ::countGeneric)
+    return if (concrete == 2 && generic in 1..2) "OK" else "FAIL"
+}
+"#;
+    for name in [
+        "WholeVarargReferenceKt$box$concrete$1",
+        "WholeVarargReferenceKt$box$generic$1",
+    ] {
+        let classes =
+            common::ModuleClassPair::compile(&[("WholeVarargReference.kt", source)], name);
+        assert!(
+            classes.kotlinc == classes.krusty,
+            "{}",
+            common::exact_class_difference(name, &classes.kotlinc, &classes.krusty)
+        );
+    }
+}
