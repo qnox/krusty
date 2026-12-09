@@ -73,6 +73,106 @@ const val stringLength = "abc".length
 }
 
 #[test]
+fn bound_extension_names_fold_without_eliding_runtime_receiver_effects() {
+    let source = r#"
+annotation class Name(val value: String)
+annotation class Names(vararg val values: String)
+
+var calls = 0
+fun receiver(): Int = ++calls
+fun Int.extension() = this
+val Int.extensionProperty get() = this
+const val functionName = receiver()::extension.name
+const val propertyName = receiver()::extensionProperty.name
+
+@Name(receiver()::extension.name) fun annotated() {}
+@Names("prefix", receiver()::extensionProperty.name) fun annotatedVararg() {}
+fun containing() {
+    fun Int.localExtension() = this
+    @Name(receiver()::localExtension.name) fun local() {}
+}
+fun box(): String {
+    val observed = receiver()::extensionProperty.name
+    return if (calls == 1 && functionName == "extension" &&
+        propertyName == "extensionProperty" && observed == propertyName) "OK" else "FAIL"
+}
+"#;
+    common::expect_box_same_as_kotlinc_with_args(
+        source,
+        "BoundExtensionConstantNames",
+        &["-XXLanguage:+IntrinsicConstEvaluation"],
+    );
+}
+
+#[test]
+fn nonconstant_property_reads_in_constant_initializers() {
+    let source = r#"
+val code = 65
+val margin = "!"
+val unsigned = 65u
+val computed = 1 + 2
+val getter get() = 1
+var mutable = 1
+val delegated by lazy { 1 }
+const val legal = 5
+object Holder { val code = 65; const val legal = 2 }
+const val character = Char(code)
+const val equal = code == code
+const val trimmed = "".trimMargin(margin)
+const val unsignedAnd = unsigned and unsigned
+const val fromComputed = computed + computed
+const val fromGetter = getter + code
+const val fromMutable = mutable + code
+const val fromDelegate = delegated
+const val fromObject = Holder.code + Holder.code
+const val legalSum = legal + Holder.legal
+const val fromOrdinaryCall = ordinary(code)
+fun ordinary(value: Int): Int = value
+"#;
+    let result = common::compiler_diagnostics_with_shared_args(
+        &[("NonConstantPropertyReads.kt", source)],
+        &[common::stdlib_jar()],
+        &[
+            "-XXLanguage:+IntrinsicConstEvaluation".to_owned(),
+            "-Xrender-internal-diagnostic-names".to_owned(),
+        ],
+    );
+    let reference = common::compiler_errors(&result.reference_stderr);
+    assert_eq!(reference.len(), 10, "{}", result.reference_stderr);
+    common::expect_identical_rejection(&result, "constant initializer property reads");
+}
+
+#[test]
+fn intrinsic_and_checked_constant_property_reads_stay_valid() {
+    let source = r#"
+const val code = '1'.code
+const val first = 1u.toUByte()
+const val second = 2u.toUShort()
+const val equal = first == first
+const val render = second.toString()
+"#;
+    let result = common::compiler_diagnostics_with_shared_args(
+        &[("IntrinsicConstPropertyReads.kt", source)],
+        &[common::stdlib_jar()],
+        &["-XXLanguage:+IntrinsicConstEvaluation".to_owned()],
+    );
+    assert_eq!(result.reference_code, 0, "{}", result.reference_stderr);
+    assert_eq!(result.krusty_code, 0, "{}", result.krusty_stderr);
+}
+
+#[test]
+fn unsigned_bitwise_constants_compile_on_both_compilers() {
+    let source = include_str!("box_regressions/constantUnsignedBitwise.kt");
+    let result = common::compiler_diagnostics_with_shared_args(
+        &[("constantUnsignedBitwise.kt", source)],
+        &[common::stdlib_jar()],
+        &["-XXLanguage:+IntrinsicConstEvaluation".to_owned()],
+    );
+    assert_eq!(result.reference_code, 0, "{}", result.reference_stderr);
+    assert_eq!(result.krusty_code, 0, "{}", result.krusty_stderr);
+}
+
+#[test]
 fn a_string_literal_length_and_a_const_initializer_follow_the_reference_release() {
     let class = "ConstantStringLengthKt";
     let source = STRING_LENGTH_PROGRAM;

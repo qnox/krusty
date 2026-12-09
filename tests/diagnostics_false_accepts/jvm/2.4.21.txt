@@ -176,7 +176,6 @@ compiler/testData/diagnostics/tests/collectionLiterals/userTypes/nonGenericColle
 compiler/testData/diagnostics/tests/collectionLiterals/withPcla/kt86618.kt
 compiler/testData/diagnostics/tests/companionBlocks/binaryPoisoningBefore2_5.kt
 compiler/testData/diagnostics/tests/companionBlocks/binaryPoisoningDisabledFrom2_5.kt
-compiler/testData/diagnostics/tests/companionBlocks/cfg.kt
 compiler/testData/diagnostics/tests/companionBlocks/companionPropertyConflicting.kt
 compiler/testData/diagnostics/tests/companionBlocks/ebf.kt
 compiler/testData/diagnostics/tests/companionBlocks/infix.kt
@@ -664,15 +663,12 @@ compiler/testData/diagnostics/tests/missingAbstractSuperCallWithObject.kt
 compiler/testData/diagnostics/tests/missingConflictingOverloads.kt
 compiler/testData/diagnostics/tests/missingMultipleDefaultsOnTransitiveInheritance2.kt
 compiler/testData/diagnostics/tests/modifiers/NoLocalVisibility.kt
-compiler/testData/diagnostics/tests/modifiers/const/binaryLogic.kt
-compiler/testData/diagnostics/tests/modifiers/const/complexBooleanInStringConcat.kt
 compiler/testData/diagnostics/tests/modifiers/const/constInteraction.kt
 compiler/testData/diagnostics/tests/modifiers/const/enumConstName.kt
 compiler/testData/diagnostics/tests/modifiers/const/enumJavaName_after.kt
 compiler/testData/diagnostics/tests/modifiers/const/fromJavaWithNonConstInitializer.kt
 compiler/testData/diagnostics/tests/modifiers/const/kotlinJavaCycle.kt
 compiler/testData/diagnostics/tests/modifiers/const/rangeToAndUntil.kt
-compiler/testData/diagnostics/tests/modifiers/const/stringConcatenation.kt
 compiler/testData/diagnostics/tests/modifiers/const/stringConcatenationWithObject.kt
 compiler/testData/diagnostics/tests/modifiers/const/typeOperator.kt
 compiler/testData/diagnostics/tests/modifiers/const/unsigned.kt
@@ -998,7 +994,6 @@ compiler/testData/diagnostics/tests/subtyping/kt3159.kt
 compiler/testData/diagnostics/tests/subtyping/suspendExtFunctionTypeAsSuperType.kt
 compiler/testData/diagnostics/tests/supertypesForAnnotationClass.kt
 compiler/testData/diagnostics/tests/suppress/oneWarning/onBlockStatementSameLine.kt
-compiler/testData/diagnostics/tests/suppress/withSuppression.kt
 compiler/testData/diagnostics/tests/suppressExposedPropertyTypeInConstructor.kt
 compiler/testData/diagnostics/tests/suppressExposedPropertyTypeInPrivateConstructor.kt
 compiler/testData/diagnostics/tests/suspendConflictingOverloads.kt
