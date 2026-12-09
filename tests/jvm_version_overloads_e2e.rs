@@ -660,6 +660,17 @@ fn a_short_inline_version_wrapper_copies_the_checked_body() {
 
 private fun identity(x: Int): Int = x
 internal inline fun versioned(@IntroducedAt("1") x: Int = 0): Int = identity(x)
+
+fun box(): String {
+    if (versioned() != 0) return "fail"
+    return "OK"
+}
+
+fun splitComparison(amount: Int): Int {
+    if (amount !=
+        versioned()) return 1
+    return 0
+}
 "#;
     assert_classes_identical_on_2_5("InlineVersionWrapper", source, &["InlineVersionWrapperKt"]);
 }
