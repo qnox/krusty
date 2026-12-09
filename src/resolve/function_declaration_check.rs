@@ -36,7 +36,7 @@ impl Checker<'_> {
                         header.flags.has(crate::fir::DeclarationFlags::LOCAL_CLASS)
                     }) && !deferred_local_header
                 });
-        let enclosing_return_frame = self.lambda_returns.enter_function(Some(f.name.clone()));
+        let enclosing_return_frame = self.lambda_returns.enter_function(f);
         self.suspension_points
             .enter_function(self.expectation_frames.len(), f);
         self.check_infix_declaration(f, true);
@@ -591,7 +591,7 @@ impl Checker<'_> {
         source_decl: Option<DeclId>,
     ) {
         let public_api_inline = self.enter_public_api_inline(scope, f);
-        let enclosing_return_frame = self.lambda_returns.enter_function(Some(f.name.clone()));
+        let enclosing_return_frame = self.lambda_returns.enter_function(f);
         self.suspension_points
             .enter_function(self.expectation_frames.len(), f);
         let stable_declaration = source_decl.and_then(|source| {

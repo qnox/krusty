@@ -14374,12 +14374,11 @@ impl<'a> Checker<'a> {
         label: Option<String>,
     ) {
         let target = self.lambda_returns.target(label.as_deref());
-        if self.return_is_prohibited(target) {
-            self.diags.error(
-                self.file.stmt_spans[s.0 as usize],
-                "'return' is prohibited here.",
-            );
-        }
+        self.check_return_target(
+            target,
+            self.file.stmt_spans[s.0 as usize],
+            self.file.return_label_spans.statement(s),
+        );
         let Some(target) = target else {
             crate::trace_compiler!(
                 "resolve",
@@ -14432,7 +14431,7 @@ impl<'a> Checker<'a> {
     /// Type-check a local function declaration (`fun` inside a function body). Non-capturing local
     /// functions are lifted to private static methods; captures become leading parameters.
     fn check_local_fun(&mut self, scope: &CheckerScope<'_>, f: &FunDecl, stmt_id: StmtId) {
-        let enclosing_return_frame = self.lambda_returns.enter_function(Some(f.name.clone()));
+        let enclosing_return_frame = self.lambda_returns.enter_function(f);
         self.suspension_points
             .enter_function(self.expectation_frames.len(), f);
         let enclosing_execution = self.local_function_execution.replace(stmt_id);
@@ -38131,10 +38130,11 @@ impl<'a> Checker<'a> {
             }
             Expr::Return { value, label } => {
                 let target = self.lambda_returns.target(label.as_deref());
-                if self.return_is_prohibited(target) {
-                    self.diags
-                        .error(self.span(e), "'return' is prohibited here.");
-                }
+                self.check_return_target(
+                    target,
+                    self.span(e),
+                    self.file.return_label_spans.expression(e),
+                );
                 let target = match target {
                     Some(target) => target,
                     None => {
