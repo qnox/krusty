@@ -784,7 +784,6 @@ fakeOverride/privateFakeOverrides0.kt
 fakeOverride/privateFakeOverrides1.kt
 finally/kt3867.kt
 finally/loopAndFinally.kt
-finally/nestedFinallyAndNonFinallyTry3.kt
 finally/notChainCatch.kt
 finally/returnNullFromInlined.kt
 finally/someStuff.kt
