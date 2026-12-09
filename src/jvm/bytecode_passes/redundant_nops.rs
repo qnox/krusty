@@ -22,11 +22,22 @@ pub(crate) fn remove(method: &mut MethodNode) -> bool {
     if !method.nodes.iter().any(is_nop) {
         return false;
     }
+    compact(method, |_| true)
+}
+
+/// Remove only the NOPs that a caller created at these original node positions.
+pub(super) fn remove_selected(method: &mut MethodNode, selected: &BTreeSet<usize>) {
+    if !selected.is_empty() {
+        compact(method, |index| selected.contains(&index));
+    }
+}
+
+fn compact(method: &mut MethodNode, mut selected: impl FnMut(usize) -> bool) -> bool {
     let required = required_nops(method);
     let before = method.nodes.len();
     let mut index = 0;
     method.nodes.retain(|node| {
-        let keep = !is_nop(node) || required.contains(&index);
+        let keep = !is_nop(node) || !selected(index) || required.contains(&index);
         index += 1;
         keep
     });
@@ -34,7 +45,7 @@ pub(crate) fn remove(method: &mut MethodNode) -> bool {
 }
 
 /// The `nop`s kotlinc's cleanup keeps, by node position.
-pub(crate) fn required_nops(method: &MethodNode) -> BTreeSet<usize> {
+fn required_nops(method: &MethodNode) -> BTreeSet<usize> {
     let nodes = &method.nodes;
     let position = |label: LabelId| {
         nodes
