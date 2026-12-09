@@ -1495,11 +1495,9 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                 arguments,
                 trailing_lambda,
             ) {
-                let explicit_arguments = captures.as_ref().map(|captures| {
-                    explicit.arguments.iter().cloned().map(|kind| {
-                        kind.map_types(|ty| captures.operand(ty))
-                    }).collect::<Vec<_>>()
-                });
+                let explicit_arguments = captures
+                    .as_ref()
+                    .map(|captures| captures.kinds(explicit.arguments.iter().cloned()));
                 let (selected, callable) = resolver
                     .select_top_level_function_candidates_with_expected(
                         spelling,
@@ -1538,11 +1536,9 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
             // Declarations that map the source arguments to different parameters (they name or
             // omit different ones: `mk(id = "", source = null)` and `mk(source = null)` for
             // `mk()`) are selected each under its own mapping, by the same selector.
-            let captured_kinds = captures.as_ref().map(|captures| {
-                arguments.iter().map(|argument| {
-                    Self::call_argument_kind(argument).map_types(|ty| captures.operand(ty))
-                }).collect::<Vec<_>>()
-            });
+            let captured_kinds = captures
+                .as_ref()
+                .map(|captures| captures.kinds(arguments.iter().map(Self::call_argument_kind)));
             let separately_mapped = Self::separately_mapped_candidates_with_kinds(
                 &candidates, arguments, trailing_lambda, captured_kinds.as_deref(),
             );

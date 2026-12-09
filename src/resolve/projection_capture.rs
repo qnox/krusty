@@ -30,6 +30,17 @@ impl<'a> CallCaptures<'a> {
         })
     }
 
+    /// Capture the projected arguments of every kind of a call's operands.
+    pub(super) fn kinds(
+        &self,
+        kinds: impl IntoIterator<Item = crate::symbol_resolver::CallArgKind>,
+    ) -> Vec<crate::symbol_resolver::CallArgKind> {
+        kinds
+            .into_iter()
+            .map(|kind| kind.map_types(|ty| self.operand(ty)))
+            .collect()
+    }
+
     pub(super) fn operand(&self, ty: Ty) -> Ty {
         capture_projected_arguments(
             ty,
