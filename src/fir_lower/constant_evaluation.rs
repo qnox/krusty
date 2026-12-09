@@ -120,7 +120,7 @@ impl ConstantEvaluation {
     }
 
     pub(super) fn for_const_initializer() -> Self {
-        Self::new(true, true, true, true, true, false)
+        Self::new(true, true, true, true, true, true)
     }
 
     fn new(
