@@ -4,7 +4,7 @@
 #   scripts/provision-plugin-jars.sh [kotlin-version]     default: `just max-version`
 #
 # A corpus descriptor (src/plugins/<name>/boxes/corpus.txt) names its reference plugin jar and its
-# runtime jars as artifacts: `maven:`, `google:` and `maven-kotlin:` ones come from a repository.
+# runtime jars (and `native-plugin-jar`, the build kotlinc-native loads) as artifacts: `maven:`, `google:` and `maven-kotlin:` ones come from a repository.
 # The test process fetches a missing one lazily, but under a shared 60-second budget a slow
 # transfer exhausts it and every later case fails with "needs the ... compiler plugin jar". This
 # step fetches them once, with retries, before any test runs, and fails loudly when it cannot.
@@ -76,7 +76,7 @@ while IFS= read -r line; do
     done
     continue
   fi
-  case "$key" in plugin-jar|runtime) ;; *) continue ;; esac
+  case "$key" in plugin-jar|native-plugin-jar|runtime) ;; *) continue ;; esac
   # `dist:<jar> | maven:<group>:<artifact>:<version>`: the distribution's jar wins when it ships it.
   dist=""
   IFS='|' read -ra alternatives <<<"$value"
