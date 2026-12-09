@@ -196,9 +196,9 @@ pub struct IrCallableReference {
     pub bound_contexts: u32,
     pub bound_receiver: Option<ExprId>,
     pub function_type: Ty,
-    /// The reference's JVM invocation inputs after applying the selected target's parameter
-    /// contracts to flexible inputs and whole vararg arrays. This lists only the adapter's own
-    /// parameters, excluding captures. Empty when no target-specific refinement was recorded.
+    /// The adapter's own inputs after applying the selected declaration's type to flexible
+    /// parameters and whole-vararg arrays. Captures are excluded. Empty when no input
+    /// specialization was recorded.
     pub adapter_input_types: Box<[Ty]>,
     pub declaration_parameters: Box<[Ty]>,
     pub declaration_result: Ty,
@@ -272,6 +272,16 @@ impl IrCallableReference {
         if matches!(input.kind(), TyKind::PlatformNullable(_)) && !target.upper_bound_admits_null()
         {
             *input = input.platform_lower_bound();
+        }
+    }
+
+    /// A whole-vararg array input keeps the selected declaration's array type. The adapter's
+    /// invocation type and the checked argument plan stay independent of this input refinement.
+    pub(crate) fn apply_vararg_adapter_target_type(input: &mut Ty, target: Ty, whole_array: bool) {
+        if whole_array && input.non_null().is_reference_array() && target.is_reference_array() {
+            *input = target;
+        } else {
+            Self::apply_adapter_target_type(input, target);
         }
     }
 

@@ -162,3 +162,38 @@ fun box(): String {
         );
     }
 }
+
+#[test]
+fn constructor_and_classpath_references_keep_the_selected_whole_vararg_array() {
+    let library = common::kotlinc_lib_out(&[(
+        "Library.kt",
+        "package fixtures
+fun libraryCount(vararg values: Any?): Int = values.size",
+    )])
+    .expect("compile the classpath fixture");
+    let source = r#"import fixtures.libraryCount
+fun <T, R> applyIt(value: T, f: (T) -> R): R = f(value)
+class Counter(vararg values: Any?) { val size = values.size }
+fun box(): String {
+    val array = arrayOf("a", "b")
+    val external = applyIt(array, ::libraryCount)
+    val constructor = applyIt(array, ::Counter)
+    return if (external == 2 && constructor.size == 2) "OK" else "FAIL"
+}
+"#;
+    for name in [
+        "WholeVarargTargetsKt$box$external$1",
+        "WholeVarargTargetsKt$box$constructor$1",
+    ] {
+        let classes = common::ModuleClassPair::compile_with_classpath(
+            &[("WholeVarargTargets.kt", source)],
+            std::slice::from_ref(&library),
+            name,
+        );
+        assert!(
+            classes.kotlinc == classes.krusty,
+            "{}",
+            common::exact_class_difference(name, &classes.kotlinc, &classes.krusty)
+        );
+    }
+}

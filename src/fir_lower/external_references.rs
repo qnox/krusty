@@ -198,8 +198,10 @@ impl BodyLowering<'_> {
                                 .map(|source| {
                                     adapter_input_types.get_mut(source as usize).map(|input| {
                                         if let Some(input_type) = input_type {
-                                            IrCallableReference::apply_adapter_target_type(
-                                                input, input_type,
+                                            IrCallableReference::apply_vararg_adapter_target_type(
+                                                input,
+                                                input_type,
+                                                *whole_array,
                                             );
                                         }
                                         (
