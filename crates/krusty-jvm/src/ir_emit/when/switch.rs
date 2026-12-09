@@ -5,6 +5,8 @@
 use super::*;
 use krusty::kt_string::KtString;
 
+mod type_switch;
+
 /// A switch subject, its dispatch, the bodies of the branches a case still reaches, and the
 /// optional final `else` body.
 pub(in crate::ir_emit) struct SwitchPlan {
@@ -22,6 +24,7 @@ enum Dispatch {
     /// Each distinct key, in source order, with the branch it selects.
     Int(Vec<(i32, usize)>),
     String(StringDispatch),
+    Type(type_switch::TypeDispatch),
 }
 
 /// `StringSwitch`: the hash buckets in the iteration order of kotlinc's `HashMap<Integer, …>`, each
@@ -49,10 +52,24 @@ enum SubjectKind {
 }
 
 impl Emitter<'_> {
+    pub(in crate::ir_emit) fn switch_plan(
+        &self,
+        expression: u32,
+        branches: &[(Option<u32>, u32)],
+    ) -> Option<SwitchPlan> {
+        self.constant_switch_plan(expression, branches).or_else(|| {
+            if self.expression_modes.type_switches {
+                self.type_switch_plan(branches)
+            } else {
+                None
+            }
+        })
+    }
+
     /// Every clause compares the same subject against a constant. Duplicate keys and branches
     /// with no remaining keys are unreachable. Local strings switch with at least three hash
     /// buckets, while literal strings switch with any non-empty bucket set.
-    pub(in crate::ir_emit) fn switch_plan(
+    fn constant_switch_plan(
         &self,
         expression: u32,
         branches: &[(Option<u32>, u32)],
@@ -124,6 +141,7 @@ impl Emitter<'_> {
         let enough = match &dispatch {
             Dispatch::Int(cases) => cases.len() > 1,
             Dispatch::String(strings) => strings.buckets.len() > if literal { 0 } else { 2 },
+            Dispatch::Type(_) => unreachable!("a constant switch has no type cases"),
         };
         let literal_subject_line = if literal {
             self.ir.whens.source_lines.get(&expression).copied()
@@ -233,6 +251,9 @@ impl Emitter<'_> {
                     .map(|(key, branch)| (*key, branch_labels[*branch]))
                     .collect();
                 emit_int_switch(&cases, default, code);
+            }
+            Dispatch::Type(types) => {
+                self.emit_type_dispatch(plan.subject, types, &branch_labels, default, code)
             }
             Dispatch::String(strings) => {
                 self.emit_string_dispatch(plan.subject, strings, &branch_labels, default, code)
