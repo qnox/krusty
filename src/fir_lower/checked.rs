@@ -33,6 +33,7 @@ pub(super) struct CheckedCallableReference<'a> {
 struct MaterializedCallableReference {
     ty: crate::types::Ty,
     reflection_owner: Option<crate::types::TypeName>,
+    bound_member_vararg: Option<crate::fir::ResolvedTy>,
 }
 
 /// Dispatch and extension receivers already lowered for one callable reference.
@@ -264,7 +265,11 @@ impl BodyLowering<'_> {
                 reference_ty,
             );
         }
-        let crate::fir::FirCallableReferenceTarget::Module(target) = target else {
+        let crate::fir::FirCallableReferenceTarget::Module {
+            callable: target,
+            bound_member_vararg,
+        } = target
+        else {
             return self.checked_external_callable_reference(
                 target,
                 binding,
@@ -308,6 +313,7 @@ impl BodyLowering<'_> {
             MaterializedCallableReference {
                 ty: reference_ty,
                 reflection_owner,
+                bound_member_vararg,
             },
         )? {
             return Ok(reference);
@@ -332,6 +338,7 @@ impl BodyLowering<'_> {
         let MaterializedCallableReference {
             ty: reference_ty,
             reflection_owner,
+            bound_member_vararg,
         } = reference;
         let crate::types::TyKind::Fun(reference) = reference_ty.non_null().kind() else {
             return Ok(None);
@@ -461,6 +468,13 @@ impl BodyLowering<'_> {
                 .callable_parameter(callable.id, parameter)
                 .is_some_and(|parameter| parameter.flags().is_vararg())
         });
+        let adapter_target = |declared: Ty, whole_vararg: bool| {
+            if whole_vararg {
+                bound_member_vararg.map_or(declared, crate::fir::ResolvedTy::get)
+            } else {
+                declared
+            }
+        };
         let arguments = if let Some(adaptation) = adaptation {
             if adaptation.arguments.len() != signature_parameters.len() {
                 return Ok(None);
@@ -476,7 +490,7 @@ impl BodyLowering<'_> {
                         let ty = signature_parameters[parameter as usize];
                         Self::record_reference_adapter_input(
                             &mut adapter_input_types[*source as usize],
-                            ty,
+                            adapter_target(ty, vararg_parameter == Some(parameter)),
                             vararg_parameter == Some(parameter),
                         );
                         let value = self.adapted_reference_argument_read(
@@ -525,7 +539,7 @@ impl BodyLowering<'_> {
                             };
                             Self::record_reference_adapter_input(
                                 &mut adapter_input_types[source as usize],
-                                element_type,
+                                adapter_target(element_type, *whole_array),
                                 *whole_array,
                             );
                             elements.push((
@@ -557,7 +571,7 @@ impl BodyLowering<'_> {
                     let ty = signature_parameters[parameter];
                     Self::record_reference_adapter_input(
                         &mut adapter_input_types[source as usize],
-                        ty,
+                        adapter_target(ty, vararg_parameter == Some(parameter as u32)),
                         vararg_parameter == Some(parameter as u32),
                     );
                     let value =
