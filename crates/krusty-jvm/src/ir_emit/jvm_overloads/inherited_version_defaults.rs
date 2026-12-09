@@ -150,15 +150,14 @@ impl DefaultStub {
         })
     }
 
-    pub(super) fn emit(
+    pub(super) fn prepare_call(
         &self,
         overloads: &FunctionOverloads<'_>,
         kept: &[usize],
         slots: &[u16],
-        result: Ty,
         cw: &mut ClassWriter,
         code: &mut CodeBuilder,
-    ) {
+    ) -> super::DefaultStubCall {
         let FunctionOverloads {
             ir, fid, params, ..
         } = *overloads;
@@ -192,14 +191,15 @@ impl DefaultStub {
         } else {
             cw.methodref(&self.owner, &self.name, &self.descriptor)
         };
-        let words = self
+        let argument_words = self
             .parameters
             .iter()
             .map(|&ty| i32::from(slot_words(ty)))
             .sum();
-        code.invokestatic(method, words, physical_call_result_words(self.result));
-        if type_descriptor(self.result) != type_descriptor(result) {
-            adapt_inherited_result(cw, code, self.result, result);
+        super::DefaultStubCall {
+            method,
+            argument_words,
+            result: self.result,
         }
     }
 }
