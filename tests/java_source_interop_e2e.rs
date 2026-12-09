@@ -581,6 +581,41 @@ public class RootKt {
     assert!(differences.is_empty(), "{}", differences.join("\n\n"));
 }
 
+#[test]
+fn java_integral_addition_uses_checked_companion_and_java_field_constants() {
+    let sources = [
+        (
+            "Test.kt",
+            r#"class Foo {
+    companion object { const val FOO = 1 }
+}
+interface Owner {
+    companion object Named { const val EXTRA = 4 }
+}
+class Baz {
+    companion object {
+        const val BAZ = Bar.BAR + 1
+        const val MIXED = Bar.MIXED
+        const val WRAPPED = Bar.WRAPPED
+    }
+}
+"#,
+        ),
+        (
+            "Bar.java",
+            r#"public class Bar {
+    public static final int BAR = Foo.FOO + 1;
+    public static final long MIXED = (BAR + Owner.Named.EXTRA) + 1L;
+    public static final int WRAPPED = 2147483647 + 1;
+}
+"#,
+        ),
+    ];
+    let classes = common::classes_against_kotlinc_module(&sources);
+    let differences = classes.differences();
+    assert!(differences.is_empty(), "{}", differences.join("\n"));
+}
+
 /// One Java source naming a type absent from the classpath (an unbuilt dependency module, a library
 /// that was never downloaded) must not withdraw the module's other Java declarations, nor its own
 /// resolvable members. kotlinc compiles the Kotlin against both Java sources without a diagnostic;

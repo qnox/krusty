@@ -2,17 +2,15 @@
 //!
 //! A `static final` field of a primitive or `String` type whose initializer is a constant
 //! expression is a constant variable (JLS §4.12.4), and kotlinc inlines a read of one. This
-//! bounded header parser evaluates the initializers that are one literal, optionally signed: the
-//! shape of the Android Gradle plugin's generated `BuildConfig` and of most hand-written constants.
-//! A compound expression (`1 << 3`, `A + 1`, a cast) is no constant here, so its reads stay
-//! `getstatic`.
+//! bounded header parser retains the operations it can prove, including literals and integral
+//! additions. A value is published only when the entire initializer folds.
 
 use crate::ir::IrConst;
 use crate::kt_string::KtString;
 use crate::libraries::{LibConst, LibraryConst};
 use crate::types::Ty;
 
-/// The value of a field initializer that is one literal, before the field's type converts it.
+/// The value of a constant expression before the field's type converts it.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum JavaConstant {
     String(KtString),
@@ -39,6 +37,26 @@ impl JavaConstant {
                 _ => return None,
             },
         )
+    }
+
+    /// Integral addition under Java binary numeric promotion. Overflow wraps at the selected width.
+    pub(crate) fn add_integral(self, right: Self) -> Option<Self> {
+        fn integral(value: JavaConstant) -> Option<(i64, bool)> {
+            match value {
+                JavaConstant::Char(value) => Some((i64::from(value), false)),
+                JavaConstant::Int(value) => Some((i64::from(value), false)),
+                JavaConstant::Long(value) => Some((value, true)),
+                _ => None,
+            }
+        }
+        let (left, left_long) = integral(self)?;
+        let (right, right_long) = integral(right)?;
+        let sum = left.wrapping_add(right);
+        Some(if left_long || right_long {
+            Self::Long(sum)
+        } else {
+            Self::Int(sum as i32)
+        })
     }
 
     pub(crate) fn library_value(value: IrConst) -> Option<LibConst> {

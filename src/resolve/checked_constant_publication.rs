@@ -209,7 +209,44 @@ fn publish_platform_source_constants(
             })
         })
         .collect::<Vec<_>>();
-    table.libraries.advance_source_constants(&source_constants)
+    let companion_owners: crate::fx_hash::HashMap<_, _> = table
+        .classes
+        .values()
+        .filter_map(|class| {
+            class.companion_internal.map(|companion| {
+                (
+                    companion,
+                    (
+                        class.internal,
+                        class.is_interface() || class.is_annotation(),
+                    ),
+                )
+            })
+        })
+        .collect();
+    let classifiers = table
+        .classes
+        .values()
+        .map(|class| crate::libraries::SourceConstantClassifier {
+            owner: class.internal,
+            companion_of: companion_owners.get(&class.internal).copied(),
+            properties: class
+                .declared_props
+                .iter()
+                .filter(|(_, property)| property.is_const)
+                .map(|(name, property)| {
+                    (
+                        name.as_str(),
+                        property.visibility,
+                        class.constants.get(name),
+                    )
+                })
+                .collect(),
+        })
+        .collect::<Vec<_>>();
+    table
+        .libraries
+        .advance_source_constants(&source_constants, &classifiers)
 }
 
 /// Fold object and companion `const val` initializers that are not bare literals.
