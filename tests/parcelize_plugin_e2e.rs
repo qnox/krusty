@@ -401,6 +401,9 @@ import kotlinx.parcelize.Parcelize
 enum class Level : Parcelable { Low, High }
 
 @Parcelize
+class Holder(val level: Level, val maybe: Level?) : Parcelable
+
+@Parcelize
 enum class Mode(val code: Int) : Parcelable {
     Fast(1),
     Slow(2) {
@@ -420,6 +423,16 @@ fun box(): String {
     @Suppress("UNCHECKED_CAST")
     val mode = Mode::class.java.getField("CREATOR").get(null) as Parcelable.Creator<Mode>
     if (level.createFromParcel(parcel) !== Level.High) return "level"
+    val holderParcel = Parcel.obtain()
+    Holder(Level.Low, null).writeToParcel(holderParcel, 0)
+    Holder(Level.High, Level.Low).writeToParcel(holderParcel, 0)
+    holderParcel.setDataPosition(0)
+    @Suppress("UNCHECKED_CAST")
+    val holder = Holder::class.java.getField("CREATOR").get(null) as Parcelable.Creator<Holder>
+    val first = holder.createFromParcel(holderParcel)
+    val second = holder.createFromParcel(holderParcel)
+    if (first.level !== Level.Low || first.maybe != null) return "holder1"
+    if (second.level !== Level.High || second.maybe !== Level.Low) return "holder2"
     if (mode.createFromParcel(parcel) !== Mode.Slow) return "mode"
     return "OK"
 }

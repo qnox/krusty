@@ -67,10 +67,12 @@ pub(super) fn record(
         .map(|class| class.fq_name_id())
         .collect::<Vec<_>>();
     let shape = |classifier: TypeName| match runtime.classifier(classifier) {
-        Some(fact) if fact.kind == ClassifierDeclarationKind::Enum => ClassifierShape::Enum,
+        // kotlinc asks for a Parcelable subclass before an enum, so a final parcelized enum of
+        // this module takes the serializer of its own `writeToParcel` and `CREATOR`.
         Some(fact) if fact.in_module && fact.is_final && parcelized_here.contains(&classifier) => {
             ClassifierShape::FileParcelize
         }
+        Some(fact) if fact.kind == ClassifierDeclarationKind::Enum => ClassifierShape::Enum,
         _ if classifier.matches(super::PARCELABLE) => ClassifierShape::Parcelable,
         _ => ClassifierShape::Other,
     };
