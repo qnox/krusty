@@ -26,9 +26,11 @@ use super::classfile::{
 };
 use crate::fx_hash::{HashMap, HashSet};
 use crate::java_source::{
-    lex_java, parse_raw_file, primitive_desc, resolve_internal_name_with_depth, DeclKind, FileCtx,
-    JavaFieldInitializer, Member, RawDecl, ResolvedJavaName, SrcType, SrcWildcard, STUB_DEFAULT,
+    lex_java, parse_raw_file, primitive_desc, resolve_internal_name,
+    resolve_internal_name_with_depth, DeclKind, FileCtx, JavaConstant, JavaFieldInitializer,
+    Member, RawDecl, ResolvedJavaName, SrcType, SrcWildcard, STUB_DEFAULT,
 };
+use crate::libraries::{LibConst, LibraryConst};
 
 #[cfg(test)]
 use crate::java_source::parse_source_file;
@@ -115,9 +117,26 @@ pub(crate) struct JavaSourceConstantLink {
     pub(crate) target: String,
 }
 
+impl JavaSourceConstantLink {
+    pub(crate) fn convert_value(&self, value: &LibraryConst) -> Option<LibConst> {
+        JavaConstant::from_library_constant(value)?
+            .field_constant(&self.descriptor)
+            .and_then(JavaConstant::library_value)
+    }
+}
+
 pub(crate) enum JavaConstantQualifier {
     Resolved(String),
     FileClass { context: FileCtx, name: String },
+}
+
+impl JavaConstantQualifier {
+    pub(crate) fn resolve_file_class(&self, exists: &impl Fn(&str) -> bool) -> Option<String> {
+        let Self::FileClass { context, name } = self else {
+            return None;
+        };
+        resolve_internal_name(&context.package, &context.imports, name, exists)
+    }
 }
 
 pub(crate) struct JavaStubHeaders {

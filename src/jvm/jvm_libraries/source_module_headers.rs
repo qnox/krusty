@@ -164,22 +164,17 @@ impl JvmLibraries {
                     value,
                 }
             }
-            JavaConstantQualifier::FileClass { context, name } => {
-                let owner = crate::java_source::resolve_internal_name(
-                    &context.package,
-                    &context.imports,
-                    name,
-                    &|candidate| facades.contains(candidate) || self.cp.class_exists(candidate),
-                )?;
+            qualifier @ JavaConstantQualifier::FileClass { .. } => {
+                let owner = qualifier.resolve_file_class(&|candidate| {
+                    facades.contains(candidate) || self.cp.class_exists(candidate)
+                })?;
                 if self.cp.class_exists(&owner) {
                     return None;
                 }
                 (*facade_fields.get(&(owner, link.target.clone()))?).cloned()?
             }
         };
-        crate::java_source::JavaConstant::from_library_constant(&value)?
-            .field_constant(&link.descriptor)
-            .and_then(crate::java_source::JavaConstant::library_value)
+        link.convert_value(&value)
     }
 
     pub(super) fn java_source_property_constant(
