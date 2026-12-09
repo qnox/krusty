@@ -1889,4 +1889,28 @@ mod tests {
             ))
         );
     }
+
+    #[test]
+    fn dependency_classifier_fact_is_built_once_per_view() {
+        let mut diagnostics = crate::diag::DiagSink::new();
+        let analysis = crate::frontend::analyze_source_set_in(
+            &[crate::frontend::SourceInput::kotlin(
+                "package dep\nclass A\n",
+            )],
+            crate::frontend::PlatformProvider::jvm(Box::new(crate::libraries::EmptySymbolSource)),
+            &crate::features::Session::default(),
+            &mut diagnostics,
+        );
+        assert!(!diagnostics.has_errors(), "{:?}", diagnostics.diags);
+        let index = analysis.streamed.as_ref().unwrap().module.index();
+        let dependency = crate::fir::StreamedModuleSymbols::for_file(index, 0);
+        let module = BackendModuleFacts::from_classifiers([], []).unwrap();
+        let checked = CheckedBackendClassifiers::new(&module, &dependency);
+        let first = BackendClassifierSource::classifier(&checked, crate::types::type_name("dep/A"))
+            .unwrap();
+        let second =
+            BackendClassifierSource::classifier(&checked, crate::types::type_name("dep/A"))
+                .unwrap();
+        assert!(Arc::ptr_eq(&first, &second));
+    }
 }

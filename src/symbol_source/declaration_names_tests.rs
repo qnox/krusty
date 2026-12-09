@@ -227,23 +227,3 @@ fn declaration_name_query_frozen_unknown_source_blocks_known_dependency() {
     );
     assert_eq!(dependency.probes.get(), 1);
 }
-
-#[test]
-fn dependency_classifier_fact_is_built_once_per_view() {
-    use crate::backend::{BackendClassifierSource, BackendModuleFacts, CheckedBackendClassifiers};
-    let mut diagnostics = crate::diag::DiagSink::new();
-    let analysis = crate::frontend::analyze_source_set_in(
-        &[crate::source::SourceInput::kotlin("package dep\nclass A\n")],
-        crate::frontend::PlatformProvider::jvm(Box::new(crate::libraries::EmptySymbolSource)),
-        &Session::default(),
-        &mut diagnostics,
-    );
-    assert_eq!(diagnostics.diags.len(), 0, "{:?}", diagnostics.diags);
-    let index = analysis.streamed.as_ref().unwrap().module.index();
-    let dependency = crate::fir::StreamedModuleSymbols::for_file(index, 0);
-    let module = BackendModuleFacts::from_classifiers([], []).unwrap();
-    let checked = CheckedBackendClassifiers::new(&module, &dependency);
-    let first = checked.classifier(type_name("dep/A")).unwrap();
-    let second = checked.classifier(type_name("dep/A")).unwrap();
-    assert!(std::sync::Arc::ptr_eq(&first, &second));
-}
