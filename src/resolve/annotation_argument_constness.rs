@@ -413,7 +413,7 @@ impl<'a> Checker<'a> {
                 .iter()
                 .find_map(|&argument| self.first_non_constant_annotation_argument(argument)),
             Expr::Call { callee, .. }
-                if super::constant_evaluation::selected_numeric_step(
+                if super::constant_evaluation::selected_unary_numeric_operation(
                     self.checked_constant_context(),
                     expression,
                 )
