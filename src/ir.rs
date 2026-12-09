@@ -88,7 +88,7 @@ pub mod field_flags;
 pub mod fields;
 mod function_scope;
 pub use cast_erasure::cast_erasure;
-pub use cast_targets::CastParameterNames;
+pub use cast_targets::{CastParameterNames, SelectedAliasShape, WrittenNameSource};
 mod generic_signature;
 pub use generic_signature::{
     erased_occurrence, erased_upper_bound, primary_bound, IrGenericSig, IrTypeParameter,

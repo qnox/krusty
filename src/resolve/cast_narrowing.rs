@@ -5,12 +5,9 @@
 //! parameter also records the erasure the runtime checks.
 
 use crate::ast::{Expr, ExprId, StmtId, TypeRef};
-use crate::ir::CastParameterNames;
-use crate::spelling::Spelled;
+use crate::ir::{CastParameterNames, SelectedAliasShape, WrittenNameSource};
 use crate::symbol_source::SymbolSource;
-use crate::types::{Ty, TyKind, TyParamName};
-
-use super::alias_projection::SelectedAliasApplication;
+use crate::types::{Ty, TyKind};
 
 use super::scope::{NarrowPath, ScopeKind};
 use super::{Checker, CheckerScope, ExprLowering};
@@ -75,128 +72,29 @@ impl Checker<'_> {
         );
     }
 
-    /// The parameter names `written` spells for the function types inside the checked `target`,
-    /// node for node. A written node whose argument count differs from its checked type's records
-    /// nothing below it.
+    /// The parameter names `written` spells for the function types inside the checked `target`.
     fn written_cast_parameter_names(&self, written: &TypeRef, target: Ty) -> CastParameterNames {
-        let mut node = CastParameterNames {
-            name: self
-                .file
-                .function_type_parameter_names
-                .get(&written.span.lo)
-                .map(|name| name.as_str().into()),
-            args: Vec::new(),
-        };
-        let checked = stripped_cast_target(target);
-        // A use of a typealias takes the names its right-hand side spelled, and the use's own
-        // arguments take the places of the alias's formals.
-        if let Some(alias) = self
-            .selected_type_alias_applications
-            .get(&(written.span.lo, written.span.hi))
-        {
-            let mut expanded = self.alias_cast_parameter_names(
-                alias,
-                alias.expansion,
-                &alias.expansion_spelling,
-                written,
-                checked,
-            );
-            expanded.name = node.name;
-            return expanded;
-        }
-        let (written_arguments, checked_arguments): (Vec<&TypeRef>, Vec<Ty>) = match checked.kind()
-        {
-            TyKind::Fun(signature) => (
-                written
-                    .fun_params
-                    .iter()
-                    .chain(written.arg.as_deref())
-                    .collect(),
-                function_type_arguments(signature),
-            ),
-            TyKind::Obj(_, types) => (written.targs.iter().collect(), types.to_vec()),
-            _ => return node,
-        };
-        if written_arguments.len() != checked_arguments.len() {
-            return node;
-        }
-        node.args = written_arguments
-            .into_iter()
-            .zip(checked_arguments)
-            .map(|(written_argument, checked_argument)| {
-                let mut child =
-                    self.written_cast_parameter_names(written_argument, checked_argument);
-                // An extension function type's receiver starts where the whole type does, so the
-                // name recorded at that offset is the type's own.
-                if written_argument.span.lo == written.span.lo {
-                    child.name = None;
-                }
-                child
-            })
-            .collect();
-        node
-    }
-
-    /// The names of `checked`, a use of `alias` written as `written`, by walking the alias's
-    /// expansion beside its recorded spelling. Where the expansion has a formal, the use's
-    /// corresponding argument supplies the subtree.
-    fn alias_cast_parameter_names(
-        &self,
-        alias: &SelectedAliasApplication,
-        expansion: Ty,
-        spelling: &Spelled,
-        written: &TypeRef,
-        checked: Ty,
-    ) -> CastParameterNames {
-        let name = spelling.parameter_name.clone();
-        if let TyKind::TyParam(formal, _) = stripped_cast_target(expansion).kind() {
-            let position = alias
-                .formals
-                .iter()
-                .position(|candidate| TyParamName::from(candidate) == formal);
-            let mut names = position
-                .and_then(|position| written.targs.get(position))
-                .map(|argument| self.written_cast_parameter_names(argument, checked))
-                .unwrap_or_default();
-            names.name = name;
-            return names;
-        }
-        let mut node = CastParameterNames {
-            name,
-            args: Vec::new(),
-        };
-        let (expanded_arguments, checked_arguments): (Vec<Ty>, Vec<Ty>) = match (
-            stripped_cast_target(expansion).kind(),
-            stripped_cast_target(checked).kind(),
-        ) {
-            (TyKind::Fun(expanded), TyKind::Fun(checked)) => (
-                function_type_arguments(expanded),
-                function_type_arguments(checked),
-            ),
-            (TyKind::Obj(_, expanded), TyKind::Obj(_, checked)) => {
-                (expanded.to_vec(), checked.to_vec())
-            }
-            _ => return node,
-        };
-        if expanded_arguments.len() != checked_arguments.len() {
-            return node;
-        }
-        let none = Spelled::default();
-        node.args = expanded_arguments
-            .into_iter()
-            .zip(checked_arguments)
-            .enumerate()
-            .map(|(position, (expanded, checked))| {
-                self.alias_cast_parameter_names(
-                    alias,
-                    expanded,
-                    spelling.args.get(position).unwrap_or(&none),
-                    written,
-                    checked,
-                )
-            })
-            .collect();
-        node
+        CastParameterNames::of_written(
+            written,
+            target,
+            &WrittenNameSource {
+                name_at: &|occurrence| {
+                    self.file
+                        .function_type_parameter_names
+                        .get(&occurrence)
+                        .map(|name| name.as_str().into())
+                },
+                alias_at: &|reference| {
+                    self.selected_type_alias_applications
+                        .get(&(reference.span.lo, reference.span.hi))
+                        .map(|alias| SelectedAliasShape {
+                            formals: alias.formals.clone(),
+                            expansion: alias.expansion,
+                            spelling: alias.expansion_spelling.clone(),
+                        })
+                },
+            },
+        )
     }
 
     /// What a runtime cast to `target` checks when `target` is a type parameter: its erasure over
@@ -378,28 +276,4 @@ impl Checker<'_> {
         }
         facts
     }
-}
-
-/// `ty` without the wrappers that never change which type's arguments a cast names.
-fn stripped_cast_target(ty: Ty) -> Ty {
-    let mut stripped = ty;
-    while let TyKind::Nullable(inner)
-    | TyKind::PlatformNullable(inner)
-    | TyKind::MutabilityFlexible(inner)
-    | TyKind::DefinitelyNotNull(inner) = stripped.kind()
-    {
-        stripped = inner;
-    }
-    stripped
-}
-
-/// A function type's value parameters, then its result: the occurrences a written function type
-/// names, in order.
-fn function_type_arguments(signature: &crate::types::FnSig) -> Vec<Ty> {
-    signature
-        .params
-        .iter()
-        .copied()
-        .chain([signature.ret])
-        .collect()
 }

@@ -4048,6 +4048,49 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
         self.selected_types.abbreviation(origin)
     }
 
+    fn type_result_parameter_names(
+        &self,
+        graph: &crate::fir::SignatureGraph,
+        expression: crate::fir::SigExprId,
+        resolved: Ty,
+    ) -> Option<crate::ir::CastParameterNames> {
+        let crate::fir::SigExpr::Type { syntax, scope, .. } = graph.expr(expression)? else {
+            return None;
+        };
+        let (written, scope) = match graph.written_type_application(expression) {
+            Some(application) => (
+                graph.transient_written_type_ref(application.target)?,
+                graph.scope(application.declaration_scope)?,
+            ),
+            None => (graph.transient_type_ref(syntax)?, graph.scope(scope)?),
+        };
+        let named: crate::fx_hash::HashMap<u32, Box<str>> = self
+            .headers
+            .function_type_parameter_names(scope.source)
+            .map(|(occurrence, name)| (occurrence, name.into()))
+            .collect();
+        let names = crate::ir::CastParameterNames::of_written(
+            &written,
+            resolved,
+            &crate::ir::WrittenNameSource {
+                name_at: &|occurrence| named.get(&occurrence).cloned(),
+                alias_at: &|reference| {
+                    let alias = self
+                        .qualified_type_scoped_classifier_binding(scope, &reference.name, true)
+                        .0?
+                        .selected
+                        .alias?;
+                    Some(crate::ir::SelectedAliasShape {
+                        formals: alias.formals,
+                        expansion: alias.expansion,
+                        spelling: alias.expansion_spelling,
+                    })
+                },
+            },
+        );
+        Some(names)
+    }
+
     fn substitute(
         &self,
         base: crate::fir::ResolvedTy,

@@ -3,19 +3,19 @@ typealias Mapper<T> = (item: T) -> List<T>
 typealias Boxed<T> = List<Mapper<T>>
 
 class Holder(val a: Any?) {
-    fun direct(): Any = a as (id: Int, name: String) -> Unit
-    fun viaAlias(): Any = a as Handler
-    fun nested(): Any = a as List<(x: Int) -> Unit>
-    fun chained(): Any = a as (value: Int) -> (flag: Boolean) -> Unit
-    fun genericAlias(): Any = a as Mapper<String>
-    fun genericAliasNamedArgument(): Any = a as Mapper<(deep: Int) -> Unit>
-    fun aliasInList(): Any = a as List<Handler>
-    fun aliasChain(): Any = a as Boxed<Int>
-    fun suspending(): Any = a as suspend (n: Int) -> Unit
-    fun extension(): Any = a as String.(n: Int) -> Unit
-    fun suspendingExtension(): Any = a as suspend String.(n: Int) -> Unit
-    fun nestedExtension(): Any = a as List<String.(n: Int) -> Unit>
-    fun nullableTarget(): Any? = a as ((count: Int) -> Unit)?
+    fun direct() = a as (id: Int, name: String) -> Unit
+    fun viaAlias() = a as Handler
+    fun nested() = a as List<(x: Int) -> Unit>
+    fun chained() = a as (value: Int) -> (flag: Boolean) -> Unit
+    fun genericAlias() = a as Mapper<String>
+    fun genericAliasNamedArgument() = a as Mapper<(deep: Int) -> Unit>
+    fun aliasInList() = a as List<Handler>
+    fun aliasChain() = a as Boxed<Int>
+    fun suspending() = a as suspend (n: Int) -> Unit
+    fun extension() = a as String.(n: Int) -> Unit
+    fun suspendingExtension() = a as suspend String.(n: Int) -> Unit
+    fun nestedExtension() = a as List<String.(n: Int) -> Unit>
+    fun nullableTarget() = a as ((count: Int) -> Unit)?
 }
 
 fun failsOnNull(action: () -> Unit): Boolean {
