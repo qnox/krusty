@@ -101,6 +101,10 @@ pub(crate) enum ModuleInterfaceMember {
     Property {
         property: PropertyId,
         mutable: bool,
+        /// What its accessors take after the dispatch receiver: its context parameters, then a
+        /// member extension's receiver. A setter takes `value` after them.
+        accessor_parameters: Box<[Ty]>,
+        value: Ty,
     },
 }
 
@@ -219,6 +223,70 @@ impl ModuleInterface {
 }
 
 impl ModuleClasses {
+    /// Give dispatch the same physical carriers as the emitted bodies and per-file tables.
+    fn realize_carriers(&mut self, remap: &crate::ir::IdentityRemap<'_>) {
+        let ty = |carrier: &mut Ty| *carrier = crate::ir::remap_type(*carrier, remap);
+        let operands = |parameters: &mut [Ty]| parameters.iter_mut().for_each(ty);
+        let property_overrides = |overrides: &mut [ModulePropertyOverride]| {
+            for edge in overrides {
+                ty(&mut edge.declared_type);
+                ty(&mut edge.implementation_type);
+                edge.declared_receiver.iter_mut().for_each(ty);
+                edge.implementation_receiver.iter_mut().for_each(ty);
+                operands(&mut edge.declared_contexts);
+                operands(&mut edge.implementation_contexts);
+            }
+        };
+        for class in self.classes.values_mut().filter(|class| !class.dependency) {
+            for member in &mut class.members {
+                match member {
+                    ModuleMember::Function {
+                        parameters, result, ..
+                    } => {
+                        operands(parameters);
+                        ty(result);
+                    }
+                    ModuleMember::Property {
+                        accessor_parameters,
+                        value,
+                        getter_value,
+                        ..
+                    } => {
+                        operands(accessor_parameters);
+                        ty(value);
+                        ty(getter_value);
+                    }
+                }
+            }
+            for forwarder in &mut class.forwarders {
+                operands(&mut forwarder.parameters);
+                ty(&mut forwarder.result);
+            }
+            property_overrides(&mut class.property_overrides);
+        }
+        for (_, interface) in &mut self.interfaces {
+            for member in &mut interface.members {
+                match member {
+                    ModuleInterfaceMember::Function {
+                        parameters, result, ..
+                    } => {
+                        operands(parameters);
+                        ty(result);
+                    }
+                    ModuleInterfaceMember::Property {
+                        accessor_parameters,
+                        value,
+                        ..
+                    } => {
+                        operands(accessor_parameters);
+                        ty(value);
+                    }
+                }
+            }
+            property_overrides(&mut interface.property_overrides);
+        }
+    }
+
     pub(crate) fn class(&self, classifier: TypeName) -> Option<&ModuleClass> {
         self.classes.get(&classifier)
     }
@@ -321,8 +389,9 @@ impl ModuleClasses {
     pub(crate) fn from_resolved_index(
         index: &ResolvedModuleIndex,
         represents: &dyn Fn(TypeName) -> bool,
-        realized_classifier: &dyn Fn(TypeName) -> TypeName,
+        realizes: &crate::ir::IdentityRemap<'_>,
     ) -> Self {
+        let realized_classifier = |name| realizes.classifier(name);
         let implements_an_interface = interface_implementations(index);
         let mut classes = HashMap::default();
         let mut interfaces = Vec::new();
@@ -337,7 +406,8 @@ impl ModuleClasses {
                 continue;
             };
             let flags = header.flags;
-            if index.is_body_local_declaration(declaration)
+            if index.source_fragments().is_replaced_expect(declaration)
+                || index.is_body_local_declaration(declaration)
                 || flags.has(DeclarationFlags::ANNOTATION_CLASS)
                 || flags.has(DeclarationFlags::ANONYMOUS_OBJECT)
                 || flags.has(DeclarationFlags::LOCAL_CLASS)
@@ -434,11 +504,15 @@ impl ModuleClasses {
                 inline_template_superclasses.insert(superclass.classifier);
             }
         }
-        Self {
+        let mut module = Self {
             classes,
             interfaces,
             inline_template_superclasses,
+        };
+        if !realizes.is_identity() {
+            module.realize_carriers(realizes);
         }
+        module
     }
 }
 
@@ -571,9 +645,25 @@ fn interface_members(
             }
             DeclarationKind::Property => {
                 let property = index.property_for_declaration(declaration)?;
+                let shape = index.property(property)?;
+                let signature = index.signature(declaration)?;
+                let mut parameters = signature
+                    .parameters
+                    .iter()
+                    .map(|parameter| parameter.get())
+                    .collect::<Vec<_>>();
+                if let Some(receiver) = shape.extension_receiver {
+                    let position = shape.context_parameter_count as usize;
+                    if position > parameters.len() {
+                        return None;
+                    }
+                    parameters.insert(position, receiver.get());
+                }
                 members.push(ModuleInterfaceMember::Property {
                     property,
                     mutable: flags.has(DeclarationFlags::MUTABLE),
+                    accessor_parameters: parameters.into_boxed_slice(),
+                    value: signature.result.get(),
                 });
             }
             _ => unreachable!("filtered to functions and properties above"),

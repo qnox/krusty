@@ -9,6 +9,15 @@
 use super::*;
 use crate::libraries::LibConst;
 
+/// Read stability of a member property accessor, keyed by accessor owner, name and JVM descriptor.
+pub(super) type PropertyStabilityByAccessor =
+    crate::fx_hash::HashMap<(TypeName, String, String), PropertyStabilityByModule>;
+
+pub(super) struct PropertyStabilityByModule {
+    pub(super) within_module: crate::libraries::PropertyReadStability,
+    pub(super) across_modules: crate::libraries::PropertyReadStability,
+}
+
 impl JvmLibraries {
     /// Metadata declaration realized by one exact JVM field. The field name and descriptor are a
     /// single provider-boundary identity; source spelling alone is not enough because companion and
@@ -242,6 +251,7 @@ impl JvmLibraries {
                         }),
                         erased_ty,
                         f,
+                        self.java_nullness_scope(&ci),
                     )
                 };
                 let constant = f.const_value.as_ref().map(|value| LibraryConst {
@@ -701,7 +711,7 @@ impl JvmLibraries {
                 .map(|parameter| parameter.name.clone())
                 .collect(),
             context_parameter_identities,
-            getter,
+            getter: mp.with_intrinsic_getter_annotation(getter),
             setter: setter.map(Box::new),
             setter_visibility: mp.visibility,
             setter_parameter_name: mp.setter_parameter_name.clone(),

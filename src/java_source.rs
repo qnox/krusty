@@ -256,7 +256,14 @@ pub(crate) struct Member {
     pub(crate) ret: Option<SrcType>,
     pub(crate) throws: Vec<SrcType>,
     pub(crate) access: u16,
-    pub(crate) has_annotation_default: bool,
+    pub(crate) annotation_default: Option<JavaAnnotationDefault>,
+}
+
+/// A Java annotation element default supplied by its source declaration.
+pub(crate) enum JavaAnnotationDefault {
+    Literal(JavaConstant),
+    ClassLiteral(Box<SrcType>),
+    Unevaluated,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -446,11 +453,16 @@ pub fn parse_source_file(source: &str) -> Option<JavaSourceFile> {
                     );
                 }
             }
+            let default_class = match &member.annotation_default {
+                Some(JavaAnnotationDefault::ClassLiteral(ty)) => Some(ty.as_ref()),
+                _ => None,
+            };
             for reference in member
                 .params
                 .iter()
                 .chain(member.ret.iter())
                 .chain(&member.throws)
+                .chain(default_class)
             {
                 collect_source_type_references(
                     reference,
@@ -713,16 +725,38 @@ impl P<'_> {
             }
             self.i += 1;
         }
-        Some(match &self.t[start..self.i] {
-            [Tok::StringLiteral(raw)] => decode_java_string(raw).map(JavaConstant::String),
-            [Tok::CharLiteral(raw)] => decode_java_char(raw).map(JavaConstant::Char),
-            [Tok::Ident(word)] if word == "true" => Some(JavaConstant::Boolean(true)),
-            [Tok::Ident(word)] if word == "false" => Some(JavaConstant::Boolean(false)),
-            [Tok::Number(literal)] => constants::number_literal(literal, false),
-            [Tok::Punct('+'), Tok::Number(literal)] => constants::number_literal(literal, false),
-            [Tok::Punct('-'), Tok::Number(literal)] => constants::number_literal(literal, true),
-            _ => None,
-        })
+        Some(literal_constant(&self.t[start..self.i]))
+    }
+}
+
+fn class_literal_type(tokens: &[Tok], spans: &[Span]) -> Option<SrcType> {
+    let [type_tokens @ .., Tok::Punct('.'), Tok::Ident(keyword)] = tokens else {
+        return None;
+    };
+    if keyword != "class" {
+        return None;
+    }
+    let mut parser = P {
+        t: type_tokens,
+        spans: &spans[..type_tokens.len()],
+        i: 0,
+        body_refs: Vec::new(),
+    };
+    let ty = src_type(&mut parser)?;
+    (parser.i == type_tokens.len() && ty.wildcard.is_none() && !ty.has_type_arguments())
+        .then_some(ty)
+}
+
+fn literal_constant(tokens: &[Tok]) -> Option<JavaConstant> {
+    match tokens {
+        [Tok::StringLiteral(raw)] => decode_java_string(raw).map(JavaConstant::String),
+        [Tok::CharLiteral(raw)] => decode_java_char(raw).map(JavaConstant::Char),
+        [Tok::Ident(word)] if word == "true" => Some(JavaConstant::Boolean(true)),
+        [Tok::Ident(word)] if word == "false" => Some(JavaConstant::Boolean(false)),
+        [Tok::Number(literal)] => constants::number_literal(literal, false),
+        [Tok::Punct('+'), Tok::Number(literal)] => constants::number_literal(literal, false),
+        [Tok::Punct('-'), Tok::Number(literal)] => constants::number_literal(literal, true),
+        _ => None,
     }
 }
 
@@ -1240,7 +1274,7 @@ fn type_decl_with_access(
                 throws,
                 access: (macc & (ACC_PUBLIC | ACC_PROTECTED | ACC_PRIVATE))
                     | if varargs { ACC_VARARGS } else { 0 },
-                has_annotation_default: false,
+                annotation_default: None,
             });
             continue;
         }
@@ -1259,7 +1293,7 @@ fn type_decl_with_access(
                 ret: Some(ty),
                 throws,
                 access: macc | if varargs { ACC_VARARGS } else { 0 },
-                has_annotation_default: false,
+                annotation_default: None,
             });
         } else {
             // Field, possibly a list (`int a, b = 1;`). Each initializer is bounded independently
@@ -1353,10 +1387,22 @@ fn annotation_type_decl(
         let name = p.ident()?;
         p.eat_punct('(').then_some(())?;
         p.eat_punct(')').then_some(())?;
-        let has_annotation_default = p.eat_ident("default");
-        if has_annotation_default {
+        let annotation_default = if p.eat_ident("default") {
+            let start = p.i;
             p.skip_default_value()?;
-        }
+            let tokens = &p.t[start..p.i];
+            let default = if let Some(ty) = class_literal_type(tokens, &p.spans[start..p.i]) {
+                JavaAnnotationDefault::ClassLiteral(Box::new(ty))
+            } else {
+                literal_constant(tokens).map_or(
+                    JavaAnnotationDefault::Unevaluated,
+                    JavaAnnotationDefault::Literal,
+                )
+            };
+            Some(default)
+        } else {
+            None
+        };
         p.eat_punct(';').then_some(())?;
         decl.methods.push(Member {
             name,
@@ -1366,7 +1412,7 @@ fn annotation_type_decl(
             ret: Some(ty),
             throws: Vec::new(),
             access: macc,
-            has_annotation_default,
+            annotation_default,
         });
     }
     out.push(decl);

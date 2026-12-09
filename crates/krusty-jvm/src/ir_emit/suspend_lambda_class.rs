@@ -12,7 +12,6 @@ use crate::suspend::cps::SuspendLambdaMember;
 use crate::suspend::SuspendLambdaClass;
 use krusty::types::TyKind;
 
-const SUSPEND_LAMBDA: &str = "kotlin/coroutines/jvm/internal/SuspendLambda";
 const CONTINUATION: &str = "kotlin/coroutines/Continuation";
 const CONTINUATION_DESC: &str = "Lkotlin/coroutines/Continuation;";
 const OBJECT_DESC: &str = "Ljava/lang/Object;";
@@ -130,6 +129,7 @@ struct Capture {
 /// The facts every member of the class is written from.
 struct Shape {
     class: String,
+    superclass: String,
     captures: Vec<Capture>,
     parameters: Vec<Parameter>,
     /// The lambda's result, as its continuation's type argument.
@@ -185,6 +185,7 @@ impl Shape {
             crate::value_classes::suspend_lambda_invoke_name(ir, &semantic_parameters);
         Shape {
             class: c.fq_name(),
+            superclass: c.superclass.render(),
             captures: lambda
                 .captures
                 .iter()
@@ -347,7 +348,12 @@ pub(super) fn emit_suspend_lambda_class(
         .continuation(shape.result, Wildcards::Declared)
         .expect("a suspend lambda's result has a JVM signature");
     let class_signature = class_signature(&formatter, &shape, &supertype_continuation);
-    let mut cw = new_writer_generic(&shape.class, Some(&class_signature), SUSPEND_LAMBDA, opts);
+    let mut cw = new_writer_generic(
+        &shape.class,
+        Some(&class_signature),
+        &shape.superclass,
+        opts,
+    );
     cw.set_signature(&class_signature);
     let public_constructor = crate::inner_classes::suspend_lambda_has_public_constructor(ir, c);
     let visibility = u16::from(super::inline_class_is_public(
@@ -581,7 +587,8 @@ fn lambda_metadata(
 /// `Object`.
 fn class_signature(formatter: &JvmSignatureFormatter, shape: &Shape, continuation: &str) -> String {
     let mut signature = format!(
-        "L{SUSPEND_LAMBDA};L{}<",
+        "L{};L{}<",
+        shape.superclass,
         jvm_function_interface(shape.arity)
     );
     if is_high_arity_function(shape.arity) {
@@ -642,7 +649,7 @@ fn emit_constructor(
     code.push_int(i32::from(shape.arity), cw);
     code.aload(completion);
     let super_constructor = cw.methodref(
-        SUSPEND_LAMBDA,
+        &shape.superclass,
         "<init>",
         "(ILkotlin/coroutines/Continuation;)V",
     );

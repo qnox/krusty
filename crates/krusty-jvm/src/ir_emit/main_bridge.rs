@@ -37,10 +37,10 @@ impl PendingMainBridge {
     ) {
         if ir.lifted_functions.contains_key(&function) {
             preceding(cw);
-            if !ir.fn_source_order.contains_key(&function) {
+            if !ir.facts(function).source_order.is_some() {
                 self.finish(ir, facade, cw, |_| {});
             }
-        } else if !ir.fn_source_order.contains_key(&function) {
+        } else if !ir.facts(function).source_order.is_some() {
             self.finish(ir, facade, cw, preceding);
         }
     }

@@ -730,7 +730,16 @@ pub(super) fn declare_static(
     let hoisted = ir.is_jvm_companion_hoisted_static(static_index);
     let jvm_field = ir.is_jvm_field_static(static_index);
     let block_storage = companion_blocks::storage_is_private(ir, static_index);
-    let visibility = if let Some(visibility) = hoisted_lateinit_field_visibility(ir, static_index) {
+    let block_lateinit_setter_visibility = if s.is_lateinit {
+        ir.companion_blocks
+            .property_for_storage(static_index)
+            .map(|property| property.setter_visibility)
+    } else {
+        None
+    };
+    let visibility = if let Some(visibility) = block_lateinit_setter_visibility
+        .or_else(|| hoisted_lateinit_field_visibility(ir, static_index))
+    {
         static_visibility_access(visibility)
     } else if jvm_field || (s.is_const && !hoisted) {
         // A `const val`'s field, like a `@JvmField`'s, takes its declaration's visibility.
@@ -1009,13 +1018,7 @@ impl<'a> Emitter<'a> {
         let Some(init) = stored_clinit_initializer(self.ir, s) else {
             return;
         };
-        let first = clinit.line_marks().len();
-        self.emit_clinit_static_store(stores.fq_name, static_index, init, clinit);
-        let marks = clinit.line_marks()[first..]
-            .iter()
-            .map(|&(pc, line)| (pc, u32::from(line)));
-        stores.lines.extend(marks);
-        stores.lines.dedup();
+        self.emit_source_clinit_store(stores.fq_name, static_index, init, clinit, stores.lines);
         *stores.closing_line = (s.source_order == u32::MAX)
             .then_some(s.accessor_lines.declaration_end)
             .filter(|&end| end != 0);
@@ -1213,16 +1216,18 @@ impl Emitter<'_> {
                 ClassInitializerStep::Store(index, property) => {
                     let init = stored_clinit_initializer(ir, property)
                         .expect("an enum initializer step stores an initialized static");
-                    if property.line != 0
-                        && lines.last().map(|&(_, line)| line) != Some(property.line)
-                    {
-                        lines.push((clinit.bytes.len() as u16, property.line));
-                        // A source companion initializer does not give the trailing return
-                        // a separate closing-brace entry, whether it is a block or a property.
-                        stepped_away |= !ir.is_jvm_companion_hoisted_static(index)
-                            && !ir.companion_blocks.is_storage(index);
+                    if ir.companion_blocks.is_storage(index) {
+                        self.emit_source_clinit_store(owner, index, init, clinit, lines);
+                    } else {
+                        if property.line != 0
+                            && lines.last().map(|&(_, line)| line) != Some(property.line)
+                        {
+                            lines.push((clinit.bytes.len() as u16, property.line));
+                            // A source companion initializer leaves the return on its own line.
+                            stepped_away |= !ir.is_jvm_companion_hoisted_static(index);
+                        }
+                        self.emit_static_initializer_store(owner, index, init, clinit);
                     }
-                    self.emit_static_initializer_store(owner, index, init, clinit);
                 }
                 ClassInitializerStep::ConstructCompanion => {
                     emit_companion_init(self.cw, clinit, owner, class);
@@ -1790,6 +1795,25 @@ impl Emitter<'_> {
         self.emit_static_initializer_store(owner, static_index, init, code);
     }
 
+    /// Keep a source static's initializer line and the line marks emitted by its value.
+    fn emit_source_clinit_store(
+        &mut self,
+        owner: &str,
+        static_index: u32,
+        init: krusty::ir::ExprId,
+        code: &mut CodeBuilder,
+        lines: &mut Vec<(u16, u32)>,
+    ) {
+        let first = code.line_marks().len();
+        self.emit_clinit_static_store(owner, static_index, init, code);
+        lines.extend(
+            code.line_marks()[first..]
+                .iter()
+                .map(|&(pc, line)| (pc, u32::from(line))),
+        );
+        lines.dedup();
+    }
+
     /// Store interface `c`'s static `static_index` in its `<clinit>`, collecting its line entries
     /// into `lines`. A hoisted companion property opens on its declaration's line in the
     /// companion. A `companion { … }` block property is the interface's own static, placed as a
@@ -1805,13 +1829,7 @@ impl Emitter<'_> {
     ) {
         let owner = c.fq_name();
         if self.ir.companion_blocks.is_storage(static_index) {
-            let first = code.line_marks().len();
-            self.emit_clinit_static_store(&owner, static_index, init, code);
-            let marks = code.line_marks()[first..]
-                .iter()
-                .map(|&(pc, line)| (pc, u32::from(line)));
-            lines.extend(marks);
-            lines.dedup();
+            self.emit_source_clinit_store(&owner, static_index, init, code, lines);
             return;
         }
         let name = &self.ir.statics[static_index as usize].name;

@@ -1494,7 +1494,7 @@ mod tests {
         if let IrExpr::Call { callee, .. } = &mut ir.exprs[call as usize] {
             **callee = Callee::Local(copy);
         }
-        ir.fn_source_names.insert(source, "box".to_string());
+        ir.facts_mut(source).source_name = Some("box".to_string());
         ir.specialized_functions.insert(
             copy,
             IrSpecializedFunction {

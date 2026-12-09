@@ -28,6 +28,7 @@ fn bind_import_path(
     source: &dyn SymbolSource,
     resolver: &crate::symbol_resolver::SymbolResolver<'_>,
     access_package: TypeName,
+    prohibit_typealias_callable_imports: bool,
 ) -> Result<BoundImport, ImportReport> {
     use crate::libraries::Callables;
     use crate::symbol_source::SymbolNamespace;
@@ -38,6 +39,7 @@ fn bind_import_path(
     let mut prefix = ResolvedQualifier::Package(TypeName::ROOT);
     let mut classifiers = Vec::new();
     let mut imports_classifier = false;
+    let mut alias_qualifier = None;
     for (index, (segment, span)) in import.segments.iter().enumerate() {
         // A `.*` suffix means every stored segment is a qualifier, never the imported name.
         let terminal = index + 1 == import.segments.len() && !import.wildcard;
@@ -62,6 +64,11 @@ fn bind_import_path(
                             }
                         }
                     }
+                    alias_qualifier = matches!(
+                        symbols.classifier_declaration,
+                        Some(crate::libraries::ClassifierDeclaration::TypeAlias(_))
+                    )
+                    .then_some((segment.as_str(), *span));
                     classifiers.push(classifier);
                     imports_classifier = terminal;
                     prefix = ResolvedQualifier::Classifier(classifier);
@@ -81,6 +88,11 @@ fn bind_import_path(
             ResolvedQualifier::Classifier(owner) => {
                 let symbols = source.symbols(SymbolNamespace::Classifier(owner), segment);
                 if let Some(classifier) = symbols.classifier_name {
+                    alias_qualifier = matches!(
+                        symbols.classifier_declaration,
+                        Some(crate::libraries::ClassifierDeclaration::TypeAlias(_))
+                    )
+                    .then_some((segment.as_str(), *span));
                     classifiers.push(classifier);
                     imports_classifier = terminal;
                     prefix = ResolvedQualifier::Classifier(classifier);
@@ -113,6 +125,21 @@ fn bind_import_path(
                     || (owner_type.as_ref().is_some_and(|owner| owner.is_object())
                         && !matches!(inherited, Callables::None))
                 {
+                    if let Some((alias, span)) =
+                        alias_qualifier.filter(|_| prohibit_typealias_callable_imports)
+                    {
+                        let owner_name = owner.segment();
+                        let owner_name = owner_name.rsplit('$').next().unwrap_or(&owner_name);
+                        return Err((
+                            span,
+                            Some(crate::diag::names::TYPEALIAS_AS_CALLABLE_QUALIFIER_IN_IMPORT_ERROR),
+                            format!(
+                                "Cannot use typealias '{alias}' as a callable qualifier in import. \
+                                 Use original class '{owner_name}' instead or rewrite calls with \
+                                 '{alias}' as a qualifier. See https://youtrack.jetbrains.com/issue/KT-64431."
+                            ),
+                        ));
+                    }
                     break;
                 }
                 let Some(owner_type) = owner_type else {
@@ -172,7 +199,13 @@ fn reports(
     let mut reports = Vec::new();
     let mut bound = Vec::new();
     for import in &file.import_paths {
-        match bind_import_path(import, &source, resolver, access_package) {
+        match bind_import_path(
+            import,
+            &source,
+            resolver,
+            access_package,
+            file.language.prohibit_typealias_callable_imports,
+        ) {
             Ok(import) => bound.push(import),
             Err(report) => reports.push(report),
         }
@@ -186,7 +219,7 @@ fn reports(
         let Some((visible, owner, declared_name)) = explicit_import_target(import, &source) else {
             continue;
         };
-        let record = source.symbols(owner, &declared_name);
+        let record = source.classifier_symbols(owner, &declared_name);
         let Some(classifier) = record.classifier_name else {
             continue;
         };
@@ -209,7 +242,7 @@ fn reports(
         };
         if !conflicting.contains(&visible)
             || source
-                .symbols(owner, &declared_name)
+                .classifier_symbols(owner, &declared_name)
                 .classifier_name
                 .is_none()
         {

@@ -406,8 +406,7 @@ fn attach_function_metadata(
         ir.declared_parameters_mut(function_id).annotations = parameter_annotations;
     }
     if let Some(spelling) = published_declaration_spellings(declaration, info, index) {
-        ir.fn_declared_spellings
-            .insert(function_id, spelling.clone());
+        ir.facts_mut(function_id).declared_spellings = Some(spelling.clone());
         if let Some(published) = ir
             .package_functions
             .iter_mut()
@@ -649,6 +648,28 @@ pub(super) fn attach_checked_declaration_metadata(
         };
         checked.annotations =
             super::declaration_metadata::declaration_annotations(&constructor.annotations, info);
+        // Parameter applications belong to the checked constructor signature. The active
+        // class-body check need not revisit ordinary annotations on those parameters.
+        let parameter_annotations = (0..constructor.params.len())
+            .map(|position| {
+                let position = u32::try_from(position).expect("too many constructor parameters");
+                let applications = index.parameter_applied_annotations(declaration, position);
+                crate::ir::DeclarationAnnotations::from_resolved(applications.iter().map(
+                    |application| {
+                        let retention = index
+                            .checked_annotation_retention(application.annotation)
+                            .expect("checked constructor parameter annotation has retention");
+                        (application, retention)
+                    },
+                ))
+            })
+            .collect::<Vec<_>>();
+        if parameter_annotations
+            .iter()
+            .any(crate::ir::DeclarationAnnotations::declares_annotations)
+        {
+            checked.parameter_annotations = parameter_annotations;
+        }
     }
 
     // The superclass's slot among the declared supertypes, as resolution recorded it.

@@ -729,10 +729,10 @@ fn defaults_reading_a_constant_are_realized() {
         vec![Ty::obj_name(type_name("Shade"))],
         Vec::new(),
     );
-    ir.fn_params.insert(
-        pick,
-        FnParamInfo::source_defaults(vec!["shade".to_owned()], vec![Some(dark)]),
-    );
+    ir.facts_mut(pick).params = Some(FnParamInfo::source_defaults(
+        vec!["shade".to_owned()],
+        vec![Some(dark)],
+    ));
     // `class Holder(val shade: Shade = Shade.LIGHT)`.
     let light = read(&mut ir, "Shade", "LIGHT");
     ir.add_class(crate::ir::test_support::blank_class("Holder"));

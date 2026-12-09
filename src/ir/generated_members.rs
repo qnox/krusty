@@ -243,7 +243,7 @@ impl IrFile {
                 "a generated function has one owning publication"
             );
             assert!(
-                !self.fn_params.contains_key(&member.function),
+                !self.facts(member.function).params.is_some(),
                 "a generated publication is the function's sole parameter-identity contract"
             );
             let function = self
@@ -319,7 +319,7 @@ impl IrFile {
             "a generated function has one owning publication"
         );
         assert!(
-            !self.fn_params.contains_key(&member.function),
+            !self.facts(member.function).params.is_some(),
             "a generated publication is the function's sole parameter-identity contract"
         );
         assert!(

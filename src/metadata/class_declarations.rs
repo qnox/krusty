@@ -64,6 +64,7 @@ pub(crate) struct SecondaryConstructorRecord {
     pub(crate) params: Vec<(String, Ty)>,
     pub(crate) param_spellings: Vec<crate::spelling::Spelled>,
     pub(crate) param_defaults: Vec<bool>,
+    pub(crate) parameter_annotations: Vec<MetadataAnnotations>,
     pub(crate) vararg_index: Option<usize>,
     pub(crate) flags: u64,
     pub(crate) annotations: MetadataAnnotations,
@@ -219,6 +220,10 @@ impl ClassDeclarationRecord {
                 .iter_mut()
                 .for_each(|spelled| renaming.spelled(spelled));
             annotations(&mut constructor.annotations);
+            constructor
+                .parameter_annotations
+                .iter_mut()
+                .for_each(annotations);
         }
         self.ctor_param_annotations.iter_mut().for_each(annotations);
         if let Some((_, Some((underlying, spelling)))) = &mut self.inline_underlying {
@@ -386,6 +391,8 @@ pub struct ClassTailOptions<'a> {
     /// The primary constructor's annotations in the order the target lists them; the record's own
     /// (source) order when `None`.
     pub primary_ctor_annotations: Option<&'a MetadataAnnotations>,
+    /// Declaration names of the classifiers and type aliases this class's metadata may abbreviate.
+    pub declaration_names: Option<crate::metadata::type_encoder::DeclarationNameLookup<'a>>,
 }
 
 impl ClassDeclarationRecord {
@@ -460,6 +467,7 @@ impl ClassDeclarationRecord {
             is_enum: self.is_enum,
             is_script: self.is_script,
             annotations_in_metadata: options.annotations_in_metadata,
+            declaration_names: options.declaration_names,
         }
     }
 
@@ -471,6 +479,7 @@ impl ClassDeclarationRecord {
                 params: &shape.params,
                 param_spellings: &shape.param_spellings,
                 param_defaults: &shape.param_defaults,
+                parameter_annotations: &shape.parameter_annotations,
                 vararg_index: shape.vararg_index,
                 flags: shape.flags,
                 annotations: &shape.annotations,
@@ -623,7 +632,13 @@ fn declared_functions(ir: &IrFile, c: &IrClass) -> Vec<u32> {
             !ir.is_data_class_member(c.fq_name_id(), fid)
         })
         .collect();
-    declared_fids.sort_by_key(|fid| ir.fn_source_order.get(fid).copied().unwrap_or(u32::MAX));
+    declared_fids.sort_by_key(|fid| {
+        ir.facts(*fid)
+            .source_order
+            .as_ref()
+            .copied()
+            .unwrap_or(u32::MAX)
+    });
     declared_fids
 }
 
@@ -631,16 +646,21 @@ fn declared_functions(ir: &IrFile, c: &IrClass) -> Vec<u32> {
 /// handoff, and again after a target's compiler plugins add declarations, so a record always
 /// describes declarations no target lowering has rewritten yet.
 pub fn record_all(ir: &mut IrFile) {
+    let nested = NestedClassifierInventory::new(ir);
     let records = ir
         .classes
         .iter()
-        .map(|class| (class.fq_name_id(), build(ir, class)))
+        .map(|class| (class.fq_name_id(), build(ir, class, &nested)))
         .collect();
     ir.class_declarations = records;
 }
 
 /// The declaration record of class `c`; `None` when a data class lacks one of its generated members.
-pub(crate) fn build(ir: &IrFile, c: &IrClass) -> Option<ClassDeclarationRecord> {
+pub(crate) fn build(
+    ir: &IrFile,
+    c: &IrClass,
+    nested: &NestedClassifierInventory<'_>,
+) -> Option<ClassDeclarationRecord> {
     // `data` synthesizes over the PRIMARY-CONSTRUCTOR properties only — `c.fields` also holds the
     // backing fields of body properties (`data class P(val x: Int) { val y = 1 }` has two fields but
     // one component). Counting all of them advertised a `component2` the class file does not define,
@@ -874,8 +894,9 @@ pub(crate) fn build(ir: &IrFile, c: &IrClass) -> Option<ClassDeclarationRecord> 
         props.push(record);
         prop_origins.push(PropertyOrigin::MemberExtension(index));
         prop_source_orders.push(
-            ir.fn_source_order
-                .get(&ext.getter)
+            ir.facts(ext.getter)
+                .source_order
+                .as_ref()
                 .copied()
                 .unwrap_or(u32::MAX),
         );
@@ -1044,6 +1065,7 @@ pub(crate) fn build(ir: &IrFile, c: &IrClass) -> Option<ClassDeclarationRecord> 
             visibility: alias.visibility,
             expansion_spelling: alias.expansion_spelling.clone(),
             decl_order: alias.source_order as usize,
+            nested: true,
         })
         .collect::<Vec<_>>();
     let delegation_properties = member_order::sort_delegation_properties(
@@ -1138,7 +1160,7 @@ pub(crate) fn build(ir: &IrFile, c: &IrClass) -> Option<ClassDeclarationRecord> 
                 .expect("a declared companion belongs to its exact owner")
                 .to_string()
         }),
-        nested: nested_classifiers(ir, c),
+        nested: nested.names(c).into_iter().map(str::to_owned).collect(),
         member_order,
         delegation_members,
         has_source_file: c.is_source_declared && !c.is_compiler_generated,
@@ -1222,9 +1244,9 @@ fn describe_function(ir: &IrFile, fid: u32) -> Option<FnMeta> {
     let (params, ret) = (f.params.as_slice(), f.ret);
     let suspend = ir.suspend_funs.contains(&fid);
     let name = ir
-        .fn_source_names
-        .get(&fid)
-        .map(String::as_str)
+        .facts(fid)
+        .source_name
+        .as_deref()
         .expect("a source metadata function retains its declaration name");
     let semantic_signature = ir.signatures.get(&fid);
     // A member mentioning an ENCLOSING-CLASS type parameter records its semantic shape separately
@@ -1339,10 +1361,11 @@ fn describe_function(ir: &IrFile, fid: u32) -> Option<FnMeta> {
         .map(|vararg| vararg.index);
     Some(FnMeta {
         // How SOURCE spelled this member's declared types — carried on the IR because class
-        // metadata is built without the AST (see `IrFile::fn_declared_spellings`).
+        // metadata is built without the AST (see `FunctionFacts::declared_spellings`).
         spellings: ir
-            .fn_declared_spellings
-            .get(&fid)
+            .facts(fid)
+            .declared_spellings
+            .as_ref()
             .cloned()
             .unwrap_or_default(),
         name: name.to_string(),
@@ -1378,7 +1401,11 @@ fn describe_function(ir: &IrFile, fid: u32) -> Option<FnMeta> {
             .iter()
             .map(|&metadata_index| declared.is_no_infer(metadata_index))
             .collect(),
-        contract: ir.fn_contracts.get(&fid).map(|contract| contract.to_arc()),
+        contract: ir
+            .facts(fid)
+            .contract
+            .as_ref()
+            .map(|contract| contract.to_arc()),
         has_source: true,
     })
 }
@@ -1408,7 +1435,7 @@ fn data_class_functions(
     // A `data object` is a SINGLETON: kotlinc gives it `equals`/`hashCode`/`toString` ONLY —
     // there is nothing to copy from and no primary-constructor property to destructure.
     if c.is_data && !c.is_singleton() {
-        ir.data_class_member(owner, IrDataClassMemberRole::Copy)?;
+        let copy = ir.data_class_member(owner, IrDataClassMemberRole::Copy)?;
         // The class signature declares only this classifier's own parameters. Its checked self
         // application also retains lexical captures, which the metadata encoder validates before
         // applying the carrier's declaration policy. A class built without that fact has no
@@ -1424,6 +1451,12 @@ fn data_class_functions(
         );
         record.flags = data_copy_flags(ir, c);
         record.params_have_defaults = true;
+        record.param_annotations = ir
+            .declared_parameters(copy)
+            .annotations
+            .iter()
+            .map(MetadataAnnotations::of)
+            .collect();
         record.spellings.params = components
             .iter()
             .map(|property| {
@@ -1630,8 +1663,9 @@ fn generated_function_flags(ir: &IrFile, function: u32, visibility: Visibility) 
     };
     // A generated override inherits the return-value status of the declaration it overrides.
     let return_value_status = ir
-        .fn_return_value_statuses
-        .get(&function)
+        .facts(function)
+        .return_value_status
+        .as_ref()
         .map_or(0, |status| {
             status.metadata_value() << crate::metadata::function_flags::RETURN_VALUE_STATUS_SHIFT
         });
@@ -1754,7 +1788,7 @@ fn declared_supertypes(
     (supertypes, class_spellings, supertype_spellings)
 }
 
-pub use super::classifier_inventory::nested_classifiers;
+pub use super::classifier_inventory::NestedClassifierInventory;
 
 /// The annotations of a PROPERTY's own applications. The records name the same applications a
 /// target's annotation carrier holds; a property whose only application is an erased optional
@@ -1831,6 +1865,11 @@ fn secondary_constructor(
         params: constructor.named_params.clone(),
         param_spellings: constructor.declared_spellings.params.clone(),
         param_defaults: constructor.defaults.iter().map(Option::is_some).collect(),
+        parameter_annotations: constructor
+            .parameter_annotations
+            .iter()
+            .map(MetadataAnnotations::of)
+            .collect(),
         vararg_index: constructor.vararg_index,
         flags: secondary_constructor_flags(visibility, constructor.return_value_status),
         annotations: MetadataAnnotations::of(&constructor.annotations),
@@ -1877,6 +1916,7 @@ mod tests {
     fn constructor(metadata_visibility: Option<Visibility>) -> IrSecondaryCtor {
         IrSecondaryCtor {
             annotations: DeclarationAnnotations::default(),
+            parameter_annotations: Vec::new(),
             source_order: u32::MAX,
             lines: crate::ir::IrSecondaryCtorLines::default(),
             prefix_params: vec![Ty::Boolean],

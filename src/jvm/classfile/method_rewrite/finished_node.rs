@@ -149,6 +149,11 @@ impl ClassWriter {
         nodes.extend(extra(index, true));
         node.nodes = nodes;
         place_dead_lines(&mut node, &dead_lines);
+        if bytes == source.builder.bytes && source.builder.has_copied_line_starts(&method.lnt) {
+            source
+                .builder
+                .restore_copied_line_starts(&mut node, false)?;
+        }
         Some(FinishedNode {
             node,
             implicit_return: implicit_return.map(|(_, label)| label),

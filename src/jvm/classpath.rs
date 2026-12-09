@@ -360,7 +360,7 @@ pub(in crate::jvm) mod versioned_records;
 
 pub(super) use inline_plan_cache::InlinePlanCacheInput;
 use inline_plan_cache::{global_plan_cache, PlanCache, PlanMemo};
-use versioned_records::{ClassView, ResolvedTypeCache, SymbolsMemo};
+use versioned_records::{ClassView, ResolvedTypeCache, SymbolMemos};
 
 /// Hit/miss counter for one cache, aggregated across every `Classpath` and worker thread (per-instance
 /// caches are short-lived, so only a process-global tally shows whole-run efficiency).
@@ -1328,7 +1328,7 @@ pub struct Classpath {
     /// containing a mutable directory stays instance-local; see [`global_plan_cache`].
     shared_inline_plans: Option<PlanCache>,
     /// Open archives are hard-capped because each entry owns a file descriptor.
-    archives: RefCell<crate::lru::LruCache<PathBuf, zip::ZipArchive<File>>>,
+    archives: RefCell<crate::lru::LruCache<PathBuf, crate::archive::FileArchive>>,
     /// Per-entry ext contributions (each cached process-globally by its path), fetched once per
     /// instance. The ext lookups union these per queried name — no composed whole-cp index.
     ext: RefCell<Option<std::rc::Rc<Vec<std::sync::Arc<EntryExt>>>>>,
@@ -1358,6 +1358,9 @@ pub struct Classpath {
     meta_fns: MetaFnsCache,
     /// Cache of each class's `@Metadata` Kotlin-name → `@JvmName` overloads (see [`MetaOverloadCache`]).
     meta_overloads: MetaOverloadCache,
+    /// Each class's method annotation table, read once per class for this classpath; see
+    /// [`declaration_annotations`].
+    method_annotation_tables: declaration_annotations::MethodAnnotationTables,
     /// Cache of resolved `LibraryType`s by global internal-name id. Kept on the reused-per-thread
     /// `Classpath` (NOT the per-compile `JvmLibraries`) so repeated classifier metadata reads — which
     /// asks for the same stdlib types across thousands of snippets — warms across compiles instead of
@@ -1388,11 +1391,8 @@ pub struct Classpath {
     /// Public multifile facades of one package. The list is fixed for this classpath snapshot, and
     /// every name lookup in the package used to rebuild it.
     package_facades_memo: RefCell<HashMap<TypeName, Vec<TypeName>>>,
-    /// The classpath `SymbolSource` result memo. Namespace identity is the first key so a package and a
-    /// same-named classifier cannot collide; the nested LRU accepts `&str` leaves without allocating on
-    /// cache hits. The API version is part of that first key for the same reason as
-    /// [`Self::resolved_types`].
-    symbols_memo: RefCell<HashMap<(ClassView, SymbolNamespace), SymbolsMemo>>,
+    /// The classpath `SymbolSource` result memos: records, classifier facets, declared identities.
+    symbol_memos: RefCell<SymbolMemos>,
     /// JVM realizations behind checked identities, shared by the symbol provider and backend.
     external_callables: RefCell<Vec<ExternalCallableRealization>>,
     external_callable_ids: RefCell<HashMap<ExternalCallableKey, crate::fir::ExternalCallableId>>,
@@ -1606,6 +1606,7 @@ impl Classpath {
             inline_plans: RefCell::new(PlanMemo::new(META_CAP)),
             meta_fns: RefCell::new(crate::lru::LruCache::new(META_CAP)),
             meta_overloads: RefCell::new(crate::lru::LruCache::new(META_CAP)),
+            method_annotation_tables: RefCell::new(crate::lru::LruCache::new(META_CAP)),
             resolved_types: RefCell::new(HashMap::default()),
             builtins: RefCell::new(HashMap::default()),
             builtins_validated: Cell::new(false),
@@ -1614,7 +1615,7 @@ impl Classpath {
             ext_candidates: global_ext_candidates(&cache_key),
             facade_statics_memo: RefCell::new(crate::lru::LruCache::new(META_CAP)),
             package_facades_memo: RefCell::new(HashMap::default()),
-            symbols_memo: RefCell::new(HashMap::default()),
+            symbol_memos: RefCell::new(SymbolMemos::default()),
             external_callables: RefCell::new(Vec::new()),
             external_callable_ids: RefCell::new(HashMap::default()),
             declared_java_member_names: RefCell::new(HashMap::default()),
@@ -1981,7 +1982,6 @@ impl Classpath {
                 desc_params,
                 desc_ret,
                 value_underlying,
-                &|ty| self.function_classifier_arity(ty),
                 &|name| {
                     self.find_name(name)
                         .is_some_and(|class| class.is_interface())
