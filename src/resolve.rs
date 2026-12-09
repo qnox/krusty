@@ -36926,12 +36926,20 @@ impl<'a> Checker<'a> {
                         && !ty.mentions_pending()
                         && !ty.mentions_error()
                 };
+                // A result is coerced to `Unit` where `Unit` is expected: the operand's own result
+                // is then no part of the relation (`function_value_needs_conversion` decides
+                // where that coercion is not allowed).
+                let related = if e.ret == Ty::Unit {
+                    a.with_components(a.params.to_vec(), Ty::Unit)
+                } else {
+                    actual
+                };
                 let mismatched = settled(expected)
                     && settled(actual)
                     && !crate::assignable::is_assignable(
                         &crate::assignable::TyCtx::new(),
                         self,
-                        actual,
+                        related,
                         expected,
                     );
                 if mismatched || self.function_value_needs_conversion(ctx, e, a) {
