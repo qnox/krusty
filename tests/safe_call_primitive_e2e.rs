@@ -459,6 +459,7 @@ fun box(): String {
 
 #[test]
 fn suspend_inline_builder_keeps_the_number_unbox_after_the_safe_call() {
+    // PLATFORM-SPECIFIC: compares kotlinc's complete JVM instruction sequence for `collect`.
     const SOURCE: &str = r#"
 suspend fun collect(value: Int?): List<Pair<String, Int>> = buildList {
     value?.let { add("key" to it) }
@@ -499,7 +500,8 @@ fun box(): String {
 
 #[test]
 fn erased_safe_call_arguments_preserve_kotlinc_object_identity() {
-    // PLATFORM-SPECIFIC: the assertions compare the identities of JVM primitive wrappers.
+    // The JVM answer is the oracle and kotlinc-native gives the same one, so the Native
+    // cross-check stays: a smart cast must hand the guarded box on, not box its value again.
     const SOURCE: &str = r#"
 import kotlin.coroutines.*
 

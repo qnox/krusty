@@ -49,6 +49,7 @@ pub(super) fn runtime_value_box(
 impl BodyLowering<'_, '_, '_> {
     /// An expression coerced to the carrier of `target`.
     pub(super) fn coerce(&mut self, arg: u32, target: Ty) -> Result<Option<Value>, Unsupported> {
+        let arg = self.smart_cast_operand(arg, target).unwrap_or(arg);
         let Some(value) = self.expression(arg)? else {
             // `Unit` is a value in Kotlin, and a position that wants a reference wants that value:
             // `val u: Any = Unit`, an argument of type `Any?`, a `Unit`-returning lambda's result.
@@ -63,6 +64,57 @@ impl BodyLowering<'_, '_, '_> {
         }
         let source = self.physical_type(arg);
         self.convert(value, source, target)
+    }
+
+    /// The reference beneath a smart cast to a primitive, when `target` is a reference again.
+    ///
+    /// A smart cast only narrows what a reference is known to hold, so a value that goes straight
+    /// back into a reference slot is that same object. Unboxing it to the primitive and boxing the
+    /// primitive again would answer a new box with another identity, which `===` can tell apart
+    /// outside the range the runtime caches. A coercion that converts a declaration's erased
+    /// result to its use-site type keeps its own conversion semantics.
+    fn smart_cast_operand(&self, arg: u32, target: Ty) -> Option<u32> {
+        if self.carrier(target) != Carrier::Ref {
+            return None;
+        }
+        // Stacked smart casts to one primitive are one narrowing of the same reference.
+        let mut primitive = None;
+        let mut operand = arg;
+        while let IrExpr::TypeOp {
+            op: IrTypeOp::ImplicitCoercion,
+            arg: inner,
+            type_operand,
+            ..
+        } = self.file.ir.expr(operand)
+        {
+            if self.file.ir.declaration_result_coercions.contains(&operand)
+                || type_operand.is_nullable()
+                || !matches!(self.carrier(*type_operand), Carrier::Scalar(..))
+                || self.file.values.unboxed(*type_operand).is_some()
+                || primitive.is_some_and(|primitive| primitive != *type_operand)
+            {
+                return None;
+            }
+            primitive = Some(*type_operand);
+            operand = *inner;
+        }
+        let primitive = primitive?;
+        if !self
+            .physical_type(operand)
+            .is_some_and(|ty| self.carrier(ty) == Carrier::Ref)
+        {
+            return None;
+        }
+        let narrowed = self
+            .file
+            .ir
+            .checked_type(operand)
+            .or_else(|| self.physical_type(operand))?;
+        let same_primitive = narrowed.non_null() == primitive;
+        let plain_reference = narrowed.non_null().boxed_ref().is_none()
+            && self.file.values.unboxed(narrowed).is_none()
+            && self.carrier(narrowed) == Carrier::Ref;
+        (same_primitive || plain_reference).then_some(operand)
     }
 
     /// An expression in a position that requires a reference, boxing a scalar if necessary.
