@@ -737,21 +737,12 @@ impl Checker<'_> {
                         // two-parameter function/SAM shape, while a lambda with no declared
                         // parameters still fits arity 0/1 (implicit `it`). Context and receiver
                         // slots are not value parameters a lambda arrow declares.
-                        let expected_arity = {
-                            let shape = expected.non_null();
-                            match shape.kind() {
-                                TyKind::Fun(signature) => Some(
-                                    signature.params.len()
-                                        - signature.context_count.min(signature.params.len())
-                                        - usize::from(signature.has_receiver),
-                                ),
-                                _ => self.semantic_sam_signature(shape).map(|sam| {
-                                    sam.params.len()
-                                        - sam.context_count.min(sam.params.len())
-                                        - usize::from(sam.has_receiver)
-                                }),
-                            }
-                        };
+                        let expected_arity =
+                            crate::symbol_resolver::function_shape(&self.fed_source(), expected)
+                                .and_then(|shape| match shape.kind() {
+                                    TyKind::Fun(signature) => Some(signature.value_arity()),
+                                    _ => None,
+                                });
                         match expected_arity {
                             Some(arity) => {
                                 if params.is_empty() {
@@ -917,6 +908,24 @@ impl Checker<'_> {
             .collect::<Option<Vec<_>>>()?;
         shape.generic_formals = semantic.formals.clone();
         shape.argument_parameters = argument_parameters.clone();
+        // A lambda written for a functional-interface parameter is shaped by that interface's single
+        // abstract method, exactly as one written for the equivalent function type: its inputs,
+        // its result and, for a method with an extension receiver, the receiver the lambda's body
+        // sees as `this`.
+        let argument_parameters = argument_parameters
+            .into_iter()
+            .enumerate()
+            .map(|(argument, parameter)| {
+                let written_lambda = args
+                    .get(argument)
+                    .is_some_and(|&written| matches!(self.file.expr(written), Expr::Lambda { .. }));
+                if !written_lambda || parameter.non_null().is_fun() {
+                    return parameter;
+                }
+                self.functional_parameter_shape(parameter)
+                    .unwrap_or(parameter)
+            })
+            .collect::<Vec<_>>();
         let mut binds = crate::symbol_resolver::seeded_gsig_binds(&semantic, type_args);
         let mut fixed_expectation_formals = semantic
             .formals
@@ -1089,7 +1098,7 @@ impl Checker<'_> {
             .map(|(&argument_parameter, &parameter)| {
                 Some(argument_parameter)
                     .map(|parameter| {
-                        crate::symbol_resolver::function_input_types(
+                        crate::symbol_resolver::lambda_input_types(
                             &self.fed_source(),
                             parameter,
                             &binds,

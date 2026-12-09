@@ -240,22 +240,31 @@ fn install_lexical_type_aliases(
                 settled[index] = true;
                 continue;
             }
-            let pending = aliases.iter().any(|(_, _, other)| {
-                other.name == alias.target.name
-                    && class_names.alias_expansion(&other.name).is_none()
+            // A sibling that this snapshot has not installed, including one named only inside a
+            // function parameter or another nested part. The alias itself is not that sibling.
+            let pending = reference_waits_for_alias(&alias.target, &mut |name| {
+                aliases
+                    .iter()
+                    .enumerate()
+                    .any(|(other, (_, _, candidate))| {
+                        other != index
+                            && candidate.name == name
+                            && class_names.alias_expansion(name).is_none()
+                            && class_names.get(name).is_none()
+                    })
             });
-            let declared = SourceAliasDeclaration {
-                identity: crate::types::type_name_child(*owner, &alias.name),
-                declaration_name: crate::types::ClassifierDeclarationName::Nested {
-                    owner: *owner,
-                    name: alias.name.as_str().into(),
-                },
-            };
+            let identity = crate::types::type_name_child(*owner, &alias.name);
             match source_alias_expansion(
                 class_names,
                 &alias.type_params,
                 &alias.target,
-                declared,
+                SourceAliasDeclaration {
+                    identity,
+                    declaration_name: crate::types::ClassifierDeclarationName::Nested {
+                        owner: *owner,
+                        name: alias.name.as_str().into(),
+                    },
+                },
                 pending,
             ) {
                 SourceAliasSeed::Ready(expansion) => {

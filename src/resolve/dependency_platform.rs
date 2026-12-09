@@ -599,6 +599,10 @@ impl SemanticPlatform for DependencyPlatform {
         self.platform.rejects_suspension_in_critical_sections()
     }
 
+    fn while_break_publishes_false_edge(&self) -> bool {
+        self.platform.while_break_publishes_false_edge()
+    }
+
     fn library_value_form(&self, ty: Ty) -> Ty {
         self.platform.library_value_form(ty)
     }

@@ -2177,6 +2177,31 @@ fn write_index_archive(root: &Path, index: &str, blob: u128, raw: &[u8]) {
     std::fs::write(archive_path(root), compress(&body)).unwrap();
 }
 
+#[test]
+fn pruning_drops_only_entries_the_run_never_used() {
+    let root = temp_root("prune-untouched");
+    let compiler = version("2.4.20");
+    let other = version("2.3.10");
+    store_files(&root, "m", "used", compiler, 1, &files(b"used"));
+    store_files(&root, "m", "stale", compiler, 2, &files(b"stale"));
+    store_files(&root, "m", "older-compiler", other, 3, &files(b"older"));
+    flush_archive(&root);
+    dump_cache().lock().unwrap().remove(&archive_path(&root));
+
+    // A later process: it reads one entry of the 2.4.20 recording and stores a new one.
+    assert!(load_files(&root, "m", "used", compiler, 1).is_some());
+    store_files(&root, "m", "added", compiler, 4, &files(b"added"));
+    flush_archive_pruning(&root, true);
+    dump_cache().lock().unwrap().remove(&archive_path(&root));
+
+    assert!(load_files(&root, "m", "used", compiler, 1).is_some());
+    assert!(load_files(&root, "m", "added", compiler, 4).is_some());
+    assert!(load_files(&root, "m", "stale", compiler, 2).is_none());
+    // A compiler version the run never exercised keeps its entries.
+    assert!(load_files(&root, "m", "older-compiler", other, 3).is_some());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 fn temp_root(label: &str) -> PathBuf {
     let root = std::env::temp_dir().join(format!(
         "krusty-byte-dump-{label}-{}-{}",

@@ -36,6 +36,37 @@ pub(super) type ResolvedTypeCache =
     crate::lru::LruCache<TypeName, Option<std::sync::Arc<crate::libraries::LibraryType>>>;
 pub(super) type SymbolsMemo =
     crate::lru::LruCache<String, std::rc::Rc<crate::libraries::ResolvedSymbols>>;
+pub(super) type ClassifierFacetsMemo =
+    crate::lru::LruCache<String, std::rc::Rc<crate::libraries::ClassifierFacet>>;
+pub(super) type DeclaredClassifiersMemo =
+    crate::lru::LruCache<TypeName, Option<std::sync::Arc<crate::libraries::LibraryType>>>;
+
+/// The classpath `SymbolSource` memos of one snapshot. Their entries are kept and dropped together,
+/// so a classifier cannot be answered differently by the record, its facet, or its identity.
+#[derive(Default)]
+pub(super) struct SymbolMemos {
+    /// Composed namespace records. Namespace identity is the first key so a package and a
+    /// same-named classifier cannot collide; the nested LRU accepts `&str` leaves without
+    /// allocating on cache hits. The API version is part of that first key for the same reason as
+    /// the resolved-type cache.
+    records: crate::fx_hash::HashMap<(ClassView, SymbolNamespace), SymbolsMemo>,
+    /// The classifier half of each record, for queries that never read callables.
+    facets: crate::fx_hash::HashMap<(ClassView, SymbolNamespace), ClassifierFacetsMemo>,
+    /// The classifier declared at an identity, derived from the facets: answers an identity query
+    /// without decomposing it back into a namespace and a string key.
+    declared: crate::fx_hash::HashMap<ClassView, DeclaredClassifiersMemo>,
+}
+
+impl SymbolMemos {
+    /// Drop every entry a changed classifier set can have affected.
+    pub(super) fn forget_namespaces(&mut self, unaffected: impl Fn(&SymbolNamespace) -> bool) {
+        self.declared.clear();
+        self.records
+            .retain(|(_, namespace), _| unaffected(namespace));
+        self.facets
+            .retain(|(_, namespace), _| unaffected(namespace));
+    }
+}
 
 impl super::Classpath {
     /// Memoized `resolve_type` result for `internal` under one compilation view. The outer `Option`
@@ -89,8 +120,9 @@ impl super::Classpath {
             return None;
         }
         let hit = self
-            .symbols_memo
+            .symbol_memos
             .borrow_mut()
+            .records
             .get_mut(&(view, namespace))
             .and_then(|symbols| symbols.get(name))
             .cloned();
@@ -108,12 +140,85 @@ impl super::Classpath {
     ) -> std::rc::Rc<crate::libraries::ResolvedSymbols> {
         let symbols = std::rc::Rc::new(symbols);
         if self.catalog_complete() {
-            self.symbols_memo
+            self.symbol_memos
                 .borrow_mut()
+                .records
                 .entry((view, namespace))
                 .or_insert_with(|| crate::lru::LruCache::new(SYMBOLS_CAP))
                 .insert(name.to_string(), symbols.clone());
         }
         symbols
+    }
+
+    /// Read the already-composed classifier half for a declaration key under one compilation view.
+    pub fn cached_classifier_facet(
+        &self,
+        view: ClassView,
+        namespace: SymbolNamespace,
+        name: &str,
+    ) -> Option<std::rc::Rc<crate::libraries::ClassifierFacet>> {
+        if !self.catalog_complete() {
+            return None;
+        }
+        self.symbol_memos
+            .borrow_mut()
+            .facets
+            .get_mut(&(view, namespace))
+            .and_then(|facets| facets.get(name))
+            .cloned()
+    }
+
+    /// Store one classifier half and return the shared value handed to the caller.
+    pub fn memoize_classifier_facet(
+        &self,
+        view: ClassView,
+        namespace: SymbolNamespace,
+        name: &str,
+        facet: crate::libraries::ClassifierFacet,
+    ) -> std::rc::Rc<crate::libraries::ClassifierFacet> {
+        let facet = std::rc::Rc::new(facet);
+        if self.catalog_complete() {
+            self.symbol_memos
+                .borrow_mut()
+                .facets
+                .entry((view, namespace))
+                .or_insert_with(|| crate::lru::LruCache::new(SYMBOLS_CAP))
+                .insert(name.to_string(), facet.clone());
+        }
+        facet
+    }
+
+    /// The memoized classifier declared at `internal`; the outer `Option` distinguishes a cold
+    /// entry from a cached absence.
+    pub fn cached_declared_classifier(
+        &self,
+        view: ClassView,
+        internal: TypeName,
+    ) -> Option<Option<std::sync::Arc<crate::libraries::LibraryType>>> {
+        if !self.catalog_complete() {
+            return None;
+        }
+        self.symbol_memos
+            .borrow_mut()
+            .declared
+            .get_mut(&view)
+            .and_then(|declared| declared.get(&internal))
+            .cloned()
+    }
+
+    pub fn memoize_declared_classifier(
+        &self,
+        view: ClassView,
+        internal: TypeName,
+        declared: Option<std::sync::Arc<crate::libraries::LibraryType>>,
+    ) {
+        if self.catalog_complete() {
+            self.symbol_memos
+                .borrow_mut()
+                .declared
+                .entry(view)
+                .or_insert_with(|| crate::lru::LruCache::new(RESOLVED_TYPES_CAP))
+                .insert(internal, declared);
+        }
     }
 }
