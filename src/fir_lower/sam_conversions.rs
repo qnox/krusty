@@ -136,6 +136,11 @@ impl BodyLowering<'_> {
             self.body.owner().raw(),
             self.ir.functions.len()
         );
+        let spilled = if conversion.kotlin_interface {
+            self.spill_bound_receiver(function)
+        } else {
+            None
+        };
         let (implementation, expression) =
             self.ir.sam_function_value_adapter(target, function, name)?;
         self.record_sam_adapter_origin(implementation);
@@ -144,7 +149,41 @@ impl BodyLowering<'_> {
         // type of its own.
         self.ir
             .set_logical_type_if_absent(expression, Ty::obj_name(conversion.classifier));
-        Some(expression)
+        let Some(declaration) = spilled else {
+            return Some(expression);
+        };
+        let block = self.ir.add_expr(IrExpr::Block {
+            stmts: vec![declaration],
+            value: Some(expression),
+        });
+        self.ir
+            .set_logical_type_if_absent(block, Ty::obj_name(conversion.classifier));
+        Some(block)
+    }
+
+    /// kotlinc evaluates the bound receiver of a function reference converted to a Kotlin fun
+    /// interface into a local before it constructs the fused class, unless the receiver is already
+    /// a local read or a constant. Returns the declaration of that local, which the conversion's block runs
+    /// first; the reference then binds a read of the local.
+    fn spill_bound_receiver(&mut self, function: ExprId) -> Option<ExprId> {
+        let IrExpr::CallableReference(reference) = self.ir.expr(function) else {
+            return None;
+        };
+        let receiver = reference.bound_receiver?;
+        if matches!(
+            self.ir.expr(receiver),
+            IrExpr::GetValue(_) | IrExpr::Const(_)
+        ) {
+            return None;
+        }
+        let ty = self.ir.logical_type(receiver)?;
+        let (declaration, slot) = self.value_temporary(receiver, ty);
+        let read = self.ir.add_expr(IrExpr::GetValue(slot));
+        self.ir.copy_types(receiver, read);
+        if let IrExpr::CallableReference(reference) = &mut self.ir.exprs[function as usize] {
+            reference.bound_receiver = Some(read);
+        }
+        Some(declaration)
     }
 
     /// Name the adapter as the next `$lambda$N` of the enclosing callable. kotlinc counts it in

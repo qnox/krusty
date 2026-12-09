@@ -10,6 +10,10 @@ class C(val v: String) {
     fun m(): String = v
 }
 
+object O {
+    fun m(): String = "o"
+}
+
 fun named(f: Named): Named = f
 fun adder(f: Adder): Adder = f
 
@@ -26,5 +30,8 @@ fun box(): String {
     if (a1.add(2) != 7) return "FAIL primitive receiver ${a1.add(2)}"
     if (a1 != adder(five::plus)) return "FAIL same primitive receiver compares unequal"
     if (a1 == adder(6::plus)) return "FAIL different primitive receivers compare equal"
+    val o1 = named(O::m)
+    if (o1.name() != "o") return "FAIL object receiver ${o1.name()}"
+    if (o1 != named(O::m)) return "FAIL same object receiver compares unequal"
     return "OK"
 }
