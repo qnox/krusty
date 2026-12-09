@@ -82,6 +82,7 @@ pub fn blank_class(fq: &str) -> IrClass {
 pub(crate) fn blank_secondary_ctor() -> super::IrSecondaryCtor {
     super::IrSecondaryCtor {
         annotations: DeclarationAnnotations::default(),
+        parameter_annotations: Vec::new(),
         source_order: u32::MAX,
         lines: super::IrSecondaryCtorLines::default(),
         prefix_params: Vec::new(),

@@ -366,7 +366,7 @@ struct Block {
 
 /// The locals on entry, one entry per slot: `this` (uninitialized in a constructor) and the
 /// parameters.
-fn entry_locals(
+pub(crate) fn entry_locals(
     access: u16,
     name: &str,
     descriptor: &str,

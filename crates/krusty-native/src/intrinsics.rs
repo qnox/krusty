@@ -576,23 +576,6 @@ pub(super) fn assertion_call(
     Some((symbol, compared))
 }
 
-/// The runtime's box, unbox and descriptor symbols for a value class whose box it owns.
-pub(super) struct RuntimeValueBox {
-    pub(super) allocate: &'static str,
-    pub(super) read: &'static str,
-    pub(super) descriptor: &'static str,
-}
-
-pub(super) fn runtime_value_box(classifier: TypeName) -> Option<RuntimeValueBox> {
-    classifier
-        .matches("kotlin/Result")
-        .then_some(RuntimeValueBox {
-            allocate: "kt_result_box",
-            read: "kt_result_unbox",
-            descriptor: "kt_type_result",
-        })
-}
-
 /// Whether a construction of `classifier` is the value it is given: a value class this target
 /// carries as its value, whose declared constructor stores that value and does nothing else.
 pub(super) fn constructs_as_its_value(classifier: TypeName) -> bool {
@@ -1713,6 +1696,8 @@ pub(super) fn reflection_type_descriptor(owner: krusty::types::TypeName) -> Opti
         ("kotlin/reflect/KFunction", "kt_type_kfunction"),
         ("kotlin/reflect/KCallable", "kt_type_kcallable"),
         ("kotlin/reflect/KType", "kt_type_ktype"),
+        ("kotlin/reflect/KClassifier", "kt_type_kclassifier"),
+        ("kotlin/reflect/KTypeParameter", "kt_type_ktype_parameter"),
         ("kotlin/reflect/KProperty", "kt_type_kproperty"),
         ("kotlin/reflect/KProperty0", "kt_type_kproperty0"),
         ("kotlin/reflect/KProperty1", "kt_type_kproperty1"),

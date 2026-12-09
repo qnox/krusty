@@ -90,11 +90,15 @@ fn split_declared_parameters(ir: &mut IrFile, implementation: u32, declaration: 
 /// copied below rather than moved.
 fn move_declaration_facts(ir: &mut IrFile, implementation: u32, declaration: u32) {
     copy_fact(&mut ir.function_annotations, implementation, declaration);
-    move_fact(&mut ir.fn_declared_spellings, implementation, declaration);
+    if let Some(spellings) = ir.facts_mut(implementation).declared_spellings.take() {
+        ir.facts_mut(declaration).declared_spellings = Some(spellings);
+    }
     // Both surfaces project parameter/debug names from the declaration spelling: the trampoline
     // is the metadata declaration, while the static body carrier still owns the implementation's
     // LocalVariableTable. Neither may derive it from the `$suspendImpl` physical name.
-    copy_fact(&mut ir.fn_source_names, implementation, declaration);
+    if let Some(name) = ir.facts(implementation).source_name.clone() {
+        ir.facts_mut(declaration).source_name = Some(name);
+    }
     // So does the value-class mangle the declaration's IR name carries: the trampoline names its
     // extension receiver after it (`$this$work_u2dwnUzFvI`), and the body carrier keeps it for the
     // same projection, which formats its receiver as kotlinc's `$receiver` instead.
@@ -103,11 +107,9 @@ fn move_declaration_facts(ir: &mut IrFile, implementation: u32, declaration: u32
         implementation,
         declaration,
     );
-    move_fact(
-        &mut ir.fn_return_value_statuses,
-        implementation,
-        declaration,
-    );
+    if let Some(status) = ir.facts_mut(implementation).return_value_status.take() {
+        ir.facts_mut(declaration).return_value_status = Some(status);
+    }
     move_fact(
         &mut ir.default_stub_boxed_params,
         implementation,
@@ -246,7 +248,7 @@ pub(crate) fn lower_suspend_impls(ir: &mut IrFile) {
             // The trampoline owns the declaration parameters and its defaults. The static keeps
             // only physical debug identities: retaining defaults there would publish the bogus
             // `<name>$suspendImpl$default` in addition to the declaration's legitimate stub.
-            if let Some(mut implementation_info) = ir.fn_params.remove(&fid) {
+            if let Some(mut implementation_info) = ir.facts_mut(fid).params.take() {
                 let declaration_info = implementation_info.clone();
                 implementation_info.defaults = None;
                 implementation_info.stub_only = false;
@@ -254,15 +256,15 @@ pub(crate) fn lower_suspend_impls(ir: &mut IrFile) {
                     krusty::ir::IrGeneratedParameterRole::HolderReceiver,
                     None,
                 ));
-                ir.fn_params.insert(fid, implementation_info);
-                ir.fn_params.insert(trampoline, declaration_info);
+                ir.facts_mut(fid).params = Some(implementation_info);
+                ir.facts_mut(trampoline).params = Some(declaration_info);
             }
             split_declared_parameters(ir, fid, trampoline);
             // NOT the declaration line: kotlinc gives the trampoline a LocalVariableTable and no
             // LineNumberTable at all. It is a forwarder with no source statement of its own.
             // It DOES record locals — kotlinc gives it `$this`, the declared parameters and
             // `$completion` — which is a separate fact from having a line table.
-            ir.fn_debug_locals.insert(trampoline);
+            ir.facts_mut(trampoline).debug_locals = true;
             move_declaration_facts(ir, fid, trampoline);
             split_signature_facts(ir, fid, trampoline);
             // The trampoline now IS the source declaration; the original id is only its JVM body
@@ -300,8 +302,8 @@ pub(crate) fn lower_suspend_impls(ir: &mut IrFile) {
             // one trails at the end. The trampoline stands where the member was declared, so it
             // takes the original's position; the sort is stable, and the trampoline is inserted
             // ahead of the static, so the two stay adjacent in kotlinc's order.
-            if let Some(order) = ir.fn_source_order.get(&fid).copied() {
-                ir.fn_source_order.insert(trampoline, order);
+            if let Some(order) = ir.facts(fid).source_order.as_ref().copied() {
+                ir.facts_mut(trampoline).source_order = Some(order);
             }
             rewritten.push((position, trampoline, fid));
         }

@@ -1,7 +1,6 @@
-//! kotlinc's `SwitchGenerator`: a `when` whose every clause compares one local against a constant
-//! dispatches through a JVM switch instead of a chain of comparisons. An `Int` or `Char` local
-//! switches on its value; a `String` local switches on its `hashCode()` and resolves each hash
-//! bucket with `equals`.
+//! kotlinc's `SwitchGenerator`: a `when` comparing one local or literal string against constants
+//! can dispatch through a JVM switch. An `Int` or `Char` local switches on its value; a `String`
+//! switches on its `hashCode()` and resolves each hash bucket with `equals`.
 
 use super::*;
 use krusty::kt_string::KtString;
@@ -10,6 +9,7 @@ use krusty::kt_string::KtString;
 /// optional final `else` body.
 pub(in crate::ir_emit) struct SwitchPlan {
     subject: u32,
+    literal_subject_line: Option<u32>,
     dispatch: Dispatch,
     bodies: Vec<u32>,
     default: Option<u32>,
@@ -49,12 +49,12 @@ enum SubjectKind {
 }
 
 impl Emitter<'_> {
-    /// Every clause of every branch (`a, b ->` is an `||` chain of clauses) compares the same local
-    /// against a constant, and an `else`, if present, is last. A key repeated later is unreachable
-    /// and dropped, and so is a branch left without a key. kotlinc switches on two or more `Int` or
-    /// `Char` keys, and on three or more string hash buckets; fewer remain comparisons.
+    /// Every clause compares the same subject against a constant. Duplicate keys and branches
+    /// with no remaining keys are unreachable. Local strings switch with at least three hash
+    /// buckets, while literal strings switch with any non-empty bucket set.
     pub(in crate::ir_emit) fn switch_plan(
         &self,
+        expression: u32,
         branches: &[(Option<u32>, u32)],
     ) -> Option<SwitchPlan> {
         let mut subject = None;
@@ -74,10 +74,10 @@ impl Emitter<'_> {
             let branch = bodies.len();
             let mut reachable = false;
             for clause in clauses {
-                let (variable, read, constant) = self.switch_clause(clause)?;
+                let (read, constant) = self.switch_clause(clause)?;
                 match subject {
-                    None => subject = Some((variable, read)),
-                    Some((already, _)) if already == variable => {}
+                    None => subject = Some(read),
+                    Some(first) if self.same_switch_subject(first, read) => {}
                     Some(_) => return None,
                 }
                 let key = self.switch_key(constant)?;
@@ -90,13 +90,18 @@ impl Emitter<'_> {
                 bodies.push(*body);
             }
         }
-        let (_, subject) = subject?;
-        // The local's physical type selects the switch; a `String` local's checked type says
-        // whether it may be `null`, and a platform `String!` may, as in kotlinc's IR.
-        let kind = match self.value_ty(subject) {
-            Ty::Int => SubjectKind::Int,
-            Ty::Char => SubjectKind::Char,
-            Ty::String => SubjectKind::String,
+        let subject = subject?;
+        let literal = matches!(self.ir.expr(subject), IrExpr::Const(IrConst::String(_)));
+        if literal && !self.ir.whens.temporary_subjects.contains(&expression) {
+            return None;
+        }
+        // A string subject's checked type says whether it may be null, including platform types.
+        let kind = match (self.ir.expr(subject), self.value_ty(subject)) {
+            (IrExpr::GetValue(_), Ty::Int) => SubjectKind::Int,
+            (IrExpr::GetValue(_), Ty::Char) => SubjectKind::Char,
+            (IrExpr::GetValue(_) | IrExpr::Const(IrConst::String(_)), Ty::String) => {
+                SubjectKind::String
+            }
             _ => return None,
         };
         let dispatch = match kind {
@@ -118,10 +123,16 @@ impl Emitter<'_> {
         };
         let enough = match &dispatch {
             Dispatch::Int(cases) => cases.len() > 1,
-            Dispatch::String(strings) => strings.buckets.len() > 2,
+            Dispatch::String(strings) => strings.buckets.len() > if literal { 0 } else { 2 },
+        };
+        let literal_subject_line = if literal {
+            self.ir.whens.source_lines.get(&expression).copied()
+        } else {
+            None
         };
         enough.then_some(SwitchPlan {
             subject,
+            literal_subject_line,
             dispatch,
             bodies,
             default,
@@ -143,27 +154,33 @@ impl Emitter<'_> {
         clauses.push(condition);
     }
 
-    /// `subject == constant` (`EQEQ`) with a local subject: the local, its read, and the constant.
-    fn switch_clause(&self, clause: u32) -> Option<(u32, u32, u32)> {
-        let (lhs, rhs) = match self.ir.expr(clause) {
+    /// The two sides of a candidate switch equality.
+    fn switch_clause(&self, clause: u32) -> Option<(u32, u32)> {
+        match self.ir.expr(clause) {
             IrExpr::PrimitiveBinOp {
                 op: IrBinOp::Eq,
                 lhs,
                 rhs,
                 ..
-            } => (*lhs, *rhs),
-            IrExpr::Equality {
+            }
+            | IrExpr::Equality {
                 op: IrBinOp::Eq,
                 mode: krusty::ir::EqualityMode::Primitive | krusty::ir::EqualityMode::Structural,
                 lhs,
                 rhs,
-            } => (*lhs, *rhs),
-            _ => return None,
-        };
-        let IrExpr::GetValue(variable) = self.ir.expr(lhs) else {
-            return None;
-        };
-        Some((*variable, lhs, rhs))
+            } => Some((*lhs, *rhs)),
+            _ => None,
+        }
+    }
+
+    fn same_switch_subject(&self, first: u32, next: u32) -> bool {
+        match (self.ir.expr(first), self.ir.expr(next)) {
+            (IrExpr::GetValue(first), IrExpr::GetValue(next)) => first == next,
+            (IrExpr::Const(IrConst::String(first)), IrExpr::Const(IrConst::String(next))) => {
+                first == next
+            }
+            _ => false,
+        }
     }
 
     fn switch_key(&self, constant: u32) -> Option<Key> {
@@ -192,6 +209,7 @@ impl Emitter<'_> {
     pub(in crate::ir_emit) fn emit_switch(
         &mut self,
         plan: &SwitchPlan,
+        coerces_to_unit: bool,
         emission: Emission,
         code: &mut CodeBuilder,
     ) {
@@ -199,6 +217,11 @@ impl Emitter<'_> {
         let branch_labels: Vec<Label> = plan.bodies.iter().map(|_| code.new_label()).collect();
         for &label in branch_labels.iter().chain(std::iter::once(&default)) {
             self.record_label_assignment_state(label, code);
+        }
+        // The JVM substitutes the initializer at the subject's own position. The
+        // bucket comparisons themselves have no source line.
+        if let Some(line) = plan.literal_subject_line {
+            code.mark_line(line);
         }
         match &plan.dispatch {
             Dispatch::Int(cases) => {
@@ -220,7 +243,7 @@ impl Emitter<'_> {
         for (label, body) in branch_labels.iter().zip(&plan.bodies) {
             self.bind(*label, code);
             code.set_stack(emission.entry_height);
-            if self.emit_switch_body(*body, &emission, code) {
+            if self.emit_switch_body(*body, coerces_to_unit, &emission, code) {
                 code.goto(merge);
             }
         }
@@ -228,7 +251,7 @@ impl Emitter<'_> {
         code.set_stack(emission.entry_height);
         match plan.default {
             Some(body) => {
-                if self.emit_switch_body(body, &emission, code)
+                if self.emit_switch_body(body, coerces_to_unit, &emission, code)
                     && emission.terminal_target.is_some()
                 {
                     code.goto(merge);
@@ -311,7 +334,13 @@ impl Emitter<'_> {
     }
 
     /// Emit one case body and report whether it reaches the merge.
-    fn emit_switch_body(&mut self, body: u32, emission: &Emission, code: &mut CodeBuilder) -> bool {
+    fn emit_switch_body(
+        &mut self,
+        body: u32,
+        coerces_to_unit: bool,
+        emission: &Emission,
+        code: &mut CodeBuilder,
+    ) -> bool {
         if emission.is_stmt {
             self.emit(body, code);
             !self.discarding_diverges(body)
@@ -322,7 +351,7 @@ impl Emitter<'_> {
             let unit = self.cw.fieldref("kotlin/Unit", "INSTANCE", "Lkotlin/Unit;");
             code.getstatic(unit, 1);
             true
-        } else if emission.result_ty == Ty::obj("kotlin/Unit") && !self.yields_unit(body) {
+        } else if coerces_to_unit && !self.yields_unit(body) {
             // A `when` ending in an open `else -> if` is `Unit` without changing its other arms'
             // types: kotlinc discards such an arm's value and materializes the join's `Unit`.
             self.emit(body, code);

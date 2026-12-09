@@ -28,6 +28,8 @@ pub(super) struct ModuleEmission<'a> {
     /// Where each checked node came from, for a backend to place what it reports.
     pub origins: &'a crate::fir::OriginStore,
     pub source_annotation_defaults: Option<&'a SourceAnnotationDefaults>,
+    /// Actual typealias identities that a common source spelled as expects before realization.
+    pub common_expect_aliases: Option<&'a crate::fx_hash::HashSet<crate::types::TypeName>>,
     /// The backend's common-IR preparation policy includes the shared coroutine passes.
     pub common_ir_coroutines: bool,
     /// The dependency classes whose supertype members the backend dispatches itself
@@ -182,7 +184,7 @@ pub(super) fn checked_ir_file<'a>(
     // Common code typed an `expect` classifier as its own; every target realizes the classifier
     // the `actual typealias` actualizing it names, so the file names that one from here on.
     let (expects, nested_expects) = module_facts.actualized_expects();
-    ir.actualize_expects(expects, nested_expects);
+    ir.actualize_expects(expects, nested_expects, module.common_expect_aliases);
     Some(CheckedIrFile {
         ir,
         kind: CheckedIrUnitKind::Source,

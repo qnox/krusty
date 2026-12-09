@@ -12,6 +12,42 @@ use super::super::{
 };
 
 impl super::super::Emitter<'_> {
+    /// The reference slot left by a descriptor-form override before its result narrows.
+    pub(in crate::ir_emit) fn erased_override_result(&self, expression: u32) -> Option<Ty> {
+        let IrExpr::Call { callee, .. } = self.ir.expr(expression) else {
+            return None;
+        };
+        let Callee::Virtual {
+            params: None,
+            descriptor,
+            ..
+        } = &**callee
+        else {
+            return None;
+        };
+        let has_protected_bridge = self
+            .run
+            .protected_member_access_bridges
+            .borrow()
+            .contains_key(&expression);
+        let realized = self.descriptor_override(expression, has_protected_bridge)?;
+        let slot = ty_from_descriptor_ret(&realized.descriptor);
+        let declared =
+            ty_from_descriptor_ret(&self.physical_call_descriptor(expression, descriptor));
+        (slot.is_reference() && declared.is_reference() && slot != declared).then_some(slot)
+    }
+
+    fn descriptor_override(
+        &self,
+        expression: u32,
+        has_protected_bridge: bool,
+    ) -> Option<&krusty::libraries::OverriddenCallRealization> {
+        if has_protected_bridge {
+            return None;
+        }
+        self.ir.jvm_overridden_call_realizations.get(&expression)
+    }
+
     /// Emit call `e` to the [`Callee::Virtual`] `callee` on `dispatch_receiver`.
     pub(super) fn emit_virtual_call(
         &mut self,
@@ -217,12 +253,10 @@ impl super::super::Emitter<'_> {
         // declaration names (`get(Ljava/lang/Object;)Ljava/lang/Object;` for an
         // override returning `Int?`); the call then narrows it back, as kotlinc does.
         let mut realized_result = false;
-        if protected_bridge.is_none() {
-            if let Some(realization) = self.ir.jvm_overridden_call_realizations.get(&e) {
-                name = realization.physical_name.clone();
-                realized_result = realization.descriptor != descriptor;
-                descriptor = realization.descriptor.clone();
-            }
+        if let Some(realization) = self.descriptor_override(e, protected_bridge.is_some()) {
+            name = realization.physical_name.clone();
+            realized_result = realization.descriptor != descriptor;
+            descriptor = realization.descriptor.clone();
         }
         if self.emit_primitive_inc_dec_virtual(&owner, &name, &descriptor, recv, args, code) {
             return;
@@ -370,6 +404,7 @@ impl super::super::Emitter<'_> {
         let declared_ret = ty_from_descriptor_ret(&declared_descriptor);
         if declared_ret != widened_ret
             && declared_ret.is_reference()
+            && !(realized_result && self.erased_results.contains(&e))
             && (realized_result
                 || !crate::ir_emit::declaration_types::jvm_is_erased_top(widened_ret))
         {

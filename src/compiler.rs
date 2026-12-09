@@ -14,6 +14,7 @@ mod emission_session;
 mod local_visibility;
 mod lowering_failure;
 mod metadata_handoff;
+mod module_transform;
 #[cfg(test)]
 mod streaming_tests;
 mod target_emission;
@@ -28,6 +29,7 @@ pub(crate) use checked_body_observer::{
 };
 use diagnostic_recovery::recover_pass_two_diagnostics;
 pub use emission_session::{EmissionSession, EmittedDependencyModule};
+pub use module_transform::{CheckedModuleTransform, ModuleFile};
 
 /// Consume the production source-set analysis and require its finalized streaming Pass-1 product
 /// before any backend lowering starts.
@@ -72,6 +74,20 @@ pub fn emit_analyzed_with_origins_to<B: Backend>(
     diags: &mut DiagSink,
     sink: &mut dyn FnMut(ArtifactOrigin, Artifact),
 ) {
+    emit_analyzed_transforming(analysis, stems, backend, None, diags, sink);
+}
+
+/// [`emit_analyzed_with_origins_to`] with `transform`, when there is one, run once over every
+/// checked file of the module before any of it is lowered for the target, as kotlinc runs an IR
+/// plugin. Without one, each file is lowered as it is checked.
+pub fn emit_analyzed_transforming<B: Backend>(
+    analysis: impl Into<StreamingSourceSetAnalysis>,
+    stems: &[String],
+    backend: &B,
+    transform: Option<&mut dyn CheckedModuleTransform>,
+    diags: &mut DiagSink,
+    sink: &mut dyn FnMut(ArtifactOrigin, Artifact),
+) {
     let analysis = analysis.into();
     let module_name = analysis.session().module_name().to_owned();
     let mut state = B::State::default();
@@ -88,13 +104,19 @@ pub fn emit_analyzed_with_origins_to<B: Backend>(
         diags,
         PassTwoHooks {
             writes_dependency_klib_ir: false,
+            retains_module: transform.is_some(),
             before_target: &mut |_, _| {},
             checked_bodies: &mut NoObserver,
             artifacts: &mut *sink,
         },
     );
-    if let Some(module) = checked.filter(|_| !diags.has_errors()) {
-        target_emission::emit_program(vec![module], &mut target, diags, sink);
+    if let Some(mut module) = checked.filter(|_| !diags.has_errors()) {
+        if let Some(transform) = transform {
+            module.transform(transform, diags);
+        }
+        if !diags.has_errors() {
+            target_emission::emit_program(vec![module], &mut target, diags, sink);
+        }
     }
     if !diags.has_errors() {
         backend.check_module(&state, diags);
@@ -125,6 +147,9 @@ struct CompletedSourceIr {
 /// What a caller of [`emit_analyzed_into`] sees of Pass 2.
 struct PassTwoHooks<'a> {
     writes_dependency_klib_ir: bool,
+    /// Keep every checked file for the whole-module transform instead of lowering each as it is
+    /// checked, whether or not the target emits dependency support.
+    retains_module: bool,
     /// Observes each immutable checked file and may attach dependency-export facts before target
     /// representation consumes it.
     before_target: &'a mut dyn FnMut(&mut CheckedIrFile<'_>, &mut DiagSink),
@@ -148,6 +173,7 @@ fn emit_analyzed_into<B: Backend>(
     let backend = emission.backend;
     let PassTwoHooks {
         writes_dependency_klib_ir,
+        retains_module,
         before_target,
         checked_bodies,
         artifacts,
@@ -206,11 +232,17 @@ fn emit_analyzed_into<B: Backend>(
         return None;
     }
     let (mut index, mut inline_bodies, mut default_arguments, mut source_map) = module.into_parts();
+    let common_expect_aliases = index
+        .source_fragments()
+        .actual_declarations()
+        .filter_map(|actual| index.type_alias_header(actual).map(|alias| alias.identity))
+        .collect();
     let source_annotation_defaults = (target == crate::compilation_target::CompilationTarget::Jvm)
         .then(|| {
             backend_handoff::SourceAnnotationDefaults::collect(
                 &index,
-                &default_arguments,
+                &mut default_arguments,
+                &mut inline_bodies,
                 source_map.origins(),
                 |id| {
                     reparse_sources
@@ -526,6 +558,7 @@ fn emit_analyzed_into<B: Backend>(
                 stems,
                 origins: source_map.origins(),
                 source_annotation_defaults: source_annotation_defaults.as_ref(),
+                common_expect_aliases: source.is_common().then_some(&common_expect_aliases),
                 common_ir_coroutines: common_ir_preparation.is_some(),
                 dispatched_classes: &dispatched_classes,
                 appends_char_sequences_by_index: backend.appends_char_sequences_by_index(),
@@ -565,7 +598,7 @@ fn emit_analyzed_into<B: Backend>(
         }
         // A target emitting library bodies emits each file once the whole program is checked, so
         // its dependency support closes over every file's uses.
-        if backend.emits_dependency_support() {
+        if backend.emits_dependency_support() || retains_module {
             retained.retain(raw_source, file);
         } else {
             target_emission::emit_file(raw_source, file, emission, diags, artifacts);
@@ -575,7 +608,7 @@ fn emit_analyzed_into<B: Backend>(
         default_arguments.is_empty(),
         "Pass 2 must consume every checked signature default"
     );
-    backend.emits_dependency_support().then(|| {
+    (backend.emits_dependency_support() || retains_module).then(|| {
         retained.into_module(
             &module_name,
             stems,
@@ -650,6 +683,7 @@ pub(crate) fn lower_analyzed_observing(
         diags,
         PassTwoHooks {
             writes_dependency_klib_ir: false,
+            retains_module: false,
             before_target: &mut |_, _| {},
             checked_bodies: observer,
             artifacts: &mut |_, _| {

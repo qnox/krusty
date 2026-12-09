@@ -28,24 +28,27 @@ use super::*;
 use krusty::fir::FirPropertyReferenceTarget;
 use krusty::ir::TypeCheckRole;
 
-/// Where the three members live: right after `kotlin.Any`'s three.
+/// Where the reflection members live, following the `kotlin.Any` members.
 #[derive(Clone, Copy)]
 pub(super) struct ReferenceSlots {
     pub(super) get: u32,
     pub(super) set: u32,
     pub(super) name: u32,
+    pub(super) return_type: u32,
 }
 
 impl ReferenceSlots {
     const GET: u32 = krusty::backend::class_tables::ANY_SLOTS;
     const SET: u32 = Self::GET + 1;
-    const NAME: u32 = Self::GET + 2;
+    const NAME: u32 = Self::SET + 1;
+    const RETURN_TYPE: u32 = Self::NAME + 1;
 
     pub(super) fn new() -> Self {
         Self {
             get: Self::GET,
             set: Self::SET,
             name: Self::NAME,
+            return_type: Self::RETURN_TYPE,
         }
     }
 }
@@ -474,7 +477,8 @@ impl<'a> FileLowering<'a> {
             let items = match emitted.get(&declaration) {
                 Some(items) => *items,
                 None => {
-                    let items = self.define_local_reference(emitted.len(), &name)?;
+                    let items =
+                        self.define_local_reference(emitted.len(), &name, reference.property_type)?;
                     emitted.insert(declaration, items);
                     items
                 }
@@ -496,6 +500,7 @@ impl<'a> FileLowering<'a> {
         &mut self,
         ordinal: usize,
         property: &str,
+        property_type: Ty,
     ) -> Result<ReferenceItems, Unsupported> {
         let base = format!("kt_local_prop_{ordinal}");
         let instance_size = model::HEADER_SIZE.next_multiple_of(8);
@@ -508,8 +513,8 @@ impl<'a> FileLowering<'a> {
         let mut vtable = self.any_vtable()?;
         vtable[0] = equals;
         // `get` and `set`: nothing can call either on a local property.
-        vtable.extend([unreachable, unreachable]);
-        vtable.push(name);
+        vtable.extend([unreachable, unreachable, name]);
+        vtable.push(self.reference_return_type(&base, property_type)?);
         let any_type = self.import_data("kt_type_any")?;
         // A local delegated property's metadata is a KProperty, but not a KProperty0: Kotlin does
         // not expose a callable `get()` for a local declaration. Keep the exact common reflection
@@ -774,7 +779,8 @@ impl<'a> FileLowering<'a> {
             None => getter,
         });
         vtable.push(name);
-        debug_assert_eq!(vtable.len() as u32, ReferenceSlots::NAME + 1);
+        vtable.push(self.reference_return_type(&base, site.ty)?);
+        debug_assert_eq!(vtable.len() as u32, ReferenceSlots::RETURN_TYPE + 1);
 
         let descriptor = self.declare_local_data(&format!("kt_type_{base}"), false)?;
         let any_type = self.import_data("kt_type_any")?;
@@ -1154,6 +1160,26 @@ impl<'a> FileLowering<'a> {
         )
     }
 
+    pub(super) fn reference_return_type(
+        &mut self,
+        base: &str,
+        result: Ty,
+    ) -> Result<FuncId, Unsupported> {
+        let reflected = self.type_of_object(result).map_err(|error| {
+            declined!("Native cannot describe callable return type `{result:?}`: {error}")
+        })?;
+        let name = format!("{base}_return_type");
+        let signature = self.signature_of(&[any()], any())?;
+        let getter = self.declare_local_function(&name, &[any()], any())?;
+        self.emit_function(getter, signature, any(), &name, &mut |body, _| {
+            let value = body.data_address(reflected);
+            body.builder.ins().return_(&[value]);
+            body.terminate();
+            Ok(())
+        })?;
+        Ok(getter)
+    }
+
     pub(super) fn define_reference_name(
         &mut self,
         id: FuncId,
@@ -1400,10 +1426,11 @@ impl BodyLowering<'_, '_, '_> {
         self.file
             .callables
             .property(target)
-            .and_then(|property| self.file.callables.callable(property.getter))
-            .is_some_and(|getter| {
-                reference_slot(ReferenceSlots::new(), getter.semantic_role, 0).is_some()
+            .and_then(|property| {
+                let getter = self.file.callables.callable(property.getter)?;
+                property_reference_slot(ReferenceSlots::new(), property, getter)
             })
+            .is_some()
     }
 
     /// A checked read of a dependency property whose selected getter carries a reference role.
@@ -1417,7 +1444,7 @@ impl BodyLowering<'_, '_, '_> {
     ) -> Option<Result<Option<Value>, Unsupported>> {
         let property = self.file.callables.property(target)?;
         let getter = self.file.callables.callable(property.getter)?;
-        let slot = reference_slot(ReferenceSlots::new(), getter.semantic_role, 0)?;
+        let slot = property_reference_slot(ReferenceSlots::new(), property, getter)?;
         let owner = getter.physical_owner;
         Some(self.reference_property_read(slot, owner, property.getter, receiver, property.result))
     }
@@ -1515,7 +1542,11 @@ impl BodyLowering<'_, '_, '_> {
         // `get()` on a BOUND reference passes no receiver and the body ignores the slot anyway; a
         // null keeps one signature for both shapes.
         let slots = ReferenceSlots::new();
-        let expected = usize::from(slot == slots.set) + 1;
+        let expected = if slot == slots.set {
+            2
+        } else {
+            usize::from(slot == slots.get)
+        };
         while arguments.len() < expected {
             arguments.insert(0, self.builder.ins().iconst(types::I64, 0));
         }
@@ -1534,6 +1565,27 @@ impl BodyLowering<'_, '_, '_> {
         // here and is unboxed back at the call site.
         self.convert(answer, Some(any()), ret)
     }
+}
+
+/// The reference-object slot read by a property whose getter is `getter`. `KCallable.returnType`
+/// is recognized by its exact declaration (owner, name and `KType` result); every other member of
+/// the reflection contract carries a provider-assigned role.
+fn property_reference_slot(
+    slots: ReferenceSlots,
+    property: &krusty::backend::BackendPropertyFact,
+    getter: &krusty::backend::BackendCallableFact,
+) -> Option<u32> {
+    let is_callable_return_type = &*property.name == "returnType"
+        && property.owner == krusty::types::type_name("kotlin/reflect/KCallable")
+        && getter.declaration_owner
+            == Some(krusty::types::SemanticCallableOwner::Classifier(
+                krusty::types::type_name("kotlin/reflect/KCallable"),
+            ))
+        && property.result == Ty::obj("kotlin/reflect/KType");
+    if is_callable_return_type {
+        return Some(slots.return_type);
+    }
+    reference_slot(slots, getter.semantic_role, 0)
 }
 
 /// The reference-object slot a member with `role` reaches when it is handed `operands` operands

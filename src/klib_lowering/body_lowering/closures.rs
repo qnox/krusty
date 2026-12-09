@@ -69,8 +69,9 @@ impl BodyLowering<'_> {
                 capturer,
                 &self
                     .ir
-                    .fn_params
-                    .get(&self.function.function)
+                    .facts(self.function.function)
+                    .params
+                    .as_ref()
                     .expect("a body publishes its parameters")
                     .captured_receivers,
                 self.ir
@@ -185,17 +186,17 @@ impl BodyLowering<'_> {
         self.ir
             .set_method_visibility(implementation, crate::types::Visibility::Private);
         self.ir
-            .fn_params
-            .get_mut(&implementation)
+            .facts_mut(implementation)
+            .params
+            .as_mut()
             .expect("a closure publishes its parameters")
             .captured_receivers = receivers;
-        // The body may return from this declaration when the closure is inlined into it. An
-        // inline function's own body is expanded before the closures it passes, so a return from
-        // it stays unsupported; so does one from an object literal's member, or from a body whose
-        // result is not its declared one.
+        // The body may return from this declaration when the closure is inlined into it, an
+        // inline function included: its own inline calls are expanded in its body before any call
+        // of it is. A return from an object literal's member, or from a body whose result is not
+        // its declared one, stays unsupported.
         let mut enclosing_returns = self.enclosing_returns.clone();
         if self.member_return.is_none()
-            && !self.ir.inline_only_fns.contains(&self.function.function)
             && !self.header.erases_result()
             && self.header.body_result() == self.header.result()
         {

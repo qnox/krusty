@@ -128,8 +128,9 @@ impl DefaultAccessors {
         param_assertions: bool,
     ) {
         let before = ir
-            .fn_source_order
-            .get(&function)
+            .facts(function)
+            .source_order
+            .as_ref()
             .copied()
             .unwrap_or(u32::MAX);
         while let Some(&(source_order, index, accessor)) = self.accessors.get(self.next) {

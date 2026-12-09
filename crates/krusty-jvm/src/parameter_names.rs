@@ -371,8 +371,9 @@ fn function_local_variable(
 }
 
 fn extension_source_name(ir: &IrFile, function: u32) -> &str {
-    ir.fn_source_names
-        .get(&function)
+    ir.facts(function)
+        .source_name
+        .as_ref()
         .expect("an extension receiver retains its declaration source name")
 }
 
@@ -669,8 +670,11 @@ pub(super) fn function_method_parameters(
             .iter()
             .enumerate()
             .map(|(index, identity)| {
-                anonymous[index].clone().or_else(|| {
-                    function_local_variable(ir, function, identity, ReceiverSpelling::Declared)
+                anonymous[index].clone().or_else(|| match identity.role {
+                    IrParameterRole::UnusedValue => metadata(identity).map(str::to_owned),
+                    _ => {
+                        function_local_variable(ir, function, identity, ReceiverSpelling::Declared)
+                    }
                 })
             })
             .collect(),
@@ -1062,10 +1066,9 @@ mod tests {
             dispatch_receiver: None,
             param_checks: vec![None],
         });
-        ir.fn_params.insert(
-            function,
-            FnParamInfo::identities(vec![IrParameterIdentity::anonymous_context_parameter(0)]),
-        );
+        ir.facts_mut(function).params = Some(FnParamInfo::identities(vec![
+            IrParameterIdentity::anonymous_context_parameter(0),
+        ]));
         ir.lambda_origins.insert(
             function,
             krusty::ir::IrLambdaOrigin {
@@ -1111,10 +1114,9 @@ mod tests {
             dispatch_receiver: None,
             param_checks: vec![None],
         });
-        declared.fn_params.insert(
-            declared_function,
-            FnParamInfo::identities(vec![IrParameterIdentity::anonymous_context_parameter(0)]),
-        );
+        declared.facts_mut(declared_function).params = Some(FnParamInfo::identities(vec![
+            IrParameterIdentity::anonymous_context_parameter(0),
+        ]));
         let declared_local = Some("$context-Receiver".to_string());
         assert_eq!(
             function_locals(&declared, declared_function, &[receiver]),
@@ -1186,10 +1188,9 @@ mod tests {
             dispatch_receiver: None,
             param_checks: vec![None],
         });
-        ir.fn_params.insert(
-            function,
-            FnParamInfo::identities(vec![IrParameterIdentity::extension_receiver()]),
-        );
+        ir.facts_mut(function).params = Some(FnParamInfo::identities(vec![
+            IrParameterIdentity::extension_receiver(),
+        ]));
         ir.lambda_own_params_from.insert(function, 0);
         let origin = |label: Option<&str>| krusty::ir::IrLambdaOrigin {
             identity: 0,
@@ -1232,10 +1233,9 @@ mod tests {
             dispatch_receiver: None,
             param_checks: vec![None],
         });
-        ir.fn_params.insert(
-            function,
-            FnParamInfo::identities(vec![IrParameterIdentity::extension_receiver()]),
-        );
+        ir.facts_mut(function).params = Some(FnParamInfo::identities(vec![
+            IrParameterIdentity::extension_receiver(),
+        ]));
         ir.lambda_own_params_from.insert(function, 0);
 
         let _ = function_locals(&ir, function, &[krusty::types::Ty::String]);
@@ -1253,11 +1253,10 @@ mod tests {
             dispatch_receiver: None,
             param_checks: vec![None],
         });
-        ir.fn_params.insert(
-            function,
-            FnParamInfo::identities(vec![IrParameterIdentity::extension_receiver()]),
-        );
-        ir.fn_source_names.insert(function, "transform".to_string());
+        ir.facts_mut(function).params = Some(FnParamInfo::identities(vec![
+            IrParameterIdentity::extension_receiver(),
+        ]));
+        ir.facts_mut(function).source_name = Some("transform".to_string());
 
         assert_eq!(
             function_locals(&ir, function, &[krusty::types::Ty::String]),
@@ -1278,10 +1277,9 @@ mod tests {
             dispatch_receiver: None,
             param_checks: vec![None],
         });
-        ir.fn_params.insert(
-            function,
-            FnParamInfo::identities(vec![IrParameterIdentity::extension_receiver()]),
-        );
+        ir.facts_mut(function).params = Some(FnParamInfo::identities(vec![
+            IrParameterIdentity::extension_receiver(),
+        ]));
 
         let _ = function_locals(&ir, function, &[krusty::types::Ty::String]);
     }
@@ -1298,13 +1296,10 @@ mod tests {
             dispatch_receiver: None,
             param_checks: vec![None::<IrParameterCheck>; 2],
         });
-        ir.fn_params.insert(
-            function,
-            FnParamInfo::identities(vec![
-                IrParameterIdentity::anonymous_context_parameter(0),
-                IrParameterIdentity::source("value"),
-            ]),
-        );
+        ir.facts_mut(function).params = Some(FnParamInfo::identities(vec![
+            IrParameterIdentity::anonymous_context_parameter(0),
+            IrParameterIdentity::source("value"),
+        ]));
         ir.vc_declared_sigs.insert(
             function,
             (

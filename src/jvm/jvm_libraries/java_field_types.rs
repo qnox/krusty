@@ -5,6 +5,7 @@
 
 use super::generic_signatures::{parse_declared_field_gsig, parse_field_gsig};
 use super::java_nullability::java_field_type;
+use super::java_nullness_scope::JavaNullnessScope;
 use super::return_types::java_collection_return_lower_bound;
 use super::JvmLibraries;
 use crate::jvm::classreader::ClassInfo;
@@ -19,6 +20,7 @@ impl JvmLibraries {
         parsed: Option<Ty>,
         erased: Ty,
         field: &super::super::classreader::FieldSig,
+        scope: JavaNullnessScope,
     ) -> Ty {
         let qualified = |ty: Ty| {
             java_field_type(
@@ -26,6 +28,7 @@ impl JvmLibraries {
                 field.access,
                 field.nullability,
                 &field.type_argument_nullability,
+                scope,
             )
         };
         let ty = match parsed {
@@ -50,7 +53,7 @@ impl JvmLibraries {
             )
             .map(|(ty, _)| ty)
         });
-        self.java_field_declared_type(parsed, erased, field)
+        self.java_field_declared_type(parsed, erased, field, self.java_nullness_scope(class))
     }
 
     /// The type an instance field of a Kotlin class has when its metadata declares none.

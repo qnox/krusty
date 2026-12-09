@@ -6,7 +6,10 @@
 //! function of its receiver) exactly as an interface delegation forwards to its delegate. A target
 //! that inherits the member itself (JVM) leaves the class untouched.
 
-use crate::fir::{DeclarationKind, ResolvedModuleIndex};
+use crate::fir::{
+    DeclarationKind, ResolvedDelegatedCallTarget, ResolvedFunctionOverrideTarget,
+    ResolvedModuleIndex,
+};
 use crate::ir::{IrExpr, IrFile};
 
 use super::interface_delegation::{add_function_forwarder, delegated_call};
@@ -37,21 +40,24 @@ pub(super) fn finalize_inherited_superclass_members(
             if !ir.target_represents(member.superclass) {
                 continue;
             }
-            let owner = ir.classes[class as usize].fq_name;
-            let declared = ir.function_overrides.get(&owner).is_some_and(|edges| {
-                edges.iter().any(|edge| {
-                    member
-                        .forwarder
-                        .overridden
-                        .iter()
-                        .any(|overridden| overridden.target == edge.overridden)
-                })
-            });
-            if declared {
-                continue;
+            // The target lays out the inherited declaration without a slot for its body.
+            // Replace those exact override edges with the edges owned by the generated forwarder.
+            if let ResolvedDelegatedCallTarget::External(target) = member.forwarder.call.target {
+                let owner = ir.classes[class as usize].fq_name;
+                if let Some(edges) = ir.function_overrides.get_mut(&owner) {
+                    let implementation = ResolvedFunctionOverrideTarget::External(target);
+                    edges.retain(|edge| {
+                        edge.implementation != implementation
+                            || !member
+                                .forwarder
+                                .overridden
+                                .iter()
+                                .any(|obligation| obligation.target == edge.overridden)
+                    });
+                }
             }
             let receiver = ir.add_expr(IrExpr::GetValue(0));
-            let result = delegated_call(ir, &member.forwarder.call, receiver)?;
+            let result = delegated_call(index, ir, &member.forwarder.call, receiver)?;
             add_function_forwarder(
                 index,
                 ir,
