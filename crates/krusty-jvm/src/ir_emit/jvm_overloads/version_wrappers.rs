@@ -106,7 +106,13 @@ pub(super) fn emit(
     let spelled = versions.iter().map(Option::as_deref).collect::<Vec<_>>();
     for VersionOverload { version, kept } in plan(&spelled) {
         let annotations = wrapper_annotations(overloads.annotations, version.as_deref());
-        overloads.emit(&kept, &annotations, inherited, cw);
+        overloads.emit(
+            &kept,
+            &annotations,
+            inherited,
+            inherited.is_none().then_some(defaults),
+            cw,
+        );
         if kept
             .iter()
             .any(|&parameter| defaults.get(parameter).is_some_and(Option::is_some))
@@ -114,6 +120,135 @@ pub(super) fn emit(
             emit_default_stub(overloads, &kept, defaults, cw);
         }
     }
+}
+
+/// A parameterless inline version wrapper with scalar literal defaults can copy the checked
+/// expression body directly. Its synthetic wrapper frame contains the inlined declaration's
+/// defaulted parameter locals and its own inline-depth marker.
+pub(super) fn emit_short_inline_body(
+    overloads: &FunctionOverloads<'_>,
+    kept: &[usize],
+    defaults: &[Option<ExprId>],
+    ret: Ty,
+    cw: &mut ClassWriter,
+    code: &mut CodeBuilder,
+) -> bool {
+    let FunctionOverloads {
+        ir,
+        fid,
+        owner,
+        facade,
+        static_owner,
+        file_class,
+        params,
+        env,
+        ..
+    } = *overloads;
+    if !file_class
+        || !kept.is_empty()
+        || !ir.inline_fns.contains(&fid)
+        || ir.suspend_funs.contains(&fid)
+        || !ret.is_jvm_scalar()
+        || !params.iter().all(|parameter| parameter.is_jvm_scalar())
+        || ir
+            .signatures
+            .get(&fid)
+            .is_some_and(|signature| !signature.type_params.is_empty())
+    {
+        return false;
+    }
+    let Some(body) = ir.functions[fid as usize].body else {
+        return false;
+    };
+    if !is_simple_inline_return(ir, body) {
+        return false;
+    }
+    let Some(defaults) = defaults
+        .iter()
+        .take(params.len())
+        .copied()
+        .map(|default| default.filter(|&value| matches!(ir.expr(value), IrExpr::Const(_))))
+        .collect::<Option<Vec<_>>>()
+        .filter(|defaults| defaults.len() == params.len())
+    else {
+        return false;
+    };
+    let Some(names) = crate::parameter_names::function_locals(ir, fid, params) else {
+        return false;
+    };
+
+    let mut emitter = Emitter::new(
+        ir,
+        cw,
+        env,
+        EmitterOwner {
+            static_owner: Some(static_owner),
+            owner,
+            facade,
+        },
+        ret,
+        defaults.iter().copied().chain(std::iter::once(body)),
+    );
+    super::super::method_defaults::publish_exported_private_access(&mut emitter, fid);
+    emitter.function = Some(fid);
+    let marker_name = format!("$i$f${}", ir.name_before_part_suffix(fid));
+    let outer = emit_inline_depth(&mut emitter, code);
+    let mut parameter_locals = Vec::with_capacity(params.len());
+    for (index, ((&ty, &value), name)) in params.iter().zip(&defaults).zip(&names).enumerate() {
+        let parameter = index as u32;
+        let slot = emitter.frame.enter(FrameKey::Value(parameter), ty);
+        emitter.emit_value(value, code);
+        store(ty, slot, code);
+        emitter.slots.insert(parameter, (slot, ty));
+        if let Some(name) = name {
+            parameter_locals.push((slot, ty, code.bytes.len() as u16, format!("{name}$iv")));
+        }
+    }
+    let inner = emit_inline_depth(&mut emitter, code);
+    emitter.emit(body, code);
+    let end = code.bytes.len() as u16 - 1;
+    code.add_local_entry(inner.1, Some(end - inner.1), inner.0, &marker_name, "I");
+    for (slot, ty, start, name) in parameter_locals {
+        code.add_local_entry(start, Some(end - start), slot, &name, &type_descriptor(ty));
+    }
+    code.add_local_entry(outer.1, None, outer.0, &marker_name, "I");
+    code.ensure_locals(emitter.frame.max());
+    true
+}
+
+fn emit_inline_depth(emitter: &mut Emitter<'_>, code: &mut CodeBuilder) -> (u16, u16) {
+    let slot = emitter
+        .frame
+        .enter_temp(TempRole::InlineDepthMarker, Ty::Int)
+        .slot();
+    code.push_int(0, emitter.cw);
+    store(Ty::Int, slot, code);
+    (slot, code.bytes.len() as u16)
+}
+
+fn is_simple_inline_return(ir: &IrFile, mut body: ExprId) -> bool {
+    while let IrExpr::Block { stmts, value: None } = ir.expr(body) {
+        let [statement] = stmts.as_slice() else {
+            return false;
+        };
+        body = *statement;
+    }
+    let IrExpr::Return(Some(value)) = ir.expr(body) else {
+        return false;
+    };
+    krusty::ir::value_namespace_expressions(ir, *value)
+        .into_iter()
+        .all(|expression| match ir.expr(expression) {
+            IrExpr::Const(_) | IrExpr::GetValue(_) => true,
+            IrExpr::Call {
+                callee,
+                dispatch_receiver: None,
+                ..
+            } => {
+                matches!(**callee, Callee::Local(function) if !ir.inline_fns.contains(&function))
+            }
+            _ => false,
+        })
 }
 
 /// The `$default` stub of the wrapper keeping `kept`: for each masked parameter it evaluates the
