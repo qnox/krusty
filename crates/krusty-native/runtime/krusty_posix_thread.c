@@ -391,8 +391,10 @@ int pthread_mutex_unlock(KMutex *mutex) {
    PTHREAD_COND_INITIALIZER, is a sequence number every signal advances: a waiter reads it before it
    releases the mutex and sleeps only while it is unchanged, so a signal between the two is never
    lost. Waking can be spurious, which POSIX allows: the caller re-checks its predicate. The word
-   at byte 36 is glibc's `__wrefs`, whose bit 1 is the clock `pthread_condattr_setclock` chose
-   (0 REALTIME, 1 MONOTONIC), the clock `pthread_cond_timedwait`'s deadline is on. */
+   at byte 36 is `__wrefs` in glibc 2.25 to 2.42 (2.43 moved it to byte 28 when it dropped
+   `__g_refs`): its bit 1 is the clock `pthread_condattr_setclock` chose (0 REALTIME, 1 MONOTONIC),
+   the clock `pthread_cond_timedwait`'s deadline is on. Only this layer reads it back and the zero
+   initialiser is REALTIME in every layout, so the offset is the layer's own, fixed at 36. */
 
 typedef struct {
     uint32_t sequence;
