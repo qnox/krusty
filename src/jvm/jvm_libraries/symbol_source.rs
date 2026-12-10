@@ -4,7 +4,11 @@ impl SymbolSource for JvmLibraries {
     fn builtin_implementation_memo(
         &self,
     ) -> Option<&crate::symbol_source::BuiltinImplementationMemo> {
-        Some(&self.builtin_implementations)
+        Some(&self.memos.builtin_implementations)
+    }
+
+    fn hierarchy_member_memo(&self) -> Option<&crate::symbol_source::HierarchyMemberMemo> {
+        Some(&self.memos.hierarchy_members)
     }
 
     fn classifier_declaration_name(

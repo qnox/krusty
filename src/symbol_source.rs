@@ -14,7 +14,7 @@
 
 pub use crate::libraries::ClassifierAccess;
 pub use crate::libraries::ClassifierDeclarationKey;
-use crate::libraries::{FunctionSet, LibraryType, PropertySet, ResolvedSymbols};
+use crate::libraries::{Callables, FunctionSet, LibraryType, PropertySet, ResolvedSymbols};
 use crate::types::{Ty, TypeName};
 
 /// Call conventions that kotlinc's frontend plugins configure with annotations. Each list holds
@@ -142,6 +142,78 @@ impl BuiltinImplementationMemo {
         self.facts.borrow_mut().insert(identity, facts.clone());
         facts
     }
+}
+
+/// The view of a hierarchy's members a caller wants.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum HierarchyMemberView {
+    /// What a call can select: HIDDEN-deprecated callables are absent.
+    CallCandidates,
+    /// Every declaration, which override validation consumes.
+    Declarations,
+}
+
+/// One member family's identity apart from its name: the receiver it is read from, the view of it
+/// the caller wants, and the one source setting its normalization depends on.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct FamilyKey {
+    receiver: Ty,
+    view: HierarchyMemberView,
+    precise_flexible_lower: bool,
+}
+
+/// The normalized member families of one stable source unit, by receiver, view and name.
+///
+/// A family is a function of the source's declarations alone, so a caller that owns a source which
+/// cannot change for the memo's lifetime can read it once and share the answer. Callers hold the
+/// family behind an [`std::rc::Rc`] and clone only the declarations they keep. The memo never outlives the
+/// frozen source that owns it, and no borrow is held while a family is computed, because computing
+/// one reads the families of the classifiers it overrides.
+#[derive(Default)]
+pub struct HierarchyMemberMemo {
+    families: std::cell::RefCell<
+        crate::fx_hash::HashMap<FamilyKey, crate::fx_hash::HashMap<String, std::rc::Rc<Callables>>>,
+    >,
+}
+
+impl HierarchyMemberMemo {
+    pub(crate) fn get_or_compute(
+        &self,
+        receiver: Ty,
+        view: HierarchyMemberView,
+        precise_flexible_lower: bool,
+        name: &str,
+        compute: impl FnOnce() -> Callables,
+    ) -> std::rc::Rc<Callables> {
+        let key = FamilyKey {
+            receiver,
+            view,
+            precise_flexible_lower,
+        };
+        if let Some(family) = self
+            .families
+            .borrow()
+            .get(&key)
+            .and_then(|names| names.get(name))
+        {
+            return family.clone();
+        }
+        let family = std::rc::Rc::new(compute());
+        self.families
+            .borrow_mut()
+            .entry(key)
+            .or_default()
+            .insert(name.to_owned(), family.clone());
+        family
+    }
+}
+
+/// The memos a provider keeps for its lifetime. They are functions of its declarations and
+/// settings alone, so every setting change resets them together through one path.
+#[derive(Default)]
+pub struct ProviderMemos {
+    pub(crate) builtin_implementations: BuiltinImplementationMemo,
+    pub(crate) hierarchy_members: HierarchyMemberMemo,
 }
 
 /// A provider of declarations — a module's AST or a compiled library. The arg-independent metadata
@@ -367,6 +439,13 @@ pub trait SymbolSource {
     /// compilation fact, published by the current-module provider.
     fn annotation_conventions(&self) -> &AnnotationConventions {
         &NO_ANNOTATION_CONVENTIONS
+    }
+
+    /// The memo of this source's hierarchy member families, for a source whose declarations cannot
+    /// change while the memo lives (a stable source unit). A source that can change has none, and
+    /// every family is computed afresh.
+    fn hierarchy_member_memo(&self) -> Option<&HierarchyMemberMemo> {
+        None
     }
 
     /// Whether `companion` declares the exact serialization-plugin accessor shape. This reads a
@@ -683,6 +762,9 @@ pub(crate) struct SymbolQueryCache {
     /// The classifier declared at an identity: no namespace decomposition or string key on a hit.
     declared:
         std::cell::RefCell<crate::fx_hash::HashMap<TypeName, Option<std::sync::Arc<LibraryType>>>>,
+    /// Normalized member families of the same immutable federation, read once per receiver, view
+    /// and name; see [`HierarchyMemberMemo`].
+    hierarchy_members: HierarchyMemberMemo,
 }
 
 /// Immutable composite view backed by a caller-owned [`SymbolQueryCache`].
@@ -708,6 +790,11 @@ impl<'a> CachedCompositeSource<'a> {
     pub(crate) fn with_precise_flexible_lower(mut self, enabled: bool) -> Self {
         self.precise_flexible_lower = enabled;
         self
+    }
+
+    /// The member families of this view's stable source unit, shared with every view of the cache.
+    pub(crate) fn hierarchy_member_memo(&self) -> &HierarchyMemberMemo {
+        &self.cache.hierarchy_members
     }
 }
 
