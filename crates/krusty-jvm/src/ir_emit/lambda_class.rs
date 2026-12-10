@@ -788,18 +788,18 @@ pub(super) fn sam_bootstrap_descriptors(
     }
     // The instantiated method type is the interface method specialized to the converted type:
     // `Comparator<String> { a: CharSequence, b: CharSequence -> … }` is instantiated at
-    // `(String, String)`, not at the wider types the lambda writes. The metafactory converts each
-    // instantiated slot to the implementation's parameter, so a slot uses the specialization only
-    // when that conversion is a widening. Every other slot keeps the implementation's own type:
-    //  - a parameter read through a contravariant projection (`Comparator<in T>`) has no
-    //    specialized type to instantiate at;
-    //  - a suspend implementation's physical parameters do not line up with the specialized ones
-    //    (its trailing continuation has no counterpart), so on a count mismatch every slot keeps
-    //    the implementation's type;
-    //  - a specialization that erases through a bound (a type parameter, a captured type or an
-    //    intersection) is erased to a class the checked assignability to the written parameter
-    //    does not constrain: `Pair2<Left & Right>` erases to `Object`, and a `T` bounded by both
-    //    `Left` and `Right` erases to `Left`, neither of which converts to a written `Right`.
+    // `(String, String)`, not at the wider types the lambda writes. A parameter read through a
+    // contravariant projection (`Comparator<in T>`) has no specialized type to instantiate at,
+    // and a suspend implementation's trailing continuation has no specialized counterpart, so
+    // those slots stay the implementation's own. So does a slot whose specialization erases to
+    // `Object` while the implementation takes a narrower class (`Pair2<Left & Right>` for
+    // written `a: Left, b: Right`): `Object` does not convert to the implementation's parameter.
+    // The same holds for a specialization that erases through a bound to a class the written
+    // parameter does not widen to (a type parameter bounded by `Left` and `Right` erases to
+    // `Left`), which kotlinc instantiates anyway and fails to link.
+    let fixes_bound_erasure = !ir
+        .reference
+        .has(krusty::kotlin_version::Quirk::JvmSamLambdaBoundErasedSlotFailsToLink);
     let specialized = krusty::jvm::method_descriptors::jvm_tys(&target.parameters);
     let instantiated: Vec<Ty> = if specialized.len() == lam_tys.len() {
         specialized
@@ -807,17 +807,23 @@ pub(super) fn sam_bootstrap_descriptors(
             .zip(lam_tys)
             .enumerate()
             .map(|(index, (&specialized, &own))| {
-                let widens =
-                    specialized == own || !erases_through_a_bound(target.parameters[index]);
-                let contravariant = target
-                    .contravariant_parameters
-                    .get(index)
-                    .copied()
-                    .unwrap_or(false);
-                if widens && !contravariant {
-                    specialized
-                } else {
+                let erased_wider = is_erased_top(&krusty::jvm::names::type_descriptor(specialized))
+                    && !is_erased_top(&krusty::jvm::names::type_descriptor(own))
+                    && super::descriptor_is_reference(&krusty::jvm::names::type_descriptor(own));
+                let bound_erased = fixes_bound_erasure
+                    && specialized != own
+                    && erases_through_a_bound(target.parameters[index]);
+                if erased_wider
+                    || bound_erased
+                    || target
+                        .contravariant_parameters
+                        .get(index)
+                        .copied()
+                        .unwrap_or(false)
+                {
                     own
+                } else {
+                    specialized
                 }
             })
             .collect()
