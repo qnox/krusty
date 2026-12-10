@@ -75,6 +75,7 @@ impl Emitter<'_> {
             || self.is_transformed_block(block)
             || matches!(self.value_ty(*value), Ty::Unit | Ty::Nothing)
             || self.ends_in_polymorphic_call(*value)
+            || self.unboxes_erased_function_result(tail)
         {
             return false;
         }
@@ -91,6 +92,13 @@ impl Emitter<'_> {
             emitter.emit_statement_block_with_tail(block, code);
         });
         true
+    }
+
+    /// A function value's `invoke` returns an erased `Object`; kotlinc unboxes a primitive result
+    /// at the call itself, so the call discards like a statement.
+    fn unboxes_erased_function_result(&self, tail: u32) -> bool {
+        matches!(self.ir.expr(tail), IrExpr::InvokeFunction { .. })
+            && self.value_ty(tail).scalar_value_repr().is_some()
     }
 
     fn emit_statement_block_with_tail(&mut self, input: OpenBlock, code: &mut CodeBuilder) {
@@ -1950,8 +1958,8 @@ impl Emitter<'_> {
                 {
                     let mut return_without_pending_discard = false;
                     let physical = match self.ir.expr(value).clone() {
-                        // A generic call's erased result is popped as it is: narrowing it to the
-                        // substituted type exists only for a consumer.
+                        // A generic call's erased result is popped as it is: narrowing it to a
+                        // reference type exists only for a consumer, while a primitive is unboxed.
                         IrExpr::TypeOp {
                             op: krusty::ir::IrTypeOp::ImplicitCoercion,
                             arg,
