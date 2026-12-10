@@ -2,6 +2,7 @@
 
 pub mod cinterop;
 pub mod cli;
+pub mod command_server;
 pub mod compilation_fingerprint;
 pub mod kotlinc_arguments;
 pub mod kotlinc_native;
