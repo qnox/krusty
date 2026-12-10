@@ -1369,10 +1369,7 @@ impl Checker<'_> {
         arguments: &[ExprId],
     ) {
         for &argument in arguments {
-            if !matches!(
-                self.file.expr(argument),
-                Expr::Lambda { .. } | Expr::CallableRef { .. }
-            ) {
+            if !self.file.is_callable_syntax(argument) {
                 self.expr(scope, argument);
             }
         }
