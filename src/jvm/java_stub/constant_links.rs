@@ -2,22 +2,50 @@
 
 use super::{MemberTypeLookup, Resolver, TypeVariables, ACC_FINAL, ACC_STATIC};
 use crate::java_source::{
-    resolve_internal_name, FileCtx, JavaConstant, JavaFieldInitializer, RawDecl,
+    resolve_internal_name, FileCtx, JavaConstExpr, JavaConstName, JavaConstant,
+    JavaFieldInitializer, RawDecl,
 };
 use crate::libraries::{LibConst, LibraryConst};
 
-/// One checked Java header field initialized by a direct reference to another field. The
-/// destination uses its physical descriptor. A qualified reference retains its Java import scope
-/// until the caller can resolve it against both Java headers and Kotlin file facades.
+/// One checked Java header field initialized by a constant expression that reads other fields.
+/// The destination uses its physical descriptor. Each name the expression reads retains its Java
+/// import scope until the caller can resolve it against both Java headers and Kotlin declarations.
 pub(crate) struct JavaSourceConstantLink {
     pub(crate) owner: String,
     pub(crate) name: String,
     pub(crate) descriptor: String,
+    expression: JavaConstExpr,
+    references: Vec<JavaConstantReference>,
+}
+
+/// A field a constant expression reads: the class that declares it, and its name.
+pub(crate) struct JavaConstantReference {
+    id: u32,
     target_owner: JavaConstantQualifier,
     pub(crate) target: String,
 }
 
 impl JavaSourceConstantLink {
+    /// The value of the initializer, `None` until every field it reads has a value. `read` maps a
+    /// referenced field to its constant.
+    pub(crate) fn evaluate(
+        &self,
+        read: &mut dyn FnMut(&JavaConstantReference) -> Option<LibraryConst>,
+    ) -> Option<LibConst> {
+        let value = self.expression.evaluate(&mut |name| {
+            let reference = self
+                .references
+                .iter()
+                .find(|reference| reference.id == name.id)?;
+            JavaConstant::from_library_constant(&read(reference)?)
+        })?;
+        value
+            .field_constant(&self.descriptor)
+            .and_then(JavaConstant::library_value)
+    }
+}
+
+impl JavaConstantReference {
     pub(crate) fn resolve_target(
         &self,
         exists: &impl Fn(&str) -> bool,
@@ -34,12 +62,6 @@ impl JavaSourceConstantLink {
                     .then_some(owner)
             }
         }
-    }
-
-    pub(crate) fn convert_value(&self, value: &LibraryConst) -> Option<LibConst> {
-        JavaConstant::from_library_constant(value)?
-            .field_constant(&self.descriptor)
-            .and_then(JavaConstant::library_value)
     }
 }
 
@@ -70,13 +92,8 @@ impl Resolver<'_> {
             .iter()
             .enumerate()
             .filter_map(|(index, (name, ty, access, initializer))| {
-                let Some(JavaFieldInitializer::FieldReference {
-                    qualifier,
-                    name: target,
-                }) = initializer
-                else {
-                    return None;
-                };
+                let JavaFieldInitializer(expression) = initializer.as_ref()?;
+                expression.names().next()?;
                 if !declaration.is_interface()
                     && access & (ACC_STATIC | ACC_FINAL) != (ACC_STATIC | ACC_FINAL)
                 {
@@ -98,60 +115,78 @@ impl Resolver<'_> {
                 ) {
                     return None;
                 }
-                let target_owner = match qualifier {
-                    None => {
-                        // A simple name referring to a later field in the same class is an illegal
-                        // forward reference. Leave inherited and statically imported names to the
-                        // full Java name resolver rather than guessing their owner.
-                        declaration.fields[..index]
-                            .iter()
-                            .any(|(name, ..)| name == target)
-                            .then(|| JavaConstantQualifier::Lexical(declaration.internal.clone()))?
-                    }
-                    Some(qualifier) => {
-                        let head = qualifier.split('.').next()?;
-                        // This header pass can rule out a value qualifier only when it can
-                        // account for every visible field with this spelling.
-                        if type_variables.contains(head)
-                            || declaration.fields.iter().any(|(name, ..)| name == head)
-                            || declaration.enum_constants.iter().any(|name| name == head)
-                            || declaration
-                                .record_components
-                                .iter()
-                                .any(|(name, ..)| name == head)
-                            || declaration.superclass.is_some()
-                            || !declaration.interfaces.is_empty()
-                            || declaration.outer_internal.is_some()
-                            || self.ctx.imports.iter().any(|import| {
-                                import.is_static
-                                    && (import.wildcard
-                                        || import.path.rsplit('.').next() == Some(head))
-                            })
-                        {
-                            return None;
-                        }
-                        if self.lexical_owners().any(|owner| {
-                            !matches!(self.member_type(owner, head), MemberTypeLookup::Absent)
-                        }) {
-                            JavaConstantQualifier::Lexical(
-                                self.internal_of_with_depth(qualifier)?.internal,
-                            )
-                        } else {
-                            JavaConstantQualifier::Scoped {
-                                context: self.ctx.clone(),
-                                name: qualifier.clone(),
-                            }
-                        }
-                    }
-                };
+                let references = expression
+                    .names()
+                    .map(|read| self.constant_reference(declaration, type_variables, index, read))
+                    .collect::<Option<Vec<_>>>()?;
                 Some(JavaSourceConstantLink {
                     owner: declaration.internal.clone(),
                     name: name.clone(),
                     descriptor,
-                    target_owner,
-                    target: target.clone(),
+                    expression: expression.clone(),
+                    references,
                 })
             })
             .collect()
+    }
+
+    /// Bind one name of the initializer of `declaration.fields[index]`, or `None` when this header
+    /// pass cannot prove which field it denotes.
+    fn constant_reference(
+        &self,
+        declaration: &RawDecl,
+        type_variables: &TypeVariables<'_>,
+        index: usize,
+        read: JavaConstName<'_>,
+    ) -> Option<JavaConstantReference> {
+        let target_owner = match read.qualifier {
+            None => {
+                // A simple name referring to a later field in the same class is an illegal
+                // forward reference. Leave inherited and statically imported names to the
+                // full Java name resolver rather than guessing their owner.
+                declaration.fields[..index]
+                    .iter()
+                    .any(|(name, ..)| name == read.name)
+                    .then(|| JavaConstantQualifier::Lexical(declaration.internal.clone()))?
+            }
+            Some(qualifier) => {
+                let head = qualifier.split('.').next()?;
+                // This header pass can rule out a value qualifier only when it can
+                // account for every visible field with this spelling.
+                if type_variables.contains(head)
+                    || declaration.fields.iter().any(|(name, ..)| name == head)
+                    || declaration.enum_constants.iter().any(|name| name == head)
+                    || declaration
+                        .record_components
+                        .iter()
+                        .any(|(name, ..)| name == head)
+                    || declaration.superclass.is_some()
+                    || !declaration.interfaces.is_empty()
+                    || declaration.outer_internal.is_some()
+                    || self.ctx.imports.iter().any(|import| {
+                        import.is_static
+                            && (import.wildcard || import.path.rsplit('.').next() == Some(head))
+                    })
+                {
+                    return None;
+                }
+                if self
+                    .lexical_owners()
+                    .any(|owner| !matches!(self.member_type(owner, head), MemberTypeLookup::Absent))
+                {
+                    JavaConstantQualifier::Lexical(self.internal_of_with_depth(qualifier)?.internal)
+                } else {
+                    JavaConstantQualifier::Scoped {
+                        context: self.ctx.clone(),
+                        name: qualifier.to_owned(),
+                    }
+                }
+            }
+        };
+        Some(JavaConstantReference {
+            id: read.id,
+            target_owner,
+            target: read.name.to_owned(),
+        })
     }
 }
