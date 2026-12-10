@@ -1177,6 +1177,11 @@ fn compose_vararg_parameters_are_byte_identical_to_kotlinc() {
 }
 
 #[test]
+fn compose_root_package_keys_are_byte_identical_to_kotlinc() {
+    assert_compose_fixture_matches_kotlinc("rootPackageKeys");
+}
+
+#[test]
 fn compose_generic_field_stability_is_byte_identical_to_kotlinc() {
     assert_compose_fixture_matches_kotlinc("genericFieldStability");
 }

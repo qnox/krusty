@@ -6,7 +6,6 @@
 
 use crate::ast::DeclId;
 use crate::fx_hash::HashMap;
-use crate::libraries::GenericSig;
 use crate::symbol_resolver::{CallArgKind, GSigBinds};
 use crate::symbol_source::SymbolSource;
 use crate::types::Ty;
@@ -270,9 +269,15 @@ fn demanded_source_result(
                 source,
                 generic,
                 receiver,
-                argument_constraints(source, callable, generic, arguments, argument_kinds)
-                    .into_iter()
-                    .map(|(index, actual, spread)| (index, captures.operand(actual), spread)),
+                crate::symbol_resolver::argument_constraints(
+                    source,
+                    (callable.context_count, callable.vararg_index),
+                    generic,
+                    arguments,
+                    argument_kinds,
+                )
+                .into_iter()
+                .map(|(index, actual, spread)| (index, captures.operand(actual), spread)),
                 callable.vararg_index,
             );
         let denotable = inferred.denotable_upper_bindings(source);
@@ -309,59 +314,4 @@ fn demanded_source_result(
 fn admits(source: &dyn SymbolSource, actual: Ty, bound: Ty) -> bool {
     let oracle = crate::symbol_resolver::SourceOracle(source);
     crate::assignable::is_assignable(&crate::assignable::TyCtx::new(), &oracle, actual, bound)
-}
-
-fn argument_constraints(
-    source: &dyn SymbolSource,
-    callable: &Signature,
-    generic: &GenericSig,
-    arguments: &[Ty],
-    argument_kinds: Option<&[CallArgKind]>,
-) -> Vec<(usize, Ty, bool)> {
-    let context_count = callable.context_count.min(generic.params.len());
-    let visible_vararg = callable
-        .vararg_index
-        .and_then(|index| index.checked_sub(context_count));
-    let mut actuals = Vec::new();
-    for (argument_index, argument) in arguments.iter().enumerate() {
-        if *argument == Ty::Error {
-            continue;
-        }
-        let visible_parameter = visible_vararg
-            .filter(|vararg| argument_index >= *vararg)
-            .unwrap_or(argument_index);
-        let parameter_index = context_count + visible_parameter;
-        let Some(declared) = generic.params.get(parameter_index).copied() else {
-            continue;
-        };
-        let kind = argument_kinds.and_then(|kinds| kinds.get(argument_index));
-        if kind.is_some_and(CallArgKind::is_omitted_default) {
-            continue;
-        }
-        let spread = kind.is_some_and(CallArgKind::is_spread);
-        let is_vararg = callable.vararg_index == Some(parameter_index);
-        let actual = if spread {
-            // Spread arguments are already the element type. The spread kind still carries the
-            // source array, which would bind the element variable to that array.
-            *argument
-        } else if let Some(kind) = kind {
-            let shape = if is_vararg {
-                declared.array_elem().unwrap_or(declared)
-            } else {
-                declared
-            };
-            kind.inference_type(source, shape)
-        } else {
-            *argument
-        };
-        if actual == Ty::Error {
-            continue;
-        }
-        // The compact signature graph already maps every vararg input to the element slot.
-        // In particular, a positional array value is one element (`T = Array<String>`), while a
-        // spread's recorded `argument` is already its element type. Reclassifying either from the
-        // runtime array shape would lose that source mapping.
-        actuals.push((parameter_index, actual, false));
-    }
-    actuals
 }

@@ -274,6 +274,7 @@ impl<'a> CommonIrBodySink<'a> {
         // Equality with a safe-call operand short-circuits the other operand when the receiver is
         // null. Record that source evaluation order in common IR before any backend consumes it.
         super::safe_call_equality::fold_safe_call_equalities(self.ir);
+        super::version_wrappers::publish(index, self.source, self.ir, &mut self.lowering_context)?;
         // Every inline lambda reaching a backend carries whether it leaves non-locally.
         self.ir.record_lambda_exits();
         // Every type operation, array literal and array read carries what each KLIB platform
