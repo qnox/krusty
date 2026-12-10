@@ -2543,18 +2543,6 @@ impl Classpath {
         file.get_name(canonical)?.companion_object.clone()
     }
 
-    /// The annotations a Kotlin builtin classifier declares on itself.
-    pub fn builtin_class_annotations(
-        &self,
-        internal: TypeName,
-    ) -> Vec<crate::metadata::semantic::AnnotationApplication> {
-        let file = self.builtins_file_for_package(Self::builtins_package_for(internal));
-        file.canonical_name(internal)
-            .and_then(|canonical| file.get_name(canonical))
-            .map(|class| class.annotations.clone())
-            .unwrap_or_default()
-    }
-
     /// Whether `internal` names a type in the Kotlin collection hierarchy (`collections.kotlin_builtins`)
     /// — i.e. one whose read-only/mutable identity is known here. A platform `java/util/List` or a user
     /// class is NOT (the front end never produces the former for a Kotlin collection; both keep their
