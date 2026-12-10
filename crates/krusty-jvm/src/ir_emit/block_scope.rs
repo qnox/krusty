@@ -198,6 +198,8 @@ impl Emitter<'_> {
         value: Option<u32>,
         code: &mut CodeBuilder,
     ) {
+        // A consumer of the erased tail must not change how a statement emits a shared value.
+        let erase_tail = !stmts.is_empty() && self.erased_results.remove(&block);
         // External inline plans record only their semantic boundary in common IR. When evaluation
         // begins with caller operands already live, the finished-method FixStack pass derives and
         // restores their complete JVM representation from these markers.
@@ -385,7 +387,16 @@ impl Emitter<'_> {
                             self.emit_copied_frame_result_before_adaptation(result, value, code),
                         );
                     } else {
+                        // A local still open here keeps its range through the narrowing kotlinc
+                        // emits inside the block, so only a block without locals defers it.
+                        let depth = self.block_depth;
+                        let defers =
+                            erase_tail && !self.open_locals.iter().any(|l| l.depth >= depth);
+                        let inserted = defers && self.erased_results.insert(value);
                         self.emit_value(value, code);
+                        if inserted {
+                            self.erased_results.remove(&value);
+                        }
                     }
                 }
             }
@@ -1442,7 +1453,7 @@ impl Emitter<'_> {
             )
     }
 
-    fn opens_spliced_lambda_frame(&self, stmts: &[u32]) -> bool {
+    pub(super) fn opens_spliced_lambda_frame(&self, stmts: &[u32]) -> bool {
         opens_spliced_lambda_frame(self.ir, stmts)
     }
 

@@ -20,9 +20,9 @@ pub(super) enum ErasedResult {
     /// consumer, which narrows it only if it needs a narrower type. `result` is the copied body's
     /// coercion of the point to the callee's declared result.
     CopiedSuspension { result: krusty::ir::ExprId },
-    /// A block of no statements whose value is a generic call's erased result under its coercion
-    /// (a lambda body `{ id(x) }`): kotlinc's block yields that value unmaterialized, so the
-    /// block's consumer narrows it. `result` is that coercion and `slot` the call's.
+    /// A block that yields a generic call's erased result. Its statements still run in the
+    /// block's scope, but the consumer decides whether to narrow the result. `result` is the
+    /// coercion and `slot` is the call's physical type.
     BlockValue {
         result: krusty::ir::ExprId,
         slot: Ty,
@@ -249,9 +249,15 @@ impl Emitter<'_> {
                 Ty::obj("java/lang/Object")
             }
             Some(ErasedResult::BlockValue { result, slot }) => {
-                self.erased_results.insert(result);
+                let marked = match self.ir.expr(expression) {
+                    IrExpr::Block { stmts, .. } if !stmts.is_empty() => expression,
+                    _ => result,
+                };
+                let inserted = self.erased_results.insert(marked);
                 self.emit_value(expression, code);
-                self.erased_results.remove(&result);
+                if inserted {
+                    self.erased_results.remove(&marked);
+                }
                 slot
             }
             Some(ErasedResult::Invocation) => {
@@ -334,13 +340,22 @@ impl Emitter<'_> {
             IrExpr::Block {
                 stmts,
                 value: Some(result),
-            } if stmts.is_empty() => match self.erased_reference_result(*result) {
-                Some(ErasedResult::Coerced { slot, .. }) => Some(ErasedResult::BlockValue {
-                    result: *result,
-                    slot,
-                }),
-                _ => None,
-            },
+            } if stmts.is_empty()
+                || (!self.ir.is_inline_copy(expression)
+                    && !self.ir.is_inline_result_boundary(expression)
+                    && !self.ir.external_inline_expansions.contains(&expression)
+                    && !self.ir.callable_scopes.contains(&expression)
+                    && self.transformed_result(expression).is_none()
+                    && !self.opens_spliced_lambda_frame(stmts)) =>
+            {
+                match self.erased_reference_result(*result) {
+                    Some(ErasedResult::Coerced { slot, .. }) => Some(ErasedResult::BlockValue {
+                        result: *result,
+                        slot,
+                    }),
+                    _ => None,
+                }
+            }
             krusty::ir::IrExpr::TypeOp {
                 op: krusty::ir::IrTypeOp::ImplicitCoercion,
                 arg,
