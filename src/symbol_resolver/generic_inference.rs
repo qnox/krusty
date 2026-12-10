@@ -1963,6 +1963,41 @@ pub(crate) struct OnlyInputCall<'a> {
     pub(crate) expected_result: Option<Ty>,
 }
 
+/// Whether every input of the call is admitted by its formals read at `bindings`.
+fn only_input_inputs_admit(call: OnlyInputCall<'_>, bindings: &GSigBinds) -> bool {
+    let OnlyInputCall {
+        source,
+        signature,
+        receiver,
+        arguments,
+        vararg_index,
+        ..
+    } = call;
+    if let (Some(declared), Some(actual)) = (signature.receiver, receiver) {
+        let declared = ty_subst_keep_unbound(declared, bindings);
+        if !resolution_subtype(source, actual, declared) {
+            return false;
+        }
+    }
+    arguments.iter().all(|(parameter, argument, whole_array)| {
+        let parameter = *parameter;
+        let Some(mut declared) = signature.params.get(parameter).copied() else {
+            return false;
+        };
+        if vararg_index == Some(parameter) && !*whole_array {
+            declared = declared.array_read_elem().unwrap_or(declared);
+        }
+        let declared = ty_subst_keep_unbound(declared, bindings);
+        let actual = argument.ty();
+        // An integer literal is an input of a nullable solution too: `assertEquals(2001,
+        // jobId)` with `jobId: Long?` solves `T := Long?`, and the literal becomes a `Long`.
+        actual.mentions_error()
+            || argument.adapts_integer_literal_to(declared.non_null())
+            || argument.binds_unconstrained_result_to(source, declared)
+            || resolution_subtype(source, actual, declared)
+    })
+}
+
 /// Enforce Kotlin's `@OnlyInputTypes` inference policy for selected declaration formals.
 ///
 /// Ordinary lower-bound solving may synthesize a common supertype which was never present in the
@@ -1990,6 +2025,10 @@ pub(crate) fn apply_only_input_type_bindings<F: crate::types::TyParamKey>(
         return true;
     }
 
+    // A bare null cannot provide a proper witness. Another input can still contribute its
+    // nullable type, provided it has a readable non-null component.
+    let proper_witness =
+        |ty: Ty| !ty.mentions_error() && !ty.mentions_pending() && !null_only(ty) && ty != Ty::Null;
     let mut constrained = Vec::<(&str, Vec<Ty>)>::new();
     for formal in only_input_formals {
         let formal: &str = formal.borrow();
@@ -2005,28 +2044,36 @@ pub(crate) fn apply_only_input_type_bindings<F: crate::types::TyParamKey>(
         }
 
         let mut candidates = Vec::new();
-        let mut collect = |shape: Ty, actual: Ty| {
+        let mut readable_captures = Vec::new();
+        let mut collect = |shape: Ty, actual: Ty, value_argument: bool| {
             let mut one_input = GSigBinds::default();
             unify_ty_from_symbols(source, shape, actual, &mut one_input);
             let Some(candidate) = one_input.get(formal).copied() else {
                 return;
             };
-            // Error/pending and null-only types are not proper inference solutions. In particular,
-            // a bare `null` cannot manufacture `Nothing?` as an `@OnlyInputTypes` witness; a nullable
-            // receiver or another argument can still contribute a real nullable candidate.
-            if candidate.mentions_error()
-                || candidate.mentions_pending()
-                || null_only(candidate)
-                || candidate == Ty::Null
-            {
+            if !proper_witness(candidate) {
                 return;
             }
             if !candidates.contains(&candidate) {
                 candidates.push(candidate);
             }
+            // A whole captured value used as a value argument already has a readable upper
+            // bound. Its receiver and nested arguments still carry the original capture.
+            if value_argument
+                && shape.non_null().ty_param_name() == Some(formal)
+                && candidate.non_null().is_captured()
+            {
+                let readable = candidate.approximate_captures();
+                if readable != candidate
+                    && proper_witness(readable)
+                    && !readable_captures.contains(&readable)
+                {
+                    readable_captures.push(readable);
+                }
+            }
         };
         if let (Some(shape), Some(actual)) = (signature.receiver, actual_receiver) {
-            collect(shape, actual);
+            collect(shape, actual, false);
         }
         for (parameter, argument, whole_array) in actual_arguments {
             let parameter = *parameter;
@@ -2036,7 +2083,7 @@ pub(crate) fn apply_only_input_type_bindings<F: crate::types::TyParamKey>(
             if vararg_index == Some(parameter) && !*whole_array {
                 shape = shape.array_read_elem().unwrap_or(shape);
             }
-            collect(shape, argument.ty());
+            collect(shape, argument.ty(), true);
             // A result-only producer (`emptyList()`) has no input type of its own until the call
             // completes it: its input occurrence is the solution it is completed to.
             if let Some(&solved) = bindings.get(formal) {
@@ -2045,51 +2092,22 @@ pub(crate) fn apply_only_input_type_bindings<F: crate::types::TyParamKey>(
                     &GSigBinds::from_iter([(crate::types::TyParamName::new(formal), solved)]),
                 );
                 if argument.binds_unconstrained_result_to(source, completed) {
-                    collect(shape, completed);
+                    collect(shape, completed, false);
                 }
             }
         }
         if let Some(expected) = expected_result {
-            collect(signature.ret, expected);
+            collect(signature.ret, expected, false);
+        }
+        for readable in readable_captures {
+            if !candidates.contains(&readable) {
+                candidates.push(readable);
+            }
         }
         if candidates.is_empty() {
             return false;
         }
         constrained.push((formal, candidates));
-    }
-
-    fn inputs_admit(call: OnlyInputCall<'_>, bindings: &GSigBinds) -> bool {
-        let OnlyInputCall {
-            source,
-            signature,
-            receiver,
-            arguments,
-            vararg_index,
-            ..
-        } = call;
-        if let (Some(declared), Some(actual)) = (signature.receiver, receiver) {
-            let declared = ty_subst_keep_unbound(declared, bindings);
-            if !resolution_subtype(source, actual, declared) {
-                return false;
-            }
-        }
-        arguments.iter().all(|(parameter, argument, whole_array)| {
-            let parameter = *parameter;
-            let Some(mut declared) = signature.params.get(parameter).copied() else {
-                return false;
-            };
-            if vararg_index == Some(parameter) && !*whole_array {
-                declared = declared.array_read_elem().unwrap_or(declared);
-            }
-            let declared = ty_subst_keep_unbound(declared, bindings);
-            let actual = argument.ty();
-            // An integer literal is an input of a nullable solution too: `assertEquals(2001,
-            // jobId)` with `jobId: Long?` solves `T := Long?`, and the literal becomes a `Long`.
-            actual.mentions_error()
-                || argument.adapts_integer_literal_to(declared.non_null())
-                || argument.binds_unconstrained_result_to(source, declared)
-                || resolution_subtype(source, actual, declared)
-        })
     }
 
     fn choose(
@@ -2099,7 +2117,7 @@ pub(crate) fn apply_only_input_type_bindings<F: crate::types::TyParamKey>(
         trial: &mut GSigBinds,
     ) -> bool {
         if index == constrained.len() {
-            return inputs_admit(call, trial)
+            return only_input_inputs_admit(call, trial)
                 && generic_bindings_satisfy_bounds(call.signature, trial, |actual, bound| {
                     resolution_subtype(call.source, actual, bound)
                 });
@@ -2125,6 +2143,48 @@ pub(crate) fn apply_only_input_type_bindings<F: crate::types::TyParamKey>(
     }
     *bindings = trial;
     true
+}
+
+/// The `@OnlyInputTypes` formal whose solution `bindings` leave outside every input of the call:
+/// kotlinc's `TYPE_INFERENCE_ONLY_INPUT_TYPES_ERROR`. The call is otherwise applicable (its inputs
+/// and bounds admit `bindings`); only the policy rejects it, so a call a mismatched argument
+/// already rejects is not this error.
+pub(crate) fn only_input_types_violation<F: crate::types::TyParamKey>(
+    call: OnlyInputCall<'_>,
+    only_input_formals: &[F],
+    explicit_type_arguments: impl ExplicitTypeArgumentFixity,
+    bindings: &GSigBinds,
+) -> Option<crate::types::TyParamName> {
+    if only_input_formals.is_empty()
+        || !only_input_inputs_admit(call, bindings)
+        || !generic_bindings_satisfy_bounds(call.signature, bindings, |actual, bound| {
+            resolution_subtype(call.source, actual, bound)
+        })
+        || apply_only_input_type_bindings(
+            call,
+            only_input_formals,
+            explicit_type_arguments,
+            &mut bindings.clone(),
+        )
+    {
+        return None;
+    }
+    // The violated formal is the first one whose own policy the call fails.
+    only_input_formals.iter().find_map(|formal| {
+        let index = call
+            .signature
+            .formals
+            .iter()
+            .position(|declared| declared.as_str() == formal.borrow())?;
+        (!explicit_type_arguments.fixes(index)
+            && !apply_only_input_type_bindings(
+                call,
+                std::slice::from_ref(formal),
+                explicit_type_arguments,
+                &mut bindings.clone(),
+            ))
+        .then(|| call.signature.formals[index])
+    })
 }
 
 /// Complete a call's INFERRED bindings against `where`-clause subtype constraints, in place. When

@@ -756,7 +756,7 @@ fn no_target_type_descriptor(_ty: Ty) -> Option<String> {
 
 /// A native IR plugin with explicit hooks for supertype generation, declaration generation, and IR
 /// body transformation.
-pub trait IrPlugin {
+pub trait IrPlugin: Send + Sync {
     fn name(&self) -> &str;
 
     /// Contribute declarations that source code may reference. These declarations are published
