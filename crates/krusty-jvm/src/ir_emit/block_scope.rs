@@ -1442,7 +1442,7 @@ impl Emitter<'_> {
             )
     }
 
-    pub(super) fn opens_spliced_lambda_frame(&self, stmts: &[u32]) -> bool {
+    fn opens_spliced_lambda_frame(&self, stmts: &[u32]) -> bool {
         opens_spliced_lambda_frame(self.ir, stmts)
     }
 

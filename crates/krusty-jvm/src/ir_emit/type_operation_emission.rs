@@ -629,13 +629,18 @@ impl Emitter<'_> {
             value: Some(value),
         } = self.ir.expr(expression)
         {
-            if !self.is_ordinary_block(expression, stmts) {
+            if self.ir.is_inline_copy(expression)
+                || self.ir.is_inline_result_boundary(expression)
+                || self.ir.external_inline_expansions.contains(&expression)
+                || self.ir.external_frame_closes.contains_key(&expression)
+                || self.transformed_result(expression).is_some()
+                || crate::line_numbers::marks_line_at_start(self.ir, expression)
+            {
                 return None;
             }
             has_statements |= !stmts.is_empty();
             expression = *value;
         }
-        crate::call_result_boundaries::erased_reference_operand(self.ir, expression)?;
         let Some(super::operand_representation::ErasedResult::Coerced { slot, .. }) =
             self.erased_reference_result(expression)
         else {
@@ -644,7 +649,11 @@ impl Emitter<'_> {
         if !has_statements {
             return Some(self.emit_consumed_operand(expression, code));
         }
-        self.emit_block_with_deferred_tail(block, expression, code);
+        let inserted = self.erased_results.insert(expression);
+        self.emit_value(block, code);
+        if inserted {
+            self.erased_results.remove(&expression);
+        }
         Some(slot)
     }
 

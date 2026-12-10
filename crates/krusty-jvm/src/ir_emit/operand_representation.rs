@@ -20,9 +20,9 @@ pub(super) enum ErasedResult {
     /// consumer, which narrows it only if it needs a narrower type. `result` is the copied body's
     /// coercion of the point to the callee's declared result.
     CopiedSuspension { result: krusty::ir::ExprId },
-    /// A block that yields a generic call's erased result. Its statements still run in the
-    /// block's scope, but the consumer decides whether to narrow the result. `result` is the
-    /// coercion and `slot` is the call's physical type.
+    /// A block of no statements whose value is a generic call's erased result under its coercion
+    /// (a lambda body `{ id(x) }`): kotlinc's block yields that value unmaterialized, so the
+    /// block's consumer narrows it. `result` is that coercion and `slot` the call's.
     BlockValue {
         result: krusty::ir::ExprId,
         slot: Ty,
@@ -249,7 +249,9 @@ impl Emitter<'_> {
                 Ty::obj("java/lang/Object")
             }
             Some(ErasedResult::BlockValue { result, slot }) => {
-                self.emit_block_with_deferred_tail(expression, result, code);
+                self.erased_results.insert(result);
+                self.emit_value(expression, code);
+                self.erased_results.remove(&result);
                 slot
             }
             Some(ErasedResult::Invocation) => {
@@ -283,34 +285,6 @@ impl Emitter<'_> {
                 self.mark_expression_line(coercion, line, code);
                 code.nop();
             }
-        }
-    }
-
-    /// A block whose statements and scopes stay where they are while its consumer decides how its
-    /// tail is represented. Inline copies and boundaries, external expansions and frame closes,
-    /// transformed or spliced frames, and blocks that mark their own line carry representation of
-    /// their own.
-    pub(super) fn is_ordinary_block(&self, block: ExprId, stmts: &[u32]) -> bool {
-        !self.ir.is_inline_copy(block)
-            && !self.ir.is_inline_result_boundary(block)
-            && !self.ir.external_inline_expansions.contains(&block)
-            && !self.ir.external_frame_closes.contains_key(&block)
-            && self.transformed_result(block).is_none()
-            && !crate::line_numbers::marks_line_at_start(self.ir, block)
-            && !self.opens_spliced_lambda_frame(stmts)
-    }
-
-    /// Emit `block` with its tail left in the declaration's erased slot for the consumer to narrow.
-    pub(super) fn emit_block_with_deferred_tail(
-        &mut self,
-        block: ExprId,
-        tail: ExprId,
-        code: &mut CodeBuilder,
-    ) {
-        let inserted = self.erased_results.insert(tail);
-        self.emit_value(block, code);
-        if inserted {
-            self.erased_results.remove(&tail);
         }
     }
 
@@ -360,15 +334,13 @@ impl Emitter<'_> {
             IrExpr::Block {
                 stmts,
                 value: Some(result),
-            } if stmts.is_empty() || self.is_ordinary_block(expression, stmts) => {
-                match self.erased_reference_result(*result) {
-                    Some(ErasedResult::Coerced { slot, .. }) => Some(ErasedResult::BlockValue {
-                        result: *result,
-                        slot,
-                    }),
-                    _ => None,
-                }
-            }
+            } if stmts.is_empty() => match self.erased_reference_result(*result) {
+                Some(ErasedResult::Coerced { slot, .. }) => Some(ErasedResult::BlockValue {
+                    result: *result,
+                    slot,
+                }),
+                _ => None,
+            },
             krusty::ir::IrExpr::TypeOp {
                 op: krusty::ir::IrTypeOp::ImplicitCoercion,
                 arg,
