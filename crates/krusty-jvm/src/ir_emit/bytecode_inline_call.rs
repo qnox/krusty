@@ -31,7 +31,7 @@ use krusty::jvm::inliner::{self, Binding, InlineError, Parameter, Parameters};
 use krusty::jvm::method_node::{
     encode_instruction, is_terminal, stack_shapes, word_delta, Category, Insn, MethodNode, Node,
 };
-use krusty::jvm::source_map::SourceMap;
+use krusty::jvm::source_map::{LineCopier, SourceMap};
 pub(super) use lambda_route::LambdaCallRoute;
 pub(super) use regenerated_objects::{RegeneratedObjectNames, RegenerationSite};
 
@@ -796,6 +796,10 @@ impl Emitter<'_> {
         let mut captures = Vec::new();
         let mut lambda_bindings = HashMap::default();
         let checkpoint = self.cw.checkpoint();
+        if matches!(placement, LambdaPlacement::Invokes) {
+            self.cw
+                .start_inline_lambda_source_map(self.claimable_lines());
+        }
         for (index, &argument) in args.iter().enumerate() {
             if !self.is_inlined_literal(
                 call_expression,
@@ -1171,7 +1175,7 @@ impl Emitter<'_> {
             claimable,
             visited: HashMap::default(),
             lambda_lines: &lambda_lines,
-            lambda_visited: HashMap::default(),
+            lambda_line_copier: LineCopier::default(),
             default_lambda_visited: HashMap::default(),
         };
         let mut objects =
@@ -1721,7 +1725,7 @@ impl Emitter<'_> {
         // the lambda pushes, as `stack_shapes` follows it.
         let mut brackets: Vec<bool> = Vec::new();
         // A marked return is being written: the protected regions reopen after it.
-        let mut returning = false;
+        let mut returning = None;
         // A marked return that leaves a loop was written as the jump to it: the return goes.
         let mut jumped = false;
         let under = |brackets: &[bool]| {
@@ -1779,8 +1783,7 @@ impl Emitter<'_> {
                             jumped = true;
                         }
                         None => {
-                            self.emit_finalizers_before_return(code);
-                            returning = true;
+                            returning = Some(self.emit_finalizers_before_return(code));
                         }
                     }
                     self.frame.rewind_to(mark);
@@ -1825,7 +1828,8 @@ impl Emitter<'_> {
                         continue;
                     }
                     self.write_inlined_instruction(insn, &labels, code);
-                    if std::mem::take(&mut returning) {
+                    if let Some(transfer) = returning.take() {
+                        transfer.finish(code);
                         self.reopen_finally_segments(code);
                     }
                 }
@@ -1969,8 +1973,8 @@ struct CallLines<'e, 'a, 'b, 'l> {
     visited: HashMap<u16, u16>,
     /// Source map produced while compiling the call's literal lambdas into scratch methods.
     lambda_lines: &'l SourceMap,
-    /// One `SourceMapCopier` for those lambda lines: each old output line is imported once.
-    lambda_visited: HashMap<u16, u16>,
+    /// Each scratch output line is copied once, in the order the inline lambda visits it.
+    lambda_line_copier: LineCopier,
     /// One `SourceMapCopier` per default lambda class, over that class's own lines.
     default_lambda_visited: HashMap<(String, u16), u16>,
 }
@@ -2001,17 +2005,9 @@ impl inliner::SourceLines for CallLines<'_, '_, '_, '_> {
     }
 
     fn lambda(&mut self, line: u16) -> Option<u16> {
-        if let Some(&mapped) = self.lambda_visited.get(&line) {
-            return Some(mapped);
-        }
-        let (name, path, source, call_site) = self.lambda_lines.resolve(line)?;
-        let mapped = self
-            .emitter
-            .cw
-            .source_map_for_inlining(self.claimable)?
-            .map_copied_line(name, path, source, call_site)?;
-        self.lambda_visited.insert(line, mapped);
-        Some(mapped)
+        let map = self.emitter.cw.source_map_for_inlining(self.claimable)?;
+        let mapped = self.lambda_line_copier.map(map, self.lambda_lines, line)?;
+        u16::try_from(mapped).ok()
     }
 
     fn default_lambda(&mut self, class: &str, invoke_desc: &str, line: u16) -> Option<u16> {

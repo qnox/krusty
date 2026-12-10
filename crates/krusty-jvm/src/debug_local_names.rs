@@ -134,6 +134,15 @@ fn marker_name(ir: &IrFile, declaration: ExprId) -> Option<String> {
     let callee = ir.value_names.get(&declaration)?;
     match ir.debug_local_provenance(declaration)? {
         IrDebugLocalProvenance::FunctionFrameMarker => Some(format!("$i$f${callee}")),
+        IrDebugLocalProvenance::AccessorFrameMarker { accessor } => {
+            // A written `@JvmName` is the accessor's whole JVM name; otherwise the frame keeps
+            // the source spelling recorded at expansion.
+            let written =
+                crate::module_calls::applied_jvm_name(ir.function_annotations.get(&accessor))
+                    .ok()
+                    .flatten();
+            Some(format!("$i$f${}", written.unwrap_or(callee)))
+        }
         IrDebugLocalProvenance::LambdaFrameMarker {
             implementation,
             depth,
@@ -275,6 +284,7 @@ pub(super) fn render(
         Some(
             IrDebugLocalProvenance::DeadDefaultBranch
             | IrDebugLocalProvenance::FunctionFrameMarker
+            | IrDebugLocalProvenance::AccessorFrameMarker { .. }
             | IrDebugLocalProvenance::LambdaFrameMarker { .. },
         ) => None,
         None => source.map(str::to_owned),

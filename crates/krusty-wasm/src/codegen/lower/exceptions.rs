@@ -592,27 +592,6 @@ impl Body<'_> {
         Ok(())
     }
 
-    /// The struct a caught exception class's instances are: the runtime's own class for a
-    /// declaration the runtime lays out, otherwise the class this file or an earlier unit laid out.
-    fn exception_structure(&mut self, identity: TypeName) -> Result<u32, Unsupported> {
-        if self
-            .classifiers
-            .classifier(identity)
-            .is_some_and(|fact| fact.runtime_exception.is_some())
-        {
-            return self
-                .runtime
-                .exception_class(self.module, self.classifiers, identity);
-        }
-        self.class_structure(Ty::obj_name(identity))?
-            .ok_or_else(|| {
-                format!(
-                    "a catch of `{}`, which no unit lays out",
-                    describe(Ty::obj_name(identity))
-                )
-            })
-    }
-
     /// The failure of an exhaustive `when` no branch of which matched: a thrown
     /// `NoWhenBranchMatchedException`, or a trap when no library declares it.
     pub(super) fn no_when_branch_matched(&mut self) -> Result<(), Unsupported> {
@@ -711,17 +690,10 @@ impl Body<'_> {
         if catches.is_empty() {
             return Err("a `try` without a catch".into());
         }
-        let mut handlers = Vec::with_capacity(catches.len());
         for catch in catches {
-            let identity = catch
-                .ty
-                .obj_internal()
-                .filter(|_| !catch.ty.is_nullable())
-                .ok_or_else(|| format!("a catch of `{}`", describe(catch.ty)))?;
-            // The frozen declaration and its complete authenticated superclass chain own the
-            // physical subtype. Source spelling and handler position never infer its identity.
-            let structure = self.exception_structure(identity)?;
-            handlers.push((catch, structure));
+            if catch.ty.obj_internal().is_none() || catch.ty.is_nullable() {
+                return Err(format!("a catch of `{}`", describe(catch.ty)));
+            }
         }
         let result_block = carrier(result)?.map_or(BlockType::Empty, BlockType::Value);
         self.code.block(result_block);
@@ -743,11 +715,12 @@ impl Body<'_> {
         self.close();
         let caught = self.local(REFERENCE);
         self.code.local_set(caught);
-        for (catch, structure) in handlers {
-            self.code
-                .local_get(caught)
-                .ref_test(false, HeapType::Concrete(structure))
-                .if_(BlockType::Empty);
+        for catch in catches {
+            // The same instance test `is` makes: a catch is a type test of the thrown value, so a
+            // library class no unit lays out is tested as `is` tests it.
+            self.code.local_get(caught);
+            self.reference_type_test(catch.ty, false)?;
+            self.code.if_(BlockType::Empty);
             self.open();
             let previous = self.values.insert(catch.var, (caught, catch.ty));
             let answer = self.value(catch.body, result);
