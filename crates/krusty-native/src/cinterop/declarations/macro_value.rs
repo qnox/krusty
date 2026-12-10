@@ -465,6 +465,19 @@ impl<'t> Parser<'t> {
                 if let Some(builtin) = float_builtin(&token.text) {
                     return self.float_builtin_call(builtin);
                 }
+                if is_function_name_variable(&token.text) {
+                    // The predefined `char` array holding the enclosing function's name. A
+                    // macro is read outside any function, so Kotlin/Native binds it as a
+                    // property of the array's pointer type, whatever the name's length.
+                    let char_type = self.int_type(IntRank::Char, Signedness::Plain);
+                    return Some(Operand {
+                        ty: self.declarations.intern(Type::Array {
+                            element: char_type,
+                            length: Some(1),
+                        }),
+                        number: None,
+                    });
+                }
                 match self.ordinary.get(&token.text).copied()? {
                     Ordinary::Constant(value) => Some(Operand {
                         ty: self.int_type(IntRank::Int, Signedness::Signed),
@@ -552,6 +565,11 @@ fn float_builtin(name: &str) -> Option<FloatBuiltin> {
         _ => return None,
     };
     Some(FloatBuiltin { kind, takes_tag })
+}
+
+/// The identifiers a C compiler predefines as the current function's name.
+fn is_function_name_variable(name: &str) -> bool {
+    matches!(name, "__func__" | "__FUNCTION__" | "__PRETTY_FUNCTION__")
 }
 
 fn int_type_of(rank: IntRank, signed: bool) -> IntType {
