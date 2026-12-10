@@ -1,3 +1,4 @@
+// FIX_KOTLINC_DEFECTS: NativeFusedFunInterfaceReferenceDiffersFromWrappedValue
 fun interface Named {
     fun name(): String
 }
@@ -9,6 +10,12 @@ fun interface Adder {
 class C(val v: String) {
     fun m(): String = v
 }
+
+fun interface Num {
+    fun num(): Int
+}
+
+fun num(f: Num): Num = f
 
 object O {
     fun m(): String = "o"
@@ -33,5 +40,12 @@ fun box(): String {
     val o1 = named(O::m)
     if (o1.name() != "o") return "FAIL object receiver ${o1.name()}"
     if (o1 != named(O::m)) return "FAIL same object receiver compares unequal"
+    val u = 7u
+    val fused = num(u::hashCode)
+    if (fused.num() != 7) return "FAIL unsigned receiver ${fused.num()}"
+    val stored = u::hashCode
+    val converted: Num = num(stored)
+    if (fused != converted) return "FAIL fused unsigned receiver differs from a stored reference"
+    if (fused.hashCode() != converted.hashCode()) return "FAIL fused unsigned receiver hashes differ"
     return "OK"
 }
