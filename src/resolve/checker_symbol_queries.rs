@@ -6,6 +6,14 @@ use super::*;
 /// a receiver inventory keeps only the callables its scope may see, so that scope is the key.
 pub(super) type StableReceiverCallableKey = (Ty, String, Vec<TypeName>, bool);
 
+/// The memoized records a checker's stable source views publish. A module-only view answers
+/// differently from the module-over-classpath federation, so each keeps a cache of its own.
+#[derive(Default)]
+pub(super) struct StableSymbolCaches {
+    pub(super) federated: SymbolQueryCache,
+    pub(super) module: SymbolQueryCache,
+}
+
 impl Checker<'_> {
     pub(super) fn resolver(&self) -> crate::symbol_resolver::SymbolResolver<'_> {
         self.with_stable_symbol_records(
@@ -70,7 +78,7 @@ impl Checker<'_> {
         resolver: crate::symbol_resolver::SymbolResolver<'s>,
     ) -> crate::symbol_resolver::SymbolResolver<'s> {
         if self.resolved_index.is_some() {
-            resolver.with_symbol_query_cache(&self.stable_federated_symbol_cache)
+            resolver.with_symbol_query_cache(&self.stable_symbol_caches.federated)
         } else {
             resolver
         }
@@ -83,7 +91,7 @@ impl Checker<'_> {
                 &self.module as &dyn SymbolSource,
                 self.libraries as &dyn SymbolSource,
             ],
-            &self.stable_federated_symbol_cache,
+            &self.stable_symbol_caches.federated,
         )
         .with_precise_flexible_lower(
             self.file
@@ -104,7 +112,7 @@ impl Checker<'_> {
         if self.resolved_index.is_some() {
             let source = CachedCompositeSource::new(
                 vec![&self.module as &dyn SymbolSource],
-                &self.stable_module_symbol_cache,
+                &self.stable_symbol_caches.module,
             );
             crate::symbol_resolver::members_in_hierarchy(&source, receiver, name)
         } else {
