@@ -47,7 +47,7 @@ pub(super) fn bind(
         }
         let erasure = match bodies.public_type_parameters(module, owner) {
             Some((owner_arena, parameters)) => {
-                serialized_erasure(owner, *index, owner_arena, parameters)?
+                serialized_erasure(owner, *index, owner_arena, parameters)
             }
             None => function_class_erasure(owner, *index),
         };
@@ -71,22 +71,22 @@ fn serialized_erasure(
     index: u32,
     owner_arena: &KlibIrArena,
     parameters: &[KlibIrTypeParameter],
-) -> Result<Option<Ty>, KlibBodyDeclineReason> {
+) -> Option<Ty> {
     let Some(ordinal) = usize::try_from(index)
         .ok()
         .filter(|&ordinal| ordinal < parameters.len())
     else {
-        return Ok(None);
+        return None;
     };
     // The bounds are read with every formal of the owner in scope, so an F-bound such as
     // `Enum`'s `E : Enum<E>` reads and erases to `Enum<*>`.
     let mut scope = KlibTypeParameters::default();
     let mut formals = Vec::with_capacity(parameters.len());
     for (position, parameter) in (0u32..).zip(parameters) {
+        // A declaration that serializes a type parameter under another identity cannot be read
+        // as `owner`'s: the parameter stays unbound, so its first use still declines.
         if parameter.base.symbol != type_parameter(owner, position) {
-            return Err(KlibBodyDeclineReason::SignatureMismatch(
-                "a type parameter is serialized under another identity".to_owned(),
-            ));
+            return None;
         }
         let name = *FOREIGN_FORMALS
             .get_or_init(|| Mutex::new(HashMap::default()))
@@ -111,11 +111,9 @@ fn serialized_erasure(
         })
         .collect::<Result<Vec<_>, _>>()
     else {
-        return Ok(None);
+        return None;
     };
-    Ok(Some(
-        crate::types::formal_erasures(&formals, &bounds)[ordinal],
-    ))
+    Some(crate::types::formal_erasures(&formals, &bounds)[ordinal])
 }
 
 /// The erasure of the type parameter `index` of `owner` when it is a function class, which the
