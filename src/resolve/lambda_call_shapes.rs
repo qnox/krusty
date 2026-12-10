@@ -1563,6 +1563,7 @@ impl Checker<'_> {
             signature.ret,
         );
         let symbolic = crate::symbol_resolver::infer_generic_symbolic_return_constraints(
+            &self.fed_source(),
             signature.ret,
             expected,
             &signature.formals,

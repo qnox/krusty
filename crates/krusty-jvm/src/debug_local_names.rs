@@ -62,6 +62,48 @@ pub(crate) fn realize_source_lambda_implementation_names(ir: &mut IrFile) {
     }
 }
 
+/// Spell the frame marker of each inline version wrapper's expansion after the JVM name of the
+/// function the wrapper expands, as kotlinc's inliner names a frame after the method it inlines:
+/// `@JvmName` and a value class mangle apply to it, while the common expansion carries the
+/// function's source name.
+pub(crate) fn realize_version_wrapper_frame_names(ir: &mut IrFile) {
+    let mut renames = Vec::new();
+    for function in 0..ir.functions.len() as FunId {
+        let facts = ir.facts(function);
+        let Some(source) = facts.source_name.as_deref() else {
+            continue;
+        };
+        let physical = ir.name_before_part_suffix(function);
+        if physical == source {
+            continue;
+        }
+        let mut pending = facts
+            .version_wrappers
+            .iter()
+            .map(|wrapper| wrapper.body)
+            .collect::<Vec<_>>();
+        let mut seen = std::collections::HashSet::new();
+        while let Some(expression) = pending.pop() {
+            if !seen.insert(expression) {
+                continue;
+            }
+            if matches!(ir.expr(expression), krusty::ir::IrExpr::InlineFrameMarker)
+                && matches!(
+                    ir.debug_local_provenance(expression),
+                    Some(IrDebugLocalProvenance::FunctionFrameMarker)
+                )
+                && ir.value_names.get(&expression).map(String::as_str) == Some(source)
+            {
+                renames.push((expression, physical.to_owned()));
+            }
+            krusty::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
+        }
+    }
+    for (marker, name) in renames {
+        ir.value_names.insert(marker, name);
+    }
+}
+
 /// A lambda already moved onto a concrete class owns an exact target method name (`invoke` or
 /// `invokeSuspend`). Only emitter-planned lambdas still need a generated implementation spelling.
 fn realized_lambda_class_method(
@@ -226,6 +268,10 @@ pub(super) fn render(
                 IrInlineLocalRole::DefaultBodyExtensionReceiver => {
                     format!("$this${}", escaped(&format!("{source}$default")))
                 }
+                // A member's `$default` stub is static: it takes the dispatch receiver as `$this`
+                // and the receiver it extends as `$receiver`.
+                IrInlineLocalRole::DefaultBodyDispatchReceiver => "$this".to_string(),
+                IrInlineLocalRole::DefaultBodyMemberExtensionReceiver => "$receiver".to_string(),
             };
             for _ in 0..depth {
                 rendered.push_str("$iv");

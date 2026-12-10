@@ -39,6 +39,10 @@ pub(super) struct CompiledInlineCalls {
     target_representation: Option<std::rc::Rc<dyn Fn(crate::types::TypeName) -> bool>>,
     /// Each call kept for the backend → the function whose compiled body it inlines.
     calls: HashMap<ExprId, FunId>,
+    /// Each region expanded in IR from a same-module function's template → that function's module
+    /// declaration. A cross-file callee's `FunId` is the caller file's imported copy, so only the
+    /// module-wide callable names the template the same way in every file.
+    expansions: HashMap<ExprId, crate::fir::CallableId>,
 }
 
 impl IrFile {
@@ -160,6 +164,19 @@ impl IrFile {
         }
     }
 
+    /// Record that `region` is the template of the module callable `template` expanded in IR at a
+    /// call.
+    pub fn record_inline_expansion(&mut self, region: ExprId, template: crate::fir::CallableId) {
+        self.compiled_inline_calls
+            .expansions
+            .insert(region, template);
+    }
+
+    /// The module callable whose template `region` was expanded from, if it is an expansion.
+    pub fn inline_expansion_template(&self, region: ExprId) -> Option<crate::fir::CallableId> {
+        self.compiled_inline_calls.expansions.get(&region).copied()
+    }
+
     /// Every call of this file inlined from a compiled body, with the function it inlines.
     pub fn compiled_inline_calls(&self) -> impl Iterator<Item = (ExprId, FunId)> + '_ {
         self.compiled_inline_calls
@@ -184,8 +201,10 @@ impl InheritedFacts for CompiledInlineCalls {
             lowering: _,
             target_representation: _,
             calls,
+            expansions,
         } = self;
         calls.inherit(source, target);
+        expansions.inherit(source, target);
     }
 
     fn relocate(&mut self, source: ExprId, target: ExprId) {
@@ -193,11 +212,14 @@ impl InheritedFacts for CompiledInlineCalls {
             lowering: _,
             target_representation: _,
             calls,
+            expansions,
         } = self;
         calls.relocate(source, target);
+        expansions.relocate(source, target);
     }
 
     fn truncate_from(&mut self, first: ExprId) {
         self.calls.truncate_from(first);
+        self.expansions.truncate_from(first);
     }
 }

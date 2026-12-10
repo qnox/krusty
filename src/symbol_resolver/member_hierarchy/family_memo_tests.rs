@@ -88,3 +88,24 @@ fn a_jvm_provider_reads_each_member_family_once_until_its_settings_change() {
     let after = members_in_hierarchy_shared(&provider, receiver, "iterator");
     assert!(!std::sync::Arc::ptr_eq(&first, &after));
 }
+
+#[test]
+fn a_module_only_view_keeps_families_apart_from_the_federated_view() {
+    let module = box_source();
+    let library = box_source();
+    let federated_cache = crate::symbol_source::SymbolQueryCache::default();
+    let module_cache = crate::symbol_source::SymbolQueryCache::default();
+    let federated =
+        crate::symbol_source::CachedCompositeSource::new(vec![&module, &library], &federated_cache);
+    let module_only =
+        crate::symbol_source::CachedCompositeSource::new(vec![&module], &module_cache);
+    let receiver = Ty::obj("demo/Box");
+
+    let both = members_in_hierarchy_shared(&federated, receiver, "maybe");
+    let alone = members_in_hierarchy_shared(&module_only, receiver, "maybe");
+    let alone_again = members_in_hierarchy_shared(&module_only, receiver, "maybe");
+
+    assert_eq!(alone.functions().len(), 1);
+    assert!(!std::sync::Arc::ptr_eq(&both, &alone));
+    assert!(std::sync::Arc::ptr_eq(&alone, &alone_again));
+}
