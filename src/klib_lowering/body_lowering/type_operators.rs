@@ -208,7 +208,10 @@ impl BodyLowering<'_> {
                 IrTypeOp::ImplicitCoercion
             }
         } else if actual.is_reference() && self.narrows(actual, target) {
-            if target.is_reference() && !target.is_nullable() {
+            // A type parameter is no classifier to check: an inline expansion keeps the
+            // declaration's parameter here while the call's substitution types the result, which a
+            // coercion reads the value at and a checked cast to the parameter would leave erased.
+            if target.is_reference() && !target.is_nullable() && !target.is_ty_param() {
                 IrTypeOp::Cast
             } else {
                 IrTypeOp::ImplicitCoercion
@@ -265,11 +268,11 @@ impl BodyLowering<'_> {
     /// arguments. A value of a type parameter narrows to any type: its argument can be any
     /// subtype of its bounds. So does a value of a function type, an interface any class can
     /// implement besides its own supertypes (`this is BaseContinuationImpl` on a
-    /// `suspend () -> T`). A value of an anonymous or local class this body lowered narrows as a
-    /// value of one of its supertypes does: a prepared copy types the object an inlined call
-    /// expanded with the erasure of the inline function's type parameters
-    /// (`Sequence<Any?>` for `Sequence { }`), which the call's result then casts back to its
-    /// declared type (`Sequence<T>`).
+    /// `suspend () -> T`), and a value of a class type cast to an interface. A value of an
+    /// anonymous or local class this body lowered narrows as a value of one of its supertypes
+    /// does: a prepared copy types the object an inlined call expanded with the erasure of the
+    /// inline function's type parameters (`Sequence<Any?>` for `Sequence { }`), which the
+    /// call's result then casts back to its declared type (`Sequence<T>`).
     fn narrows(&self, actual: Ty, target: Ty) -> bool {
         if matches!(
             actual.non_null().kind(),
@@ -283,6 +286,12 @@ impl BodyLowering<'_> {
         };
         let parameters = self.header.type_parameters();
         self.linker.is_subtype(parameters, target, actual)
+            // Any class can implement an interface besides its own supertypes, so a value of a
+            // class type narrows to every interface: `this is CachedNames` on a
+            // `SerialDescriptor` smart casts it to the unrelated interface.
+            || (classifier(actual).is_some()
+                && classifier(target)
+                    .is_some_and(|name| self.linker.is_interface(name).unwrap_or(false)))
             || classifier(actual).is_some_and(|name| {
                 classifier(target) == Some(name)
                     || self

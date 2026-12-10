@@ -2692,6 +2692,13 @@ impl IrFile {
             .has(crate::kotlin_version::Quirk::CharCodeOfConstantIsFolded)
     }
 
+    /// Whether the IR constant folder folds a numeric `inc`, `dec` or conversion step of a constant
+    /// ([`crate::kotlin_version::Quirk::NumericStepCallsAreFolded`]).
+    pub(crate) fn folds_numeric_steps(&self) -> bool {
+        self.reference
+            .has(crate::kotlin_version::Quirk::NumericStepCallsAreFolded)
+    }
+
     /// Whether unbound callable references can move into parameter order with stable operands.
     pub(crate) fn moves_unbound_callable_references_when_reordering(&self) -> bool {
         self.reference

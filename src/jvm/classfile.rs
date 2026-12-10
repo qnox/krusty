@@ -1308,10 +1308,11 @@ impl ClassWriter {
         // Every method's tables are final now: the coroutine transformer runs over the suspend
         // functions it was asked for, the operand stack is saved around the other methods' inline
         // calls, then kotlinc's bytecode rewrites run over the rest.
+        let written = self.written_method_lines();
         let coroutines = self.transform_coroutines();
         let failures = self.fix_inline_call_stacks();
         let bytes = if failures.is_empty() {
-            self.write()
+            self.write(&written)
         } else {
             Vec::new()
         };
@@ -1322,10 +1323,9 @@ impl ClassWriter {
         }
     }
 
-    fn write(mut self) -> Vec<u8> {
-        let written = self.written_method_lines();
+    fn write(mut self, written: &[Option<Vec<u16>>]) -> Vec<u8> {
         let relaid = self.rewrite_methods();
-        self.copy_method_source_maps(&written);
+        self.copy_method_source_maps(written);
         // Every body is final now: write the frames it implies.
         self.compute_stack_maps();
         // A class without `@Metadata` realizes its deferred fields first: fields precede attributes.

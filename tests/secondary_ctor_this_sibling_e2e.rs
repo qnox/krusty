@@ -848,6 +848,21 @@ fn an_ambiguous_nothing_delegation_reports_the_applicable_constructors_in_order(
 }
 
 #[test]
+fn an_ambiguous_delegation_lists_every_applicable_constructor_including_dominated_ones() {
+    // kotlinc lists `(Any, Any)` beside the two incomparable maxima it is dominated by.
+    let source = r#"interface A
+interface B
+class V : A, B
+class Tied(a: A, b: Any) {
+    constructor(a: Any, b: B) : this(a as A, b as Any)
+    constructor(a: Any, b: Any) : this(a as A, b as Any)
+    constructor(v: V) : this(v, v)
+}
+"#;
+    constructor_delegation_matches_kotlinc("Dominated.kt", source);
+}
+
+#[test]
 fn an_arity_failure_beside_one_type_mismatch_reports_the_mismatch() {
     constructor_delegation_matches_kotlinc("Arity.kt", ARITY_BESIDE_TYPE_MISMATCH);
 }

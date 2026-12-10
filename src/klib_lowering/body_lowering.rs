@@ -27,6 +27,7 @@ mod constructions;
 mod elvis_blocks;
 mod enum_members;
 mod instance_storage;
+pub(super) use instance_storage::EnclosingStorage;
 mod local_functions;
 mod loops;
 mod object_literals;
@@ -788,6 +789,16 @@ impl<'a> BodyLowering<'a> {
             self.header.value_receiver(),
             value,
         ));
+        self
+    }
+
+    /// This member body as one of an inner class, whose property references may designate the
+    /// fields of the class holding its instance, `enclosing`.
+    pub(super) fn designating_within(mut self, enclosing: Option<EnclosingStorage<'a>>) -> Self {
+        self.instance_storage = self
+            .instance_storage
+            .take()
+            .map(|frame| frame.within(enclosing));
         self
     }
 

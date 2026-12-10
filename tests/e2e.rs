@@ -60,7 +60,8 @@ mod common {
         kotlin_native_multimodule_outcome_with, FragmentCompilation, NativeModulesOutcome,
     };
     pub use super::native_klib_consumer_support::{
-        klib_tool_output, kotlinc_native_friend_program_against, kotlinc_native_library,
+        klib_tool_output, kotlin_native_cinterop, kotlinc_native_friend_program_against,
+        kotlinc_native_library,
         kotlinc_native_program_against,
     };
     pub use super::reference_box_support::*;

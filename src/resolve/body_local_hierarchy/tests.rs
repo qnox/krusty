@@ -10,9 +10,9 @@ struct SelectedOwner {
 }
 
 impl SymbolSource for SelectedOwner {
-    fn symbols(&self, namespace: SymbolNamespace, name: &str) -> std::rc::Rc<ResolvedSymbols> {
+    fn symbols(&self, namespace: SymbolNamespace, name: &str) -> std::sync::Arc<ResolvedSymbols> {
         let selected = namespace.existing_classifier(name) == Some(self.owner);
-        std::rc::Rc::new(ResolvedSymbols {
+        std::sync::Arc::new(ResolvedSymbols {
             classifier_name: selected.then_some(self.owner),
             classifier: selected.then(|| self.class.clone()),
             ..Default::default()

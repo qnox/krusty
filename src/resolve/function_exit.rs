@@ -124,6 +124,11 @@ impl Checker<'_> {
                 self.expr_diverges(*callee)
                     || args.iter().any(|argument| self.expr_diverges(*argument))
             }
+            // A member is read on its receiver, so a receiver that never completes means the
+            // member never runs (`x!!.trim()` with a `Nothing` assertion).
+            Expr::Member { receiver, .. } => self.expr_diverges(*receiver),
+            // `operand!!` of a value known to be null is a `Nothing` assertion that always throws.
+            Expr::NotNull { .. } => self.expr_types.get(e.0 as usize).copied() == Some(Ty::Nothing),
             _ => false,
         }
     }

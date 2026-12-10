@@ -910,3 +910,28 @@ fn java_parameters_names_a_bound_callable_reference_receiver() {
         &["Repo$reference$1"],
     );
 }
+
+#[test]
+fn java_parameters_names_compiler_default_setters() {
+    assert_byte_parity(
+        "DefaultSetterParameters",
+        r#"package demo
+
+var top: String = ""
+
+class Defaults(var text: String) {
+    internal var running = false
+    var count = 0
+}
+
+object Shared {
+    var count = 0
+}
+"#,
+        &[
+            "demo/DefaultSetterParametersKt",
+            "demo/Defaults",
+            "demo/Shared",
+        ],
+    );
+}

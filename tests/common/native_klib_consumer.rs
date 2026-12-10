@@ -175,6 +175,87 @@ pub fn kotlinc_native_library(sources: &[&Path], options: &[&str], out: &Path) -
     out.to_path_buf()
 }
 
+/// Kotlin/Native's own unpacked interop KLIB of the `.def` file `def`, made by the distribution's
+/// `cinterop` with the options `options` (`-compiler-option -I…` and the like) and written to the
+/// directory `out`. The recording keys on the `.def` file's text, the text of every file in
+/// `include` (the directory the options point the header search at), the options with `include`
+/// spelled `@include`, and `out`'s name. Panics with cinterop's diagnostics when it rejects them.
+pub fn kotlin_native_cinterop(def: &Path, include: &Path, options: &[&str], out: &Path) -> PathBuf {
+    let root = provisioned_root();
+    let output_name = out
+        .file_name()
+        .expect("an interop KLIB output directory has a name")
+        .to_string_lossy()
+        .into_owned();
+    let read = |path: &Path| {
+        std::fs::read_to_string(path)
+            .unwrap_or_else(|error| panic!("read {}: {error}", path.display()))
+    };
+    let mut keyed = vec![(
+        def.file_name()
+            .expect("a .def file has a name")
+            .to_string_lossy()
+            .into_owned(),
+        read(def),
+    )];
+    let mut headers = BTreeMap::new();
+    collect_files(include, include, &mut headers);
+    keyed.extend(headers.iter().map(|(name, bytes)| {
+        (
+            format!("include/{name}"),
+            String::from_utf8_lossy(bytes).into_owned(),
+        )
+    }));
+    let keyed_sources = keyed
+        .iter()
+        .map(|(name, text)| (name.as_str(), text.as_str()))
+        .collect::<Vec<_>>();
+    let include_text = include.to_str().expect("a UTF-8 include directory");
+    let mut key_args = options
+        .iter()
+        .map(|option| option.replace(include_text, "@include"))
+        .collect::<Vec<_>>();
+    key_args.extend(["-nopack".to_owned(), "-o".to_owned(), output_name.clone()]);
+    let library_files = recorded(
+        CompilationTarget::Native,
+        "klib-consumer-cinterop",
+        &keyed_sources,
+        &key_args,
+        |work| {
+            let library = work.join(&output_name);
+            let output = Command::new(root.join("bin/cinterop"))
+                .arg("-def")
+                .arg(def)
+                .args(options)
+                .arg("-nopack")
+                .arg("-o")
+                .arg(&library)
+                .output()
+                .expect("launch the pinned cinterop");
+            assert!(
+                output.status.success(),
+                "cinterop rejected {} ({}):\n{}",
+                def.display(),
+                output.status,
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let mut files = BTreeMap::new();
+            collect_files(&library, &library, &mut files);
+            assert!(!files.is_empty(), "cinterop wrote no library entries");
+            Some(files)
+        },
+    )
+    .expect("the provisioned cinterop produced an outcome");
+    let _ = std::fs::remove_dir_all(out);
+    for (name, bytes) in &library_files {
+        let path = out.join(name);
+        std::fs::create_dir_all(path.parent().expect("a KLIB entry has a parent"))
+            .expect("create a replayed KLIB directory");
+        std::fs::write(path, bytes).expect("write a replayed KLIB entry");
+    }
+    out.to_path_buf()
+}
+
 /// What the distribution's `klib <command> <library>` prints, such as `dump-ir`. Panics with its
 /// diagnostics when it rejects the library.
 pub fn klib_tool_output(command: &str, library: &Path) -> String {

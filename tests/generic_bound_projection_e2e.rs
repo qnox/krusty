@@ -49,3 +49,17 @@ fun bad(n: Int) = id(n)\n";
         &["argument type mismatch: actual type is 'Int', but 'MutableCollection<in Any>' was expected."],
     );
 }
+
+#[test]
+fn jvm_signatures_keep_chained_type_parameter_bounds() {
+    common::assert_classes_identical_to_kotlinc_jdk(
+        "ChainedBounds",
+        r#"
+class ScalarOwner<T : UInt, U : T>(val value: U)
+class ReferenceOwner<T : Number, U : T>(val value: U)
+fun <T : UInt, U : T> scalar(x: U): U = x
+fun <T : Number, U : T> reference(x: U): U = x
+"#,
+        &["ChainedBoundsKt", "ReferenceOwner", "ScalarOwner"],
+    );
+}

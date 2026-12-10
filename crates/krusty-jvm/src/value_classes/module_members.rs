@@ -6,11 +6,11 @@
 //! already knows (`IrFile::value_class_underlying_name`), so both sides agree on kotlinc's hashed
 //! name and carrier descriptor.
 
-use super::member_names::vc_mangle;
+use super::member_names::{module_call_jvm_name, vc_mangle, ModuleCallOwner, ModuleCallSignature};
 use super::{erase, Under};
 use crate::bridge_adaptations::ValueClassAdapter;
 use krusty::fir::ResolvedInheritedDefault;
-use krusty::ir::IrFile;
+use krusty::ir::{IrFile, IrModuleCallable};
 use krusty::types::{Ty, TypeName};
 
 /// kotlinc's JVM name for the member: `base`, with the value-class hash when its declared
@@ -23,6 +23,33 @@ pub(crate) fn module_member_jvm_name(
     is_suspend: bool,
 ) -> String {
     vc_mangle(base, params, ret, ir, false, is_suspend)
+}
+
+/// The JVM name a sibling call uses to enter the selected member's default bridge.
+pub(crate) fn module_member_default_stub_name(
+    ir: &IrFile,
+    callable: &IrModuleCallable,
+    base: &str,
+) -> String {
+    module_call_jvm_name(
+        ModuleCallSignature {
+            name: base,
+            parameters: &callable.parameters,
+            type_parameters: &callable.type_parameters,
+            result: &callable.result,
+            suspend: callable.is_suspend(),
+        },
+        ModuleCallOwner {
+            value_class_member: callable
+                .owner
+                .is_some_and(|owner| ir.is_value_class_name(owner)),
+            file: false,
+            module_default_call: true,
+            semantic_default: true,
+        },
+        ir,
+    )
+    .0
 }
 
 /// The static a value class realizes an inherited member's box entry with, which kotlinc's
@@ -39,7 +66,7 @@ pub(crate) fn inherited_member_impl_name(declared: &str, entry: &str) -> String 
 
 /// The type a declared parameter or result occupies in the member's JVM descriptor: a value class
 /// is its carrier, as the declaring file's value-class pass lowers it; any other type is unchanged.
-fn module_member_carrier(ir: &IrFile, ty: Ty) -> Ty {
+pub(crate) fn module_member_carrier(ir: &IrFile, ty: Ty) -> Ty {
     let mut declarations = Under::default();
     let mut pending = Vec::new();
     krusty::ir::referenced_classifiers::collect_classifier_names(ty, &mut pending);
