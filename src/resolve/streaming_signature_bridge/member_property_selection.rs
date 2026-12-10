@@ -1,6 +1,7 @@
 //! Selection-time result and publication facts for a qualified member-property read.
 
 use super::ProductionSignatureSemantics;
+use crate::resolve::projection_capture::settled;
 use crate::resolve::selected_result_aliases::SelectionInputs;
 use crate::resolve::selected_result_publication::{
     CompactSelectedResultPublication, SelectedSignature,
@@ -91,12 +92,10 @@ impl ProductionSignatureSemantics<'_> {
                     )
                 });
                 let finish = |result: crate::fir::ResolvedTy, alias| {
-                    if let (Some(origin), Some(mut publication)) =
+                    if let (Some(origin), Some(publication)) =
                         (publication_origin, publication.clone())
                     {
-                        if captured_receiver != receiver {
-                            publication.remove_solver_local_captures();
-                        }
+                        let publication = settled(Some(&captures), publication);
                         self.record_final_selected_publication(
                             origin,
                             publication.with_result_alias(alias),
@@ -141,11 +140,8 @@ impl ProductionSignatureSemantics<'_> {
             ))
         });
         let finish = |result: crate::fir::ResolvedTy, alias| {
-            if let (Some(origin), Some(mut publication)) = (publication_origin, publication.clone())
-            {
-                if captured_receiver != receiver {
-                    publication.remove_solver_local_captures();
-                }
+            if let (Some(origin), Some(publication)) = (publication_origin, publication.clone()) {
+                let publication = settled(Some(&captures), publication);
                 self.record_final_selected_publication(
                     origin,
                     publication.with_result_alias(alias),

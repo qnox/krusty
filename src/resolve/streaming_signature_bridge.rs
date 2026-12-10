@@ -975,26 +975,10 @@ impl ProductionSignatureSemantics<'_> {
         arguments: &[crate::fir::ResolvedSigCallArgument<'_>],
         trailing_lambda: bool,
     ) -> Option<(Vec<crate::symbol_resolver::CallArgKind>, Vec<Ty>)> {
-        Self::mapped_call_arguments_with_kinds(candidates, arguments, trailing_lambda, None)
-    }
-
-    fn mapped_call_arguments_with_kinds(
-        candidates: &[crate::libraries::FunctionInfo],
-        arguments: &[crate::fir::ResolvedSigCallArgument<'_>],
-        trailing_lambda: bool,
-        captured_kinds: Option<&[crate::symbol_resolver::CallArgKind]>,
-    ) -> Option<(Vec<crate::symbol_resolver::CallArgKind>, Vec<Ty>)> {
-        let kind = |index: usize, argument| {
-            captured_kinds.map_or_else(
-                || Self::call_argument_kind(argument),
-                |kinds| kinds[index].clone(),
-            )
-        };
         let ordinary = || {
             let kinds = arguments
                 .iter()
-                .enumerate()
-                .map(|(index, argument)| kind(index, argument))
+                .map(Self::call_argument_kind)
                 .collect::<Vec<_>>();
             let types = arguments
                 .iter()
@@ -1031,21 +1015,19 @@ impl ProductionSignatureSemantics<'_> {
         };
         let reordered = mapping
             .iter()
-            .map(|source| {
-                source.and_then(|source| arguments.get(source).map(|argument| (source, argument)))
-            })
+            .map(|source| source.and_then(|source| arguments.get(source).copied()))
             .collect::<Vec<_>>();
         let kinds = reordered
             .iter()
             .map(|argument| match argument {
-                Some((source, argument)) => kind(*source, argument),
+                Some(argument) => Self::call_argument_kind(argument),
                 None => crate::symbol_resolver::CallArgKind::OmittedDefault,
             })
             .collect();
         let types = reordered
             .iter()
             .map(|argument| {
-                argument.map_or(Ty::Error, |(_, argument)| {
+                argument.map_or(Ty::Error, |argument| {
                     let ty = argument.ty.get();
                     if argument.spread {
                         ty.array_read_elem().unwrap_or(ty)

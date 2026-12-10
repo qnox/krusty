@@ -1,7 +1,7 @@
 //! Resolver-backed evaluation of compact signature expressions.
 
 use super::super::callable_reference_selection as reference_selection;
-use super::super::projection_capture::publish_captured_callable;
+use super::super::projection_capture as projected;
 use super::callable_references::AppliedSourceAlias;
 use super::classifier_associated::ClassifierCallee;
 use super::constructor_results::selected_sam_constructor_result;
@@ -1465,15 +1465,8 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
         }
         let scoped_classifier = self.bound_or_scoped_classifier(scope, spelling, classifier);
         let module = crate::module_symbols::ModuleSymbols::for_file(self.table, scope.source.raw());
-        let source = arguments
-            .iter()
-            .any(|argument| {
-                super::super::projection_capture::has_projected_arguments(argument.ty.get())
-            })
-            .then(|| self.source_over(&module));
-        let captures = source
-            .as_ref()
-            .map(|source| super::super::projection_capture::CallCaptures::new(source));
+        let source = projected::any_projected(arguments).then(|| self.source_over(&module));
+        let captures = projected::CallCaptures::over(source.as_ref());
         let selected = self.with_resolver(scope, |resolver| {
             let candidates = resolver.accessible_top_level_candidates(spelling);
             crate::trace_compiler!(
@@ -1495,18 +1488,15 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                 arguments,
                 trailing_lambda,
             ) {
-                let explicit_arguments = captures
-                    .as_ref()
-                    .map(|captures| captures.kinds(explicit.arguments.iter().cloned()));
                 let (selected, callable) = resolver
                     .select_top_level_function_candidates_with_expected(
                         spelling,
                         explicit.candidates,
-                        explicit_arguments.as_deref().unwrap_or(&explicit.arguments),
+                        &projected::captured_kinds(captures.as_ref(), explicit.arguments.clone()),
                         &resolved_type_arguments,
                         expected.map(crate::fir::ResolvedTy::get),
                     )?;
-                let callable = publish_captured_callable(captures.as_ref(), callable);
+                let callable = projected::publish_captured_callable(captures.as_ref(), callable);
                 return Some((
                     SelectedTopLevelCall::Callable {
                         parameter_by_argument: Self::selected_argument_parameters(
@@ -1536,25 +1526,20 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
             // Declarations that map the source arguments to different parameters (they name or
             // omit different ones: `mk(id = "", source = null)` and `mk(source = null)` for
             // `mk()`) are selected each under its own mapping, by the same selector.
-            let captured_kinds = captures
-                .as_ref()
-                .map(|captures| captures.kinds(arguments.iter().map(Self::call_argument_kind)));
-            let separately_mapped = Self::separately_mapped_candidates_with_kinds(
-                &candidates, arguments, trailing_lambda, captured_kinds.as_deref(),
-            );
+            let capture = |kinds| projected::captured_kinds(captures.as_ref(), kinds);
+            let separately_mapped =
+                Self::separately_mapped_candidates(&candidates, arguments, trailing_lambda)
+                    .map(|calls| projected::captured_candidate_calls(captures.as_ref(), calls));
             let mapped = if separately_mapped.is_some() {
                 None
             } else {
-                Self::mapped_call_arguments_with_kinds(
-                    &candidates, arguments, trailing_lambda, captured_kinds.as_deref(),
-                )
+                Self::mapped_call_arguments(&candidates, arguments, trailing_lambda)
+                    .map(|(kinds, types)| (capture(kinds), types))
             };
+            let source_kinds = capture(argument_kinds.clone());
             let (selected_arguments, selected_argument_types) = mapped
                 .clone()
-                .unwrap_or_else(|| (
-                    captured_kinds.as_ref().unwrap_or(&argument_kinds).clone(),
-                    argument_types.clone(),
-                ));
+                .unwrap_or_else(|| (source_kinds.clone(), argument_types.clone()));
             let (calls, separate_types): (Option<Vec<_>>, Option<Vec<_>>) =
                 match separately_mapped {
                     Some(separate) => {
@@ -1569,7 +1554,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                 match &calls {
                     Some(calls) => crate::symbol_resolver::FamilyArguments::PerCandidate {
                         calls,
-                        source: captured_kinds.as_deref().unwrap_or(&argument_kinds),
+                        source: &source_kinds,
                     },
                     None => crate::symbol_resolver::FamilyArguments::Shared(&selected_arguments),
                 },
@@ -1585,7 +1570,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
             );
             match selection {
                 crate::symbol_resolver::TopLevelSelection::Selected((selected, callable)) => {
-                    let callable = publish_captured_callable(captures.as_ref(), callable);
+                    let callable = projected::publish_captured_callable(captures.as_ref(), callable);
                     // The selected declaration's own mapped argument types under separate mappings.
                     let selected_types = separate_types
                         .and_then(|separate| {
@@ -1735,16 +1720,14 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                     &resolved_type_arguments,
                     expected.map(crate::fir::ResolvedTy::get),
                 );
-                let mut publication = CompactSelectedResultPublication::callable(
+                let publication = CompactSelectedResultPublication::callable(
                     &callable,
                     *selection,
                     parameter_by_argument.clone(),
                     whole_array_arguments(arguments),
                     resolved_type_arguments.as_slice().into(),
                 );
-                if captures.is_some() {
-                    publication.remove_solver_local_captures();
-                }
+                let publication = projected::settled(captures.as_ref(), publication);
                 let contract = callable.contract.clone().or_else(|| {
                     declaration.and_then(|declaration| {
                         self.source_contracts.borrow().get(&declaration).cloned()
@@ -3455,14 +3438,9 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
         let selected_constructor = std::cell::Cell::new(false);
         let selected_alias = std::cell::RefCell::new(None);
         let module = crate::module_symbols::ModuleSymbols::for_file(self.table, scope.source.raw());
-        let source = super::super::projection_capture::has_projected_arguments(receiver.get())
-            .then(|| self.source_over(&module));
-        let captures = source
-            .as_ref()
-            .map(|source| super::super::projection_capture::CallCaptures::new(source));
-        let captured_receiver = captures
-            .as_ref()
-            .map_or(receiver.get(), |captures| captures.operand(receiver.get()));
+        let source = projected::is_projected(receiver.get()).then(|| self.source_over(&module));
+        let captures = projected::CallCaptures::over(source.as_ref());
+        let captured_receiver = projected::captured_operand(captures.as_ref(), receiver.get());
         let selected = self.with_resolver(scope, |resolver| {
             let level = self
                 .receiver_member_level_with_context_status(scope, resolver, captured_receiver, spelling)
@@ -3525,14 +3503,8 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                 selected.kind,
                 selected.source_key,
             );
-            let result = captures
-                .as_ref()
-                .map_or(result, |captures| captures.published_result(result));
-            let parameters = if captured_receiver == receiver.get() {
-                parameters
-            } else {
-                parameters.into_iter().map(Ty::approximate_captures).collect()
-            };
+            let result = projected::published_result(captures.as_ref(), result);
+            let parameters = projected::published_parameters(captures.as_ref(), parameters);
             let postponed_bindings = projected.selected_bindings(&selected);
             let argument_types = mapped.selected_types(&selected);
             let parameter_by_argument = Self::selected_argument_parameters(
@@ -3545,7 +3517,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                 *selected_alias.borrow_mut() = selected.constructor_alias().cloned();
             }
             if selected.kind == crate::libraries::FnKind::Member || selected_constructor.get() {
-                let (member, mut publication) = CompactSelectedResultPublication::member_call(
+                let (member, publication) = CompactSelectedResultPublication::member_call(
                     &selected,
                     result,
                     parameters,
@@ -3553,9 +3525,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                     whole_array_arguments(arguments),
                     type_arguments.as_slice().into(),
                 );
-                if captured_receiver != receiver.get() {
-                    publication.remove_solver_local_captures();
-                }
+                let publication = projected::settled(captures.as_ref(), publication);
                 return Some((
                     result,
                     Some(member),
@@ -3566,7 +3536,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                     publication,
                 ));
             }
-            let mut publication = CompactSelectedResultPublication::extension(
+            let publication = CompactSelectedResultPublication::extension(
                 &selected,
                 result,
                 &parameters,
@@ -3574,9 +3544,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                 whole_array_arguments(arguments),
                 type_arguments.as_slice().into(),
             );
-            if captured_receiver != receiver.get() {
-                publication.remove_solver_local_captures();
-            }
+            let publication = projected::settled(captures.as_ref(), publication);
             Some((
                 result,
                 None,
