@@ -350,8 +350,12 @@ pub(super) fn emit_func_ref_class(
         cw.set_method_debug("<init>", descriptor, None, &locals);
     } else if runtime_bound_receiver {
         // `<init>(Object)V`: super(arity, receiver, owner.class, name, sig, flags).
+        let descriptor = "(Ljava/lang/Object;)V";
         cw.seed_utf8("<init>");
-        cw.seed_utf8("(Ljava/lang/Object;)V");
+        cw.seed_utf8(descriptor);
+        if env.java_parameters {
+            cw.seed_utf8(bound_receiver);
+        }
         let mut ctor = CodeBuilder::new(2);
         ctor.aload(0);
         ctor.push_int(physical_arity as i32, &mut cw);
@@ -375,11 +379,14 @@ pub(super) fn emit_func_ref_class(
         // The ctor's access mirrors the class's: a PUBLIC synthetic is constructed from other
         // packages by spliced code.
         if cross_package || inline_reachable {
-            finish_code::<0x0001>(&mut cw, "<init>", "(Ljava/lang/Object;)V", &mut ctor, 2);
+            finish_code::<0x0001>(&mut cw, "<init>", descriptor, &mut ctor, 2);
         } else {
-            finish_code::<0x0000>(&mut cw, "<init>", "(Ljava/lang/Object;)V", &mut ctor, 2);
+            finish_code::<0x0000>(&mut cw, "<init>", descriptor, &mut ctor, 2);
         }
-        cw.set_method_debug("<init>", "(Ljava/lang/Object;)V", None, &locals);
+        cw.set_method_debug("<init>", descriptor, None, &locals);
+        if env.java_parameters {
+            cw.set_method_parameters("<init>", descriptor, &[(Some(bound_receiver.into()), 0)]);
+        }
     } else if fr.fun_interface_constructor {
         // `<init>()V`: super(interface.class). `FunInterfaceConstructorReference` fixes the arity.
         cw.seed_utf8("<init>");

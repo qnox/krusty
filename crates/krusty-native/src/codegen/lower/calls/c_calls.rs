@@ -36,7 +36,7 @@ impl BodyLowering<'_, '_, '_> {
                 "a C function `{symbol}` called with omitted arguments"
             ));
         }
-        if params.len() != args.len() {
+        if function.is_variadic() || params.len() != args.len() {
             return Err(declined!("a call of the variadic C function `{symbol}`"));
         }
         match function.abi() {
@@ -45,18 +45,40 @@ impl BodyLowering<'_, '_, '_> {
                     return Err(declined!("a C function `{symbol}` called with a receiver"));
                 }
                 for ty in params.iter().chain([&ret]) {
-                    if matches!(self.carrier(*ty), Carrier::Ref) {
+                    if matches!(self.carrier(*ty), Carrier::Ref) && !is_pointer(*ty) {
                         return Err(declined!(
                             "a call of the C function `{symbol}` passing `{}`, which has no C representation here",
                             spelling(*ty)
                         ));
                     }
                 }
-                let arguments = self.arguments(args, params)?;
-                if self.terminated {
-                    return Ok(None);
+                if is_values_ref(ret) {
+                    return Err(declined!(
+                        "a call of the C function `{symbol}` returning `{}`, which has no C representation here",
+                        spelling(ret)
+                    ));
                 }
-                self.runtime_call(symbol, params, ret, &arguments)
+                let mut carried = Vec::with_capacity(params.len());
+                let mut arguments = Vec::with_capacity(args.len());
+                for (ty, argument) in params.iter().zip(args) {
+                    if is_values_ref(*ty) {
+                        let Some(address) = self.pointer_argument(symbol, *ty, *argument)? else {
+                            return Ok(None);
+                        };
+                        carried.push(Ty::Long);
+                        arguments.push(address);
+                    } else {
+                        carried.push(*ty);
+                        let Some(value) = self.coerce(*argument, *ty)? else {
+                            return Err("a `Unit` argument".into());
+                        };
+                        if self.terminated {
+                            return Ok(None);
+                        }
+                        arguments.push(value);
+                    }
+                }
+                self.runtime_call(symbol, &carried, ret, &arguments)
             }
             krusty::libraries::CFunctionAbi::Runtime => {
                 // The runtime's C functions take a number as the number it is: a `Double` crosses
@@ -96,6 +118,74 @@ impl BodyLowering<'_, '_, '_> {
                 self.runtime_call(symbol, &carried, ret, &arguments)
             }
         }
+    }
+}
+
+fn c_pointer() -> TypeName {
+    krusty::types::type_name("kotlinx/cinterop/CPointer")
+}
+
+/// Whether `ty` is a pointer type a C function crosses as an address: `CValuesRef<T>` or
+/// `CPointer<T>`, either nullable. A `CPointer` is its address (`0` for `null`) in every position.
+fn is_pointer(ty: Ty) -> bool {
+    is_values_ref(ty) || ty.non_null().nominal_classifier() == Some(c_pointer())
+}
+
+/// Whether `ty` is `CValuesRef<T>` or `CValuesRef<T>?`, the type Kotlin/Native declares for a C
+/// pointer parameter.
+fn is_values_ref(ty: Ty) -> bool {
+    ty.non_null()
+        .nominal_classifier()
+        .is_some_and(|name| name.matches("kotlinx/cinterop/CValuesRef"))
+}
+
+impl BodyLowering<'_, '_, '_> {
+    /// The address an argument of a `CValuesRef<T>?` parameter passes: the address a `CPointer`
+    /// holds, or `0` for `null`. Kotlin/Native passes `arg?.getPointer(memScope)`, and a
+    /// `CPointer` answers itself. Any other `CValuesRef` needs a memory scope's allocation, which
+    /// this backend does not have yet, so it is declined by name.
+    fn pointer_argument(
+        &mut self,
+        symbol: &str,
+        parameter: Ty,
+        argument: u32,
+    ) -> Result<Option<Value>, Unsupported> {
+        // The checker upcasts the argument to the parameter's type. The upcast keeps the object,
+        // so the pointer is what the operand of the coercion is.
+        let mut argument = argument;
+        while let IrExpr::TypeOp {
+            op: IrTypeOp::ImplicitCoercion,
+            arg,
+            ..
+        } = self.file.ir.expr(argument)
+        {
+            argument = *arg;
+        }
+        if matches!(self.file.ir.expr(argument), IrExpr::Const(IrConst::Null)) {
+            return Ok(Some(self.builder.ins().iconst(types::I64, 0)));
+        }
+        let Some(pointer) = self.checked_type(argument).filter(|ty| {
+            ty.non_null().nominal_classifier().is_some_and(|name| {
+                name == c_pointer()
+                    && krusty::backend::address_carriers::is_declared_address_class(
+                        self.file.classifiers,
+                        name,
+                    )
+            })
+        }) else {
+            return Err(declined!(
+                "a call of the C function `{symbol}` passing a `{}` that is not a `CPointer` or `null` for `{}`, which needs a memory scope to allocate its pointer",
+                self.checked_type(argument).map_or_else(|| "value of an unknown type".to_owned(), spelling),
+                spelling(parameter)
+            ));
+        };
+        let Some(value) = self.coerce(argument, pointer)? else {
+            return Err("a pointer argument of `Unit`".into());
+        };
+        if self.terminated {
+            return Ok(None);
+        }
+        Ok(Some(value))
     }
 }
 
