@@ -876,7 +876,7 @@ pub(super) fn realize(
                 inline_scope
                     .filter(|_| reified_class || fused_in_inline)
                     .map(|scope| scope.node),
-                reified_class,
+                true,
                 None,
             ) {
                 Ok((site, body, captures)) => realize_class(
