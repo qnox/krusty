@@ -549,7 +549,33 @@ impl Emitter<'_> {
             && [lhs, rhs].into_iter().any(|operand| {
                 self.erased_scalar_result(operand).is_some()
                     && self.erased_wrapper_property_coercion(operand)
+                    || self.wide_function_invocation_result(operand)
             })
+    }
+
+    /// Whether `expression` reads, through implicit coercions alone, the result of invoking a
+    /// function value wider than `Function22`. kotlinc compares that `FunctionN.invoke` result as
+    /// the wrapper it returned (`Intrinsics.areEqual`), where a numbered function's result is
+    /// unboxed first.
+    pub(super) fn wide_function_invocation_result(
+        &self,
+        mut expression: krusty::ir::ExprId,
+    ) -> bool {
+        loop {
+            match self.ir.expr(expression) {
+                IrExpr::TypeOp {
+                    op: krusty::ir::IrTypeOp::ImplicitCoercion,
+                    arg,
+                    ..
+                } => expression = *arg,
+                // A suspension the coroutine transformer closes is already unboxed at its result.
+                IrExpr::InvokeFunction { args, .. } => {
+                    return krusty::jvm::names::uses_function_n(args.len())
+                        && self.transformed_result(expression).is_none();
+                }
+                _ => return false,
+            }
+        }
     }
 
     /// Whether an implicit-coercion chain contains the exact generic-property read that retained

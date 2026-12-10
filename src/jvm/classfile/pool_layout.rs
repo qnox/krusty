@@ -152,23 +152,14 @@ impl<'a> Layout<'a> {
         let count = read.entries.len();
         let mut kept = vec![false; count];
         let mut fixed = vec![false; count];
-        let mut owned = vec![false; count];
         let by_method: HashMap<usize, usize> = relaid
             .iter()
             .enumerate()
             .map(|(at, method)| (method.index, at))
             .collect();
-        for method in relaid {
-            for index in method.added.clone().chain(method.interned.clone()) {
-                if let Some(owned) = owned.get_mut(usize::from(index)) {
-                    *owned = true;
-                }
-            }
-        }
         let mut parts: Vec<[Vec<u16>; 4]> = relaid.iter().map(|_| Default::default()).collect();
-        let mut rewritten_reach = vec![false; count];
-        // The rewritten method that interned each entry, and whether that same method's code still
-        // names it: another rewritten method naming it does not keep it where its owner left it.
+        // Another rewritten method naming an entry does not keep it at the position its owner
+        // assigned when it interned the entry.
         let mut owner: Vec<Option<usize>> = vec![None; count];
         for method in relaid {
             for index in method.added.clone().chain(method.interned.clone()) {
@@ -178,53 +169,30 @@ impl<'a> Layout<'a> {
             }
         }
         let mut owner_reach = vec![false; count];
+        let mut first_named = vec![usize::MAX; count];
         let mut named = Reach::new(read);
-        for slot in &read.slots {
-            reach(read, slot.index, &mut kept);
-            if let Holder::Code(method, _) = slot.holder {
-                if by_method.contains_key(&method) {
-                    for &index in named.from(read, slot.index) {
-                        if owner[index] == Some(method) {
-                            owner_reach[index] = true;
-                        }
-                    }
-                }
-            }
+        let code_starts = method_code_starts(read);
+        for (position, slot) in read.visit_order().enumerate() {
             let rewritten = match slot.holder {
-                Holder::Code(method, part) => by_method.get(&method).map(|&at| (at, part)),
+                Holder::Code(method, part) => by_method.get(&method).map(|&at| {
+                    parts[at][part_order(part)].push(slot.index);
+                    method
+                }),
                 Holder::Class
                 | Holder::AttributeName
                 | Holder::CodeAttribute(_)
                 | Holder::Parameter(_) => None,
             };
-            match rewritten {
-                Some((at, part)) => {
-                    parts[at][part_order(part)].push(slot.index);
-                    reach(read, slot.index, &mut rewritten_reach);
-                }
-                None => reach(read, slot.index, &mut fixed),
-            }
-        }
-        // An entry rewritten code names stays where it is only when kotlinc's writer interns it
-        // before that code, for another holder it visits first (the method's header, an earlier
-        // method's code). A holder it visits later (a later method, a field, `@Metadata`) finds
-        // the entry the code interned.
-        let mut visited = vec![false; count];
-        let mut visited_first = vec![false; count];
-        // Where in kotlinc's visit order each entry is first named, and each method's code begins.
-        let mut first_named = vec![usize::MAX; count];
-        let code_starts = method_code_starts(read);
-        for (position, slot) in read.visit_order().enumerate() {
-            let rewritten = matches!(
-                slot.holder,
-                Holder::Code(method, _) if by_method.contains_key(&method)
-            );
             for &index in named.from(read, slot.index) {
-                if !std::mem::replace(&mut visited[index], true) {
+                kept[index] = true;
+                if let Some(method) = rewritten {
+                    owner_reach[index] |= owner[index] == Some(method);
+                }
+                // A fixed entry is first named by a holder outside rewritten code. Later
+                // references to it find the entry the writer already interned.
+                if first_named[index] == usize::MAX {
                     first_named[index] = position;
-                    if !rewritten {
-                        visited_first[index] = true;
-                    }
+                    fixed[index] = rewritten.is_none();
                 }
             }
         }
@@ -245,14 +213,9 @@ impl<'a> Layout<'a> {
                 }
             }
         }
-        for index in 0..count {
-            if rewritten_reach[index] {
-                fixed[index] = visited_first[index];
-            }
-        }
         let orphaned: Vec<bool> = (0..count)
             .map(|index| {
-                owned[index]
+                owner[index].is_some()
                     && kept[index]
                     && !owner_reach[index]
                     && !leading[index]
@@ -261,14 +224,19 @@ impl<'a> Layout<'a> {
                     && !read.early_class_entries.contains(&(index as u16))
             })
             .collect();
-        let anchored = orphan_anchors(read, relaid, &by_method, &orphaned);
+        let anchored = orphan_anchors(
+            read,
+            &owner,
+            &code_starts,
+            &by_method,
+            &orphaned,
+            &mut named,
+        );
         if unnamed == Unnamed::Kept {
-            let unowned: Vec<u16> = (1..count)
-                .filter(|&index| read.entries[index].is_some() && !owned[index])
-                .map(|index| index as u16)
-                .collect();
-            for index in unowned {
-                reach(read, index, &mut kept);
+            for index in
+                (1..count).filter(|&index| read.entries[index].is_some() && owner[index].is_none())
+            {
+                reach(read, index as u16, &mut kept);
             }
         }
         // A copied declaration header can be visited and then replaced while ASM reuses the same
@@ -278,7 +246,7 @@ impl<'a> Layout<'a> {
             reach(read, index, &mut kept);
         }
         let movable: Vec<bool> = (0..count)
-            .map(|index| kept[index] && (leading[index] || !fixed[index] && owned[index]))
+            .map(|index| kept[index] && (leading[index] || !fixed[index] && owner[index].is_some()))
             .collect();
         let sequences = relaid
             .iter()
@@ -436,9 +404,11 @@ fn method_replay_starts(
 /// last entry for its code, the header's last entry for a method header.
 fn orphan_anchors(
     read: &ClassSlots,
-    relaid: &[RelaidMethod],
+    owner: &[Option<usize>],
+    code_starts: &HashMap<usize, usize>,
     by_method: &HashMap<usize, usize>,
     orphaned: &[bool],
+    named: &mut Reach,
 ) -> Vec<Option<Anchor>> {
     let count = read.entries.len();
     let mut anchored = vec![None; count];
@@ -446,15 +416,14 @@ fn orphan_anchors(
         return anchored;
     }
     let mut seen = vec![false; count];
-    let mut owner = vec![None; count];
-    for method in relaid {
-        for index in method.added.clone().chain(method.interned.clone()) {
-            if let Some(entry_owner) = owner.get_mut(usize::from(index)) {
-                *entry_owner = Some(method.index);
-            }
-        }
-    }
-    let code_starts = method_code_starts(read);
+    // The methods whose code names an entry: the others have a `Code` attribute and no code slot.
+    let with_code_entries: crate::fx_hash::HashSet<usize> = read
+        .visit_order()
+        .filter_map(|slot| match slot.holder {
+            Holder::Code(method, _) => Some(method),
+            _ => None,
+        })
+        .collect();
     let mut method = None;
     // The last entry the current method names: its header, then its code.
     let mut named_max = 0;
@@ -480,7 +449,6 @@ fn orphan_anchors(
                 }
             }
         };
-    let mut named = Reach::new(read);
     for (position, slot) in read.visit_order().enumerate() {
         let code = match slot.holder {
             Holder::Code(at, _) if !by_method.contains_key(&at) => Some(at),
@@ -493,6 +461,17 @@ fn orphan_anchors(
             // visited next.
             if std::mem::take(&mut in_code) {
                 settle(&mut pending, named_max + 1, &mut anchored);
+            }
+            // A method whose code names no entry of its own (a lone `return`) has no code slot to
+            // end its header: its `Code` attribute is the first slot after the header, and ASM
+            // interns an orphan its header named right behind the header's fresh entries.
+            let without_code_entries = matches!(
+                slot.holder,
+                Holder::CodeAttribute(method) if !with_code_entries.contains(&method)
+            );
+            if without_code_entries && header_max > 0 {
+                settle(&mut pending, header_max + 1, &mut anchored);
+                header_max = 0;
             }
             // A rewrite-owned entry whose first remaining use comes after that method's code is
             // interned at that later visit, not at the position of the removed instruction. This

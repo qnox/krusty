@@ -816,7 +816,7 @@ impl Checker<'_> {
         let (namespace, name) = crate::symbol_source::SymbolNamespace::classifier_key(
             crate::libraries::RuntimeExceptionKind::IllegalArgument.classifier(),
         );
-        let record = source.symbols(namespace, name);
+        let record = source.classifier_symbols(namespace, name);
         let (classifier_name, classifier) = (record.classifier_name?, record.classifier.clone()?);
         let selected = crate::symbol_resolver::select_constructor_declaration_from_type(
             self.libraries,

@@ -639,28 +639,31 @@ fn krusty_classes(
     .expect("release settings");
     let mut jars = classpath.to_vec();
     jars.push(common::stdlib_jar());
-    let cp = common::cached_classpath(&jars, Some(common::jdk_modules().as_path()));
-    let platform =
-        Box::new(krusty::jvm::jvm_libraries::JvmLibraries::new(cp.clone()).expect("JVM provider"));
     let inputs = [krusty::source::SourceInput::kotlin(source).with_file_stem("Tagged")];
     let stems = ["Tagged".to_string()];
     let mut diags = krusty::diag::DiagSink::new();
-    let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
-        &inputs,
-        krusty::frontend::PlatformProvider::new(
-            krusty::compilation_target::CompilationTarget::Jvm,
-            platform,
-        )
-        .with_native_plugins(resolved.native),
-        &krusty::features::Session::from(settings.features.clone()),
-        |files, symbols| krusty::jvm::prepare_module_symbols(files, &stems, symbols),
-        &mut diags,
-    );
-    let backend = krusty_jvm::JvmBackend::new(cp)
-        .with_pre_release_metadata(settings.features.is_pre_release())
-        .with_metadata_version(None)
-        .with_class_major(None);
-    let outputs = krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diags);
+    let outputs = common::on_compiler_thread(|| {
+        let cp = common::cached_classpath(&jars, Some(common::jdk_modules().as_path()));
+        let platform = Box::new(
+            krusty::jvm::jvm_libraries::JvmLibraries::new(cp.clone()).expect("JVM provider"),
+        );
+        let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
+            &inputs,
+            krusty::frontend::PlatformProvider::new(
+                krusty::compilation_target::CompilationTarget::Jvm,
+                platform,
+            )
+            .with_native_plugins(resolved.native),
+            &krusty::features::Session::from(settings.features.clone()),
+            |files, symbols| krusty::jvm::prepare_module_symbols(files, &stems, symbols),
+            &mut diags,
+        );
+        let backend = krusty_jvm::JvmBackend::new(cp)
+            .with_pre_release_metadata(settings.features.is_pre_release())
+            .with_metadata_version(None)
+            .with_class_major(None);
+        krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diags)
+    });
     assert!(
         !diags.has_errors(),
         "krusty compiles the source: {:?}",

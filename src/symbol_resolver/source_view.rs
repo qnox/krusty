@@ -151,6 +151,27 @@ impl SymbolSource for ResolverSource<'_> {
         }
     }
 
+    fn declared_classifier(
+        &self,
+        internal: TypeName,
+    ) -> Option<std::sync::Arc<crate::libraries::LibraryType>> {
+        match self {
+            Self::Direct(source) => source.declared_classifier(internal),
+            Self::Memoized(source) => source.declared_classifier(internal),
+        }
+    }
+
+    fn classifier_symbols(
+        &self,
+        namespace: crate::symbol_source::SymbolNamespace,
+        name: &str,
+    ) -> std::sync::Arc<crate::libraries::ClassifierFacet> {
+        match self {
+            Self::Direct(source) => source.classifier_symbols(namespace, name),
+            Self::Memoized(source) => source.classifier_symbols(namespace, name),
+        }
+    }
+
     fn sees_function(&self, function: &crate::libraries::FunctionInfo) -> bool {
         match self {
             Self::Direct(source) => source.sees_function(function),
@@ -189,7 +210,7 @@ impl SymbolSource for ResolverSource<'_> {
         }
     }
 
-    fn symbols(&self, namespace: SymbolNamespace, name: &str) -> std::rc::Rc<ResolvedSymbols> {
+    fn symbols(&self, namespace: SymbolNamespace, name: &str) -> std::sync::Arc<ResolvedSymbols> {
         match self {
             Self::Direct(source) => source.symbols(namespace, name),
             Self::Memoized(source) => source.symbols(namespace, name),
@@ -203,7 +224,7 @@ impl SymbolSource for ResolverSource<'_> {
         }
     }
 
-    fn type_variable_bounds(&self, name: &str) -> Vec<Ty> {
+    fn type_variable_bounds(&self, name: &str) -> Option<Vec<Ty>> {
         match self {
             Self::Direct(source) => source.type_variable_bounds(name),
             Self::Memoized(source) => source.type_variable_bounds(name),
@@ -240,6 +261,13 @@ impl SymbolSource for ResolverSource<'_> {
             Self::Memoized(source) => source.annotation_conventions(),
         }
     }
+
+    fn hierarchy_member_memo(&self) -> Option<&crate::symbol_source::HierarchyMemberMemo> {
+        match self {
+            Self::Direct(_) => None,
+            Self::Memoized(source) => Some(source.hierarchy_member_memo()),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -256,9 +284,9 @@ mod tests {
             &self,
             _namespace: SymbolNamespace,
             _name: &str,
-        ) -> std::rc::Rc<ResolvedSymbols> {
+        ) -> std::sync::Arc<ResolvedSymbols> {
             self.queries.set(self.queries.get() + 1);
-            std::rc::Rc::new(ResolvedSymbols::default())
+            std::sync::Arc::new(ResolvedSymbols::default())
         }
     }
 
@@ -275,7 +303,7 @@ mod tests {
         let first_record = first.symbols(namespace, "missing");
         let second_record = second.symbols(namespace, "missing");
 
-        assert!(std::rc::Rc::ptr_eq(&first_record, &second_record));
+        assert!(std::sync::Arc::ptr_eq(&first_record, &second_record));
         assert_eq!(source.queries.get(), 1);
     }
 }

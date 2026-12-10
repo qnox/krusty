@@ -767,6 +767,8 @@ pub(super) fn readable_type(source: &dyn SymbolSource, ty: Ty) -> String {
             crate::types::type_parameter_source_name(name.as_str()),
             if bound.is_platform_nullable() {
                 "!"
+            } else if definitely_non_null_face(source, name.as_str(), bound) {
+                " & Any"
             } else {
                 ""
             }
@@ -780,6 +782,18 @@ pub(super) fn readable_type(source: &dyn SymbolSource, ty: Ty) -> String {
             .join(" & "),
         _ => ty.source_name(),
     }
+}
+
+/// Whether an occurrence of a type parameter is its `T & Any` face: the occurrence excludes null
+/// although every bound the parameter declares admits it. A parameter declared `T : Any` excludes
+/// null in every occurrence, so kotlinc spells that occurrence `T`.
+fn definitely_non_null_face(source: &dyn SymbolSource, name: &str, bound: Ty) -> bool {
+    if bound.upper_bound_admits_null() {
+        return false;
+    }
+    source
+        .type_variable_bounds(name)
+        .is_some_and(|declared| declared.iter().all(|bound| bound.upper_bound_admits_null()))
 }
 
 /// A function type's receiver is parenthesized when it would otherwise read as part of the
@@ -968,9 +982,13 @@ mod tests {
     }
 
     impl SymbolSource for RoleSource {
-        fn symbols(&self, namespace: SymbolNamespace, name: &str) -> std::rc::Rc<ResolvedSymbols> {
+        fn symbols(
+            &self,
+            namespace: SymbolNamespace,
+            name: &str,
+        ) -> std::sync::Arc<ResolvedSymbols> {
             let requested = namespace.existing_classifier(name);
-            std::rc::Rc::new(ResolvedSymbols {
+            std::sync::Arc::new(ResolvedSymbols {
                 classifier_name: (requested == Some(self.identity)).then_some(self.identity),
                 classifier: (requested == Some(self.identity)).then(|| self.classifier.clone()),
                 ..ResolvedSymbols::default()
@@ -983,14 +1001,18 @@ mod tests {
     }
 
     impl SymbolSource for NestedRoleSource {
-        fn symbols(&self, namespace: SymbolNamespace, name: &str) -> std::rc::Rc<ResolvedSymbols> {
+        fn symbols(
+            &self,
+            namespace: SymbolNamespace,
+            name: &str,
+        ) -> std::sync::Arc<ResolvedSymbols> {
             let requested = namespace.existing_classifier(name);
             let classifier = requested.and_then(|requested| {
                 self.classifiers
                     .iter()
                     .find(|(identity, _)| *identity == requested)
             });
-            std::rc::Rc::new(ResolvedSymbols {
+            std::sync::Arc::new(ResolvedSymbols {
                 classifier_name: classifier.map(|(identity, _)| *identity),
                 classifier: classifier.map(|(_, classifier)| classifier.clone()),
                 ..ResolvedSymbols::default()

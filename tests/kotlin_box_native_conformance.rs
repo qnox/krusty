@@ -395,6 +395,41 @@ fn native_dependency_interface_aliases_join_by_identity() {
 }
 
 #[test]
+fn native_lambdas_converted_to_a_dependency_fun_interface_answer_by_identity() {
+    let source = include_str!("box_regressions/multimodule/dependencyFunInterfaceLambda.kt");
+    super::box_reference_classes::checked_box(source, "dependencyFunInterfaceLambda")
+        .expect("pinned kotlinc must run the exact KLIB module graph");
+    assert_eq!(
+        run_native_abi_case(source, "dependencyFunInterfaceLambda"),
+        Outcome::Pass,
+        "a lambda converted to a dependency's fun interface must answer the dependency's calls"
+    );
+}
+
+#[test]
+fn native_a_lambda_converted_to_a_dependency_fun_interface_inherits_its_defaults() {
+    let programs = [
+        (
+            "dependencyFunInterfaceDefaultProperty",
+            include_str!("box_regressions/multimodule/dependencyFunInterfaceDefaultProperty.kt"),
+        ),
+        (
+            "dependencyFunInterfaceDefaultVarSetter",
+            include_str!("box_regressions/multimodule/dependencyFunInterfaceDefaultVarSetter.kt"),
+        ),
+    ];
+    for (stem, source) in programs {
+        super::box_reference_classes::checked_box(source, stem)
+            .expect("pinned kotlinc must run the exact KLIB module graph");
+        assert_eq!(
+            run_native_abi_case(source, stem),
+            Outcome::Pass,
+            "{stem}: a converted object must answer a dependency interface's inherited defaults"
+        );
+    }
+}
+
+#[test]
 fn native_library_object_values_preserve_identity() {
     let source = include_str!("box_regressions/libraryObjectValues.kt");
     expect_native_klib_box(source, "nativeLibraryObjectValues");
@@ -636,6 +671,77 @@ fn native_a_collection_keeps_every_reachable_object() {
     assert_eq!(outcome, Outcome::Pass, "nativeGcCollect");
 }
 
+/// PLATFORM-SPECIFIC: `kotlin.native.concurrent.Worker` exists only on Native, so there is no JVM
+/// oracle. kotlinx.coroutines' `runBlocking` parks its thread through `Worker.current`,
+/// `Worker.park` and `executeAfter`, which the standard library binds to the runtime by
+/// `@GCUnsafeCall("Kotlin_Worker_*")`; the answers below are the ones Kotlin/Native gives.
+#[test]
+fn native_a_worker_parks_until_a_job_arrives_and_runs_it() {
+    const SOURCE: &str = r#"
+@file:OptIn(kotlin.native.concurrent.ObsoleteWorkersApi::class, kotlin.experimental.ExperimentalNativeApi::class)
+
+import kotlin.native.concurrent.Worker
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.TimeSource
+
+fun box(): String {
+    val worker = Worker.current
+    if (worker.id != Worker.current.id) return "fail: current worker changes"
+
+    // Nothing is queued: a park with a timeout gives up after it, having run nothing.
+    val before = TimeSource.Monotonic.markNow()
+    if (worker.park(20_000, process = true)) return "fail: parked with an empty queue"
+    if (before.elapsedNow() < 20.milliseconds) return "fail: park returned before its timeout"
+    if (worker.processQueue()) return "fail: processed an empty queue"
+
+    // A job already queued is run by park, once per call, in order.
+    val log = StringBuilder()
+    worker.executeAfter(0) { log.append('a') }
+    worker.executeAfter(0) { log.append('b') }
+    if (!worker.park(0, process = true)) return "fail: first queued job not run"
+    if (log.toString() != "a") return "fail: ran ${log}"
+    if (!worker.processQueue()) return "fail: second queued job not processed"
+    if (log.toString() != "ab") return "fail: ran ${log}"
+
+    // Without `process` park only reports that a job arrived and leaves it queued.
+    worker.executeAfter(0) { log.append('c') }
+    if (!worker.park(0, process = false)) return "fail: arrival not reported"
+    if (log.toString() != "ab") return "fail: park without process ran a job"
+    if (!worker.processQueue() || log.toString() != "abc") return "fail: queued job lost"
+
+    // A delayed job is not queued before it is due, and an unbounded park wakes for it.
+    worker.executeAfter(30_000) { log.append('d') }
+    if (worker.park(0, process = true)) return "fail: delayed job ran early"
+    if (worker.processQueue()) return "fail: delayed job processed through the queue"
+    if (!worker.park(-1, process = true)) return "fail: park did not run the delayed job"
+    if (log.toString() != "abcd") return "fail: ran ${log}"
+
+    // Delayed jobs run in the order they are due, not the order they were scheduled.
+    worker.executeAfter(40_000) { log.append('f') }
+    worker.executeAfter(10_000) { log.append('e') }
+    if (!worker.park(-1, process = true) || !worker.park(-1, process = true)) return "fail: delayed jobs not run"
+    if (log.toString() != "abcdef") return "fail: ran ${log}"
+
+    // A delay too long to represent never comes due, and does not wrap into the past.
+    worker.executeAfter(Long.MAX_VALUE) { log.append('x') }
+    if (worker.park(0, process = true) || worker.processQueue()) return "fail: unreachable delay ran"
+
+    return "OK"
+}
+"#;
+    let target = host().expect("Native KLIB/runtime is required for this test");
+    let lane = NativeLane {
+        target: Some(target),
+    };
+    let outcome = lane.compile_and_run(
+        &std::env::temp_dir(),
+        "nativeWorkerPark",
+        &[("nativeWorkerPark.kt".to_string(), SOURCE.to_string())],
+        SOURCE,
+    );
+    assert_eq!(outcome, Outcome::Pass, "nativeWorkerPark");
+}
+
 /// PLATFORM-SPECIFIC: Native's collector runs between enum entries, before their owner runs
 /// its block initializers. A reference published by an entry still belongs to the owner.
 #[test]
@@ -874,6 +980,19 @@ fn an_eager_initialization_property_initializes_its_file_at_start() {
     assert_eq!(outcome, Outcome::Pass, "{stem}");
 }
 
+// PLATFORM-SPECIFIC: official Kotlin/Native KLIB production and linking, as above. The complete
+// portable Kotlin input is the shared multi-module regression.
+//
+/// A library function passes `select as Sel<*>` to a generic constructor: the official producer
+/// types the call `WithOwner<out Any?>` and the parameter takes the projected value.
+#[test]
+fn native_official_dependency_star_projected_cast_fits_a_generic_constructor_parameter() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/starProjectedCastConstructorArgument.kt"),
+        "starProjectedCastConstructorArgument",
+    );
+}
+
 // PLATFORM-SPECIFIC: official Kotlin/Native KLIB production and linking exercise the import of a
 // library body. The complete portable Kotlin input is the shared multi-module regression.
 //
@@ -941,6 +1060,90 @@ fn native_official_dependency_file_private_class_inherited_property_runs() {
     run_native_against_official_producer(
         include_str!("box_regressions/multimodule/dependencyFilePrivateClassInheritedProperty.kt"),
         "dependencyFilePrivateClassInheritedProperty",
+    );
+}
+
+// PLATFORM-SPECIFIC: official Kotlin/Native KLIB production and linking, as above. The complete
+// portable Kotlin input is the shared multi-module regression.
+//
+/// A library lambda destructures its parameter: each named component is a local of the lambda.
+#[test]
+fn native_official_dependency_lambda_destructures_its_parameter() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyBodyDestructuresLambdaParameter.kt"),
+        "DependencyBodyDestructuresLambdaParameter",
+    );
+}
+
+/// A library's private class implements an interface member with a member it inherits, and no body
+/// calls that member.
+#[test]
+fn native_official_dependency_inherited_implementation_nothing_calls() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/inheritedInterfaceImplementationNeverCalled.kt"),
+        "inheritedInterfaceImplementationNeverCalled",
+    );
+}
+
+/// A library body calls an override and leaves out an argument whose default the overridden
+/// declaration declares: the call goes through that declaration's default.
+#[test]
+fn native_official_dependency_override_call_takes_the_inherited_default() {
+    run_native_against_official_producer(
+        include_str!(
+            "box_regressions/multimodule/DependencyBodyCallsOverrideWithInheritedDefault.kt"
+        ),
+        "DependencyBodyCallsOverrideWithInheritedDefault",
+    );
+}
+
+// PLATFORM-SPECIFIC: official Kotlin/Native KLIB production and linking, as above. The complete
+// portable Kotlin input is the shared multi-module regression.
+//
+/// A library data class's generated `hashCode` hashes a function-typed property. The official
+/// producer serializes the call as a member of `kotlin.Function3`, which no KLIB declares: the
+/// language owns function classifiers, whose `hashCode` is the one `Any` declares.
+#[test]
+fn native_official_dependency_data_class_hashes_its_function_typed_property() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/dependencyDataClassFunctionTypeHashCode.kt"),
+        "dependencyDataClassFunctionTypeHashCode",
+    );
+}
+
+/// A library body calls an array factory with no elements: the omitted vararg is an empty pack.
+#[test]
+fn native_official_dependency_array_factory_with_no_elements_is_empty() {
+    run_native_against_official_producer(
+        include_str!(
+            "box_regressions/multimodule/DependencyBodyCallsArrayFactoryWithNoElements.kt"
+        ),
+        "DependencyBodyCallsArrayFactoryWithNoElements",
+    );
+}
+
+// PLATFORM-SPECIFIC: official Kotlin/Native KLIB production and linking, as above. The complete
+// portable Kotlin input is the shared multi-module regression.
+//
+/// As above for a reflective function type: `KFunction1.hashCode` reaches `Any` through the
+/// classifier's declared supertypes `KFunction` and `Function1`.
+#[test]
+fn native_official_dependency_data_class_hashes_its_reflective_function_typed_property() {
+    run_native_against_official_producer(
+        include_str!(
+            "box_regressions/multimodule/dependencyDataClassReflectiveFunctionTypeHashCode.kt"
+        ),
+        "dependencyDataClassReflectiveFunctionTypeHashCode",
+    );
+}
+
+/// A library body smart casts a value of one interface to another, unrelated interface: the cast
+/// narrows, since any class can implement both.
+#[test]
+fn native_official_dependency_smart_casts_to_an_unrelated_interface() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyBodySmartCastsToUnrelatedInterface.kt"),
+        "DependencyBodySmartCastsToUnrelatedInterface",
     );
 }
 
@@ -1076,6 +1279,14 @@ fn compile_native_against_official_producer(source: &str, stem: &str) {
     );
     assert_eq!(outcome, Outcome::Pass);
     std::fs::remove_dir_all(work).expect("remove the producer directory");
+}
+
+#[test]
+fn native_virtual_getter_reads_a_captured_inline_parameter_from_an_official_klib() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/objectCapturesInlineParameter.kt"),
+        "objectCapturesInlineParameter",
+    );
 }
 
 // PLATFORM-SPECIFIC: Kotlin/Native's order of class initialization (`class_initialization_order`).
@@ -1769,6 +1980,14 @@ fn native_links_a_library_s_interfaces_abstract_classes_and_objects_from_its_kli
 }
 
 #[test]
+fn native_links_a_library_s_generic_library_calls_from_its_klib() {
+    expect_native_klib_route(
+        include_str!("box_regressions/multimodule/libraryExternalGenericCalls.kt"),
+        "nativeLibraryExternalGenericCalls",
+    );
+}
+
+#[test]
 fn native_links_a_library_s_inline_function_bodies_from_its_klib() {
     expect_native_klib_route(
         include_str!("box_regressions/multimodule/libraryInlineFunctionBodies.kt"),
@@ -1791,6 +2010,13 @@ fn native_links_a_library_s_public_inline_members_from_its_klib() {
 #[test]
 fn the_kotlinc_native_program_answers_for_an_owned_regression() {
     super::box_klib_bytes::assert_reference_program_answers(TestTarget::Native);
+}
+
+/// kotlinc-native links the Compose runtime KLIBs the compose corpus provisions, loads its relocated
+/// plugin build, and runs a real composition.
+#[test]
+fn the_kotlinc_native_program_drives_a_compose_composition() {
+    super::box_klib_bytes::assert_reference_composes(TestTarget::Native);
 }
 
 // PLATFORM-SPECIFIC: `kotlin.concurrent` field atomics on a property reference are Native-only.
@@ -1857,5 +2083,31 @@ fn native_links_a_library_function_that_reads_an_object_from_its_klib() {
     expect_native_klib_route(
         include_str!("box_regressions/multimodule/libraryObjectRead.kt"),
         "nativeLibraryObjectRead",
+    );
+}
+
+#[test]
+fn shared_strict_equality_library_bound_runs_with_the_pinned_native_stdlib() {
+    let source = include_str!("box_regressions/multimodule/strictEqualsLibraryBound.kt");
+    let stem = "strictEqualsLibraryBound";
+    super::box_reference_classes::check_box_if_applicable(source, stem)
+        .expect("compatible pinned kotlinc must run the complete equality-bound module graph");
+    let modules = krusty::conformance::split_modules(source).expect("valid equality-bound fixture");
+    let units = krusty::conformance::module_units(&modules);
+    let target = host().expect("the equality-bound regression requires a Native target");
+    let lane = NativeLane {
+        target: Some(target),
+    };
+    assert_eq!(
+        lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
+        Outcome::Pass,
+    );
+}
+
+#[test]
+fn native_links_a_library_s_value_classes_from_its_klib() {
+    expect_native_klib_route(
+        include_str!("box_regressions/multimodule/libraryValueClasses.kt"),
+        "nativeLibraryValueClasses",
     );
 }

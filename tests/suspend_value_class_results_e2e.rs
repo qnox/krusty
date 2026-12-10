@@ -486,3 +486,47 @@ fn a_never_null_value_class_completes_as_its_box() {
     );
     common::assert_class_code_matches_kotlinc("SvcCompletes", &src, "SvcCompletesKt$completes$1");
 }
+
+#[test]
+fn suspend_lambda_returns_the_erased_slot_of_a_generic_reference() {
+    const SOURCE: &str = r#"
+import kotlin.coroutines.intrinsics.suspendCoroutineUninterceptedOrReturn
+
+fun <T> unchecked(value: Any?): T = value as T
+suspend fun pause(): Unit = suspendCoroutineUninterceptedOrReturn { Unit }
+
+fun lambda(): suspend () -> String = {
+    pause()
+    unchecked("OK")
+}
+
+suspend fun named(): String {
+    pause()
+    return unchecked("OK")
+}
+
+fun explicit(): suspend () -> String = {
+    pause()
+    unchecked<Any?>("OK") as String
+}
+
+fun local(): suspend () -> String = {
+    pause()
+    val result: String = unchecked("OK")
+    result.substring(0)
+}
+"#;
+
+    for class in [
+        "SuspendValueClassResultsKt$lambda$1",
+        "SuspendValueClassResultsKt$named$1",
+        "SuspendValueClassResultsKt$explicit$1",
+        "SuspendValueClassResultsKt$local$1",
+    ] {
+        expect_method_matches(
+            SOURCE,
+            class,
+            "public final java.lang.Object invokeSuspend(java.lang.Object);",
+        );
+    }
+}

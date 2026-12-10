@@ -87,3 +87,22 @@ fun value(value: Throwable?): String? = value?.let { it.toString() }
         &["SafeCallInlineConditionKt"],
     );
 }
+
+#[test]
+fn an_inline_builder_tail_marks_both_safe_call_paths_like_kotlinc() {
+    // PLATFORM-SPECIFIC: compares JVM line numbers and the bytecode they mark.
+    const SOURCE: &str = r#"
+fun ordinary(value: String?): List<Pair<String, String>> = buildList {
+    value?.let { add("key" to it) }
+}
+
+suspend fun suspending(value: String?): List<Pair<String, String>> = buildList {
+    value?.let { add("key" to it) }
+}
+"#;
+    common::assert_classes_identical_to_kotlinc(
+        "SafeCallBuilderTailLine",
+        SOURCE,
+        &["SafeCallBuilderTailLineKt"],
+    );
+}

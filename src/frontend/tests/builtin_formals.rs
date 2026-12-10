@@ -9,7 +9,7 @@ impl crate::symbol_source::SymbolSource for CoreClassLiteralPlatform {
         &self,
         namespace: crate::symbol_source::SymbolNamespace,
         name: &str,
-    ) -> std::rc::Rc<ResolvedSymbols> {
+    ) -> std::sync::Arc<ResolvedSymbols> {
         crate::symbol_source::SymbolSource::symbols(&EmptySymbolSource, namespace, name)
     }
 }

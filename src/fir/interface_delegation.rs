@@ -315,6 +315,47 @@ impl ResolvedInterfaceDelegation {
     }
 }
 
+impl ResolvedDelegatedFunction {
+    /// Metadata spellings of this generated forwarder.
+    ///
+    /// The first overridden declaration is the one the forwarder's call targets. A module
+    /// declaration's written aliases are already published on the index. An external declaration
+    /// is a dependency member and has no source spelling in this module, so only a parameter
+    /// enhancement mark is recorded for it.
+    pub(crate) fn forwarder_spellings(
+        &self,
+        index: &super::ResolvedModuleIndex,
+    ) -> Option<crate::spelling::DeclaredSpellings> {
+        let declared = self.overridden.first().and_then(|overridden| {
+            let super::ResolvedFunctionOverrideTarget::Module(callable) = overridden.target else {
+                return None;
+            };
+            let declaration = index.callable(callable)?.declaration;
+            index.declaration_spellings(declaration).cloned()
+        });
+        let mut spellings = declared.unwrap_or_default();
+        if self
+            .parameter_enhancements
+            .iter()
+            .any(|enhancement| !enhancement.is_none())
+        {
+            if spellings.params.len() < self.parameter_enhancements.len() {
+                spellings
+                    .params
+                    .resize_with(self.parameter_enhancements.len(), Default::default);
+            }
+            for (spelling, enhancement) in spellings
+                .params
+                .iter_mut()
+                .zip(self.parameter_enhancements.iter())
+            {
+                spelling.mark_enhanced(enhancement);
+            }
+        }
+        (spellings != crate::spelling::DeclaredSpellings::default()).then_some(spellings)
+    }
+}
+
 impl super::FirBody {
     pub(crate) fn add_interface_delegate_calls(&mut self, calls: FirInterfaceDelegateCalls) {
         self.interface_delegate_calls.push(calls);
@@ -322,31 +363,5 @@ impl super::FirBody {
 
     pub(crate) fn interface_delegate_calls(&self) -> &[FirInterfaceDelegateCalls] {
         &self.interface_delegate_calls
-    }
-}
-
-impl ResolvedDelegatedFunction {
-    /// The forwarder's declared parameter spellings that carry its enhanced parameters, or
-    /// `None` when no parameter is enhanced.
-    pub fn enhanced_parameter_spellings(&self) -> Option<crate::spelling::DeclaredSpellings> {
-        if self
-            .parameter_enhancements
-            .iter()
-            .all(|enhancement| enhancement.is_none())
-        {
-            return None;
-        }
-        let mut spellings = crate::spelling::DeclaredSpellings {
-            params: vec![crate::spelling::Spelled::default(); self.parameter_enhancements.len()],
-            ..Default::default()
-        };
-        for (spelling, enhancement) in spellings
-            .params
-            .iter_mut()
-            .zip(self.parameter_enhancements.iter())
-        {
-            spelling.mark_enhanced(enhancement);
-        }
-        Some(spellings)
     }
 }

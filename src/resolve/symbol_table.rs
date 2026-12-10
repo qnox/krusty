@@ -165,7 +165,7 @@ pub(super) enum PropertyReadSelection {
 
 type ModuleSymbolCache = HashMap<
     (Option<u32>, crate::symbol_source::SymbolNamespace),
-    HashMap<String, std::rc::Rc<crate::libraries::ResolvedSymbols>>,
+    HashMap<String, std::sync::Arc<crate::libraries::ResolvedSymbols>>,
 >;
 
 #[derive(Clone)]
@@ -998,6 +998,21 @@ impl SymbolTable {
                         class.stable_declaration,
                     )
                 })
+            })
+    }
+
+    /// The interface flag of the classifier selected in this source fragment.
+    pub(super) fn classifier_interface_in_source(
+        &self,
+        classifier: TypeName,
+        source: crate::fir::SourceFileId,
+    ) -> Option<bool> {
+        self.class_in_source(classifier, Some(source.raw()))
+            .map(ClassSig::is_interface)
+            .or_else(|| {
+                self.libraries
+                    .classifier(classifier)
+                    .map(|declaration| declaration.is_interface())
             })
     }
 

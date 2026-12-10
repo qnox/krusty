@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::kotlin_version::Quirk;
+use crate::libraries::builtin_declaration::IntrinsicPropertyOperation;
 
 /// The diagnostic one non-constant annotation argument earns (kotlinc's `ConstantArgumentKind`).
 #[derive(Clone, Copy)]
@@ -81,10 +82,42 @@ impl<'a> Checker<'a> {
                 ),
                 NonConstantArgument::ResolutionError => continue,
             };
-            self.diags
-                .error_named(self.span(*expression), name, message);
+            self.diags.error_named(
+                self.annotation_argument_diagnostic_span(*expression),
+                name,
+                message,
+            );
         }
         !diagnostics.is_empty()
+    }
+
+    fn annotation_argument_diagnostic_span(&self, expression: ExprId) -> Span {
+        let span = self.span(expression);
+        if !self.reports_on_whole_argument()
+            || constant_evaluation::selected_intrinsic_property_operation(
+                self.checked_constant_context(),
+                expression,
+            ) != Some(IntrinsicPropertyOperation::CallableReferenceName)
+        {
+            return span;
+        }
+        let Expr::Member { receiver, .. } = self.file.expr(expression) else {
+            return span;
+        };
+        let Expr::CallableRef {
+            receiver: Some(bound),
+            ..
+        } = self.file.expr(*receiver)
+        else {
+            return span;
+        };
+        // The parser keeps parentheses separately from the receiver expression. They are part of
+        // the complete annotation argument when the diagnostic covers the callable-name read.
+        let parentheses = &self.file.parenthesized_expression_spans;
+        parentheses
+            .get(&receiver.0)
+            .or_else(|| parentheses.get(&bound.0))
+            .map_or(span, |parentheses| Span::new(parentheses.lo, span.hi))
     }
 
     /// Collect kotlinc's diagnostics for one argument in emission order. An array (a literal, an
@@ -170,10 +203,30 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// Whether `call` was checked as a nested annotation: a call the checker typed as an
-    /// annotation class without selecting a callable for it.
-    fn constructs_nested_annotation(&self, call: ExprId) -> bool {
+    pub(super) fn check_annotation_parameter_default_constness(&mut self, default: ExprId) {
+        use crate::diag::names::ANNOTATION_PARAMETER_DEFAULT_VALUE_MUST_BE_CONSTANT;
+
+        if !self.suppresses_diagnostic(ANNOTATION_PARAMETER_DEFAULT_VALUE_MUST_BE_CONSTANT.as_str())
+            && self
+                .first_non_constant_annotation_argument(default)
+                .is_some_and(|(_, kind)| !matches!(kind, NonConstantArgument::ResolutionError))
+        {
+            self.diags.error_named(
+                self.span(default),
+                ANNOTATION_PARAMETER_DEFAULT_VALUE_MUST_BE_CONSTANT,
+                "Default value of annotation parameter must be a compile-time constant.",
+            );
+        }
+    }
+
+    /// A nested annotation selects a constructor or an annotation application. A function
+    /// returning an annotation is still an ordinary call, including through a function value.
+    pub(super) fn constructs_nested_annotation(&self, call: ExprId) -> bool {
         !self.resolved_calls.contains_key(&call)
+            && !matches!(
+                self.expr_lowers.get(&call),
+                Some(ExprLowering::Invoke { .. } | ExprLowering::ReceiverFnInvoke { .. })
+            )
             && self.expr_types[call.0 as usize]
                 .kotlin_class_internal()
                 .is_some_and(|annotation| self.annotation_shape(annotation).is_some())
@@ -219,26 +272,59 @@ impl<'a> Checker<'a> {
         if self.expr_types[leaf.0 as usize] == Ty::Error {
             return Some((leaf, NonConstantArgument::ResolutionError));
         }
-        if let Some(receiver) = self.enum_name_receiver(leaf) {
-            return self.non_constant_enum_name(leaf, receiver);
+        if let Expr::Member { receiver, .. } = self.file.expr(leaf) {
+            match constant_evaluation::selected_intrinsic_property_operation(
+                self.checked_constant_context(),
+                leaf,
+            ) {
+                Some(IntrinsicPropertyOperation::StringLength) => {
+                    if self.annotation_scalar_folds(leaf) {
+                        return None;
+                    }
+                    return self
+                        .non_constant_argument_for(*receiver, ConstantUse::EmbeddedExpression);
+                }
+                Some(IntrinsicPropertyOperation::EnumName) => {
+                    return self.non_constant_enum_name(leaf, *receiver);
+                }
+                Some(IntrinsicPropertyOperation::CallableReferenceName) => {
+                    return self.non_constant_callable_name(leaf, *receiver);
+                }
+                _ => {}
+            }
         }
         self.non_constant_expression(leaf, constant_use)
             .map(|(at, kind)| (at, Self::kind_for_constant_use(kind, constant_use)))
     }
 
-    /// The receiver of an `Enum.name` read.
-    fn enum_name_receiver(&self, expression: ExprId) -> Option<ExprId> {
-        match self.file.expr(expression) {
-            Expr::Member { receiver, .. }
-                if constant_evaluation::selected_member_role(
-                    self.checked_constant_context(),
-                    expression,
-                ) == Some(crate::types::SemanticCallRole::KotlinEnumName) =>
-            {
-                Some(*receiver)
-            }
-            _ => None,
+    /// A callable name is an intrinsic only when constant evaluation succeeds for the selected
+    /// reference. When it cannot fold, kotlinc points at the bound value, or at the reference
+    /// itself when there is no written bound value.
+    fn non_constant_callable_name(&self, read: ExprId, receiver: ExprId) -> Option<Located> {
+        if !self.file.language.intrinsic_const_evaluation {
+            return Some((read, NonConstantArgument::NotConst));
         }
+        if self.annotation_scalar_folds(read) {
+            return None;
+        }
+        Some(match self.file.expr(receiver) {
+            Expr::CallableRef {
+                receiver: Some(bound),
+                ..
+            } => self
+                .non_constant_argument_for(*bound, ConstantUse::DirectAnnotationValue)
+                .unwrap_or((*bound, NonConstantArgument::NotConst)),
+            _ => (receiver, NonConstantArgument::NotConst),
+        })
+    }
+
+    fn annotation_scalar_folds(&self, expression: ExprId) -> bool {
+        constant_evaluation::checked_constant_expression(
+            self.checked_constant_context(),
+            expression,
+            self.expr_types[expression.0 as usize],
+        )
+        .is_some()
     }
 
     /// Without `+IntrinsicConstEvaluation`, `Enum.name` is an ordinary non-constant read. With it,
@@ -287,6 +373,9 @@ impl<'a> Checker<'a> {
         expression: ExprId,
         constant_use: ConstantUse,
     ) -> Option<Located> {
+        if let Some(&receiver) = self.resolved_constant_receivers.get(&expression) {
+            return Some((receiver, NonConstantArgument::NotConst));
+        }
         if self.resolved_constants.contains_key(&expression) {
             return None;
         }
@@ -447,26 +536,29 @@ impl<'a> Checker<'a> {
     /// could have been `const`; a dependency's declaration carries no initializer, so its reads are
     /// simply not constant.
     fn non_constant_property_read(&self, expression: ExprId) -> Option<NonConstantArgument> {
-        let declaration = match self.expr_lowers.get(&expression)? {
-            ExprLowering::TopLevelPropertyGet(access)
-            | ExprLowering::ExtensionPropertyGet { access } => access.property.stable_declaration,
-            // kotlinc evaluates an intrinsic member (`"a".length`); folding it is krusty's gap.
-            ExprLowering::MemberPropertyRead {
-                compiler_intrinsic: Some(_),
-                ..
-            } => return None,
-            ExprLowering::MemberPropertyRead {
-                stable_declaration, ..
-            }
-            | ExprLowering::AssociatedPropertyRead {
-                stable_declaration, ..
-            }
-            | ExprLowering::MemberExtensionPropertyRead {
-                stable_declaration, ..
-            } => *stable_declaration,
-            ExprLowering::ClassifierPropertyRead { .. } => None,
-            _ => return None,
-        };
+        let lowering = self.expr_lowers.get(&expression)?;
+        let declaration =
+            constant_evaluation::ordinary_property_declaration(lowering).or_else(|| {
+                // A Java field can contribute HAS_CONSTANT to a Kotlin property's metadata while
+                // having no constant value usable as an annotation argument.
+                let metadata_only_field = match lowering {
+                    ExprLowering::TopLevelPropertyGet(access) => {
+                        access.property.producer == crate::libraries::PropertyProducer::Field
+                            && access.property.metadata_constant_read
+                    }
+                    ExprLowering::MemberPropertyRead {
+                        producer: crate::libraries::PropertyProducer::Field,
+                        metadata_constant_read: true,
+                        ..
+                    }
+                    | ExprLowering::AssociatedPropertyRead {
+                        metadata_constant_read: true,
+                        ..
+                    } => true,
+                    _ => false,
+                };
+                metadata_only_field.then_some(None)
+            })?;
         let ty = self.expr_types[expression.0 as usize];
         if ty.kotlin_class_internal() == Some(crate::types::wk::kclass()) {
             return Some(NonConstantArgument::NotKClassLiteral);
@@ -474,22 +566,13 @@ impl<'a> Checker<'a> {
         if self.expression_has_enum_type(expression) {
             return Some(NonConstantArgument::NotEnumConstant);
         }
-        let flags = declaration
-            .and_then(|declaration| self.resolved_index?.declaration_header(declaration))
-            .map(|header| header.flags);
-        use crate::fir::DeclarationFlags as F;
-        Some(match flags {
-            Some(flags) if flags.has(F::CONST) => return None,
-            Some(flags)
-                if flags.has(F::LITERAL_INITIALIZER)
-                    && !flags.has(F::MUTABLE)
-                    && !flags.has(F::CUSTOM_GETTER)
-                    && !flags.has(F::DELEGATED) =>
-            {
-                NonConstantArgument::NonConstVal
+        match self.source_property_flags(declaration) {
+            Some(flags) if flags.has(crate::fir::DeclarationFlags::CONST) => None,
+            flags if Self::is_literal_val_candidate(flags) => {
+                Some(NonConstantArgument::NonConstVal)
             }
-            _ => NonConstantArgument::NotConst,
-        })
+            _ => Some(NonConstantArgument::NotConst),
+        }
     }
 
     /// Whether checking gave this expression an enum classifier. Source and dependency enums are
