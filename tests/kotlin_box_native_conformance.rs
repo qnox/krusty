@@ -610,6 +610,16 @@ fn native_a_coroutine_machine_is_intercepted_through_its_base_class() {
     expect_native_klib_box(source, "nativeInterceptedContinuation");
 }
 
+// PLATFORM-SPECIFIC (temporary): the program is portable, but the Wasm machine only extends its
+// runtime base class once the Wasm-specific resume entry lands in the stacked Wasm change, which
+// moves this program into `tests/box_regressions/` so every lane runs it. Until then the shared
+// inventory would fail on Wasm, and a lane exclusion is not allowed.
+#[test]
+fn native_an_intercepted_machine_is_one_instance_and_released_on_completion() {
+    let source = include_str!("fixtures/native_intercepted_machine/interceptedMachineIdentity.kt");
+    expect_native_klib_box(source, "nativeInterceptedMachineIdentity");
+}
+
 #[test]
 fn native_suspension_as_library_property_receiver_runs() {
     let source = include_str!("box_regressions/SuspensionAsLibraryPropertyReceiver.kt");
