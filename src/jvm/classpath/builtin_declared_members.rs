@@ -8,6 +8,18 @@ use crate::libraries::{
 };
 
 impl Classpath {
+    /// The annotations a Kotlin builtin classifier declares on itself.
+    pub fn builtin_class_annotations(
+        &self,
+        internal: TypeName,
+    ) -> Vec<crate::metadata::semantic::AnnotationApplication> {
+        let file = self.builtins_file_for_package(Self::builtins_package_for(internal));
+        file.canonical_name(internal)
+            .and_then(|canonical| file.get_name(canonical))
+            .map(|class| class.annotations.clone())
+            .unwrap_or_default()
+    }
+
     /// Constructors declared by a classless Kotlin builtin. Their descriptor is deliberately empty:
     /// the declaration is semantic metadata, while a backend intrinsic owns the platform realization
     /// (`Array(size, init)` has no JVM `<init>` method).

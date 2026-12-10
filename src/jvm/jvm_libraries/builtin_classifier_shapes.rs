@@ -2,6 +2,9 @@
 
 use super::*;
 
+#[cfg(test)]
+mod builtin_annotation_target_tests;
+
 /// Minimal classifier signature for a mapped builtin whose physical JVM class is absent.
 pub(super) fn mapped_builtin_signature(internal: TypeName) -> Option<LibraryType> {
     // The owner is the receiver's Kotlin identity; the constant-pool boundary supplies its JVM name.
