@@ -34,6 +34,7 @@ pub(super) struct ExternalCallTarget<'a> {
     pub(super) overridden_results: &'a [Ty],
     pub(super) semantic_role: Option<crate::types::SemanticCallRole>,
     pub(super) intrinsic_const: bool,
+    pub(super) numeric_unary: Option<crate::types::ConstUnaryNumeric>,
     pub(super) overridden_declarations: &'a [crate::types::OverriddenDeclaration],
     pub(super) suspend: bool,
     pub(super) inline: crate::libraries::InlineKind,

@@ -36,6 +36,9 @@ impl BodyLowering<'_, '_, '_> {
                 "a C function `{symbol}` called with omitted arguments"
             ));
         }
+        if function.is_variadic() {
+            return self.variadic_c_call(function, params, ret, receiver, args);
+        }
         if params.len() != args.len() {
             return Err(declined!("a call of the variadic C function `{symbol}`"));
         }
@@ -186,6 +189,142 @@ impl BodyLowering<'_, '_, '_> {
             return Ok(None);
         }
         Ok(Some(value))
+    }
+}
+
+impl BodyLowering<'_, '_, '_> {
+    /// A call of a C function declared `...`: the fixed arguments, then the variable ones the call
+    /// lists, each passed as its C default promotion (`Byte`, `Short` and `Boolean` as `int`).
+    ///
+    /// The checker packs the variable part into the `vararg` array the declaration spells. A C
+    /// callee reads no array, so the elements are taken from the packed literal and lowered one by
+    /// one at their own types. Each call site has its own signature, so the call goes through the
+    /// address of the one symbol the declaration's fixed part imports. A floating-point element
+    /// also needs the number of vector registers in `%al`, which this code generator cannot set, so
+    /// it declines rather than pass a value the callee may not find.
+    fn variadic_c_call(
+        &mut self,
+        function: &krusty::libraries::DirectCFunction,
+        params: &[Ty],
+        ret: Ty,
+        receiver: Option<CCallReceiver>,
+        args: &[u32],
+    ) -> Result<Option<Value>, Unsupported> {
+        let symbol = function.symbol();
+        let (Some((_, fixed)), Some((&packed, fixed_args))) =
+            (params.split_last(), args.split_last())
+        else {
+            return Err(declined!(
+                "a call of the variadic C function `{symbol}` with no variable argument list"
+            ));
+        };
+        if receiver.is_some() || function.abi() != krusty::libraries::CFunctionAbi::Interop {
+            return Err(declined!(
+                "a call of the variadic C function `{symbol}` with a receiver"
+            ));
+        }
+        if fixed.len() != fixed_args.len() {
+            return Err(declined!("a call of the variadic C function `{symbol}`"));
+        }
+        let krusty::ir::IrExpr::Vararg {
+            spreads, elements, ..
+        } = self.file.ir.expr(packed).clone()
+        else {
+            return Err(declined!(
+                "a call of the variadic C function `{symbol}` whose variable arguments are not listed at the call"
+            ));
+        };
+        if spreads.iter().any(|spread| *spread) {
+            return Err(declined!(
+                "a spread into the variable arguments of the C function `{symbol}`"
+            ));
+        }
+        for ty in fixed.iter().chain([&ret]) {
+            if matches!(self.carrier(*ty), Carrier::Ref) {
+                return Err(declined!(
+                    "a call of the C function `{symbol}` passing `{}`, which has no C representation here",
+                    spelling(*ty)
+                ));
+            }
+        }
+        // The checker coerces each element to the array's `Any?` element type; the C argument is
+        // the operand it coerced, at its own type.
+        let elements: Vec<u32> = elements
+            .into_iter()
+            .map(|element| match self.file.ir.expr(element) {
+                krusty::ir::IrExpr::TypeOp {
+                    op: krusty::ir::IrTypeOp::ImplicitCoercion,
+                    arg,
+                    ..
+                } => *arg,
+                _ => element,
+            })
+            .collect();
+        // Every element is classified before any is lowered, so a declined call emits nothing.
+        for element in &elements {
+            let ty = self.file.ir.checked_type(*element);
+            match ty.map(|ty| self.carrier(ty)) {
+                Some(Carrier::Scalar(clif, _)) if clif.is_int() => {}
+                Some(Carrier::Scalar(..)) => {
+                    return Err(declined!(
+                        "a floating-point variable argument of the C function `{symbol}`"
+                    ))
+                }
+                _ => {
+                    return Err(declined!(
+                        "a variable argument of the C function `{symbol}` that has no C representation here"
+                    ))
+                }
+            }
+        }
+        let mut arguments = self.arguments(fixed_args, fixed)?;
+        if self.terminated {
+            return Ok(None);
+        }
+        let mut carried = fixed.to_vec();
+        for element in &elements {
+            let ty = self
+                .file
+                .ir
+                .checked_type(*element)
+                .expect("classified above");
+            let Some(mut value) = self.coerce(*element, ty)? else {
+                return Err(declined!("a `Unit` variable argument of `{symbol}`"));
+            };
+            if self.terminated {
+                return Ok(None);
+            }
+            let Carrier::Scalar(_, signed) = self.carrier(ty) else {
+                unreachable!("classified above");
+            };
+            let actual = self.builder.func.dfg.value_type(value);
+            if actual.bits() < 32 {
+                value = if signed {
+                    self.builder.ins().sextend(types::I32, value)
+                } else {
+                    self.builder.ins().uextend(types::I32, value)
+                };
+            }
+            carried.push(if actual.bits() > 32 {
+                Ty::Long
+            } else {
+                Ty::Int
+            });
+            arguments.push(value);
+        }
+        // The declaration's fixed part names the one imported symbol; each call site's signature
+        // lists the variable arguments it passes.
+        let id = self.file.import(symbol, fixed, ret)?;
+        let func_ref = self.func_ref(id);
+        let address = self.builder.ins().func_addr(types::I64, func_ref);
+        let signature = self.file.signature_of(&carried, ret)?;
+        let signature = self.builder.import_signature(signature);
+        let call = self
+            .builder
+            .ins()
+            .call_indirect(signature, address, &arguments);
+        self.check_pending()?;
+        Ok(self.builder.inst_results(call).first().copied())
     }
 }
 
