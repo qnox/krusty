@@ -49,7 +49,7 @@ ci: lint coverage-gate
 lint: lint-tests fmt-check legacy-baseline-check clippy-baseline-check
 
 # The scripts' own tests, split from `lint` so scripts/smoke.sh can run them beside the checks.
-lint-tests: attribution-tests smoke-selection-tests versioning-tests runner-profile-tests memory-workers-tests rustc-without-pipelining-tests quiet-test-binary-tests release-tests legacy-ratchet-tests reference-cache-tests outcome-set-merge-tests
+lint-tests: attribution-tests smoke-selection-tests versioning-tests runner-profile-tests memory-workers-tests rustc-without-pipelining-tests quiet-test-binary-tests release-tests legacy-ratchet-tests reference-cache-tests outcome-set-merge-tests clippy-findings-tests
 
 # The CI step that drops kotlinc reference inventories no recent run read, before master saves them.
 reference-cache-tests:
@@ -60,6 +60,10 @@ reference-cache-tests:
 attribution-tests:
     bash scripts/test-check-attribution.sh
     bash scripts/test-strip-comment-footers.sh
+
+# Clippy findings: a finding in an unchanged member is reported again, a dependency is not re-linted.
+clippy-findings-tests:
+    bash scripts/test-clippy-findings.sh
 
 # The smoke check's lane selection, against a disposable repository with deleted and renamed paths.
 smoke-selection-tests:
@@ -122,25 +126,7 @@ fmt:
 # Emit current clippy findings as a stable, line-number-independent fingerprint set:
 #   <count><TAB><file><TAB><message>   (one per file+message, so a new occurrence bumps the count)
 clippy-findings:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    # Cached crates do not re-emit diagnostics, so fingerprint from a clean Clippy target. A
-    # package-scoped `cargo clean -p` is not sufficient for a restored CI target: Cargo can report
-    # `Removed 0 files` and then reuse every cached first-party artifact, producing a false-empty
-    # diagnostic set. Keep Clippy in its own target so the clean cannot discard gate-profile tests.
-    clippy_target="$PWD/target/clippy-baseline"
-    cargo clean --target-dir "$clippy_target" >/dev/null
-    output=$(mktemp)
-    trap 'rm -f "$output"' EXIT
-    # CI forces colored Cargo output globally. The parser below consumes the redirected file, so
-    # override that setting here: an ANSI prefix before the path would make every diagnostic miss
-    # the anchored expression and falsely report an empty finding set.
-    if ! CARGO_TERM_COLOR=never CARGO_TARGET_DIR="$clippy_target" cargo clippy --workspace --all-targets --all-features --message-format=short >"$output" 2>&1; then
-        cat "$output" >&2
-        exit 1
-    fi
-    sed -nE 's/^([^:]+):[0-9]+:[0-9]+: warning: (.*)$/\1\t\2/p' "$output" \
-      | LC_ALL=C sort | uniq -c | sed -E 's/^ *([0-9]+) /\1\t/' | LC_ALL=C sort
+    bash scripts/clippy-findings.sh
 
 # Freeze the current clippy findings as the accepted baseline. Run after intentionally fixing (or
 # knowingly accepting) findings; commit the updated clippy-baseline.tsv.
