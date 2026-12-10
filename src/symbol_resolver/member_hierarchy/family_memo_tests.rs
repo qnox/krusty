@@ -38,6 +38,23 @@ fn views_of_one_stable_source_unit_share_each_member_family() {
 }
 
 #[test]
+fn a_cached_view_shares_its_unit_member_families_with_a_resolver_view() {
+    let source = box_source();
+    let cache = crate::symbol_source::SymbolQueryCache::default();
+    let resolver = source_view::ResolverSource::direct(vec![&source]).memoize_in(&cache);
+    let checker = crate::symbol_source::CachedCompositeSource::new(vec![&source], &cache);
+    let receiver = Ty::obj("demo/Box");
+
+    let read = members_in_hierarchy_shared(&checker, receiver, "maybe");
+    let reread = members_in_hierarchy_shared(&checker, receiver, "maybe");
+    let through_resolver = members_in_hierarchy_shared(&resolver, receiver, "maybe");
+
+    assert_eq!(read.functions().len(), 1);
+    assert!(std::sync::Arc::ptr_eq(&read, &reread));
+    assert!(std::sync::Arc::ptr_eq(&read, &through_resolver));
+}
+
+#[test]
 fn a_source_without_a_memo_collects_its_member_family_each_time() {
     let source = box_source();
     let direct = source_view::ResolverSource::direct(vec![&source]);
