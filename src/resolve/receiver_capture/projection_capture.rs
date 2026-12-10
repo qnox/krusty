@@ -72,7 +72,12 @@ pub(in crate::resolve) fn publish_captured_callable(
 }
 
 pub(in crate::resolve) fn is_projected(ty: Ty) -> bool {
-    matches!(ty.non_null().kind(), TyKind::Obj(_, arguments) if arguments.iter().any(|&argument| is_use_site(argument)))
+    match ty.non_null().kind() {
+        TyKind::Obj(_, arguments) => arguments.iter().any(|&argument| is_use_site(argument)),
+        // A function value's result is captured where it constrains a call variable.
+        TyKind::Fun(signature) => is_projected(signature.ret),
+        _ => false,
+    }
 }
 
 pub(in crate::resolve) fn capture_projected_arguments(
@@ -96,6 +101,17 @@ pub(in crate::resolve) fn capture_projected_arguments(
                 TyKind::MutabilityFlexible(_) => Ty::mutability_flexible(captured),
                 _ => ty.rewrap_nullability(captured),
             }
+        }
+        // A function value's result is an expression of its own: its projected arguments are
+        // captured where that result constrains a call variable (`run { res() }` with
+        // `res(): Box<*>` relates `Box<Cap>` to `Box<T>`).
+        TyKind::Fun(signature) => {
+            let result =
+                capture_projected_arguments(signature.ret, classifier, variance, capture_id);
+            if result == signature.ret {
+                return ty;
+            }
+            signature.with_components(signature.params.clone(), result)
         }
         TyKind::Obj(owner, arguments)
             if arguments.iter().any(|argument| is_use_site(*argument)) =>

@@ -47,6 +47,15 @@ impl ProductionSignatureSemantics<'_> {
                 unlisted_constructor_type(selected, owner, explicit_type_arguments, expected);
             return crate::fir::ResolvedTy::new(result).map_err(|_| Self::failure());
         };
+        let module = crate::module_symbols::ModuleSymbols::for_file(self.table, scope.source.raw());
+        let source = self.source_over(&module);
+        // A projected argument (a lambda returning `Box<*>`) relates through its capture.
+        let captures =
+            crate::resolve::receiver_capture::projection_capture::CallCaptures::new(&source);
+        let arguments = &arguments
+            .iter()
+            .map(|argument| captures.operand(*argument))
+            .collect::<Vec<_>>();
         // Constructor selection has already applied explicit arguments, literal adaptation,
         // generic bounds, and overload mapping to `member.ret`. Seed those selected classifier
         // arguments before filling any still-unbound variable from the raw expression types; doing
@@ -103,9 +112,6 @@ impl ProductionSignatureSemantics<'_> {
         // otherwise the selected semantic result remains authoritative. This is generic
         // constructor inference—value classes use the same path as ordinary classes.
         let completed_is_valid = member.generic_sig.as_ref().is_none_or(|signature| {
-            let module =
-                crate::module_symbols::ModuleSymbols::for_file(self.table, scope.source.raw());
-            let source = self.source_over(&module);
             let oracle = crate::symbol_resolver::SourceOracle(&source);
             crate::symbol_resolver::generic_bindings_satisfy_bounds(
                 signature,
@@ -133,8 +139,6 @@ impl ProductionSignatureSemantics<'_> {
                     .collect::<Vec<_>>()
             })
             .collect::<Vec<_>>();
-        let module = crate::module_symbols::ModuleSymbols::for_file(self.table, scope.source.raw());
-        let source = self.source_over(&module);
         crate::symbol_resolver::seed_unbound_constructor_result_from_symbols(
             &source,
             owner,
@@ -194,6 +198,6 @@ impl ProductionSignatureSemantics<'_> {
             }
         }
         let result = Ty::obj_args_name(owner, &result_arguments);
-        crate::fir::ResolvedTy::new(result).map_err(|_| Self::failure())
+        crate::fir::ResolvedTy::new(captures.published_result(result)).map_err(|_| Self::failure())
     }
 }
