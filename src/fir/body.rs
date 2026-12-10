@@ -351,6 +351,9 @@ pub enum FirCallTarget {
         /// The selected declaration carries `@IntrinsicConstEvaluation`: with constant operands,
         /// its call is a compile-time constant whose operation `semantic_role` names.
         intrinsic_const: bool,
+        /// The selected declaration is a numeric step or conversion, recognized from its exact
+        /// signature where the call was selected; common lowering folds it on a constant receiver.
+        numeric_unary: Option<crate::types::ConstUnaryNumeric>,
         /// Exact identities of the declarations the selected declaration overrides, as the member
         /// hierarchy proved them. Lowering freezes them with the stable dependency identity, so a
         /// target keys a specially implemented language declaration on them, never on the call.

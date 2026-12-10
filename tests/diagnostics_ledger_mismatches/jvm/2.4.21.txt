@@ -485,9 +485,6 @@ compiler/testData/diagnostics/tests/callableReference/kt52503.kt
 compiler/testData/diagnostics/tests/callableReference/kt55373.kt
 compiler/testData/diagnostics/tests/callableReference/memberExtensionsImportedFromObjectsUnsupported.kt
 compiler/testData/diagnostics/tests/callableReference/nestedConstructorInObject.kt
-compiler/testData/diagnostics/tests/callableReference/nullableMarkAndStatics/companionBlockMembers.kt
-compiler/testData/diagnostics/tests/callableReference/nullableMarkAndStatics/companionExtensions.kt
-compiler/testData/diagnostics/tests/callableReference/nullableMarkAndStatics/companionObjectExtensions.kt
 compiler/testData/diagnostics/tests/callableReference/nullableMarkAndStatics/companionObjectExtensions_warning.kt
 compiler/testData/diagnostics/tests/callableReference/nullableMarkAndStatics/companionObjectMembers.kt
 compiler/testData/diagnostics/tests/callableReference/nullableMarkAndStatics/enumStatics.kt
@@ -4037,8 +4034,6 @@ compiler/testData/diagnostics/tests/operatorsOverloading/assignmentOperationsChe
 compiler/testData/diagnostics/tests/operatorsOverloading/compareToNullable.kt
 compiler/testData/diagnostics/tests/operatorsOverloading/destructuringDeclarationWithInvoke.kt
 compiler/testData/diagnostics/tests/operatorsOverloading/destructuringDeclarationWithInvokeOld.kt
-compiler/testData/diagnostics/tests/operatorsOverloading/equalsInAnonymousObject.kt
-compiler/testData/diagnostics/tests/operatorsOverloading/equalsInEnumEntry.kt
 compiler/testData/diagnostics/tests/operatorsOverloading/implicitInvokeOnPropertyInItsInitializer.kt
 compiler/testData/diagnostics/tests/operatorsOverloading/incorrectComponentExtension.kt
 compiler/testData/diagnostics/tests/operatorsOverloading/incorrectComponentExtensionOld.kt
@@ -5259,8 +5254,6 @@ compiler/testData/diagnostics/tests/traitWithRequired/traitSupertypeList.kt
 compiler/testData/diagnostics/tests/typeAliasWithTypeArguments.kt
 compiler/testData/diagnostics/tests/typeArgumentNotWithinBoundsExplicitCast.kt
 compiler/testData/diagnostics/tests/typeArguments/actualTypealiasOnObject.kt
-compiler/testData/diagnostics/tests/typeArguments/beforeSamConstructor.kt
-compiler/testData/diagnostics/tests/typeArguments/inAnnotationsInPackages.kt
 compiler/testData/diagnostics/tests/typeArguments/inDelegation.kt
 compiler/testData/diagnostics/tests/typeArguments/inGenericTypeAliasToClassWithCompanionObject.kt
 compiler/testData/diagnostics/tests/typeArguments/inGenericTypealiasToObject.kt
@@ -5268,9 +5261,7 @@ compiler/testData/diagnostics/tests/typeArguments/inLocalInnerInGetClass.kt
 compiler/testData/diagnostics/tests/typeArguments/inNestedObject.kt
 compiler/testData/diagnostics/tests/typeArguments/inQualifiersBeforeStaticMembers.kt
 compiler/testData/diagnostics/tests/typeArguments/inQualifiersInPackages.kt
-compiler/testData/diagnostics/tests/typeArguments/inReifiedTypeParameterInGetClass.kt
 compiler/testData/diagnostics/tests/typeArguments/inTypeAliasChainToObject.kt
-compiler/testData/diagnostics/tests/typeArguments/inTypeAliasInGetClass.kt
 compiler/testData/diagnostics/tests/typeArguments/inTypeAliasToArrayInGetClass.kt
 compiler/testData/diagnostics/tests/typeArguments/inTypeRefsInPackages.kt
 compiler/testData/diagnostics/tests/typeArguments/inTypeRefsInPackagesInternalError.kt

@@ -710,30 +710,6 @@ fn qualifier_expression_segments(
     Ok(())
 }
 
-/// A classifier spelling on the left of `::class` / `::member` also admits `::` between inner
-/// classifier segments when `ProperSupportOfInnerClassesInCallableReferenceLHS` is enabled:
-/// `Outer<A>::Inner<B>::class`. Keep this syntax local to callable-reference ownership; ordinary
-/// qualifier probing must continue to reject a callable reference as a dotted name chain.
-fn callable_ref_lhs_classifier_segments(
-    file: &File,
-    expression: ExprId,
-    out: &mut Vec<(ExprId, String)>,
-) -> Result<(), QualifierError> {
-    match file.expr(expression) {
-        Expr::Name(name) => out.push((expression, name.clone())),
-        Expr::Member { receiver, name }
-        | Expr::CallableRef {
-            receiver: Some(receiver),
-            name,
-        } => {
-            callable_ref_lhs_classifier_segments(file, *receiver, out)?;
-            out.push((expression, name.clone()));
-        }
-        _ => return Err(QualifierError::NotANameChain { expression }),
-    }
-    Ok(())
-}
-
 /// Narrow a member-overload candidate list to the overloads that FIT the call's argument types —
 /// the member analog of [`pick_overload`]. Keeps every candidate tied for the best score, in input
 /// (DFS, most-derived-first) order, so an override chain (same signature on several hierarchy
@@ -27239,17 +27215,6 @@ impl<'a> Checker<'a> {
         candidates
     }
 
-    fn record_companion_ref_receiver(&mut self, expression: ExprId, companion: TypeName, ty: Ty) {
-        self.expr_lowers.insert(
-            expression,
-            ExprLowering::SingletonValue(SingletonValue {
-                classifier: companion,
-                companion_owner: None,
-            }),
-        );
-        self.set(expression, ty);
-    }
-
     fn select_adapted_instance_ref(
         &self,
         overloads: &[crate::libraries::FunctionInfo],
@@ -41892,7 +41857,12 @@ impl<'a> Checker<'a> {
         if let Some(ty) =
             self.associated_callable_ref(scope, expression, name, associated, expected)
         {
-            return UnboundRefSelection::Selected(self.checked_static_reference_lhs(receiver, ty));
+            return UnboundRefSelection::Selected(self.checked_static_reference_lhs(
+                expression,
+                receiver,
+                ty,
+                callable_reference_lhs::StaticReferenceLhs::StaticScope,
+            ));
         }
         if self.reject_inaccessible_associated_reference(expression, internal, name) {
             return UnboundRefSelection::Selected(Ty::Error);
@@ -42195,7 +42165,12 @@ impl<'a> Checker<'a> {
                             selection,
                             expected,
                         ) {
-                            self.record_companion_ref_receiver(receiver, *companion, *companion_ty);
+                            self.record_companion_receiver(
+                                expression,
+                                receiver,
+                                *companion,
+                                *companion_ty,
+                            );
                             return Some(ty);
                         }
                     }
@@ -42333,7 +42308,12 @@ impl<'a> Checker<'a> {
                         selection,
                         expected,
                     ) {
-                        self.record_companion_ref_receiver(receiver, companion, companion_ty);
+                        self.record_companion_receiver(
+                            expression,
+                            receiver,
+                            companion,
+                            companion_ty,
+                        );
                         return Some(ty);
                     }
                 }
@@ -42354,7 +42334,12 @@ impl<'a> Checker<'a> {
                     extension_selection,
                 ) {
                     if ty != Ty::Error {
-                        self.record_companion_ref_receiver(receiver, companion, companion_ty);
+                        self.record_companion_receiver(
+                            expression,
+                            receiver,
+                            companion,
+                            companion_ty,
+                        );
                     }
                     return Some(ty);
                 }
