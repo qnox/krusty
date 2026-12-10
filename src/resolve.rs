@@ -710,30 +710,6 @@ fn qualifier_expression_segments(
     Ok(())
 }
 
-/// A classifier spelling on the left of `::class` / `::member` also admits `::` between inner
-/// classifier segments when `ProperSupportOfInnerClassesInCallableReferenceLHS` is enabled:
-/// `Outer<A>::Inner<B>::class`. Keep this syntax local to callable-reference ownership; ordinary
-/// qualifier probing must continue to reject a callable reference as a dotted name chain.
-fn callable_ref_lhs_classifier_segments(
-    file: &File,
-    expression: ExprId,
-    out: &mut Vec<(ExprId, String)>,
-) -> Result<(), QualifierError> {
-    match file.expr(expression) {
-        Expr::Name(name) => out.push((expression, name.clone())),
-        Expr::Member { receiver, name }
-        | Expr::CallableRef {
-            receiver: Some(receiver),
-            name,
-        } => {
-            callable_ref_lhs_classifier_segments(file, *receiver, out)?;
-            out.push((expression, name.clone()));
-        }
-        _ => return Err(QualifierError::NotANameChain { expression }),
-    }
-    Ok(())
-}
-
 /// Narrow a member-overload candidate list to the overloads that FIT the call's argument types —
 /// the member analog of [`pick_overload`]. Keeps every candidate tied for the best score, in input
 /// (DFS, most-derived-first) order, so an override chain (same signature on several hierarchy
@@ -2679,6 +2655,7 @@ pub enum ExprLowering {
         erased: Option<Ty>,
         trusts_smart_cast: bool,
         same_erased_upper_bound: bool,
+        parameter_names: Option<Box<crate::ir::CastParameterNames>>,
     },
     /// `receiver.(callable)` after the callable has been proven to have an extension-function type.
     /// `target` is the complete unbound function shape (context parameters, extension receiver, value
@@ -14957,7 +14934,7 @@ mod tests {
     mod unknown_named_argument;
 
     fn initialized_jvm_libraries(
-        classpath: std::rc::Rc<crate::jvm::classpath::Classpath>,
+        classpath: std::sync::Arc<crate::jvm::classpath::Classpath>,
     ) -> crate::jvm::jvm_libraries::JvmLibraries {
         crate::jvm::jvm_libraries::JvmLibraries::new(classpath)
             .expect("JVM provider initialization")
@@ -15960,7 +15937,7 @@ fun rejected(owner: Owner) { owner.hidden() }
         // Lowering must receive that semantic identity directly instead of an `Obj("T")` marker it
         // would have to reinterpret by spelling.
         let source = "class T\ninline fun <reified T : Any> literal() = T::class";
-        let platform = initialized_jvm_libraries(std::rc::Rc::new(
+        let platform = initialized_jvm_libraries(std::sync::Arc::new(
             crate::jvm::classpath::Classpath::new(Vec::new()),
         ));
         let (file, info, diagnostics) = retained_platform_analysis(source, Box::new(platform));
@@ -16013,7 +15990,7 @@ fun rejected(owner: Owner) { owner.hidden() }
             interface Core { fun <T : Any> getFor(id: String, type: KClass<T>): T }\n\
             inline fun <reified T : Any> Core.getFor(id: String): T = getFor(id, T::class)";
         let platform =
-            initialized_jvm_libraries(std::rc::Rc::new(crate::toolchain::stdlib_classpath()));
+            initialized_jvm_libraries(std::sync::Arc::new(crate::toolchain::stdlib_classpath()));
         let (file, info, diagnostics) = retained_platform_analysis(source, Box::new(platform));
         let call = file
             .expr_arena
@@ -18418,7 +18395,7 @@ fun box(): String {
         if let Some(jdk) = crate::toolchain::jdk_modules() {
             classpath.push(jdk);
         }
-        let platform = initialized_jvm_libraries(std::rc::Rc::new(
+        let platform = initialized_jvm_libraries(std::sync::Arc::new(
             crate::jvm::classpath::Classpath::new(classpath),
         ));
         let (_, _, diagnostics) = retained_platform_analysis(source, Box::new(platform));
@@ -18443,7 +18420,7 @@ fun box(): String {
         if let Some(jdk) = crate::toolchain::jdk_modules() {
             classpath.push(jdk);
         }
-        let platform = initialized_jvm_libraries(std::rc::Rc::new(
+        let platform = initialized_jvm_libraries(std::sync::Arc::new(
             crate::jvm::classpath::Classpath::new(classpath),
         ));
         let (_, _, diagnostics) = retained_platform_analysis(source, Box::new(platform));
@@ -18683,7 +18660,7 @@ fun box(): String {
         let source = "val String.length: String get() = \"bad\"\n\
              fun len(s: String, n: String?): Int = s.length + (n?.length ?: 0)";
         let mut diagnostics = DiagSink::new();
-        let cp = std::rc::Rc::new(crate::toolchain::stdlib_and_jdk_classpath());
+        let cp = std::sync::Arc::new(crate::toolchain::stdlib_and_jdk_classpath());
         let (file, symbols, info) = crate::frontend::analyze_source(
             source,
             jvm_platform(Box::new(initialized_jvm_libraries(cp))),
@@ -18762,7 +18739,7 @@ fun box(): String {
         let source = "enum class Direct { VALUE }\n\
              class Owner { enum class Nested { VALUE } }\n\
              fun inspect() { Direct.entries; Owner.Nested.entries }";
-        let platform = initialized_jvm_libraries(std::rc::Rc::new(
+        let platform = initialized_jvm_libraries(std::sync::Arc::new(
             crate::toolchain::stdlib_and_jdk_classpath(),
         ));
         let (file, info, diagnostics) = retained_platform_analysis(source, Box::new(platform));
@@ -18833,7 +18810,7 @@ fun box(): String {
     fn enum_name_and_ordinal_are_ordinary_inherited_properties() {
         let source = "enum class State { READY }\n\
              fun inspect(state: State): String = state.name + state.ordinal";
-        let platform = initialized_jvm_libraries(std::rc::Rc::new(
+        let platform = initialized_jvm_libraries(std::sync::Arc::new(
             crate::toolchain::stdlib_and_jdk_classpath(),
         ));
         let (file, info, diagnostics) = retained_platform_analysis(source, Box::new(platform));
@@ -20065,7 +20042,7 @@ fun box(): String {
         if let Some(jdk) = crate::toolchain::jdk_modules() {
             classpath.push(jdk);
         }
-        let platform = initialized_jvm_libraries(std::rc::Rc::new(
+        let platform = initialized_jvm_libraries(std::sync::Arc::new(
             crate::jvm::classpath::Classpath::new(classpath),
         ));
         let inputs = [crate::frontend::SourceInput::kotlin(source)];
@@ -21033,7 +21010,7 @@ fun use() {
         let _ = crate::frontend::analyze_source(
             source,
             jvm_platform(Box::new(
-                crate::jvm::jvm_libraries::JvmLibraries::new(std::rc::Rc::new(
+                crate::jvm::jvm_libraries::JvmLibraries::new(std::sync::Arc::new(
                     crate::jvm::classpath::Classpath::new(
                         crate::toolchain::jvm_classpath_jars_for("// WITH_STDLIB"),
                     ),
@@ -22346,7 +22323,7 @@ fun use(counter: Counter) {
              }";
         let mut classpath_entries = crate::toolchain::classpath_jars_for("");
         classpath_entries.push(jdk_modules);
-        let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(classpath_entries));
+        let classpath = Arc::new(crate::jvm::classpath::Classpath::new(classpath_entries));
         let platform = initialized_jvm_libraries(classpath);
         let (file, info, diagnostics) = retained_platform_analysis(source, Box::new(platform));
         assert_no_diags(&diagnostics);
@@ -22389,7 +22366,7 @@ fun use(counter: Counter) {
                  return if (property.get() == 1) \"OK\" else \"fail\"\n\
              }";
         let mut diagnostics = DiagSink::new();
-        let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(vec![stdlib]));
+        let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(vec![stdlib]));
         let platform = initialized_jvm_libraries(classpath);
         let (_, symbols, info) = crate::frontend::analyze_source(
             source,
@@ -27237,17 +27214,6 @@ impl<'a> Checker<'a> {
             [] | [_, _, ..] => None,
         };
         candidates
-    }
-
-    fn record_companion_ref_receiver(&mut self, expression: ExprId, companion: TypeName, ty: Ty) {
-        self.expr_lowers.insert(
-            expression,
-            ExprLowering::SingletonValue(SingletonValue {
-                classifier: companion,
-                companion_owner: None,
-            }),
-        );
-        self.set(expression, ty);
     }
 
     fn select_adapted_instance_ref(
@@ -39194,14 +39160,13 @@ impl<'a> Checker<'a> {
             }
             // Same kotlinc parity as `is`: an unresolved cast target is `unresolved reference
             // 'T'.`, never a compiler-specific "not supported" rejection.
-            if tt.contains_error() && self.report_unresolved_type_ref(&ty) {
-                return Ty::Error;
-            }
             if tt.contains_error() {
-                self.diags.error(
-                    self.span(e),
-                    "krusty: 'as' on this type is not supported".to_string(),
-                );
+                if !self.report_unresolved_type_ref(&ty) {
+                    self.diags.error(
+                        self.span(e),
+                        "krusty: 'as' on this type is not supported".to_string(),
+                    );
+                }
                 return Ty::Error;
             }
             // Cast validity and its result type are source semantics. Boxing, unboxing and a JVM
@@ -39351,13 +39316,13 @@ impl<'a> Checker<'a> {
             receiver_ty,
             storage_ty,
             updated_ty,
-            // A stable lexical local is read after prefix writeback and therefore exposes the exact
-            // `inc`/`dec` result type. Property storage cannot acquire that flow fact, so its prefix
-            // result — and every postfix old-value result — keeps the selected receiver view.
+            // Postfix: the old value as read. Prefix: a stable local's updated type, else `inc`'s receiver.
             result_ty: if prefix_result_is_updated {
                 updated_ty
-            } else {
+            } else if prefix {
                 receiver_ty
+            } else {
+                read_ty
             },
         };
         self.resolved_inc_dec.insert(site, resolution);
@@ -41892,7 +41857,12 @@ impl<'a> Checker<'a> {
         if let Some(ty) =
             self.associated_callable_ref(scope, expression, name, associated, expected)
         {
-            return UnboundRefSelection::Selected(self.checked_static_reference_lhs(receiver, ty));
+            return UnboundRefSelection::Selected(self.checked_static_reference_lhs(
+                expression,
+                receiver,
+                ty,
+                callable_reference_lhs::StaticReferenceLhs::StaticScope,
+            ));
         }
         if self.reject_inaccessible_associated_reference(expression, internal, name) {
             return UnboundRefSelection::Selected(Ty::Error);
@@ -42195,7 +42165,12 @@ impl<'a> Checker<'a> {
                             selection,
                             expected,
                         ) {
-                            self.record_companion_ref_receiver(receiver, *companion, *companion_ty);
+                            self.record_companion_receiver(
+                                expression,
+                                receiver,
+                                *companion,
+                                *companion_ty,
+                            );
                             return Some(ty);
                         }
                     }
@@ -42333,7 +42308,12 @@ impl<'a> Checker<'a> {
                         selection,
                         expected,
                     ) {
-                        self.record_companion_ref_receiver(receiver, companion, companion_ty);
+                        self.record_companion_receiver(
+                            expression,
+                            receiver,
+                            companion,
+                            companion_ty,
+                        );
                         return Some(ty);
                     }
                 }
@@ -42354,7 +42334,12 @@ impl<'a> Checker<'a> {
                     extension_selection,
                 ) {
                     if ty != Ty::Error {
-                        self.record_companion_ref_receiver(receiver, companion, companion_ty);
+                        self.record_companion_receiver(
+                            expression,
+                            receiver,
+                            companion,
+                            companion_ty,
+                        );
                     }
                     return Some(ty);
                 }

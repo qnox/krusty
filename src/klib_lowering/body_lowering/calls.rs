@@ -1700,7 +1700,7 @@ impl BodyLowering<'_> {
     /// The arguments a call through `applied` binds its class's formals to: a star reads as the
     /// star of its declared bound, specialized by the whole application, through the one operation
     /// source calls use.
-    fn star_captures(&self, applied: Ty, formals: &[String]) -> Vec<Ty> {
+    pub(super) fn star_captures(&self, applied: Ty, formals: &[String]) -> Vec<Ty> {
         let Some(owner) = applied.kotlin_class_internal() else {
             return applied.type_args().to_vec();
         };

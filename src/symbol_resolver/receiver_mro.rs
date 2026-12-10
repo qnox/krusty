@@ -310,6 +310,11 @@ impl ReceiverMro {
         // The null literal has no classifier hierarchy of its own, but it is a valid receiver for
         // every nullable extension receiver. Candidate specificity is decided after this applicability
         // rung; inventing a class key for `Null` would incorrectly make it a member of `Any`'s MRO.
+        // `Nothing` is a subtype of every type, so it fits any declared extension receiver; which
+        // candidate wins is decided by the specificity pass after applicability, as for any tie.
+        if self.recv == Ty::Nothing {
+            return Some((0, self.recv));
+        }
         if self.recv == Ty::Null || (self.recv.is_nullable() && self.recv.non_null() == Ty::Nothing)
         {
             return accepts_nullable.then_some((0, self.recv));

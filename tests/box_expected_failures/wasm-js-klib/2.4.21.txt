@@ -134,8 +134,6 @@ delegation/kt30102_comparable.kt
 elvis/primitive.kt
 enum/defaultCtor/noPrimaryConstructor.kt
 enum/enumEntriesNameClashes.kt
-evaluate/ubyteOperations.kt
-evaluate/ushortOperations.kt
 extensionFunctions/extensionFunctionDifferentReceivers.kt
 extensionFunctions/thisMethodInObjectLiteral.kt
 extensionProperties/extensionPropertyDifferentReceiver.kt

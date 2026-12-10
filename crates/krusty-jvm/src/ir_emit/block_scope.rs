@@ -1313,14 +1313,20 @@ impl Emitter<'_> {
                         | IrDebugLocalProvenance::LambdaFrameMarker { .. }
                 )
             )
+        });
+        // A body with no frame marker of its own (a function value invoked directly) still opens
+        // where the call's operand stores end.
+        let marker_index = marker_index.or_else(|| {
+            let bound = stmts
+                .iter()
+                .take_while(|&&statement| self.ir.call_operand_bindings.contains(&statement))
+                .count();
+            (bound > 0 && bound < stmts.len()).then_some(bound)
         })?;
         let marker = self.ir.debug_local_provenance(stmts[marker_index]);
-        let binds_operands = matches!(
+        let binds_operands = !matches!(
             marker,
-            Some(
-                IrDebugLocalProvenance::FunctionFrameMarker
-                    | IrDebugLocalProvenance::AccessorFrameMarker { .. }
-            )
+            Some(IrDebugLocalProvenance::LambdaFrameMarker { .. })
         );
         let receiver_anchor = marker_index.checked_sub(1).filter(|&index| {
             let Some(IrDebugLocalProvenance::LambdaFrameMarker { implementation, .. }) = marker

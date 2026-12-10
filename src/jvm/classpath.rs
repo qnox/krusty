@@ -1384,7 +1384,7 @@ pub struct Classpath {
     /// symbol memos and the external declaration identities FIR carries.
     records: SharedCell<Arc<library_records::LibraryRecords>>,
     /// Process-unique identity for this `Classpath`, assigned at construction. Caches keyed by a
-    /// `Classpath` (e.g. the per-classpath library seed) MUST key on this — NOT on the `Rc<Classpath>`
+    /// `Classpath` (e.g. the per-classpath library seed) MUST key on this — NOT on the `std::sync::Arc<Classpath>`
     /// pointer address, which a freed-then-reallocated `Classpath` can reuse, yielding a false cache hit
     /// that serves a DIFFERENT classpath's data (e.g. a cross-module class going unresolved).
     id: u64,
@@ -1638,7 +1638,7 @@ impl Classpath {
     }
 
     /// Process-unique identity assigned at construction — a stable cache key for per-classpath caches
-    /// (see the `id` field). Unlike an `Rc<Classpath>` pointer, this never aliases a freed classpath.
+    /// (see the `id` field). Unlike an `std::sync::Arc<Classpath>` pointer, this never aliases a freed classpath.
     pub fn id(&self) -> u64 {
         self.id
     }
@@ -5115,7 +5115,7 @@ mod fq_tests {
     // dropped (and its heap address could be reused). Per-classpath caches (the library seed) key on this
     // id, so a freed-then-reallocated `Classpath` cannot collide with a stale entry — the regression that
     // made a cross-module class go unresolved on the *second* compile in a process (the first compile's
-    // seed, missing that module, was served via a reused `Rc<Classpath>` pointer address).
+    // seed, missing that module, was served via a reused `std::sync::Arc<Classpath>` pointer address).
     #[test]
     fn classpath_ids_are_unique_across_realloc() {
         let id_a = {
@@ -5250,10 +5250,9 @@ mod fq_tests {
         let fragment = package.join("broken.kotlin_builtins");
         std::fs::write(&fragment, [0, 0, 0, 0, 0x0a]).expect("write corrupt builtins");
 
-        let result =
-            crate::jvm::jvm_libraries::JvmLibraries::new(std::rc::Rc::new(Classpath::new(vec![
-                directory.clone(),
-            ])));
+        let result = crate::jvm::jvm_libraries::JvmLibraries::new(std::sync::Arc::new(
+            Classpath::new(vec![directory.clone()]),
+        ));
         assert_eq!(
             result.map(|_| ()),
             Err(crate::libraries::PlatformInitializationError {
@@ -5274,7 +5273,7 @@ mod fq_tests {
         std::fs::create_dir(&package).expect("create builtins package");
         let fragment = package.join("broken.kotlin_builtins");
         std::fs::write(&fragment, [0, 0, 0, 0]).expect("write indexed builtins");
-        let classpath = std::rc::Rc::new(Classpath::new(vec![directory.clone()]));
+        let classpath = std::sync::Arc::new(Classpath::new(vec![directory.clone()]));
         let _ = classpath.package_tree();
         std::fs::remove_file(&fragment).expect("make indexed builtins unreadable");
 
@@ -5741,7 +5740,7 @@ mod fq_tests {
         let Some(jar) = test_stdlib_jar() else {
             return;
         };
-        let cp = std::rc::Rc::new(Classpath::new(vec![jar]));
+        let cp = std::sync::Arc::new(Classpath::new(vec![jar]));
         let libs = crate::jvm::jvm_libraries::JvmLibraries::new(cp.clone()).expect("provider");
         let kotlin = SymbolNamespace::Package(type_name("kotlin"));
         let inline_only = libs.symbols(kotlin, "run");
@@ -5977,11 +5976,10 @@ mod fq_tests {
         };
         use crate::libraries::Callables;
         use crate::symbol_source::SymbolSource;
-        let lib =
-            crate::jvm::jvm_libraries::JvmLibraries::new(std::rc::Rc::new(Classpath::new(vec![
-                jar,
-            ])))
-            .expect("provider");
+        let lib = crate::jvm::jvm_libraries::JvmLibraries::new(std::sync::Arc::new(
+            Classpath::new(vec![jar]),
+        ))
+        .expect("provider");
         // Classifier namespace: a class fqn resolves its classifier, no callables.
         let c = lib.symbols(SymbolNamespace::Package(type_name("kotlin")), "Pair");
         assert!(c.classifier.is_some(), "kotlin/Pair is a classifier");
