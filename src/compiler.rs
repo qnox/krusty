@@ -29,7 +29,7 @@ pub(crate) use checked_body_observer::{
 };
 use diagnostic_recovery::recover_pass_two_diagnostics;
 pub use emission_session::{EmissionSession, EmittedDependencyModule};
-pub use module_transform::{CheckedModuleTransform, ModuleFile};
+pub use module_transform::{inline_body_was_expanded, CheckedModuleTransform, ModuleFile};
 
 /// Consume the production source-set analysis and require its finalized streaming Pass-1 product
 /// before any backend lowering starts.
