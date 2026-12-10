@@ -72,11 +72,11 @@ pub struct CoroutinePolicy {
 pub(crate) struct NamedFunction<'a> {
     /// The internal name of the class declaring the method.
     pub owner: &'a str,
-    /// The internal name of the function's continuation class (`AKt$f$1`).
-    pub continuation_class: &'a str,
+    /// The function's continuation class (`AKt$f$1`), absent for a generated tail-call wrapper.
+    pub continuation_class: Option<&'a str>,
     pub source_file: &'a str,
-    /// The function's first line: the machine's own code is attributed to it. `None` only for a
-    /// synthetic function, which the emitter hands over with no suspension point.
+    /// The function's first line, which a full state machine uses for its own code.
+    /// A synthetic tail-call wrapper can omit it.
     pub line_number: Option<u16>,
     /// The physical local slot assigned to the source-level `$completion` parameter. This is
     /// recorded by codegen; the transformer must not reconstruct parameter identity from a JVM

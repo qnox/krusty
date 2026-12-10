@@ -4,7 +4,8 @@
 //! later query must find again. A [`WorkerCell`] holds one value per worker for a cache whose
 //! content is derived data: each thread fills and reads its own, so the hot lookups never wait on
 //! another thread. Both are borrowed like a `RefCell` and, like one, reject a second borrow by the
-//! thread that already holds the value instead of waiting for it forever.
+//! thread that already holds the value instead of waiting for it forever. A [`ThreadEntries`] holds
+//! what each thread has under construction, which no other thread may see.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
@@ -159,6 +160,40 @@ impl<T: Default> Default for WorkerCell<T> {
     }
 }
 
+/// Entries each thread keeps for itself while it builds something that refers back to itself. A
+/// thread finds only what it put, so an unfinished value never reaches another thread, however
+/// many threads there are.
+#[derive(Debug)]
+pub struct ThreadEntries<K, V> {
+    entries: SharedCell<crate::fx_hash::HashMap<(u64, K), V>>,
+}
+
+impl<K, V> Default for ThreadEntries<K, V> {
+    fn default() -> Self {
+        Self {
+            entries: SharedCell::default(),
+        }
+    }
+}
+
+impl<K: Eq + std::hash::Hash, V: Clone> ThreadEntries<K, V> {
+    /// What this thread put under `key` and has not removed.
+    pub fn get(&self, key: K) -> Option<V> {
+        let entries = self.entries.borrow();
+        entries.get(&(current_thread(), key)).cloned()
+    }
+
+    pub fn insert(&self, key: K, value: V) {
+        let mut entries = self.entries.borrow_mut();
+        entries.insert((current_thread(), key), value);
+    }
+
+    pub fn remove(&self, key: K) {
+        let mut entries = self.entries.borrow_mut();
+        entries.remove(&(current_thread(), key));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -210,5 +245,21 @@ mod tests {
                 scope.spawn(|| assert!(cell.borrow().is_empty()));
             }
         });
+    }
+
+    #[test]
+    fn a_thread_finds_only_the_entries_it_put() {
+        let entries = ThreadEntries::default();
+        entries.insert("building", 1);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                assert_eq!(entries.get("building"), None);
+                entries.insert("building", 2);
+                entries.remove("building");
+            });
+        });
+        assert_eq!(entries.get("building"), Some(1));
+        entries.remove("building");
+        assert_eq!(entries.get("building"), None);
     }
 }

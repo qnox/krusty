@@ -545,7 +545,7 @@ fn completed_source(source: &str) -> IrFile {
     if let Some(jdk) = crate::toolchain::jdk_modules() {
         paths.push(jdk);
     }
-    let libraries = crate::jvm::jvm_libraries::JvmLibraries::new(std::rc::Rc::new(
+    let libraries = crate::jvm::jvm_libraries::JvmLibraries::new(std::sync::Arc::new(
         crate::jvm::classpath::Classpath::new(paths),
     ))
     .expect("JVM declaration provider");

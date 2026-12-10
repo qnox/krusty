@@ -588,7 +588,7 @@ fn jvm_plugin_type_descriptor(ty: Ty) -> Option<String> {
 /// The JVM backend holds the shared classpath (`Rc`, same instance as `JvmLibraries`) so the emitter
 /// can read inline-function bodies for the bytecode inliner.
 pub struct JvmBackend {
-    cp: std::rc::Rc<krusty::jvm::classpath::Classpath>,
+    cp: std::sync::Arc<krusty::jvm::classpath::Classpath>,
     /// Class-file major version to emit (`-jvm-target`), or `None` for krusty's default (v52).
     class_major: Option<u16>,
     /// `-Xjvm-enable-preview`.
@@ -623,7 +623,7 @@ pub struct JvmBackend {
 }
 
 impl JvmBackend {
-    pub fn new(cp: std::rc::Rc<krusty::jvm::classpath::Classpath>) -> JvmBackend {
+    pub fn new(cp: std::sync::Arc<krusty::jvm::classpath::Classpath>) -> JvmBackend {
         JvmBackend {
             cp,
             class_major: None,
@@ -761,7 +761,7 @@ pub fn shipping_emit_options(
     source_kind: krusty::frontend::SourceKind,
     module_name: &str,
     class_major: Option<u16>,
-    cp: std::rc::Rc<krusty::jvm::classpath::Classpath>,
+    cp: std::sync::Arc<krusty::jvm::classpath::Classpath>,
 ) -> crate::ir_emit::EmitOptions {
     // Module/conformance inputs may retain a source-relative prefix (`helpers/Foo`) even though the
     // CLI has already reduced its input to `Foo`. `SourceFile` is a simple filename on every JVM
@@ -818,7 +818,7 @@ pub fn shipping_emit_options(
 
 fn checked_module_inner_class_resolver(
     module: &BackendModuleFacts,
-    cp: std::rc::Rc<krusty::jvm::classpath::Classpath>,
+    cp: std::sync::Arc<krusty::jvm::classpath::Classpath>,
 ) -> krusty::jvm::classfile::InnerClassResolver {
     module_inner_class_resolver_from_shapes(
         module
@@ -947,7 +947,7 @@ fn module_inner_class_resolver_from_shapes<'a>(
 }
 
 pub fn classpath_inner_class_resolver(
-    cp: std::rc::Rc<krusty::jvm::classpath::Classpath>,
+    cp: std::sync::Arc<krusty::jvm::classpath::Classpath>,
 ) -> krusty::jvm::classfile::InnerClassResolver {
     std::rc::Rc::new(move |internal: &str| {
         // The class file first — it is authoritative whenever the nested class has one. A mapped
@@ -2174,7 +2174,7 @@ mod tests {
     /// emitted `SourceFile` attributes contain the JVM-required simple filename on either path style.
     #[test]
     fn shipping_emit_options_normalize_logical_source_paths() {
-        let cp = std::rc::Rc::new(krusty::jvm::classpath::Classpath::new(Vec::new()));
+        let cp = std::sync::Arc::new(krusty::jvm::classpath::Classpath::new(Vec::new()));
         let unix = shipping_emit_options(
             "suite/nested/Foo",
             krusty::frontend::SourceKind::Kotlin,
