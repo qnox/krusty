@@ -466,6 +466,9 @@ impl Ty {
                 Ty::intern(TyKind::PlatformNullable(inner))
             }
             TyKind::Null | TyKind::Error => inner,
+            // A flexible type variable replaced by a projection (`SELF!` bound to `out X`) is the
+            // projection: it is not a type, so it has no platform interval of its own.
+            TyKind::InProjection(_) | TyKind::OutProjection(_) | TyKind::StarProjection(_) => inner,
             _ => Ty::intern(TyKind::PlatformNullable(inner)),
         }
     }

@@ -133,3 +133,20 @@ fn an_inferred_property_keeps_the_self_bound_across_a_fluent_chain() {
         Some("OK"),
     );
 }
+
+#[test]
+fn a_top_level_property_of_a_self_bounded_constructor_result_encodes_its_metadata() {
+    let builder = "package fixtures;\n\
+        public class Builder<SELF extends Builder<SELF>> {\n\
+        \x20 public Builder(String name) {}\n\
+        }\n";
+    let use_src = "import fixtures.Builder\n\
+        val container = Builder(\"nginx\")\n\
+        fun box(): String = if (container != null) \"OK\" else \"null\"\n";
+    let out = common::java_interop_box(
+        "java_self_bounded_constructor_property",
+        &[("Builder.java", builder)],
+        use_src,
+    );
+    assert_eq!(out, "OK");
+}
