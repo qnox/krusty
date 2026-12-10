@@ -281,12 +281,6 @@ pub(super) fn prepared_function(
 ) -> Option<PreparedFunction> {
     let (signature, dispatch_receiver) = declarations.get(function)?;
     let declaration = ir.functions.get(function as usize)?;
-    // Prepared copies need the declaration's complete IR flag word. Common IR does not yet retain
-    // the suspend bit that Kotlin's serializer writes, so a suspend-inline body is outside this
-    // deliberately narrow writer instead of being published with false declaration semantics.
-    if ir.suspend_funs.contains(&function) {
-        return None;
-    }
     if ir
         .declared_inline_modifiers(function)
         .iter()
@@ -371,7 +365,7 @@ pub(super) fn prepared_function(
     };
     // A member without a body is abstract; any other function writes its body.
     let body = match declaration.body {
-        Some(body) => Some(super::body_tree::function_body(&scope, body)?),
+        Some(body) => Some(super::body_tree::function_body(&scope, body).or_else(|| { eprintln!("DBG fn body none {function} {:?}", ir.facts(function).source_name); None })?),
         None if dispatch_receiver.is_some() && !inline => None,
         None => return None,
     };
@@ -466,8 +460,11 @@ pub(super) fn prepared_function(
         // payload this narrow writer supports.
         return None;
     }
+    let suspend = u64::from(ir.suspend_funs.contains(&function))
+        << crate::metadata::function_flags::IS_SUSPEND.trailing_zeros();
     let flags = crate::metadata::declaration_flags::function_flags(ir, function, declaration)
-        | u64::from(inline_only);
+        | u64::from(inline_only)
+        | suspend;
     Some(PreparedFunction {
         signature: signature.clone(),
         name: ir.facts(function).source_name.as_ref()?.clone(),
