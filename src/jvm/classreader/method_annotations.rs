@@ -70,12 +70,11 @@ pub fn method_annotations(bytes: &[u8]) -> Result<Vec<MethodAnnotations>, ReadEr
     Ok(out)
 }
 
-/// The applications of one exact method, keeping the physical attribute's retention partition.
-pub fn read_method_annotation_applications(
-    bytes: &[u8],
-    name: &str,
-    descriptor: &str,
-) -> Option<Vec<(crate::types::AnnotationRetention, ResolvedAnnotation)>> {
+type MethodApplications = Vec<(crate::types::AnnotationRetention, ResolvedAnnotation)>;
+
+/// The class header of `bytes` up to its method table: the constant pool and a reader positioned on
+/// the method count.
+fn method_table<'a>(bytes: &'a [u8]) -> Option<(Reader<'a>, Vec<super::C>)> {
     let mut r = Reader { b: bytes, i: 0 };
     if r.u4().ok()? != 0xCAFEBABE {
         return None;
@@ -83,10 +82,6 @@ pub fn read_method_annotation_applications(
     r.u2().ok()?; // minor
     r.u2().ok()?; // major
     let cp = parse_constant_pool(&mut r).ok()?;
-    let utf8 = |index: u16| match cp.get(index as usize) {
-        Some(super::C::Utf8(value)) => value.as_str(),
-        _ => "",
-    };
     r.u2().ok()?; // access_flags
     r.u2().ok()?; // this_class
     r.u2().ok()?; // super_class
@@ -100,49 +95,107 @@ pub fn read_method_annotation_applications(
         r.u2().ok()?; // descriptor
         super::skip_attributes(&mut r).ok()?;
     }
+    Some((r, cp))
+}
+
+fn constant_utf8(cp: &[super::C], index: u16) -> &str {
+    match cp.get(index as usize) {
+        Some(super::C::Utf8(value)) => value.as_str(),
+        _ => "",
+    }
+}
+
+/// The annotation attributes of the method whose `access_flags`, name and descriptor the reader has
+/// passed, keeping each attribute's retention partition. `None` when an attribute is malformed.
+fn read_method_applications(r: &mut Reader<'_>, cp: &[super::C]) -> Option<MethodApplications> {
+    let mut annotations = Vec::new();
+    for _ in 0..r.u2().ok()? {
+        let attribute = constant_utf8(cp, r.u2().ok()?);
+        let length = usize::try_from(r.u4().ok()?).ok()?;
+        let body = r.take(length).ok()?;
+        let retention = match attribute {
+            "RuntimeVisibleAnnotations" => crate::types::AnnotationRetention::Runtime,
+            "RuntimeInvisibleAnnotations" => crate::types::AnnotationRetention::Binary,
+            _ => continue,
+        };
+        let mut applications = Vec::new();
+        super::read_class_annotations(body, cp, &mut applications).ok()?;
+        annotations.extend(
+            applications
+                .into_iter()
+                .map(|application| (retention, application)),
+        );
+    }
+    Some(annotations)
+}
+
+/// The applications of one exact method, keeping the physical attribute's retention partition.
+pub fn read_method_annotation_applications(
+    bytes: &[u8],
+    name: &str,
+    descriptor: &str,
+) -> Option<MethodApplications> {
+    let (mut r, cp) = method_table(bytes)?;
     for _ in 0..r.u2().ok()? {
         r.u2().ok()?; // access
-        let method_name = utf8(r.u2().ok()?);
-        let method_descriptor = utf8(r.u2().ok()?);
+        let method_name = constant_utf8(&cp, r.u2().ok()?);
+        let method_descriptor = constant_utf8(&cp, r.u2().ok()?);
         if method_name != name || method_descriptor != descriptor {
             super::skip_attributes(&mut r).ok()?;
             continue;
         }
-        let mut annotations = Vec::new();
-        for _ in 0..r.u2().ok()? {
-            let attribute = utf8(r.u2().ok()?);
-            let length = usize::try_from(r.u4().ok()?).ok()?;
-            let body = r.take(length).ok()?;
-            let retention = match attribute {
-                "RuntimeVisibleAnnotations" => crate::types::AnnotationRetention::Runtime,
-                "RuntimeInvisibleAnnotations" => crate::types::AnnotationRetention::Binary,
-                _ => continue,
-            };
-            let mut applications = Vec::new();
-            super::read_class_annotations(body, &cp, &mut applications).ok()?;
-            annotations.extend(
-                applications
-                    .into_iter()
-                    .map(|application| (retention, application)),
-            );
-        }
-        return Some(annotations);
+        return read_method_applications(&mut r, &cp);
     }
     None
 }
 
-/// The applications of one exact method without their physical retention partition.
-pub fn read_method_annotations(
-    bytes: &[u8],
-    name: &str,
-    descriptor: &str,
-) -> Option<Vec<ResolvedAnnotation>> {
-    read_method_annotation_applications(bytes, name, descriptor).map(|applications| {
-        applications
-            .into_iter()
-            .map(|(_, application)| application)
-            .collect()
-    })
+/// Every method of one class file with the annotation applications it states, read in a single
+/// pass over the constant pool and method table. A method whose annotation attributes are
+/// malformed is absent, as [`read_method_annotation_applications`] answers `None` for it.
+pub struct MethodAnnotationTable {
+    methods: crate::fx_hash::HashMap<(String, String), MethodApplications>,
+}
+
+impl MethodAnnotationTable {
+    /// `None` when `bytes` is not a readable class file. A class truncated inside its method table
+    /// keeps the methods read before the cut.
+    pub fn read(bytes: &[u8]) -> Option<Self> {
+        let (mut r, cp) = method_table(bytes)?;
+        let mut methods = crate::fx_hash::HashMap::default();
+        for _ in 0..r.u2().ok()? {
+            if Self::read_method(&mut r, &cp, &mut methods).is_none() {
+                break;
+            }
+        }
+        Some(Self { methods })
+    }
+
+    fn read_method(
+        r: &mut Reader<'_>,
+        cp: &[super::C],
+        methods: &mut crate::fx_hash::HashMap<(String, String), MethodApplications>,
+    ) -> Option<()> {
+        r.u2().ok()?; // access
+        let name = constant_utf8(cp, r.u2().ok()?).to_string();
+        let descriptor = constant_utf8(cp, r.u2().ok()?).to_string();
+        let start = r.i;
+        match read_method_applications(r, cp) {
+            Some(applications) => {
+                methods.insert((name, descriptor), applications);
+            }
+            None => {
+                r.i = start;
+                super::skip_attributes(r).ok()?;
+            }
+        }
+        Some(())
+    }
+
+    /// The applications of the exact method, `None` when the class declares no such method.
+    pub fn method(&self, name: &str, descriptor: &str) -> Option<&MethodApplications> {
+        self.methods
+            .get(&(name.to_string(), descriptor.to_string()))
+    }
 }
 
 #[cfg(test)]
@@ -167,6 +220,36 @@ mod tests {
             },
             facts: Default::default(),
         }
+    }
+
+    #[test]
+    fn the_table_answers_each_method_as_the_exact_method_read_does() {
+        let mut writer = crate::jvm::classfile::ClassWriter::new("sample/Use", "java/lang/Object");
+        writer.add_abstract_method(0x0401, "value", "()Ljava/lang/String;");
+        writer.add_abstract_method(0x0401, "plain", "()I");
+        writer.set_method_annotations(
+            "value",
+            "()Ljava/lang/String;",
+            &DeclarationAnnotations::new(vec![
+                retained(AnnoRetention::Binary, "sample/Note", Vec::new()),
+                retained(AnnoRetention::Runtime, "sample/Alias", Vec::new()),
+            ]),
+        );
+        let bytes = writer.finish();
+        let table = super::MethodAnnotationTable::read(&bytes).expect("a readable class");
+        for (name, descriptor) in [
+            ("value", "()Ljava/lang/String;"),
+            ("plain", "()I"),
+            ("missing", "()I"),
+            ("value", "()I"),
+        ] {
+            assert_eq!(
+                table.method(name, descriptor).cloned(),
+                super::read_method_annotation_applications(&bytes, name, descriptor),
+                "{name}{descriptor}"
+            );
+        }
+        assert!(super::MethodAnnotationTable::read(b"not a class").is_none());
     }
 
     #[test]

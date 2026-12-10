@@ -613,6 +613,9 @@ fn publish_inherited_interface_function_plans(
                 overridable_declared_functions(source, Ty::obj_name(supertype.classifier), name),
                 |function| function_target(index, function),
             );
+            // The implementing class's family of `name` is the same for every overload the
+            // interface declares; it is read once, and only when an overload needs it.
+            let family = std::cell::OnceCell::new();
             for applied in overridable_declared_functions(source, supertype.applied.get(), name) {
                 let Some(overridden) = function_target(index, &applied) else {
                     continue;
@@ -625,7 +628,10 @@ fn publish_inherited_interface_function_plans(
                 };
                 let applied_parameters = applied_parameters_with_receiver(&applied);
                 let applied_result = applied.ret.apply(applied.callable.ret).canonical_semantic();
-                let candidates = crate::symbol_resolver::members_in_hierarchy(source, root, name)
+                let candidates = family
+                    .get_or_init(|| {
+                        crate::symbol_resolver::members_in_hierarchy(source, root, name)
+                    })
                     .functions()
                     .iter()
                     .filter(|candidate| {
@@ -633,7 +639,8 @@ fn publish_inherited_interface_function_plans(
                             && !candidate.flags.is_abstract
                             && may_supply_inherited_implementation(
                                 source,
-                                candidate.callable.owner,
+                                crate::symbol_resolver::function_declaration_identity(candidate)
+                                    .owner,
                                 supertype.classifier,
                             )
                             && function_target(index, candidate)
@@ -661,8 +668,10 @@ fn publish_inherited_interface_function_plans(
                 let Some(implementation_target) = function_target(index, &implementation) else {
                     continue;
                 };
+                let implementation_owner =
+                    crate::symbol_resolver::function_declaration_identity(&implementation).owner;
                 let implementation_declarations = declarations_by_target(
-                    declared_functions(source, Ty::obj_name(implementation.callable.owner), name),
+                    declared_functions(source, Ty::obj_name(implementation_owner), name),
                     |function| function_target(index, function),
                 );
                 let Some(implementation_declared) =
@@ -677,7 +686,7 @@ fn publish_inherited_interface_function_plans(
                     declaration_parameters_with_receiver(implementation_declared);
                 overrides.push(ResolvedFunctionOverride {
                     implementation: implementation_target,
-                    implementation_owner: implementation.callable.owner,
+                    implementation_owner,
                     overridden,
                     overridden_owner: supertype.classifier,
                     overridden_semantic_role: declared.callable.semantic_role,
@@ -755,6 +764,7 @@ fn publish_inherited_interface_property_plans(
                 declared_contextless_properties(source, Ty::obj_name(supertype.classifier), name),
                 |property| target(index, property),
             );
+            let family = std::cell::OnceCell::new();
             for applied in declared_contextless_properties(source, supertype.applied.get(), name) {
                 let Some(overridden) = target(index, &applied) else {
                     continue;
@@ -765,7 +775,10 @@ fn publish_inherited_interface_property_plans(
                 let Some(declared) = raw.get(&overridden) else {
                     continue;
                 };
-                let candidates = crate::symbol_resolver::members_in_hierarchy(source, root, name)
+                let candidates = family
+                    .get_or_init(|| {
+                        crate::symbol_resolver::members_in_hierarchy(source, root, name)
+                    })
                     .properties()
                     .iter()
                     .filter(|candidate| {
@@ -1196,6 +1209,7 @@ impl OverridingFunction {
     fn overrides_inputs_of(
         &self,
         source: &dyn SymbolSource,
+        owner: crate::types::TypeName,
         inputs: &[Ty],
         applied: &FunctionInfo,
     ) -> bool {
@@ -1220,7 +1234,7 @@ impl OverridingFunction {
             context_count: applied.context_count,
             suspend: applied.flags.suspend,
         };
-        let own_shape = crate::symbol_resolver::OverrideInputShape {
+        let own_shape = || crate::symbol_resolver::OverrideInputShape {
             params: inputs,
             receiver: self.receiver,
             formals: &self.formals,
@@ -1228,7 +1242,13 @@ impl OverridingFunction {
             context_count: self.context_count,
             suspend: self.suspend,
         };
-        crate::symbol_resolver::override_input_shapes_match(source, applied_shape, own_shape)
+        crate::symbol_resolver::override_input_shapes_match(source, applied_shape, own_shape())
+            || crate::symbol_resolver::extension_overrides_receiver_parameter(
+                source,
+                applied,
+                owner,
+                own_shape(),
+            )
     }
 
     fn of(
@@ -1297,19 +1317,22 @@ fn append_function_override_edges(
                 .as_ref()
                 .map(|signature| signature.formals.as_slice())
                 .unwrap_or_default();
-            if !implementation.overrides_inputs_of(source, &implementation_inputs, &applied)
-                || !crate::symbol_resolver::resolution_subtype(
-                    source,
-                    crate::types::ty_canonicalize_params(
-                        implementation.result,
-                        &implementation.formals,
-                    ),
-                    crate::types::ty_canonicalize_params(
-                        applied.ret.apply(applied.callable.ret).canonical_semantic(),
-                        applied_formals,
-                    ),
-                )
-                || !seen.insert(overridden)
+            if !implementation.overrides_inputs_of(
+                source,
+                implementation_owner,
+                &implementation_inputs,
+                &applied,
+            ) || !crate::symbol_resolver::resolution_subtype(
+                source,
+                crate::types::ty_canonicalize_params(
+                    implementation.result,
+                    &implementation.formals,
+                ),
+                crate::types::ty_canonicalize_params(
+                    applied.ret.apply(applied.callable.ret).canonical_semantic(),
+                    applied_formals,
+                ),
+            ) || !seen.insert(overridden)
             {
                 continue;
             }

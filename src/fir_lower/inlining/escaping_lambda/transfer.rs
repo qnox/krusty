@@ -1807,12 +1807,14 @@ fn remap_provenance(
                     depth,
                 },
             ),
-        crate::ir::IrDebugLocalProvenance::InlineValue { .. }
+        crate::ir::IrDebugLocalProvenance::DestructuredParameterComponent { .. }
+        | crate::ir::IrDebugLocalProvenance::InlineValue { .. }
         | crate::ir::IrDebugLocalProvenance::InlineLambdaParameter { .. }
         | crate::ir::IrDebugLocalProvenance::InlineLambdaContinuation { .. }
         | crate::ir::IrDebugLocalProvenance::InlineCallableReferenceParameter { .. }
         | crate::ir::IrDebugLocalProvenance::DeadDefaultBranch
-        | crate::ir::IrDebugLocalProvenance::FunctionFrameMarker => None,
+        | crate::ir::IrDebugLocalProvenance::FunctionFrameMarker
+        | crate::ir::IrDebugLocalProvenance::AccessorFrameMarker { .. } => None,
     }
 }
 

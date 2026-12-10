@@ -27,6 +27,8 @@ mod constructions;
 mod elvis_blocks;
 mod enum_members;
 mod instance_storage;
+pub(super) use instance_storage::EnclosingStorage;
+mod local_functions;
 mod loops;
 mod object_literals;
 mod property_references;
@@ -157,6 +159,17 @@ pub(super) trait CallLinker {
     /// preparation later supplies the target continuation ABI.
     fn is_suspend_callable(&self, _target: crate::fir::ExternalCallableId) -> bool {
         false
+    }
+
+    /// The declaration `callee` overrides that supplies the defaults `callee` itself does not
+    /// declare, which a call leaving such a parameter out goes through: an override inherits its
+    /// overridden declaration's defaults. `None` when `callee` or no declaration it overrides
+    /// declares a default.
+    fn defaults_supplier(
+        &mut self,
+        _callee: &KlibPublicIdSignature,
+    ) -> Lowered<Option<KlibPublicIdSignature>> {
+        Ok(None)
     }
 
     /// The same authenticated primitive call shape that dependency planning treats as a leaf.
@@ -531,6 +544,14 @@ pub(super) trait CallLinker {
         let _ = name;
         unsupported("an object literal supertype")
     }
+
+    /// Whether a cast's operand type and target erase to one classifier, by the rule the checker
+    /// plans a source cast with ([`crate::erased_upper_bound::same_erased_upper_bound`]). A linker with no
+    /// declaration source plans no such cast.
+    fn same_erased_upper_bound(&self, operand: Ty, target: Ty) -> bool {
+        let _ = (operand, target);
+        false
+    }
 }
 
 /// What a constructor call does with the constructor it names.
@@ -678,6 +699,10 @@ pub(super) struct BodyLowering<'a> {
         HashMap<crate::metadata::klib_ir::KlibIrSignature, object_literals::ObjectMember>,
     /// The local classes declared as statements of this body, by constructor signature.
     local_classes: HashMap<crate::metadata::klib_ir::KlibIrSignature, object_literals::LocalClass>,
+    /// The local functions declared as statements of this body or an enclosing one, by
+    /// signature.
+    local_functions:
+        HashMap<crate::metadata::klib_ir::KlibIrSignature, local_functions::LocalFunction>,
     /// The member function whose `return`s are being lowered, when that is not the template.
     member_return: Option<KlibIrSymbol>,
     /// The result type of [`Self::member_return`].
@@ -720,6 +745,7 @@ impl<'a> BodyLowering<'a> {
             object_members: HashMap::default(),
             enclosing_returns: Vec::new(),
             local_classes: HashMap::default(),
+            local_functions: HashMap::default(),
             nested_reads: HashSet::default(),
         }
     }
@@ -751,11 +777,21 @@ impl<'a> BodyLowering<'a> {
         self
     }
 
+    /// This member body as one of an inner class, whose property references may designate the
+    /// fields of the class holding its instance, `enclosing`.
+    pub(super) fn designating_within(mut self, enclosing: Option<EnclosingStorage<'a>>) -> Self {
+        self.instance_storage = self
+            .instance_storage
+            .take()
+            .map(|frame| frame.within(enclosing));
+        self
+    }
+
     fn statement(&mut self, statement: &KlibIrStatement) -> Lowered<ExprId> {
         match statement {
             KlibIrStatement::Expression(expression) => self.discarded(*expression),
             KlibIrStatement::Variable(variable) => self.variable(*variable),
-            KlibIrStatement::Function(_) => unsupported("a local function"),
+            KlibIrStatement::Function(function) => self.local_function_statement(*function),
             KlibIrStatement::Class(class) => self.local_class_statement(*class),
             KlibIrStatement::LocalDelegatedProperty(_) => unsupported("a local delegated property"),
             KlibIrStatement::TypeAlias(_) => unsupported("a local type alias"),
@@ -1157,7 +1193,16 @@ impl<'a> BodyLowering<'a> {
             Some(mut supertypes) => {
                 supertypes.find_map(|supertype| self.linker.applied_supertype(supertype, owner))
             }
-            None => self.linker.applied_supertype(sub, owner),
+            None => match sub.non_null().kind() {
+                // A type parameter is a subtype of `owner` through its declared bounds.
+                crate::types::TyKind::TyParam(name, _) => self
+                    .header
+                    .type_parameters()
+                    .declared_bounds(name.as_str())?
+                    .iter()
+                    .find_map(|&bound| self.applied_supertype(bound, owner)),
+                _ => self.linker.applied_supertype(sub, owner),
+            },
         }
     }
 

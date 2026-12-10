@@ -302,7 +302,7 @@ impl Emitter<'_> {
             return;
         }
         code.suspend_marker(SuspendMarker::BeforeSuspend as i32, self.cw);
-        if result == Ty::Unit {
+        if result == Ty::Unit || self.ir.logical_type(e) == Some(Ty::Unit) {
             code.suspend_marker(SuspendMarker::BeforeSuspendUnitCall as i32, self.cw);
         }
     }
@@ -668,7 +668,19 @@ pub(super) type TransformedCoroutines = RefCell<HashMap<String, CoroutineOutcome
 impl EmitRun {
     /// Write `class`, transforming the coroutines its methods asked for, and keep what they found.
     /// A method whose saved operand stack cannot be normalized fails the compile.
-    pub(super) fn finish_class(&self, mut class: ClassWriter) -> Vec<u8> {
+    pub(super) fn finish_class(&self, class: ClassWriter) -> Vec<u8> {
+        self.finish_class_with_attribute_order(class, false)
+    }
+
+    pub(super) fn finish_class_with_post_metadata_refs(&self, class: ClassWriter) -> Vec<u8> {
+        self.finish_class_with_attribute_order(class, true)
+    }
+
+    fn finish_class_with_attribute_order(
+        &self,
+        mut class: ClassWriter,
+        post_metadata_refs: bool,
+    ) -> Vec<u8> {
         // A failed method can stop before restoring a valid operand stack. The whole emit pass is
         // discarded once this flag is observed, so do not ask the frame computer to analyze that
         // incomplete class in the meantime. These bytes cannot escape `emit_pass`.
@@ -691,6 +703,9 @@ impl EmitRun {
             .inner_class(&class.internal_name)
         {
             class.add_inner_class(mappings);
+        }
+        if post_metadata_refs {
+            class.intern_post_metadata_attribute_refs();
         }
         let finished = class.finish_with_coroutines();
         for failure in finished.failures {

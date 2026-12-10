@@ -88,7 +88,7 @@ pub(super) fn function(
     physical_parameters: &[Ty],
     holder_receiver: Option<TypeName>,
 ) -> Vec<MethodParameter> {
-    if ir.synthetic_methods.contains(&function) {
+    if ir.synthetic_methods.contains(&function) || crate::ir_emit::is_reifiable(ir, function) {
         return Vec::new();
     }
     let Some(identities) = ir
@@ -137,13 +137,30 @@ pub(super) fn function(
 fn function_parameter_flags(role: IrParameterRole, moved_receivers: bool) -> u16 {
     match role {
         IrParameterRole::Generated(
-            IrGeneratedParameterRole::HolderReceiver | IrGeneratedParameterRole::ValueClassCarrier,
+            IrGeneratedParameterRole::HolderReceiver
+            | IrGeneratedParameterRole::ValueClassCarrier
+            | IrGeneratedParameterRole::SamAdapterCapture { .. },
         )
         | IrParameterRole::CapturedValue { .. }
         | IrParameterRole::CapturedReceiver { .. } => SYNTHETIC,
         IrParameterRole::ExtensionReceiver if moved_receivers => MANDATED,
         _ => 0,
     }
+}
+
+/// A compiler-default property's setter has one value parameter and no source accessor function.
+pub(super) fn default_property_setter(
+    name: &str,
+    access: u16,
+    java_parameters: bool,
+) -> Option<MethodParameter> {
+    (java_parameters && access & SYNTHETIC == 0).then(|| {
+        let identity = IrParameterIdentity::property_setter_value();
+        (
+            crate::parameter_names::method_parameter(&identity, name),
+            function_parameter_flags(identity.role, false),
+        )
+    })
 }
 
 /// The interface entry a value class keeps on its box for a member lowered to a static `-impl`

@@ -24,8 +24,7 @@ impl Classpath {
             return None;
         }
         self.ensure_jimage_index();
-        let image = self.jimage.borrow();
-        let (_, index) = image.as_ref()?;
+        let index = self.jimage.borrow().as_ref()?.1.clone();
         index.unexported_class_module(spelling).map(str::to_string)
     }
 
@@ -71,6 +70,9 @@ impl Classpath {
         mut self,
         paths: impl IntoIterator<Item = (u32, Vec<PathBuf>)>,
     ) -> Self {
+        // Per-source friend scopes change what a record's accessibility facts mean, so this
+        // classpath stops sharing records with other compilations.
+        self.detach_records();
         let mut scopes = std::collections::HashMap::<_, std::rc::Rc<[bool]>>::new();
         let indexed = std::cell::OnceCell::new();
         self.source_friend_entries = paths
@@ -265,6 +267,26 @@ impl PackageTree {
                     .map(move |&class| (part.names.render(class), jar))
             })
         })
+    }
+}
+
+impl Classpath {
+    /// Package annotations are a classpath-wide declaration. Avoid interning a synthetic lookup
+    /// name for an unannotated package when the entry catalogs already prove it absent.
+    pub(in crate::jvm) fn java_package_info(
+        &self,
+        package: TypeName,
+    ) -> Option<std::sync::Arc<crate::jvm::classreader::ClassInfo>> {
+        const SEGMENT: &str = "package-info";
+        let tree = self.package_tree();
+        if tree.incomplete_entries.is_empty()
+            && !tree.contains_exact_class(package, SEGMENT)
+            && !crate::types::existing_type_name_child(package, SEGMENT)
+                .is_some_and(|name| self.stub_overlay.borrow().contains_key(&name))
+        {
+            return None;
+        }
+        self.find_name(crate::types::type_name_child(package, SEGMENT))
     }
 }
 

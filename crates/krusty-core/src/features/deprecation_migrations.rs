@@ -9,6 +9,7 @@ pub enum DeprecationMigration {
     OuterImportedClass,
     CompanionInDelegation,
     CompilerRequiredAnnotationString,
+    RequiredAnnotationTypeAlias,
 }
 
 /// The selected policy for one migrating declaration-use position.
@@ -25,6 +26,7 @@ pub struct DeprecationMigrations {
     outer_imported_classes: DeprecationMigrationPolicy,
     companion_in_delegation: DeprecationMigrationPolicy,
     compiler_required_annotation_string: DeprecationMigrationPolicy,
+    required_annotation_type_alias: DeprecationMigrationPolicy,
 }
 
 impl DeprecationMigrations {
@@ -42,6 +44,7 @@ impl DeprecationMigrations {
             compiler_required_annotation_string: policy(
                 "ForbidNonLiteralStringArgumentsForCompilerRequiredAnnotationParameters",
             ),
+            required_annotation_type_alias: policy("ForbidTypeAliasToCompilerRequiredAnnotation"),
         }
     }
 
@@ -54,6 +57,9 @@ impl DeprecationMigrations {
             DeprecationMigration::CompanionInDelegation => &self.companion_in_delegation,
             DeprecationMigration::CompilerRequiredAnnotationString => {
                 &self.compiler_required_annotation_string
+            }
+            DeprecationMigration::RequiredAnnotationTypeAlias => {
+                &self.required_annotation_type_alias
             }
         }
     }

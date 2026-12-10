@@ -534,7 +534,33 @@ impl Emitter<'_> {
             && [lhs, rhs].into_iter().any(|operand| {
                 self.erased_scalar_result(operand).is_some()
                     && self.erased_wrapper_property_coercion(operand)
+                    || self.wide_function_invocation_result(operand)
             })
+    }
+
+    /// Whether `expression` reads, through implicit coercions alone, the result of invoking a
+    /// function value wider than `Function22`. kotlinc compares that `FunctionN.invoke` result as
+    /// the wrapper it returned (`Intrinsics.areEqual`), where a numbered function's result is
+    /// unboxed first.
+    pub(super) fn wide_function_invocation_result(
+        &self,
+        mut expression: krusty::ir::ExprId,
+    ) -> bool {
+        loop {
+            match self.ir.expr(expression) {
+                IrExpr::TypeOp {
+                    op: krusty::ir::IrTypeOp::ImplicitCoercion,
+                    arg,
+                    ..
+                } => expression = *arg,
+                // A suspension the coroutine transformer closes is already unboxed at its result.
+                IrExpr::InvokeFunction { args, .. } => {
+                    return krusty::jvm::names::uses_function_n(args.len())
+                        && self.transformed_result(expression).is_none();
+                }
+                _ => return false,
+            }
+        }
     }
 
     /// Whether an implicit-coercion chain contains the exact generic-property read that retained
@@ -817,6 +843,47 @@ impl Emitter<'_> {
                 None => return false,
             }
         }
+    }
+
+    /// kotlinc's `castForReified`: a result join materializes each branch at its own type, and a branch
+    /// whose class already is that type still casts to it when the branch's type names a reified
+    /// type parameter (`PromisedValue.materializeAt`). A call that inlines the body specializes the
+    /// branch's own cast to the type argument, and the join still sees the erasure in every branch.
+    /// `StackValue.coerce` casts to no `Object`, and the redundant-cast pass keeps these casts only
+    /// in a method that still holds a reified-operation marker, as kotlinc's does.
+    pub(super) fn cast_reified_branch(
+        &mut self,
+        branch: u32,
+        result_ty: Ty,
+        code: &mut CodeBuilder,
+    ) {
+        if code.is_dead() || !result_ty.is_reference() {
+            return;
+        }
+        let reified = self
+            .ir
+            .logical_type(branch)
+            .is_some_and(|ty| crate::reified_operations::names_reified_type_parameter(self.ir, ty));
+        let class = krusty::jvm::names::instanceof_internal_name(result_ty);
+        let branch_class = krusty::jvm::names::instanceof_internal_name(self.uncoerced_ty(branch));
+        if reified && class != "java/lang/Object" && class == branch_class {
+            let class = self.cw.class_ref(&class);
+            code.checkcast(class);
+        }
+    }
+
+    /// The class `expression` leaves before the coercion from a generic call's erased result to
+    /// its substituted type, which kotlinc materializes as a branch's own `coerce`.
+    fn uncoerced_ty(&self, expression: u32) -> Ty {
+        match self.ir.expr(expression) {
+            IrExpr::TypeOp {
+                op: IrTypeOp::ImplicitCoercion,
+                arg,
+                ..
+            } => self.ir.physical_type(*arg),
+            _ => None,
+        }
+        .unwrap_or_else(|| self.value_ty(expression))
     }
 
     pub(super) fn adapt_physical_operand_for(

@@ -83,6 +83,16 @@ impl KtString {
         }
     }
 
+    /// The UTF-16 code unit at a Kotlin string index, if the index is in bounds.
+    pub fn unit_at(&self, index: i64) -> Option<u16> {
+        let index = usize::try_from(index).ok()?;
+        match &self.0 {
+            Repr::Empty => None,
+            Repr::Text(text) => text.encode_utf16().nth(index),
+            Repr::Units(units) => units.get(index).copied(),
+        }
+    }
+
     /// The Kotlin `String.length` of this value — a count of code units, not of characters.
     pub fn len_utf16(&self) -> usize {
         match &self.0 {

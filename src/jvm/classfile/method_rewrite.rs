@@ -232,7 +232,13 @@ impl ClassWriter {
                 None => self.rewrite_interning(index, &source).0,
             };
             let Some(rewritten) = rewritten else {
-                self.methods[index].drop_empty_locals();
+                let method = &mut self.methods[index];
+                method.drop_empty_locals();
+                if source.builder.has_copied_line_starts(&method.lnt)
+                    && method.code.as_deref() == Some(source.builder.bytes.as_slice())
+                {
+                    source.builder.write_copied_line_starts(&mut method.lnt);
+                }
                 // ASM's `MethodWriter` interns a method's catch types before its code, while
                 // krusty interns one when it emits the handler; and it never interns the
                 // constants of dead code krusty dropped as it emitted. Lay out such a method like

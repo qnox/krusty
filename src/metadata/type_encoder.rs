@@ -94,7 +94,17 @@ pub struct StringTable<'a> {
     /// `@Metadata` annotation: the two carry the same declaration schema but name classes and
     /// place types differently (see [`KlibTables`]).
     klib: Option<KlibTables>,
+    /// Declaration names of the classifiers and type aliases this metadata abbreviates. A nested
+    /// alias's semantic identity is a `/` child; its metadata class id joins the owner's segments
+    /// with `$`, which only the declaration name can say.
+    pub(crate) declaration_names: Option<DeclarationNameLookup<'a>>,
 }
+
+/// Own name evidence for a classifier or type alias already bound in this compilation.
+pub type DeclarationNameLookup<'a> =
+    &'a dyn Fn(
+        crate::libraries::ClassifierDeclarationKey,
+    ) -> Option<Option<crate::types::ClassifierDeclarationName>>;
 
 /// What a KLIB fragment records beside its plain strings, and how it differs from the JVM carrier.
 ///
@@ -158,6 +168,7 @@ fn direct_classifier_application(_: TypeName) -> Result<ClassifierApplication, T
 /// Checked type facts supplied by a metadata-emitting target.
 #[derive(Clone)]
 pub struct MetadataTypeLookups<'a> {
+    pub declaration_names: Option<DeclarationNameLookup<'a>>,
     pub intersection_approximation: Option<&'a dyn Fn(Ty) -> Option<Ty>>,
     pub classifier_applications: ClassifierApplications<'a>,
     pub local_classifiers: crate::fx_hash::HashSet<TypeName>,
@@ -168,6 +179,7 @@ pub struct MetadataTypeLookups<'a> {
 impl Default for MetadataTypeLookups<'_> {
     fn default() -> Self {
         Self {
+            declaration_names: None,
             intersection_approximation: None,
             // Standalone metadata-builder tests declare no inner classifiers. Production emitters
             // replace this with their frozen checked classifier view.
@@ -193,6 +205,7 @@ impl Default for StringTable<'_> {
             intersection_approximation: None,
             classifier_applications: &direct_classifier_application,
             klib: None,
+            declaration_names: None,
         }
     }
 }
@@ -497,6 +510,16 @@ impl<'a> StringTable<'a> {
             );
         }
         self.class_literal(encoded.literal, false)
+    }
+
+    /// Serialize the name of the type-alias declaration selected during resolution.
+    fn alias_class_id(&mut self, classifier: TypeName) -> Result<u32, TypeEncodeError> {
+        let missing = || TypeEncodeError::MissingClassifier(classifier);
+        let names = self.declaration_names.ok_or_else(missing)?;
+        let alias = crate::libraries::ClassifierDeclarationKey::TypeAlias(classifier);
+        let resolved = crate::metadata::class_id::ResolvedClassId::resolve(alias, names)
+            .map_err(|_| missing())?;
+        self.declaration_class_id(&resolved).map_err(|_| missing())
     }
 
     fn anonymous_class_id(&mut self, classifier: TypeName) -> u32 {
@@ -1377,7 +1400,7 @@ pub(crate) fn encode_alias_reference(
     };
     // Like every other `Type`, the classifier reference interns BEFORE its arguments — the rule
     // that keeps `d2` in kotlinc's order.
-    let alias_id = strings.class_id(alias);
+    let alias_id = strings.alias_class_id(alias)?;
     let mut message = Pb::new();
     for (ty, argument_spelling) in &spelled.alias_args {
         if ty.is_star_projection() {

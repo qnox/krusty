@@ -203,7 +203,6 @@ module=6:stdlib public package=2[7:kotlinx,8:cinterop] declaration=1[15:staticCF
 module=6:stdlib public package=2[7:kotlinx,8:cinterop] declaration=1[17:getMessengerStret] member=1737283994901462987 mask=0
 module=6:stdlib public package=2[7:kotlinx,8:cinterop] declaration=1[17:interpretCPointer] member=10274728333636721539 mask=0
 module=6:stdlib public package=2[7:kotlinx,8:cinterop] declaration=1[21:createObjCSuperStruct] member=690260300691367206 mask=0
-module=6:stdlib public package=2[7:kotlinx,8:cinterop] declaration=1[21:toKStringFromUtf8Impl] member=103817598773415396 mask=0
 module=6:stdlib public package=2[7:kotlinx,8:cinterop] declaration=1[22:createObjCObjectHolder] member=13032361058574906567 mask=0
 module=6:stdlib public package=2[7:kotlinx,8:cinterop] declaration=1[23:objc_autoreleasePoolPop] member=414885294599955402 mask=0
 module=6:stdlib public package=2[7:kotlinx,8:cinterop] declaration=1[24:createKotlinObjectHolder] member=6745754811313283914 mask=0
@@ -272,16 +271,11 @@ module=6:stdlib public package=3[6:kotlin,4:text,5:regex] declaration=1[18:decom
 module=6:stdlib public package=3[6:kotlin,4:text,5:regex] declaration=1[24:getDecompositionInternal] member=9209311779411800525 mask=0
 module=6:stdlib public package=3[6:kotlin,4:text,5:regex] declaration=1[25:getCanonicalClassInternal] member=3592724885948915691 mask=0
 module=6:stdlib public package=3[6:kotlin,4:text,5:regex] declaration=1[39:hasSingleCodepointDecompositionInternal] member=17672076246703043346 mask=0
-module=6:stdlib public package=3[6:kotlin,6:native,10:concurrent] declaration=1[12:parkInternal] member=14648585919173843006 mask=0
 module=6:stdlib public package=3[6:kotlin,6:native,10:concurrent] declaration=1[12:versionToken] member=13025634938854379709 mask=0
 module=6:stdlib public package=3[6:kotlin,6:native,10:concurrent] declaration=1[13:startInternal] member=2440428751785065787 mask=0
 module=6:stdlib public package=3[6:kotlin,6:native,10:concurrent] declaration=1[13:stateOfFuture] member=824749316711464353 mask=0
-module=6:stdlib public package=3[6:kotlin,6:native,10:concurrent] declaration=1[15:currentInternal] member=7432046458945049230 mask=0
 module=6:stdlib public package=3[6:kotlin,6:native,10:concurrent] declaration=1[15:executeInternal] member=10096362834220958049 mask=0
 module=6:stdlib public package=3[6:kotlin,6:native,10:concurrent] declaration=1[16:waitForAnyFuture] member=5712883629044221548 mask=0
-module=6:stdlib public package=3[6:kotlin,6:native,10:concurrent] declaration=1[20:executeAfterInternal] member=6107255423458672180 mask=0
-module=6:stdlib public package=3[6:kotlin,6:native,10:concurrent] declaration=1[20:processQueueInternal] member=1399242607722963105 mask=0
-module=6:stdlib public package=3[6:kotlin,6:native,10:concurrent] declaration=1[21:getWorkerNameInternal] member=7085092881443987088 mask=0
 module=6:stdlib public package=3[6:kotlin,6:native,10:concurrent] declaration=1[21:waitWorkerTermination] member=10311171996184752946 mask=0
 module=6:stdlib public package=3[6:kotlin,6:native,10:concurrent] declaration=1[24:getActiveWorkersInternal] member=3019804756712243006 mask=0
 module=6:stdlib public package=3[6:kotlin,6:native,10:concurrent] declaration=1[26:requestTerminationInternal] member=13515707142005343251 mask=0
@@ -354,10 +348,4 @@ module=6:stdlib public package=4[6:kotlin,6:native,8:internal,10:concurrent] dec
 module=6:stdlib public package=4[6:kotlin,6:native,8:internal,10:concurrent] declaration=2[7:Monitor,7:destroy] member=5353849468449769493 mask=0
 module=6:stdlib public package=4[6:kotlin,6:native,8:internal,10:concurrent] declaration=2[7:Monitor,9:notifyAll] member=10495519530667925222 mask=0
 module=6:stdlib public package=4[6:kotlin,6:native,8:internal,10:concurrent] declaration=3[7:Monitor,9:Companion,8:allocate] member=1425068083509917024 mask=0
-module=6:stdlib public package=4[6:kotlin,6:native,8:internal,3:ref] declaration=1[19:retainExternalRCRef] member=14740609308501947814 mask=0
-module=6:stdlib public package=4[6:kotlin,6:native,8:internal,3:ref] declaration=1[20:disposeExternalRCRef] member=13328036252657629299 mask=0
-module=6:stdlib public package=4[6:kotlin,6:native,8:internal,3:ref] declaration=1[20:releaseExternalRCRef] member=5346120596884601146 mask=0
-module=6:stdlib public package=4[6:kotlin,6:native,8:internal,3:ref] declaration=1[24:dereferenceExternalRCRef] member=248861599984998463 mask=0
-module=6:stdlib public package=4[6:kotlin,6:native,8:internal,3:ref] declaration=1[27:createRetainedExternalRCRef] member=14185402830026304481 mask=0
 module=6:stdlib public package=4[6:kotlin,6:native,8:internal,3:ref] declaration=1[29:createUnretainedExternalRCRef] member=15936478790466793317 mask=0
-module=6:stdlib public package=4[6:kotlin,6:native,8:internal,3:ref] declaration=1[30:dereferenceExternalRCRefOrNull] member=12942410469588605197 mask=0

@@ -40,6 +40,9 @@ pub struct FunctionFacts {
     /// synthetic, an appended lambda impl, an access bridge) keeps its position after the
     /// declared members. Resolution-facing indexes never see the sorted order.
     pub source_order: Option<u32>,
+    /// The span of a member function's signature, starting at its `fun` keyword, which a plugin
+    /// locates the declaration by. A package function's is on its [`IrPackageFunction`](super::IrPackageFunction).
+    pub signature_span: Option<crate::diag::Span>,
     /// The position this `suspend` function's continuation class takes in the generated-class
     /// sequence its enclosing scope numbers, 1-based in declaration order.
     ///
@@ -51,6 +54,11 @@ pub struct FunctionFacts {
     /// The declared `contract { … }` of a member function, a Kotlin declaration fact the class's
     /// metadata records. A package function carries its own on [`IrPackageFunction`](super::IrPackageFunction).
     pub contract: Option<ResolvedContract>,
+    /// The parameter positions of a specialized copy whose declared type was a type variable that
+    /// the copy's type arguments now replace (`value: T` with `T := Int`). The replaced type stays
+    /// the Kotlin one; a target whose signature spells a type variable's instantiation by its
+    /// reference form reads this to know the position was generic.
+    pub type_variable_parameters: Option<Vec<usize>>,
 }
 
 impl FunctionFacts {
@@ -70,8 +78,10 @@ impl FunctionFacts {
             source_name,
             return_value_status,
             source_order,
+            signature_span,
             continuation_ordinal,
-            contract
+            contract,
+            type_variable_parameters
         );
         self.debug_locals |= source.debug_locals;
     }

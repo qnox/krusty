@@ -13,7 +13,17 @@ impl Emitter<'_> {
     pub(super) fn mark_value_expression_start(&mut self, expression: u32, code: &mut CodeBuilder) {
         // A plain local operand of an inline-only unsigned member is loaded with no line of its
         // own (`genOrGetLocal`).
-        if self.operand_lines.suppress_unsigned_local_line {
+        if self.ir.is_positionless(expression)
+            || (self.operand_lines.suppress_unsigned_local_line
+                && self.plain_local_operand(expression))
+        {
+            return;
+        }
+        // The `Unit` a function returns right behind its inlined expansion's closing `nop` is
+        // loaded under that expansion's line; the return marks its own after the load.
+        if matches!(self.ir.expr(expression), krusty::ir::IrExpr::UnitInstance)
+            && code.ends_on_discarded_unit_after_anchor_nop()
+        {
             return;
         }
         if crate::line_numbers::marks_value_line_at_start(
@@ -240,20 +250,31 @@ impl Emitter<'_> {
     /// An operand lowering generated with no position (`inv()`'s all-bits mask) is code of the
     /// member's own body, which has no lines either.
     fn emit_unsigned_operand(&mut self, operand: u32, code: &mut CodeBuilder) {
-        let plain_local = self.plain_local_operand(operand);
         let body_code = self.ir.is_positionless(operand);
-        let saved = self.operand_lines.suppress_unsigned_local_line;
-        if plain_local {
-            self.operand_lines.suppress_unsigned_local_line = true;
-        }
         if body_code {
             code.line_mapper().open_no_line_scope();
         }
-        self.emit_value(operand, code);
+        self.with_inline_operand_lines(operand, |emitter| emitter.emit_value(operand, code));
         if body_code {
             code.line_mapper().close_no_line_scope();
         }
+    }
+
+    /// kotlinc's `genOrGetLocal` omits a plain local's line. Compound operands keep their own
+    /// marks, including marks of local reads inside them.
+    pub(super) fn with_inline_operand_lines<T>(
+        &mut self,
+        operand: u32,
+        emit: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let plain_local = self.plain_local_operand(operand);
+        let saved = std::mem::replace(
+            &mut self.operand_lines.suppress_unsigned_local_line,
+            plain_local,
+        );
+        let result = emit(self);
         self.operand_lines.suppress_unsigned_local_line = saved;
+        result
     }
 
     pub(super) fn plain_local_operand(&self, mut expression: u32) -> bool {
