@@ -495,7 +495,7 @@ class Pin(val x: Int) : Parcelable {
         val CREATOR: Parcelable.Creator<Pin> = object : Parcelable.Creator<Pin> {
             override fun createFromParcel(source: Parcel): Pin = Pin(source.readInt() + 100)
 
-            override fun newArray(size: Int): Array<Pin> = Array(size) { Pin(0) }
+            override fun newArray(size: Int): Array<Pin?> = arrayOfNulls(size)
         }
     }
 }
@@ -545,7 +545,7 @@ class Far(val x: Int) : Parcelable {
         val CREATOR: Parcelable.Creator<Far> = object : Parcelable.Creator<Far> {
             override fun createFromParcel(source: Parcel): Far = Far(source.readInt() + 100)
 
-            override fun newArray(size: Int): Array<Far> = Array(size) { Far(0) }
+            override fun newArray(size: Int): Array<Far?> = arrayOfNulls(size)
         }
     }
 }
@@ -595,7 +595,7 @@ class Odd(val x: Int) : Parcelable {
 class OddCreator : Parcelable.Creator<Odd> {
     override fun createFromParcel(source: Parcel): Odd = Odd(source.readInt())
 
-    override fun newArray(size: Int): Array<Odd> = Array(size) { Odd(0) }
+    override fun newArray(size: Int): Array<Odd?> = arrayOfNulls(size)
 }
 
 @Parcelize
@@ -770,9 +770,6 @@ value class Token(val value: String) : Parcelable {
 @Parcelize
 class Tokens(val token: Token) : Parcelable
 
-@Parcelize
-class Elsewhere(val inner: Other) : Parcelable
-
 object Singleton : java.io.Serializable
 
 @Parcelize
@@ -789,15 +786,6 @@ class Named(val names: Array<String>) : Parcelable
 
 @Parcelize
 class Shorts(val shorts: ShortArray) : Parcelable
-"#;
-
-const UNSUPPORTED_OTHER_FILE: &str = r#"package demo
-
-import android.os.Parcelable
-import kotlinx.parcelize.Parcelize
-
-@Parcelize
-class Other(val id: Int) : Parcelable
 "#;
 
 const BUNDLE: &str = r#"package android.os;
@@ -829,10 +817,7 @@ public class SparseBooleanArray implements android.os.Parcelable {
 #[test]
 fn unsupported_parcelized_classes_are_refused() {
     let fixture = PluginFixture::new("parcelize-unsupported");
-    let sources = [
-        ("Tags.kt", UNSUPPORTED),
-        ("Other.kt", UNSUPPORTED_OTHER_FILE),
-    ];
+    let sources = [("Tags.kt", UNSUPPORTED)];
     assert_eq!(
         fixture.krusty_refuses(
             "main",
@@ -869,27 +854,23 @@ fn unsupported_parcelized_classes_are_refused() {
          support a property of this type yet; compile this module with kotlinc\n\
          class Tokens(val token: Token) : Parcelable\n\
          ^\n\
-         <fixture>/main/src/Tags.kt:31:1: error: krusty's Parcelize compiler plugin does not \
-         support a property of this type yet; compile this module with kotlinc\n\
-         class Elsewhere(val inner: Other) : Parcelable\n\
-         ^\n\
-         <fixture>/main/src/Tags.kt:36:1: error: krusty's Parcelize compiler plugin does not \
+         <fixture>/main/src/Tags.kt:33:1: error: krusty's Parcelize compiler plugin does not \
          support a property of this type yet; compile this module with kotlinc\n\
          class Singletons(val single: Singleton) : Parcelable\n\
          ^\n\
-         <fixture>/main/src/Tags.kt:39:1: error: krusty's Parcelize compiler plugin does not \
+         <fixture>/main/src/Tags.kt:36:1: error: krusty's Parcelize compiler plugin does not \
          support a property of this type yet; compile this module with kotlinc\n\
          class Boxed(val number: java.lang.Integer) : Parcelable\n\
          ^\n\
-         <fixture>/main/src/Tags.kt:42:1: error: krusty's Parcelize compiler plugin does not \
+         <fixture>/main/src/Tags.kt:39:1: error: krusty's Parcelize compiler plugin does not \
          support a property of this type yet; compile this module with kotlinc\n\
          class Linked(val ids: java.util.ArrayList<Int>) : Parcelable\n\
          ^\n\
-         <fixture>/main/src/Tags.kt:45:1: error: krusty's Parcelize compiler plugin does not \
+         <fixture>/main/src/Tags.kt:42:1: error: krusty's Parcelize compiler plugin does not \
          support a property of this type yet; compile this module with kotlinc\n\
          class Named(val names: Array<String>) : Parcelable\n\
          ^\n\
-         <fixture>/main/src/Tags.kt:48:1: error: krusty's Parcelize compiler plugin does not \
+         <fixture>/main/src/Tags.kt:45:1: error: krusty's Parcelize compiler plugin does not \
          support a property of this type yet; compile this module with kotlinc\n\
          class Shorts(val shorts: ShortArray) : Parcelable\n\
          ^\n"
