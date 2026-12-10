@@ -351,6 +351,7 @@ impl Checker<'_> {
                         annotation: Some(_)
                     }
                 ) {
+                    self.check_annotation_parameter_default_constness(default);
                     // Scalar annotation defaults are evaluated in the checked constant context.
                     // Publish the result where checked FIR already reads folded constant roots,
                     // before codegen or constructor-call defaults consume the same expression.
@@ -360,8 +361,6 @@ impl Checker<'_> {
                         ty,
                     ) {
                         self.resolved_constants.insert(default, constant);
-                    } else {
-                        self.check_annotation_parameter_default_constness(default);
                     }
                 }
                 self.default_parameter_checks
