@@ -606,6 +606,7 @@ impl Emitter<'_> {
         PendingInitializer {
             declaration,
             initializer,
+            named,
             source,
             default_value,
         }
@@ -627,6 +628,7 @@ impl Emitter<'_> {
         let PendingInitializer {
             declaration,
             initializer,
+            named,
             source,
             default_value,
         } = pending;
@@ -825,6 +827,7 @@ impl Emitter<'_> {
 struct PendingInitializer {
     declaration: ExprId,
     initializer: ExprId,
+    named: bool,
     source: Ty,
     default_value: bool,
 }
