@@ -659,7 +659,7 @@ impl Emitter<'_> {
             .live()
             .into_iter()
             .map(|(slot, ty)| slot + slot_words(ty))
-            .fold(frame_size, u16::max)
+            .fold(frame_size + self.folded_elvis_temporary_words, u16::max)
     }
 
     /// Inline `target`, a call without literal lambda arguments its body invokes, through the
