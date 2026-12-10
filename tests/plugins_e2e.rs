@@ -6,7 +6,7 @@
 //!
 //! Serialization fixtures provision the pinned runtime rather than depending on incidental caches.
 
-use std::rc::Rc;
+use std::sync::Arc;
 
 use krusty::jvm::jvm_libraries::JvmLibraries;
 use krusty::plugins::serialization::{SerializationPlugin, SERIALIZABLE_FQ};
@@ -26,7 +26,7 @@ fn lower_with_classpath(
 ) -> Option<krusty::ir::IrFile> {
     let mut jars = vec![common::stdlib_jar()];
     jars.extend_from_slice(extra_classpath);
-    let cp = Rc::new(krusty::jvm::classpath::Classpath::new(jars));
+    let cp = Arc::new(krusty::jvm::classpath::Classpath::new(jars));
 
     let (mut captured, diagnostics) = common::capture_common_ir(
         src,

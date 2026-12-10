@@ -139,7 +139,7 @@ pub(super) fn lifted_receiver(
     function: FunId,
     ordinal: usize,
 ) -> Option<(String, bool)> {
-    let receivers = &ir.fn_params.get(&function)?.captured_receivers;
+    let receivers = &ir.facts(function).params.as_ref()?.captured_receivers;
     receivers.get(ordinal)?;
     let container = super::lifted_names::root_container(ir, function);
     Some(realized_receiver(ir, receivers, ordinal, container))

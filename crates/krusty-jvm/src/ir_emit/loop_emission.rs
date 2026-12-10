@@ -81,6 +81,7 @@ impl Emitter<'_> {
                             block: body,
                             stmts,
                             value,
+                            materialize_tail: false,
                         },
                         Some(bottom),
                         super::block_scope::InlineBodyEntry::default(),

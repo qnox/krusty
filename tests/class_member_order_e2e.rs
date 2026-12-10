@@ -285,11 +285,12 @@ fn an_object_s_inherited_forwarders_precede_its_static_initializer() {
 }
 
 #[test]
-fn an_enum_s_bridges_precede_its_static_initializer() {
+fn an_enum_places_inherited_forwarders_before_values_and_erased_bridges_after_it() {
     assert_same_member_order(
         "EnumBridgeBeforeInitializer",
         "interface Pick<T> { fun pick(t: T): Int = 0 }\n\
-         enum class Mode : Pick<String> {\n\
+         interface Default { fun inherited(): String = \"value\" }\n\
+         enum class Mode : Default, Pick<String> {\n\
          \x20   ON, OFF;\n\
          \x20   override fun pick(t: String): Int = 1\n\
          }\n",
@@ -307,5 +308,34 @@ fn a_class_appends_private_member_bridges_after_its_members() {
          \x20       fun check(holder: Holder): Boolean = holder.heavy()\n\
          \x20   }\n\
          }\n",
+    );
+}
+
+#[test]
+fn a_crossinline_lambda_with_parameters_is_spliced_into_a_regenerated_object_member() {
+    // The lambda body runs inside the regenerated object's own member: the file facade gains no
+    // lambda helper and no `access$` bridge for it.
+    assert_same_member_order(
+        "SplicedObjectLambda",
+        "inline fun <T : Any> T.visit(crossinline action: (T) -> Unit): () -> Unit =\n\
+         \x20   object : () -> Unit {\n\
+         \x20       override fun invoke() = action(this@visit)\n\
+         \x20   }\n\
+         interface Sink<T> { suspend fun emit(value: T) }\n\
+         suspend inline fun <T : Any> T.forward(crossinline action: suspend (T) -> Unit): Sink<T> =\n\
+         \x20   object : Sink<T> {\n\
+         \x20       override suspend fun emit(value: T) = action(value)\n\
+         \x20   }\n\
+         var seen = 0\n\
+         fun run(): () -> Unit = 1.visit { seen = it + 1 }\n\
+         suspend fun send(): Sink<Int> = 1.forward { seen = it + 1 }\n",
+    );
+}
+
+#[test]
+fn the_shared_crossinline_lambda_program_places_its_members_as_kotlinc_does() {
+    assert_same_member_order(
+        "SplicedObjectLambdaProgram",
+        include_str!("box_regressions/crossinlineLambdaSplicedIntoObjectMember.kt"),
     );
 }

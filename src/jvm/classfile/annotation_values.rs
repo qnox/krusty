@@ -90,9 +90,7 @@ impl ClassWriter {
     /// Intern the exact descriptor of a class-literal annotation value. Reference-array literals
     /// also contribute their component classifier to `InnerClasses`; primitive arrays have no
     /// classifier entry to record.
-    fn record_annotation_class_literal(&mut self, ty: crate::types::Ty) -> u16 {
-        // `Unit::class` names the class `kotlin.Unit`, never `void`.
-        let descriptor = crate::jvm::names::type_descriptor(crate::types::stored_value_ty(ty));
+    fn record_annotation_class_descriptor(&mut self, descriptor: &str) -> u16 {
         let component = descriptor.trim_start_matches('[');
         if let Some(internal) = component
             .strip_prefix('L')
@@ -100,7 +98,7 @@ impl ClassWriter {
         {
             self.annotation_class_refs.insert(internal.to_owned());
         }
-        self.cp.utf8(&descriptor)
+        self.cp.utf8(descriptor)
     }
 
     pub(super) fn ev_int(&mut self, out: &mut Vec<u8>, v: i32) {
@@ -215,9 +213,8 @@ impl ClassWriter {
                 u2(out, ni);
             }
             AnnoValue::Class(ty) => {
-                out.push(b'c');
-                let ci = self.record_annotation_class_literal(*ty);
-                u2(out, ci);
+                let descriptor = crate::jvm::names::annotation_class_literal_descriptor(*ty);
+                self.ev_class_descriptor(out, &descriptor);
             }
             AnnoValue::Annotation(a) => {
                 out.push(b'@');
@@ -237,6 +234,23 @@ impl ClassWriter {
     pub fn set_last_method_annotation_default(&mut self, value: &crate::ir::AnnoValue) {
         let mut encoded = Vec::new();
         self.ev_value(&mut encoded, value);
+        self.set_annotation_default_bytes(encoded);
+    }
+
+    /// A Java source default already has its resolved Java descriptor, including primitive tokens.
+    pub(crate) fn set_last_method_annotation_class_default(&mut self, descriptor: &str) {
+        let mut encoded = Vec::new();
+        self.ev_class_descriptor(&mut encoded, descriptor);
+        self.set_annotation_default_bytes(encoded);
+    }
+
+    fn ev_class_descriptor(&mut self, out: &mut Vec<u8>, descriptor: &str) {
+        out.push(b'c');
+        let index = self.record_annotation_class_descriptor(descriptor);
+        u2(out, index);
+    }
+
+    fn set_annotation_default_bytes(&mut self, encoded: Vec<u8>) {
         if let Some(method) = self.methods.last_mut() {
             method.annotation_default = Some(ElementDefault::Value(encoded));
         }

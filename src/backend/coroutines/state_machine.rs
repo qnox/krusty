@@ -599,13 +599,9 @@ fn build_resume_with(ir: &mut IrFile, contract: ResumeContract) -> Result<u32, R
         dispatch_receiver: Some(owner),
         param_checks: vec![None],
     });
-    ir.fn_params.insert(
-        resume,
-        crate::ir::FnParamInfo::identities(vec![IrParameterIdentity::generated(
-            IrGeneratedParameterRole::ContinuationResult,
-            None,
-        )]),
-    );
+    ir.facts_mut(resume).params = Some(crate::ir::FnParamInfo::identities(vec![
+        IrParameterIdentity::generated(IrGeneratedParameterRole::ContinuationResult, None),
+    ]));
     Ok(resume)
 }
 

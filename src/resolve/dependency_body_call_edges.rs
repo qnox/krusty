@@ -34,287 +34,446 @@ pub(crate) fn for_checked_klib_bodies_reading<'a>(
     represented: &[TypeName],
     read_objects: &[TypeName],
 ) -> Result<CheckedKlibDependencyFacts, ExternalCallableId> {
-    let mut builtin_implementations = crate::fx_hash::HashMap::default();
-    let mut sam_declarations = crate::fx_hash::HashMap::default();
-    let mut member_edges = crate::fx_hash::HashMap::default();
+    // A source that keeps the compilation's graph extends it; any other checks a graph of its own.
+    let Some(shared) = source.checked_klib_body_graph() else {
+        let mut graph = BodyGraph::default();
+        graph.extend(source, bodies, roots, read_objects)?;
+        return graph.facts(source, represented);
+    };
+    shared.read::<BodyGraph, _, _>(|graph| {
+        graph.extend(source, bodies, roots, read_objects)?;
+        graph.facts(source, represented)
+    })
+}
+
+/// The checked body graph one compilation has walked so far. Its facts depend only on the
+/// libraries and the source's own declarations, never on which root reached a body, so every
+/// consumer of a compilation extends the same graph with its roots instead of walking the closure
+/// again from them.
+#[derive(Default)]
+pub(crate) struct BodyGraph {
+    /// Each reached member's builtin implementations before the target's `represented` classes
+    /// complete them, in the order they were reached.
+    members: Vec<ExternalCallableId>,
+    implementations:
+        crate::fx_hash::HashMap<ExternalCallableId, Box<[crate::fir::BuiltinImplementation]>>,
+    /// The members of `members` already completed for one target's `represented` classes.
+    completed: Vec<CompletedImplementations>,
+    sam_declarations:
+        crate::fx_hash::HashMap<crate::ir::KlibSamKey, crate::ir::CheckedKlibSamDeclaration>,
+    member_edges:
+        crate::fx_hash::HashMap<crate::libraries::KlibDependencyCallable, CheckedMemberCallEdge>,
     #[cfg(test)]
-    let mut reached_constructors = crate::fx_hash::HashSet::default();
-    let roots = roots.into_iter().collect::<Vec<_>>();
-    let mut classifier_roots = Vec::new();
-    let mut semantic_types = Vec::new();
-    for callable in &roots {
-        semantic_types.extend(callable.params().iter().copied());
-        semantic_types.push(callable.ret());
-        semantic_types.extend(callable.type_parameters().iter().copied());
-    }
-    // Kotlin builds an enum's `entries` by passing its `values()` to `kotlin.enums.enumEntries`, on
-    // every target: the selected declaration is the checked edge of each synthetic `entries` body.
-    let entries_factory = super::enum_entries_factory::selected(source)
-        .and_then(|factory| source.external_callable(factory.function))
-        .and_then(|realization| realization.dependency_callable);
-    let mut pending = roots
-        .into_iter()
-        .map(|callable| callable.identity().clone())
-        .collect::<Vec<_>>();
-    let mut inherited_defaults = Vec::new();
-    pending.extend(read_object_callees(
-        source,
-        bodies,
-        entries_factory.as_ref(),
-        read_objects.iter().copied(),
-        &mut inherited_defaults,
-    )?);
-    let mut visited = crate::fx_hash::HashSet::default();
-    // A constructor's initialization and the members dispatch reaches on its class are read once the
-    // walk has the class hierarchy its supertype arguments are checked against, which the bodies
-    // walked so far name; what they reach may name more classes, so the walk repeats until none is
-    // new.
-    let mut constructors: Vec<crate::libraries::KlibDependencyCallable> = Vec::new();
-    let mut expanded = crate::fx_hash::HashSet::default();
-    loop {
-        while let Some(identity) = next_reached(&mut pending, &mut inherited_defaults, &visited) {
-            if !visited.insert(identity.clone()) {
-                continue;
-            }
-            let emitted = crate::klib_lowering::emitted_body(bodies, &identity);
-            classifier_roots.extend(bodies.type_classifiers_in_body(&identity));
-            classifier_roots.extend(emitted.hierarchy_roots);
-            for (signature, name) in emitted.sam_classifiers {
-                let key = (identity.module.clone(), signature.clone());
-                if sam_declarations.contains_key(&key) {
+    reached_constructors: crate::fx_hash::HashSet<crate::libraries::KlibDependencyCallable>,
+    classifier_roots: Vec<TypeName>,
+    semantic_types: Vec<Ty>,
+    inherited_defaults: Vec<crate::klib_lowering::InheritedDefault>,
+    read_instances: crate::fx_hash::HashSet<TypeName>,
+    visited: crate::fx_hash::HashSet<crate::libraries::KlibDependencyCallable>,
+    constructors: Vec<crate::libraries::KlibDependencyCallable>,
+    /// Each constructor whose initialization was read: `None` once its plan was admitted, or the
+    /// number of walked classifiers when its plan was declined, so a later walk that reaches more
+    /// classes reads the plan again against the larger hierarchy.
+    expanded: crate::fx_hash::HashMap<crate::libraries::KlibDependencyCallable, Option<usize>>,
+}
+
+struct CompletedImplementations {
+    represented: Vec<TypeName>,
+    through: usize,
+    facts: crate::fx_hash::HashMap<ExternalCallableId, Box<[crate::fir::BuiltinImplementation]>>,
+}
+
+impl BodyGraph {
+    /// Walk what `roots` and the library objects `read_objects` reach that no earlier walk did.
+    fn extend<'a>(
+        &mut self,
+        source: &dyn SymbolSource,
+        bodies: &crate::klib_libraries::KlibDeclarationBodies,
+        roots: impl IntoIterator<Item = crate::libraries::KlibBodyCallable<'a>>,
+        read_objects: &[TypeName],
+    ) -> Result<(), ExternalCallableId> {
+        let Self {
+            members,
+            implementations,
+            sam_declarations,
+            member_edges,
+            #[cfg(test)]
+            reached_constructors,
+            classifier_roots,
+            semantic_types,
+            inherited_defaults,
+            read_instances,
+            visited,
+            constructors,
+            expanded,
+            ..
+        } = self;
+        let roots = roots.into_iter().collect::<Vec<_>>();
+        for callable in &roots {
+            semantic_types.extend(callable.params().iter().copied());
+            semantic_types.push(callable.ret());
+            semantic_types.extend(callable.type_parameters().iter().copied());
+        }
+        // Kotlin builds an enum's `entries` by passing its `values()` to `kotlin.enums.enumEntries`, on
+        // every target: the selected declaration is the checked edge of each synthetic `entries` body.
+        let entries_factory = entries_factory(source);
+        let mut pending = roots
+            .into_iter()
+            .map(|callable| callable.identity().clone())
+            .collect::<Vec<_>>();
+        pending.extend(read_object_callees(
+            source,
+            bodies,
+            entries_factory.as_ref(),
+            read_objects.iter().copied(),
+            read_instances,
+            inherited_defaults,
+        )?);
+        // A constructor's initialization and the members dispatch reaches on its class are read once the
+        // walk has the class hierarchy its supertype arguments are checked against, which the bodies
+        // walked so far name; what they reach may name more classes, so the walk repeats until none is
+        // new.
+        loop {
+            while let Some(identity) = next_reached(&mut pending, inherited_defaults, visited) {
+                if !visited.insert(identity.clone()) {
                     continue;
                 }
-                if let Some(declaration) =
-                    klib_sam_facts::freeze(source, bodies, &identity.module, &signature, name)
-                {
-                    sam_declarations.insert(key, declaration);
+                let emitted = crate::klib_lowering::emitted_body(bodies, &identity);
+                classifier_roots.extend(bodies.type_classifiers_in_body(&identity).iter().copied());
+                classifier_roots.extend(emitted.hierarchy_roots.iter().copied());
+                for (signature, name) in emitted.sam_classifiers.iter().cloned() {
+                    let key = (identity.module.clone(), signature.clone());
+                    if sam_declarations.contains_key(&key) {
+                        continue;
+                    }
+                    if let Some(declaration) =
+                        klib_sam_facts::freeze(source, bodies, &identity.module, &signature, name)
+                    {
+                        sam_declarations.insert(key, declaration);
+                    }
                 }
-            }
-            pending.extend(bodies.direct_callees(&identity));
-            pending.extend(bodies.overridden_callables(&identity));
-            pending.extend(emitted.callables);
-            // A local class the body materializes carries the interface defaults it inherits once a
-            // walked body calls a declaration one implements, as the emission closure releases them.
-            inherited_defaults.extend(emitted.inherited_defaults.into_iter().map(
-                |(body, implemented)| crate::klib_lowering::InheritedDefault { body, implemented },
-            ));
+                pending.extend(bodies.direct_callees(&identity));
+                pending.extend(bodies.overridden_callables(&identity));
+                pending.extend(emitted.callables.iter().cloned());
+                // A local class the body materializes carries the interface defaults it inherits once a
+                // walked body calls a declaration one implements, as the emission closure releases them.
+                inherited_defaults.extend(emitted.inherited_defaults.iter().cloned().map(
+                    |(body, implemented)| crate::klib_lowering::InheritedDefault {
+                        body,
+                        implemented,
+                    },
+                ));
 
-            // An object the body reads as a value is materialized with its initialization and the
-            // members dispatch reaches, as the emission closure walks it.
-            pending.extend(read_object_callees(
-                source,
-                bodies,
-                entries_factory.as_ref(),
-                emitted
-                    .objects
-                    .iter()
-                    .filter_map(crate::klib_lowering::object_classifier),
-                &mut inherited_defaults,
-            )?);
+                // An object the body reads as a value is materialized with its initialization and the
+                // members dispatch reaches, as the emission closure walks it.
+                pending.extend(read_object_callees(
+                    source,
+                    bodies,
+                    entries_factory.as_ref(),
+                    emitted
+                        .objects
+                        .iter()
+                        .filter_map(crate::klib_lowering::object_classifier),
+                    read_instances,
+                    inherited_defaults,
+                )?);
 
-            // A reached constructor's initialization is serialized on its owning class. These are
-            // declaration facts only: common class initialization still selects executable roots.
-            pending.extend(bodies.constructor_initializer_callables(
-                &identity,
-                crate::klib_lowering::EMITTED_CALL_FORMS,
-            ));
+                // A reached constructor's initialization is serialized on its owning class. These are
+                // declaration facts only: common class initialization still selects executable roots.
+                pending.extend(bodies.constructor_initializer_callables(
+                    &identity,
+                    crate::klib_lowering::EMITTED_CALL_FORMS,
+                ));
 
-            let Some((external, realization)) = source.external_callable_by_dependency(&identity)
-            else {
-                continue;
-            };
-            if realization.dependency_callable.as_ref() != Some(&identity) {
-                return Err(external);
-            }
-            // Every reached member is dispatched by the lowered body, including one with no body of
-            // its own (`Iterator.next`, `Any.equals`). Its builtin implementations are a fact of the
-            // declaration, under the same property-or-function name the source handoff uses.
-            if realization.kind == crate::libraries::ExternalCallableKind::Member {
-                let implementations = super::RepresentedOverrides::new(source, represented)
-                    .complete(
-                        external,
-                        &super::builtin_implementation::for_external_member(source, external)?,
-                    )?;
-                record_implementations(&mut builtin_implementations, external, implementations)?;
-            }
-            let Some(selected) = realization.klib_body_callable() else {
-                continue;
-            };
-            // A continuation interception's call expands to its coroutine class's own interception.
-            match crate::klib_lowering::expansion_member(selected, bodies) {
-                Ok(member) => pending.extend(member),
-                Err(_) => return Err(external),
-            }
-            // A counted loop over a collection's or text's indices reads the receiver's size.
-            match crate::klib_lowering::indices_bound_member(selected, bodies) {
-                Ok(member) => pending.extend(member),
-                Err(_) => return Err(external),
-            }
-            semantic_types.extend(selected.params().iter().copied());
-            semantic_types.push(selected.ret());
-            semantic_types.extend(selected.type_parameters().iter().copied());
-            // Emission lowers a member of an ordinary class with the class the constructors that
-            // initialize it materialize, and closes their initialization with the member: the
-            // members dispatch reaches on the class included.
-            if let Some(class) = selected.class_contract().filter(|class| {
-                !class.is_value && selected.kind() == crate::libraries::ExternalCallableKind::Member
-            }) {
-                pending.extend(
-                    crate::klib_lowering::initializing_constructors(class, bodies)
-                        .unwrap_or_default(),
-                );
-            }
-            // Emission closes a constructor through the same initialization plan: superclass
-            // arguments, field and block initializers, dispatched members, and a materialized
-            // superclass constructor. Initializer-root symbols omit the members dispatch reaches,
-            // so an override emitted with the class can call `kotlin.Any.toString` without the
-            // checker ever freezing that edge.
-            // An enum the walk reaches is materialized with its synthetic `entries` body, whose
-            // checked edge is the selected factory whatever the target makes of the class.
-            pending.extend(
-                selected.class_contract().and_then(|class| {
+                let Some((external, realization)) =
+                    source.external_callable_by_dependency(&identity)
+                else {
+                    continue;
+                };
+                if realization.dependency_callable.as_ref() != Some(&identity) {
+                    return Err(external);
+                }
+                // Every reached member is dispatched by the lowered body, including one with no body of
+                // its own (`Iterator.next`, `Any.equals`). Its builtin implementations are a fact of the
+                // declaration, under the same property-or-function name the source handoff uses.
+                if realization.kind == crate::libraries::ExternalCallableKind::Member {
+                    note_member(source, members, implementations, external)?;
+                }
+                let Some(selected) = realization.klib_body_callable() else {
+                    continue;
+                };
+                // A continuation interception's call expands to its coroutine class's own interception.
+                match crate::klib_lowering::expansion_member(selected, bodies) {
+                    Ok(member) => pending.extend(member),
+                    Err(_) => return Err(external),
+                }
+                // A counted loop over a collection's or text's indices reads the receiver's size.
+                match crate::klib_lowering::indices_bound_member(selected, bodies) {
+                    Ok(member) => pending.extend(member),
+                    Err(_) => return Err(external),
+                }
+                semantic_types.extend(selected.params().iter().copied());
+                semantic_types.push(selected.ret());
+                semantic_types.extend(selected.type_parameters().iter().copied());
+                // Reaching an ordinary object member or an implicit enum accessor also reads
+                // the declared instances, even when the body has no explicit instance read.
+                let member_instance_owner = selected
+                    .class_contract()
+                    .filter(|class| {
+                        selected.kind() == crate::libraries::ExternalCallableKind::Member
+                            && class.declares_instances()
+                            && class.emits_members()
+                    })
+                    .map(|class| class.classifier);
+                pending.extend(read_object_callees(
+                    source,
+                    bodies,
+                    entries_factory.as_ref(),
+                    member_instance_owner.into_iter().chain(
+                        selected
+                            .implicit_enum_instance_class(source)
+                            .map(|class| class.classifier),
+                    ),
+                    read_instances,
+                    inherited_defaults,
+                )?);
+                // Emission lowers a member of an ordinary class with the class the constructors that
+                // initialize it materialize, and closes their initialization with the member: the
+                // members dispatch reaches on the class included.
+                if let Some(class) = selected.class_contract().filter(|class| {
+                    !class.is_value
+                        && selected.kind() == crate::libraries::ExternalCallableKind::Member
+                }) {
+                    pending.extend(
+                        crate::klib_lowering::initializing_constructors(class, bodies)
+                            .unwrap_or_default(),
+                    );
+                }
+                // Emission closes a constructor through the same initialization plan: superclass
+                // arguments, field and block initializers, dispatched members, and a materialized
+                // superclass constructor. Initializer-root symbols omit the members dispatch reaches,
+                // so an override emitted with the class can call `kotlin.Any.toString` without the
+                // checker ever freezing that edge.
+                // An enum the walk reaches is materialized with its synthetic `entries` body, whose
+                // checked edge is the selected factory whatever the target makes of the class.
+                pending.extend(selected.class_contract().and_then(|class| {
                     synthetic_entries_edge(bodies, class, entries_factory.as_ref())
-                }),
-            );
-            if realization.kind == crate::libraries::ExternalCallableKind::Constructor {
-                constructors.push(identity.clone());
-            }
-            // A boxed value class's instances dispatch to its overrides, which emission walks with
-            // a construction or a member of the class. An unsigned array's are frozen for every
-            // target: only a target that dispatches its boxes to them walks them.
-            if matches!(
-                realization.kind,
-                crate::libraries::ExternalCallableKind::Constructor
-                    | crate::libraries::ExternalCallableKind::Member
-            ) && selected
-                .class_contract()
-                .is_some_and(|class| class.has_unit_box() || class.is_array_value_class())
-            {
-                // A class whose overrides do not authenticate is declined by emission with its
-                // own reason; there are no override edges to freeze for it.
-                if let Ok(overrides) = crate::klib_lowering::value_class_overrides(selected, bodies)
+                }));
+                if realization.kind == crate::libraries::ExternalCallableKind::Constructor {
+                    constructors.push(identity.clone());
+                }
+                // A boxed value class's instances dispatch to its overrides, which emission walks with
+                // a construction or a member of the class. An unsigned array's are frozen for every
+                // target: only a target that dispatches its boxes to them walks them.
+                if matches!(
+                    realization.kind,
+                    crate::libraries::ExternalCallableKind::Constructor
+                        | crate::libraries::ExternalCallableKind::Member
+                ) && selected
+                    .class_contract()
+                    .is_some_and(|class| class.has_unit_box() || class.is_array_value_class())
                 {
-                    pending.extend(overrides.into_iter().map(|value| value.identity));
+                    // A class whose overrides do not authenticate is declined by emission with its
+                    // own reason; there are no override edges to freeze for it.
+                    if let Ok(overrides) =
+                        crate::klib_lowering::value_class_overrides(selected, bodies)
+                    {
+                        pending.extend(overrides.into_iter().map(|value| value.identity));
+                    }
+                }
+                #[cfg(test)]
+                if realization.kind == crate::libraries::ExternalCallableKind::Constructor {
+                    reached_constructors.insert(identity.clone());
+                }
+                if realization.kind != crate::libraries::ExternalCallableKind::Member {
+                    continue;
+                }
+                // Every instance a member of a materialized ordinary class is called on was created by
+                // that class's primary constructor, so emission materializes the class with the member
+                // and closes its initialization and dispatched members. The walk reaches them the same way.
+                if let Some(class) = selected.class_contract().filter(|class| {
+                    !class.is_value
+                        && class.kind != crate::libraries::TypeKind::Enum
+                        && class.emits_members()
+                }) {
+                    if let Some(primary) = class.primary_constructor.clone() {
+                        pending.push(crate::libraries::KlibDependencyCallable {
+                            module: class.module.clone(),
+                            declaration: crate::libraries::KlibDeclarationSignature::Public(
+                                primary,
+                            ),
+                        });
+                    }
+                }
+                let Some(crate::types::SemanticCallableOwner::Classifier(owner)) =
+                    selected.declaration_owner()
+                else {
+                    return Err(external);
+                };
+                if realization.callable.external_identity != Some(external)
+                    || realization.declaration_owner
+                        != Some(crate::types::SemanticCallableOwner::Classifier(owner))
+                {
+                    return Err(external);
+                }
+                if !matches!(
+                    &identity.declaration,
+                    crate::libraries::KlibDeclarationSignature::Accessor(_)
+                ) {
+                    let edge =
+                        klib_dependency_member_call_edge(source, owner, selected.name(), external)?;
+                    member_edges.insert(identity, edge);
                 }
             }
-            #[cfg(test)]
-            if realization.kind == crate::libraries::ExternalCallableKind::Constructor {
-                reached_constructors.insert(identity.clone());
-            }
-            if realization.kind != crate::libraries::ExternalCallableKind::Member {
-                continue;
-            }
-            // Every instance a member of a materialized ordinary class is called on was created by
-            // that class's primary constructor, so emission materializes the class with the member
-            // and closes its initialization and dispatched members. The walk reaches them the same way.
-            if let Some(class) = selected.class_contract().filter(|class| {
-                !class.is_value
-                    && class.kind != crate::libraries::TypeKind::Enum
-                    && class.emits_members()
-            }) {
-                if let Some(primary) = class.primary_constructor.clone() {
-                    pending.push(crate::libraries::KlibDependencyCallable {
-                        module: class.module.clone(),
-                        declaration: crate::libraries::KlibDeclarationSignature::Public(primary),
-                    });
+            let hierarchy = klib_type_facts::freeze(
+                source,
+                classifier_roots.clone(),
+                std::iter::empty(),
+                semantic_types.clone(),
+            );
+            let mut expansions = 0;
+            for identity in constructors.clone() {
+                let walked = classifier_roots.len();
+                match expanded.get(&identity) {
+                    Some(None) => continue,
+                    Some(Some(declined_at)) if *declined_at >= walked => continue,
+                    _ => {}
                 }
+                expanded.insert(identity.clone(), Some(walked));
+                expansions += 1;
+                let Some((_, realization)) = source.external_callable_by_dependency(&identity)
+                else {
+                    continue;
+                };
+                let Some(selected) = realization.klib_body_callable() else {
+                    continue;
+                };
+                let chain = superclass_realizations(source, bodies, &identity);
+                let facts = with_chain(
+                    crate::klib_lowering::KlibCalleeFacts::new([selected])
+                        .with_enum_entries_factory(entries_factory.clone())
+                        .with_type_oracle(&hierarchy),
+                    &chain,
+                );
+                // A plan that does not admit the class contributes nothing. Emission declines that
+                // constructor on its own; this walk must not turn that decline into a missing
+                // member-edge failure.
+                let Ok(initialization) = facts.constructor_initialization(&identity, bodies) else {
+                    continue;
+                };
+                expanded.insert(identity.clone(), None);
+                pending.extend(initialization.callees().ok().flatten().unwrap_or_default());
+                // A declared object or enum read by a constructor initializer is materialized even
+                // when no ordinary function body contains that read.
+                let objects = initialization.objects().unwrap_or_default();
+                pending.extend(read_object_callees(
+                    source,
+                    bodies,
+                    entries_factory.as_ref(),
+                    objects
+                        .iter()
+                        .filter_map(crate::klib_lowering::object_classifier),
+                    read_instances,
+                    inherited_defaults,
+                )?);
+                // Emission emits each member dispatch reaches with the class, though no walked body
+                // calls it.
+                pending.extend(initialization.dispatched_members().unwrap_or_default());
             }
-            let Some(crate::types::SemanticCallableOwner::Classifier(owner)) =
-                selected.declaration_owner()
-            else {
-                return Err(external);
-            };
-            if realization.callable.external_identity != Some(external)
-                || realization.declaration_owner
-                    != Some(crate::types::SemanticCallableOwner::Classifier(owner))
-            {
-                return Err(external);
-            }
-            if !matches!(
-                &identity.declaration,
-                crate::libraries::KlibDeclarationSignature::Accessor(_)
-            ) {
-                let edge =
-                    klib_dependency_member_call_edge(source, owner, selected.name(), external)?;
-                member_edges.insert(identity, edge);
+            if expansions == 0 {
+                break;
             }
         }
-        let hierarchy = klib_type_facts::freeze(
+        // Range realization calls `Comparable.compareTo` on its own for a body's membership in a range
+        // the `Comparable` `rangeTo` builds (`IrRangeRuntime`); no body calls it.
+        if let Some(compare_to) = super::range_runtime::comparable_compare_to(source) {
+            note_member(source, members, implementations, compare_to.function)?;
+        }
+        // Range realization widens a mixed-width unsigned membership's operands with the selected
+        // conversion members; no body calls them.
+        for widening in super::range_runtime::unsigned_widenings(source) {
+            note_member(source, members, implementations, widening.function.function)?;
+        }
+        Ok(())
+    }
+
+    /// The facts of everything walked so far, with each member's builtin implementations completed
+    /// by the overrides of the target's `represented` classes below its owner.
+    fn facts(
+        &mut self,
+        source: &dyn SymbolSource,
+        represented: &[TypeName],
+    ) -> Result<CheckedKlibDependencyFacts, ExternalCallableId> {
+        let slot = match self
+            .completed
+            .iter()
+            .position(|done| done.represented == represented)
+        {
+            Some(slot) => slot,
+            None => {
+                self.completed.push(CompletedImplementations {
+                    represented: represented.to_vec(),
+                    through: 0,
+                    facts: crate::fx_hash::HashMap::default(),
+                });
+                self.completed.len() - 1
+            }
+        };
+        let done = &mut self.completed[slot];
+        let overrides = super::RepresentedOverrides::new(source, represented);
+        for &member in &self.members[done.through..] {
+            let complete = overrides.complete(member, &self.implementations[&member])?;
+            record_implementations(&mut done.facts, member, complete)?;
+        }
+        done.through = self.members.len();
+        let type_hierarchy = klib_type_facts::freeze(
             source,
-            classifier_roots.clone(),
+            self.classifier_roots.clone(),
             std::iter::empty(),
-            semantic_types.clone(),
+            self.semantic_types.clone(),
         );
-        let mut expansions = 0;
-        for identity in constructors.clone() {
-            if !expanded.insert(identity.clone()) {
-                continue;
-            }
-            expansions += 1;
-            let Some((_, realization)) = source.external_callable_by_dependency(&identity) else {
-                continue;
-            };
-            let Some(selected) = realization.klib_body_callable() else {
-                continue;
-            };
-            let chain = superclass_realizations(source, bodies, &identity);
-            let facts = with_chain(
-                crate::klib_lowering::KlibCalleeFacts::new([selected])
-                    .with_enum_entries_factory(entries_factory.clone())
-                    .with_type_oracle(&hierarchy),
-                &chain,
-            );
-            // A plan that does not admit the class contributes nothing. Emission declines that
-            // constructor on its own; this walk must not turn that decline into a missing
-            // member-edge failure.
-            pending.extend(
-                facts
-                    .constructor_initialization_callees(&identity, bodies)
-                    .ok()
-                    .flatten()
-                    .unwrap_or_default(),
-            );
-            // Emission emits each member dispatch reaches with the class, though no walked body
-            // calls it.
-            pending.extend(
-                facts
-                    .constructor_dispatched_members(&identity, bodies)
-                    .unwrap_or_default(),
-            );
+        let facts = CheckedKlibDependencyFacts::new(
+            done.facts.clone(),
+            self.member_edges.clone(),
+            Some(type_hierarchy),
+        )
+        .with_sam_declarations(self.sam_declarations.clone())
+        .with_enum_entries_factory(entries_factory(source));
+        #[cfg(test)]
+        let mut facts = facts;
+        #[cfg(test)]
+        for constructor in &self.reached_constructors {
+            facts.record_reached_constructor(constructor.clone());
         }
-        if expansions == 0 {
-            break;
-        }
+        Ok(facts)
     }
-    // Range realization calls `Comparable.compareTo` on its own for a body's membership in a range
-    // the `Comparable` `rangeTo` builds (`IrRangeRuntime`); no body calls it.
-    if let Some(compare_to) = super::range_runtime::comparable_compare_to(source) {
-        let implementations = super::RepresentedOverrides::new(source, represented).complete(
-            compare_to.function,
-            &super::builtin_implementation::for_external_member(source, compare_to.function)?,
-        )?;
-        record_implementations(
-            &mut builtin_implementations,
-            compare_to.function,
-            implementations,
-        )?;
+}
+
+/// Record `member`'s builtin implementations, before the target completes them, the first time a
+/// walk reaches it.
+fn note_member(
+    source: &dyn SymbolSource,
+    members: &mut Vec<ExternalCallableId>,
+    implementations: &mut crate::fx_hash::HashMap<
+        ExternalCallableId,
+        Box<[crate::fir::BuiltinImplementation]>,
+    >,
+    member: ExternalCallableId,
+) -> Result<(), ExternalCallableId> {
+    if let std::collections::hash_map::Entry::Vacant(slot) = implementations.entry(member) {
+        slot.insert(super::builtin_implementation::for_external_member(
+            source, member,
+        )?);
+        members.push(member);
     }
-    let type_hierarchy =
-        klib_type_facts::freeze(source, classifier_roots, std::iter::empty(), semantic_types);
-    let facts = CheckedKlibDependencyFacts::new(
-        builtin_implementations,
-        member_edges,
-        Some(type_hierarchy),
-    )
-    .with_sam_declarations(sam_declarations)
-    .with_enum_entries_factory(entries_factory);
-    #[cfg(test)]
-    let mut facts = facts;
-    #[cfg(test)]
-    for constructor in reached_constructors {
-        facts.record_reached_constructor(constructor);
-    }
-    Ok(facts)
+    Ok(())
+}
+
+/// The selected `enumEntries` factory: the checked edge of each synthetic `entries` body.
+fn entries_factory(source: &dyn SymbolSource) -> Option<crate::libraries::KlibDependencyCallable> {
+    super::enum_entries_factory::selected(source)
+        .and_then(|factory| source.external_callable(factory.function))
+        .and_then(|realization| realization.dependency_callable)
 }
 
 /// Declarations the emission closure reaches through the library objects `objects` names: each
@@ -351,11 +510,11 @@ fn read_object_callees(
     bodies: &crate::klib_libraries::KlibDeclarationBodies,
     entries_factory: Option<&crate::libraries::KlibDependencyCallable>,
     objects: impl IntoIterator<Item = TypeName>,
+    seen: &mut crate::fx_hash::HashSet<TypeName>,
     defaults: &mut Vec<crate::klib_lowering::InheritedDefault>,
 ) -> Result<Vec<crate::libraries::KlibDependencyCallable>, ExternalCallableId> {
     let mut callees = Vec::new();
     let mut pending = objects.into_iter().collect::<Vec<_>>();
-    let mut seen = crate::fx_hash::HashSet::default();
     while let Some(object) = pending.pop() {
         let Some(class) = Some(object)
             .filter(|classifier| seen.insert(*classifier))
@@ -380,14 +539,33 @@ fn read_object_callees(
             declaration: crate::libraries::KlibDeclarationSignature::Public(primary),
         };
         let chain = superclass_realizations(source, bodies, &constructor);
+        let hierarchy = klib_type_facts::freeze(
+            source,
+            [class.classifier].into_iter().chain(
+                bodies
+                    .type_classifiers_in_body(&constructor)
+                    .iter()
+                    .copied(),
+            ),
+            std::iter::empty(),
+            [Ty::obj_name(class.classifier)],
+        );
         let facts = with_chain(
             crate::klib_lowering::KlibCalleeFacts::new([])
-                .with_enum_entries_factory(entries_factory.cloned()),
+                .with_enum_entries_factory(entries_factory.cloned())
+                .with_type_oracle(&hierarchy),
             &chain,
         );
         if let Ok(Some(initialization)) = facts.declared_instances_callees(&class, bodies) {
             callees.extend(initialization);
         }
+        // The emitted dispatch table may reach an inherited class body that no initializer
+        // calls and that the class does not declare. Freeze the same edges emission walks.
+        callees.extend(
+            facts
+                .declared_instances_dispatched_members(&class, bodies)
+                .unwrap_or_default(),
+        );
         // The interface defaults the object inherits wait for a walked body to call a declaration
         // they implement, as emission releases them.
         defaults.extend(

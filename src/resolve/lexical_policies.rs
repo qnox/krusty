@@ -231,7 +231,16 @@ impl Checker<'_> {
         scope: &CheckerScope<'_>,
         parameter: super::parameter_defaults::DeclaredParameter<'_>,
     ) -> usize {
-        self.push_declaration_policies(scope, parameter.annotations, parameter.annotation_args)
+        self.push_selected_declaration_policies(
+            scope,
+            parameter.annotations,
+            parameter.annotation_args,
+            &|annotation| {
+                super::parameter_defaults::DeclaredParameter::accepts_use_site(
+                    annotation.property_site,
+                )
+            },
+        )
     }
 
     /// [`Self::push_declaration_policies`] for only the applications `include` selects. An
@@ -279,9 +288,19 @@ impl Checker<'_> {
         property: &PropDecl,
         site: PropertyAnnotationSite,
     ) -> usize {
+        self.push_selected_accessor_policies(scope, property, site, &|_| true)
+    }
+
+    pub(super) fn push_selected_accessor_policies(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        property: &PropDecl,
+        site: PropertyAnnotationSite,
+        include: &dyn Fn(&AnnotationRef) -> bool,
+    ) -> usize {
         let depth = self.active_lexical_policies.len();
         for (annotation, arguments) in property.annotations.iter().zip(&property.annotation_args) {
-            if annotation.property_site == Some(site) {
+            if annotation.property_site == Some(site) && include(annotation) {
                 let policies = self.application_policies(scope, annotation, arguments);
                 self.active_lexical_policies
                     .extend(policies.iter().cloned());
@@ -293,9 +312,13 @@ impl Checker<'_> {
                 .setter
                 .as_ref()
                 .map_or(&[][..], |setter| &setter.annotations[..]),
+            PropertyAnnotationSite::SetterParameter => property
+                .setter
+                .as_ref()
+                .map_or(&[][..], |setter| &setter.param_annotations[..]),
             _ => &[],
         };
-        for entry in accessor {
+        for entry in accessor.iter().filter(|entry| include(&entry.annotation)) {
             let policies = self.application_policies(scope, &entry.annotation, &entry.arguments);
             self.active_lexical_policies
                 .extend(policies.iter().cloned());
@@ -319,6 +342,7 @@ impl Checker<'_> {
             return policies.clone();
         }
         let diagnostics = self.diags.diags.len();
+        let classifier_uses = self.applied_annotations.classifier_uses.len();
         let policies: std::rc::Rc<[LexicalPolicy]> = if annotation.property_site.is_some() {
             // A use-site application is validated and published by its property's host check;
             // its policies need only the identity and values it binds here.
@@ -337,6 +361,11 @@ impl Checker<'_> {
         .unwrap_or_default()
         .into();
         self.diags.diags.truncate(diagnostics);
+        // Discovery opens policies one at a time. The ordinary application check records uses
+        // with every policy for the declaration already active.
+        self.applied_annotations
+            .classifier_uses
+            .truncate(classifier_uses);
         self.lexical_policy_facts.insert(key, policies.clone());
         policies
     }

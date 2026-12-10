@@ -96,15 +96,12 @@ impl ClassWriter {
     /// primary constructor. The overload's body interns its own entries when it is emitted, which
     /// is right after the primary.
     pub fn seed_plain_constructor_tail(&mut self, default_marker_desc: Option<&str>) {
+        // The constructor's trailing locals belong to the primary method. Close that range
+        // before the default stub's header so a primary-body rewrite cannot relocate it.
+        self.include_latest_method_pool();
         if let Some(desc) = default_marker_desc {
             self.cp.utf8(desc);
         }
-        // This string follows the constructor. Its pool range was closed when the method was
-        // added, before it existed, so the next method's range began here. A rewrite of that
-        // method then owned it, and the layout moved it to that method's first remaining use
-        // whenever the rewritten body no longer named the entry. Extending the constructor's range
-        // keeps it where this seed put it.
-        self.include_latest_method_pool();
     }
 
     /// The method just added owns every constant interned through now.

@@ -12,7 +12,7 @@ use crate::ir::{ExprId, IrExpr, IrFile};
 use crate::metadata::klib_ir::tree::{
     KlibIrArena, KlibIrBranch, KlibIrExprId, KlibIrExprKind, KlibIrStatement, KlibIrTypeOperator,
 };
-use crate::metadata::klib_ir::{KlibIrConstant, KlibIrSymbol};
+use crate::metadata::klib_ir::KlibIrSymbol;
 use crate::types::Ty;
 
 use super::super::decline::KlibBodyDeclineReason;
@@ -20,13 +20,14 @@ use super::super::function_lowering::FunctionHeader;
 use super::super::ir_builtins::IrBuiltinOperators;
 use super::super::same_library_class::LocalMemberFields;
 
-impl BodyLowering<'_> {
+impl<'a> BodyLowering<'a> {
     /// The function's body. Checked FIR lowering lowers a block body as the source block, typed
     /// by its checked type, inside the callable's own block; both are the callable's scope. A
     /// function whose result is not `Unit` must not reach the end of its body: the body is typed
     /// `Nothing`, or leaves the function on every path as the checker's missing-return check reads
     /// it ([`Self::statements_terminate`]). One that can reach its end declines.
-    pub(in super::super) fn body(mut self, statements: &[KlibIrStatement]) -> Lowered<ExprId> {
+    pub(in super::super) fn body(mut self, statements: &'a [KlibIrStatement]) -> Lowered<ExprId> {
+        self.capturing_nested_reads_of(statements);
         let source = self.block(statements)?;
         if self.header.result() != Ty::Unit
             && self.lowered_type(source) != Ty::Nothing
@@ -120,8 +121,9 @@ pub(in super::super) fn publish_parameter_defaults(
     if let Some(defaults) =
         lower_parameter_defaults_reading(arena, function, header, builtins, ir, linker, fields)?
     {
-        ir.fn_params
-            .get_mut(&function.function)
+        ir.facts_mut(function.function)
+            .params
+            .as_mut()
             .expect("a declared function publishes its parameters")
             .defaults = Some(defaults);
     }
@@ -171,55 +173,26 @@ fn lower_parameter_defaults_reading(
 }
 
 impl BodyLowering<'_> {
-    /// Whether a block of `statements` leaves the function on every path, as the checker's
-    /// missing-return check reads a source block: one of its statements does.
-    fn statements_terminate(&self, statements: &[KlibIrStatement]) -> bool {
-        statements.iter().any(|statement| match statement {
-            KlibIrStatement::Expression(expression) => self.terminates(*expression),
-            _ => false,
-        })
+    /// The termination facts of the body being lowered: its loops broken as lowered, and the
+    /// inline functions the linker reads.
+    fn termination(&self) -> super::termination::Termination<'_> {
+        super::termination::Termination {
+            arena: self.arena,
+            breakable_loops: &self.breakable_loops,
+            calls: self.linker.inline_completion(),
+        }
     }
 
-    /// Whether the statement or value `expression` leaves the function on every path: it
-    /// diverges, is a loop that never ends, is a block whose statements terminate, or is an `if`
-    /// with an `else` all of whose branches terminate.
-    fn terminates(&self, expression: KlibIrExprId) -> bool {
-        if self.diverges(expression) || self.loops_forever(expression) {
-            return true;
-        }
-        match &self.arena.expr(expression).kind {
-            KlibIrExprKind::TypeOperator {
-                operator: KlibIrTypeOperator::ImplicitCoercionToUnit,
-                argument,
-                ..
-            } => self.terminates(*argument),
-            KlibIrExprKind::Block {
-                statements,
-                origin: None,
-            } => self.statements_terminate(statements),
-            KlibIrExprKind::When {
-                branches,
-                origin: Some(origin),
-            } if origin == "IF" => {
-                self.has_else(branches)
-                    && branches.iter().all(|branch| self.terminates(branch.result))
-            }
-            _ => false,
-        }
+    /// Whether a block of `statements` leaves the function on every path, as the checker's
+    /// missing-return check reads a source block ([`super::termination`]).
+    fn statements_terminate(&self, statements: &[KlibIrStatement]) -> bool {
+        self.termination().statements_terminate(statements)
     }
 
     /// Whether `expression` is a loop whose condition is the constant `true` and whose lowered
     /// body contains no `break` naming that loop.
     pub(super) fn loops_forever(&self, expression: KlibIrExprId) -> bool {
-        let (KlibIrExprKind::While(serialized) | KlibIrExprKind::DoWhile(serialized)) =
-            &self.arena.expr(expression).kind
-        else {
-            return false;
-        };
-        matches!(
-            self.arena.expr(serialized.condition).kind,
-            KlibIrExprKind::Const(KlibIrConstant::Boolean(true))
-        ) && !self.breakable_loops.contains(&serialized.id)
+        self.termination().loops_forever(expression)
     }
 
     /// A source block of `statements`, typed as checked FIR lowering types it.
@@ -332,51 +305,14 @@ impl BodyLowering<'_> {
         }
     }
 
-    /// The checker's syntactic divergence of a source expression: a jump or `throw`, a block
-    /// ending in one, an `if` with an `else` all of whose branches diverge, and a call with a
-    /// diverging argument. A subjectless `when` is not read as diverging.
+    /// The checker's syntactic divergence of a source expression ([`super::termination::diverges`]).
     pub(super) fn diverges(&self, id: KlibIrExprId) -> bool {
-        match &self.arena.expr(id).kind {
-            KlibIrExprKind::Throw(_)
-            | KlibIrExprKind::Return { .. }
-            | KlibIrExprKind::Break { .. }
-            | KlibIrExprKind::Continue { .. } => true,
-            KlibIrExprKind::TypeOperator {
-                operator: KlibIrTypeOperator::ImplicitCoercionToUnit,
-                argument,
-                ..
-            } => self.diverges(*argument),
-            KlibIrExprKind::Block {
-                statements,
-                origin: None,
-            } => match statements.last() {
-                Some(KlibIrStatement::Expression(last)) => self.diverges(*last),
-                _ => false,
-            },
-            KlibIrExprKind::When {
-                branches,
-                origin: Some(origin),
-            } if origin == "IF" => {
-                self.has_else(branches)
-                    && branches.iter().all(|branch| self.diverges(branch.result))
-            }
-            KlibIrExprKind::Call { access, .. } => super::calls::arguments(access)
-                .into_iter()
-                .flatten()
-                .any(|argument| self.diverges(argument)),
-            _ => false,
-        }
+        super::termination::diverges(self.arena, id)
     }
 
-    /// Whether the last of `branches` is a KLIB `else`: a branch whose condition is the constant
-    /// `true`.
+    /// Whether the last of `branches` is a KLIB `else`.
     pub(super) fn has_else(&self, branches: &[KlibIrBranch]) -> bool {
-        branches.last().is_some_and(|branch| {
-            matches!(
-                self.arena.expr(branch.condition).kind,
-                KlibIrExprKind::Const(KlibIrConstant::Boolean(true))
-            )
-        })
+        super::termination::has_else(self.arena, branches)
     }
 
     /// Whether checked FIR gives the `Unit` value `id` a `Unit` value of its own where a `Unit`

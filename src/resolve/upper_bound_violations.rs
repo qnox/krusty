@@ -25,6 +25,9 @@ use crate::spelling::Spelled;
 use crate::symbol_source::SymbolSource as _;
 use crate::types::{Ty, TyKind, TypeName};
 
+mod annotation_aliases;
+mod typealias_exposure;
+
 #[cfg(test)]
 mod tests;
 
@@ -99,11 +102,28 @@ pub(crate) fn check_finalized_top_level_type_alias_bounds(
         );
         checker.push_file_policies(index.file_lexical_policies(source));
         for (syntax, header) in declarations {
+            let depth = checker.push_declaration_policies(
+                &CheckerScope::root(),
+                &syntax.annotations,
+                &syntax.annotation_args,
+            );
+            checker.check_type_alias_annotation_target(
+                syntax,
+                header.expansion.get(),
+                header.expansion_spelling.alias.is_none(),
+            );
+            checker.check_type_alias_exposure(
+                header.declaration_name.as_ref(),
+                syntax.visibility,
+                syntax.name_span,
+                header.expansion.get(),
+            );
             checker.check_type_alias_declaration_bounds(
                 &syntax.target,
                 header.expansion.get(),
                 &header.expansion_spelling,
             );
+            checker.active_lexical_policies.truncate(depth);
         }
     }
 }
@@ -131,7 +151,7 @@ impl Checker<'_> {
         if self.upper_bound_violations.written_source.is_some() {
             return resolve(self);
         }
-        self.upper_bound_violations.written_source = Some(written_type_span(self.file, anchor));
+        self.upper_bound_violations.written_source = Some(self.file.written_type_span(anchor));
         let result = resolve(self);
         self.upper_bound_violations.written_source = None;
         result
@@ -308,7 +328,7 @@ impl Checker<'_> {
             .map(crate::types::TyParamName::from)
             .zip(resolved.iter().copied())
             .collect::<crate::symbol_resolver::GSigBinds>();
-        let reference = written_type_span(self.file, reference);
+        let reference = self.file.written_type_span(reference);
         let application = AliasApplication {
             formals,
             bindings: &bindings,
@@ -680,6 +700,7 @@ impl<'a> Checker<'a> {
     /// order pair retained syntax with finalized headers; target spellings are never resolved again.
     pub(super) fn check_stable_nested_type_alias_bounds(
         &mut self,
+        scope: &CheckerScope<'_>,
         class: &crate::ast::ClassDecl,
         declaration: crate::fir::DeclarationId,
     ) {
@@ -709,11 +730,25 @@ impl<'a> Checker<'a> {
             })
             .collect::<Vec<_>>();
         for (syntax, header) in aliases {
+            let depth =
+                self.push_declaration_policies(scope, &syntax.annotations, &syntax.annotation_args);
+            self.check_type_alias_annotation_target(
+                &syntax,
+                header.expansion.get(),
+                header.expansion_spelling.alias.is_none(),
+            );
+            self.check_type_alias_exposure(
+                header.declaration_name.as_ref(),
+                syntax.visibility,
+                syntax.name_span,
+                header.expansion.get(),
+            );
             self.check_type_alias_declaration_bounds(
                 &syntax.target,
                 header.expansion.get(),
                 &header.expansion_spelling,
             );
+            self.active_lexical_policies.truncate(depth);
         }
     }
 
@@ -1167,19 +1202,12 @@ struct BoundedFormal<'a> {
     bounds: &'a [Ty],
 }
 
-fn written_type_span(file: &crate::ast::File, anchor: Span) -> Span {
-    file.written_type_spans
-        .get(&anchor)
-        .copied()
-        .unwrap_or(anchor)
-}
-
 /// Where kotlinc reports a violating argument: the written type, including its projection if any.
 fn type_argument_span(file: &crate::ast::File, argument: &TypeRef) -> Option<Span> {
     if argument.is_star_projection() {
         return None;
     }
-    let full = written_type_span(file, argument.span);
+    let full = file.written_type_span(argument.span);
     let start = file
         .type_projection_spans
         .get(&argument.span)

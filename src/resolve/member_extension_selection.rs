@@ -28,9 +28,9 @@ pub(super) struct MemberExtensionSearch<'r> {
 pub(super) enum RejectedMemberExtensions {
     /// No later level can answer the call, so the rejections are its diagnostics.
     Report,
-    /// The receiver's top-level extensions follow this level in the tower. Like any inapplicable
-    /// tower level, the rejected member extensions give way to an applicable extension there and
-    /// are reported only when that level has none.
+    /// Later tower levels follow this one. An inapplicable member extension gives way to an
+    /// applicable extension on this receiver and to every later level, and is reported only when
+    /// the tower declines.
     YieldToApplicableExtension,
 }
 
@@ -365,6 +365,14 @@ pub(super) fn maximal_member_extensions<T>(
         .collect()
 }
 
+/// How the member extension inlines, which its candidate and its lambda shapes share.
+fn inline_kind(shape: &MemberExtensionFunctionShape) -> InlineKind {
+    InlineKind::from_flags(
+        shape.function.signature.is_inline(),
+        shape.function.signature.requires_splice(),
+    )
+}
+
 pub(super) fn candidate(
     shape: &MemberExtensionFunctionShape,
     instantiated: InstantiatedMemberExtension,
@@ -393,10 +401,7 @@ pub(super) fn candidate(
         visibility: shape.function.signature.visibility,
         is_operator: shape.is_operator,
         deprecation: shape.diagnostic_candidate.callable.deprecation.clone(),
-        inline: InlineKind::from_flags(
-            shape.function.signature.is_inline(),
-            shape.function.signature.requires_splice(),
-        ),
+        inline: inline_kind(shape),
         inline_body_plan: shape.function.inline_body_plan.clone(),
         suspend: shape.function.signature.is_suspend(),
         generic_sig: shape
@@ -642,6 +647,8 @@ pub(super) fn member_extension_lambda_shape_with(
         let mut expected_types = vec![None; arguments];
         let mut lambda_receivers = vec![None; arguments];
         let mut context_counts = vec![0; arguments];
+        let inline = inline_kind(&shape).can_inline();
+        let mut boxes_captures = vec![None; arguments];
         // The evaluator's final fixed-point round retains every argument as typed. It still owns
         // the original postponed-callable provenance, so recompute the selected parameter vector
         // even though this boundary can no longer identify a postponed source form from `call`.
@@ -661,6 +668,11 @@ pub(super) fn member_extension_lambda_shape_with(
             param_types[source_index] = signature.params.clone();
             expected_types[source_index] = Some(parameter);
             context_counts[source_index] = signature.context_count;
+            boxes_captures[source_index] =
+                crate::types::InlineParameterModifier::parameter_boxes_captures(
+                    &instantiated.call_sig.inline_modifiers,
+                    parameter_index,
+                );
             if instantiated
                 .call_sig
                 .lambda_receiver_params
@@ -675,6 +687,8 @@ pub(super) fn member_extension_lambda_shape_with(
         if !shapes_postponed_argument {
             continue;
         }
+        lambda_shape.inline = inline;
+        lambda_shape.boxes_captures = Some(boxes_captures);
         lambda_shape.param_types = Some(param_types);
         lambda_shape.expected_types = Some(expected_types);
         lambda_shape.receivers = lambda_receivers

@@ -756,7 +756,7 @@ fn no_target_type_descriptor(_ty: Ty) -> Option<String> {
 
 /// A native IR plugin with explicit hooks for supertype generation, declaration generation, and IR
 /// body transformation.
-pub trait IrPlugin {
+pub trait IrPlugin: Send + Sync {
     fn name(&self) -> &str;
 
     /// Contribute declarations that source code may reference. These declarations are published
@@ -862,6 +862,18 @@ pub trait IrPlugin {
     /// kotlinc runs such a plugin before its inliner, so common lowering keeps these calls for the
     /// plugin instead of expanding an inline declaration from its serialized body.
     fn replaces_dependency_calls_of(&self, _owner: crate::types::SemanticCallableOwner) -> bool {
+        false
+    }
+
+    /// Whether this plugin lowers the calls of the inline dependency functions `owner` declares
+    /// before they are serialized. A compilation that writes a library keeps other inline calls
+    /// for the program that links it, but these it expands from their serialized bodies, so the
+    /// plugin lowers what they do with its declarations, as kotlinc's plugin lowers them before
+    /// serialization.
+    fn expands_dependency_inline_calls_of(
+        &self,
+        _owner: crate::types::SemanticCallableOwner,
+    ) -> bool {
         false
     }
 
@@ -1045,6 +1057,8 @@ pub struct DependencyCallableShape {
     pub synthetic_parameters: Box<[Ty]>,
     /// Per logical parameter, whether its declared type is a `@Composable` function type.
     pub composable_parameters: crate::libraries::ParamFlags,
+    /// The applier scheme the compiled declaration records, when it records one.
+    pub target_scheme: Option<Box<str>>,
     /// Per value parameter, context parameters included and the extension receiver excluded, the
     /// `noinline`/`crossinline` modifier the declaration wrote. An inline function's call splices
     /// the lambda of a parameter that is not `noinline`.
@@ -1586,6 +1600,17 @@ impl PluginHost {
         self.plugins
             .iter()
             .any(|plugin| plugin.replaces_dependency_calls_of(owner))
+    }
+
+    /// Whether a registered plugin [lowers the inline calls of `owner`'s dependency
+    /// functions](IrPlugin::expands_dependency_inline_calls_of).
+    pub fn expands_dependency_inline_calls_of(
+        &self,
+        owner: crate::types::SemanticCallableOwner,
+    ) -> bool {
+        self.plugins
+            .iter()
+            .any(|plugin| plugin.expands_dependency_inline_calls_of(owner))
     }
 
     /// Every registered plugin's [`IrPlugin::sam_with_receiver_annotations`].

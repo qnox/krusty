@@ -39,19 +39,27 @@ pub(crate) fn specialize_inline_copy(
     // declaration type to keep the local erased as kotlinc does, so a boxed value it holds stays
     // the same reference. A captured `var` holds its shared cell, not the value: the cell's
     // element keeps its own holder contract.
+    //
+    // A read of a property whose type is such a parameter answers the erased value the same way:
+    // a compiler plugin that replaces the read keeps it at that erasure.
+    let erased = |ty: Ty| match ty.non_null().kind() {
+        TyKind::TyParam(name, _) if !runtime.contains_key(name.as_str()) => Some(ty),
+        TyKind::DefinitelyNotNull(inner)
+            if inner
+                .ty_param_name()
+                .is_some_and(|name| !runtime.contains_key(name)) =>
+        {
+            Some(ty)
+        }
+        _ => None,
+    };
     let declared_local = match ir.expr(expression) {
         IrExpr::Variable {
             init: Some(init), ..
         } if matches!(ir.expr(*init), IrExpr::RefNew { .. }) => None,
-        IrExpr::Variable { ty, .. } => match ty.non_null().kind() {
-            TyKind::TyParam(name, _) if !runtime.contains_key(name.as_str()) => Some(*ty),
-            TyKind::DefinitelyNotNull(inner)
-                if inner
-                    .ty_param_name()
-                    .is_some_and(|name| !runtime.contains_key(name)) =>
-            {
-                Some(*ty)
-            }
+        IrExpr::Variable { ty, .. } => erased(*ty),
+        IrExpr::Checked(operation) => match &**operation {
+            crate::ir::IrCheckedOperation::ExternalPropertyRead { result, .. } => erased(*result),
             _ => None,
         },
         _ => None,
@@ -63,7 +71,7 @@ pub(crate) fn specialize_inline_copy(
     {
         let expression = ir.exprs.get_mut(expression as usize)?;
         specialize_typed_expression(expression, bindings, runtime);
-        specialize_dependency_substitutions(expression, runtime);
+        specialize_dependency_substitutions(expression, bindings, runtime);
     }
     Some(())
 }
@@ -455,11 +463,13 @@ fn specialize_callee(
     }
 }
 
-/// Specialize the type arguments a dependency call selected. Only these reach a dependency's
-/// reified operations, which see the reified arguments of the expanded declaration and nothing
-/// else.
+/// Specialize the type arguments a dependency call selected. An ordinary argument and its bounds
+/// follow every binding of the call, as the call's own parameter and result types do. A reified
+/// argument, and `reified_runtime`, reach a dependency's reified operations, which see the
+/// reified arguments of the expanded declaration and nothing else.
 fn specialize_dependency_substitutions(
     expression: &mut IrExpr,
+    bindings: &HashMap<String, Ty>,
     reified_bindings: &HashMap<String, Ty>,
 ) {
     if let IrExpr::Call {
@@ -469,7 +479,16 @@ fn specialize_dependency_substitutions(
     {
         if let Callee::External { substitutions, .. } = &mut **call_callee {
             for substitution in substitutions {
-                specialize_checked_substitution(substitution, reified_bindings);
+                // A reified argument is the type the declaration reifies at run time; an
+                // ordinary one is the static argument the call's own signature applies.
+                let statics = if substitution.reified {
+                    reified_bindings
+                } else {
+                    bindings
+                };
+                specialize_ty(&mut substitution.value, statics);
+                specialize_tys(&mut substitution.additional_bounds, statics);
+                specialize_ty(&mut substitution.reified_runtime, reified_bindings);
             }
         }
     }
@@ -547,6 +566,7 @@ fn specialize_property_reference_target(
             getter,
             setter,
             property_type,
+            setter_substitutions,
             ..
         } => {
             if let Some(owner) = reflection_owner {
@@ -557,6 +577,13 @@ fn specialize_property_reference_target(
                 specialize_property_target(setter, bindings);
             }
             specialize_resolved_ty(property_type, bindings);
+            for substitution in setter_substitutions.iter_mut() {
+                specialize_resolved_ty(&mut substitution.value, bindings);
+                specialize_resolved_ty(&mut substitution.reified_runtime, bindings);
+                for bound in substitution.additional_bounds.iter_mut() {
+                    specialize_resolved_ty(bound, bindings);
+                }
+            }
         }
     }
 }

@@ -223,7 +223,7 @@ impl Checker<'_> {
             let context_args = if property.context_count == 0 {
                 Vec::new()
             } else {
-                let Some(context_types) = property.getter.params.get(1..1 + property.context_count)
+                let Some(context_types) = property.getter.params.get(..property.context_count)
                 else {
                     return Ok(None);
                 };

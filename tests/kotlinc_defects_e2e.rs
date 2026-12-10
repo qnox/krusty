@@ -62,10 +62,22 @@ struct Defect {
     fixed: Outcome,
     /// The program that shows the quirk on Kotlin/Wasm, where `source` does not.
     wasm: Option<WasmShowing>,
-    /// Quirks that give `source` another outcome in a release without this one: the defect this
-    /// one succeeds or is succeeded by. kotlinc gives the outcome of the first of them the release
-    /// has.
-    otherwise: &'static [(Quirk, &'static str)],
+    /// Outcomes of remaining quirks, in order, when this fixture's main quirk is absent.
+    /// A missing answer means that quirk rejects the program.
+    otherwise: &'static [(Quirk, Option<&'static str>)],
+}
+
+impl Defect {
+    fn outcome_after_fix(&self, has: impl Fn(Quirk) -> bool) -> Outcome {
+        for &(quirk, answer) in self.otherwise {
+            if has(quirk) {
+                return answer.map_or(Outcome::Rejected, |answer| {
+                    Outcome::Answer(answer.to_owned())
+                });
+            }
+        }
+        self.fixed.clone()
+    }
 }
 
 /// A program that shows a quirk on Kotlin/Wasm only while the release also has another quirk,
@@ -171,6 +183,10 @@ fun box(): String = if (untyped<Int>() is Any) "OK" else "untyped"
 /// delta recording its evaluation.
 const ATOMIC_ADD_AND_GET: &str = include_str!("kotlinc_defects/nativeAtomicAddAndGet.kt");
 
+/// `WasmAtomicArrayAnswersItsSize`: the `size` of each kind of atomic array, and an element
+/// indexed by one.
+const ATOMIC_ARRAY_SIZE: &str = include_str!("kotlinc_defects/wasmAtomicArraySize.kt");
+
 /// `WasmLambdaRunInitializesItsFile`: a lambda of a class declared in a file with a top-level
 /// property runs, and the file's initializers run with it.
 const LAMBDA_RUN_IN_A_FILE: &str = include_str!("kotlinc_defects/lambdaRunInitializesItsFile.kt");
@@ -196,6 +212,9 @@ const NULL_CAST_TO_NON_NULL_TYPE: &str = include_str!("kotlinc_defects/nullCastT
 /// `NullCastToNonNullTypeParameterIsUnchecked`: `null` cast to a type parameter bounded by `Any`.
 const NULL_CAST_TO_NON_NULL_TYPE_PARAMETER: &str =
     include_str!("kotlinc_defects/nullCastToNonNullTypeParameter.kt");
+
+/// `NullablePrimitiveUnboxTraps`: a null `Array<Int?>` element unboxed to `Int`.
+const NULL_ARRAY_ELEMENT_UNBOX: &str = include_str!("kotlinc_defects/nullArrayElementUnbox.kt");
 
 /// `ReadOnlyCollectionIsNoMutableCollection`: a read-only `listOf` asked whether it is a
 /// `MutableList`.
@@ -267,6 +286,44 @@ const FLOATING_POINT_TEMPLATE_TEXT: &str =
 const INTEGER_DIVISION_BY_ZERO_MESSAGE: &str =
     include_str!("kotlinc_defects/integerDivisionByZeroMessage.kt");
 
+/// `WhileBreakPublishesFalseEdge`: `while (x !is String) break` then `(x as? String)`.
+const WHILE_BREAK_FALSE_EDGE: &str = "fun afterBreak(x: Any): String {\n\
+    while (x !is String) break\n\
+    return (x as? String) ?: \"kept\"\n\
+}\n\
+fun afterReassign(x: Any): String {\n\
+    var y = x\n\
+    while (y !is String) break\n\
+    y = 2\n\
+    return (y as? String) ?: \"kept\"\n\
+}\n\
+fun afterJoin(x: Any): String {\n\
+    var y = x\n\
+    if (y == x) {\n\
+        while (y !is String) break\n\
+    }\n\
+    return (y as? String) ?: \"kept\"\n\
+}\n\
+fun afterInner(x: Any): String {\n\
+    while (x !is String) break\n\
+    fun inner(): String = (x as? String) ?: \"kept\"\n\
+    return inner()\n\
+}\n\
+fun afterClosure(x: Any): String {\n\
+    var y: Any = x\n\
+    while (y !is String) break\n\
+    val g = { y = 2 }\n\
+    g()\n\
+    return (y as? String) ?: \"kept\"\n\
+}\n\
+fun box(): String {\n\
+    if (afterReassign(1) != \"kept\") return \"reassign\"\n\
+    if (afterJoin(1) != \"kept\") return \"join\"\n\
+    if (afterInner(1) != \"kept\") return \"inner\"\n\
+    if (afterClosure(1) != \"kept\") return \"closure\"\n\
+    return afterBreak(1)\n\
+}\n";
+
 /// `LinkBindsASignatureToTheLastLibraryDeclaringIt`: two libraries each declare `shared.answer`,
 /// under different parameter names, and each of two others calls its own dependency's by name.
 /// kotlinc-native orders the final module's libraries `first, viaFirst, second, viaSecond`, so
@@ -295,8 +352,98 @@ const INTERFACE_BLOCK_STORED_PROPERTY: &str = "// LANGUAGE: +CompanionBlocksAndE
 /// new one has to say here which program shows it, unless it is an output detail.
 fn defect(quirk: Quirk) -> Option<Defect> {
     match quirk {
+        Quirk::JvmContextualReferenceBindingSeveralValuesCrashes => Some(Defect {
+            fixed_on: &[],
+            source: include_str!("kotlinc_defects/contextualReferenceBindsSeveralValues.kt"),
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Rejected,
+            fixed: Outcome::Answer("OK".to_string()),
+            wasm: None,
+            otherwise: &[],
+        }),
+        Quirk::ContextSensitiveResolutionStopsAtClassifierWithoutValue => Some(Defect {
+            fixed_on: &[],
+            source: include_str!("kotlinc_defects/contextSensitiveClassifierWithoutValue.kt"),
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Rejected,
+            fixed: Outcome::Answer("OK".to_string()),
+            wasm: None,
+            otherwise: &[],
+        }),
+        Quirk::ContextSensitiveResolutionStopsAtHiddenQualifier => Some(Defect {
+            fixed_on: &[],
+            source: include_str!("kotlinc_defects/contextSensitiveHiddenQualifier.kt"),
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Rejected,
+            fixed: Outcome::Answer("OK".to_string()),
+            wasm: None,
+            otherwise: &[(
+                Quirk::ContextSensitiveResolutionIgnoresUninferredTypeParameterBounds,
+                None,
+            )],
+        }),
+        Quirk::ContextSensitiveResolutionAcceptsUnrelatedExtensionReceiver => Some(Defect {
+            fixed_on: &[],
+            source: include_str!("kotlinc_defects/contextSensitiveCompanionExtensionReceiver.kt"),
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Answer("OK".to_string()),
+            fixed: Outcome::Rejected,
+            wasm: None,
+            otherwise: &[],
+        }),
+        Quirk::ContextSensitiveResolutionIgnoresUninferredTypeParameterBounds => Some(Defect {
+            fixed_on: &[],
+            source: include_str!("kotlinc_defects/contextSensitiveUninferredTypeBound.kt"),
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Rejected,
+            fixed: Outcome::Answer("OK".to_string()),
+            wasm: None,
+            otherwise: &[],
+        }),
+        Quirk::WasmWasiThrowableUsesSimpleName => Some(Defect {
+            fixed_on: &[],
+            source: include_str!("wasm_regressions/wasiThrowableNames.kt"),
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Answer(
+                "RuntimeException: builtin;CustomException: custom;OverrideException: override".to_string(),
+            ),
+            fixed: Outcome::Answer(
+                "kotlin.RuntimeException: builtin;traces.CustomException: custom;traces.OverrideException: override".to_string(),
+            ),
+            wasm: None,
+            otherwise: &[],
+        }),
         Quirk::InlineObjectInnerClassKeepsOriginalSingletonName
         | Quirk::InlineObjectInnerClassKeepsOriginalSamWrapperName => None,
+        Quirk::NullAssertionErrorObjectMessageIsAbsent => Some(Defect {
+            fixed_on: &[KotlincPlatform::Jvm],
+            source: r#"fun box(): String = AssertionError(null as Any?).message ?: "<absent>""#,
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Answer("<absent>".to_string()),
+            fixed: Outcome::Answer("null".to_string()),
+            wasm: None,
+            otherwise: &[],
+        }),
+        Quirk::NativeReflectionRejectsRecursiveTypeParameterBounds => Some(Defect {
+            fixed_on: &[KotlincPlatform::Jvm],
+            source: include_str!("kotlinc_defects/recursiveCallableReturnType.kt"),
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Answer(
+                "Type parameters with recursive bounds are not yet supported in reflection"
+                    .to_string(),
+            ),
+            fixed: Outcome::Answer("OK".to_string()),
+            wasm: None,
+            otherwise: &[],
+        }),
         Quirk::NativeIntegerDivisionByZeroHasNoMessage => Some(Defect {
             fixed_on: &[KotlincPlatform::Jvm],
             source: INTEGER_DIVISION_BY_ZERO_MESSAGE,
@@ -522,7 +669,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             wasm: None,
             otherwise: &[(
                 Quirk::NativeLinkBindsANonInlineSignatureToTheFirstLibraryDeclaringIt,
-                "first/first first/second",
+                Some("first/first first/second"),
             )],
         }),
         Quirk::NativeLinkBindsANonInlineSignatureToTheFirstLibraryDeclaringIt => Some(Defect {
@@ -535,7 +682,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             wasm: None,
             otherwise: &[(
                 Quirk::LinkBindsASignatureToTheLastLibraryDeclaringIt,
-                "second/second second/second",
+                Some("second/second second/second"),
             )],
         }),
         Quirk::SeparateKmpCompilationCannotActualizeAFragmentLibraryClass => Some(Defect {
@@ -565,6 +712,26 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             wasm: None,
             otherwise: &[],
         }),
+        Quirk::KlibBoundReferenceHashIncludesBoundValues => Some(Defect {
+            fixed_on: &[KotlincPlatform::Jvm],
+            source: include_str!("kotlinc_defects/boundReferenceHash.kt"),
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Answer("OK".to_string()),
+            fixed: Outcome::Answer("first hash count: 0".to_string()),
+            wasm: None,
+            otherwise: &[],
+        }),
+        Quirk::WasmFusedFunInterfaceReferenceIgnoresContexts => Some(Defect {
+            fixed_on: &[],
+            source: include_str!("kotlinc_defects/funInterfaceContextConversionEquality.kt"),
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Answer("equal=true different=true".to_string()),
+            fixed: Outcome::Answer("equal=true different=false".to_string()),
+            wasm: None,
+            otherwise: &[],
+        }),
         Quirk::NativeAtomicAddAndGetEvaluatesDeltaTwice => Some(Defect {
             fixed_on: &[],
             source: ATOMIC_ADD_AND_GET,
@@ -572,6 +739,43 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             separate_fragments: false,
             with_defect: Outcome::Answer("aabb 3 3 3 3".to_string()),
             fixed: Outcome::Answer("ab 3 3 3 3".to_string()),
+            wasm: None,
+            otherwise: &[],
+        }),
+        Quirk::NativeFusedFunInterfaceReferenceDiffersFromWrappedValue => Some(Defect {
+            fixed_on: &[KotlincPlatform::Jvm],
+            source: include_str!("kotlinc_defects/nativeFusedFunInterfaceReference.kt"),
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Answer(
+                "fused/stored false, fused/fused true, stored/stored true".to_string(),
+            ),
+            fixed: Outcome::Answer(
+                "fused/stored true, fused/fused true, stored/stored true".to_string(),
+            ),
+            wasm: None,
+            otherwise: &[],
+        }),
+        // kotlinc-native's atomicfu transform fails on `size` as the JVM's does, but with the
+        // plugin's internal error and no diagnostic, which a Native reference outcome does not
+        // record as a rejection; the JVM pins the fixed outcome.
+        Quirk::WasmAtomicArrayAnswersItsSize => Some(Defect {
+            fixed_on: &[KotlincPlatform::Jvm],
+            source: ATOMIC_ARRAY_SIZE,
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Answer("3 4 2 6 4".to_string()),
+            fixed: Outcome::Rejected,
+            wasm: None,
+            otherwise: &[],
+        }),
+        Quirk::KlibSuspendConversionProducesIdentityClosure => Some(Defect {
+            fixed_on: &[KotlincPlatform::Jvm],
+            source: include_str!("kotlinc_defects/suspendConversionIdentity.kt"),
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Answer("false/null/false/value".to_string()),
+            fixed: Outcome::Answer("true/suspendConversion0/true/value".to_string()),
             wasm: None,
             otherwise: &[],
         }),
@@ -595,6 +799,8 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             wasm: None,
             otherwise: &[],
         }),
+        Quirk::ProtectedCompanionBlockAccessIsOwnerOnly
+        | Quirk::InternalInterfaceCompanionBlockMemberIsRejected => None,
         Quirk::StringCompareToAnswersOnlyTheSign => Some(Defect {
             fixed_on: &[KotlincPlatform::Jvm, KotlincPlatform::WasmWasi],
             source: STRING_ORDER_MAGNITUDE,
@@ -645,6 +851,16 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             wasm: None,
             otherwise: &[],
         }),
+        Quirk::NullablePrimitiveUnboxTraps => Some(Defect {
+            fixed_on: &[KotlincPlatform::Jvm],
+            source: NULL_ARRAY_ELEMENT_UNBOX,
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Trap,
+            fixed: Outcome::Answer("OK".to_string()),
+            wasm: None,
+            otherwise: &[],
+        }),
         Quirk::ReadOnlyCollectionIsNoMutableCollection => Some(Defect {
             fixed_on: &[KotlincPlatform::Jvm],
             source: READ_ONLY_LIST_IS_MUTABLE_LIST,
@@ -652,6 +868,20 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             java: &[],
             with_defect: Outcome::Answer("read-only".to_string()),
             fixed: Outcome::Answer("mutable".to_string()),
+            wasm: None,
+            otherwise: &[],
+        }),
+        Quirk::WhileBreakPublishesFalseEdge => Some(Defect {
+            fixed_on: &[
+                KotlincPlatform::Jvm,
+                KotlincPlatform::WasmJs,
+                KotlincPlatform::WasmWasi,
+            ],
+            source: WHILE_BREAK_FALSE_EDGE,
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Answer("1".to_string()),
+            fixed: Outcome::Answer("kept".to_string()),
             wasm: None,
             otherwise: &[],
         }),
@@ -704,6 +934,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         | Quirk::CompanionExtensionMetadataUsesStaticFlag
         | Quirk::TailrecDotlessCallReportedAtOperator
         | Quirk::BoundFunctionReferenceNumbersReceiver
+        | Quirk::ContextualFunctionReferenceUsesReceiverSlot
         | Quirk::TailrecUnitObjectReturnFollowsCall
         | Quirk::NamedArgumentsMoveUnboundCallableReferences
         | Quirk::ValueMismatchUsesOuterExpressionSpan
@@ -721,14 +952,18 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         | Quirk::NumberedInlineRootFollowsBytecodeOrder
         | Quirk::InlineCallableReferenceReceiverHasDollarPrefix
         | Quirk::UnresolvedClassLiteralArgumentMustBeConst
+        | Quirk::KlibInitializersUseLegacyFailureProtocol
         | Quirk::AnnotationArgumentDiagnosedOnWholeExpression
         | Quirk::LocalVariableAnnotationArgumentIsNotConstant
         | Quirk::ReturnValueCheckerHasNoDefaultMode
         | Quirk::LambdaContextParametersOmittedFromLocals
         | Quirk::StringLengthIsFoldedInBodies
+        | Quirk::CharCodeOfConstantIsFolded
+        | Quirk::NumericStepCallsAreFolded
         | Quirk::FeaturePreReleaseBoundIsInclusive
         | Quirk::ConstantGotoNotThreadedToComparison
         | Quirk::NanResultFoldedToConstant
+        | Quirk::StableDelegateCastReceiversAreInlined
         | Quirk::NanOperandFoldedToConstant => None,
     }
 }
@@ -742,14 +977,8 @@ fn defects() -> Vec<(Quirk, Defect, Outcome)> {
             let defect = defect(quirk)?;
             let reference = if release.has(quirk) {
                 defect.with_defect.clone()
-            } else if let Some(&(_, answer)) = defect
-                .otherwise
-                .iter()
-                .find(|&&(other, _)| release.has(other))
-            {
-                Outcome::Answer(answer.to_string())
             } else {
-                defect.fixed.clone()
+                defect.outcome_after_fix(|other| release.has(other))
             };
             Some((quirk, defect, reference))
         })
@@ -765,6 +994,14 @@ fn every_fixable_quirk_and_only_one_has_a_program() {
             "{quirk:?}"
         );
     }
+}
+
+/// JVM kotlinc reads a null erased scalar result through the null-cast profile the Wasm defect
+/// program pins separately.
+#[test]
+fn jvm_oracle_for_null_erased_scalar_results() {
+    let source = include_str!("kotlinc_defects/nullErasedPrimitiveResult.kt");
+    assert_eq!(common::kotlinc_box_result(source), "NPE/NPE/CCE");
 }
 
 /// kotlinc gives the defect's outcome where the table says the release has it, and the fixed one
@@ -829,21 +1066,45 @@ fn the_flag_of_each_quirks_kind_fixes_it() {
         let named = format!("{flag}={}", quirk.name());
         for &platform in quirk.platforms() {
             for arguments in [flag, named.as_str()] {
-                // Naming a quirk the release lacks fixes nothing, so what another quirk of the
-                // release gives stays.
-                let expected = if arguments == named && !release.has(quirk) {
-                    &reference
-                } else {
-                    &defect.fixed
-                };
+                // A named fix leaves the other quirks in the release active for this program.
+                let named_only = arguments == named;
+                let expected = defect.outcome_after_fix(|remaining| {
+                    release.has(remaining) && (named_only || remaining.kind() != quirk.kind())
+                });
                 if let Some(outcome) = krusty_outcome(platform, &defect, &[arguments]) {
-                    assert_eq!(&outcome, expected, "{quirk:?} on {platform:?} {arguments}");
+                    assert_eq!(outcome, expected, "{quirk:?} on {platform:?} {arguments}");
                 }
             }
             if let Some(outcome) = krusty_outcome(platform, &defect, &[other]) {
                 assert_eq!(outcome, reference, "{quirk:?} on {platform:?} {other}");
             }
         }
+    }
+}
+
+/// A null `Array<Int?>` element unboxed to `Int` throws a catchable `NullPointerException` on the
+/// JVM, including when `-Xfix-kotlinc-defects` names the Wasm trap.
+#[test]
+fn a_null_array_element_unbox_throws_a_catchable_npe_on_the_jvm() {
+    let defect = defect(Quirk::NullablePrimitiveUnboxTraps).expect("the defect has a program");
+    let fixed = defect.fixed.clone();
+    assert_eq!(
+        kotlinc_outcome(KotlincPlatform::Jvm, &defect),
+        Some(fixed.clone())
+    );
+    assert_eq!(
+        krusty_outcome(KotlincPlatform::Jvm, &defect, &[]),
+        Some(fixed.clone())
+    );
+    for flag in [
+        "-Xfix-kotlinc-defects",
+        "-Xfix-kotlinc-defects=NullablePrimitiveUnboxTraps",
+    ] {
+        assert_eq!(
+            krusty_outcome(KotlincPlatform::Jvm, &defect, &[flag]),
+            Some(fixed.clone()),
+            "{flag}"
+        );
     }
 }
 
@@ -862,6 +1123,51 @@ fn the_fix_is_what_the_platforms_without_the_defect_give() {
             {
                 assert_eq!(outcome, defect.fixed, "{quirk:?} on {platform:?}");
             }
+        }
+    }
+}
+
+#[test]
+fn initializer_failure_uses_the_release_runtime() {
+    let source = include_str!("kotlinc_defects/initializerFailureRuntime.kt");
+    let fixed = Outcome::Answer("ExceptionInInitializerError;NoClassDefFoundError".to_owned());
+    let release = ReferenceProfile::of_release(environment_release());
+    let quirk = Quirk::KlibInitializersUseLegacyFailureProtocol;
+    for platform in [
+        KotlincPlatform::Jvm,
+        KotlincPlatform::Native,
+        KotlincPlatform::WasmJs,
+        KotlincPlatform::WasmWasi,
+    ] {
+        let expected = if release.has_on(quirk, platform) {
+            let legacy = match platform {
+                KotlincPlatform::Native => {
+                    "FileFailedToInitializeException;FileFailedToInitializeException"
+                }
+                KotlincPlatform::WasmJs | KotlincPlatform::WasmWasi => {
+                    "IllegalStateException;returned"
+                }
+                KotlincPlatform::Jvm => unreachable!("the legacy protocol is KLIB-only"),
+            };
+            Outcome::Answer(legacy.to_owned())
+        } else {
+            fixed.clone()
+        };
+        let program = Defect {
+            fixed_on: &[],
+            source,
+            java: &[],
+            separate_fragments: false,
+            with_defect: expected.clone(),
+            fixed: fixed.clone(),
+            wasm: None,
+            otherwise: &[],
+        };
+        if let Some(outcome) = kotlinc_outcome(platform, &program) {
+            assert_eq!(outcome, expected, "{platform:?} kotlinc");
+        }
+        if let Some(outcome) = krusty_outcome(platform, &program, &[]) {
+            assert_eq!(outcome, expected, "{platform:?} Krusty");
         }
     }
 }
@@ -901,18 +1207,16 @@ fn kotlinc_outcome(platform: KotlincPlatform, defect: &Defect) -> Option<Outcome
     let source = defect.source;
     match platform {
         KotlincPlatform::Jvm => {
-            let java = java_classes(defect);
+            let classpath = jvm_dependencies(defect);
             let mut arguments = common::language_directives::kotlinc_args(source);
-            if let Some(java) = &java {
-                arguments.extend(["-cp".to_string(), path_text(java)]);
-            }
+            arguments.extend(plugin_arguments(source));
+            arguments.extend(classpath_flag(&classpath).into_iter().flatten());
             let (code, _) = common::reference_compiler_run(&[("Main.kt", source)], &arguments);
             Some(if code != 0 {
                 Outcome::Rejected
             } else {
                 Outcome::Answer(common::kotlinc_box_result_with_classpath(
-                    source,
-                    java.as_slice(),
+                    source, &classpath,
                 ))
             })
         }
@@ -927,6 +1231,18 @@ fn kotlinc_outcome(platform: KotlincPlatform, defect: &Defect) -> Option<Outcome
         }
         KotlincPlatform::Native => {
             let arguments = common::language_directives::kotlinc_args(source);
+            if defect.fixed == Outcome::Rejected || defect.with_defect == Outcome::Rejected {
+                let mut compiler_arguments = common::kotlin_native_directive_arguments(source);
+                compiler_arguments.extend(arguments.iter().cloned());
+                let compilation = common::reference_outcome(
+                    CompilationTarget::Native,
+                    &[("box.kt", source)],
+                    &compiler_arguments,
+                )?;
+                if !compilation.accepted {
+                    return Some(Outcome::Rejected);
+                }
+            }
             common::kotlin_native_box_run_with(source, &arguments).map(|run| match run {
                 common::NativeBoxRun::Answer(answer) => Outcome::Answer(answer),
                 common::NativeBoxRun::Signal(signal) => Outcome::Signal(signal),
@@ -1007,18 +1323,54 @@ fn krusty_outcome(
     }
 }
 
-/// The directory javac compiles `defect`'s Java sources into, when it has any.
-fn java_classes(defect: &Defect) -> Option<std::path::PathBuf> {
-    if defect.java.is_empty() {
-        return None;
+/// Dependencies the fixture requires for both JVM compilation and execution.
+fn jvm_dependencies(defect: &Defect) -> Vec<std::path::PathBuf> {
+    let mut dependencies = Vec::new();
+    if krusty::conformance::extra_libs(defect.source).reflect {
+        dependencies.push(
+            krusty::toolchain::dist_jar("kotlin-reflect.jar")
+                .expect("the fixture requests the pinned kotlin-reflect.jar"),
+        );
     }
-    let sources = defect
-        .java
-        .iter()
-        .map(|(name, text)| (name.to_string(), text.to_string()))
-        .collect::<Vec<_>>();
-    let (classes, _) = common::javac_compile(&sources, &[]).expect("javac compiles the Java");
-    Some(classes)
+    for corpus in krusty::conformance::plugin_corpus::enabled_by(defect.source) {
+        dependencies.extend(
+            corpus
+                .runtime_jars()
+                .expect("the fixture's plugin runtime is provisioned"),
+        );
+    }
+    if !defect.java.is_empty() {
+        let sources = defect
+            .java
+            .iter()
+            .map(|(name, text)| (name.to_string(), text.to_string()))
+            .collect::<Vec<_>>();
+        let (classes, _) = common::javac_compile(&sources, &[]).expect("javac compiles the Java");
+        dependencies.push(classes);
+    }
+    dependencies
+}
+
+/// The compiler plugin arguments the fixture's plugin directives select (`// WITH_ATOMICFU`), as
+/// kotlinc's own box runner passes them; krusty substitutes its own implementation of the plugin.
+fn plugin_arguments(source: &str) -> Vec<String> {
+    krusty::conformance::plugin_corpus::enabled_by(source)
+        .flat_map(|corpus| {
+            corpus
+                .compiler_arguments(
+                    environment_release(),
+                    krusty::compilation_target::CompilationTarget::Jvm,
+                )
+                .unwrap_or_else(|reason| panic!("{reason}"))
+        })
+        .collect()
+}
+
+fn classpath_flag(classpath: &[std::path::PathBuf]) -> Option<[String; 2]> {
+    (!classpath.is_empty()).then(|| {
+        let paths = std::env::join_paths(classpath).expect("join the JVM fixture classpath");
+        ["-cp".to_owned(), path_text(Path::new(&paths))]
+    })
 }
 
 /// The source directive spellings that the Krusty CLI accepts for either release.
@@ -1035,20 +1387,87 @@ fn path_text(path: &Path) -> String {
     path.to_str().expect("UTF-8 path").to_string()
 }
 
+/// Whether `source` enables a language feature the environment's release marks test-only, which
+/// kotlinc accepts only under its test property and the krusty CLI never accepts.
+fn enables_test_only_feature(source: &str) -> bool {
+    let table = krusty::features::FeatureTable::for_version(environment_release())
+        .expect("the environment release has a feature table");
+    language_arguments(source).iter().any(|argument| {
+        argument
+            .strip_prefix("-XXLanguage:+")
+            .and_then(|name| table.get(name))
+            .is_some_and(|feature| feature.test_only)
+    })
+}
+
+/// The `// FIX_KOTLINC_DEFECTS:` or `// JVM_PLATFORM_BEHAVIOR:` directive that gives an in-process
+/// compilation the fixes a CLI fix argument gives.
+fn fix_directive(argument: &str) -> String {
+    let (flag, names) = argument
+        .split_once('=')
+        .map_or((argument, None), |(flag, names)| (flag, Some(names)));
+    let kind = [QuirkKind::Defect, QuirkKind::PlatformBehavior]
+        .into_iter()
+        .find(|kind| kind.fix_argument() == Some(flag))
+        .unwrap_or_else(|| panic!("`{argument}` is not a fix argument"));
+    let directive = match kind {
+        QuirkKind::Defect => "FIX_KOTLINC_DEFECTS",
+        _ => "JVM_PLATFORM_BEHAVIOR",
+    };
+    let names = names.map_or_else(
+        || {
+            Quirk::ALL
+                .iter()
+                .filter(|quirk| quirk.kind() == kind)
+                .map(|quirk| quirk.name())
+                .collect::<Vec<_>>()
+                .join(",")
+        },
+        str::to_owned,
+    );
+    format!("// {directive}: {names}\n")
+}
+
+/// [`krusty_jvm_outcome`] for a program the CLI cannot compile because it enables a test-only
+/// feature: the same compilation in process, under the fixes the arguments name. Its rejection is
+/// the compiler's own diagnostics, so the answer carries them.
+fn krusty_jvm_in_process_outcome(defect: &Defect, arguments: &[&str]) -> (Outcome, Vec<String>) {
+    let source = arguments
+        .iter()
+        .map(|argument| fix_directive(argument))
+        .chain([defect.source.to_owned()])
+        .collect::<String>();
+    let mut classpath = vec![common::stdlib_jar()];
+    classpath.extend(jvm_dependencies(defect));
+    let report = common::compile_in_process_report(
+        &source,
+        "Main",
+        &classpath,
+        Some(common::jdk_modules().as_path()),
+    );
+    if report.has_errors || report.classes.is_empty() {
+        return (Outcome::Rejected, report.diagnostics);
+    }
+    let box_class = common::find_box_class(&report.classes).expect("a box() class");
+    let answer = common::run_box(&report.classes, &box_class, &classpath).expect("box() answers");
+    (Outcome::Answer(answer), report.diagnostics)
+}
+
 fn krusty_jvm_outcome(defect: &Defect, arguments: &[&str]) -> Outcome {
     let source = defect.source;
-    let java = java_classes(defect);
+    if enables_test_only_feature(source) {
+        return krusty_jvm_in_process_outcome(defect, arguments).0;
+    }
+    let dependencies = jvm_dependencies(defect);
     let work = common::scratch_dir().expect("allocate the CLI fixture");
     let path = work.join("Main.kt");
     let output = work.join("out");
     std::fs::write(&path, source).expect("write the CLI fixture");
     let result = std::process::Command::new(common::krusty_binary())
         .args(["-d", output.to_str().expect("UTF-8 output"), "-no-reflect"])
-        .args(
-            java.iter()
-                .flat_map(|java| ["-cp".to_string(), path_text(java)]),
-        )
+        .args(classpath_flag(&dependencies).into_iter().flatten())
         .args(language_arguments(source))
+        .args(plugin_arguments(source))
         .args(arguments)
         .arg(&path)
         .output()
@@ -1062,8 +1481,110 @@ fn krusty_jvm_outcome(defect: &Defect, arguments: &[&str]) -> Outcome {
     let _ = std::fs::remove_dir_all(work);
     let box_class = common::find_box_class(&classes).expect("a box() class");
     let mut classpath = vec![common::stdlib_jar()];
-    classpath.extend(java);
+    classpath.extend(dependencies);
     Outcome::Answer(common::run_box(&classes, &box_class, &classpath).expect("box() answers"))
+}
+
+#[test]
+fn contextual_extension_receiver_reports_the_reference_diagnostics_on_each_target() {
+    use krusty::features::LangFeatures;
+    use krusty::klib_libraries::{KlibLibraries, KlibLibraryInput, KlibStdlibSemantics};
+    use krusty::kotlin_version::QuirkFixes;
+
+    const SOURCE: &str =
+        include_str!("kotlinc_defects/contextSensitiveCompanionExtensionReceiver.kt");
+    const FILE: &str = "ContextualReceiver.kt";
+    const ERROR: &str = "unresolved reference 'unrelatedColor'.";
+
+    let release = ReferenceProfile::of_release(environment_release());
+    let quirk = Quirk::ContextSensitiveResolutionAcceptsUnrelatedExtensionReceiver;
+    let has_defect = release.has(quirk);
+    let flag = format!("-Xfix-kotlinc-defects={}", quirk.name());
+    let fixes = QuirkFixes::from_argument(&flag).unwrap().unwrap();
+    let default = LangFeatures::from_source_in_environment(SOURCE);
+    let fixed = default.clone().with_fixes(fixes);
+
+    for (target, semantics) in [
+        (CompilationTarget::Jvm, None),
+        (CompilationTarget::Native, Some(KlibStdlibSemantics::Native)),
+        (CompilationTarget::WasmJs, Some(KlibStdlibSemantics::Wasm)),
+        (CompilationTarget::WasmWasi, Some(KlibStdlibSemantics::Wasm)),
+    ] {
+        let mut arguments = common::language_directives::kotlinc_args(SOURCE);
+        if target == CompilationTarget::Native {
+            arguments.extend(common::kotlin_native_directive_arguments(SOURCE));
+        }
+        let reference = common::reference_outcome(target, &[(FILE, SOURCE)], &arguments)
+            .unwrap_or_else(|| panic!("{target:?} reference is required"));
+        assert_eq!(reference.accepted, has_defect, "{target:?} reference");
+        let reference_errors = if has_defect {
+            Vec::new()
+        } else {
+            vec![format!("{FILE}:12:28: {ERROR}")]
+        };
+        assert_eq!(reference.errors, reference_errors, "{target:?} reference");
+
+        let klib = semantics.map(|semantics| {
+            let stdlib = krusty::toolchain::kotlin_stdlib_klib(target)
+                .unwrap_or_else(|| panic!("{target:?} stdlib is required"));
+            KlibLibraries::open(&[KlibLibraryInput::platform_stdlib(stdlib, semantics)])
+                .unwrap_or_else(|error| panic!("{target:?} stdlib: {error}"))
+        });
+        let diagnostics = |features: &LangFeatures| {
+            let records = if let Some(libraries) = &klib {
+                common::front_end_diagnostic_records_with_provider(
+                    SOURCE,
+                    krusty::frontend::PlatformProvider::new(
+                        target,
+                        Box::new(libraries.for_compilation()),
+                    ),
+                    features,
+                )
+            } else {
+                common::front_end_diagnostic_records_with_features_for(
+                    target,
+                    SOURCE,
+                    &[common::stdlib_jar()],
+                    Some(&common::jdk_modules()),
+                    features,
+                )
+            };
+            common::diagnostic_locations(SOURCE, &records)
+        };
+
+        let expected = [format!("12:28: error: {ERROR}")];
+        let expected_default: &[String] = if has_defect { &[] } else { &expected };
+        assert_eq!(
+            diagnostics(&default),
+            expected_default,
+            "{target:?} default"
+        );
+        assert_eq!(diagnostics(&fixed), expected, "{target:?} with {flag}");
+    }
+}
+
+#[test]
+fn contextual_associated_properties_require_a_unique_applicable_declaration() {
+    const SOURCE: &str = include_str!("kotlinc_defects/contextualAssociatedPropertySelection.kt");
+    const FILE: &str = "ContextualAssociated.kt";
+    let args = common::language_directives::kotlinc_args(SOURCE);
+    let diagnostics =
+        common::compiler_diagnostics_with_reference_args(&[(FILE, SOURCE)], &[], &args);
+    common::expect_identical_rejection(&diagnostics, "contextual associated properties");
+    assert_eq!(
+        common::compiler_errors(&diagnostics.reference_stderr),
+        [
+            (10, 26, "unresolved reference 'required'."),
+            (11, 13, "unresolved reference 'required'."),
+            (12, 10, "no context argument for 'label: String' found."),
+        ]
+        .map(|(line, column, message)| common::CompilerError {
+            file: FILE.to_owned(),
+            line,
+            column,
+            message: message.to_owned(),
+        })
+    );
 }
 
 /// Under `-Xfix-kotlinc-defects`, the two reads of the equal extension properties are ambiguous,
@@ -1335,4 +1856,92 @@ fn krusty_matches_native_platform_class_actualization_with_and_without_the_fix()
         ),
         Some(Outcome::Answer("OK".to_string()))
     );
+}
+
+/// Every shape of reference that binds more than one value fails in kotlinc 2.4's JVM lowering:
+/// several contexts of a function, a receiver with a context, and several contexts of a property.
+/// A single context still compiles (`contextualFunctionReferences.kt`). The fix gives the answer
+/// kotlinc 2.5 gives.
+/// What krusty reports where kotlinc 2.4's JVM lowering fails.
+const KOTLINC_REFERENCE_LOWERING_FAILURE: &str =
+    "backend Internal error: Exception during IR lowering of a callable reference that binds several values";
+
+#[test]
+fn a_reference_binding_several_values_fails_in_the_jvm_lowering_until_fixed() {
+    let quirk = Quirk::JvmContextualReferenceBindingSeveralValuesCrashes;
+    let fix = format!("-Xfix-kotlinc-defects={}", quirk.name());
+    for source in [
+        include_str!("kotlinc_defects/contextualReferenceBindsSeveralValues.kt"),
+        include_str!("kotlinc_defects/contextualReferenceBindsReceiverAndContext.kt"),
+        include_str!("kotlinc_defects/contextualPropertyReferenceBindsSeveralValues.kt"),
+    ] {
+        let case = Defect {
+            source,
+            ..defect(quirk).expect("the several-value reference defect")
+        };
+        let has_defect = environment_release() < KotlinVersion::V2_5_0;
+        let expected = if has_defect {
+            &case.with_defect
+        } else {
+            &case.fixed
+        };
+        if let Some(outcome) = kotlinc_outcome(KotlincPlatform::Jvm, &case) {
+            assert_eq!(&outcome, expected, "kotlinc: {source}");
+        }
+        let (outcome, diagnostics) = krusty_jvm_in_process_outcome(&case, &[]);
+        assert_eq!(&outcome, expected, "krusty: {source}");
+        let reported = if has_defect {
+            vec![KOTLINC_REFERENCE_LOWERING_FAILURE.to_owned()]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(diagnostics, reported, "krusty diagnostics: {source}");
+        let (outcome, diagnostics) = krusty_jvm_in_process_outcome(&case, &[&fix]);
+        assert_eq!(outcome, case.fixed, "krusty fix: {source}");
+        assert_eq!(diagnostics, Vec::<String>::new(), "krusty fix: {source}");
+    }
+}
+
+#[test]
+fn contextual_reference_hash_follows_the_native_and_jvm_profiles() {
+    if environment_release() < KotlinVersion::V2_5_0 {
+        return;
+    }
+
+    let quirk = Quirk::KlibBoundReferenceHashIncludesBoundValues;
+    let case = Defect {
+        source: include_str!("kotlinc_defects/contextualReferenceHashCodeSeesContexts.kt"),
+        with_defect: Outcome::Answer("OK".into()),
+        fixed: Outcome::Answer("hash order: []".into()),
+        ..defect(quirk).expect("the bound callable reference hash defect")
+    };
+    let fix = format!("-Xfix-kotlinc-defects={}", quirk.name());
+    for (platform, expected) in [
+        (KotlincPlatform::Jvm, &case.fixed),
+        (KotlincPlatform::Native, &case.with_defect),
+    ] {
+        if let Some(outcome) = kotlinc_outcome(platform, &case) {
+            assert_eq!(&outcome, expected, "kotlinc on {platform:?}");
+        }
+        if let Some(outcome) = krusty_outcome(platform, &case, &[]) {
+            assert_eq!(&outcome, expected, "krusty on {platform:?}");
+        }
+        if let Some(outcome) = krusty_outcome(platform, &case, &[&fix]) {
+            assert_eq!(outcome, case.fixed, "krusty fix on {platform:?}");
+        }
+    }
+}
+
+/// kotlinc on the JVM and Kotlin/Native compares the contexts a reference converted in place to a
+/// fun interface binds, so conversions over different contexts differ. krusty's own JVM and Native
+/// backends do not convert such a reference yet, so only kotlinc is asked.
+#[test]
+fn kotlinc_jvm_and_native_compare_the_contexts_of_a_fused_conversion() {
+    let case = defect(Quirk::WasmFusedFunInterfaceReferenceIgnoresContexts)
+        .expect("the fused conversion defect has a program");
+    for platform in [KotlincPlatform::Jvm, KotlincPlatform::Native] {
+        if let Some(outcome) = kotlinc_outcome(platform, &case) {
+            assert_eq!(outcome, case.fixed, "kotlinc on {platform:?}");
+        }
+    }
 }

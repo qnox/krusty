@@ -128,14 +128,7 @@ impl Checker<'_> {
         if let Some(expression) = expr {
             self.record_associated_property_read(expression, &property);
         }
-        let access_owner = property.associated_access_owner.unwrap_or(property.owner);
-        if property.visibility != Visibility::Public
-            && !self.callable_accessible(
-                property.visibility,
-                access_owner,
-                property.getter.external_identity,
-            )
-        {
+        if !self.resolver().associated_property_accessible(&property) {
             if let Some(expr) = expr.filter(|_| report_diagnostics) {
                 let span = self.member_name_span(expr, &property.name);
                 self.report_inaccessible_associated_property(&property, span);
@@ -360,7 +353,7 @@ impl Checker<'_> {
         if self.settle_deferred_constructor_failure(scope, call, args, applicability) {
             return Some(Ty::Error);
         }
-        let reported = call_diagnostics::report_inapplicable_callable_candidates(
+        let reported = self.report_inapplicable_candidates(
             InapplicableTopLevelCall {
                 call,
                 name,
@@ -371,15 +364,14 @@ impl Checker<'_> {
                 explicit_type_args,
             },
             candidates,
-            self,
         );
-        if !reported {
+        if reported.is_none() {
             self.diags.error(
                 self.call_callee_name_span(call),
                 INAPPLICABLE_OVERLOAD_PREFIX.to_string(),
             );
         }
-        Some(Ty::Error)
+        Some(reported.unwrap_or(Ty::Error))
     }
 
     /// The associated rung of `classifier`'s static scope for an unqualified call: the selected
@@ -539,21 +531,12 @@ impl Checker<'_> {
         } else {
             format!("'{}'", access_control::owner_display(classifier))
         };
-        let visibility = match property.visibility {
-            Visibility::Private => "private",
-            Visibility::Protected => "protected",
-            Visibility::Internal => "internal",
-            Visibility::PackagePrivate => "package-private",
-            Visibility::Public => "public",
-        };
-        self.diags.error(
-            span,
-            format!(
-                "cannot access 'companion {kind} {receiver}{}: {}': it is {visibility} in {container}.",
-                property.name,
-                property.ty.source_name(),
-            ),
+        let declaration = format!(
+            "companion {kind} {receiver}{}: {}",
+            property.name,
+            property.ty.source_name(),
         );
+        self.report_companion_visibility(span, &declaration, property.visibility, &container);
     }
 
     /// `C.name` naming `classifier`'s associated property.
@@ -663,16 +646,27 @@ impl Checker<'_> {
         } else {
             format!("'{}'", access_control::owner_display(classifier))
         };
-        let visibility = match function.visibility {
+        self.report_companion_visibility(span, &declaration, function.visibility, &container);
+    }
+
+    fn report_companion_visibility(
+        &mut self,
+        span: Span,
+        declaration: &str,
+        visibility: Visibility,
+        container: &str,
+    ) {
+        let visibility = match visibility {
             Visibility::Private => "private",
             Visibility::Protected => "protected",
             Visibility::Internal => "internal",
             Visibility::PackagePrivate => "package-private",
             Visibility::Public => "public",
         };
-        self.diags.error(
+        self.diags.error_named(
             span,
-            format!("cannot access '{declaration}': it is {visibility} in {container}."),
+            crate::diag::names::INVISIBLE_REFERENCE,
+            format!("Cannot access '{declaration}': it is {visibility} in {container}."),
         );
     }
 

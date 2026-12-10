@@ -606,6 +606,7 @@ fn external_default_call_keeps_only_supplied_common_operands() {
                 extension_receiver_parameter: None,
                 semantic_role: None,
                 intrinsic_const: false,
+                numeric_unary: None,
                 overridden_declarations: Box::new([]),
             },
             dispatch_receiver: None,
@@ -666,6 +667,7 @@ fn external_property_function_reference_is_materialized_without_lookup() {
         setter: None,
         extension_receiver: false,
         property_type: resolved(Ty::Int),
+        setter_substitutions: Box::new([]),
     };
     let mut body = FirBody::new(BodyOwnerId::from_raw(4));
     let receiver = body.add_expr(FirExpr {
@@ -1646,8 +1648,9 @@ fn interface_property_accessors_share_source_order_with_functions() {
         .map(|function| {
             (
                 ir.functions[*function as usize].name.as_str(),
-                ir.fn_source_order
-                    .get(function)
+                ir.facts(*function)
+                    .source_order
+                    .as_ref()
                     .copied()
                     .expect("every declared member must retain source order"),
             )
@@ -2862,7 +2865,10 @@ fn common_ir_sink_consumes_scheduled_function_body_and_defaults() {
     assert_eq!(ir.functions[0].name, "sum");
     assert_eq!(ir.functions[0].params, vec![Ty::Int]);
     assert_eq!(
-        ir.fn_params.get(&0).and_then(|info| info.defaults.as_ref()),
+        ir.facts(0)
+            .params
+            .as_ref()
+            .and_then(|info| info.defaults.as_ref()),
         Some(&vec![Some(0)])
     );
     assert!(ir.functions[0].body.is_some());

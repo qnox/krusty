@@ -5,6 +5,18 @@
 use super::tests::{invocations, read_invocation_log, IntegrationFixture};
 use std::path::Path;
 
+/// The per-compilation tasks are independent. Compare all their messages before the aggregate
+/// report, keeping the summary and any paths in their emitted order.
+fn ordered_verify_report<T: AsRef<str>>(lines: &[T]) -> Vec<&str> {
+    let mut lines = lines.iter().map(AsRef::as_ref).collect::<Vec<_>>();
+    let completed = lines
+        .iter()
+        .take_while(|line| line.starts_with("krusty verify: :"))
+        .count();
+    lines[..completed].sort_unstable();
+    lines
+}
+
 #[test]
 #[ignore = "downloads Gradle and the Kotlin Gradle plugin"]
 fn verify_task_reports_krusty_against_kotlinc() {
@@ -28,7 +40,7 @@ fn verify_task_reports_krusty_against_kotlinc() {
         .collect::<Vec<_>>();
     let report_dir = root.join("build/reports/krusty-verify");
     assert_eq!(
-        reports,
+        ordered_verify_report(&reports),
         [
             "krusty verify: :compileKotlin: 1 of 1 classes byte-identical, output identical".to_string(),
             "krusty verify: :compileTestKotlin: unsupported, left to kotlinc: krusty does not support compilerOptions.extraWarnings".to_string(),
@@ -126,16 +138,13 @@ fn verify_task_reports_only_the_current_invocation() {
         .map(str::trim)
         .filter(|line| line.starts_with("krusty verify: "))
         .collect::<Vec<_>>();
-    let expected = [
+    assert_eq!(
+        ordered_verify_report(&reports),
+        [
             "krusty verify: :compileKotlin: no Kotlin sources",
             "krusty verify: :compileTestKotlin: no Kotlin sources",
             "krusty verify: 0/0 compilations compiled (0 byte-identical), 0 failed, 0 unsupported, 2 without Kotlin sources; n/a of classes byte-identical",
-        ];
-    // Independent verification tasks can finish in either order. Both complete events must
-    // precede the final summary; an extra, missing or duplicated event still fails.
-    let other_completion_order = [expected[1], expected[0], expected[2]];
-    assert!(
-        reports == expected || reports == other_completion_order,
+        ],
         "{output}"
     );
 
@@ -268,7 +277,7 @@ fn assert_unsupported_kotlin_gradle_plugin_reported(
         .map(str::to_string)
         .collect::<Vec<_>>();
     assert_eq!(
-        reports,
+        ordered_verify_report(&reports),
         [
             format!("krusty verify: :compileKotlin: unsupported, left to kotlinc: {reason}"),
             format!("krusty verify: :compileTestKotlin: unsupported, left to kotlinc: {reason}"),
@@ -374,7 +383,7 @@ fn verify_task_reports_kotlin_dsl_compiles_after_kotlinc_compiles_them() {
             .map(without_measurements)
             .collect::<Vec<_>>();
         assert_eq!(
-            reports,
+            ordered_verify_report(&reports),
             [
                 format!("krusty verify: :compileKotlin: {reason}"),
                 format!("krusty verify: :compileTestKotlin: {reason}"),

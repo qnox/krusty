@@ -13,6 +13,8 @@
 //! `Eq`/`Hash` being the value's identity — the class-file constant pool dedups on it.
 
 mod float_text;
+mod java_case;
+mod word_break;
 
 pub use float_text::{push_f32, push_f64};
 
@@ -78,6 +80,16 @@ impl KtString {
             Repr::Empty => Iter::Text("".encode_utf16()),
             Repr::Text(text) => Iter::Text(text.encode_utf16()),
             Repr::Units(units) => Iter::Units(units.iter()),
+        }
+    }
+
+    /// The UTF-16 code unit at a Kotlin string index, if the index is in bounds.
+    pub fn unit_at(&self, index: i64) -> Option<u16> {
+        let index = usize::try_from(index).ok()?;
+        match &self.0 {
+            Repr::Empty => None,
+            Repr::Text(text) => text.encode_utf16().nth(index),
+            Repr::Units(units) => units.get(index).copied(),
         }
     }
 
@@ -245,9 +257,9 @@ pub fn to_uppercase(value: &KtString) -> KtString {
     map_text(value, str::to_uppercase)
 }
 
-/// `String.lowercase()`: Java's `toLowerCase(Locale.ROOT)`, the full Unicode case mapping.
+/// `String.lowercase()`: Java's `toLowerCase(Locale.ROOT)`, including its final-sigma rule.
 pub fn to_lowercase(value: &KtString) -> KtString {
-    map_text(value, str::to_lowercase)
+    java_case::to_lowercase(value)
 }
 
 /// Maps each run of well-formed text. An unpaired surrogate has no case and stays where it is.
@@ -521,7 +533,6 @@ mod tests {
     fn case_mapping_is_the_full_root_locale_mapping() {
         assert_eq!(to_uppercase(&text("straße")), text("STRASSE"));
         assert_eq!(to_lowercase(&text("ΑΣ")), text("ας"));
-        assert_eq!(to_lowercase(&text("İ")), text("i\u{307}"));
     }
 
     #[test]

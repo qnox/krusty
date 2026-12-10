@@ -20,6 +20,7 @@ pub enum IrDeclarationlessVisibility {
 pub(super) struct ClassDiagnosticSpans {
     declaration: Span,
     name: Span,
+    primary_constructor: Option<Span>,
 }
 
 impl IrFile {
@@ -73,8 +74,13 @@ impl IrFile {
         class: ClassId,
         declaration: Span,
         name: Span,
+        primary_constructor: Option<Span>,
     ) {
-        let spans = ClassDiagnosticSpans { declaration, name };
+        let spans = ClassDiagnosticSpans {
+            declaration,
+            name,
+            primary_constructor,
+        };
         if let Some(recorded) = self.class_diagnostic_spans.get(&class) {
             assert_eq!(
                 *recorded, spans,
@@ -91,10 +97,24 @@ impl IrFile {
             .map(|spans| spans.declaration)
     }
 
+    pub fn primary_constructor_diagnostic_span(&self, class: ClassId) -> Option<Span> {
+        self.class_diagnostic_spans.get(&class)?.primary_constructor
+    }
+
     pub fn class_name_span(&self, class: ClassId) -> Option<Span> {
         self.class_diagnostic_spans
             .get(&class)
             .map(|spans| spans.name)
+    }
+
+    /// Whether `function` has an implementation a table slot can name: a body, or the entry a
+    /// runtime-bound member (`@GCUnsafeCall`) is realized by. Any other bodyless member is abstract.
+    pub(crate) fn has_implementation(&self, function: super::FunId) -> bool {
+        self.functions[function as usize].body.is_some()
+            || matches!(
+                self.runtime_bindings.get(&function),
+                Some(super::RuntimeBinding::Entry(_))
+            )
     }
 
     /// The class and method index of `function` when it is a method of an open class, which a

@@ -3,6 +3,8 @@
 plugin = compose
 directive = WITH_COMPOSE
 plugin-jar = dist:compose-compiler-plugin.jar
+# kotlinc-native loads only the relocated plugin build.
+native-plugin-jar = maven-kotlin:org.jetbrains.kotlin:kotlin-compose-compiler-plugin-embeddable
 plugin-option = androidx.compose.compiler.plugins.kotlin:sourceInformation=true
 runtime = google:androidx.compose.runtime:runtime-desktop:1.12.1
 runtime = google:androidx.compose.runtime:runtime-annotation-jvm:1.12.1
@@ -20,3 +22,12 @@ runtime = dist:kotlinx-coroutines-core-jvm.jar | maven:org.jetbrains.kotlinx:kot
 # the reference compiler's classes byte for byte.
 upstream = plugins/compose/compiler-hosted/testData/codegen
 check = classes
+# The Native and Wasm form of the runtime and every library its bodies call into. The Compose
+# runtime publishes no `wasm-wasi` KLIB, so a portable Compose program names its targets with
+# `// TARGET_BACKEND:` and stays out of that lane.
+klib-runtime = google:androidx.compose.runtime:runtime:1.12.1
+klib-runtime = google:androidx.compose.runtime:runtime-annotation:1.12.1
+klib-runtime = google:androidx.collection:collection:1.5.0
+klib-runtime = google:androidx.annotation:annotation:1.9.1
+klib-runtime = org.jetbrains.kotlinx:kotlinx-coroutines-core:1.9.0
+klib-runtime = org.jetbrains.kotlinx:atomicfu:0.28.0

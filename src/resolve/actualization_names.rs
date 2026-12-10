@@ -28,14 +28,14 @@ impl SymbolSource for HeaderModuleClassifiers<'_> {
         &self,
         namespace: crate::symbol_source::SymbolNamespace,
         name: &str,
-    ) -> std::rc::Rc<crate::libraries::ResolvedSymbols> {
+    ) -> std::sync::Arc<crate::libraries::ResolvedSymbols> {
         let candidate = namespace
             .existing_classifier(name)
             .filter(|candidate| self.declarations.contains(candidate));
         candidate.map_or_else(
-            || std::rc::Rc::new(crate::libraries::ResolvedSymbols::default()),
+            || std::sync::Arc::new(crate::libraries::ResolvedSymbols::default()),
             |classifier| {
-                std::rc::Rc::new(crate::libraries::ResolvedSymbols {
+                std::sync::Arc::new(crate::libraries::ResolvedSymbols {
                     builtin_classifier: false,
                     classifier_name: Some(classifier),
                     classifier_declaration: Some(
@@ -348,6 +348,7 @@ pub(crate) fn actualization_type_bindings(
         }
     }
     bind_inherited_dependency_members(headers, platform, &declarations, &mut bindings);
+    bindings.bind_flexible_upper_classifiers(|lower| platform.platform_flexible_upper_bound(lower));
     bindings
 }
 
@@ -375,35 +376,34 @@ fn bind_inherited_dependency_members(
         else {
             continue;
         };
-        if has_type_arguments(headers, target) {
-            continue;
-        }
+        let generic = has_type_arguments(headers, target);
         let Some(target) = bindings
             .bound_type(stub.source, target)
             .filter(|target| !declarations.contains(target))
         else {
             continue;
         };
-        bindings.publish_dependency_scope(stub.id);
-        let receiver = crate::types::Ty::obj_name(target);
-        let mut records = Vec::new();
-        for name in &expected_names {
-            let members = inherited_members(platform, receiver, name);
-            records.extend(members.records);
-            for (kind, name) in members.unprojected {
-                bindings.bind_unprojected_member(stub.id, kind, name);
+        // Constructors keep the target's declaration-owned class formals. Inherited member
+        // projection needs the applied receiver, which this header pass supplies only for
+        // non-generic dependency scopes.
+        let mut constructors = dependency_constructors(platform, target);
+        if !generic {
+            bindings.publish_dependency_scope(stub.id);
+            let receiver = crate::types::Ty::obj_name(target);
+            for name in &expected_names {
+                let members = inherited_members(platform, receiver, name);
+                constructors.records.extend(members.records);
+                constructors.unprojected.extend(members.unprojected);
             }
+            bindings.bind_dependency_target_source_supertypes(
+                stub.id,
+                source_supertypes(platform, declarations, target),
+            );
         }
-        let constructors = dependency_constructors(platform, target);
-        records.extend(constructors.records);
         for (kind, name) in constructors.unprojected {
             bindings.bind_unprojected_member(stub.id, kind, name);
         }
-        bindings.bind_inherited_dependency_members(stub.id, records);
-        bindings.bind_dependency_target_source_supertypes(
-            stub.id,
-            source_supertypes(platform, declarations, target),
-        );
+        bindings.bind_inherited_dependency_members(stub.id, constructors.records);
     }
     if expected_names.is_empty() {
         return;
@@ -475,8 +475,8 @@ fn source_supertypes(
 /// The constructors an `actual typealias` to a dependency class makes available: they are the
 /// target's own, not inherited, and an `expect` constructor is implemented by the one that agrees
 /// on its value parameters. kotlinc gives a Java annotation the constructor of its elements, which
-/// the provider publishes as the annotation's parameter list. A constructor with a type parameter,
-/// context parameters or a `vararg` cannot be stated by a record and is kept as unprojected.
+/// the provider publishes as the annotation's parameter list. Constructor contexts are the
+/// leading declared parameters, with the value parameters following in declaration order.
 fn dependency_constructors(platform: &dyn SemanticPlatform, target: TypeName) -> InheritedMembers {
     let mut members = InheritedMembers::default();
     let Some(class) = crate::symbol_source::SymbolSource::classifier(platform, target) else {
@@ -488,11 +488,15 @@ fn dependency_constructors(platform: &dyn SemanticPlatform, target: TypeName) ->
                   defaults: crate::libraries::ParamFlags| {
         crate::fir::InheritedDependencyMember {
             kind: crate::fir::DeclarationKind::Constructor,
+            actual_target: None,
             name: String::new(),
             parameters: parameters.into(),
             parameter_names: names.into(),
             // kotlinc states a constructor's result as the class it constructs.
             result: crate::types::Ty::obj_name(target),
+            constructor_class_formals: class.type_params.clone().into_boxed_slice(),
+            constructor_vararg: None,
+            constructor_context_count: 0,
             mutable: false,
             operator: false,
             infix: false,
@@ -511,35 +515,40 @@ fn dependency_constructors(platform: &dyn SemanticPlatform, target: TypeName) ->
         .iter()
         .filter(|constructor| crate::symbol_resolver::member_is_inheritable(constructor.visibility))
     {
-        if constructor.context_count != 0
-            || constructor.call_sig.vararg
-            || constructor
-                .generic_sig
-                .as_ref()
-                .is_some_and(|signature| !signature.formals.is_empty())
-        {
+        if constructor.context_count > constructor.constructor_declaration_params().len() {
             members.unprojected.push(unprojected.clone());
-        } else {
-            members.records.push(record(
-                &constructor.params,
-                &source_parameter_names(&constructor.call_sig),
-                constructor.call_sig.param_defaults,
-            ));
+            continue;
         }
+        let mut shape = record(
+            constructor.constructor_declaration_params(),
+            &source_parameter_names(&constructor.call_sig),
+            constructor.call_sig.param_defaults,
+        );
+        shape.actual_target =
+            constructor
+                .external_identity
+                .map(|external| crate::source::ActualizedAliasCallable {
+                    external,
+                    receiver: shape.result,
+                });
+        shape.constructor_vararg = constructor.call_sig.vararg_index;
+        shape.constructor_context_count = constructor.context_count;
+        members.records.push(shape);
     }
+
     if !class.is_kotlin && annotation {
         for list in class
             .named_parameter_lists
             .iter()
             .filter(|list| list.annotation.is_some())
         {
-            if list.vararg.is_some() || list.types.len() != list.names.len() {
+            if list.types.len() != list.names.len() {
                 members.unprojected.push(unprojected.clone());
-            } else {
-                members
-                    .records
-                    .push(record(&list.types, &list.names, list.defaults));
+                continue;
             }
+            let mut shape = record(&list.types, &list.names, list.defaults);
+            shape.constructor_vararg = list.vararg;
+            members.records.push(shape);
         }
     }
     members
@@ -630,6 +639,7 @@ fn inherited_members(
         if annotation_element {
             members.records.push(crate::fir::InheritedDependencyMember {
                 kind: crate::fir::DeclarationKind::Property,
+                actual_target: None,
                 name: name.to_owned(),
                 parameters: Box::default(),
                 parameter_names: Box::default(),
@@ -640,12 +650,16 @@ fn inherited_members(
                 inline: false,
                 java_field: false,
                 annotation_constructor: None,
+                constructor_class_formals: Box::default(),
+                constructor_vararg: None,
+                constructor_context_count: 0,
             });
             continue;
         }
         members.records.push(crate::fir::InheritedDependencyMember {
             kind: crate::fir::DeclarationKind::Function,
             name: name.to_owned(),
+            actual_target: None,
             parameters: function.callable.params.clone().into_boxed_slice(),
             parameter_names: source_parameter_names(&function.call_sig).into_boxed_slice(),
             result: function.callable.ret,
@@ -655,6 +669,9 @@ fn inherited_members(
             inline: function.flags.inline != crate::libraries::InlineKind::None,
             java_field: false,
             annotation_constructor: None,
+            constructor_class_formals: Box::default(),
+            constructor_vararg: None,
+            constructor_context_count: 0,
         });
     }
     for property in callables.properties() {
@@ -670,6 +687,7 @@ fn inherited_members(
         if property.producer == crate::libraries::PropertyProducer::Field {
             members.records.push(crate::fir::InheritedDependencyMember {
                 kind: crate::fir::DeclarationKind::Property,
+                actual_target: None,
                 name: name.to_owned(),
                 parameters: Box::default(),
                 parameter_names: Box::default(),
@@ -680,6 +698,9 @@ fn inherited_members(
                 inline: false,
                 java_field: true,
                 annotation_constructor: None,
+                constructor_class_formals: Box::default(),
+                constructor_vararg: None,
+                constructor_context_count: 0,
             });
             continue;
         }
@@ -699,6 +720,7 @@ fn inherited_members(
         }
         members.records.push(crate::fir::InheritedDependencyMember {
             kind: crate::fir::DeclarationKind::Property,
+            actual_target: None,
             name: name.to_owned(),
             parameters: Box::default(),
             parameter_names: Box::default(),
@@ -709,6 +731,9 @@ fn inherited_members(
             inline: false,
             java_field: false,
             annotation_constructor: None,
+            constructor_class_formals: Box::default(),
+            constructor_vararg: None,
+            constructor_context_count: 0,
         });
     }
     members
@@ -831,14 +856,14 @@ mod tests {
             &self,
             namespace: crate::symbol_source::SymbolNamespace,
             name: &str,
-        ) -> std::rc::Rc<crate::libraries::ResolvedSymbols> {
+        ) -> std::sync::Arc<crate::libraries::ResolvedSymbols> {
             let candidate = namespace
                 .existing_classifier(name)
                 .filter(|candidate| self.0.contains(candidate));
             candidate.map_or_else(
-                || std::rc::Rc::new(crate::libraries::ResolvedSymbols::default()),
+                || std::sync::Arc::new(crate::libraries::ResolvedSymbols::default()),
                 |classifier| {
-                    std::rc::Rc::new(crate::libraries::ResolvedSymbols {
+                    std::sync::Arc::new(crate::libraries::ResolvedSymbols {
                         companion_extensions: crate::libraries::Callables::None,
                         builtin_classifier: false,
                         classifier_name: Some(classifier),
