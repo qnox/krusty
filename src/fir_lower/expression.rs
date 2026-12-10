@@ -590,7 +590,13 @@ impl BodyLowering<'_> {
                                 target.get(),
                             )
                             .with_erased(plan.erased)
-                            .with_same_erased_upper_bound(plan.same_erased_upper_bound),
+                            .with_same_erased_upper_bound(plan.same_erased_upper_bound)
+                            .with_parameter_names(
+                                plan.parameter_names
+                                    .and_then(|id| self.body.cast_parameter_names(id))
+                                    .cloned()
+                                    .map(Box::new),
+                            ),
                         );
                         self.ir.written_casts.insert(cast);
                         cast
@@ -915,7 +921,7 @@ impl BodyLowering<'_> {
                 )? {
                     expanded
                 } else {
-                    self.ir.add_expr(IrExpr::Checked(Box::new(
+                    let construction = self.ir.add_expr(IrExpr::Checked(Box::new(
                         crate::ir::IrCheckedOperation::RangeConstruction {
                             operation: *operation,
                             start,
@@ -925,7 +931,13 @@ impl BodyLowering<'_> {
                             result: expression.ty.get(),
                             declaration: *declaration,
                         },
-                    )))
+                    )));
+                    // The selected `rangeTo` is an inline declaration (`UInt.rangeTo`) the
+                    // target realizes in place, with the operands as the body reads them.
+                    if *ends_inlined_call {
+                        self.ir.external_inline_expansions.insert(construction);
+                    }
+                    construction
                 }
             }
             FirExprKind::StringTemplate(_) => {
@@ -1830,7 +1842,9 @@ impl BodyLowering<'_> {
                 same_erased_upper_bound,
             } => self.ir.add_expr(
                 IrExpr::type_op(
-                    if to.get().is_reference() {
+                    // A smart cast to `Nothing?` records that the value is null: the read keeps
+                    // its own representation, and kotlinc emits no cast for it.
+                    if to.get().is_reference() && to.get().non_null() != Ty::Nothing {
                         IrTypeOp::Cast
                     } else {
                         IrTypeOp::ImplicitCoercion

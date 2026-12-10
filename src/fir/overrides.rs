@@ -5,11 +5,11 @@
 //! spelling, or bridge method. A backend may use the edge to decide whether its representation
 //! requires a bridge, but it must not repeat property lookup or infer an override from a name.
 
+use super::layered_tables::LayeredMap;
 use super::{
     CallableId, DeclarationId, DeclarationKind, ExternalCallableId, PropertyId,
     ResolvedModuleIndex, ResolvedTy,
 };
-use crate::fx_hash::HashMap;
 use crate::types::TypeName;
 
 /// Source identity or semantic compiler-generated role of a callable parameter. Target backends
@@ -174,12 +174,26 @@ pub struct ResolvedOperatorEqualsOverride {
 /// declaration checks.
 #[derive(Debug, Default, PartialEq)]
 pub(super) struct OverrideRelations {
-    property: HashMap<DeclarationId, Box<[ResolvedPropertyOverride]>>,
-    function: HashMap<DeclarationId, Box<[ResolvedFunctionOverride]>>,
-    operator_equals: HashMap<DeclarationId, ResolvedOperatorEqualsOverride>,
+    property: LayeredMap<DeclarationId, Box<[ResolvedPropertyOverride]>>,
+    function: LayeredMap<DeclarationId, Box<[ResolvedFunctionOverride]>>,
+    operator_equals: LayeredMap<DeclarationId, ResolvedOperatorEqualsOverride>,
 }
 
 impl OverrideRelations {
+    pub(super) fn freeze(&mut self) {
+        self.property.freeze();
+        self.function.freeze();
+        self.operator_equals.freeze();
+    }
+
+    pub(super) fn fork(&self) -> Self {
+        Self {
+            property: self.property.fork(),
+            function: self.function.fork(),
+            operator_equals: self.operator_equals.fork(),
+        }
+    }
+
     pub(super) fn is_empty(&self) -> bool {
         self.property.is_empty() && self.function.is_empty() && self.operator_equals.is_empty()
     }
@@ -296,14 +310,15 @@ impl ResolvedModuleIndex {
                 .is_some_and(|header| header.kind == DeclarationKind::Function),
             "an operator equals relation belongs to a stable function declaration"
         );
-        match self.override_relations.operator_equals.entry(declaration) {
-            std::collections::hash_map::Entry::Vacant(entry) => {
-                entry.insert(selected);
+        match self.override_relations.operator_equals.get(&declaration) {
+            None => {
+                self.override_relations
+                    .operator_equals
+                    .insert(declaration, selected);
             }
-            std::collections::hash_map::Entry::Occupied(entry) => {
+            Some(published) => {
                 assert_eq!(
-                    *entry.get(),
-                    selected,
+                    *published, selected,
                     "one source declaration must retain one exact Any.equals target"
                 );
             }

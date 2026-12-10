@@ -115,12 +115,8 @@ hmpp/scriptInCommonFragment.args
 hmpp/successfulCompilation.args
 hmpp/successfulCompilation2.args
 hmpp/successfulCompilationWithScript.args
-internalArgCommonChecks/internalArgEmptyFeatureName.args
 internalArgCommonChecks/internalArgEnableLanguageFeature.args
-internalArgCommonChecks/internalArgMissingModificator.args
 internalArgCommonChecks/internalArgPassValue.args
-internalArgCommonChecks/internalArgUnrecognizedFeature.args
-internalArgCommonChecks/internalArgWrongPrefix.args
 invalidMetadataVersion.args
 jdkHome/invalidMultipleJdkHome.args
 jdkHome/jdkPathDoesNotExist.args
@@ -137,7 +133,6 @@ kt51846_backendThreadsValidation2.args
 kt51846_backendThreadsValidation3.args
 languageVersion/deprecatedLanguageVersion.args
 languageVersion/languageVersion.args
-legacySmartCastsAfterTry.args
 localTypeAliasesEnabled.args
 localTypeAliasesError.args
 modulesWithDependencyCycle.args

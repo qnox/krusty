@@ -3,6 +3,7 @@
 use super::super::alias_projection::{star_projected_alias_type, AliasArguments};
 use super::super::source_type_resolution::bound_function_type_annotations;
 use super::*;
+use crate::fir::SignatureScope;
 
 impl ProductionSignatureSemantics<'_> {
     /// The classifier a call spelling constructs: `lexical` when a nearer rung bound it, else the
@@ -141,10 +142,7 @@ impl ProductionSignatureSemantics<'_> {
             self.record_type_spelling_projection(selected_site, resolved);
             return Some(resolved);
         }
-        // Arrow syntax is already a complete semantic function type. Its parser-internal `<fun>`
-        // spelling is not a classifier lookup key: rebinding it through the normalized FunctionN
-        // inventory erases receiver, context, and suspend shape. Resolve the components in the
-        // same lexical scope before considering aliases or classifiers.
+        // Arrow syntax is a function type; its `<fun>` spelling is not a FunctionN lookup key.
         if super::super::function_type_ref_shape(reference).is_some() {
             for component in reference
                 .fun_params
@@ -608,10 +606,12 @@ impl ProductionSignatureSemantics<'_> {
         Some(crate::types::ty_subst_alias_expansion(expansion, &bindings))
     }
 
-    /// Whether `name` names an alias whose recorded expansion is already an error.
-    pub(super) fn diagnosed_alias(&self, scope: crate::fir::SignatureScope, name: &str) -> bool {
-        self.signature_source_alias_expansion(scope, name)
-            .is_some_and(|(_, _, expansion)| expansion.mentions_error())
+    /// Whether `reference` or a nested part names an alias whose expansion is already an error.
+    pub(super) fn diagnosed_alias(&self, scope: SignatureScope, reference: &TypeRef) -> bool {
+        super::super::signature_collection::reference_waits_for_alias(reference, &mut |name| {
+            self.signature_source_alias_expansion(scope, name)
+                .is_some_and(|(_, _, expansion)| expansion.mentions_error())
+        })
     }
 
     /// The alias expansion recorded for `spelling`, including a nested alias. Callers use the

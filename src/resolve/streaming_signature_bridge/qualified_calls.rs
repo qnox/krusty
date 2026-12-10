@@ -103,13 +103,15 @@ impl ProductionSignatureSemantics<'_> {
                 self.demanded_source_signature(None, selected.stable_declaration, demand)?
             {
                 return self.apply_demanded_source_callable(
+                    scope,
                     source,
-                    None,
-                    &signature,
-                    &selected_argument_types,
-                    None,
-                    &type_arguments,
-                    None,
+                    super::demanded_source_call::DemandedSourceCall::with_mapped_arguments(
+                        None,
+                        &signature,
+                        &selected_argument_types,
+                        &type_arguments,
+                        None,
+                    ),
                 );
             }
         }

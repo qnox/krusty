@@ -67,6 +67,9 @@ impl BodyLowering<'_> {
             | KlibIrSignature::Accessor(_)
             | KlibIrSignature::FileLocal { .. }
             | KlibIrSignature::TypeParameter { .. } => {
+                if let Some(local) = self.local_functions.get(signature).cloned() {
+                    return self.local_function_call(&local, access, ty);
+                }
                 let linked = match self.object_members.get(signature) {
                     Some(member) => member.linked(),
                     None => self.linker.link_local_function(self.ir, signature)?,
@@ -215,6 +218,9 @@ impl BodyLowering<'_> {
                 context_count: 0,
                 class_type_parameters: &primitive.class_type_parameters,
                 parameter_defaults: &[],
+                // An array factory's one parameter is its vararg.
+                vararg: (primitive.operation == CommonPrimitive::ArrayLiteral || reference_literal)
+                    .then_some(0),
                 declaration: None,
             },
         )?;
@@ -406,21 +412,34 @@ impl BodyLowering<'_> {
 
     /// `operand!!`, lowered as checked FIR lowers the source assertion: the operand, checked for
     /// `null`, typed as its non-null type.
+    ///
+    /// The intrinsic is `CHECK_NOT_NULL<T0 : Any>(arg0: T0?): T0`: the call is typed by its type
+    /// argument, and its operand is an argument of `T0?`, converted as any call's argument is. A
+    /// compiler plugin may rewrite the operand after the type argument was inferred, as atomicfu
+    /// replaces a reference atomic's read with the `Any?` read of its field.
     fn not_null_assertion(&mut self, access: &KlibIrMemberAccess, ty: Ty) -> Lowered<ExprId> {
-        let (&[Some(operand)], 1) = (arguments(access).as_slice(), access.type_arguments.len())
-        else {
+        let (&[Some(operand)], &[Some(asserted)]) = (
+            arguments(access).as_slice(),
+            access.type_arguments.as_slice(),
+        ) else {
             return Err(mismatch(
                 "`CHECK_NOT_NULL` is called with another shape than its declaration's",
             ));
         };
-        let operand = self.expression(operand)?;
+        let asserted = self.semantic(asserted)?;
+        let operand = self.operand(operand, Ty::nullable(asserted))?;
+        if asserted != ty {
+            return Err(mismatch(
+                "`CHECK_NOT_NULL` is typed apart from its type argument",
+            ));
+        }
         // A type parameter whose bound admits null asserts to the intersection `T & Any`, which
         // keeps the parameter's identity; any other operand to its non-null type.
-        let asserted = self
+        let non_null = self
             .lowered_type(operand)
             .non_null()
             .marked_definitely_not_null();
-        if asserted != ty || ty.is_nullable() {
+        if non_null != ty || ty.is_nullable() {
             return Err(mismatch(
                 "`CHECK_NOT_NULL` is typed apart from its operand's non-null type",
             ));
@@ -557,9 +576,6 @@ impl BodyLowering<'_> {
             (BuiltinOperator::Identical, _) => {
                 Ok(self.ir.add_expr(IrExpr::primitive_bin_op(op, lhs, rhs)))
             }
-            (BuiltinOperator::Equals, EqualityMode::Ieee754) => Err(mismatch(
-                "`EQEQ` compares two operands of one floating-point type",
-            )),
             (
                 BuiltinOperator::Ieee754Equals { .. },
                 EqualityMode::Primitive | EqualityMode::Structural,
@@ -570,6 +586,18 @@ impl BodyLowering<'_> {
                 Err(mismatch(
                     "`ieee754equals` compares operands of another type than its own",
                 ))
+            }
+            // A serialized `EQEQ` over two floating-point operands is kotlinc's total-order
+            // equality (`Double.equals`), which a source `==` on such operands never serializes
+            // as: that is `ieee754equals`. It is the generated value-class `equals`, so it keeps
+            // structural semantics instead of the IEEE mode the operand types would suggest.
+            (BuiltinOperator::Equals, EqualityMode::Ieee754) => {
+                Ok(self.ir.add_expr(IrExpr::Equality {
+                    op,
+                    mode: EqualityMode::Structural,
+                    lhs,
+                    rhs,
+                }))
             }
             (BuiltinOperator::Equals | BuiltinOperator::Ieee754Equals { .. }, mode) => {
                 Ok(self.ir.add_expr(IrExpr::Equality { op, mode, lhs, rhs }))
@@ -883,7 +911,42 @@ impl BodyLowering<'_> {
         access: &KlibIrMemberAccess,
         ty: Ty,
     ) -> Lowered<ExprId> {
-        let linked = self.linker.link(self.ir, callee)?;
+        let mut linked = self.linker.link(self.ir, callee)?;
+        // An override inherits the defaults of the declaration it overrides: a call leaving one
+        // out takes the default entry of the declaration that declares it.
+        let leaves_undeclared = arguments(access)
+            .into_iter()
+            .skip(usize::from(linked.receiver.is_some()))
+            .enumerate()
+            .any(|(index, argument)| {
+                argument.is_none() && linked.parameter_defaults.get(index).copied() != Some(true)
+            });
+        if leaves_undeclared {
+            if let Some(supplier) = self.linker.defaults_supplier(callee)? {
+                let supplied = self.linker.link(self.ir, &supplier)?;
+                // The override keeps its own parameters and result; the supplier only provides
+                // the default entry the omitted arguments go through.
+                match (&mut linked.callee, &supplied.callee) {
+                    (
+                        Callee::External {
+                            default_provider, ..
+                        },
+                        Callee::External { target, .. },
+                    ) => {
+                        *default_provider = Some(*target);
+                        linked.parameter_defaults = supplied.parameter_defaults;
+                    }
+                    // A supplier the unit declares is a member of a class it materializes. Its
+                    // entry fills the defaults and dispatches through its slot, which the
+                    // override implements, as kotlinc's `$default` entry of that declaration does.
+                    (Callee::Local(_), &Callee::Local(provider)) => {
+                        linked.callee = Callee::Local(provider);
+                        linked.parameter_defaults = supplied.parameter_defaults;
+                    }
+                    _ => {}
+                }
+            }
+        }
         self.linked_call(linked, access, ty)
     }
 
@@ -918,6 +981,7 @@ impl BodyLowering<'_> {
                 context_count: linked.context_count,
                 class_type_parameters: &linked.class_type_parameters,
                 parameter_defaults: &linked.parameter_defaults,
+                vararg: None,
                 declaration: Some((&declared_parameters, &declared_formals)),
             },
         )?;
@@ -1079,6 +1143,42 @@ impl BodyLowering<'_> {
         Ok(self.local_result(call, declared_ret, operands.ret))
     }
 
+    /// A call of the local function `local`: the arguments the call passes, with the values the
+    /// function captures, read in this frame, among them where its lifted declaration takes them.
+    fn local_function_call(
+        &mut self,
+        local: &super::local_functions::LocalFunction,
+        access: &KlibIrMemberAccess,
+        ty: Ty,
+    ) -> Lowered<ExprId> {
+        if !access.type_arguments.is_empty() {
+            return Err(mismatch("a local function is called with type arguments"));
+        }
+        let mut operands = self.call_operands(
+            access,
+            ty,
+            CalleeShape {
+                receiver: None,
+                params: &local.params,
+                ret: local.ret,
+                context_count: local.context_count,
+                class_type_parameters: &[],
+                parameter_defaults: &[],
+                vararg: None,
+                declaration: None,
+            },
+        )?;
+        let captures = self.local_function_captures(local)?;
+        let start = local.capture_start;
+        operands.args.splice(start..start, captures);
+        let call = self.ir.add_expr(IrExpr::Call {
+            callee: Box::new(Callee::Local(local.fun)),
+            dispatch_receiver: None,
+            args: operands.args,
+        });
+        Ok(self.local_result(call, Some(local.ret), operands.ret))
+    }
+
     /// The value of a `call` of a function of this unit, whose declared result is `declared`, at
     /// the call's result `ret`. The result of a generic local function is its declared type
     /// parameter; the call's value is that result at the call's type arguments. The call itself
@@ -1133,6 +1233,7 @@ impl BodyLowering<'_> {
                 context_count: 0,
                 class_type_parameters: &[],
                 parameter_defaults: &[],
+                vararg: None,
                 declaration: None,
             },
         )?;
@@ -1207,6 +1308,7 @@ impl BodyLowering<'_> {
                 context_count: 0,
                 class_type_parameters: &[],
                 parameter_defaults: &[],
+                vararg: None,
                 declaration: None,
             },
         )?;
@@ -1259,6 +1361,7 @@ impl BodyLowering<'_> {
                 context_count: 0,
                 class_type_parameters: &[],
                 parameter_defaults: &[],
+                vararg: None,
                 declaration: None,
             },
         )?;
@@ -1408,6 +1511,7 @@ impl BodyLowering<'_> {
                 class_type_parameters: &linked.class_type_parameters,
                 // An accessor declares no default a call may leave to.
                 parameter_defaults: &[],
+                vararg: None,
                 declaration: None,
             },
         )?;
@@ -1552,7 +1656,9 @@ impl BodyLowering<'_> {
         {
             match argument {
                 Some(argument) => {
-                    let accepted = argument_expectation(declared, parameter, &bindings);
+                    let accepted = super::super::constructor_calls::argument_expectation(
+                        declared, parameter, &bindings,
+                    );
                     let site = callee.declaration.and_then(|(parameters, formals)| {
                         Some(super::CaptureSite {
                             declared: *parameters.get(index)?,
@@ -1565,6 +1671,16 @@ impl BodyLowering<'_> {
                 // A serialized call leaves out exactly the arguments the callee's defaults supply.
                 None if callee.parameter_defaults.get(index).copied() == Some(true) => {
                     omitted.push(u32::try_from(index).expect("a parameter list fits u32"));
+                }
+                // A vararg left out without a default is an empty pack, as checked FIR lowers a
+                // source call that passes no element.
+                None if callee.vararg == Some(index) => {
+                    args.push(self.ir.add_expr(IrExpr::Vararg {
+                        array_type: parameter,
+                        elements: Vec::new(),
+                        spreads: Vec::new(),
+                        spreads_read_when_filled: Default::default(),
+                    }));
                 }
                 None => {
                     return unsupported("a call that leaves a parameter to its default");
@@ -1584,7 +1700,7 @@ impl BodyLowering<'_> {
     /// The arguments a call through `applied` binds its class's formals to: a star reads as the
     /// star of its declared bound, specialized by the whole application, through the one operation
     /// source calls use.
-    fn star_captures(&self, applied: Ty, formals: &[String]) -> Vec<Ty> {
+    pub(super) fn star_captures(&self, applied: Ty, formals: &[String]) -> Vec<Ty> {
         let Some(owner) = applied.kotlin_class_internal() else {
             return applied.type_args().to_vec();
         };
@@ -2007,6 +2123,9 @@ struct CalleeShape<'a> {
     class_type_parameters: &'a [String],
     /// Whether each parameter declares a default a call may leave it to.
     parameter_defaults: &'a [bool],
+    /// The callee's vararg parameter, when the shape names it: a call that leaves it out without
+    /// a default passes an empty pack.
+    vararg: Option<usize>,
     /// The callee's parameters and type parameters as declared, before the call binds them.
     declaration: Option<(&'a [Ty], &'a [crate::types::TyParamName])>,
 }
@@ -2052,37 +2171,4 @@ fn binary_operands(access: &KlibIrMemberAccess, ty: Ty) -> Lowered<(KlibIrExprId
             "a built-in operator is called with another shape than its declaration's",
         )),
     }
-}
-
-/// The type an argument for the parameter `declared` is checked against, where `parameter` is
-/// `declared` at the call's receiver, which binds the class's type parameters to `bindings`. A
-/// class type parameter the receiver reads through an `in` or a star projection (`E` on a
-/// `MutableCollection<in T>`, `T` on a `Comparable<*>`) has a captured type. kotlinc approximates
-/// every occurrence of that captured type in the parameter to the type parameter's bound when it
-/// places the argument's implicit casts: at the top (`add(element: E)` takes an `Any?`) and
-/// inside the parameter type (`addAll(elements: Collection<E>)` takes a `Collection<Any?>`).
-fn argument_expectation(
-    declared: Ty,
-    parameter: Ty,
-    bindings: &crate::fx_hash::HashMap<String, Ty>,
-) -> Ty {
-    let approximations = bindings
-        .iter()
-        .filter(|(_, binding)| {
-            matches!(
-                binding.kind(),
-                crate::types::TyKind::InProjection(_) | crate::types::TyKind::StarProjection(_)
-            )
-        })
-        .filter_map(|(name, _)| {
-            let bound = declared.type_parameter_occurrence_bound(name)?;
-            Some((name.clone(), bound.substitute_erased(bindings)))
-        })
-        .collect::<Vec<_>>();
-    if approximations.is_empty() {
-        return parameter;
-    }
-    let mut approximated = bindings.clone();
-    approximated.extend(approximations);
-    declared.substitute_erased(&approximated)
 }

@@ -9,6 +9,15 @@
 use super::*;
 use crate::libraries::LibConst;
 
+/// Read stability of a member property accessor, keyed by accessor owner, name and JVM descriptor.
+pub(super) type PropertyStabilityByAccessor =
+    crate::fx_hash::HashMap<(TypeName, String, String), PropertyStabilityByModule>;
+
+pub(super) struct PropertyStabilityByModule {
+    pub(super) within_module: crate::libraries::PropertyReadStability,
+    pub(super) across_modules: crate::libraries::PropertyReadStability,
+}
+
 impl JvmLibraries {
     fn metadata_static_companion_consts_for_class(
         &self,
@@ -771,7 +780,7 @@ impl JvmLibraries {
                 .map(|parameter| parameter.name.clone())
                 .collect(),
             context_parameter_identities,
-            getter,
+            getter: mp.with_intrinsic_getter_annotation(getter),
             setter: setter.map(Box::new),
             setter_visibility: mp.visibility,
             setter_parameter_name: mp.setter_parameter_name.clone(),

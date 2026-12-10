@@ -371,7 +371,7 @@ fn run_kotlin_first(kotlin: &str, java: &[(&str, &str)]) -> String {
     let jars = common::classpath_jars_for(kotlin);
     let mut cp_paths = jars.clone();
     cp_paths.push(jdk.clone());
-    let classpath = std::rc::Rc::new(krusty::jvm::classpath::Classpath::new(cp_paths));
+    let classpath = std::sync::Arc::new(krusty::jvm::classpath::Classpath::new(cp_paths));
     let mut inputs = vec![krusty::source::SourceInput::kotlin(kotlin).with_file_stem("Main")];
     let mut stems = vec!["Main".to_string()];
     for (stem, source) in java {

@@ -87,6 +87,7 @@ impl ProductionSignatureSemantics<'_> {
                 {
                     return self
                         .apply_demanded_member(
+                            scope,
                             callee.get(),
                             &member,
                             &signature,
@@ -102,13 +103,15 @@ impl ProductionSignatureSemantics<'_> {
                 {
                     return self
                         .apply_demanded_source_callable(
+                            scope,
                             source,
-                            Some(callee.get()),
-                            &signature,
-                            &argument_types,
-                            None,
-                            &[],
-                            None,
+                            super::super::demanded_source_call::DemandedSourceCall::with_mapped_arguments(
+                                Some(callee.get()),
+                                &signature,
+                                &argument_types,
+                                &[],
+                                None,
+                            ),
                         )
                         .map(crate::fir::InvokeSelection::Selected);
                 }

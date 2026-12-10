@@ -22,6 +22,7 @@ mod compiler_intrinsic;
 mod core_builtins;
 mod core_identities;
 mod declaration_header;
+mod declared_callable_table;
 mod declared_members;
 mod declared_result_alias;
 mod default_value;
@@ -51,7 +52,8 @@ mod property_producer;
 mod provider_override;
 mod resolved_symbols;
 mod result_nullability;
-pub use resolved_symbols::{Callables, ResolvedSymbols};
+pub use declared_callable_table::DeclaredCallableTable;
+pub use resolved_symbols::{Callables, ClassifierFacet, ResolvedSymbols};
 mod runtime_exception;
 mod sam_application;
 mod scalar_instruction;
@@ -487,7 +489,8 @@ pub struct SourceConstantFile<'a> {
     pub properties: Vec<(&'a str, Visibility, Option<LibraryConst>)>,
 }
 
-pub trait SemanticPlatform: crate::symbol_source::SymbolSource {
+/// The worker threads of one compilation query one platform, so a platform is shareable.
+pub trait SemanticPlatform: crate::symbol_source::SymbolSource + Send + Sync {
     /// Whether this platform has source initializers depending on the shared constant publication.
     fn has_pending_source_constants(&self) -> bool {
         false
@@ -1965,7 +1968,7 @@ pub struct LibraryType {
     pub hidden_deprecated_callables: HashSet<String>,
     /// Exact source-level callable/property declarations keyed by source name. Providers populate this
     /// once with the classifier signature; core applies receiver type arguments and walks inheritance.
-    pub declared_callables: HashMap<String, Callables>,
+    pub declared_callables: DeclaredCallableTable,
     /// Source order for [`Self::declared_callables`], used where interface delegation or metadata
     /// emission materializes the full declaration surface.
     pub declared_callable_order: Vec<String>,
@@ -2171,7 +2174,7 @@ impl LibraryType {
             constructors: Vec::new(),
             hidden_member_properties: HashSet::default(),
             hidden_deprecated_callables: HashSet::default(),
-            declared_callables: HashMap::default(),
+            declared_callables: Default::default(),
             declared_callable_order: Vec::new(),
             members: Vec::new(),
             methods_as_declarations: false,
@@ -2529,7 +2532,7 @@ mod tests {
             constructors: vec![],
             hidden_member_properties: HashSet::default(),
             hidden_deprecated_callables: HashSet::default(),
-            declared_callables: crate::fx_hash::HashMap::default(),
+            declared_callables: Default::default(),
             declared_callable_order: Vec::new(),
             members: vec![],
             methods_as_declarations: false,

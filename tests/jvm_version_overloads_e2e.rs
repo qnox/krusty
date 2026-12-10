@@ -46,26 +46,61 @@ class C {
 /// Compile `src`, saved as `<stem>.kt`, with kotlinc 2.5.0 and with krusty under that release's
 /// language settings, and assert each of `classes` is byte-identical.
 fn assert_classes_identical_on_2_5(stem: &str, src: &str, classes: &[&str]) {
+    assert_source_set_classes_identical_on_2_5(&[(&format!("{stem}.kt"), src)], classes);
+}
+
+fn assert_source_set_classes_identical_on_2_5(sources: &[(&str, &str)], classes: &[&str]) {
+    assert_source_set_classes_with_dependency(sources, None, classes);
+}
+
+fn assert_source_set_classes_with_dependency(
+    sources: &[(&str, &str)],
+    dependency: Option<(&str, &str)>,
+    classes: &[&str],
+) {
     let release = krusty::kotlin_version::KotlinVersion::V2_5_0;
     let name = release.to_string();
     let work = common::scratch_dir().expect("allocate a scratch directory");
     let reference = work.join("kotlinc");
-    let source = work.join(format!("{stem}.kt"));
-    std::fs::write(&source, src).expect("write the fixture");
+    let mut args = Vec::new();
+    for &(file, source) in sources {
+        let path = work.join(file);
+        std::fs::write(&path, source).expect("write the fixture");
+        args.push(path.to_string_lossy().into_owned());
+    }
     let stdlib = common::kotlinc_server::kotlinc_lib_for_release(&name)
         .unwrap_or_else(|| panic!("kotlinc {name}"))
         .join("kotlin-stdlib.jar");
-    let args = vec![
-        source.to_string_lossy().into_owned(),
+    let mut classpath = vec![stdlib];
+    if let Some((filename, source)) = dependency {
+        let path = work.join(filename);
+        let jar = work.join("dependency.jar");
+        std::fs::write(&path, source).expect("write the dependency fixture");
+        let dependency_args = [
+            path.to_string_lossy().into_owned(),
+            "-no-stdlib".to_string(),
+            "-cp".to_string(),
+            classpath[0].to_string_lossy().into_owned(),
+            "-d".to_string(),
+            jar.to_string_lossy().into_owned(),
+        ];
+        let (code, stderr) =
+            common::kotlinc_server::kotlinc_compile_for_release(&name, &dependency_args)
+                .unwrap_or_else(|| panic!("kotlinc {name}"));
+        assert_eq!(code, 0, "dependency {filename}: kotlinc {name}: {stderr}");
+        classpath.push(jar);
+    }
+    let classpath_arg = std::env::join_paths(&classpath).expect("join the classpath");
+    args.extend([
         "-no-stdlib".to_string(),
         "-cp".to_string(),
-        stdlib.to_string_lossy().into_owned(),
+        classpath_arg.to_string_lossy().into_owned(),
         "-d".to_string(),
         reference.to_string_lossy().into_owned(),
-    ];
+    ]);
     let (code, stderr) = common::kotlinc_server::kotlinc_compile_for_release(&name, &args)
         .unwrap_or_else(|| panic!("kotlinc {name}"));
-    assert_eq!(code, 0, "{stem}: kotlinc {name}: {stderr}");
+    assert_eq!(code, 0, "{classes:?}: kotlinc {name}: {stderr}");
     let settings = krusty::language_settings::LanguageSettings::for_release(
         release,
         krusty::language_version::LanguageVersion::default_for(release),
@@ -74,14 +109,14 @@ fn assert_classes_identical_on_2_5(stem: &str, src: &str, classes: &[&str]) {
     )
     .expect("release settings");
     let ours = common::source_set_compile::compile(
-        &[(&format!("{stem}.kt"), src)],
-        std::slice::from_ref(&stdlib),
+        sources,
+        &classpath,
         Some(common::jdk_modules().as_path()),
         None,
         Some(settings.language_version.metadata_version()),
         &settings,
     )
-    .unwrap_or_else(|| panic!("{stem}: krusty compiles under {name}"));
+    .unwrap_or_else(|| panic!("{classes:?}: krusty compiles under {name}"));
     let mut differences = Vec::new();
     for class in classes {
         let expected = std::fs::read(reference.join(format!("{class}.class")))
@@ -150,6 +185,29 @@ fn version_wrappers_match_kotlinc() {
 }
 
 #[test]
+fn suspend_version_wrappers_preserve_the_tail_call_frame() {
+    let source = r#"@file:OptIn(ExperimentalVersionOverloading::class)
+package traces
+
+suspend fun versioned(value: Int, @IntroducedAt("1") suffix: String = "K"): String = "$value$suffix"
+
+class Holder {
+    suspend fun member(value: Long, @IntroducedAt("1") suffix: String = "K"): String = "$value$suffix"
+
+    @JvmOverloads
+    suspend fun ordinary(value: Int, suffix: String = "K"): String = "$value$suffix"
+}
+
+suspend fun String.extension(@IntroducedAt("1") suffix: Long = 2L): String = this + suffix
+"#;
+    common::assert_classes_identical_to_kotlinc(
+        "SuspendOverloadTraces",
+        source,
+        &["traces/SuspendOverloadTracesKt", "traces/Holder"],
+    );
+}
+
+#[test]
 fn versioned_primary_constructors_match_kotlinc() {
     let source = r#"@file:OptIn(ExperimentalVersionOverloading::class)
 package p
@@ -209,6 +267,175 @@ object Singleton {
 "#;
 
 #[test]
+fn versioned_overrides_forward_to_the_inherited_default_provider() {
+    let parents = r#"package p
+open class Base {
+    open fun render(prefix: String = "O", suffix: String = "K"): String = prefix + suffix
+}
+interface Renderer {
+    fun render(prefix: String = "O", suffix: String = "K"): String
+}
+"#;
+    let overrides = r#"class Child : Base() {
+    override fun render(prefix: String, @IntroducedAt("1") suffix: String): String = prefix + suffix
+}
+class InterfaceChild : Renderer {
+    override fun render(prefix: String, @IntroducedAt("1") suffix: String): String = prefix + suffix
+}
+"#;
+    let opt_in = "@file:OptIn(ExperimentalVersionOverloading::class)\n";
+    let classes = &["p/Child", "p/InterfaceChild"];
+    assert_classes_identical_on_2_5(
+        "InheritedVersionWrappers",
+        &format!("{opt_in}{parents}{overrides}"),
+        classes,
+    );
+    assert_source_set_classes_identical_on_2_5(
+        &[
+            ("ParentDefaults.kt", parents),
+            (
+                "InheritedVersionWrappers.kt",
+                &format!("{opt_in}package p\n{overrides}"),
+            ),
+        ],
+        classes,
+    );
+}
+
+#[test]
+fn sibling_default_stubs_use_the_declaring_members_jvm_shapes() {
+    let parents = r#"package p
+open class PrimitiveBase {
+    open fun <T : Int> render(prefix: T, suffix: String = "K"): String = prefix.toString() + suffix
+}
+open class InternalBase {
+    internal open fun render(prefix: String, suffix: String = "K"): String = prefix + suffix
+}
+@JvmInline value class Prefix(val value: String)
+open class ValueBase {
+    open fun render(prefix: Prefix, suffix: String = "K"): String = prefix.value + suffix
+}
+"#;
+    let children = r#"@file:OptIn(ExperimentalVersionOverloading::class)
+package p
+class PrimitiveChild : PrimitiveBase() {
+    override fun <T : Int> render(prefix: T, @IntroducedAt("1") suffix: String): String = prefix.toString() + suffix
+}
+class InternalChild : InternalBase() {
+    public override fun render(prefix: String, @IntroducedAt("1") suffix: String): String = prefix + suffix
+}
+class ValueChild : ValueBase() {
+    override fun render(prefix: Prefix, @IntroducedAt("1") suffix: String): String = prefix.value + suffix
+}
+"#;
+    assert_source_set_classes_identical_on_2_5(
+        &[
+            ("ParentDefaults.kt", parents),
+            ("VersionedChildren.kt", children),
+        ],
+        &["p/PrimitiveChild", "p/InternalChild", "p/ValueChild"],
+    );
+}
+
+#[test]
+fn suspend_version_wrappers_keep_annotations_on_erased_bridges() {
+    let parents = r#"package p
+open class Base<T> {
+    open suspend fun render(value: T, suffix: String = "K"): String = error("wrong owner")
+}
+"#;
+    let children = r#"@file:OptIn(ExperimentalVersionOverloading::class)
+package p
+@JvmInline value class Count(val value: Int)
+class Child : Base<Count>() {
+    override suspend fun render(value: Count, @IntroducedAt("1") suffix: String): String = "${value.value}$suffix"
+}
+"#;
+    assert_source_set_classes_identical_on_2_5(
+        &[("GenericDefaults.kt", parents), ("Child.kt", children)],
+        &["p/Child"],
+    );
+}
+
+#[test]
+fn versioned_overrides_adapt_value_classes_to_inherited_generic_stubs() {
+    let parents = r#"package p
+open class Base<T> {
+    open fun roundTrip(value: T, suffix: String = "K"): T = value
+    open fun roundTripNullable(value: T?, suffix: String = "K"): T? = value
+}
+interface Token
+open class TokenBase<T : Token> {
+    open fun roundTrip(value: T, suffix: String = "K"): T = value
+}
+"#;
+    let children = r#"@file:OptIn(ExperimentalVersionOverloading::class)
+package p
+@JvmInline value class Count(val value: Int)
+@JvmInline value class Text(val value: String)
+@JvmInline value class WrappedToken(val value: Token) : Token
+class CountChild : Base<Count>() {
+    override fun roundTrip(value: Count, @IntroducedAt("1") suffix: String): Count = Count(value.value + suffix.length)
+}
+class TextChild : Base<Text>() {
+    override fun roundTrip(value: Text, @IntroducedAt("1") suffix: String): Text = Text(value.value + suffix)
+    override fun roundTripNullable(value: Text?, @IntroducedAt("1") suffix: String): Text? = value
+}
+class TokenChild : TokenBase<WrappedToken>() {
+    override fun roundTrip(value: WrappedToken, @IntroducedAt("1") suffix: String): WrappedToken = value
+}
+"#;
+    let classes = &["p/CountChild", "p/TextChild", "p/TokenChild"];
+    assert_source_set_classes_identical_on_2_5(
+        &[("GenericDefaults.kt", parents), ("Children.kt", children)],
+        classes,
+    );
+    assert_source_set_classes_with_dependency(
+        &[("Children.kt", children)],
+        Some(("GenericDefaults.kt", parents)),
+        classes,
+    );
+}
+
+#[test]
+fn an_erasure_bridge_copies_the_target_parameter_annotations() {
+    let source = r#"package p
+@Target(AnnotationTarget.VALUE_PARAMETER)
+@Retention(AnnotationRetention.RUNTIME)
+annotation class Marker(val text: String)
+
+interface Erased<T> {
+    fun render(value: T): T
+}
+class ErasedOverride : Erased<String> {
+    override fun render(@Marker("erased") value: String): String = value
+}
+"#;
+    assert_classes_identical_on_2_5("ErasedBridgeAnnotations", source, &["p/ErasedOverride"]);
+}
+
+#[test]
+fn a_versioned_override_uses_the_classpath_providers_default_stub() {
+    let dependency = r#"package dep
+interface Renderer {
+    fun render(prefix: String = "O", suffix: String = "K"): String
+}
+"#;
+    let child = r#"@file:OptIn(ExperimentalVersionOverloading::class)
+package p
+import dep.Renderer
+class ExternalChild : Renderer {
+    override fun render(prefix: String, @IntroducedAt("1") suffix: String): String = prefix + suffix
+}
+"#;
+    assert_source_set_classes_with_dependency(
+        &[("ExternalChild.kt", child)],
+        Some(("Renderer.kt", dependency)),
+        &["p/ExternalChild"],
+    );
+}
+
+#[test]
 fn a_singleton_wrapper_default_reads_its_static_receiver() {
     assert_classes_identical_on_2_5("SingletonVersions", SINGLETON, &["p/Singleton"]);
 }
@@ -237,6 +464,39 @@ fun calculate(@Since(version = VERSION) added: () -> Int = { 42 }, initial: Int 
     let actual =
         common::compiler_errors(&format!("{}{}", result.krusty_stderr, result.krusty_stdout));
     assert_eq!(actual, reference);
+}
+
+#[test]
+fn private_constructor_wrappers_match_kotlincs_parameter_boundary() {
+    let source = r#"@file:OptIn(ExperimentalVersionOverloading::class)
+package p
+
+enum class VersionedEnum(
+    val prefix: String,
+    @IntroducedAt("1") val suffix: String = "K",
+    @IntroducedAt("2") val punctuation: String = "!",
+) {
+    FIRST("O"),
+    SECOND("A", "B"),
+}
+
+class PrivateVersion private constructor(
+    val prefix: String,
+    @IntroducedAt("1") val suffix: String = "K",
+) {
+    companion object { fun create() = PrivateVersion("O") }
+}
+
+open class ProtectedVersion protected constructor(
+    val prefix: String,
+    @IntroducedAt("1") val suffix: String = "K",
+)
+"#;
+    assert_classes_identical_on_2_5(
+        "ConstructorVisibility",
+        source,
+        &["p/VersionedEnum", "p/PrivateVersion", "p/ProtectedVersion"],
+    );
 }
 
 #[test]

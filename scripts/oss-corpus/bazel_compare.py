@@ -257,7 +257,7 @@ def main():
         classes=sum(r['classes'] for r in rows),
         identical=sum(r['identical'] for r in rows),
         cost={mode: gradle.build_cost(work, name, mode, rows) for mode in ('kotlinc', 'krusty')},
-        hotspots=None,
+        hotspots=gradle.sampled_hotspots(os.path.join(work, 'logs', f'{name}.krusty.folded')),
         tests=None,
         rows=rows,
         no_reference_classes=empty,

@@ -263,6 +263,7 @@ pub(crate) struct Member {
 /// A Java annotation element default supplied by its source declaration.
 pub(crate) enum JavaAnnotationDefault {
     Literal(JavaConstant),
+    ClassLiteral(Box<SrcType>),
     Unevaluated,
 }
 
@@ -463,11 +464,16 @@ pub fn parse_source_file(source: &str) -> Option<JavaSourceFile> {
                     );
                 }
             }
+            let default_class = match &member.annotation_default {
+                Some(JavaAnnotationDefault::ClassLiteral(ty)) => Some(ty.as_ref()),
+                _ => None,
+            };
             for reference in member
                 .params
                 .iter()
                 .chain(member.ret.iter())
                 .chain(&member.throws)
+                .chain(default_class)
             {
                 collect_source_type_references(
                     reference,
@@ -768,6 +774,24 @@ fn field_reference(tokens: &[Tok]) -> Option<JavaFieldInitializer> {
         qualifier,
         name: name.clone(),
     })
+}
+
+fn class_literal_type(tokens: &[Tok], spans: &[Span]) -> Option<SrcType> {
+    let [type_tokens @ .., Tok::Punct('.'), Tok::Ident(keyword)] = tokens else {
+        return None;
+    };
+    if keyword != "class" {
+        return None;
+    }
+    let mut parser = P {
+        t: type_tokens,
+        spans: &spans[..type_tokens.len()],
+        i: 0,
+        body_refs: Vec::new(),
+    };
+    let ty = src_type(&mut parser)?;
+    (parser.i == type_tokens.len() && ty.wildcard.is_none() && !ty.has_type_arguments())
+        .then_some(ty)
 }
 
 fn literal_constant(tokens: &[Tok]) -> Option<JavaConstant> {
@@ -1415,10 +1439,16 @@ fn annotation_type_decl(
         let annotation_default = if p.eat_ident("default") {
             let start = p.i;
             p.skip_default_value()?;
-            Some(literal_constant(&p.t[start..p.i]).map_or(
-                JavaAnnotationDefault::Unevaluated,
-                JavaAnnotationDefault::Literal,
-            ))
+            let tokens = &p.t[start..p.i];
+            let default = if let Some(ty) = class_literal_type(tokens, &p.spans[start..p.i]) {
+                JavaAnnotationDefault::ClassLiteral(Box::new(ty))
+            } else {
+                literal_constant(tokens).map_or(
+                    JavaAnnotationDefault::Unevaluated,
+                    JavaAnnotationDefault::Literal,
+                )
+            };
+            Some(default)
         } else {
             None
         };

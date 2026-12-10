@@ -47,7 +47,8 @@ impl CheckerSymbolEnvironment for SymbolTable {
     }
 }
 
-impl CheckerSymbolEnvironment for PassTwoSymbols {
+/// Pass 2 only reads its symbols, so every file's checker borrows the one frozen set.
+impl CheckerSymbolEnvironment for &PassTwoSymbols {
     fn libraries(&self) -> &dyn SemanticPlatform {
         &*self.libraries
     }

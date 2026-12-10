@@ -29,6 +29,89 @@ pub fn library_constant_value(constant: &LibraryConst) -> FirConstant {
     }
 }
 
+/// Increment or decrement a builtin numeric constant at its declared width.
+pub(crate) fn numeric_step(value: &FirConstant, ty: Ty, delta: i8) -> Option<FirConstant> {
+    Some(match (value, ty.non_null()) {
+        (FirConstant::Char(value), Ty::Char) => {
+            FirConstant::Char(value.wrapping_add_signed(i16::from(delta)))
+        }
+        (FirConstant::Int(value), Ty::Byte) => {
+            FirConstant::Int(i64::from((*value as i8).wrapping_add(delta)))
+        }
+        (FirConstant::Int(value), Ty::Short) => {
+            FirConstant::Int(i64::from((*value as i16).wrapping_add(i16::from(delta))))
+        }
+        (FirConstant::Int(value), Ty::Int) => {
+            FirConstant::Int(i64::from((*value as i32).wrapping_add(i32::from(delta))))
+        }
+        (FirConstant::Long(value), Ty::Long) => {
+            FirConstant::Long(value.wrapping_add(i64::from(delta)))
+        }
+        (FirConstant::UInt(value), Ty::UByte) => {
+            FirConstant::UInt(i64::from((*value as u8).wrapping_add_signed(delta)))
+        }
+        (FirConstant::UInt(value), Ty::UShort) => FirConstant::UInt(i64::from(
+            (*value as u16).wrapping_add_signed(i16::from(delta)),
+        )),
+        (FirConstant::UInt(value), Ty::UInt) => FirConstant::UInt(i64::from(
+            (*value as u32).wrapping_add_signed(i32::from(delta)),
+        )),
+        (FirConstant::ULong(value), Ty::ULong) => {
+            FirConstant::ULong(value.wrapping_add(i64::from(delta)))
+        }
+        (FirConstant::Float(value), Ty::Float) => FirConstant::Float(value + f32::from(delta)),
+        (FirConstant::Double(value), Ty::Double) => FirConstant::Double(value + f64::from(delta)),
+        _ => return None,
+    })
+}
+
+/// Convert a value through an annotated numeric declaration. Unsigned sources retain their
+/// magnitude, integral results wrap at the target width, and floating inputs to unsigned
+/// integers truncate and saturate (NaN becomes zero).
+pub(crate) fn convert_intrinsic_numeric(
+    value: &FirConstant,
+    source: Ty,
+    target: Ty,
+) -> Option<FirConstant> {
+    let source = source.non_null().canonical_semantic();
+    let target = target.non_null().canonical_semantic();
+    let integer = match (value, source) {
+        (FirConstant::Float(value), Ty::Float) => floating_to_unsigned(f64::from(*value), target)?,
+        (FirConstant::Double(value), Ty::Double) => floating_to_unsigned(*value, target)?,
+        (FirConstant::Int(value), Ty::Byte | Ty::Short | Ty::Int)
+        | (FirConstant::Long(value), Ty::Long) => i128::from(*value),
+        _ => i128::from(unsigned_constant(value, source)?),
+    };
+    Some(match target {
+        Ty::Float => FirConstant::Float(integer as f64 as f32),
+        Ty::Double => FirConstant::Double(integer as f64),
+        _ => wrap_integral_constant(integer, target)?,
+    })
+}
+
+fn floating_to_unsigned(value: f64, target: Ty) -> Option<i128> {
+    match target {
+        Ty::UInt => Some(i128::from(value as u32)),
+        Ty::ULong => Some(i128::from(value as u64)),
+        _ => None,
+    }
+}
+
+/// Wrap a signed or unsigned integer to the declared type's checked FIR representation.
+pub(crate) fn wrap_integral_constant(value: i128, ty: Ty) -> Option<FirConstant> {
+    Some(match ty {
+        Ty::Byte => FirConstant::Int(i64::from(value as i8)),
+        Ty::Short => FirConstant::Int(i64::from(value as i16)),
+        Ty::Int => FirConstant::Int(i64::from(value as i32)),
+        Ty::Long => FirConstant::Long(value as i64),
+        Ty::UByte => FirConstant::UInt(i64::from(value as u8)),
+        Ty::UShort => FirConstant::UInt(i64::from(value as u16)),
+        Ty::UInt => FirConstant::UInt(i64::from(value as u32)),
+        Ty::ULong => FirConstant::ULong(value as u64 as i64),
+        _ => return None,
+    })
+}
+
 /// The magnitude of an unsigned constant of type `ty`, read at that type's width.
 pub fn unsigned_constant(value: &FirConstant, ty: Ty) -> Option<u64> {
     Some(match (value, ty.non_null().canonical_semantic()) {
