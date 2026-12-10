@@ -59,8 +59,14 @@ const INLINABLE_IR_PREFIX: &str = "default/ir_inlinable_functions/";
 /// Guard against a symlink cycle in an unpacked klib. A klib's own tree is three levels deep.
 const MAX_DIRECTORY_DEPTH: usize = 8;
 
+/// The entry of krusty's replacement for a Kotlin/Native platform library that lists, one per
+/// line as Kotlin/Native's `klib dump-metadata-signatures` renders them, the signatures only the
+/// replaced library declares. It words declines, so it is a semantic channel.
+pub const STOCK_ONLY_SIGNATURES_ENTRY: &str = "default/stock_only_signatures";
+
 fn semantic_entry(entry: &str) -> bool {
     entry == "default/manifest"
+        || entry == STOCK_ONLY_SIGNATURES_ENTRY
         || entry.starts_with("default/linkdata/")
         || entry.starts_with("default/ir/")
         || entry.starts_with("default/ir_inlinable_functions/")
