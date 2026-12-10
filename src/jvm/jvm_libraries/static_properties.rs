@@ -319,6 +319,8 @@ impl JvmLibraries {
                         self.java_nullness_scope(&ci),
                     )
                 };
+                // A Java field with a constant value is typed non-null, like kotlinc's FIR Java
+                // enhancement: the value is a literal, never `null`.
                 let constant = f
                     .const_value
                     .as_ref()
@@ -327,6 +329,12 @@ impl JvmLibraries {
                         value: Self::library_const(value),
                     })
                     .or_else(|| self.source_field_constant(cur, &f.name, &f.descriptor, ty));
+                let ty = if constant.is_some() {
+                    ty.non_null()
+                } else {
+                    ty
+                };
+                let constant = constant.map(|constant| LibraryConst { ty, ..constant });
                 let mut field = JvmStaticField {
                     external_identity: None,
                     owner: cur,
