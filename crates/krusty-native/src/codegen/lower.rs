@@ -848,6 +848,48 @@ impl<'a> FileLowering<'a> {
         Ok(id)
     }
 
+    /// The stub a call of the variadic C function `symbol` goes through when `vector_registers`
+    /// vector registers carry arguments: `mov al, N; jmp symbol`. System V x86-64 callees read the
+    /// count from `%al` to decide whether to save the vector registers their `va_arg` reads.
+    /// One stub exists per symbol, count and call-site signature, which its name encodes.
+    fn vector_count_stub(
+        &mut self,
+        symbol: &str,
+        target: FuncId,
+        vector_registers: usize,
+        carried: &[Ty],
+        signature: Signature,
+    ) -> Result<FuncId, Unsupported> {
+        let shape: String = carried
+            .iter()
+            .map(|ty| match self.carrier(*ty) {
+                carrier::Carrier::Scalar(clif, _) => clif.to_string(),
+                _ => "ref".to_owned(),
+            })
+            .collect::<Vec<_>>()
+            .join("_");
+        let name = format!("{symbol}$vector_count_{vector_registers}${shape}");
+        if let Some(cranelift_module::FuncOrDataId::Func(existing)) = self.module.get_name(&name) {
+            return Ok(existing);
+        }
+        let id = self
+            .module
+            .declare_function(&name, Linkage::Local, &signature)
+            .map_err(|error| format!("declaring the variadic stub `{name}` ({error})"))?;
+        // `mov al, imm8` then `jmp rel32` to `symbol`.
+        let code = [0xB0, vector_registers as u8, 0xE9, 0, 0, 0, 0];
+        let relocation = cranelift_module::ModuleReloc {
+            offset: 3,
+            kind: cranelift_codegen::binemit::Reloc::X86CallPLTRel4,
+            name: cranelift_module::ModuleRelocTarget::user(0, target.as_u32()),
+            addend: -4,
+        };
+        self.module
+            .define_function_bytes(id, 16, &code, &[relocation])
+            .map_err(|error| format!("defining the variadic stub `{name}` ({error})"))?;
+        Ok(id)
+    }
+
     /// A string literal's UTF-8 bytes as read-only data, shared between identical literals.
     /// The slot holding the interned object for one literal text; see [`BodyLowering::string_literal`].
     fn string_object_slot(&mut self, bytes: &[u8]) -> Result<DataId, Unsupported> {
