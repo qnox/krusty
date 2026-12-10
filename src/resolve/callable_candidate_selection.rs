@@ -22,16 +22,16 @@ fn shaped_declared_parameters(
         .collect()
 }
 
-/// The receiver distance that orders candidates of one tower rung. An extension is nearer when its
-/// receiver is nearer. Members of every supertype share one scope in Kotlin: overrides are already
-/// collapsed by the hierarchy, so a member inherited from a farther supertype competes on equal
-/// terms with a nearer one (`AbstractDecoder.f(s, previous)` does not hide `Decoder.f(s)`).
 /// An instance member of the receiver's scope. A classifier's static namespace is ranked by the
 /// class that declares it: a subclass's statics come before an inherited one's.
 fn is_instance_member(candidate: &crate::libraries::FunctionInfo) -> bool {
     candidate.kind == crate::libraries::FnKind::Member && !candidate.classifier_static
 }
 
+/// The receiver distance that orders candidates of one tower rung. An extension is nearer when its
+/// receiver is nearer. Members of every supertype share one scope in Kotlin: overrides are already
+/// collapsed by the hierarchy, so a member inherited from a farther supertype competes on equal
+/// terms with a nearer one (`AbstractDecoder.f(s, previous)` does not hide `Decoder.f(s)`).
 fn tower_receiver_rank(candidate: &SelectedCallable) -> u32 {
     if is_instance_member(candidate) {
         0
