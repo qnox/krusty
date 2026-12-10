@@ -1413,7 +1413,7 @@ fn prepare_bodyless_externals(
                     return false;
                 }
             }
-            emitted.callables
+            emitted.callables.clone()
         };
         let mut edges = edges;
         // The objects the body reads are materialized with the members dispatch reaches on them.

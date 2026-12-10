@@ -94,6 +94,13 @@ impl Emitter<'_> {
             true,
             code,
         );
+        let mut discard_after_frame = discard_after_frame;
+        if discard_after_frame.is_some() && self.active_safe_call_selector_contains(block) {
+            // The guard restores the caller's line after the copied selector discards its result.
+            if let Some(words) = discard_after_frame.take() {
+                discard_stack_words(words, code);
+            }
+        }
         let mut anchored = false;
         if !self.ir.callable_scopes.contains(&block) {
             self.close_external_inline_frame(block, code);
@@ -1114,7 +1121,10 @@ impl Emitter<'_> {
         stmts.iter().any(|&statement| {
             matches!(
                 self.ir.debug_local_provenance(statement),
-                Some(IrDebugLocalProvenance::FunctionFrameMarker)
+                Some(
+                    IrDebugLocalProvenance::FunctionFrameMarker
+                        | IrDebugLocalProvenance::AccessorFrameMarker { .. }
+                )
             )
         })
     }
@@ -1184,6 +1194,7 @@ impl Emitter<'_> {
             self.ir.debug_local_provenance(statement),
             Some(
                 IrDebugLocalProvenance::FunctionFrameMarker
+                    | IrDebugLocalProvenance::AccessorFrameMarker { .. }
                     | IrDebugLocalProvenance::DeadDefaultBranch
                     | IrDebugLocalProvenance::InlineValue {
                         role: IrInlineLocalRole::DefaultedValue,
@@ -1290,20 +1301,63 @@ impl Emitter<'_> {
                 self.ir.debug_local_provenance(statement),
                 Some(
                     IrDebugLocalProvenance::FunctionFrameMarker
+                        | IrDebugLocalProvenance::AccessorFrameMarker { .. }
                         | IrDebugLocalProvenance::LambdaFrameMarker { .. }
                 )
             )
+        });
+        // A body with no frame marker of its own (a function value invoked directly) still opens
+        // where the call's operand stores end.
+        let marker_index = marker_index.or_else(|| {
+            let bound = stmts
+                .iter()
+                .take_while(|&&statement| self.ir.call_operand_bindings.contains(&statement))
+                .count();
+            (bound > 0 && bound < stmts.len()).then_some(bound)
         })?;
-        let binds_operands = matches!(
-            self.ir.debug_local_provenance(stmts[marker_index]),
-            Some(IrDebugLocalProvenance::FunctionFrameMarker)
+        let marker = self.ir.debug_local_provenance(stmts[marker_index]);
+        let binds_operands = !matches!(
+            marker,
+            Some(IrDebugLocalProvenance::LambdaFrameMarker { .. })
         );
+        let receiver_anchor = marker_index.checked_sub(1).filter(|&index| {
+            let Some(IrDebugLocalProvenance::LambdaFrameMarker { implementation, .. }) = marker
+            else {
+                return false;
+            };
+            let receiver = stmts[index];
+            self.ir.debug_local_provenance(receiver)
+                == Some(IrDebugLocalProvenance::InlineLambdaReceiver { implementation })
+                && matches!(
+                    self.ir.expr(receiver),
+                    IrExpr::Variable { init: Some(init), .. }
+                        if matches!(self.ir.expr(*init), IrExpr::GetValue(_))
+                )
+        });
         Some(InlineBodyOpening {
             block,
             marker_index,
             binds_operands,
+            receiver_anchor,
             line,
         })
+    }
+
+    pub(super) fn chained_inline_receiver_result_line(&self, block: u32) -> Option<u32> {
+        let IrExpr::Block {
+            stmts,
+            value: Some(value),
+        } = self.ir.expr(block)
+        else {
+            return None;
+        };
+        let opening = self.external_inline_body_opening(block, stmts)?;
+        let line = opening.line?;
+        (self.ir.start_line(block) != Some(line)
+            && opening.receiver_anchor.is_some()
+            && self.spliced_lambda_result_read(stmts, *value)
+            && !self.ir.inline_result_adaptation_restores_caller(block))
+        .then_some(line)
     }
 
     /// The inline callable's parameters bound before an external expansion's first frame marker hold
@@ -1324,6 +1378,11 @@ impl Emitter<'_> {
         if index < opening.marker_index {
             if opening.binds_operands {
                 self.copied_operand_binding = Some(statement);
+            } else if opening.receiver_anchor == Some(index) && !code.is_dead() {
+                // In a direct lambda expansion, the receiver load starts the call's line.
+                if let Some(line) = opening.line {
+                    self.mark_expression_line(opening.block, line, code);
+                }
             }
             return;
         }
@@ -2431,7 +2490,10 @@ impl StackFrameMarker {
                 Some(IrDebugLocalProvenance::LambdaFrameMarker { .. })
             ) | (
                 Self::Function,
-                Some(IrDebugLocalProvenance::FunctionFrameMarker)
+                Some(
+                    IrDebugLocalProvenance::FunctionFrameMarker
+                        | IrDebugLocalProvenance::AccessorFrameMarker { .. }
+                )
             )
         )
     }
@@ -2446,6 +2508,7 @@ struct InlineBodyOpening {
     /// The expansion opens its own function frame, so the statements before it bind the inline
     /// callable's parameters.
     binds_operands: bool,
+    receiver_anchor: Option<usize>,
     line: Option<u32>,
 }
 

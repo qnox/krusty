@@ -257,7 +257,7 @@ fn semantic_tokens_use_inc_target_for_member_and_index_storage() {
         "counters[0]++\n",
         "}\n",
     );
-    let platform = krusty::jvm::jvm_libraries::JvmLibraries::new(std::rc::Rc::new(
+    let platform = krusty::jvm::jvm_libraries::JvmLibraries::new(std::sync::Arc::new(
         toolchain::stdlib_classpath(),
     ));
     let analysis = analyze_source_set(&[source], PlatformProvider::jvm(platform));
@@ -318,7 +318,7 @@ fn semantic_tokens_match_official_advanced_symbol_classification() {
         "return State.READY.ordinal + input.value\n",
         "}\n",
     );
-    let platform = krusty::jvm::jvm_libraries::JvmLibraries::new(std::rc::Rc::new(
+    let platform = krusty::jvm::jvm_libraries::JvmLibraries::new(std::sync::Arc::new(
         toolchain::stdlib_classpath(),
     ));
     let analysis = analyze_source_set(&[source], PlatformProvider::jvm(platform));

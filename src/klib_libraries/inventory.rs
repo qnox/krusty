@@ -3,20 +3,21 @@
 use crate::fx_hash::{HashMap, HashSet};
 
 mod dependency_identities;
+mod signed_packages;
+
+pub(super) use signed_packages::{sign_packages, DeclaredSignatures, SignedPackage};
 
 use dependency_identities::{DependencyIdentities, FunctionStore as PublishedFunction, Store};
 
-use super::classifier_signatures::{sign_package_classes, SignedClassifier};
-use super::declaration_signatures::{
-    sign_package_function, sign_package_property, KlibLibraryError, SignedFunction, SignedProperty,
-};
+use super::classifier_signatures::SignedClassifier;
+use super::declaration_signatures::{KlibLibraryError, SignedFunction, SignedProperty};
 use super::parameter_defaults::{DefaultSelection, ParameterDefaults};
 use super::target_intrinsics::{KlibIntrinsicFacts, TargetIntrinsicPlatform};
-use crate::libraries::{declared_type_alias, AliasExpansion};
+use crate::libraries::AliasExpansion;
 use crate::metadata::id_signature::KlibPublicIdSignature;
 use crate::metadata::klib_ir::KlibIrSignature;
 use crate::metadata::semantic::KotlinPackage;
-use crate::types::{existing_type_name_child, type_name, type_name_child, TypeName, Visibility};
+use crate::types::{existing_type_name_child, type_name, type_name_child, TypeName};
 
 /// A companion extension (`companion fun C.name()`, `companion val C.name`), joined with the
 /// package that declares it. It is named through the classifier `C` itself, not through a value of
@@ -109,7 +110,7 @@ pub(super) struct PackageInventory {
     /// `WasmPlatformAnalyzerServices` does.
     default_import_packages: &'static [&'static str],
     /// The exact-identity index of the finished inventory, built on the first dependency lookup.
-    dependency_identities: std::cell::OnceCell<DependencyIdentities>,
+    dependency_identities: std::sync::OnceLock<DependencyIdentities>,
 }
 
 /// Exact prepared-inline declarations selected by metadata, grouped by declaring module.
@@ -185,6 +186,15 @@ impl PackageInventory {
     pub(super) fn from_target_package_inputs(
         packages: Vec<ArchivePackageInput>,
     ) -> Result<Self, KlibLibraryError> {
+        let signed = sign_packages(packages, &mut DeclaredSignatures::default())?;
+        Ok(Self::from_signed_packages(&signed))
+    }
+
+    /// Merge signed package fragments, in input order, into one inventory. Nothing is signed here,
+    /// so an archive's fragments signed once serve every input set that includes the archive.
+    pub(super) fn from_signed_packages<'a>(
+        packages: impl IntoIterator<Item = &'a SignedPackage>,
+    ) -> Self {
         let mut inventory = Self {
             functions: HashMap::default(),
             properties: HashMap::default(),
@@ -196,167 +206,50 @@ impl PackageInventory {
             intrinsics: KlibIntrinsicFacts::default(),
             private_externals: Vec::new(),
             default_import_packages: &[],
-            dependency_identities: std::cell::OnceCell::new(),
+            dependency_identities: std::sync::OnceLock::new(),
         };
         // A type alias's qualified identity omits its declaring archive. When an ordinary
         // dependency and an exact friend both publish the same identity, keep the friend-owned
         // declaration just as classifier selection below does. Otherwise dependency ordering
         // could make an inaccessible alias shadow the declaration this compilation may use.
         let mut type_alias_friends = HashMap::default();
-        // A public IdSignature is unique inside one KLIB, not across the dependency graph. Split
-        // package fragments from the same module must not become duplicate candidates, while two
-        // modules' equal internal signatures remain distinct so exact friendship can select one.
-        let mut declared_signatures = HashSet::default();
         let mut published_functions = PublishedFunctions::default();
-        for ArchivePackageInput {
-            segments,
-            package,
-            compiler_builtin_owner,
-            internal_friend,
-            module,
-            intrinsic_platform,
-            native_interop_library,
-        } in packages
-        {
-            let identity = inventory.declare_package(&segments);
-            if intrinsic_platform == Some(TargetIntrinsicPlatform::Wasm) {
+        for package in packages {
+            let identity = inventory.declare_package(&package.segments);
+            let internal_friend = package.internal_friend;
+            if package.intrinsic_platform == Some(TargetIntrinsicPlatform::Wasm) {
                 inventory.default_import_packages = WASM_DEFAULT_IMPORT_PACKAGES;
             }
-            for alias in package
-                .type_aliases
-                .into_iter()
-                .filter(|alias| alias.visibility != Visibility::Private)
-            {
-                let expansion = declared_type_alias(identity, &alias, &Default::default())
-                    .map_err(|error| {
-                        super::declaration_signatures::unsignable(&segments, &alias.name, error)
-                    })?;
+            for expansion in &package.type_aliases {
                 let selected = type_alias_friends
                     .get(&expansion.identity)
                     .is_none_or(|selected_friend| !selected_friend && internal_friend);
                 if selected {
                     type_alias_friends.insert(expansion.identity, internal_friend);
-                    inventory.type_aliases.insert(expansion.identity, expansion);
+                    inventory
+                        .type_aliases
+                        .insert(expansion.identity, expansion.clone());
                 }
             }
-            // A private top-level function is visible only inside its own file. Its library
-            // serializes it under a file-local identity, unless it is external.
-            let (private, functions): (Vec<_>, Vec<_>) = package
-                .functions
-                .into_iter()
-                .partition(|function| function.visibility == Visibility::Private);
-            for function in private.into_iter().filter(|function| {
-                function.is_external
-                    || (intrinsic_platform == Some(TargetIntrinsicPlatform::Wasm)
-                        && super::target_intrinsics::is_wasm_operation(function))
-            }) {
-                let mut signed = sign_package_function(
-                    &segments,
-                    function,
-                    internal_friend,
-                    module.as_deref(),
-                    native_interop_library,
-                )?;
-                signed.compiler_builtin_owner = compiler_builtin_owner;
-                signed.direct_c_function = super::direct_c_calls::authenticate(
-                    &segments,
-                    native_interop_library,
-                    crate::libraries::CallablePlacement::Package(identity),
-                    &signed.declaration,
-                )?;
-                signed.target_intrinsic = super::target_intrinsics::authenticate(
-                    intrinsic_platform,
-                    crate::libraries::CallablePlacement::Package(identity),
-                    &signed.declaration,
-                );
-                signed.direct_c_function = super::direct_c_calls::runtime_entry_unless_realized(
-                    intrinsic_platform,
-                    &signed.declaration,
-                    signed.direct_c_function.take(),
-                    signed.target_intrinsic.is_some(),
-                );
-                if !signed.declaration.is_external {
-                    // A private function with a body is published only as the compiler operation
-                    // its stdlib spells it as; body linking reaches it by its file-local identity.
-                    if signed.target_intrinsic.is_none() {
-                        continue;
-                    }
-                } else {
-                    inventory.intrinsics.insert(&signed);
+            for signed in &package.private_externals {
+                if signed.declaration.is_external {
+                    inventory.intrinsics.insert(signed);
                 }
-                inventory.private_externals.push((identity, signed));
+                inventory.private_externals.push((identity, signed.clone()));
             }
-            let signed = functions
-                .into_iter()
-                .map(|function| {
-                    sign_package_function(
-                        &segments,
-                        function,
-                        internal_friend,
-                        module.as_deref(),
-                        native_interop_library,
-                    )
-                    .and_then(|mut signed| {
-                        signed.compiler_builtin_owner = compiler_builtin_owner;
-                        signed.direct_c_function = super::direct_c_calls::authenticate(
-                            &segments,
-                            native_interop_library,
-                            crate::libraries::CallablePlacement::Package(identity),
-                            &signed.declaration,
-                        )?;
-                        signed.target_intrinsic = super::target_intrinsics::authenticate(
-                            intrinsic_platform,
-                            crate::libraries::CallablePlacement::Package(identity),
-                            &signed.declaration,
-                        );
-                        signed.direct_c_function =
-                            super::direct_c_calls::runtime_entry_unless_realized(
-                                intrinsic_platform,
-                                &signed.declaration,
-                                signed.direct_c_function.take(),
-                                signed.target_intrinsic.is_some(),
-                            );
-                        Ok(signed)
-                    })
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            for function in signed {
-                inventory.intrinsics.insert(&function);
-                if !declared_signatures.insert((module.clone(), function.signature.clone())) {
-                    if function.compiler_builtin_owner {
-                        inventory.insert_selected_function(
-                            &mut published_functions,
-                            identity,
-                            function,
-                        );
-                    }
+            for entry in &package.functions {
+                let function = &entry.function;
+                inventory.intrinsics.insert(function);
+                if entry.duplicate && !function.compiler_builtin_owner {
                     continue;
                 }
-                inventory.insert_selected_function(&mut published_functions, identity, function);
+                inventory.insert_selected_function(
+                    &mut published_functions,
+                    identity,
+                    function.clone(),
+                );
             }
-            let signed = package
-                .properties
-                .into_iter()
-                // As for functions, a private top-level property has a file-local identity.
-                .filter(|property| property.visibility != Visibility::Private)
-                .map(|property| {
-                    sign_package_property(
-                        &segments,
-                        property,
-                        internal_friend,
-                        module.as_deref(),
-                        native_interop_library,
-                    )
-                    .map(|mut signed| {
-                        signed.compiler_builtin_owner = compiler_builtin_owner;
-                        signed
-                    })
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            for property in signed {
-                if !declared_signatures.insert((module.clone(), property.signature.clone())) {
-                    continue;
-                }
+            for property in &package.properties {
                 if property.declaration.is_static {
                     // A static top-level declaration is a companion extension; one without a
                     // classifier receiver names nothing it could be called through.
@@ -367,7 +260,7 @@ impl PackageInventory {
                             .or_default()
                             .push(CompanionExtension {
                                 package: identity,
-                                signed: property,
+                                signed: property.clone(),
                             });
                     }
                     continue;
@@ -376,68 +269,11 @@ impl PackageInventory {
                     .properties
                     .entry(identity)
                     .or_default()
-                    .push(property);
+                    .push(property.clone());
             }
-            for (classifier, mut signed) in sign_package_classes(
-                &segments,
-                package.classes,
-                &mut declared_signatures,
-                internal_friend,
-                compiler_builtin_owner,
-                module.as_deref(),
-                native_interop_library,
-            )? {
-                let member = crate::libraries::CallablePlacement::Member {
-                    owner: classifier,
-                    owner_is_interface: signed.shape.is_interface(),
-                };
-                for function in &mut signed.functions {
-                    function.direct_c_function = super::direct_c_calls::authenticate(
-                        &segments,
-                        native_interop_library,
-                        member,
-                        &function.declaration,
-                    )?;
-                    function.target_intrinsic = super::target_intrinsics::authenticate(
-                        intrinsic_platform,
-                        member,
-                        &function.declaration,
-                    );
-                    function.direct_c_function =
-                        super::direct_c_calls::runtime_entry_unless_realized(
-                            intrinsic_platform,
-                            &function.declaration,
-                            function.direct_c_function.take(),
-                            function.target_intrinsic.is_some(),
-                        );
-                    inventory.intrinsics.insert(function);
-                }
-                for function in &mut signed.associated_functions {
-                    let associated = crate::libraries::CallablePlacement::Associated {
-                        classifier,
-                        declaration_owner: crate::types::SemanticCallableOwner::Classifier(
-                            classifier,
-                        ),
-                        access_owner: Some(classifier),
-                    };
-                    function.direct_c_function = super::direct_c_calls::authenticate(
-                        &segments,
-                        native_interop_library,
-                        associated,
-                        &function.declaration,
-                    )?;
-                    function.target_intrinsic = super::target_intrinsics::authenticate(
-                        intrinsic_platform,
-                        associated,
-                        &function.declaration,
-                    );
-                    function.direct_c_function =
-                        super::direct_c_calls::runtime_entry_unless_realized(
-                            intrinsic_platform,
-                            &function.declaration,
-                            function.direct_c_function.take(),
-                            function.target_intrinsic.is_some(),
-                        );
+            for (classifier, signed) in &package.classes {
+                let classifier = *classifier;
+                for function in signed.functions.iter().chain(&signed.associated_functions) {
                     inventory.intrinsics.insert(function);
                 }
                 let selected = inventory
@@ -445,7 +281,8 @@ impl PackageInventory {
                     .get(&classifier)
                     .is_none_or(|current| !current.internal_friend && signed.internal_friend);
                 if selected {
-                    if let Some(previous) = inventory.classifiers.insert(classifier, signed) {
+                    if let Some(previous) = inventory.classifiers.insert(classifier, signed.clone())
+                    {
                         // Nested aliases are one facet of their owning classifier. Replacing an
                         // inaccessible same-FQN classifier must replace, not merge, those facets.
                         for alias in previous.type_aliases {
@@ -458,7 +295,7 @@ impl PackageInventory {
                 }
             }
         }
-        Ok(inventory)
+        inventory
     }
 
     pub(super) fn default_import_packages(&self) -> &'static [&'static str] {
@@ -676,6 +513,22 @@ impl PackageInventory {
             .into_iter()
             .flatten()
             .filter(move |function| function.declaration.name == name)
+    }
+
+    /// The top-level functions of `module` that call a C function directly. An interop library
+    /// declares them in its metadata alone: it serializes no IR for them, as it has no body to
+    /// give them.
+    pub(super) fn direct_c_function_signatures<'a>(
+        &'a self,
+        module: &'a str,
+    ) -> impl Iterator<Item = &'a KlibPublicIdSignature> {
+        self.functions
+            .values()
+            .flatten()
+            .filter(move |function| {
+                function.direct_c_function.is_some() && function.module.as_deref() == Some(module)
+            })
+            .map(|function| &function.signature)
     }
 
     /// The published function with this exact module-qualified serialized identity and its

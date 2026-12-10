@@ -54,6 +54,11 @@ pub struct FunctionFacts {
     /// The declared `contract { … }` of a member function, a Kotlin declaration fact the class's
     /// metadata records. A package function carries its own on [`IrPackageFunction`](super::IrPackageFunction).
     pub contract: Option<ResolvedContract>,
+    /// The parameter positions of a specialized copy whose declared type was a type variable that
+    /// the copy's type arguments now replace (`value: T` with `T := Int`). The replaced type stays
+    /// the Kotlin one; a target whose signature spells a type variable's instantiation by its
+    /// reference form reads this to know the position was generic.
+    pub type_variable_parameters: Option<Vec<usize>>,
 }
 
 impl FunctionFacts {
@@ -75,7 +80,8 @@ impl FunctionFacts {
             source_order,
             signature_span,
             continuation_ordinal,
-            contract
+            contract,
+            type_variable_parameters
         );
         self.debug_locals |= source.debug_locals;
     }
