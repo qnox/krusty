@@ -29,6 +29,8 @@ use krusty::klib_libraries::{KlibLibraries, KlibLibraryInput, KlibStdlibSemantic
 
 const FIELDS: &str = include_str!("box_regressions/multimodule/atomicfuDependencyFields.kt");
 const LOOP: &str = include_str!("box_regressions/multimodule/atomicfuDependencyLoop.kt");
+const NESTED: &str = include_str!("box_regressions/multimodule/atomicfuDependencyNestedLambdas.kt");
+const OUTER: &str = include_str!("box_regressions/multimodule/atomicfuDependencyOuterAtomic.kt");
 const NOT_NULL: &str = include_str!("box_regressions/multimodule/atomicfuDependencyNotNull.kt");
 
 /// The program's library and consumer sources, by file stem.
@@ -80,6 +82,28 @@ fn a_dependency_body_ending_in_an_inlined_loop_runs() {
 #[test]
 fn a_dependency_body_ending_in_a_call_of_loop_runs() {
     atomicfu_consumer_runs(LOOP, &["-Xklib-ir-inliner=disabled"]);
+}
+
+/// A lambda nested in the loop's lambda designates the same field its enclosing lambda does.
+#[test]
+fn a_dependency_lambda_nested_in_a_loop_lambda_updates_its_atomic() {
+    atomicfu_consumer_runs(NESTED, &[]);
+}
+
+#[test]
+fn a_dependency_lambda_nested_in_a_loop_lambda_call_updates_its_atomic() {
+    atomicfu_consumer_runs(NESTED, &["-Xklib-ir-inliner=disabled"]);
+}
+
+/// An inner class designates a field of the class holding its instance.
+#[test]
+fn a_dependency_inner_class_updates_its_outer_instances_atomic() {
+    atomicfu_consumer_runs(OUTER, &[]);
+}
+
+#[test]
+fn a_dependency_inner_class_call_updates_its_outer_instances_atomic() {
+    atomicfu_consumer_runs(OUTER, &["-Xklib-ir-inliner=disabled"]);
 }
 
 /// `CHECK_NOT_NULL<T0>(arg0: T0?): T0` keeps the atomic's declared type as its type argument
