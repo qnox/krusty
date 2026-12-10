@@ -116,6 +116,37 @@ fn crossinline_literal_bodies(ir: &IrFile, call: ExprId) -> Vec<ExprId> {
         .collect()
 }
 
+/// The implementations of the lambdas written inside a `crossinline` literal's body, at any depth.
+/// The callee moves such a body into an object it regenerates, so kotlinc writes each lambda in it
+/// as a class of its own (`Owner$function$1$1`) and never as an `invokedynamic`: the regenerated
+/// object reaches the class, which it could not reach as a private method of the caller.
+pub(crate) fn lambdas_in_crossinline_literals(
+    ir: &IrFile,
+) -> krusty::fx_hash::HashSet<krusty::ir::FunId> {
+    let mut found = krusty::fx_hash::HashSet::default();
+    let mut seen = krusty::fx_hash::HashSet::default();
+    let mut pending = (0..ir.exprs.len())
+        .flat_map(|call| crossinline_literal_bodies(ir, call as ExprId))
+        .collect::<Vec<_>>();
+    while let Some(expression) = pending.pop() {
+        if !seen.insert(expression) {
+            continue;
+        }
+        if let krusty::ir::IrExpr::Lambda {
+            impl_fn,
+            inline_body,
+            ..
+        } = ir.expr(expression)
+        {
+            found.insert(*impl_fn);
+            pending.extend(inline_body.iter().copied());
+            pending.extend(ir.functions[*impl_fn as usize].body);
+        }
+        krusty::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
+    }
+    found
+}
+
 /// The body a literal argument inlines: a lambda's inline body, or a callable reference's template.
 fn literal_body(ir: &IrFile, argument: ExprId) -> Option<ExprId> {
     match ir.expr(argument) {
