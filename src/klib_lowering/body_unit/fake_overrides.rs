@@ -62,8 +62,17 @@ pub(super) fn inherited_member(
 
 /// What the emitted body of `identity` reaches: its serialized edges, with a call of a fake
 /// override of a local class resolved to the inherited getter lowering links. A fake override no
-/// unit can resolve keeps its serialized edge, and lowering reports it.
+/// unit can resolve keeps its serialized edge, and lowering reports it. The libraries keep the
+/// answer, so each body's tree is traversed once for all the compilations that share them.
 pub(crate) fn emitted_body(
+    bodies: &KlibDeclarationBodies,
+    identity: &KlibDependencyCallable,
+) -> std::sync::Arc<crate::klib_libraries::EmittedBody> {
+    bodies.lowered_body(identity, || derive_emitted_body(bodies, identity))
+}
+
+/// [`emitted_body`] from the body's tree, whatever the libraries already keep for it.
+pub(crate) fn derive_emitted_body(
     bodies: &KlibDeclarationBodies,
     identity: &KlibDependencyCallable,
 ) -> crate::klib_libraries::EmittedBody {

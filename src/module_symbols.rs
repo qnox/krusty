@@ -13,7 +13,6 @@ mod extension_candidates;
 use std::borrow::Cow;
 
 use crate::frontend::{FrontendClassSig, FrontendDeclaredPropertySig, FrontendSymbols, Signature};
-use crate::fx_hash::HashMap;
 use crate::libraries::{
     CallSig, FnFlags, FnKind, FunctionInfo, FunctionSet, GenericReturnPolicy, GenericSig,
     InlineKind, LibraryCallable, LibraryMember, LibraryType, Origin, ParamList, PropKind,
@@ -495,7 +494,7 @@ impl<'a> ModuleSymbols<'a> {
             constructors,
             hidden_member_properties: Default::default(),
             hidden_deprecated_callables: Default::default(),
-            declared_callables: HashMap::default(),
+            declared_callables: Default::default(),
             declared_callable_order: Vec::new(),
             members,
             methods_as_declarations: true,

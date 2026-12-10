@@ -1212,6 +1212,107 @@ fn production_stream_preserves_cross_file_calls_by_stable_module_identity() {
     assert_eq!(outputs, [("module-calls.out".to_string(), b"1".to_vec())]);
 }
 
+/// Lowers each file against a state of its own and records what that state held on arrival.
+struct IndependentFilesBackend;
+
+impl Backend for IndependentFilesBackend {
+    type State = Vec<String>;
+
+    fn compilation_target(&self) -> crate::compilation_target::CompilationTarget {
+        CompilationTarget::Jvm
+    }
+
+    fn lower_ir_file(
+        &self,
+        file: crate::backend::CheckedIrFile<'_>,
+        state: &mut Self::State,
+        _diags: &mut DiagSink,
+    ) -> Vec<Artifact> {
+        let stem = &file.stems[file.source.raw() as usize];
+        let seen = state.join(",");
+        state.push(stem.clone());
+        vec![(format!("{stem}.seen"), seen.into_bytes())]
+    }
+
+    fn file_state(&self, _module: &Self::State) -> Option<Self::State> {
+        Some(Vec::new())
+    }
+
+    fn join_file_state(&self, module: &mut Self::State, file: Self::State) {
+        module.extend(file);
+    }
+
+    fn finalize(&self, state: Self::State, _module_name: &str) -> Vec<Artifact> {
+        vec![("module.out".to_string(), state.join(",").into_bytes())]
+    }
+}
+
+#[test]
+fn an_independent_file_lowers_against_its_own_state_joined_in_source_order() {
+    let inputs = [
+        SourceInput::kotlin("fun answer(): Int = helper()").with_file_stem("Caller"),
+        SourceInput::kotlin("fun helper(): Int = 42").with_file_stem("Helper"),
+    ];
+    let stems = ["Caller".to_string(), "Helper".to_string()];
+    let mut diagnostics = DiagSink::new();
+    let analysis = analyze_source_set_in(
+        &inputs,
+        crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
+        &Session::default(),
+        &mut diagnostics,
+    );
+
+    let outputs = emit_analyzed(analysis, &stems, &IndependentFilesBackend, &mut diagnostics);
+
+    assert!(!diagnostics.has_errors(), "{:?}", diagnostics.diags);
+    assert_eq!(
+        outputs,
+        [
+            ("Caller.seen".to_string(), Vec::new()),
+            ("Helper.seen".to_string(), Vec::new()),
+            ("module.out".to_string(), b"Caller,Helper".to_vec()),
+        ]
+    );
+}
+
+#[test]
+fn checked_defaults_divide_among_the_sources_that_declare_them() {
+    let inputs = [
+        SourceInput::kotlin("fun first(a: Int = 1, b: Int = 2): Int = a + b")
+            .with_file_stem("First"),
+        SourceInput::kotlin("fun plain(): Int = first()").with_file_stem("Plain"),
+        SourceInput::kotlin("fun third(c: Int = 3): Int = c").with_file_stem("Third"),
+    ];
+    let mut diagnostics = DiagSink::new();
+    let analysis = analyze_source_set_in(
+        &inputs,
+        crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
+        &Session::default(),
+        &mut diagnostics,
+    );
+    assert!(!diagnostics.has_errors(), "{:?}", diagnostics.diags);
+    let (index, _, defaults, _) = analysis.streamed.unwrap().module.into_parts();
+    let total = defaults.len();
+
+    let parts = defaults.split_by_source(&index, inputs.len());
+
+    let sizes = parts
+        .iter()
+        .map(crate::fir::DefaultArgumentStore::len)
+        .collect::<Vec<_>>();
+    assert_eq!(sizes.iter().sum::<usize>(), total);
+    assert!(sizes[0] > 0 && sizes[2] > 0, "{sizes:?}");
+    assert_eq!(sizes[1], 0);
+    for (source, part) in parts.iter().enumerate() {
+        let source = crate::fir::SourceFileId::from_raw(source as u32);
+        assert_eq!(
+            part.retained_bodies_for_source(&index, source).count(),
+            part.len(),
+            "a part holds only the defaults of its own source"
+        );
+    }
+}
+
 #[test]
 fn pass_one_publishes_cross_file_primary_constructor_identity() {
     let inputs = [

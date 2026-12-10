@@ -1084,6 +1084,27 @@ fn native_official_dependency_override_call_takes_the_inherited_default() {
     );
 }
 
+/// A library body calls an array factory with no elements: the omitted vararg is an empty pack.
+#[test]
+fn native_official_dependency_array_factory_with_no_elements_is_empty() {
+    run_native_against_official_producer(
+        include_str!(
+            "box_regressions/multimodule/DependencyBodyCallsArrayFactoryWithNoElements.kt"
+        ),
+        "DependencyBodyCallsArrayFactoryWithNoElements",
+    );
+}
+
+/// A library body smart casts a value of one interface to another, unrelated interface: the cast
+/// narrows, since any class can implement both.
+#[test]
+fn native_official_dependency_smart_casts_to_an_unrelated_interface() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyBodySmartCastsToUnrelatedInterface.kt"),
+        "DependencyBodySmartCastsToUnrelatedInterface",
+    );
+}
+
 /// Run the shared two-module program's consumer against the library the pinned kotlinc-native
 /// produces, after kotlinc has established the program's result.
 fn run_native_against_official_producer(source: &str, stem: &str) {
@@ -1216,6 +1237,14 @@ fn compile_native_against_official_producer(source: &str, stem: &str) {
     );
     assert_eq!(outcome, Outcome::Pass);
     std::fs::remove_dir_all(work).expect("remove the producer directory");
+}
+
+#[test]
+fn native_virtual_getter_reads_a_captured_inline_parameter_from_an_official_klib() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/objectCapturesInlineParameter.kt"),
+        "objectCapturesInlineParameter",
+    );
 }
 
 // PLATFORM-SPECIFIC: Kotlin/Native's order of class initialization (`class_initialization_order`).
@@ -1905,6 +1934,14 @@ fn native_links_a_library_s_interfaces_abstract_classes_and_objects_from_its_kli
     assert_eq!(
         lane.compile_klib_modules_and_run(&std::env::temp_dir(), stem, &units, source),
         Outcome::Pass
+    );
+}
+
+#[test]
+fn native_links_a_library_s_generic_library_calls_from_its_klib() {
+    expect_native_klib_route(
+        include_str!("box_regressions/multimodule/libraryExternalGenericCalls.kt"),
+        "nativeLibraryExternalGenericCalls",
     );
 }
 
