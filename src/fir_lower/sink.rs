@@ -39,6 +39,7 @@ pub enum FirFileLoweringFailure {
     MissingProperty(DeclarationId),
     MissingSourceOrder(DeclarationId),
     MissingPackageFunctionSignatureSpan(DeclarationId),
+    MissingPackageFunctionParameterSpans(DeclarationId),
     MissingContinuationOrdinal(DeclarationId),
     MissingClassSourceQualifiedName(DeclarationId),
     MissingSourcePackage(crate::fir::SourceFileId),

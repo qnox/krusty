@@ -263,3 +263,25 @@ pub(super) fn nested_classifier_owners(
     }
     owners
 }
+
+/// [`LexicalOwners`] of one parsed file, in the identity space `identities` binds it to.
+pub(super) fn companion_block_lexical_owners(
+    file: &File,
+    identities: &ParserDeclarationIdentities,
+) -> LexicalOwners {
+    let mut owners = LexicalOwners::default();
+    for &declaration in &file.decls {
+        let Decl::Class(class) = file.decl(declaration) else {
+            continue;
+        };
+        let Some(&classifier) = identities.get(&declaration) else {
+            continue;
+        };
+        for member in &class.companion_block_members {
+            if let Some(&member) = identities.get(&member.declaration) {
+                owners.insert(member, classifier);
+            }
+        }
+    }
+    owners
+}

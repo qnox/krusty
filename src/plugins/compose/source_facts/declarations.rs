@@ -47,9 +47,13 @@ impl Declaration {
             signature_span: declaration.signature_span,
             source_order: declaration.source_order,
             context_count: declaration.context_count,
-            vararg: declaration
-                .vararg_index
-                .and_then(|index| Some((index, *declaration.parameter_spans.get(index)?))),
+            vararg: declaration.vararg_index.map(|index| {
+                let span = declaration
+                    .parameter_spans
+                    .get(index)
+                    .expect("a vararg parameter retains its source range");
+                (index, *span)
+            }),
             inline: declaration.inline,
             suspend: declaration.suspend,
             generic: !declaration.type_params.is_empty(),
