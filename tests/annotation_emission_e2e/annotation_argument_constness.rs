@@ -723,3 +723,42 @@ annotation class Ordinary(val name: String)
         );
     }
 }
+
+/// A source function that merely shares the signature of the stdlib `Char(Int)` factory is not
+/// the intrinsic one: its call is not a constant.
+#[test]
+fn a_source_declared_character_factory_is_not_a_constant() {
+    let src = "package kotlin
+
+fun Char(code: Int): Char = 'a'
+
+const val FROM_SOURCE = Char(65)
+";
+    common::assert_errors_match_kotlinc(
+        &[("main.kt", src)],
+        &["-Xallow-kotlin-package".to_string()],
+    );
+}
+
+/// `@Suppress` silences the diagnostic of a non-constant annotation default on its own
+/// declaration only; a sibling declaration is still reported, as kotlinc reports it.
+#[test]
+fn suppressing_an_annotation_default_diagnostic_is_scoped_to_its_declaration() {
+    let source = r#"val runtime = 1
+
+@Suppress("ANNOTATION_PARAMETER_DEFAULT_VALUE_MUST_BE_CONSTANT")
+annotation class Suppressed(val value: Int = runtime)
+
+annotation class Reported(val value: Int = runtime)
+"#;
+    let sources = [("Defaults.kt", source)];
+    let result = common::compiler_diagnostics_with_shared_args(
+        &sources,
+        &[common::stdlib_jar()],
+        &["-Xrender-internal-diagnostic-names".to_owned()],
+    );
+    let krusty_output = format!("{}{}", result.krusty_stderr, result.krusty_stdout);
+    let reference = common::compiler_errors(&result.reference_stderr);
+    assert_eq!(reference.len(), 1, "{}", result.reference_stderr);
+    assert_eq!(common::compiler_errors(&krusty_output), reference);
+}

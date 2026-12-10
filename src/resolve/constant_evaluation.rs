@@ -155,9 +155,6 @@ impl super::Checker<'_> {
             .and_then(|declaration| self.source_property_flags(declaration));
         if !ty.can_be_used_for_const_val()
             || (!precise && failure.kind == ConstantFailureKind::StringIndexOutOfBounds)
-            || (failure.kind == ConstantFailureKind::PropertyRead
-                && property_flags
-                    .is_some_and(|flags| flags.has(crate::fir::DeclarationFlags::CONST)))
         {
             return;
         }
@@ -747,7 +744,9 @@ impl<'a> Evaluator<'a> {
 }
 
 /// The source declaration, if available, behind a selected ordinary property access.
-/// Intrinsic properties are evaluated by their selected accessor instead.
+/// Intrinsic properties are evaluated by their selected accessor instead. Java field metadata can
+/// mark a read without a compile-time value. A usable value was already recorded by the checker
+/// and consumed before classifying a read as ordinary.
 pub(super) fn ordinary_property_declaration(
     lowering: &ExprLowering,
 ) -> Option<Option<crate::fir::DeclarationId>> {
@@ -755,23 +754,13 @@ pub(super) fn ordinary_property_declaration(
         ExprLowering::TopLevelPropertyGet(access)
         | ExprLowering::ExtensionPropertyGet { access } => {
             let property = &access.property;
-            (!property.is_const
-                && !property.metadata_constant_read
-                && !is_intrinsic_const(&property.getter.annotations))
-            .then_some(property.stable_declaration)
+            (!is_intrinsic_const(&property.getter.annotations))
+                .then_some(property.stable_declaration)
         }
         ExprLowering::MemberPropertyRead {
             accessor: Some(accessor),
             ..
         } if is_intrinsic_const(&accessor.annotations) => None,
-        ExprLowering::MemberPropertyRead {
-            metadata_constant_read: true,
-            ..
-        }
-        | ExprLowering::AssociatedPropertyRead {
-            metadata_constant_read: true,
-            ..
-        } => None,
         ExprLowering::MemberPropertyRead {
             stable_declaration, ..
         }
@@ -787,22 +776,11 @@ pub(super) fn ordinary_property_declaration(
 }
 
 fn is_character_factory(call: &super::ResolvedTopLevelCall) -> bool {
-    let callable = &call.callable;
-    callable.declaration_owner
-        == Some(SemanticCallableOwner::Package(
-            crate::types::wk::kotlin_package(),
-        ))
-        && callable.name == "Char"
-        && callable.params == [Ty::Int]
-        && callable.ret == Ty::Char
-        && callable.context_count == 0
-        && callable.source_receiver.is_none()
-        && callable.vararg_index.is_none()
-        && !callable.suspend
-        && callable
-            .generic_sig
-            .as_ref()
-            .is_none_or(|sig| sig.formals.is_empty())
+    call.source_decl.is_none()
+        && call.source_file.is_none()
+        && crate::libraries::intrinsic_const_character::is_selected_character_factory(
+            &call.callable,
+        )
 }
 
 /// The selected getter must be annotated and match the builtin's exact declaration signature.
