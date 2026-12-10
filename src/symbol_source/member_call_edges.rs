@@ -54,7 +54,6 @@ mod tests {
     use super::*;
     use crate::libraries::KlibDeclarationSignature;
     use crate::metadata::id_signature::KlibPublicIdSignature;
-    use crate::types::SemanticCallRole;
 
     fn member(name: &str) -> KlibDependencyCallable {
         KlibDependencyCallable {
@@ -66,31 +65,35 @@ mod tests {
         }
     }
 
-    fn edge(semantic_role: Option<SemanticCallRole>) -> CheckedMemberCallEdge {
-        CheckedMemberCallEdge {
-            semantic_role,
-            overridden: Box::default(),
-        }
-    }
-
     const API: LanguageVersion = LanguageVersion::new(2, 4);
 
     #[test]
     fn an_edge_is_checked_once_for_a_member_at_one_api_level() {
         let edges = MemberCallEdges::default();
-        let role = Some(SemanticCallRole::KotlinAnyEquals);
         let mut checks = 0;
         let mut check = |edges: &MemberCallEdges, api, name: &str| {
             edges.get_or_check(api, &member(name), || {
                 checks += 1;
-                Ok::<_, ()>(edge(role))
+                Ok::<_, ()>(CheckedMemberCallEdge::default())
             })
         };
-        assert_eq!(check(&edges, API, "f"), Ok(edge(role)));
-        assert_eq!(check(&edges, API, "f"), Ok(edge(role)));
-        assert_eq!(check(&edges, API, "g"), Ok(edge(role)));
+        assert_eq!(
+            check(&edges, API, "f"),
+            Ok(CheckedMemberCallEdge::default())
+        );
+        assert_eq!(
+            check(&edges, API, "f"),
+            Ok(CheckedMemberCallEdge::default())
+        );
+        assert_eq!(
+            check(&edges, API, "g"),
+            Ok(CheckedMemberCallEdge::default())
+        );
         let older = LanguageVersion::new(2, 3);
-        assert_eq!(check(&edges, older, "f"), Ok(edge(role)));
+        assert_eq!(
+            check(&edges, older, "f"),
+            Ok(CheckedMemberCallEdge::default())
+        );
         assert_eq!(checks, 3);
     }
 
@@ -99,8 +102,10 @@ mod tests {
         let edges = MemberCallEdges::default();
         assert_eq!(edges.get_or_check(API, &member("f"), || Err(1)), Err(1));
         assert_eq!(
-            edges.get_or_check(API, &member("f"), || Ok::<_, i32>(edge(None))),
-            Ok(edge(None))
+            edges.get_or_check(API, &member("f"), || Ok::<_, i32>(
+                CheckedMemberCallEdge::default()
+            )),
+            Ok(CheckedMemberCallEdge::default())
         );
     }
 }

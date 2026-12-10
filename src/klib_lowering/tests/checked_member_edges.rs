@@ -200,10 +200,6 @@ fn another_compilation_over_the_same_libraries_reads_the_checked_edge() {
         .get(&member)
         .expect("the walk checks its root member")
         .clone();
-    assert_eq!(
-        checked.semantic_role,
-        Some(crate::types::SemanticCallRole::KotlinAnyToString)
-    );
 
     let next = libraries.for_compilation();
     let (next_identity, next_member) = any_to_string(&next);
