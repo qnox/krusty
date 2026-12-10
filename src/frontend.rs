@@ -215,7 +215,7 @@ pub(crate) struct ReparseSource {
     /// The definition a script compiles against; `None` for any other source.
     script_definition: Option<ScriptDefinition>,
     #[cfg(test)]
-    parse_count: std::cell::Cell<usize>,
+    parse_count: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
     released_before_collection: bool,
 }
@@ -267,7 +267,8 @@ impl ReparseSource {
             "production declaration-unit streaming accepts Kotlin sources only"
         );
         #[cfg(test)]
-        self.parse_count.set(self.parse_count.get() + 1);
+        self.parse_count
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if self.kind == SourceKind::KotlinScript {
             // A script is one declaration: its script class.
             let features = module_features.for_source(&self.text);
@@ -349,7 +350,7 @@ impl ReparseSource {
 
     #[cfg(test)]
     fn parse_count(&self) -> usize {
-        self.parse_count.get()
+        self.parse_count.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     #[cfg(test)]
@@ -1351,7 +1352,7 @@ where
             script_definition: (source.kind == SourceKind::KotlinScript)
                 .then(|| script_definition.clone()),
             #[cfg(test)]
-            parse_count: std::cell::Cell::new(0),
+            parse_count: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
             released_before_collection: false,
         });
