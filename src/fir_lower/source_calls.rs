@@ -431,7 +431,27 @@ impl BodyLowering<'_> {
             .iter()
             .map(|parameter| parameter.get())
             .collect::<Vec<_>>();
-        if let Some(plan) = inline_plan {
+        // The JVM inlines a suspending literal into the current method before transforming its
+        // coroutine. Keep the structural expansion when the body itself is an inline template
+        // (its caller still owns the source map), or when the literal exits its caller's frame.
+        let compiled_suspend_lambda = self.ir.same_module_inlining()
+            == crate::ir::SameModuleInlining::CompiledBodies
+            && self.inline_declaration.is_none()
+            && inline.can_inline()
+            && matches!(inline_plan, Some(crate::fir::FirInlineBodyPlan::InvokeLambda { lambda_parameter, .. })
+            if arguments.iter().any(|argument| {
+                let IrCheckedArgument::Expression { parameter, value, .. } = *argument else {
+                    return false;
+                };
+                if parameter != *lambda_parameter {
+                    return false;
+                }
+                let IrExpr::Lambda { inline_body: Some(body), .. } = *self.ir.expr(value) else {
+                    return false;
+                };
+                self.operand_suspends(body) && !self.ir.record_lambda_exit(body)
+            }));
+        if let Some(plan) = inline_plan.filter(|_| !compiled_suspend_lambda) {
             // A checked plan is an obligation, not an optimization hint. If its already-validated
             // operands cannot be materialized, propagate failure to `checked_call` as an unsupported
             // external call; never retry the same source as an ordinary dependency invocation.
@@ -528,7 +548,7 @@ impl BodyLowering<'_> {
                 substitutions: super::checked::lower_substitutions(substitutions),
                 defaults,
                 extension_receiver_parameter,
-                relational_operator: false,
+                operator: None,
             }),
             dispatch_receiver: receiver,
             args,
@@ -771,7 +791,7 @@ impl BodyLowering<'_> {
                         substitutions: Vec::new(),
                         defaults: Vec::new(),
                         extension_receiver_parameter: None,
-                        relational_operator: false,
+                        operator: None,
                     }),
                     dispatch_receiver: Some(receiver),
                     args: vec![default],
@@ -935,7 +955,7 @@ impl BodyLowering<'_> {
                 substitutions: Vec::new(),
                 defaults: Vec::new(),
                 extension_receiver_parameter: extension_parameter,
-                relational_operator: false,
+                operator: None,
             }),
             dispatch_receiver,
             args: append_args,
@@ -959,6 +979,7 @@ impl BodyLowering<'_> {
             update: None,
             post_test: false,
             label: Some(loop_label),
+            inline_return_frame: false,
         }));
         let result = self.ir.add_expr(IrExpr::GetValue(accumulator_slot));
         Some(self.ir.add_expr(IrExpr::Block {
@@ -1980,6 +2001,7 @@ impl BodyLowering<'_> {
                 })
             };
             self.ir.inline_regions.insert(expanded);
+            self.ir.record_inline_expansion(expanded, target);
             return Some(Ok(expanded));
         }
         let physical_function =
@@ -2473,7 +2495,9 @@ pub(super) fn rehome_inline_body_values(
 }
 
 /// The line a spliced block body starts on: the first statement's line, or the start of the first
-/// expression it reaches.
+/// expression it reaches. An implicit coercion writes no line before its operand, so the body
+/// starts where that operand does (kotlinc's `InlineOnlySmapSkipper` reads the lambda's first line
+/// number).
 fn block_start_line(ir: &crate::ir::IrFile, body: ExprId) -> Option<u32> {
     let mut expression = body;
     loop {
@@ -2482,6 +2506,11 @@ fn block_start_line(ir: &crate::ir::IrFile, body: ExprId) -> Option<u32> {
         }
         match ir.expr(expression) {
             IrExpr::Block { stmts, value } => expression = *stmts.first().or(value.as_ref())?,
+            IrExpr::TypeOp {
+                op: IrTypeOp::ImplicitCoercion,
+                arg,
+                ..
+            } => expression = *arg,
             _ => {
                 return ir
                     .start_line(expression)

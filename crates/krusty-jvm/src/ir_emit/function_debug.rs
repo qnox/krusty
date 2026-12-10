@@ -4,6 +4,19 @@ use super::{jvm_declared_ty, jvm_function_params, method_descriptor, slot_words}
 use krusty::ir::IrFile;
 use krusty::jvm::classfile::ClassWriter;
 
+/// One synthesized value-class member's JVM name, descriptor, and local-variable table entries.
+pub(super) fn attach_declared_method_debug(
+    ir: &IrFile,
+    override_results: &crate::override_results::OverrideResults,
+    c: &krusty::ir::IrClass,
+    cw: &mut ClassWriter,
+) {
+    let owner = c.fq_name();
+    for &fid in &c.methods {
+        attach_declared_function_debug(ir, override_results, fid, &owner, cw);
+    }
+}
+
 /// Attach kotlinc's `LineNumberTable` + `LocalVariableTable` to a declared method. Source methods
 /// take their line/name identities from lowering; generated methods use their producer-owned
 /// publication contract. A property-annotation marker has no source line but still publishes its
@@ -156,7 +169,7 @@ fn attach_property_annotation_marker_debug(ir: &IrFile, fid: u32, cw: &mut Class
 /// coroutine machine is `transformed`.
 pub(super) fn body_records_locals(ir: &IrFile, fid: u32, transformed: bool) -> bool {
     (ir.function_position(fid).decl_line.is_some()
-        || ir.fn_debug_locals.contains(&fid)
+        || ir.facts(fid).debug_locals
         || ir
             .generated_function_publication(fid)
             .is_some_and(|publication| publication.debug.records_locals()))
@@ -165,11 +178,14 @@ pub(super) fn body_records_locals(ir: &IrFile, fid: u32, transformed: bool) -> b
 
 /// Whether the method emitted for `fid` opens with kotlinc's inline-depth marker (`iconst_0;
 /// istore` into `$i$f$<name>`): every emitted `inline fun`, a top-level one or a member. A member's
-/// receiver is value 0, or its dispatch owner survives on a value class's static `-impl`.
+/// receiver is value 0, or its dispatch owner survives on a value class's static `-impl`. A
+/// synthetic declaration has none, as kotlinc's `FakeInliningLocalVariables` skips a synthetic
+/// origin (a compiler plugin's generated inline function).
 pub(super) fn opens_with_inline_depth_marker(ir: &IrFile, fid: u32, receiver_value: bool) -> bool {
-    ir.top_level_inline_functions.contains(&fid)
-        || (ir.inline_fns.contains(&fid)
-            && (receiver_value || ir.functions[fid as usize].dispatch_receiver.is_some()))
+    !ir.synthetic_methods.contains(&fid)
+        && (ir.top_level_inline_functions.contains(&fid)
+            || (ir.inline_fns.contains(&fid)
+                && (receiver_value || ir.functions[fid as usize].dispatch_receiver.is_some())))
 }
 
 /// The width of the `iconst_0` plus `istore` of the `$i$f$` local an emitted inline function

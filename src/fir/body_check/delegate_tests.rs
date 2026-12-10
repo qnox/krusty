@@ -23,7 +23,7 @@ fn production_analysis(
     if let Some(jdk) = crate::jvm::classpath::platform_jdk_modules(None) {
         paths.push(jdk);
     }
-    let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(paths));
+    let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(paths));
     crate::frontend::analyze_source_set_in_and_prepare(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(
@@ -997,4 +997,35 @@ fn member_extension_delegate_preserves_enum_entry_instance_owner() {
             }
         )) if *classifier == crate::types::type_name("Scope")
     ));
+}
+
+/// `Delegates.observable` infers its type argument from the property (or from an expected
+/// `ReadWriteProperty`) even when the initial value is a non-null subtype and the listener is a
+/// callable reference whose parameters are wider. `""` as `String?` and `null` as `String?` both
+/// select `T = String?`; `(KProperty<*>, Any?, Any?) -> Unit` is a supertype of
+/// `(KProperty<*>, String?, String?) -> Unit`.
+#[test]
+fn observable_nullable_property_accepts_a_wider_callable_reference() {
+    assert_production_frontend_accepts(
+        r#"import kotlin.properties.Delegates
+        import kotlin.properties.ReadWriteProperty
+        import kotlin.reflect.KProperty
+
+        open class Base
+        class Child : Base()
+
+        abstract class Holder {
+            var text: String? by Delegates.observable("", this::fire)
+            var missing: String? by Delegates.observable(null, this::fire)
+            var count: Int? by Delegates.observable(0, this::fire)
+            var exact: String by Delegates.observable("", this::fire)
+            var wider: Base by Delegates.observable(Child(), this::fire)
+            var fromLambda: String? by Delegates.observable("") { _, _, _ -> }
+
+            fun stored(seed: String): ReadWriteProperty<Any?, String?> =
+                Delegates.observable(seed, this::fire)
+
+            fun fire(prop: KProperty<*>, oldValue: Any?, newValue: Any?) {}
+        }"#,
+    );
 }

@@ -9,6 +9,7 @@ mod box_modern_jdk;
 mod codegen_modes;
 mod compiler_arguments;
 mod coroutine_support;
+mod duplicate_declarations;
 mod kotlinc_release_range;
 mod native_box_configuration;
 pub mod plugin_corpus;
@@ -29,6 +30,7 @@ pub use compiler_arguments::{
     unit_kotlinc_arguments, UnitCompilerConfiguration,
 };
 pub use coroutine_support::{coroutine_sources, inject_coroutine_support};
+pub use duplicate_declarations::declares_a_classifier_in_several_units;
 pub use kotlinc_release_range::kotlinc_release_applicable;
 pub use native_box_configuration::{
     native_box_configuration_applicable, native_def_contents_supported,
@@ -99,14 +101,25 @@ fn mentions_backend(payload: &str, names: &[&str]) -> bool {
         .any(|token| token.trim() == "ANY" || names.contains(&token.trim()))
 }
 
+/// A file-leading U+FEFF is not a column. Directive scans read the first line after it, and leave a
+/// mark on any later line alone: kotlinc ignores only the one at the start of the file.
+pub(crate) fn directive_line(index: usize, line: &str) -> &str {
+    if index == 0 {
+        line.strip_prefix('\u{feff}').unwrap_or(line)
+    } else {
+        line
+    }
+}
+
 /// Whether the corpus explicitly declines the selected exact backend.
 ///
 /// This fact can select a backend/applicability path, but it is not itself evidence that the source
 /// is invalid for the JVM frontend. The frontend census asks the reference JVM compiler for that
 /// verdict when krusty rejects such a case.
 pub fn dont_targets_exact_backend(src: &str, names: &[&str]) -> bool {
-    src.lines().any(|line| {
-        line.trim_start()
+    src.lines().enumerate().any(|(index, line)| {
+        directive_line(index, line)
+            .trim_start()
             .strip_prefix("// DONT_TARGET_EXACT_BACKEND:")
             .is_some_and(|payload| mentions_backend(payload.trim(), names))
     })
@@ -115,10 +128,11 @@ pub fn dont_targets_exact_backend(src: &str, names: &[&str]) -> bool {
 /// Whether the source declares the line directive `// <name>` (e.g. `WITH_REFLECT`). Matches the first
 /// `//`-comment whose first token (split on space/colon) is exactly `name`.
 pub fn directive(src: &str, name: &str) -> bool {
-    src.lines().any(|l| {
-        let l = l.trim();
-        l.starts_with("//")
-            && l.trim_start_matches('/')
+    src.lines().enumerate().any(|(index, line)| {
+        let line = directive_line(index, line).trim();
+        line.starts_with("//")
+            && line
+                .trim_start_matches('/')
                 .trim_start()
                 .split([' ', ':'])
                 .next()
@@ -136,14 +150,15 @@ pub fn directive_payload<'a>(line: &'a str, name: &str) -> Option<&'a str> {
 /// Whether any line declares `// <name>:`.
 pub fn contains_directive(src: &str, name: &str) -> bool {
     src.lines()
-        .any(|line| directive_payload(line, name).is_some())
+        .enumerate()
+        .any(|(index, line)| directive_payload(directive_line(index, line), name).is_some())
 }
 
 /// The case-wide directive region before the first `// MODULE:` header.
 pub fn case_directive_region(src: &str) -> &str {
     let mut offset = 0;
-    for line in src.split_inclusive('\n') {
-        if directive_payload(line, "MODULE").is_some() {
+    for (index, line) in src.split_inclusive('\n').enumerate() {
+        if directive_payload(directive_line(index, line), "MODULE").is_some() {
             return &src[..offset];
         }
         offset += line.len();
@@ -317,11 +332,30 @@ class ResultContinuation : Continuation<Any?> {
 /// needs `@JvmInline`. The JVM runner inserts it only while `FullValueClasses` is disabled; Native
 /// and Wasm always expand it to nothing because their `value class` needs no JVM annotation.
 pub fn prepare_test_source(src: &str, target: TestTarget) -> String {
-    let full_value_classes =
-        crate::features::LangFeatures::from_source_in_environment(src).has("FullValueClasses");
+    prepare_test_source_with(
+        src,
+        target,
+        &crate::features::LangFeatures::from_source_in_environment(src),
+    )
+}
+
+/// [`prepare_test_source`] for a program compiled under `features`, whose release selects the
+/// spelling of the runner's backend name.
+pub fn prepare_test_source_with(
+    src: &str,
+    target: TestTarget,
+    features: &crate::features::LangFeatures,
+) -> String {
+    let full_value_classes = features.has("FullValueClasses");
+    // Kotlin's test runner spells its JVM backend `JVM_IR` before 2.5 and `JVM` from 2.5.
+    let jvm_backend = if features.release() >= crate::kotlin_version::KotlinVersion::V2_5_0 {
+        "\"JVM\""
+    } else {
+        "\"JVM_IR\""
+    };
     let (value_class_annotation, backend) = match target {
-        TestTarget::Jvm if !full_value_classes => ("@JvmInline", "\"JVM_IR\""),
-        TestTarget::Jvm => ("", "\"JVM_IR\""),
+        TestTarget::Jvm if !full_value_classes => ("@JvmInline", jvm_backend),
+        TestTarget::Jvm => ("", jvm_backend),
         TestTarget::Native => ("", "\"NATIVE\""),
         TestTarget::WasmJs => ("", "\"WASM_JS\""),
         TestTarget::WasmWasi => ("", "\"WASM_WASI\""),
@@ -354,9 +388,10 @@ pub fn prepare_test_source(src: &str, target: TestTarget) -> String {
 pub fn target_backend_applicable(src: &str, names: &[&str]) -> bool {
     if let Some(line) = src
         .lines()
-        .find(|line| line.starts_with("// TARGET_BACKEND:"))
+        .enumerate()
+        .find_map(|(index, line)| directive_line(index, line).strip_prefix("// TARGET_BACKEND:"))
     {
-        if !mentions_backend(line.trim_start_matches("// TARGET_BACKEND:").trim(), names) {
+        if !mentions_backend(line.trim(), names) {
             return false;
         }
     }
@@ -378,19 +413,17 @@ fn frontend_target_applicable(src: &str, names: &[&str]) -> bool {
     };
     if let Some(line) = src
         .lines()
-        .find(|line| line.starts_with("// TARGET_BACKEND:"))
+        .enumerate()
+        .find_map(|(index, line)| directive_line(index, line).strip_prefix("// TARGET_BACKEND:"))
     {
-        if !mentions_backend(line.trim_start_matches("// TARGET_BACKEND:").trim()) {
+        if !mentions_backend(line.trim()) {
             return false;
         }
     }
-    if let Some(line) = src
-        .lines()
-        .find(|line| line.starts_with("// METADATA_TARGET_PLATFORMS:"))
-    {
-        let payload = line
-            .trim_start_matches("// METADATA_TARGET_PLATFORMS:")
-            .trim();
+    if let Some(line) = src.lines().enumerate().find_map(|(index, line)| {
+        directive_line(index, line).strip_prefix("// METADATA_TARGET_PLATFORMS:")
+    }) {
+        let payload = line.trim();
         if !payload
             .split(',')
             .any(|token| matches!(token.trim().to_ascii_uppercase().as_str(), "JVM" | "JVM_IR"))
@@ -415,8 +448,9 @@ pub fn frontend_applicable(src: &str, names: &[&str]) -> bool {
     // `-Xheader-mode` is not an acceptance oracle for them: it omits ordinary bodies and therefore
     // misses precisely the PCLA/type contradictions those fixtures exercise. Their rejection and
     // exact diagnostics belong to the diagnostic-conformance lane.
-    if src.lines().any(|line| {
-        line.trim_start()
+    if src.lines().enumerate().any(|(index, line)| {
+        directive_line(index, line)
+            .trim_start()
             .strip_prefix("// REASON:")
             .is_some_and(|reason| reason.trim_start().starts_with("red code"))
     }) {
@@ -427,8 +461,9 @@ pub fn frontend_applicable(src: &str, names: &[&str]) -> bool {
             .any(|token| token.trim() == "ANY" || names.contains(&token.trim()))
     };
     let ignored = |prefix: &str| {
-        src.lines().any(|line| {
-            line.strip_prefix(prefix)
+        src.lines().enumerate().any(|(index, line)| {
+            directive_line(index, line)
+                .strip_prefix(prefix)
                 .is_some_and(|targets| mentions(targets.trim()))
         })
     };
@@ -451,8 +486,8 @@ fn k2_language_configuration_applicable(src: &str) -> bool {
             .strip_prefix('-')
             .is_some_and(|feature| NON_DISABLEABLE_FEATURES.contains(&feature))
     };
-    !src.lines().any(|line| {
-        let line = line.trim_start();
+    !src.lines().enumerate().any(|(index, line)| {
+        let line = directive_line(index, line).trim_start();
         if let Some(payload) = line.strip_prefix("// LANGUAGE:") {
             return payload
                 .split([' ', ',', '\t'])
@@ -488,8 +523,12 @@ fn mentions(line: &str, names: &[&str]) -> bool {
 /// JDK. Its mute query likewise names only `NATIVE`: a JVM mute may describe a JVM representation
 /// defect and is not evidence that Native should skip the shared frontend program.
 pub fn backend_targeted(src: &str, names: &[&str]) -> bool {
-    match src.lines().find(|l| l.starts_with("// TARGET_BACKEND:")) {
-        Some(line) => mentions(line.trim_start_matches("// TARGET_BACKEND:").trim(), names),
+    match src
+        .lines()
+        .enumerate()
+        .find_map(|(index, line)| directive_line(index, line).strip_prefix("// TARGET_BACKEND:"))
+    {
+        Some(line) => mentions(line.trim(), names),
         None => true,
     }
 }
@@ -508,14 +547,21 @@ const K2_MUTE_DIRECTIVES: &[&str] = &[
 /// Whether any mute directive names one of `names`.
 pub fn backend_muted(src: &str, names: &[&str]) -> bool {
     src.lines()
-        .filter(|l| {
-            l.starts_with("// IGNORE_BACKEND:")
+        .enumerate()
+        .map(|(index, line)| directive_line(index, line))
+        .filter(|line| {
+            line.starts_with("// IGNORE_BACKEND:")
                 || K2_MUTE_DIRECTIVES
                     .iter()
-                    .any(|prefix| l.starts_with(prefix))
-                || l.starts_with("// DONT_TARGET_EXACT_BACKEND:")
+                    .any(|prefix| line.starts_with(prefix))
+                || line.starts_with("// DONT_TARGET_EXACT_BACKEND:")
         })
-        .any(|l| mentions(l.split_once(':').map(|x| x.1).unwrap_or("").trim(), names))
+        .any(|line| {
+            mentions(
+                line.split_once(':').map(|x| x.1).unwrap_or("").trim(),
+                names,
+            )
+        })
 }
 
 /// Whether the test applies to krusty's backend (the common case of [`backend_applicable`]).
@@ -542,8 +588,10 @@ pub fn needs_unmodeled_compiler_flag(src: &str) -> bool {
 
     fn line_contains_any(src: &str, prefix: &str, needles: &[&str]) -> bool {
         src.lines()
-            .filter(|l| l.starts_with(prefix))
-            .any(|l| needles.iter().any(|needle| l.contains(needle)))
+            .enumerate()
+            .map(|(index, line)| directive_line(index, line))
+            .filter(|line| line.starts_with(prefix))
+            .any(|line| needles.iter().any(|needle| line.contains(needle)))
     }
 
     line_contains_any(src, "// FREE_COMPILER_ARGS:", UNMODELED_FREE_ARGS)
@@ -562,11 +610,16 @@ pub fn needs_unmodeled_compiler_flag(src: &str) -> bool {
 /// kotlinc's own default (`enable`).
 pub fn jvm_default_mode(src: &str) -> Option<crate::jvm::emit_modes::JvmDefaultMode> {
     src.lines()
-        .filter_map(|l| l.trim().strip_prefix("// JVM_DEFAULT_MODE:"))
+        .enumerate()
+        .filter_map(|(index, line)| {
+            directive_line(index, line)
+                .trim()
+                .strip_prefix("// JVM_DEFAULT_MODE:")
+        })
         .filter_map(|mode| {
             crate::jvm::emit_modes::JvmDefaultMode::parse(mode.split_whitespace().next()?)
         })
-        .next_back()
+        .last()
 }
 
 /// `// SAM_CONVERSIONS:` — the `-Xsam-conversions` strategy a source pins, if it pins one; the
@@ -574,7 +627,12 @@ pub fn jvm_default_mode(src: &str) -> Option<crate::jvm::emit_modes::JvmDefaultM
 /// (`indy`). The corpus writes the value in uppercase.
 pub fn sam_conversion_mode(src: &str) -> Option<crate::jvm::emit_modes::LambdaMode> {
     src.lines()
-        .filter_map(|line| line.trim().strip_prefix("// SAM_CONVERSIONS:"))
+        .enumerate()
+        .filter_map(|(index, line)| {
+            directive_line(index, line)
+                .trim()
+                .strip_prefix("// SAM_CONVERSIONS:")
+        })
         .filter_map(|mode| match mode.split_whitespace().next() {
             Some(value) if value.eq_ignore_ascii_case("class") => {
                 Some(crate::jvm::emit_modes::LambdaMode::Class)
@@ -584,7 +642,7 @@ pub fn sam_conversion_mode(src: &str) -> Option<crate::jvm::emit_modes::LambdaMo
             }
             _ => None,
         })
-        .next_back()
+        .last()
 }
 
 /// `// LAMBDAS:` — the `-Xlambdas` strategy a source pins, if it pins one; the last recognized
@@ -592,7 +650,12 @@ pub fn sam_conversion_mode(src: &str) -> Option<crate::jvm::emit_modes::LambdaMo
 /// corpus writes the value in uppercase.
 pub fn lambda_mode(src: &str) -> Option<crate::jvm::emit_modes::LambdaMode> {
     src.lines()
-        .filter_map(|line| line.trim().strip_prefix("// LAMBDAS:"))
+        .enumerate()
+        .filter_map(|(index, line)| {
+            directive_line(index, line)
+                .trim()
+                .strip_prefix("// LAMBDAS:")
+        })
         .filter_map(|mode| match mode.split_whitespace().next() {
             Some(value) if value.eq_ignore_ascii_case("class") => {
                 Some(crate::jvm::emit_modes::LambdaMode::Class)
@@ -602,14 +665,19 @@ pub fn lambda_mode(src: &str) -> Option<crate::jvm::emit_modes::LambdaMode> {
             }
             _ => None,
         })
-        .next_back()
+        .last()
 }
 
 /// `// LAMBDAS:` values krusty does not model. `class` and `indy` are emitted; a missing or
 /// unknown value is unsupported.
 pub fn needs_unmodeled_lambda_mode(src: &str) -> bool {
     src.lines()
-        .filter_map(|line| line.trim().strip_prefix("// LAMBDAS:"))
+        .enumerate()
+        .filter_map(|(index, line)| {
+            directive_line(index, line)
+                .trim()
+                .strip_prefix("// LAMBDAS:")
+        })
         .any(|mode| {
             !matches!(
                 mode.split_whitespace().next(),
@@ -623,7 +691,12 @@ pub fn needs_unmodeled_lambda_mode(src: &str) -> bool {
 /// or unknown value is unsupported.
 pub fn needs_unmodeled_sam_conversion_mode(src: &str) -> bool {
     src.lines()
-        .filter_map(|line| line.trim().strip_prefix("// SAM_CONVERSIONS:"))
+        .enumerate()
+        .filter_map(|(index, line)| {
+            directive_line(index, line)
+                .trim()
+                .strip_prefix("// SAM_CONVERSIONS:")
+        })
         .any(|mode| {
             !matches!(
                 mode.split_whitespace().next(),
@@ -637,7 +710,12 @@ pub fn needs_unmodeled_sam_conversion_mode(src: &str) -> bool {
 /// consumed across module boundaries; only a missing or unknown value is unsupported.
 pub fn needs_unmodeled_jvm_default_mode(src: &str) -> bool {
     src.lines()
-        .filter_map(|l| l.trim().strip_prefix("// JVM_DEFAULT_MODE:"))
+        .enumerate()
+        .filter_map(|(index, line)| {
+            directive_line(index, line)
+                .trim()
+                .strip_prefix("// JVM_DEFAULT_MODE:")
+        })
         .any(|mode| {
             !matches!(
                 mode.split_whitespace().next(),
@@ -717,8 +795,9 @@ pub fn source_modules(src: &str) -> Option<Vec<ModuleBlock>> {
     };
 
     for (index, line) in src.lines().enumerate() {
-        let trimmed = line.trim_start();
-        if let Some(rest) = directive_payload(line, "MODULE") {
+        let scanned = directive_line(index, line);
+        let trimmed = scanned.trim_start();
+        if let Some(rest) = directive_payload(scanned, "MODULE") {
             flush(&mut modules, &mut current_file, &mut current);
             if !modules.is_empty() {
                 preamble = "\n".repeat(index);
@@ -755,7 +834,7 @@ pub fn source_modules(src: &str) -> Option<Vec<ModuleBlock>> {
                 files: Vec::new(),
                 java_files: Vec::new(),
             });
-        } else if let Some(rest) = directive_payload(line, "FILE") {
+        } else if let Some(rest) = directive_payload(scanned, "FILE") {
             flush(&mut modules, &mut current_file, &mut current);
             current = FileText::open(&mut saw_file, &preamble, index);
             current.push(line);
@@ -870,8 +949,9 @@ pub fn kotlin_source_blocks(
         };
 
         for (index, line) in src.lines().enumerate() {
-            let trimmed = line.trim_start();
-            if let Some(header) = directive_payload(line, "MODULE") {
+            let scanned = directive_line(index, line);
+            let trimmed = scanned.trim_start();
+            if let Some(header) = directive_payload(scanned, "MODULE") {
                 flush(&mut blocks, &module, &mut file_name, &mut body);
                 if module.is_some() {
                     preamble = "\n".repeat(index);
@@ -882,7 +962,7 @@ pub fn kotlin_source_blocks(
                 let name_end = header.find('(').unwrap_or(header.len());
                 module = Some(header[..name_end].trim().to_string());
                 ignore_non_kotlin_file = false;
-            } else if let Some(path) = directive_payload(line, "FILE") {
+            } else if let Some(path) = directive_payload(scanned, "FILE") {
                 flush(&mut blocks, &module, &mut file_name, &mut body);
                 body = FileText::open(&mut saw_file, &preamble, index);
                 body.push(line);
@@ -957,7 +1037,8 @@ pub fn split_files_with_preamble(
     };
 
     for (index, line) in src.lines().enumerate() {
-        if let Some(rest) = directive_payload(line, "FILE") {
+        let scanned = directive_line(index, line);
+        if let Some(rest) = directive_payload(scanned, "FILE") {
             flush(&mut kotlin, &mut java, &mut current_name, &mut current);
             let kind = explicit_file_kind(rest.trim());
             if matches!(kind, ExplicitFileKind::Companion) {
@@ -1387,35 +1468,37 @@ mod tests {
     }
 
     #[test]
-    fn backend_under_test_is_preprocessed_like_the_kotlin_runner() {
-        let prepared = prepare_test_source(
-            "val jvm = BACKEND_UNDER_TEST == \"JVM_IR\"\nval android = BACKEND_UNDER_TEST == \"ANDROID\"",
-            TestTarget::Jvm,
-        );
-        assert_eq!(
-            prepared,
-            "val jvm = \"JVM_IR\" == \"JVM_IR\"\nval android = \"JVM_IR\" == \"ANDROID\""
-        );
-    }
+    fn box_placeholders_follow_the_reference_runner_for_each_target_and_release() {
+        use crate::features::LangFeatures;
+        use crate::kotlin_version::KotlinVersion;
 
-    /// The same source is a DIFFERENT PROGRAM per target, and these two placeholders are why.
-    ///
-    /// A `value class` needs `@JvmInline` on the JVM and nowhere else, so Kotlin's own runner
-    /// expands the placeholder to nothing for a non-JVM target. Expanding it regardless put a
-    /// JVM-only annotation into every such program — and `kotlin.jvm.*` is not among a native
-    /// target's default imports, so it did not resolve.
-    #[test]
-    fn a_native_target_gets_the_program_its_own_runner_would_compile() {
+        // Only JVM runs see @JvmInline. The backend substitution replaces the token without
+        // changing either of the source's literal backend names.
         let source = "OPTIONAL_JVM_INLINE_ANNOTATION\nvalue class V(val x: Int)\n\
-                      val here = BACKEND_UNDER_TEST";
-        assert_eq!(
-            prepare_test_source(source, TestTarget::Native),
-            "\nvalue class V(val x: Int)\nval here = \"NATIVE\""
-        );
-        assert_eq!(
-            prepare_test_source(source, TestTarget::Jvm),
-            "@JvmInline\nvalue class V(val x: Int)\nval here = \"JVM_IR\""
-        );
+                      val jvm = BACKEND_UNDER_TEST == \"JVM_IR\"\n\
+                      val android = BACKEND_UNDER_TEST == \"ANDROID\"";
+        for (release, spelling) in [
+            (KotlinVersion::V2_4_21, "JVM_IR"),
+            (KotlinVersion::V2_5_0, "JVM"),
+        ] {
+            let features = LangFeatures::for_release_default(release);
+            assert_eq!(
+                prepare_test_source_with(source, TestTarget::Jvm, &features),
+                format!(
+                    "@JvmInline\nvalue class V(val x: Int)\n\
+                     val jvm = \"{spelling}\" == \"JVM_IR\"\n\
+                     val android = \"{spelling}\" == \"ANDROID\""
+                ),
+                "{release}"
+            );
+            assert_eq!(
+                prepare_test_source_with(source, TestTarget::Native, &features),
+                "\nvalue class V(val x: Int)\n\
+                 val jvm = \"NATIVE\" == \"JVM_IR\"\n\
+                 val android = \"NATIVE\" == \"ANDROID\"",
+                "{release}"
+            );
+        }
     }
 
     #[test]

@@ -5,6 +5,8 @@
 //! receiver callable collection, member-extension selection, applicability, and generic inference.
 
 use super::*;
+use crate::fir::ResolvedDelegateDispatchName;
+use crate::kotlin_version::{KotlinVersion, ReferenceProfile};
 use crate::types::TyKind;
 
 enum DelegateGetValueAttempt {
@@ -84,10 +86,11 @@ impl<'a> DelegateConventionQuery<'a> {
 
 #[derive(Clone)]
 pub(crate) struct DelegateConventionSite {
+    pub(crate) reference: ReferenceProfile,
     pub(crate) by_span: Span,
     pub(crate) dispatch_receiver: Option<Ty>,
     pub(crate) extension_receiver: Option<Ty>,
-    pub(crate) dispatch_diagnostic_name: Option<DelegateDispatchDiagnosticName>,
+    pub(crate) dispatch_diagnostic_name: Option<ResolvedDelegateDispatchName>,
     pub(crate) is_var: bool,
     /// Written property type. An error-typed convention argument is rendered from this syntax,
     /// including type arguments a flat name cannot carry.
@@ -99,12 +102,6 @@ pub(crate) struct DelegateConventionSite {
     pub(crate) written_extension_receiver: Option<crate::ast::TypeRef>,
     /// Kotlinc spelling of `written_extension_receiver` after its leaves have been classified.
     pub(crate) failed_extension_display: Option<String>,
-}
-
-#[derive(Clone)]
-pub(crate) enum DelegateDispatchDiagnosticName {
-    Source(Box<str>),
-    Anonymous,
 }
 
 pub(crate) fn written_property_type(
@@ -182,8 +179,10 @@ impl DelegateConventionSite {
         property: &crate::ast::PropDecl,
         dispatch_receiver: Option<Ty>,
         extension_receiver: Option<Ty>,
+        reference: ReferenceProfile,
     ) -> Self {
         Self {
+            reference,
             by_span: property
                 .delegate_by_span
                 .expect("a delegated property was parsed from its `by` keyword"),
@@ -200,8 +199,9 @@ impl DelegateConventionSite {
 
     /// A LOCAL delegated property's site. It has no receiver of any kind: its accessors pass `null`
     /// as `thisRef` and a `KProperty0` reference.
-    pub(crate) fn local(by_span: Span, is_var: bool) -> Self {
+    pub(crate) fn local(by_span: Span, is_var: bool, reference: ReferenceProfile) -> Self {
         Self {
+            reference,
             by_span,
             dispatch_receiver: None,
             extension_receiver: None,
@@ -256,14 +256,19 @@ impl DelegateConventionSite {
         format!("{}<{arguments}>", self.flavour())
     }
 
-    /// The anonymous dispatch receiver has a source spelling for the convention's `thisRef`, but
-    /// no denotable classifier type for the `KProperty1` argument. Kotlin therefore renders that
-    /// type argument as a star projection while still naming the first argument `<anonymous>`.
+    /// Kotlin 2.5 uses the source spelling of an anonymous receiver in the applied reference.
+    /// Earlier releases use a star for that type argument.
     fn property_reference_dispatch_ty(&self, ty: Ty) -> String {
         debug_assert_eq!(self.dispatch_receiver, Some(ty));
         match &self.dispatch_diagnostic_name {
-            Some(DelegateDispatchDiagnosticName::Source(name)) => name.to_string(),
-            Some(DelegateDispatchDiagnosticName::Anonymous) => "*".to_string(),
+            Some(ResolvedDelegateDispatchName::Source(name)) => name.to_string(),
+            Some(ResolvedDelegateDispatchName::Anonymous) => {
+                if self.reference.at_least(KotlinVersion::V2_5_0) {
+                    "<anonymous>".to_string()
+                } else {
+                    "*".to_string()
+                }
+            }
             None => panic!("a delegate dispatch diagnostic must retain its source kind"),
         }
     }
@@ -292,8 +297,8 @@ impl DelegateConventionSite {
         if let Some(dispatch) = self.dispatch_receiver {
             debug_assert_eq!(dispatch, ty);
             match &self.dispatch_diagnostic_name {
-                Some(DelegateDispatchDiagnosticName::Source(name)) => return name.to_string(),
-                Some(DelegateDispatchDiagnosticName::Anonymous) => {
+                Some(ResolvedDelegateDispatchName::Source(name)) => return name.to_string(),
+                Some(ResolvedDelegateDispatchName::Anonymous) => {
                     return "<anonymous>".to_string();
                 }
                 None => panic!("a delegate dispatch diagnostic must retain its source kind"),
@@ -1603,7 +1608,16 @@ impl Checker<'_> {
                 "fir",
                 "refine delegate from getValue result delegate={delegate:?} ret={ret:?} expected={expected:?} bindings={bindings:?} receiver={delegate_ty:?} refined={refined:?}",
             );
-            if refined != delegate_ty && receiver_expectation != Some(refined) {
+            // `getValue`'s result only has to be a subtype of the property's type. A read-only
+            // delegate whose result already is one keeps the type its own call fixed (an argument
+            // inferred only as `Nothing` is still open to the expectation): equating its
+            // type arguments with the property type would contradict an invariant argument
+            // (`val p: String? by argument().help("..")` over a `String` delegate).
+            let result_is_subtype = !site.is_var
+                && ret.non_null() != Ty::Nothing
+                && self.receiver_is_assignable(ret, expected);
+            if !result_is_subtype && refined != delegate_ty && receiver_expectation != Some(refined)
+            {
                 return DelegateGetValueAttempt::RetryWithReceiver(refined);
             }
         }
@@ -1873,6 +1887,7 @@ impl Checker<'_> {
                                 rank: (score, std::cmp::Reverse(0), !call_sig.vararg),
                                 sam_signatures: vec![None; slots.args.len()],
                                 lambda_result_fits: true,
+                                unreachable_result: false,
                             })
                         },
                     },

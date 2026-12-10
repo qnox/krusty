@@ -6,6 +6,8 @@
 
 use super::scope::PropertyPathStability;
 use super::*;
+use crate::kotlin_version::Quirk;
+use crate::symbol_resolver::EqualCandidates;
 
 pub(super) struct PropertyReadMemberSelection {
     pub(super) name: String,
@@ -128,11 +130,190 @@ impl PropertyReadSelection {
 }
 
 impl Checker<'_> {
+    pub(super) fn selected_lateinit_reference(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        expression: ExprId,
+    ) -> Option<Option<crate::fir::DeclarationId>> {
+        let (receiver, name) = match self.file.expr(expression) {
+            Expr::CallableRef { receiver, name } => (*receiver, name.clone()),
+            _ => return None,
+        };
+        let bound_to_this = match receiver {
+            None => true,
+            Some(receiver) => {
+                matches!(self.file.expr(receiver), Expr::Name(spelling) if spelling == "this")
+            }
+        };
+        let explicit_classifier = if !bound_to_this {
+            receiver.and_then(|receiver| {
+                self.callable_ref_lhs_classifier_type(scope, receiver, expression)
+                    .ok()
+                    .flatten()
+                    .map(|(_, ty, _)| ty)
+            })
+        } else {
+            None
+        };
+        let stable_is_lateinit_var = |declaration: Option<crate::fir::DeclarationId>| {
+            self.resolved_index.is_none_or(|index| {
+                declaration
+                    .and_then(|declaration| index.declaration_header(declaration))
+                    .is_some_and(|header| {
+                        header.flags.has(crate::fir::DeclarationFlags::LATEINIT)
+                            && header.flags.has(crate::fir::DeclarationFlags::MUTABLE)
+                    })
+            })
+        };
+        // Select the exact property-reference facet and require its stable `LATEINIT` header
+        // before publishing the compiler operation; the reflective property type alone cannot
+        // authorize it. Associated properties are reached through the classifier coordinate
+        // (`C::p`) or a static scope (`::p`, through the top-level rung below).
+        let selected_on_receiver = |this: &Self, receiver: Ty| {
+            let candidates = this.callable_ref_candidates(receiver, &name);
+            candidates
+                .property
+                .or(candidates.extension_property)
+                .map(|property| property.stable_declaration)
+        };
+        if receiver.is_none() || bound_to_this {
+            for implicit in self.implicit_receivers(scope) {
+                if let Some(selected) = selected_on_receiver(self, implicit.ty) {
+                    // A selected property shadows outer scopes even when it cannot supply an
+                    // initialization check. The ordinary property read diagnoses that target.
+                    return stable_is_lateinit_var(selected).then_some(selected);
+                }
+            }
+        } else if receiver.is_some() {
+            let associated = explicit_classifier
+                .and_then(Ty::obj_internal)
+                .map(|classifier| {
+                    self.resolver()
+                        .classifier_associated_properties(classifier, &name)
+                })
+                .unwrap_or_default();
+            if let [property] = associated.as_slice() {
+                return stable_is_lateinit_var(property.stable_declaration)
+                    .then_some(property.stable_declaration);
+            }
+            if let Some(selected) =
+                explicit_classifier.and_then(|ty| selected_on_receiver(self, ty))
+            {
+                return stable_is_lateinit_var(selected).then_some(selected);
+            }
+            return None;
+        }
+        let TopLevelPropertySelection::Selected(property) =
+            self.select_top_level_property(scope, &name)
+        else {
+            return None;
+        };
+        let declaration = property.property.stable_declaration;
+        if let Some(index) = self.resolved_index {
+            let declaration = declaration?;
+            let current_source = index
+                .declaration_anchor(declaration)
+                .is_some_and(|anchor| anchor.source.raw() == self.file_index);
+            return (current_source && stable_is_lateinit_var(Some(declaration)))
+                .then_some(Some(declaration));
+        }
+        let source = property.property.source_key?;
+        let header = self.module.legacy_symbols()?.source_props.get(&source)?;
+        (source.0 == self.file_index && header.is_lateinit).then_some(declaration)
+    }
+
+    /// Reject the stdlib intrinsic on a checked reference to a read-only lateinit property.
+    /// A source extension may shadow it, so consume the selected extension and property target.
+    pub(super) fn check_lateinit_val_intrinsic(
+        &mut self,
+        expression: Option<ExprId>,
+        selection: &PropertyReadSelection,
+        span: Span,
+    ) {
+        let PropertyReadSelection::Extension(access, _) = selection else {
+            return;
+        };
+        let property = &access.property;
+        let is_property_reference = |receiver: Ty| {
+            !receiver.is_nullable()
+                && receiver
+                    .obj_internal()
+                    .is_some_and(|owner| owner.matches("kotlin/reflect/KProperty0"))
+                && matches!(receiver.type_args(), [projection] if matches!(projection.kind(), TyKind::StarProjection(_)))
+        };
+        if property.name != "isInitialized"
+            || property.ty != Ty::Boolean
+            || !matches!(property.getter.declaration_owner, Some(crate::types::SemanticCallableOwner::Package(owner)) if owner.matches("kotlin"))
+            || !property.receiver.is_some_and(is_property_reference)
+        {
+            return;
+        }
+        let Some(Expr::Member { receiver, .. }) =
+            expression.map(|expression| self.file.expr(expression))
+        else {
+            return;
+        };
+        let Some(ExprLowering::CallableReference { target, .. }) = self.expr_lowers.get(receiver)
+        else {
+            return;
+        };
+        let declaration = match target {
+            CallableReferenceTarget::Property(property) => property.stable_declaration,
+            CallableReferenceTarget::TopLevelProperty(property) => property.stable_declaration,
+            _ => None,
+        };
+        if declaration
+            .and_then(|declaration| self.resolved_index?.declaration_header(declaration))
+            .is_some_and(|header| {
+                header.flags.has(crate::fir::DeclarationFlags::LATEINIT)
+                    && !header.flags.has(crate::fir::DeclarationFlags::MUTABLE)
+            })
+        {
+            self.diags.error_named(
+                span,
+                crate::diag::names::LATEINIT_INTRINSIC_CALL_ON_LATEINIT_VAL,
+                "This declaration cannot be called on a reference to a 'val' property.",
+            );
+        }
+    }
+
     pub(super) fn select_property_read(
         &self,
         scope: &CheckerScope<'_>,
         receiver: Ty,
         name: &str,
+    ) -> Result<Option<PropertyReadSelection>, PropertyReadAmbiguity> {
+        self.property_read_among(scope, receiver, name, EqualCandidates::Ambiguous)
+    }
+
+    /// [`Self::select_property_read`] for the callee of an invoke call (`name { ... }`). Releases
+    /// with [`Quirk::InvokeCallTakesFirstOfAmbiguousExtensionProperties`] bind the first of
+    /// several equally specific extension properties instead of reporting them.
+    pub(super) fn invoke_callee_property_read(
+        &self,
+        scope: &CheckerScope<'_>,
+        receiver: Ty,
+        name: &str,
+    ) -> Result<Option<PropertyReadSelection>, PropertyReadAmbiguity> {
+        let equal = if self
+            .file
+            .language
+            .reference
+            .has(Quirk::InvokeCallTakesFirstOfAmbiguousExtensionProperties)
+        {
+            EqualCandidates::FirstDeclared
+        } else {
+            EqualCandidates::Ambiguous
+        };
+        self.property_read_among(scope, receiver, name, equal)
+    }
+
+    fn property_read_among(
+        &self,
+        scope: &CheckerScope<'_>,
+        receiver: Ty,
+        name: &str,
+        equal: EqualCandidates,
     ) -> Result<Option<PropertyReadSelection>, PropertyReadAmbiguity> {
         // The first candidate the use site cannot see. Each later level is still asked for a
         // visible one; this is the answer only when none has it, so its access is what is reported.
@@ -160,7 +341,14 @@ impl Checker<'_> {
                         stable_declaration: local.stable_declaration,
                         access: Some((local.visibility, local.owner)),
                         shadowing_kotlin_property: None,
-                        read_stability: PropertyPathStability::Unstable,
+                        read_stability: PropertyPathStability::for_read(
+                            local.read_stability,
+                            receiver
+                                .obj_internal()
+                                .and_then(|owner| self.resolver().classifier(owner))
+                                .is_some_and(|class| class.is_final()),
+                            self.file.language.smart_cast_value_class_components,
+                        ),
                     },
                 ))));
             }
@@ -254,7 +442,9 @@ impl Checker<'_> {
                     (None, None)
                 };
                 let member = PropertyReadSelection::Member(Box::new(PropertyReadMemberSelection {
-                    name: name.to_string(),
+                    name: selected_property
+                        .as_ref()
+                        .map_or_else(|| name.to_owned(), |declaration| declaration.name.clone()),
                     ty,
                     owner,
                     interface: selected.interface,
@@ -293,7 +483,8 @@ impl Checker<'_> {
                                 .and_then(|owner| self.resolver().classifier(owner))
                                 .is_some_and(|class| class.is_final());
                             PropertyPathStability::for_read(
-                                property.read_stability,
+                                self.libraries
+                                    .member_read_stability(self.file_index, property),
                                 receiver_final,
                                 self.file.language.smart_cast_value_class_components,
                             )
@@ -354,7 +545,7 @@ impl Checker<'_> {
         // cannot poison an otherwise exact member read. An invisible member does not win.
         let type_variables = self.postponed_type_variables_in(receiver);
         let resolver = self.resolver().with_type_variables(&type_variables);
-        let extension = match resolver.select_extension_property(receiver, name) {
+        let extension = match resolver.extension_property_for_invoke(receiver, name, equal) {
             Ok(property) => property,
             Err(_) => return Err(PropertyReadAmbiguity::Extension),
         };
@@ -362,11 +553,10 @@ impl Checker<'_> {
             let context_args = if property.context_count == 0 {
                 Vec::new()
             } else {
-                let start = usize::from(property.receiver.is_some());
                 let context_types = property
                     .getter
                     .params
-                    .get(start..start + property.context_count)
+                    .get(..property.context_count)
                     .ok_or(PropertyReadAmbiguity::MissingContext)?;
                 self.select_context_arguments(scope, context_types)
                     .ok_or(PropertyReadAmbiguity::MissingContext)?
@@ -439,6 +629,29 @@ impl Checker<'_> {
         selection.hidden_from(receiver, |visibility, owner, probed, callable| {
             self.receiver_property_accessible(visibility, owner, probed, callable)
         })
+    }
+
+    /// The type a rejected read still contributes. A Java field keeps its declared type, so a
+    /// later mismatch names that type (`actual 'Int'` beside the private-field diagnostic). Every
+    /// other rejected read contributes no type. A suppressed visibility check keeps the error type:
+    /// the read was not published as a successful field access.
+    pub(super) fn type_of_rejected_property_read(
+        &self,
+        selection: &PropertyReadSelection,
+        reported: bool,
+    ) -> Ty {
+        let keeps_type = reported
+            && !self.visibility_access_suppressed()
+            && matches!(
+                selection,
+                PropertyReadSelection::Member(member)
+                    if member.producer == crate::libraries::PropertyProducer::Field
+            );
+        if keeps_type {
+            selection.ty()
+        } else {
+            Ty::Error
+        }
     }
 }
 

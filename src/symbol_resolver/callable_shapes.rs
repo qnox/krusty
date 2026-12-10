@@ -90,7 +90,11 @@ mod tests {
     }
 
     impl SymbolSource for Shapes {
-        fn symbols(&self, namespace: SymbolNamespace, name: &str) -> std::rc::Rc<ResolvedSymbols> {
+        fn symbols(
+            &self,
+            namespace: SymbolNamespace,
+            name: &str,
+        ) -> std::sync::Arc<ResolvedSymbols> {
             let identity = namespace.existing_classifier(name);
             let classifier = identity.and_then(|identity| {
                 self.declarations
@@ -98,7 +102,8 @@ mod tests {
                     .find(|(candidate, _)| *candidate == identity)
                     .map(|(_, declaration)| declaration.clone())
             });
-            std::rc::Rc::new(ResolvedSymbols {
+            std::sync::Arc::new(ResolvedSymbols {
+                companion_extensions: crate::libraries::Callables::None,
                 builtin_classifier: false,
                 classifier_name: classifier.as_ref().and(identity),
                 classifier_declaration: classifier
@@ -121,6 +126,7 @@ mod tests {
             declaration_name: None,
             is_kotlin: true,
             is_data: false,
+            is_full_value: false,
             access: crate::libraries::ClassifierAccess::Public,
             source_file: None,
             stable_declaration: None,

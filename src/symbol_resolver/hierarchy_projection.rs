@@ -164,7 +164,7 @@ pub(crate) fn direct_supertypes(source: &dyn SymbolSource, ty: Ty) -> Vec<Ty> {
     let Some(internal) = ty.kotlin_class_internal() else {
         return Vec::new();
     };
-    let Some(classifier) = source.classifier(internal) else {
+    let Some(classifier) = source.classifier_for_hierarchy(internal) else {
         return Vec::new();
     };
     let applied = projected_supertypes(source, &classifier, ty);
@@ -184,13 +184,26 @@ pub(crate) fn applied_hierarchy(source: &dyn SymbolSource, root: Ty) -> Vec<(Typ
 /// one of its supertypes. A typealias can expand that bare spelling to a star-applied semantic type,
 /// so callers decide from syntax whether contextual recovery is allowed; this operation derives the
 /// subtype application from its declaration regardless of that default expansion. A smart cast from
-/// `Opt<T>` to source spelling `Sm` denotes `Sm<T>` when `Sm<X> : Opt<X>`; keeping `Sm` raw would
-/// erase reads of `Sm.value` to `Any`.
+/// `Opt<T>` or `Opt<T>?` to source spelling `Sm` denotes `Sm<T>` when `Sm<X> : Opt<X>`; keeping `Sm`
+/// raw would erase reads of `Sm.value` to `Any`. Nullability is not another instantiation.
 pub(crate) fn apply_subtype_arguments_from_supertype(
     source: &dyn SymbolSource,
     subtype: Ty,
     supertype: Ty,
 ) -> Ty {
+    // An intersection supplies the arguments through whichever of its components is a supertype
+    // of `subtype`'s classifier; the first component that applies them decides.
+    if let TyKind::Intersection(parts) = supertype.non_null().kind() {
+        return parts
+            .iter()
+            .copied()
+            .map(|part| apply_subtype_arguments_from_supertype(source, subtype, part))
+            .find(|applied| *applied != subtype)
+            .unwrap_or(subtype);
+    }
+    // `type_args` does not look through `Nullable`, so a subject `Base<T>?` would otherwise
+    // contribute no arguments and leave the nested class's own parameters in place.
+    let supertype = supertype.non_null();
     if supertype.type_args().is_empty() {
         return subtype;
     }
@@ -395,7 +408,6 @@ mod tests {
     use crate::symbol_source::{SymbolNamespace, SymbolSource};
     use crate::types::{type_name, TypeParameters};
     use std::cell::Cell;
-    use std::rc::Rc;
     use std::sync::Arc;
 
     #[test]
@@ -458,12 +470,16 @@ mod tests {
     }
 
     impl SymbolSource for OneClassifier {
-        fn symbols(&self, _namespace: SymbolNamespace, name: &str) -> Rc<ResolvedSymbols> {
+        fn symbols(
+            &self,
+            _namespace: SymbolNamespace,
+            name: &str,
+        ) -> std::sync::Arc<ResolvedSymbols> {
             self.queries.set(self.queries.get() + 1);
             if name != "CacheProbe" {
-                return Rc::new(ResolvedSymbols::default());
+                return std::sync::Arc::new(ResolvedSymbols::default());
             }
-            Rc::new(ResolvedSymbols {
+            std::sync::Arc::new(ResolvedSymbols {
                 classifier_name: Some(crate::types::type_name("sample/CacheProbe")),
                 classifier: Some(Arc::clone(&self.classifier)),
                 ..ResolvedSymbols::default()
@@ -541,7 +557,11 @@ mod tests {
     struct FunctionClassifiers;
 
     impl SymbolSource for FunctionClassifiers {
-        fn symbols(&self, namespace: SymbolNamespace, name: &str) -> std::rc::Rc<ResolvedSymbols> {
+        fn symbols(
+            &self,
+            namespace: SymbolNamespace,
+            name: &str,
+        ) -> std::sync::Arc<ResolvedSymbols> {
             let identity = namespace.existing_classifier(name);
             let classifier = identity.and_then(|identity| {
                 if identity == type_name("sample/IndirectCallable") {
@@ -563,7 +583,8 @@ mod tests {
                 }
                 function_classifiers::classifier(identity).map(function_classifiers::synthetic)
             });
-            std::rc::Rc::new(ResolvedSymbols {
+            std::sync::Arc::new(ResolvedSymbols {
+                companion_extensions: crate::libraries::Callables::None,
                 builtin_classifier: false,
                 classifier_name: classifier.as_ref().and(identity),
                 classifier_declaration: classifier

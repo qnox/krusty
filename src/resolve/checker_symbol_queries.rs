@@ -6,6 +6,14 @@ use super::*;
 /// a receiver inventory keeps only the callables its scope may see, so that scope is the key.
 pub(super) type StableReceiverCallableKey = (Ty, String, Vec<TypeName>, bool);
 
+/// The memoized records a checker's stable source views publish. A module-only view answers
+/// differently from the module-over-classpath federation, so each keeps a cache of its own.
+#[derive(Default)]
+pub(super) struct StableSymbolCaches {
+    pub(super) federated: SymbolQueryCache,
+    pub(super) module: SymbolQueryCache,
+}
+
 impl Checker<'_> {
     pub(super) fn resolver(&self) -> crate::symbol_resolver::SymbolResolver<'_> {
         self.with_stable_symbol_records(
@@ -21,7 +29,9 @@ impl Checker<'_> {
             self.access_context_class_names(),
         )
         .with_eager_lambda_results(self.file.language.eager_lambda_analysis)
+        .with_companion_extensions(self.file.language.companion_extensions)
         .with_visibility_suppression(self.visibility_access_suppressed())
+        .with_reference_visibility(self.file.language.reference)
         .with_callable_access(self)
     }
 
@@ -55,6 +65,7 @@ impl Checker<'_> {
             self.lexical_source_class_names(),
         )
         .with_visibility_suppression(self.visibility_access_suppressed())
+        .with_reference_visibility(self.file.language.reference)
         .with_callable_access(self)
     }
 
@@ -67,7 +78,7 @@ impl Checker<'_> {
         resolver: crate::symbol_resolver::SymbolResolver<'s>,
     ) -> crate::symbol_resolver::SymbolResolver<'s> {
         if self.resolved_index.is_some() {
-            resolver.with_symbol_query_cache(&self.stable_federated_symbol_cache)
+            resolver.with_symbol_query_cache(&self.stable_symbol_caches.federated)
         } else {
             resolver
         }
@@ -80,8 +91,33 @@ impl Checker<'_> {
                 &self.module as &dyn SymbolSource,
                 self.libraries as &dyn SymbolSource,
             ],
-            &self.stable_federated_symbol_cache,
+            &self.stable_symbol_caches.federated,
         )
+        .with_precise_flexible_lower(
+            self.file
+                .language
+                .precise_simplification_to_flexible_lower_constraint,
+        )
+    }
+
+    /// The member family of `receiver.name` among the current module's own declarations only: a
+    /// classpath receiver answers empty here, so lambda typing never arity-binds a Java member.
+    /// Once the declaration index is finalized the family is read through the module-only memo;
+    /// before that the module is still being built and is read directly.
+    pub(super) fn module_members_in_hierarchy(
+        &self,
+        receiver: Ty,
+        name: &str,
+    ) -> crate::libraries::Callables {
+        if self.resolved_index.is_some() {
+            let source = CachedCompositeSource::new(
+                vec![&self.module as &dyn SymbolSource],
+                &self.stable_symbol_caches.module,
+            );
+            crate::symbol_resolver::members_in_hierarchy(&source, receiver, name)
+        } else {
+            crate::symbol_resolver::members_in_hierarchy(&self.module, receiver, name)
+        }
     }
 
     /// Receiver declarations from the finalized module and dependency providers. Body-local
@@ -200,7 +236,9 @@ impl Checker<'_> {
             .owning_level_top_level_functions(name)
             .overloads
             .into_iter()
-            .filter(|function| function.stable_declaration.is_some());
+            .filter(|function| {
+                function.stable_declaration.is_some() && self.source_callable_visible(function)
+            });
         let declaration = declarations.next()?;
         declarations
             .next()

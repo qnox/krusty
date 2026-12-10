@@ -121,16 +121,13 @@ fn alias_target_star_bounds(
             }
             Ty::obj_args_name(owner, &resolved)
         }
-        TyKind::Fun(signature) => Ty::fun_with_shape(
+        TyKind::Fun(signature) => signature.with_components(
             signature
                 .params
                 .iter()
                 .map(|parameter| alias_target_star_bounds(*parameter, classifier))
                 .collect::<Vec<_>>(),
             alias_target_star_bounds(signature.ret, classifier),
-            signature.context_count,
-            signature.has_receiver,
-            signature.suspend,
         ),
         TyKind::Intersection(parts) => Ty::intersection(
             &parts
@@ -198,6 +195,17 @@ impl Checker<'_> {
             self.selected_type_alias_applications
                 .insert((reference.span.lo, reference.span.hi), selected.clone());
         }
+    }
+
+    pub(super) fn applied_alias_type(
+        &mut self,
+        reference: &TypeRef,
+        applied: AppliedAlias,
+        conflicts: &mut Vec<Span>,
+    ) -> Ty {
+        self.retain_selected_alias_application(reference, &applied);
+        *conflicts = applied.conflicts;
+        applied.ty
     }
 
     /// Restore alias provenance for a declaration occurrence whose semantic type and spelling were
@@ -388,7 +396,14 @@ impl Checker<'_> {
             };
         }
         if formals.is_empty() {
-            self.check_alias_application_bounds(&formals, expansion, arguments, &[], span);
+            self.check_alias_application_bounds(
+                &formals,
+                expansion,
+                &selected.expansion_spelling,
+                arguments,
+                &[],
+                span,
+            );
             return AppliedAlias {
                 ty: expansion,
                 conflicts: Vec::new(),
@@ -418,7 +433,14 @@ impl Checker<'_> {
             .zip(args.iter().copied())
             .collect::<crate::symbol_resolver::GSigBinds>();
         let resolved = crate::types::ty_subst_alias_expansion(expansion, &bindings);
-        self.check_alias_application_bounds(&formals, expansion, arguments, &args, span);
+        self.check_alias_application_bounds(
+            &formals,
+            expansion,
+            &selected.expansion_spelling,
+            arguments,
+            &args,
+            span,
+        );
         let conflicts = conflicting_use_site_spans(
             &formals,
             arguments,
@@ -603,6 +625,7 @@ fn note_template_conflicts(
                 note_template_conflicts(*part, bindings, conflicting);
             }
         }
+        TyKind::Captured(_, bounds) => note_template_conflicts(bounds.upper, bindings, conflicting),
         TyKind::TyParam(_, bound) | TyKind::Var(_, bound) => {
             note_template_conflicts(bound, bindings, conflicting)
         }

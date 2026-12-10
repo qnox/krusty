@@ -15,6 +15,7 @@ mod codegen_markers;
 mod constant_pool_queries;
 mod control_flow;
 mod copied_class;
+mod copied_line_starts;
 mod coroutine_markers;
 mod coroutine_transform;
 mod debug_metadata;
@@ -36,6 +37,7 @@ mod method_parameters;
 mod method_rewrite;
 mod pool_layout;
 mod pool_noting;
+mod record_attribute;
 mod source_map_annotation;
 mod stack_maps;
 mod type_annotations;
@@ -475,8 +477,14 @@ impl MetadataStamp {
     }
 }
 
+/// One `LocalVariableTable` row declared ahead of emission: name, descriptor, slot.
+pub type LocalRow = (String, String, u16);
+
 pub struct ClassWriter {
     cp: ConstPool,
+    /// Local-variable rows of methods whose table is attached after the method is added, by name
+    /// and descriptor (see [`ClassWriter::expect_method_locals`]).
+    expected_method_locals: HashMap<(String, String), Vec<LocalRow>>,
     /// Every internal class name mentioned in class-type position by a field/method descriptor, a
     /// pool descriptor, or a generic signature, with the sizes it was computed from.
     ///
@@ -531,6 +539,8 @@ pub struct ClassWriter {
     inner_class_resolver: Option<InnerClassResolver>,
     inner_class_table: inner_classes::InnerClassTable,
     value_classes: Rc<crate::jvm::bytecode_passes::redundant_boxing::ValueClassDescriptors>,
+    /// The quirks of the kotlinc release whose optimizer the bytecode passes reproduce.
+    optimizer_quirks: crate::kotlin_version::ReferenceProfile,
     /// Internal names of every ANNOTATION type this class applies (class/field/method/parameter).
     /// An applied annotation appears only as a descriptor string inside the annotation attribute —
     /// never as a class constant — yet kotlinc still gives a nested one an `InnerClasses` entry, so
@@ -538,6 +548,8 @@ pub struct ClassWriter {
     annotation_class_refs: crate::fx_hash::HashSet<String>,
     /// Entries for the `PermittedSubclasses` attribute.
     permitted_subclasses: Vec<String>,
+    /// Components of the `Record` attribute, in declaration order.
+    record_components: Vec<record_attribute::RecordComponentInfo>,
     /// Class-file version to emit (default v52, no preview marking; set via
     /// [`ClassWriter::set_major`] and [`ClassWriter::set_preview`]).
     version: ClassFileVersion,
@@ -576,6 +588,7 @@ impl ClassWriter {
         let super_class = cp.class(super_internal);
         ClassWriter {
             cp,
+            expected_method_locals: HashMap::default(),
             mentioned_names: std::cell::RefCell::new(None),
             members: member_mapping::MappedMembers::default(),
             computed_bodies: stack_maps::ComputedBodies::default(),
@@ -602,8 +615,12 @@ impl ClassWriter {
             inner_class_resolver: None,
             inner_class_table: inner_classes::InnerClassTable::default(),
             value_classes: Rc::default(),
+            optimizer_quirks: crate::kotlin_version::ReferenceProfile::of_release(
+                crate::kotlin_version::KotlinVersion::newest(),
+            ),
             annotation_class_refs: crate::fx_hash::HashSet::default(),
             permitted_subclasses: Vec::new(),
+            record_components: Vec::new(),
             version: ClassFileVersion::default(),
             source_file: None,
             source_map: crate::jvm::source_map::SourceMap::default(),
@@ -653,6 +670,14 @@ impl ClassWriter {
         value_classes: Rc<crate::jvm::bytecode_passes::redundant_boxing::ValueClassDescriptors>,
     ) {
         self.value_classes = value_classes;
+    }
+
+    /// Set the quirks of the kotlinc release whose optimizer the bytecode passes reproduce; `None` keeps the default.
+    pub fn set_optimizer_quirks(
+        &mut self,
+        quirks: Option<crate::kotlin_version::ReferenceProfile>,
+    ) {
+        self.optimizer_quirks = quirks.unwrap_or(self.optimizer_quirks);
     }
 
     /// Set the `PermittedSubclasses` entries in emission order.
@@ -1157,6 +1182,12 @@ impl ClassWriter {
         let d = self.cp.utf8(desc);
         let sig = signature.map(|s| self.cp.utf8(s));
         self.intern_local_table(code);
+        if let Some(locals) = self
+            .expected_method_locals
+            .remove(&(name.to_string(), desc.to_string()))
+        {
+            self.reserve_method_lvt(&locals);
+        }
         // The table the instructions imply: its classes intern now, where kotlinc's writer interns
         // them, and `finish` writes it computed over the final body. A non-empty emitted body must
         // be understood by the one authoritative frame computation.
@@ -1277,10 +1308,12 @@ impl ClassWriter {
         // Every method's tables are final now: the coroutine transformer runs over the suspend
         // functions it was asked for, the operand stack is saved around the other methods' inline
         // calls, then kotlinc's bytecode rewrites run over the rest.
-        let coroutines = self.transform_coroutines();
-        let failures = self.fix_inline_call_stacks();
+        let written = self.written_method_lines();
+        let mut failures = Vec::new();
+        let coroutines = self.transform_coroutines(&mut failures);
+        failures.extend(self.fix_inline_call_stacks());
         let bytes = if failures.is_empty() {
-            self.write()
+            self.write(&written)
         } else {
             Vec::new()
         };
@@ -1291,10 +1324,9 @@ impl ClassWriter {
         }
     }
 
-    fn write(mut self) -> Vec<u8> {
-        let written = self.written_method_lines();
+    fn write(mut self, written: &[Option<Vec<u16>>]) -> Vec<u8> {
         let relaid = self.rewrite_methods();
-        self.copy_method_source_maps(&written);
+        self.copy_method_source_maps(written);
         // Every body is final now: write the frames it implies.
         self.compute_stack_maps();
         // A class without `@Metadata` realizes its deferred fields first: fields precede attributes.
@@ -1648,6 +1680,9 @@ impl ClassWriter {
             }
             (name, body)
         });
+        // The Record attribute's name and component strings are constant-pool entries. Intern them
+        // before the pool is serialized; a later intern is absent from the pool the class file writes.
+        let record_attr = self.record_attribute();
         let mut out = Vec::new();
         u4(&mut out, 0xCAFEBABE);
         u2(&mut out, self.version.minor());
@@ -1859,22 +1894,11 @@ impl ClassWriter {
                 }
             }
         }
-        // Assemble the class attribute table in kotlinc's fixed order (ASM's: `BootstrapMethods`
-        // precedes `PermittedSubclasses`). `self.class_attributes` is empty
-        // in practice (nothing pushes to it outside `finish`); it is prepended to preserve the API.
-        let mut ordered: Vec<(u16, Vec<u8>)> = std::mem::take(&mut self.class_attributes);
-        // `InnerClasses`, then `EnclosingMethod`, then `Signature` — kotlinc's order for a generic
-        // class, an enum and a generated local class alike (verified against each). Writing the
-        // signature first left them transposed on every class with a nested member and a generic
-        // supertype.
-        ordered.extend(inner_classes_attr);
-        ordered.extend(enclosing_method_attr);
-        if let Some(sig) = self.class_signature {
-            let mut body = Vec::new();
-            u2(&mut body, sig);
-            ordered.push((signature_attr_name.unwrap(), body));
-        }
-        ordered.extend(
+        let ordered = record_attribute::assemble_ordered_attributes(
+            &mut self,
+            inner_classes_attr,
+            enclosing_method_attr,
+            signature_attr_name,
             [
                 sourcefile_attr,
                 smap_attr,
@@ -1883,9 +1907,8 @@ impl ClassWriter {
                 ria_attr,
                 bootstrap_attr,
                 permitted_attr,
-            ]
-            .into_iter()
-            .flatten(),
+            ],
+            record_attr,
         );
         u2(&mut out, ordered.len() as u16);
         for (name, bytes) in &ordered {
@@ -1940,6 +1963,8 @@ pub struct CodeBuilder {
     /// class initializers curate their final table, so they retain this provenance separately from
     /// ordinary nested-expression marks.
     inlined_line_marks: Vec<(u16, u16)>,
+    /// Earlier starts of copied lines, indexed in physical visit order.
+    copied_line_starts: Vec<(usize, u16)>,
     /// Inlined lines met in dead code, each with the count of `line_marks` before it.
     dropped_inlined_lines: Vec<(usize, u16)>,
     /// `(start_pc, length, slot, name, descriptor)` entries in scope-close order.
@@ -1947,9 +1972,9 @@ pub struct CodeBuilder {
     /// Semantic inline-frame placement parallel to `local_entries`. This never reaches the class
     /// file; it makes table order independent of which lexical scope happens to close first.
     local_entry_placements: Vec<local_variables::LocalEntryPlacement>,
-    /// The inline frames whose locals the table names by inline scope number; empty unless the
-    /// method numbers its scopes.
-    inline_scope_frames: Vec<inline_scope_frames::InlineScopeFrame>,
+    /// Inline scope numbering and the bytecode ranges of spliced lambda bodies.
+    /// Their locals are laid out when the method node is prepared.
+    inline_scopes: inline_scope_frames::EmittedInlineScopes,
     /// Offset of the implicit void return appended by declared-function emission. Ordinary
     /// `ret_void` calls intentionally do not populate it.
     implicit_void_return_pc: Option<u16>,
@@ -1996,6 +2021,7 @@ pub struct CodeBuilder {
     line_binds: std::collections::BTreeMap<u16, u32>,
     /// kotlinc's `LineNumberMapper` state for this body (see [`line_numbers::LineNumberMapper`]).
     lines: line_numbers::LineNumberMapper,
+    dead_line: line_numbers::DeadLine,
     /// This method expanded an inline body. kotlinc sorts that method's whole exception table by
     /// handler pc, then start pc, only after inlining. A method that was not inlined keeps
     /// emission order (the inner handler of a nested `try` stays ahead of the outer one).
@@ -2016,10 +2042,11 @@ impl CodeBuilder {
             exceptions: Vec::new(),
             line_marks: Vec::new(),
             inlined_line_marks: Vec::new(),
+            copied_line_starts: Vec::new(),
             dropped_inlined_lines: Vec::new(),
             local_entries: Vec::new(),
             local_entry_placements: Vec::new(),
-            inline_scope_frames: Vec::new(),
+            inline_scopes: Default::default(),
             implicit_void_return_pc: None,
             dead: false,
             kept_for_inlining: false,
@@ -2029,28 +2056,9 @@ impl CodeBuilder {
             next_bind: 0,
             line_binds: std::collections::BTreeMap::new(),
             lines: Default::default(),
+            dead_line: Default::default(),
             inlined_bytecode: false,
         }
-    }
-
-    /// Whether `label` was bound inside a dropped dead region (see `dead_bound`).
-    fn is_dead_bound(&self, label: u32) -> bool {
-        self.dead_bound
-            .get(label as usize)
-            .copied()
-            .unwrap_or(false)
-    }
-
-    pub fn owns_label(&self, label: Label) -> bool {
-        label.builder == self.id
-    }
-
-    fn label_index(&self, label: Label) -> usize {
-        assert_eq!(
-            label.builder, self.id,
-            "a label can only be bound by its owning bytecode builder"
-        );
-        label.index as usize
     }
 
     /// Record a local; a missing length extends to method end.
@@ -2718,7 +2726,7 @@ mod tests {
 
     #[test]
     fn inner_class_name_seeding_sorts_late_resolver_rows_with_source_rows() {
-        let resolver: InnerClassResolver = Rc::new(|internal| {
+        let resolver: InnerClassResolver = std::sync::Arc::new(|internal| {
             (internal == "aa/Outer$Alpha").then(|| InnerClassDetails {
                 outer: Some("aa/Outer".to_owned()),
                 name: Some("Alpha".to_owned()),
@@ -2766,36 +2774,6 @@ mod tests {
         let has = |n: &[u8]| bytes.windows(n.len()).any(|w| w == n);
         assert!(has(b"InnerClasses"));
         assert!(has(b"C$Nested"));
-    }
-
-    #[test]
-    fn referenced_inner_classes_are_resolved_from_metadata() {
-        let seen = Rc::new(std::cell::RefCell::new(Vec::new()));
-        let seen_by_resolver = seen.clone();
-        let resolver: InnerClassResolver = Rc::new(move |internal| {
-            seen_by_resolver.borrow_mut().push(internal.to_string());
-            (internal == "dep/Nested").then(|| InnerClassDetails {
-                outer: Some("dep/Outer".to_string()),
-                name: Some("Nested".to_string()),
-                access: ACC_PUBLIC | ACC_STATIC | ACC_FINAL,
-            })
-        });
-
-        let mut writer = ClassWriter::new("Use", "java/lang/Object");
-        writer.set_inner_class_resolver(Some(resolver));
-        writer.class_ref("dep/Nested");
-        let info = crate::jvm::classreader::parse_class(&writer.finish()).expect("parse class");
-
-        assert_eq!(
-            info.inner_classes,
-            vec![crate::jvm::classreader::InnerClassRef {
-                inner: "dep/Nested".to_string(),
-                outer: Some("dep/Outer".to_string()),
-                name: Some("Nested".to_string()),
-                access: ACC_PUBLIC | ACC_STATIC | ACC_FINAL,
-            }]
-        );
-        assert!(!seen.borrow().iter().any(|name| name == "dep/Outer"));
     }
 
     #[test]

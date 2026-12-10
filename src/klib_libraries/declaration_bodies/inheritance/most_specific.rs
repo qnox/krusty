@@ -184,7 +184,7 @@ impl SerializedHierarchy {
     ) -> Option<TypeName> {
         let name = classifier_name(&signature).ok()?;
         let mut parameters = KlibTypeParameters::default();
-        let formals = self.bind(arena, &class.type_parameters, &mut parameters)?;
+        let formals = self.bind(&signature, arena, &class.type_parameters, &mut parameters)?;
         let supertypes = class
             .supertypes
             .iter()
@@ -225,10 +225,12 @@ impl SerializedHierarchy {
         Some(name)
     }
 
-    /// Bind each of `declared` to a semantic type parameter of its own in `parameters`, and record
-    /// its declared upper bounds. The identities and their types, in declaration order.
+    /// Bind each of `declared`, the type parameters of the class serialized at `signature`, to
+    /// that class's semantic type parameter in `parameters`, and record its declared upper
+    /// bounds. The identities and their types, in declaration order.
     fn bind(
         &mut self,
+        signature: &KlibPublicIdSignature,
         arena: &KlibIrArena,
         declared: &[KlibIrTypeParameter],
         parameters: &mut KlibTypeParameters,
@@ -236,8 +238,13 @@ impl SerializedHierarchy {
         let any = Ty::nullable(Ty::obj("kotlin/Any"));
         let formals = declared
             .iter()
-            .map(|parameter| {
-                let formal = crate::types::metadata_type_parameter(&parameter.name);
+            .enumerate()
+            .map(|(ordinal, parameter)| {
+                let formal = super::super::super::declaration_signatures::type_parameter_identity(
+                    signature,
+                    ordinal,
+                    &parameter.name,
+                );
                 let ty = Ty::ty_param(formal, any);
                 parameters
                     .bind(&parameter.base.symbol, ty)
@@ -355,5 +362,52 @@ impl TypeOracle for SerializedHierarchy {
 
     fn type_variable_bounds(&self, name: &str) -> Vec<Ty> {
         self.bounds.get(name).cloned().unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::metadata::klib_ir::tree::KlibIrDeclarationBase;
+    use crate::metadata::klib_ir::KlibIrSymbol;
+
+    #[test]
+    fn a_class_formal_keeps_its_identity_across_inheritance_comparisons() {
+        let bind = |class| {
+            let signature = KlibPublicIdSignature::classifier(crate::types::type_name(class));
+            let parameter = KlibIrTypeParameter {
+                base: KlibIrDeclarationBase {
+                    symbol: KlibIrSymbol {
+                        kind: KlibIrSymbolKind::TypeParameter,
+                        signature: KlibIrSignature::TypeParameter {
+                            owner: signature.clone(),
+                            index: 0,
+                        },
+                    },
+                    origin: "DEFINED".into(),
+                    flags: 4,
+                    annotations: Vec::new(),
+                },
+                name: "T".into(),
+                supertypes: Vec::new(),
+            };
+            let mut hierarchy = SerializedHierarchy {
+                inheriting: Ty::Unit,
+                classes: HashMap::default(),
+                bounds: HashMap::default(),
+                member: Vec::new(),
+            };
+            hierarchy
+                .bind(
+                    &signature,
+                    &KlibIrArena::default(),
+                    &[parameter],
+                    &mut KlibTypeParameters::default(),
+                )
+                .unwrap()[0]
+        };
+
+        assert_eq!(bind("fixture/Base"), bind("fixture/Base"));
+        assert_ne!(bind("fixture/Base"), bind("fixture/Other"));
     }
 }

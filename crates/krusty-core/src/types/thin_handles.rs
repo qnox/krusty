@@ -397,6 +397,33 @@ impl std::borrow::Borrow<str> for TyParamName {
     }
 }
 
+/// The interned bounds of one capture. A capture carries three types beside its id, which would
+/// widen every [`super::TyKind`]; the handle keeps it one word. Equality and hashing follow the
+/// contents.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct CaptureBoundsRef(&'static super::CaptureBounds);
+
+impl CaptureBoundsRef {
+    pub fn new(bounds: super::CaptureBounds) -> CaptureBoundsRef {
+        static I: OnceLock<ShardedInterner<super::CaptureBounds>> = OnceLock::new();
+        CaptureBoundsRef(I.get_or_init(ShardedInterner::default).intern_owned(bounds))
+    }
+}
+
+impl Deref for CaptureBoundsRef {
+    type Target = super::CaptureBounds;
+
+    fn deref(&self) -> &super::CaptureBounds {
+        self.0
+    }
+}
+
+impl fmt::Debug for CaptureBoundsRef {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(formatter)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

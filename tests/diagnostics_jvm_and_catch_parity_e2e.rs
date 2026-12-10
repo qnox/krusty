@@ -230,20 +230,34 @@ fn classpath_catch_types_follow_the_declared_hierarchy() {
 /// rejects the declaration rather than quietly skipping the rewrite; so does krusty, at the same
 /// line and column and with the same text — the modifier's own span, not the function's name.
 #[test]
-fn tailrec_on_an_open_member_is_rejected_by_both_frontends() {
+fn tailrec_on_a_virtual_member_is_rejected_by_both_frontends() {
+    use krusty::kotlin_version::{environment_release, KotlinVersion};
+
     let source = "open class C {\n\
                   \x20   tailrec open fun f(n: Int, acc: Int): Int =\n\
                   \x20       if (n == 0) acc else f(n - 1, acc + 1)\n\
+                  }\n\
+                  abstract class A {\n\
+                  \x20   tailrec abstract fun f(n: Int): Int\n\
                   }\n";
-    let result = common::compiler_diagnostics(&[("Open.kt", source)], &[common::stdlib_jar()]);
+    let result = common::compiler_diagnostics_with_shared_args(
+        &[("Open.kt", source)],
+        &[common::stdlib_jar()],
+        &["-Xrender-internal-diagnostic-names".to_owned()],
+    );
     assert_eq!((result.krusty_code, result.reference_code), (1, 1));
 
-    let expected = vec![ObservedError {
+    let message = if environment_release() >= KotlinVersion::V2_5_0 {
+        "[TAILREC_ON_VIRTUAL_MEMBER_ERROR] Tailrec is prohibited on open and abstract members."
+    } else {
+        "[TAILREC_ON_VIRTUAL_MEMBER_ERROR] Tailrec is prohibited on open members."
+    };
+    let expected = [2, 6].map(|line| ObservedError {
         file: "Open.kt".to_string(),
-        line: 2,
+        line,
         column: 5,
-        message: "tailrec is prohibited on open members.".to_string(),
-    }];
+        message: message.to_string(),
+    });
     let mut krusty = errors(&result.krusty_stderr);
     krusty.extend(errors(&result.krusty_stdout));
     assert_eq!(krusty, expected);

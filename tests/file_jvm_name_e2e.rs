@@ -7,7 +7,6 @@
 //! them, as kotlinc writes them.
 
 use super::common;
-use krusty::compilation_target::CompilationTarget;
 
 const FACADE: &str = "/* a header comment ahead of the file annotations */\n\
     @file:JvmName(\"NameUtils\")\n\
@@ -113,16 +112,7 @@ fn a_multifile_jvm_field_is_one_exact_frontend_error() {
         package p\n\
         @JvmField val value = 1\n\
         val other = 2\n";
-    let diagnostics = common::front_end_diagnostics_located_for(
-        CompilationTarget::Jvm,
-        source,
-        &[common::stdlib_jar()],
-        None,
-    );
-    assert_eq!(
-        diagnostics,
-        ["4:1: error: jvmField cannot be applied to top level property of a file annotated with JvmMultifileClass."]
-    );
+    common::assert_named_error_blocks_match_kotlinc(&[("Multifile.kt", source)]);
 }
 
 /// The four-line program the frontend rejected before multifile classes were supported now

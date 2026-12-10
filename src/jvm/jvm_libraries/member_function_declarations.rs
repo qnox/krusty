@@ -302,6 +302,7 @@ impl JvmLibraries {
                         let callable = LibraryCallable {
                             return_value_status: m.return_value_status,
                             annotations: m.annotations.clone(),
+                            annotation_applications: m.annotation_applications.clone(),
                             signature_polymorphic: m.is_signature_polymorphic(),
                             deprecation: m.deprecation.clone(),
                             reflection_name: Some(m.name.clone()),
@@ -320,6 +321,7 @@ impl JvmLibraries {
                             // rebuilding a callable without the fact makes a later specialized
                             // `Object` return indistinguishable from a genuinely boxed generic slot.
                             declared_ret: m.declared_ret,
+                            enhanced_result: m.enhanced_result.clone(),
                             result_alias: m.result_alias,
                             declared_params: m.generic_sig.as_ref().map(|signature| {
                                 signature.parameters_with_receiver(m.context_count)
@@ -430,6 +432,7 @@ impl JvmLibraries {
                                 inherited_by_delegation: m.inherited_by_delegation(),
                                 signature_polymorphic: m.is_signature_polymorphic(),
                                 return_value_status: m.return_value_status,
+                                realizes_kotlin_property: false,
                             },
                             ..FunctionInfo::plain(FnKind::Member, Some(receiver), callable)
                         });

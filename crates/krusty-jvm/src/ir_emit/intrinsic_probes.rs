@@ -19,8 +19,21 @@ impl Emitter<'_> {
         if !self.ir.is_unintercepted_suspension(point) {
             return;
         }
-        // A block the transformer takes probes the fake continuation it was given.
+        // A block the transformer takes probes the fake continuation it was given; one in a body
+        // kept for inlining probes the `$completion` it borrows, cast as the primitive's own
+        // body casts it, since no optimizer runs over that body.
+        let mut always_cast = false;
         let declared = match self.is_transformed_block(point) {
+            true if self.borrows_caller_continuation() => {
+                let Some(slot) = self.continuation_slot else {
+                    self.run.set_emit_error(
+                        "a body kept for inlining has no completion slot".to_string(),
+                    );
+                    return;
+                };
+                always_cast = true;
+                Some((slot, Ty::obj(CONTINUATION)))
+            }
             true => None,
             false => {
                 let Some(&continuation) = self.intrinsic_probe_continuations.get(&point) else {
@@ -57,9 +70,7 @@ impl Emitter<'_> {
         // The block ran as an inlined body, after which the mapper forgot its line: the call's
         // line is written afresh at the probe.
         if let Some(line) = self.ir.source_line(point) {
-            if line != 0 {
-                code.mark_line(line);
-            }
+            self.mark_expression_line(point, line, code);
         }
         let resumed = code.new_label();
         code.dup();
@@ -74,7 +85,7 @@ impl Emitter<'_> {
             Some((slot, ty)) => {
                 load(ty, slot, code);
                 // A machine's continuation is its own class; the probe takes the interface.
-                if ty != Ty::obj(CONTINUATION) {
+                if always_cast || ty != Ty::obj(CONTINUATION) {
                     let interface = self.cw.class_ref(CONTINUATION);
                     code.checkcast(interface);
                 }

@@ -65,9 +65,23 @@ const AS_REIFIED_ARRAY: &str =
 const NOTHING: &str = "cannot use 'Nothing' as reified type parameter.";
 const NULLABLE_NOTHING: &str = "cannot use 'Nothing?' as reified type parameter.";
 const DNN: &str = "cannot use definitely-non-nullable type as a reified type argument.";
-const DNN_WARNING: &str = "cannot use 'T' as reified type parameter. Use a class instead. This \
-                           will become an error in language version 2.6. See \
-                           https://youtrack.jetbrains.com/issue/KTLC-399.";
+
+fn kotlin_2_5_or_later() -> bool {
+    krusty::kotlin_version::environment_release() >= krusty::kotlin_version::KotlinVersion::V2_5_0
+}
+
+fn migration_warning(message: &str, version: &str, issue: &str) -> String {
+    let link = if kotlin_2_5_or_later() {
+        format!("See: https://youtrack.jetbrains.com/issue/{issue}")
+    } else {
+        format!("See https://youtrack.jetbrains.com/issue/{issue}.")
+    };
+    format!("{message} This will become an error in language version {version}. {link}")
+}
+
+fn dnn_warning() -> String {
+    migration_warning(AS_REIFIED, "2.6", "KTLC-399")
+}
 
 fn intersection(types: &str) -> String {
     format!(
@@ -260,12 +274,13 @@ const THROUGH_DNN_OR_FLEXIBLE: &[(&str, u32, bool)] = &[
 
 #[test]
 fn a_type_parameter_through_dnn_or_flexible_is_a_deprecation_warning() {
+    let dnn_warning = dnn_warning();
     for (body, column, _) in THROUGH_DNN_OR_FLEXIBLE {
         assert_matches_kotlinc(
             &with_prelude(body),
             &[],
             &[],
-            &[&format!("3:{column}: {DNN_WARNING}")],
+            &[&format!("3:{column}: {dnn_warning}")],
         );
     }
 }
@@ -276,7 +291,7 @@ fn a_function_parameter_dnn_occurrence_is_a_deprecation_warning() {
         "inline fun <reified X> rf(noinline block: (X) -> Unit) = Unit\n\
          fun <T> f(block: (T & Any) -> Unit) = rf(block)",
     );
-    assert_matches_kotlinc(&source, &[], &[], &[&format!("4:39: {DNN_WARNING}")]);
+    assert_matches_kotlinc(&source, &[], &[], &[&format!("4:39: {}", dnn_warning())]);
 }
 
 #[test]
@@ -297,10 +312,10 @@ const FLEXIBLE_INTERSECTION: &str =
 
 #[test]
 fn an_intersection_through_a_flexible_type_is_a_deprecation_warning() {
-    let message = format!(
-        "{} This will become an error in language version 2.6. See \
-         https://youtrack.jetbrains.com/issue/KTLC-399.",
-        intersection("'Comparable<*>' & 'Serializable'")
+    let message = migration_warning(
+        &intersection("'Comparable<*>' & 'Serializable'"),
+        "2.6",
+        "KTLC-399",
     );
     assert_matches_kotlinc(
         &with_prelude(FLEXIBLE_INTERSECTION),
@@ -327,17 +342,17 @@ fn selected_argument_commitment_keeps_source_dnn_and_finalized_flexible_provenan
          \x20   ra(java.util.Objects.requireNonNull(if (b) 1 else \"\"))\n\
          }",
     );
-    let flexible_warning = format!(
-        "{} This will become an error in language version 2.6. See \
-         https://youtrack.jetbrains.com/issue/KTLC-399.",
-        intersection("'Comparable<*>' & 'Serializable'")
+    let flexible_warning = migration_warning(
+        &intersection("'Comparable<*>' & 'Serializable'"),
+        "2.6",
+        "KTLC-399",
     );
     assert_matches_kotlinc(
         &source,
         &[],
         &[],
         &[
-            &format!("4:5: {DNN_WARNING}"),
+            &format!("4:5: {}", dnn_warning()),
             &format!("5:5: {flexible_warning}"),
         ],
     );
@@ -367,15 +382,19 @@ fn array_element_provenance_projects_spread_and_named_whole_arrays() {
          \x20   arrayOf(elements = values)\n\
          }",
     );
-    assert_matches_kotlinc(
-        &source,
-        &[],
-        &[],
-        &[
-            &format!("4:5: {DNN_WARNING}"),
-            &format!("5:5: {DNN_WARNING}"),
-        ],
-    );
+    let dnn_warning = dnn_warning();
+    let reification = [format!("4:5: {dnn_warning}"), format!("5:5: {dnn_warning}")];
+    let warnings = if kotlin_2_5_or_later() {
+        vec![
+            "4:5: unused return value of 'arrayOf'.",
+            reification[0].as_str(),
+            "5:5: unused return value of 'arrayOf'.",
+            reification[1].as_str(),
+        ]
+    } else {
+        reification.iter().map(String::as_str).collect()
+    };
+    assert_matches_kotlinc(&source, &[], &[], &warnings);
     assert_matches_kotlinc(
         &source,
         &[DNN_AND_FLEXIBLE],
@@ -386,10 +405,10 @@ fn array_element_provenance_projects_spread_and_named_whole_arrays() {
 
 #[test]
 fn an_intersection_is_a_deprecation_warning_without_its_prohibition() {
-    let message = format!(
-        "{} This will become an error in language version 2.3. See \
-         https://youtrack.jetbrains.com/issue/KTLC-13.",
-        intersection("'Comparable<*>' & 'Serializable'")
+    let message = migration_warning(
+        &intersection("'Comparable<*>' & 'Serializable'"),
+        "2.3",
+        "KTLC-13",
     );
     assert_matches_kotlinc(
         &with_prelude("fun f(b: Boolean) = ra(if (b) 1 else \"\")"),
@@ -403,13 +422,19 @@ fn an_intersection_is_a_deprecation_warning_without_its_prohibition() {
 fn nullable_nothing_is_reified_only_with_its_feature() {
     let source = with_prelude("fun f() = r<Nothing?>()\nfun g() = ra(null)");
     assert_matches_kotlinc(&source, &[], &[], &[]);
+    let forbidden = [
+        format!("3:13: {NULLABLE_NOTHING}"),
+        format!("4:11: {NULLABLE_NOTHING}"),
+    ];
+    let errors = if kotlin_2_5_or_later() {
+        Vec::new()
+    } else {
+        forbidden.iter().map(String::as_str).collect()
+    };
     assert_matches_kotlinc(
         &source,
         &["-XXLanguage:-NullableNothingInReifiedPosition"],
-        &[
-            &format!("3:13: {NULLABLE_NOTHING}"),
-            &format!("4:11: {NULLABLE_NOTHING}"),
-        ],
+        &errors,
         &[],
     );
 }

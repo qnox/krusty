@@ -42,17 +42,7 @@ fn a_library_accessor_runs_its_superclass_accessor_through_super() {
     let source = work.join("States.kt");
     std::fs::write(&source, producer).unwrap();
     let library = work.join("superAccessors");
-    let output = std::process::Command::new(root.join("bin/kotlinc-native"))
-        .args(["-p", "library", "-nopack", "-o"])
-        .arg(&library)
-        .arg(&source)
-        .output()
-        .expect("run exact Native KLIB producer");
-    assert!(
-        output.status.success(),
-        "producer failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    common::kotlinc_native_library(&[&source], &[], &library);
     let libraries = KlibLibraries::open(&[
         KlibLibraryInput::platform_stdlib(
             root.join("klib/common/stdlib"),

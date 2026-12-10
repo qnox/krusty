@@ -43,6 +43,8 @@ pub(crate) struct KlibTypeParameters {
     /// The non-public classes of the declaring library its signature names, each by the identity
     /// that library's bodies give it.
     classifiers: HashMap<KlibIrSignature, TypeName>,
+    /// A named bound's exact classifier from the serialized declaration's type table.
+    bound_classifiers: HashMap<TypeName, KlibIrSignature>,
 }
 
 impl KlibTypeParameters {
@@ -83,6 +85,32 @@ impl KlibTypeParameters {
 
     pub(crate) fn declared_bounds(&self, name: &str) -> Option<&[Ty]> {
         self.bounds.get(name).map(Vec::as_slice)
+    }
+
+    /// Retain the identity of a directly named bound before its type is normalized.
+    pub(crate) fn record_bound_classifier(
+        &mut self,
+        arena: &KlibIrArena,
+        id: KlibIrTypeId,
+        ty: Ty,
+    ) {
+        let Some(name) = ty.non_null().kotlin_class_internal() else {
+            return;
+        };
+        let mut bound = arena.ty(id);
+        while let KlibIrType::DefinitelyNotNull(inner) = bound {
+            bound = arena.ty(*inner);
+        }
+        if let KlibIrType::Simple { classifier, .. } = bound {
+            if classifier.kind == KlibIrSymbolKind::Class {
+                self.bound_classifiers
+                    .insert(name, classifier.signature.clone());
+            }
+        }
+    }
+
+    pub(crate) fn bound_classifier(&self, name: TypeName) -> Option<&KlibIrSignature> {
+        self.bound_classifiers.get(&name)
     }
 
     /// Record the declared variance of the class formal `formal`.
@@ -364,6 +392,28 @@ pub(crate) fn is_function_classifier_member(member: &KlibPublicIdSignature) -> b
     };
     declaration_name(member.package().segments(), class)
         .is_ok_and(|owner| function_classifiers::classifier(owner).is_some())
+}
+
+/// The declared supertypes of the builtin function classifier that owns `member`, as the class
+/// identities a member of that classifier is inherited through. Empty when `member` belongs to no
+/// builtin function classifier.
+pub(crate) fn function_classifier_supertypes(
+    member: &KlibPublicIdSignature,
+) -> Vec<KlibPublicIdSignature> {
+    let Some((_, class)) = member.declaration().segments().split_last() else {
+        return Vec::new();
+    };
+    let Some(function) = declaration_name(member.package().segments(), class)
+        .ok()
+        .and_then(function_classifiers::classifier)
+    else {
+        return Vec::new();
+    };
+    function_classifiers::synthetic(function)
+        .supertypes
+        .iter()
+        .map(KlibPublicIdSignature::classifier)
+        .collect()
 }
 
 fn invocation_arity(

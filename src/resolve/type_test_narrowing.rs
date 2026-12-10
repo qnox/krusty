@@ -19,14 +19,14 @@ pub(super) struct TypeTest<'a> {
 
 impl Checker<'_> {
     /// Narrowings from a successful `test`: the operand's stable access path becomes the tested
-    /// type. A proof declined only because a capturing closure mutates the variable is recorded in
-    /// `declined` so the use that needed it can report kotlinc's SMARTCAST_IMPOSSIBLE.
+    /// type. A proof denied by instability can still explain a SMARTCAST_IMPOSSIBLE diagnostic
+    /// at a use that needs the tested type.
     pub(super) fn type_test_narrowings(
         &self,
         scope: &CheckerScope<'_>,
         test: TypeTest<'_>,
         out: &mut Vec<(NarrowPath, Ty)>,
-        declined: &mut Vec<(String, Ty)>,
+        declined: &mut Vec<DeclinedFlowNarrowing>,
     ) {
         let TypeTest {
             operand,
@@ -89,7 +89,10 @@ impl Checker<'_> {
                         }
                         _ => {
                             if let Some(narrowed) = narrowed {
-                                declined.push((name, narrowed));
+                                declined.push(DeclinedFlowNarrowing::CapturedLocal {
+                                    name,
+                                    target: narrowed,
+                                });
                             }
                             false
                         }
@@ -98,6 +101,16 @@ impl Checker<'_> {
                 None => false,
             };
         if stable_ty.is_none() && !closure_stable {
+            if let Some(declared) = self.unstable_property_read_ty(scope, &path, site) {
+                if let Some(target) =
+                    self.type_test_target(Some(declared), tt, nullable, ty.targs.is_empty())
+                {
+                    declined.push(DeclinedFlowNarrowing::Property {
+                        path: path.clone(),
+                        target,
+                    });
+                }
+            }
             crate::trace_compiler!(
                 "smartcast",
                 "type test operand={} path={path:?} rejected: unstable",
@@ -111,12 +124,21 @@ impl Checker<'_> {
                 "type test operand={} path={path:?} target={narrowed:?}",
                 operand.0,
             );
+            // A stable local that holds the safe call carries the same non-null proof.
+            // `val parent = anchor?.parent` then `parent is File` proves `anchor` non-null,
+            // so a when guard `is File if anchor.prev is Table` can read `anchor.prev`.
+            // The resolved target must exclude null, not merely lack a written `?`:
+            // `null is T?` holds, and so does `null is T` when `T`'s upper bound admits null.
+            let excludes_null = !nullable && !tt.admits_null() && !tt.upper_bound_admits_null();
+            if excludes_null {
+                self.implied_non_null_narrowings(scope, &path, out, declined, site);
+            }
             out.push((path, narrowed));
             // A non-null type test can succeed on a safe-call chain only when every guarded
             // receiver was non-null. Publish those prefix facts as part of the same proof:
-            // `holder?.value is T` permits an ordinary `holder.value` read in the guarded branch.
-            // Nullable tests (`is T?`) deliberately do not imply this because `null is T?` holds.
-            if !nullable && matches!(self.file.expr(operand), Expr::SafeCall { .. }) {
+            // `holder?.value is String` permits an ordinary `holder.value` read in the guarded
+            // branch. A target that admits null does not, because `null is T` can hold.
+            if excludes_null && matches!(self.file.expr(operand), Expr::SafeCall { .. }) {
                 self.null_check_narrowings(scope, operand, out, declined);
             }
         } else {

@@ -55,15 +55,24 @@ fun box(): String {
     if (collect(::arrayOf) != "OK") return "adapted"
     val original = arrayOf("OK")
     val identity: (Array<String>) -> Array<String> = ::arrayOf
-    if (identity(original) !== original) return "vararg identity"
+    val result = identity(original)
+    if (result.size != 1 || result[0] != "OK") return "vararg contents"
     if (pass(::arrayOf)[0] != "OK") return "array parameter"
     val nullable: (Int) -> Array<String?> = ::arrayOfNulls
     val nulls = nullable(2)
     if (nulls.size != 2 || nulls[0] != null || nulls[1] != null) return "null factory"
-    return "OK"
+    return if (result === original) "identity" else "new array"
 }
 "#;
-    common::expect_box_ok_with_stdlib(SRC, "ArrayFactoryCallableRef");
+    let reference = common::kotlinc_box_result(SRC);
+    assert!(
+        matches!(reference.as_str(), "identity" | "new array"),
+        "kotlinc's array factory fixture failed: {reference}"
+    );
+    assert_eq!(
+        common::expect_box_run_with_stdlib(SRC, "ArrayFactoryCallableRef"),
+        reference,
+    );
 }
 
 #[test]

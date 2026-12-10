@@ -1,6 +1,6 @@
 //! JVM realization of backend-neutral checked range construction.
 
-use std::rc::Rc;
+use std::sync::Arc;
 
 use krusty::fir::{FirRangeOperation, SyntheticOriginKind};
 use krusty::ir::{Callee, ExprId, IrCheckedOperation, IrExpr, IrFile, IrNodeOrigin, IrTypeOp};
@@ -26,9 +26,11 @@ pub(super) struct RangeOperationFailure {
 /// lookup or overload selection.
 pub(super) fn realize(
     ir: &mut IrFile,
-    classpath: Rc<Classpath>,
+    callables: &krusty::backend::CheckedBackendCallables,
+    classifiers: &dyn krusty::backend::BackendClassifierSource,
+    classpath: Arc<Classpath>,
 ) -> Result<(), RangeRealizationFailure> {
-    krusty::backend::counted_loops::realize(ir, COUNTED_LOOPS);
+    krusty::backend::counted_loops::realize(ir, callables, classifiers, COUNTED_LOOPS);
     let runtime = JvmLibraries::new(classpath).map_err(RangeRealizationFailure::Initialization)?;
     let expression_count = ir.exprs.len();
     for expression in 0..expression_count {
@@ -73,7 +75,8 @@ pub(super) fn realize(
                     let mut arguments = vec![start, end];
                     for _ in 0..construction.through.trailing_nulls {
                         let null = ir.add_expr(IrExpr::Const(krusty::ir::IrConst::Null));
-                        copy_expression_facts(ir, expression as ExprId, null);
+                        // The constructor's synthetic marker is generated code of the call.
+                        ir.mark_positionless(null);
                         arguments.push(null);
                     }
                     let construction = IrExpr::New {

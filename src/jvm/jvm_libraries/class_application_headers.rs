@@ -216,11 +216,12 @@ fn own_parameters(
     if let Some(builtin) = builtin_parameters(libraries, identity)? {
         return Ok(builtin.parameters);
     }
-    let Some(signature) = class.signature.as_deref() else {
+    if class.signature.is_none() {
         return Ok(TypeParameters::default());
-    };
-    let (names, bounds, supers) =
-        parse_class_gsig(signature).ok_or(ClassHeaderError::InvalidSignature(identity))?;
+    }
+    let (names, bounds, supers) = libraries
+        .java_class_signature(class, libraries.java_nullness_scope(class))
+        .ok_or(ClassHeaderError::InvalidSignature(identity))?;
     if supers.is_empty() || names.len() != bounds.len() {
         return Err(ClassHeaderError::InvalidSignature(identity));
     }
@@ -335,7 +336,7 @@ mod tests {
     }
 
     fn libraries(headers: Vec<(String, Vec<u8>)>) -> JvmLibraries {
-        let classpath = std::rc::Rc::new(Classpath::new(Vec::new()));
+        let classpath = std::sync::Arc::new(Classpath::new(Vec::new()));
         classpath.set_stub_overlay(headers);
         JvmLibraries::new(classpath).expect("header-only fixture")
     }
@@ -487,11 +488,11 @@ mod tests {
         );
         assert!(source
             .cp
-            .cached_library_type_name(source.api_version, type_name("header/A"))
+            .cached_library_type_name(source.class_view(), type_name("header/A"))
             .is_none());
         assert!(source
             .cp
-            .cached_library_type_name(source.api_version, type_name("header/B"))
+            .cached_library_type_name(source.class_view(), type_name("header/B"))
             .is_none());
     }
 
@@ -524,7 +525,7 @@ mod tests {
     #[test]
     fn classless_builtins_keep_their_authoritative_formal_variances() {
         let stdlib = crate::toolchain::stdlib_jar().expect("selected reference stdlib");
-        let source = JvmLibraries::new(std::rc::Rc::new(Classpath::new(vec![stdlib])))
+        let source = JvmLibraries::new(std::sync::Arc::new(Classpath::new(vec![stdlib])))
             .expect("builtin provider");
         let identity = type_name("kotlin/collections/List");
         assert!(source.cp.find_name(identity).is_none());
@@ -542,7 +543,7 @@ mod tests {
     #[test]
     fn a_physical_mapped_class_keeps_its_invariant_java_formal_policy() {
         let stdlib = crate::toolchain::stdlib_jar().expect("selected reference stdlib");
-        let source = JvmLibraries::new(std::rc::Rc::new(Classpath::new(vec![stdlib])))
+        let source = JvmLibraries::new(std::sync::Arc::new(Classpath::new(vec![stdlib])))
             .expect("builtin provider");
         let physical = type_name("java/util/List");
         assert_eq!(source.cp.builtin_class_variances_name(physical), None);

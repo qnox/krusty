@@ -35,7 +35,7 @@ fn diverging_property_initializer_runs() {
     let _ = analyze_source_set_in(
         &inputs,
         krusty::frontend::PlatformProvider::jvm(Box::new(
-            krusty::jvm::jvm_libraries::JvmLibraries::new(std::rc::Rc::new(
+            krusty::jvm::jvm_libraries::JvmLibraries::new(std::sync::Arc::new(
                 krusty::jvm::classpath::Classpath::new(vec![stdlib.clone(), jdk.clone()]),
             ))
             .expect("JVM provider initialization"),

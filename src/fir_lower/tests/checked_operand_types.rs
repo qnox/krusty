@@ -61,21 +61,19 @@ fn generated_data_class_equality_records_declared_field_types() {
 /// checking: `1 <= value && value < 4` on the JVM, whose constant inclusive bound becomes exclusive.
 #[test]
 fn realized_range_membership_records_the_comparison_type() {
-    let mut ir = lower_single_source_with_jvm_stdlib(
-        "fun contains(value: Int): Boolean = value in 1..3\n",
-        "CheckedRangeMembershipOperands",
-    );
     use crate::backend::counted_loops::{
-        realize, CountedLoopPolicy, CounterLoopStyle, HeaderInlining, UntilSteps,
+        CountedLoopPolicy, CounterLoopStyle, HeaderInlining, UntilSteps,
     };
-    realize(
-        &mut ir,
-        CountedLoopPolicy {
-            style: CounterLoopStyle::JavaLike,
-            inlining: HeaderInlining::Kotlinc,
-            until_steps: UntilSteps::Built,
-        },
-    );
+    let ir =
+        crate::fir_lower::single_source_lowering::lower_and_realize_counted_loops_with_jvm_stdlib(
+            "fun contains(value: Int): Boolean = value in 1..3\n",
+            "CheckedRangeMembershipOperands",
+            CountedLoopPolicy {
+                style: CounterLoopStyle::JavaLike,
+                inlining: HeaderInlining::Kotlinc,
+                until_steps: UntilSteps::Built,
+            },
+        );
 
     assert_eq!(
         primitive_operands(&ir, IrBinOp::Le),
@@ -103,4 +101,93 @@ fn a_negated_containment_call_records_its_boolean_operand() {
         (ir.checked_type(*lhs), ir.checked_type(*rhs)),
         (Some(Ty::Boolean), Some(Ty::Boolean))
     );
+}
+
+/// `b - a` inside `Comparator { a, b -> b - a }` subtracts scalars. Both parameters arrive as the
+/// platform box the Java method selected; each operand is coerced to `Int` before `isub`. The
+/// argument keeps the platform null check, kotlinc's name-less `checkNotNull` of a local read, and
+/// unboxes after it.
+#[test]
+fn a_comparator_lambda_unboxes_its_platform_parameters() {
+    let ir = lower_single_source_with_jvm_stdlib(
+        "fun test(list: MutableList<Int>) {\n\
+             list.sortWith(Comparator { a, b -> b - a })\n\
+         }\n",
+        "ComparatorParameterUnbox",
+    );
+    let (lhs, rhs) = ir
+        .exprs
+        .iter()
+        .find_map(|expression| match expression {
+            IrExpr::PrimitiveBinOp {
+                op: IrBinOp::Sub,
+                lhs,
+                rhs,
+                ..
+            } => Some((*lhs, *rhs)),
+            _ => None,
+        })
+        .expect("lowered comparator subtraction");
+    assert_eq!(
+        (unbox_chain(&ir, lhs), unbox_chain(&ir, rhs)),
+        (
+            UnboxChain {
+                coerced_to_int: true,
+                null_checked: false,
+            },
+            UnboxChain {
+                coerced_to_int: true,
+                null_checked: true,
+            }
+        )
+    );
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct UnboxChain {
+    coerced_to_int: bool,
+    null_checked: bool,
+}
+
+fn unbox_chain(ir: &IrFile, mut expression: u32) -> UnboxChain {
+    let mut coerced_to_int = false;
+    let mut null_checked = false;
+    loop {
+        match ir.expr(expression) {
+            IrExpr::TypeOp {
+                op: IrTypeOp::ImplicitCoercion,
+                arg,
+                type_operand,
+                ..
+            } if *type_operand == Ty::Int => {
+                coerced_to_int = true;
+                expression = *arg;
+            }
+            IrExpr::TypeOp { arg, .. } => expression = *arg,
+            IrExpr::NotNullAssert { operand, .. } => {
+                null_checked = true;
+                expression = *operand;
+            }
+            // A parameter read is checked by name-less `checkNotNull` over the stable read, then
+            // read again for its use.
+            IrExpr::Block {
+                stmts,
+                value: Some(value),
+            } if !stmts.is_empty()
+                && stmts.iter().all(|statement| {
+                    matches!(ir.expr(*statement), IrExpr::NotNullAssert { .. })
+                }) =>
+            {
+                null_checked = true;
+                expression = *value;
+            }
+            IrExpr::GetValue(_) => {
+                return UnboxChain {
+                    coerced_to_int,
+                    null_checked,
+                };
+            }
+            other => panic!("operand chain ended at {other:?}"),
+        }
+    }
 }

@@ -21,10 +21,12 @@ fn assert_frames(ir: &IrFile, capturer: IrCapturingCallable) {
                 let function = &ir.functions[*impl_fn as usize];
                 assert_eq!(ir.lambda_own_params_from[impl_fn], captures.len() as u32);
                 assert_eq!(
-                    ir.fn_params[impl_fn].identities.len(),
+                    ir.facts(*impl_fn).params.as_ref().unwrap().identities.len(),
                     function.params.len()
                 );
-                for identity in &ir.fn_params[impl_fn].identities[..captures.len()] {
+                for identity in
+                    &ir.facts(*impl_fn).params.as_ref().unwrap().identities[..captures.len()]
+                {
                     let IrParameterRole::CapturedValue { capture, .. } = identity.role else {
                         panic!("these closure inputs are captured values")
                     };
@@ -124,6 +126,7 @@ fn official_serialized_closure_frames_keep_raw_and_prepared_ownership() {
                     references: libraries.reference_bindings(),
                     source: &libraries,
                     dependency_facts: &hierarchy,
+                    compiler_implemented: &|_| false,
                 },
             )
             .unwrap()

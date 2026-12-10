@@ -83,6 +83,29 @@ pub(crate) fn boxed_value_class_carrier(ir: &IrFile, classifier: TypeName) -> Op
     Some(super::erase(&underlying, &declarations))
 }
 
+/// The value-class box a default stub uses for a non-null type parameter with a scalar carrier.
+pub(super) fn scalar_value_class_bound_box(parameter: Ty, under: &Under) -> Option<Ty> {
+    if !parameter.is_ty_param() {
+        return None;
+    }
+    let bound = super::member_names::value_class_bound_occurrence(parameter, under);
+    let TyKind::Obj(classifier, _) = bound.kind() else {
+        return None;
+    };
+    let carrier = krusty::jvm::physical_type::ir_ty_to_jvm(&erase(&bound, under));
+    (!has_native_carrier(classifier) && carrier.is_jvm_scalar()).then_some(bound)
+}
+
+/// The corresponding box in a default stub whose provider is in another file or module.
+pub(crate) fn provider_default_stub_value_class_box(ir: &IrFile, parameter: Ty) -> Option<Ty> {
+    match parameter.kind() {
+        TyKind::TyParam(..) => scalar_value_class_bound_box(parameter, &known_underlyings(ir)),
+        TyKind::Obj(classifier, _) => boxed_value_class_carrier(ir, classifier)
+            .filter(|carrier| carrier.is_nullable())
+            .map(|_| parameter),
+        _ => None,
+    }
+}
 /// The declared underlying of every value class this IR knows: the file's own as
 /// [`declared_underlyings`] reads them, then each external one as its checked facts declare it.
 pub(super) fn known_underlyings(ir: &IrFile) -> krusty::value_classes::UnderlyingTypes {

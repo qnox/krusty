@@ -182,7 +182,7 @@ pub(super) fn publish(
                         .unwrap_or_default(),
                     source_order,
                     signature_span: package_function_signature_span(
-                        index.package_function_signature_span(declaration),
+                        index.callable_signature_span(declaration),
                         declaration,
                     )?,
                 });
@@ -268,6 +268,8 @@ pub(super) fn publish(
                             super::properties::member_property_modifiers(header.flags, false);
                         // An extension property's getter is always declared.
                         modifiers.declared_getter |= value_receiver.is_some();
+                        modifiers.getter_inline = property.getter_inline;
+                        modifiers.setter_inline = property.setter_inline;
                         modifiers
                     },
                     setter_visibility: super::properties::setter_visibility(

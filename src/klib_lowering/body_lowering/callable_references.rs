@@ -52,16 +52,55 @@ impl BodyLowering<'_> {
         } else {
             (0, None, reference.receiver.as_ref().map(|_| 0))
         };
+        // A member of a generic class declares its signature over the class's type parameters; a
+        // reference applies the class at its receiver's type arguments, a star reading as its
+        // declared bound, as a call through that receiver binds them.
+        let (declared_params, declared_ret, declared_receiver_type) =
+            if declared.class_type_parameters.is_empty() {
+                (declared.params.clone(), declared.ret, declared.receiver)
+            } else {
+                let Some(applied) = header.params().first().copied().filter(|_| member) else {
+                    return unsupported(
+                        "an adapted, generic or receiver-bearing declaration reference",
+                    );
+                };
+                let applied_owner = applied.kotlin_class_internal();
+                let declared_owner = declared
+                    .receiver
+                    .and_then(|receiver| receiver.kotlin_class_internal());
+                if applied.is_nullable()
+                    || applied_owner.is_none()
+                    || applied_owner != declared_owner
+                    || applied.type_args().len() != declared.class_type_parameters.len()
+                {
+                    return unsupported(
+                        "an adapted, generic or receiver-bearing declaration reference",
+                    );
+                }
+                let bindings: crate::fx_hash::HashMap<_, _> = declared
+                    .class_type_parameters
+                    .iter()
+                    .map(crate::types::TyParamName::from)
+                    .zip(self.star_captures(applied, &declared.class_type_parameters))
+                    .collect();
+                let substitute = |ty: Ty| {
+                    crate::types::ty_subst_formals(ty, &declared.class_type_parameters, &bindings)
+                };
+                (
+                    declared.params.iter().map(|&ty| substitute(ty)).collect(),
+                    substitute(declared.ret),
+                    Some(applied),
+                )
+            };
         if !kind_matches
             || header.params()[bound_count..] != arguments[..reference.arity]
             || header.result() != arguments[reference.arity]
-            || declared.params != header.params()[receiver_slot..]
-            || declared.ret != header.result()
-            || declared.receiver != declared_receiver
+            || declared_params != header.params()[receiver_slot..]
+            || declared_ret != header.result()
+            || declared_receiver_type != declared_receiver
             || declared.context_count != 0
             || declared.singleton_dispatch.is_some()
             || !declared.type_parameters.is_empty()
-            || !declared.class_type_parameters.is_empty()
             || linked.extension_receiver_parameter != extension_receiver
         {
             return unsupported("an adapted, generic or receiver-bearing declaration reference");
@@ -69,7 +108,7 @@ impl BodyLowering<'_> {
         let declaration_parameters = header.params()[receiver_slot.max(bound_count)..]
             .to_vec()
             .into_boxed_slice();
-        let declaration_result = declared.ret;
+        let declaration_result = declared_ret;
         let receiver_type = (member || reference.receiver.is_some()).then(|| header.params()[0]);
         let bound_receiver = if let Some(receiver) = &reference.receiver {
             let actual = self.ty(
@@ -158,7 +197,9 @@ impl BodyLowering<'_> {
                 declaration_result,
                 declaration_suspend: false,
                 adaptation: None,
+                adapter_input_types: Box::default(),
                 reflection_owner: None,
+                reflective_classifiers: None,
             }))))
     }
 }

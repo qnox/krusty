@@ -1050,6 +1050,7 @@ impl BodyLowering<'_> {
             update,
             post_test: false,
             label: Some(loop_label),
+            inline_return_frame: false,
         }));
         let unit = self.ir.add_expr(IrExpr::UnitInstance);
         let expansion = self.ir.add_expr(IrExpr::Block {
@@ -1312,6 +1313,7 @@ impl BodyLowering<'_> {
             update: None,
             post_test: false,
             label: Some(label),
+            inline_return_frame: false,
         });
         let read = self.ir.add_expr(IrExpr::GetValue(result_slot));
         let narrowed = self.ir.add_expr(IrExpr::type_op(
@@ -1438,7 +1440,7 @@ impl BodyLowering<'_> {
                 substitutions: Vec::new(),
                 defaults: Vec::new(),
                 extension_receiver_parameter: None,
-                relational_operator: false,
+                operator: None,
             }),
             dispatch_receiver: receiver.map(|(receiver, _)| receiver),
             args,
@@ -1647,6 +1649,9 @@ impl BodyLowering<'_> {
                     .and_then(|identity| identity.source_name.clone())
             };
             let name = source_name;
+            let context_local = (!callable_reference)
+                .then(|| self.ir.inline_context_parameter(implementation, parameter))
+                .flatten();
             // A lone operand that reads the holder of a plain local argument is that argument's
             // own twin: kotlinc's `genOrGetLocal` gives the plain local no second slot, and the
             // lambda's parameter copy is the only store, so the holder takes storage whatever
@@ -1676,6 +1681,9 @@ impl BodyLowering<'_> {
             };
             if let Some((slot, holder)) = plain_local_twin {
                 self.ir.unmark_inline_local_operand(holder);
+                if let Some(provenance) = context_local {
+                    self.ir.set_debug_local_provenance(holder, provenance);
+                }
                 // As the parameter's own store, the holder is positioned where the call reads it.
                 self.ir.copy_position(value, holder);
                 if let IrExpr::Variable {
@@ -1688,6 +1696,21 @@ impl BodyLowering<'_> {
                 continue;
             }
             let slot = self.allocate_temporary();
+            // The inlined parameter is the lambda's own: a written parameter type narrower or
+            // wider than the call's operand (`receiver.let { value: Supertype -> }`) types the
+            // local, and the stored value is coerced to it, as kotlinc's `invoke` expansion does.
+            let ty = if callable_reference {
+                ty
+            } else {
+                self.ir
+                    .functions
+                    .get(implementation as usize)
+                    .and_then(|function| function.params.get(parameter as usize))
+                    .copied()
+                    .expect(
+                        "an inlined lambda's implementation declares each parameter it receives",
+                    )
+            };
             let declaration = self.ir.add_expr(IrExpr::Variable {
                 index: slot,
                 ty,
@@ -1701,6 +1724,9 @@ impl BodyLowering<'_> {
                     declaration,
                     crate::ir::IrDebugLocalProvenance::InlineLambdaParameter { depth: 0 },
                 );
+            }
+            if let Some(provenance) = context_local {
+                self.ir.set_debug_local_provenance(declaration, provenance);
             }
             if let Some(ordinal) = reference_parameter {
                 self.ir.set_debug_local_provenance(

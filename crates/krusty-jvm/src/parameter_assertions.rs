@@ -15,8 +15,44 @@ pub(super) fn requires_reference_guard(ty: Ty) -> bool {
     (ty.is_reference() || ty == Ty::Unit || ty == Ty::Nothing) && !ty.upper_bound_admits_null()
 }
 
+/// kotlinc's `generateNonNullAssertions` skips a private function's guards, except that a private
+/// `operator` extension still guards its extension receiver (`<this>`); its value parameters stay
+/// unguarded.
+fn realize_private_operator_receiver(ir: &mut IrFile, function: FunId) {
+    let receivers = ir
+        .function_parameter_identities(function)
+        .map(|identities| {
+            identities
+                .iter()
+                .map(|identity| identity.role == IrParameterRole::ExtensionReceiver)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let declared_nullable = ir.declared_parameters(function).nullable.clone();
+    let Some(function) = ir.functions.get_mut(function as usize) else {
+        return;
+    };
+    function.param_checks.resize(function.params.len(), None);
+    for (ordinal, (check, ty)) in function
+        .param_checks
+        .iter_mut()
+        .zip(&function.params)
+        .enumerate()
+    {
+        if receivers.get(ordinal).copied().unwrap_or(false)
+            && !declared_nullable.get(ordinal).copied().unwrap_or(false)
+            && requires_reference_guard(*ty)
+        {
+            *check = Some(krusty::ir::IrParameterCheck::NonNull);
+        }
+    }
+}
+
 fn realize_function(ir: &mut IrFile, function: FunId) {
     if ir.method_visibility(function).is_private() {
+        if ir.operator_fns.contains(&function) {
+            realize_private_operator_receiver(ir, function);
+        }
         return;
     }
     let Some(parameters) = ir
@@ -59,9 +95,9 @@ fn realize_function(ir: &mut IrFile, function: FunId) {
 /// of a lambda literal (`LOCAL_FUNCTION_FOR_LAMBDA`): that one guards its own receiver, the
 /// anonymous context parameters of the function type it is checked against, and its value
 /// parameters, a bare `_` or destructuring pattern included, but not the values it captures or the
-/// ones a compiler plugin adds (Compose's `$composer`). An anonymous function (`fun(…) {}`) lowers
-/// to an ordinary private local function and guards nothing, and a suspend lambda becomes a class
-/// whose resumption arguments are null.
+/// ones a compiler plugin adds (Compose's `$composer`). Kotlin 2.5 applies the same contract to
+/// lifted anonymous functions used by invokedynamic. A suspend lambda's class handles its own
+/// resumption arguments.
 fn realize_lambda(ir: &mut IrFile, function: FunId) {
     if ir.suspend_funs.contains(&function) {
         return;
@@ -102,11 +138,27 @@ fn realize_lambda(ir: &mut IrFile, function: FunId) {
 }
 
 pub(super) fn realize(ir: &mut IrFile) {
+    let guards_anonymous_indy = !ir
+        .reference
+        .has(krusty::kotlin_version::Quirk::JvmAnonymousIndyFunctionSkipsParameterChecks);
+    let class_invokes = if guards_anonymous_indy {
+        ir.classes
+            .iter()
+            .filter_map(|class| class.lambda.as_ref().map(|lambda| lambda.invoke))
+            .collect::<HashSet<_>>()
+    } else {
+        HashSet::default()
+    };
     let mut lambdas = ir
         .lambda_origins
         .iter()
-        .filter(|(_, origin)| origin.form == IrLambdaForm::Literal)
-        .map(|(function, _)| *function)
+        .filter_map(|(&function, origin)| {
+            (origin.form == IrLambdaForm::Literal
+                || guards_anonymous_indy
+                    && !class_invokes.contains(&function)
+                    && !ir.inline_only_fns.contains(&function))
+            .then_some(function)
+        })
         .collect::<Vec<_>>();
     lambdas.sort_unstable();
     for function in lambdas {

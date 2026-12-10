@@ -70,3 +70,39 @@ fn a_safe_call_over_an_inline_only_library_function_marks_its_null_path_like_kot
         &["SafeCallInlineOnlyNullLineKt"],
     );
 }
+
+#[test]
+fn an_inline_safe_call_condition_keeps_the_selector_and_jump_line_boundaries() {
+    const SOURCE: &str = r#"
+fun branch(value: Throwable?): Boolean {
+    if (value?.let { it.toString() } == "expected") return true
+    return false
+}
+
+fun value(value: Throwable?): String? = value?.let { it.toString() }
+"#;
+    common::assert_classes_identical_to_kotlinc(
+        "SafeCallInlineCondition",
+        SOURCE,
+        &["SafeCallInlineConditionKt"],
+    );
+}
+
+#[test]
+fn an_inline_builder_tail_marks_both_safe_call_paths_like_kotlinc() {
+    // PLATFORM-SPECIFIC: compares JVM line numbers and the bytecode they mark.
+    const SOURCE: &str = r#"
+fun ordinary(value: String?): List<Pair<String, String>> = buildList {
+    value?.let { add("key" to it) }
+}
+
+suspend fun suspending(value: String?): List<Pair<String, String>> = buildList {
+    value?.let { add("key" to it) }
+}
+"#;
+    common::assert_classes_identical_to_kotlinc(
+        "SafeCallBuilderTailLine",
+        SOURCE,
+        &["SafeCallBuilderTailLineKt"],
+    );
+}

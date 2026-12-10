@@ -230,6 +230,32 @@ impl Emitter<'_> {
         true
     }
 
+    /// kotlinc gives a receiver that a block reads more than once its slot before the temporaries
+    /// its operand allocates (a vararg array, say), when that operand asserts an extension
+    /// receiver not null. Record which of `stmts`' operand bindings that applies to, so
+    /// [`Self::emit_local_variable`] reserves their slots ahead of the operand.
+    pub(super) fn reserve_receivers_read_twice(&mut self, stmts: &[u32], value: Option<u32>) {
+        for (position, &statement) in stmts.iter().enumerate() {
+            let IrExpr::Variable {
+                index,
+                init: Some(init),
+                ..
+            } = self.ir.expr(statement)
+            else {
+                continue;
+            };
+            if !self.ir.call_operand_bindings.contains(&statement)
+                || !krusty::ir::contains_extension_receiver_assertion(&self.ir.exprs, *init)
+            {
+                continue;
+            }
+            let later = stmts[position + 1..].iter().copied().chain(value);
+            if krusty::ir::count_value_reads(self.ir, later, *index) > 1 {
+                self.receivers_reserved_ahead.insert(statement);
+            }
+        }
+    }
+
     pub(super) fn emit_local_variable(
         &mut self,
         declaration: ExprId,
@@ -241,7 +267,11 @@ impl Emitter<'_> {
     ) {
         // A guard receiver's declaration ends here however it is emitted, so the guard state is
         // taken before an operand binding that shares its local returns.
-        let declared_in_guard = self.guard_receiver_declaration.take() == Some(declaration);
+        let guard = self
+            .guard_receiver_declaration
+            .take()
+            .filter(|&(receiver, _)| receiver == declaration)
+            .map(|(_, guard)| guard);
         if self.shares_local_operand(declaration, index, initializer) {
             return;
         }
@@ -257,7 +287,17 @@ impl Emitter<'_> {
                     .and_then(|initializer| self.safe_cast_uncast_operand(declaration, initializer))
                     .map(|uncast| self.value_ty(uncast))
             })
+            .or_else(|| {
+                initializer
+                    .and_then(|initializer| self.safe_cast_override_slot(declaration, initializer))
+            })
             .unwrap_or_else(|| slot_type(self.ir, declaration, semantic_ty));
+
+        if guard.is_some_and(|guard| {
+            self.reuse_stable_guard_receiver(guard, index, initializer, slot_ty)
+        }) {
+            return;
+        }
 
         // The synthetic zero on an inline-return result exists for common-IR definite assignment;
         // it is not a JVM store. Keep the semantic slot binding now so it survives the loop body's
@@ -290,7 +330,8 @@ impl Emitter<'_> {
         // its operand is evaluated. A pending argument-order holder has no semantic binding until
         // its store, so initialization still sees the previous value map.
         let holds_operand = self.ir.call_operand_bindings.contains(&declaration);
-        let holds_evaluation = self.ir.argument_evaluation_bindings.contains(&declaration);
+        let holds_evaluation = self.ir.argument_evaluation_bindings.contains(&declaration)
+            || self.receivers_reserved_ahead.contains(&declaration);
         // The receiver temporary of a folded safe-call chain (`a?.b?.c`) is also delayed: the chain
         // folding declares the inner receiver's temporary first and keeps it until the chain
         // ends, so this one takes the slot above it.
@@ -326,7 +367,7 @@ impl Emitter<'_> {
                 self.ir.expr(initializer),
                 IrExpr::Block { value: Some(guard), .. } if self.ir.null_guards.contains(guard)
             );
-            let inside_condition = declared_in_guard
+            let inside_condition = guard.is_some()
                 || self.ir.elvis_temporaries.contains_key(&declaration) && !over_safe_call;
             let materialize = |emitter: &mut Self, code: &mut CodeBuilder| {
                 emitter.materialize_initializer(
@@ -500,7 +541,16 @@ impl Emitter<'_> {
                     let declared_try = matches!(self.ir.expr(initializer), IrExpr::Try { .. })
                         .then_some(initializer);
                     let outer_try = std::mem::replace(&mut self.declared_try, declared_try);
-                    let source = self.emit_consumed_operand(initializer, code);
+                    // kotlinc's `visitVariable` materializes a generic result at the slot after
+                    // it marks the initializer's line, so an inlined call's erased result is
+                    // unboxed on the declaration's line rather than on the inlined body's.
+                    let source = match self.erased_scalar_result(initializer) {
+                        Some((call, slot)) => {
+                            self.emit_deferred_coercion(initializer, call, code);
+                            slot
+                        }
+                        None => self.emit_consumed_operand(initializer, code),
+                    };
                     self.declared_try = outer_try;
                     self.leave_declared_initializer(previous);
                     source
@@ -520,6 +570,11 @@ impl Emitter<'_> {
                     .or_else(|| self.safe_cast_uncast_operand(declaration, initializer))
                 {
                     self.emit_consumed_operand(uncast, code)
+                } else if let Some(slot) = self.safe_cast_override_slot(declaration, initializer) {
+                    self.erased_results.insert(initializer);
+                    self.emit_value(initializer, code);
+                    self.erased_results.remove(&initializer);
+                    slot
                 } else {
                     // An unnamed holder of a plain local argument is kotlinc's `genOrGetLocal`: the
                     // local is loaded with no line, and the call's line starts at the store of
@@ -545,7 +600,16 @@ impl Emitter<'_> {
             && !default_value
             && !is_defaulted_parameter(self.ir, declaration);
         if marks_line {
-            self.mark_expression_start(initializer, code);
+            // A chained external inline call's receiver load starts on the call line. The
+            // declaration's initializer mark repeats that line after the inline frame closes.
+            if let Some(line) = named
+                .then(|| self.chained_inline_receiver_result_line(initializer))
+                .flatten()
+            {
+                self.mark_expression_line(initializer, line, code);
+            } else {
+                self.mark_expression_start(initializer, code);
+            }
         }
         self.adapt_physical_operand(source, semantic, Some(semantic_ty), slot_ty, code);
         self.coerce_invoke_parameter(declaration, source, semantic_ty, slot_ty, code);
@@ -575,6 +639,20 @@ impl Emitter<'_> {
         (erased_parameter || self.is_invoke_parameter(declaration))
             .then(|| self.consumed_implicit_cast_operand(initializer))
             .flatten()
+    }
+
+    /// Preserve the descriptor's erased result in the synthetic operand slot up to the test.
+    fn safe_cast_override_slot(&self, declaration: ExprId, initializer: ExprId) -> Option<Ty> {
+        if !self.ir.safe_cast_temporaries.contains(&declaration) {
+            return None;
+        }
+        let slot = self.erased_override_result(initializer)?;
+        let value = self.value_ty(initializer);
+        let semantic = self.ir.logical_type(initializer).unwrap_or(value);
+        (value.is_reference()
+            && !self.is_value_class_ty(&semantic)
+            && self.transformed_result(initializer).is_none())
+        .then_some(slot)
     }
 
     /// The value beneath the smart casts of a safe cast's operand, which its temporary holds. A
@@ -658,6 +736,35 @@ impl Emitter<'_> {
 }
 
 impl Emitter<'_> {
+    /// Emit `value` for a reference consumer when it ends in a read of a value held boxed: the
+    /// consumer takes the box the slot holds, as kotlinc's inlined body passes the erased
+    /// parameter on. Returns the slot's type, or `None` when `value` reads no boxed value.
+    pub(super) fn emit_boxed_scalar_read(
+        &mut self,
+        value: ExprId,
+        code: &mut CodeBuilder,
+    ) -> Option<Ty> {
+        let read = self.boxed_scalar_value_read(value)?;
+        let inserted = self.boxed_scalar_reads.insert(read);
+        self.emit_value(value, code);
+        let ty = self.value_ty(value);
+        if inserted {
+            self.boxed_scalar_reads.remove(&read);
+        }
+        Some(ty)
+    }
+
+    /// The read that ends `value` when it reads a value held boxed in an erased slot.
+    pub(super) fn boxed_scalar_value_read(&self, value: ExprId) -> Option<ExprId> {
+        let read = self.trailing_value_read(value)?;
+        let IrExpr::GetValue(index) = *self.ir.expr(read) else {
+            return None;
+        };
+        self.boxed_scalar_values
+            .contains_key(&index)
+            .then_some(read)
+    }
+
     /// The primitive a read of a boxed value unboxes to, unless its consumer takes the box.
     pub(super) fn unboxed_scalar_read(&self, read: ExprId, index: u32) -> Option<Ty> {
         if self.boxed_scalar_reads.contains(&read) {

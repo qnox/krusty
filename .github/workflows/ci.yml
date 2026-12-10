@@ -73,7 +73,7 @@ jobs:
         run: if command -v just > /dev/null; then echo "found=true" >> "$GITHUB_OUTPUT"; fi
       - &install-just
         if: steps.just-on-path.outputs.found != 'true'
-        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
           tool: just
       # Only the jobs ready when the run starts: everything after build-tool-bins is placed by its
@@ -95,8 +95,8 @@ jobs:
     runs-on: ${{ fromJSON(needs.route.outputs.runs-on || '{}')['lint'] || fromJSON('["self-hosted", "rust-4c-8gb"]') }}
     permissions:
       contents: read
-      # Cancels the rest of a merge queue run after a lint failure.
-      actions: write
+    outputs:
+      check-failed: ${{ steps.check_failed.outputs.check-failed }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -134,56 +134,25 @@ jobs:
       - name: validate Gradle wrappers
         id: gradle_wrappers
         run: scripts/check-gradle-wrappers.sh
-      # A tag can be moved to other code after review; a commit cannot. Dependabot advances the pins.
+      # The pin rules live in the script, which scripts/smoke.sh runs too.
       - name: actions are pinned to a commit
         id: action_pins
-        run: |
-          if grep -rnE '^ *(- )?uses: ' .github/workflows | grep -vE 'uses: [^ ]+@[0-9a-f]{40}( |$)'; then
-            echo "pin each action above to a full commit SHA, with its version as a comment" >&2
-            exit 1
-          fi
-      # A bare major resolves differently by pool: a runner keeps the build already in its tool
-      # cache, while a GitHub-hosted runner downloads Azul's newest. The kotlinc reference caches are
-      # keyed by the producing JDK, so a cache saved on one pool then misses on the other.
+        run: scripts/check-workflow-pins.sh actions
       - name: JDKs are pinned to an exact build
         id: jdk_pins
-        run: |
-          python3 - .github/workflows/*.yml <<'PY'
-          import re, sys
-          bad = []
-          for path in sys.argv[1:]:
-              block = False
-              for n, line in enumerate(open(path), 1):
-                  single = re.match(r"\s*java-version:\s*(?!\|)(\S+)", line)
-                  if re.match(r"\s*java-version:\s*\|\s*$", line):
-                      block = True
-                      continue
-                  item = re.match(r"\s+([^\s:#]+)\s*$", line) if block else None
-                  if not item:
-                      block = False
-                  value = (single or item)
-                  if value and not re.fullmatch(r"['\"]?\d+\.\d+\.\d+\+[\d.]+['\"]?", value.group(1)):
-                      bad.append(f"{path}:{n}: {line.strip()}")
-          if bad:
-              print("\n".join(bad), file=sys.stderr)
-              print("name each JDK by its exact build, as setup-java resolves it (major.minor.patch+build)", file=sys.stderr)
-              sys.exit(1)
-          PY
+        run: scripts/check-workflow-pins.sh jdks
       - name: outcome manifests only shrink
         id: outcome_lists
         env:
           BASE: ${{ steps.base.outputs.sha }}
           HEAD: ${{ github.sha }}
         run: scripts/check-outcome-lists.sh "$BASE" "$HEAD"
-      # The site's compatibility page reads the quirk table when it is built, and only the pages
-      # workflow on master builds the site. Reading the table here rejects an entry the page cannot
-      # read before it lands, instead of failing the next deploy.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22.23.5
       - name: the site reads the quirk table
-        working-directory: site
-        run: node -e 'import("./scripts/quirks.mjs").then((m) => console.log(`${m.readQuirks().quirks.length} quirks`))'
+        id: quirk_table
+        run: scripts/check-quirk-table.sh
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: 1.100.0
@@ -204,17 +173,36 @@ jobs:
       - name: lint
         id: lint
         run: just lint
-      # A queue branch that fails a check cannot land, and its run would otherwise keep every other
-      # job queued for the shared runners. Cancel the rest of the run; the required aggregate still
-      # reports the failure, which the queue reads. Only a failed check cancels: a runner or setup
-      # failure (such as setup-java) leaves the run alone. Master runs always run to completion.
-      - name: cancel the rest of a merge queue run after a lint failure
+      # Only a failed check counts: a runner or setup failure (such as setup-java) leaves the rest
+      # of the run alone. `cancel-after-lint` reads this output once the job has failed.
+      - name: record a failed lint check
+        id: check_failed
         if: >-
-          failure() && startsWith(github.ref, 'refs/heads/mq/')
+          failure()
           && (steps.attribution.outcome == 'failure' || steps.intellij_patch.outcome == 'failure'
           || steps.gradle_wrappers.outcome == 'failure' || steps.action_pins.outcome == 'failure'
+          || steps.jdk_pins.outcome == 'failure' || steps.quirk_table.outcome == 'failure'
           || steps.outcome_lists.outcome == 'failure'
           || steps.lint.outcome == 'failure')
+        run: echo "check-failed=true" >> "$GITHUB_OUTPUT"
+
+  # A queue branch that fails a check cannot land, and its run would otherwise keep every other job
+  # queued for the shared runners. Cancel the rest of the run; the required aggregate still reports
+  # the failure, which the queue reads. The cancel runs in its own job so that `lint` itself ends
+  # as failed and shows red: cancelling from a lint step marked lint cancelled, which left the
+  # whole run grey with no failed job. Master runs always run to completion.
+  cancel-after-lint:
+    needs: [lint]
+    if: >-
+      always() && needs.lint.result == 'failure'
+      && needs.lint.outputs.check-failed == 'true'
+      && startsWith(github.ref, 'refs/heads/mq/')
+    runs-on: [self-hosted, utility]
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: cancel the rest of a merge queue run after a lint failure
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -691,7 +679,6 @@ jobs:
       # what it was.
       - name: start runner profile
         run: scripts/runner-profile.sh start "$RUNNER_TEMP/runner-profile"
-      - *mq-base
       # The Native runtime cache tests build a standalone fixture with Cargo.
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
@@ -709,7 +696,7 @@ jobs:
             21.0.13+0.3.1
             25.0.5+0.3.1
       # The Wasm e2e programs run under Node.js, which runs WasmGC without flags from version 22.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
       - name: select the maximum Kotlin version
@@ -731,29 +718,41 @@ jobs:
       - name: forbid corpus fetches after a cache hit
         if: steps.box-corpus.outputs.cache-hit == 'true'
         run: echo KRUSTY_BOX_CORPUS_OFFLINE=1 >> "$GITHUB_ENV"
+      # The archive holds one recording per fixture, named by a fingerprint of that fixture's
+      # inputs (source, flags, toolchain content) and the exact kotlinc version, so it is keyed by
+      # that version alone and grows by the fixtures a run had to compile. The restore key never
+      # matches, so the newest archive of this version always restores through the prefix; a
+      # master run that added or dropped entries saves the merged archive under a fresh key. A
+      # new or edited test then costs the one compile of its own fixture, not every recording.
       - name: restore recorded kotlinc bytes
         id: recorded-bytes
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target/cache/class-dumps
-          key: recorded-kotlinc-bytes-${{ steps.max-version.outputs.version }}-${{ steps.base.outputs.sha }}
+          key: recorded-kotlinc-bytes-${{ steps.max-version.outputs.version }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             recorded-kotlinc-bytes-${{ steps.max-version.outputs.version }}-
       - name: select recorded-byte cache mode
         id: recorded-mode
         env:
-          CACHE_HIT: ${{ steps.recorded-bytes.outputs.cache-hit }}
           MASTER_PUSH: ${{ github.ref == 'refs/heads/master' }}
         run: |
           set -euo pipefail
           # A restored entry is replayed. A test absent from this job's archive compiles
-          # with kotlinc instead of failing. Master publishes the archive, including that
-          # new recording, under this commit. A queue branch does not write it.
+          # with kotlinc instead of failing. Master records those compiles and drops the
+          # entries no test used, then saves the result if it differs from what it restored.
+          # A queue branch does not write the archive.
           write=0
-          if [ "$MASTER_PUSH" = true ] && [ "$CACHE_HIT" != true ]; then
+          if [ "$MASTER_PUSH" = true ]; then
             write=1
           fi
           echo "write=$write" >> "$GITHUB_OUTPUT"
+          archive=target/cache/class-dumps/recorded-bytes.zz
+          if [ -f "$archive" ]; then
+            echo "restored=$(sha256sum "$archive" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          else
+            echo "restored=none" >> "$GITHUB_OUTPUT"
+          fi
       # The KLIB semantics, value-class and kotlinc-native oracle tests run against the
       # maximum-version Native distribution, fetched through Infragnite's package cache.
       - name: send the Kotlin/Native download through the package cache
@@ -807,12 +806,18 @@ jobs:
           # seven. Here it shares four cores with every test thread's compiles and other box()
           # calls, and on 2026-11-28 it ran past the 10s default.
           KRUSTY_BOX_TIMEOUT_MS: "60000"
+          # Self-hosted workers can take more than an hour with a restored archive.
+          # A cold archive needs the same longer deadline for live kotlinc compilation.
+          KRUSTY_E2E_TIMEOUT_SECONDS: ${{ (runner.environment == 'self-hosted' || steps.recorded-bytes.outputs.cache-matched-key == '') && '6000' || '3600' }}
           KRUSTY_CLASS_DUMP_DIR: ${{ github.workspace }}/target/cache/class-dumps
           KRUSTY_CLASS_DUMP_WRITE: ${{ steps.recorded-mode.outputs.write }}
+          KRUSTY_CLASS_DUMP_PRUNE: ${{ steps.recorded-mode.outputs.write }}
           KRUSTY_CLASS_DUMP_COMPILE_MISSING: "1"
           KRUSTY_REQUIRE_KLIB: "1"
           KRUSTY_REQUIRE_KOTLIN_NATIVE: "1"
           KRUSTY_DEPS_CACHE: ${{ github.workspace }}/target/cache/krusty-deps
+          # Per-test durations: the slowest tests print after the run.
+          KRUSTY_TEST_REPORT_TIME: "1"
         run: |
           set -euo pipefail
           source scripts/test-gate-defaults.sh
@@ -822,14 +827,30 @@ jobs:
           phase_log_prefix=e2e
           chmod +x e2e-bin krusty
           export KRUSTY_BIN="$PWD/krusty"
-          # One thread per CPU, as many as memory holds: four on the 8 GB runners were OOM-killed.
-          run_test_binary e2e "$KRUSTY_E2E_TIMEOUT_SECONDS" ./e2e-bin --test-threads="$(bash scripts/memory-workers.sh 2048)"
-      - name: save recorded kotlinc bytes
+          # Reserve memory for the shared suite process as well as each worker's children.
+          # The suite reached 3 GiB while compiling against a cold Kotlin 2.5.0 archive.
+          run_test_binary e2e "$KRUSTY_E2E_TIMEOUT_SECONDS" ./e2e-bin --test-threads="$(bash scripts/memory-workers.sh 2048 3072)"
+      - name: detect a changed recorded-byte archive
+        id: recorded-changed
         if: steps.recorded-mode.outputs.write == '1'
+        env:
+          RESTORED: ${{ steps.recorded-mode.outputs.restored }}
+        run: |
+          set -euo pipefail
+          archive=target/cache/class-dumps/recorded-bytes.zz
+          now=none
+          if [ -f "$archive" ]; then
+            now=$(sha256sum "$archive" | cut -d' ' -f1)
+          fi
+          if [ "$now" != none ] && [ "$now" != "$RESTORED" ]; then
+            echo "changed=1" >> "$GITHUB_OUTPUT"
+          fi
+      - name: save recorded kotlinc bytes
+        if: steps.recorded-changed.outputs.changed == '1'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target/cache/class-dumps
-          key: recorded-kotlinc-bytes-${{ steps.max-version.outputs.version }}-${{ github.sha }}
+          key: recorded-kotlinc-bytes-${{ steps.max-version.outputs.version }}-${{ github.run_id }}-${{ github.run_attempt }}
       # The same binary's ignored plugin and KSP controls.
       - *plugin-host-runtime-cache
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
@@ -973,8 +994,17 @@ jobs:
         with:
           path: target/cache/krusty-deps
           key: plugin-jars-v1-${{ matrix.version }}-${{ hashFiles('src/plugins/*/boxes/corpus.txt') }}
+      # Maven Central answers 429 to the first download of a new KLIB a queue branch needs (a queue
+      # branch never saves these caches), so the jars and KLIBs come through Infragnite's package
+      # cache (maven.infragnite.dev), which takes the cache token as a Basic password.
+      - name: send the plugin runtime downloads through the package cache
+        uses: infragnite/package-cache-action@3301abc273091e9b02fb391abdfd3a887a18ef4f # main
+        with:
+          gradle: 'false'
       - name: provision plugin jars (${{ matrix.version }})
-        run: scripts/provision-plugin-jars.sh "${{ matrix.version }}"
+        run: |
+          export KRUSTY_MAVEN_REPOSITORY="https://cache:${PACKAGE_CACHE_TOKEN}@${PACKAGE_CACHE_URL#https://}/maven"
+          scripts/provision-plugin-jars.sh "${{ matrix.version }}"
       - name: restore Wasm target KLIB dependencies (${{ matrix.version }})
         if: startsWith(matrix.target, 'wasm-')
         id: wasm-klibs
@@ -983,12 +1013,7 @@ jobs:
           path: target/cache/krusty-deps
           key: wasm-target-klibs-v1-${{ matrix.target }}-${{ matrix.version }}
       # Native cases are analyzed against this version's Kotlin/Native distribution, fetched
-      # through Infragnite's package cache.
-      - name: send the Kotlin/Native download through the package cache
-        if: matrix.target == 'native'
-        uses: infragnite/package-cache-action@3301abc273091e9b02fb391abdfd3a887a18ef4f # main
-        with:
-          gradle: 'false'
+      # through Infragnite's package cache (set up above).
       - name: provision Kotlin/Native ${{ matrix.version }}
         if: matrix.target == 'native'
         run: |
@@ -1023,15 +1048,18 @@ jobs:
           echo "write=$write" >> "$GITHUB_OUTPUT"
       # kotlinc's KLIB bytes for each box case, keyed like the JVM recordings: restored from the
       # base, completed live for a missing entry, and saved only by a master push.
+      # The key names the version, so it must not hash the whole kotlin-versions manifest: any edit
+      # to that file (a new release, a `#modeled` line, a comment) would orphan every version's
+      # recordings and run each Wasm and Native row cold, past its deadline, until master re-saves.
       - name: restore KLIB box reference bytes
         if: matrix.target != 'jvm'
         id: klib-recordings
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target/cache/klib-references
-          key: box-klib-references-${{ hashFiles('tests/box_klib_bytes/reference-format') }}-${{ runner.os }}-${{ runner.arch }}-${{ matrix.target }}-${{ matrix.version }}-${{ hashFiles('kotlin-versions') }}-${{ steps.base.outputs.sha }}
+          key: box-klib-references-${{ hashFiles('tests/box_klib_bytes/reference-format') }}-${{ runner.os }}-${{ runner.arch }}-${{ matrix.target }}-${{ matrix.version }}-${{ steps.base.outputs.sha }}
           restore-keys: |
-            box-klib-references-${{ hashFiles('tests/box_klib_bytes/reference-format') }}-${{ runner.os }}-${{ runner.arch }}-${{ matrix.target }}-${{ matrix.version }}-${{ hashFiles('kotlin-versions') }}-
+            box-klib-references-${{ hashFiles('tests/box_klib_bytes/reference-format') }}-${{ runner.os }}-${{ runner.arch }}-${{ matrix.target }}-${{ matrix.version }}-
       # A restore through `restore-keys` never reports a hit, so whether a master push saves is
       # decided by the entries it added: one archive per exact-input fingerprint, never rewritten.
       - name: list restored KLIB box reference bytes
@@ -1046,7 +1074,7 @@ jobs:
           # The checkout carries the box corpus, the mock JDK its tests compile against, the CLI
           # corpus, the diagnostics test data, the bytecode corpora, and the test-generator sources that select each target's
           # cases. A key hit is never re-saved, so the key changes whenever those inputs do.
-          key: box-cli-diagnostics-and-generator-corpus-v4-${{ matrix.version }}-${{ hashFiles('kotlin-versions', 'scripts/box_selection.py', 'tests/box_selection_sources.txt') }}
+          key: box-cli-diagnostics-and-generator-corpus-v4-${{ matrix.version }}-${{ hashFiles('scripts/box_selection.py', 'tests/box_selection_sources.txt') }}
       # A hit must already hold every corpus input: provisioning then refuses to fetch.
       - name: forbid corpus fetches after a cache hit (${{ matrix.version }})
         if: steps.box-corpus.outputs.cache-hit == 'true'
@@ -1143,15 +1171,13 @@ jobs:
         if: matrix.target == 'native'
         id: native_box
         continue-on-error: true
-        # The corpus deadline fits a cold row on the slowest pool: an evicted recordings cache
-        # must slow a row down, not fail it. A cold 2.4.21 row (no kotlinc-native recordings, no
-        # KLIB references) took 765 s on a 4-vCPU GitHub-class runner with the oracle in persistent
-        # kotlinc-native servers; the slowest pool compiles up to 2.4x slower, about 1,840 s, and
-        # this budget keeps a quarter on top of that. Keep ordinary and focused deadlines
-        # unchanged; a corpus timeout still fails this row.
+        # Cold reference runs need to finish even with a partially populated oracle cache.
+        # A 4-vCPU row reached 8,567 of 9,121 cases after 2,280 s. The recent rate of
+        # 158 cases/min estimates about 2,500 s in total; allow 60 minutes for slower
+        # oracle compiles and runner variation. A corpus timeout still fails the row.
         env:
           KRUSTY_DEPS_CACHE: ${{ github.workspace }}/target/cache/krusty-deps
-          KRUSTY_NATIVE_CONFORMANCE_TIMEOUT_SECONDS: "2300"
+          KRUSTY_NATIVE_CONFORMANCE_TIMEOUT_SECONDS: "3600"
           KRUSTY_NATIVE_BYTE_REPORT: ${{ github.workspace }}/native-byte-equality.txt
           KRUSTY_KLIB_REFERENCE_CACHE: ${{ github.workspace }}/target/cache/klib-references
           KRUSTY_CLASS_DUMP_DIR: ${{ github.workspace }}/target/cache/native-recordings
@@ -1196,7 +1222,7 @@ jobs:
       # version 22. Each lane's ratchet fails the step on a regression or an unrecorded pass. Each
       # lane analyzes against its exact wasm-js or wasm-wasi stdlib KLIB before target
       # emission. They remain separate because Kotlin publishes different platform surfaces.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: startsWith(matrix.target, 'wasm-')
         with:
           node-version: '22'
@@ -1205,11 +1231,11 @@ jobs:
         # Each case also compiles kotlinc's KLIB reference when no recording exists, and each
         # owned regression links and runs kotlinc-wasm's own program as its oracle when no answer
         # is recorded. Only a master push records them, so a pull request that adds or changes
-        # owned programs runs them cold. A cold 2.4.21 wasm-wasi row with every owned oracle took
-        # about 2,550 s on the slowest pool (8,319 of 8,465 cases at 2,460 s), and this budget
-        # keeps a quarter on top of that.
+        # owned programs runs them cold. The first 2.5.0 wasm-js row completed all 9,020 cases
+        # in 2,736 s on a hosted runner. A cold self-hosted run took about 2.1 times as long to
+        # reach 7,100 cases. Allow the estimated 5,750 s with roughly a quarter of headroom.
         env:
-          KRUSTY_NATIVE_CONFORMANCE_TIMEOUT_SECONDS: "3200"
+          KRUSTY_NATIVE_CONFORMANCE_TIMEOUT_SECONDS: "7200"
           KRUSTY_DEPS_CACHE: ${{ github.workspace }}/target/cache/krusty-deps
           KRUSTY_WASM_JS_BYTE_REPORT: ${{ github.workspace }}/wasm-js-byte-equality.txt
           KRUSTY_WASM_WASI_BYTE_REPORT: ${{ github.workspace }}/wasm-wasi-byte-equality.txt
@@ -1246,7 +1272,7 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target/cache/klib-references
-          key: box-klib-references-${{ hashFiles('tests/box_klib_bytes/reference-format') }}-${{ runner.os }}-${{ runner.arch }}-${{ matrix.target }}-${{ matrix.version }}-${{ hashFiles('kotlin-versions') }}-${{ github.sha }}
+          key: box-klib-references-${{ hashFiles('tests/box_klib_bytes/reference-format') }}-${{ runner.os }}-${{ runner.arch }}-${{ matrix.target }}-${{ matrix.version }}-${{ github.sha }}
       - name: upload KLIB byte equality
         if: always() && matrix.target != 'jvm'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -1833,7 +1859,7 @@ jobs:
           name: tool-bins
       # The smoke test generates the registry with the site's Node.js script; the self-hosted image
       # has no Node.js.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
       # The smoke test consumes the reference release's own kotlin-stdlib.jar from the kotlinc
@@ -2007,7 +2033,7 @@ jobs:
       - name: publish this validated master commit
         id: tip
         run: scripts/release-publisher.sh check >> "$GITHUB_OUTPUT"
-      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         if: steps.tip.outputs.publish == 'true'
         with:
           tool: just

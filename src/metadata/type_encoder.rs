@@ -94,7 +94,17 @@ pub struct StringTable<'a> {
     /// `@Metadata` annotation: the two carry the same declaration schema but name classes and
     /// place types differently (see [`KlibTables`]).
     klib: Option<KlibTables>,
+    /// Declaration names of the classifiers and type aliases this metadata abbreviates. A nested
+    /// alias's semantic identity is a `/` child; its metadata class id joins the owner's segments
+    /// with `$`, which only the declaration name can say.
+    pub(crate) declaration_names: Option<DeclarationNameLookup<'a>>,
 }
+
+/// Own name evidence for a classifier or type alias already bound in this compilation.
+pub type DeclarationNameLookup<'a> =
+    &'a dyn Fn(
+        crate::libraries::ClassifierDeclarationKey,
+    ) -> Option<Option<crate::types::ClassifierDeclarationName>>;
 
 /// What a KLIB fragment records beside its plain strings, and how it differs from the JVM carrier.
 ///
@@ -106,6 +116,7 @@ pub struct StringTable<'a> {
 /// a type is interned at the moment it is attached, after its arguments.
 #[derive(Default)]
 struct KlibTables {
+    common_annotation_fields: bool,
     qualified_names: Vec<Pb>,
     qualified_index: HashMap<Vec<u8>, u32>,
     /// One table per open container, innermost last.
@@ -157,6 +168,7 @@ fn direct_classifier_application(_: TypeName) -> Result<ClassifierApplication, T
 /// Checked type facts supplied by a metadata-emitting target.
 #[derive(Clone)]
 pub struct MetadataTypeLookups<'a> {
+    pub declaration_names: Option<DeclarationNameLookup<'a>>,
     pub intersection_approximation: Option<&'a dyn Fn(Ty) -> Option<Ty>>,
     pub classifier_applications: ClassifierApplications<'a>,
     pub local_classifiers: crate::fx_hash::HashSet<TypeName>,
@@ -167,6 +179,7 @@ pub struct MetadataTypeLookups<'a> {
 impl Default for MetadataTypeLookups<'_> {
     fn default() -> Self {
         Self {
+            declaration_names: None,
             intersection_approximation: None,
             // Standalone metadata-builder tests declare no inner classifiers. Production emitters
             // replace this with their frozen checked classifier view.
@@ -192,6 +205,7 @@ impl Default for StringTable<'_> {
             intersection_approximation: None,
             classifier_applications: &direct_classifier_application,
             klib: None,
+            declaration_names: None,
         }
     }
 }
@@ -259,10 +273,26 @@ impl<'a> StringTable<'a> {
         self.klib.is_some()
     }
 
-    /// The extension field a `Type` carries its annotations in: `JvmProtoBuf.typeAnnotation`
-    /// (100) or `KlibMetadataProtoBuf.typeAnnotation` (170).
+    pub(crate) fn set_klib_annotation_fields(
+        &mut self,
+        reference: crate::kotlin_version::ReferenceProfile,
+    ) {
+        self.klib
+            .as_mut()
+            .expect("only a KLIB table uses the KLIB annotation protocol")
+            .common_annotation_fields =
+            reference.at_least(crate::kotlin_version::KotlinVersion::V2_5_0);
+    }
+
+    pub(crate) fn uses_legacy_klib_annotation_fields(&self) -> bool {
+        self.klib
+            .as_ref()
+            .is_some_and(|tables| !tables.common_annotation_fields)
+    }
+
+    /// The field a type carries its annotations in.
     pub(crate) fn type_annotation_field(&self) -> u32 {
-        if self.is_klib() {
+        if self.uses_legacy_klib_annotation_fields() {
             170
         } else {
             100
@@ -480,6 +510,16 @@ impl<'a> StringTable<'a> {
             );
         }
         self.class_literal(encoded.literal, false)
+    }
+
+    /// Serialize the name of the type-alias declaration selected during resolution.
+    fn alias_class_id(&mut self, classifier: TypeName) -> Result<u32, TypeEncodeError> {
+        let missing = || TypeEncodeError::MissingClassifier(classifier);
+        let names = self.declaration_names.ok_or_else(missing)?;
+        let alias = crate::libraries::ClassifierDeclarationKey::TypeAlias(classifier);
+        let resolved = crate::metadata::class_id::ResolvedClassId::resolve(alias, names)
+            .map_err(|_| missing())?;
+        self.declaration_class_id(&resolved).map_err(|_| missing())
     }
 
     fn anonymous_class_id(&mut self, classifier: TypeName) -> u32 {
@@ -1081,7 +1121,9 @@ fn encode_type_with_parameter(
     match base.kind() {
         // The engine turns an undetermined declaration into a decline before anything is written,
         // so a pending type here is a broken invariant rather than a shape to encode.
-        TyKind::Pending | TyKind::Var(..) => return Err(TypeEncodeError::NotDetermined),
+        TyKind::Pending | TyKind::Var(..) | TyKind::Captured(..) => {
+            return Err(TypeEncodeError::NotDetermined)
+        }
         TyKind::DefinitelyNotNull(inner) => {
             let mut intersection = spelled.clone();
             intersection.definitely_non_null = true;
@@ -1358,7 +1400,7 @@ pub(crate) fn encode_alias_reference(
     };
     // Like every other `Type`, the classifier reference interns BEFORE its arguments — the rule
     // that keeps `d2` in kotlinc's order.
-    let alias_id = strings.class_id(alias);
+    let alias_id = strings.alias_class_id(alias)?;
     let mut message = Pb::new();
     for (ty, argument_spelling) in &spelled.alias_args {
         if ty.is_star_projection() {

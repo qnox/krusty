@@ -59,6 +59,11 @@ pub fn referenced_dependencies(ir: &IrFile) -> ReferencedDependencies {
         referenced.function_override(edge.implementation);
         referenced.function_override(edge.overridden);
     }
+    for &function in ir.checked_callable_functions.values() {
+        if let Some(provider) = ir.inherited_param_default_provider(function) {
+            referenced.function_override(provider);
+        }
+    }
     for edge in ir.property_overrides.values().flatten() {
         referenced.property_override(edge.implementation);
         referenced.property_override(edge.overridden);
@@ -213,6 +218,7 @@ impl ReferencedDependencies {
             | IrExpr::EnumEntries { .. }
             | IrExpr::EnumConstant { .. }
             | IrExpr::EnumAllocation { .. }
+        | IrExpr::RunClassActivation(_)
             | IrExpr::EnumEntriesList { .. }
             | IrExpr::NoSuchEnumConstant { .. }
             | IrExpr::EnumSwitchOrdinal { .. }
@@ -301,12 +307,6 @@ impl ReferencedDependencies {
                 self.callables
                     .extend(unsigned_compare.iter().map(|compare| compare.function));
             }
-            IrCheckedOperation::RangeContains {
-                unsigned_compare, ..
-            } => {
-                self.callables
-                    .extend(unsigned_compare.iter().map(|compare| compare.function));
-            }
             IrCheckedOperation::PropertyReference { target, .. } => {
                 self.property_reference(target);
             }
@@ -319,7 +319,6 @@ impl ReferencedDependencies {
             | IrCheckedOperation::LateinitFieldRead { .. }
             | IrCheckedOperation::BackingFieldRead { .. }
             | IrCheckedOperation::BackingFieldWrite { .. }
-            | IrCheckedOperation::ComparableRangeContains { .. }
             | IrCheckedOperation::AtomicField { .. }
             | IrCheckedOperation::FieldDesignation { .. }
             | IrCheckedOperation::AtomicFieldThrough { .. }

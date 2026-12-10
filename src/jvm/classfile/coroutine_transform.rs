@@ -12,18 +12,18 @@ use super::constant_pool_queries::PoolLookup;
 use super::method_rewrite::{BodyStage, MethodIdentity};
 use super::ClassWriter;
 use crate::jvm::bytecode_passes::coroutines::{
-    transform_named_function, transform_suspend_lambda, CoroutineError, DebugMetadata,
-    DeclaredSpillFields, NamedFunction, SpillField, SuspendLambda, Transformed,
+    transform_named_function, transform_suspend_lambda, CoroutineError, CoroutinePolicy,
+    DebugMetadata, DeclaredSpillFields, NamedFunction, SpillField, SuspendLambda, Transformed,
 };
 
 /// A method the emitter asks the transformer to rewrite, and what the transformer needs about it
 /// beyond its body (the rest of [`NamedFunction`] is the class's own).
 #[derive(Clone, Debug)]
 pub struct CoroutineRequest {
-    /// The internal name of the function's continuation class.
-    pub continuation_class: String,
-    /// The function's first line. A synthetic function has none, and then no suspension point
-    /// either, so no state machine whose code the line would be attributed to.
+    /// The internal name of the function's continuation class, if it can have a state machine.
+    pub continuation_class: Option<String>,
+    /// The function's first line, used when a full coroutine state machine is generated.
+    /// A synthetic tail-call wrapper can omit it.
     pub line_number: Option<u16>,
     /// The physical slot of the `$completion` parameter, as the emitter assigned it.
     pub completion_slot: u16,
@@ -34,6 +34,8 @@ pub struct CoroutineRequest {
     /// the class declares for the lambda's parameters, by normalized descriptor with the highest
     /// index of each.
     pub suspend_lambda: Option<Vec<(String, usize)>>,
+    /// The machine shape the reference release selects.
+    pub policy: CoroutinePolicy,
 }
 
 /// What the transformation of one function found.
@@ -77,25 +79,53 @@ impl ClassWriter {
         self.coroutines.requests.push((name, desc, request));
     }
 
+    /// Transform a generated suspend overload that can only tail-call its default stub.
+    pub fn request_tail_call_transform(&mut self, name: &str, desc: &str, completion_slot: u16) {
+        self.request_coroutine_transform(
+            name,
+            desc,
+            CoroutineRequest {
+                continuation_class: None,
+                line_number: None,
+                completion_slot,
+                dispatch_receiver: None,
+                suspend_lambda: None,
+                policy: CoroutinePolicy {
+                    lambda_checks_unprotected_result_once: false,
+                    wraps_tail_call_continuations: true,
+                },
+            },
+        );
+    }
+
     /// Transform every requested method in place.
-    pub(super) fn transform_coroutines(&mut self) -> Vec<TransformedCoroutine> {
-        std::mem::take(&mut self.coroutines.requests)
-            .into_iter()
-            .map(|(name, desc, request)| {
-                let outcome = self
-                    .transform_coroutine(name, desc, &request)
-                    .unwrap_or_else(CoroutineOutcome::Failed);
+    pub(super) fn transform_coroutines(
+        &mut self,
+        failures: &mut Vec<String>,
+    ) -> Vec<TransformedCoroutine> {
+        let mut coroutines = Vec::new();
+        for (name, desc, request) in std::mem::take(&mut self.coroutines.requests) {
+            let result = self.transform_coroutine(name, desc, &request);
+            if let Some(continuation_class) = request.continuation_class {
+                let outcome = result.unwrap_or_else(CoroutineOutcome::Failed);
                 crate::trace_compiler!(
                     "suspend",
-                    "transformed {} -> {outcome:?}",
-                    request.continuation_class
+                    "transformed {continuation_class} -> {outcome:?}"
                 );
-                TransformedCoroutine {
-                    continuation_class: request.continuation_class,
+                coroutines.push(TransformedCoroutine {
+                    continuation_class,
                     outcome,
-                }
-            })
-            .collect()
+                });
+            } else if let Err(failure) = result {
+                let name = self.cp.utf8_value(name).expect("a reserved method name");
+                let desc = self
+                    .cp
+                    .utf8_value(desc)
+                    .expect("a reserved method descriptor");
+                failures.push(format!("{}.{name}{desc}: {failure}", self.internal_name));
+            }
+        }
+        coroutines
     }
 
     fn transform_coroutine(
@@ -142,6 +172,9 @@ impl ClassWriter {
                     .line_number
                     .ok_or("a suspend lambda's invokeSuspend has no declaration line")?,
                 declared_spill_fields: &declared_spill_fields,
+                checks_unprotected_result_once: request
+                    .policy
+                    .lambda_checks_unprotected_result_once,
             };
             let machine =
                 transform_suspend_lambda(node, &lambda).map_err(|error| describe(&error))?;
@@ -173,28 +206,32 @@ impl ClassWriter {
         }
         let function = NamedFunction {
             owner: &owner,
-            continuation_class: &request.continuation_class,
+            continuation_class: request.continuation_class.as_deref(),
             source_file: &source_file,
             line_number: request.line_number,
             completion_slot: request.completion_slot,
             dispatch_receiver: request.dispatch_receiver.as_deref(),
+            wraps_tail_call_continuations: request.policy.wraps_tail_call_continuations,
         };
-        let (node, outcome) =
-            match transform_named_function(node, &function).map_err(|error| describe(&error))? {
-                Transformed::TailCalls(node) => (node, CoroutineOutcome::TailCalls),
-                Transformed::StateMachine(machine) => (
-                    machine.method,
-                    CoroutineOutcome::StateMachine {
-                        fields: machine.layout.fields,
-                        debug_metadata: machine.debug_metadata,
-                    },
-                ),
-            };
+        let transformed =
+            transform_named_function(node, &function).map_err(|error| describe(&error))?;
+        let (node, outcome) = match transformed {
+            Transformed::TailCalls(node) => (node, CoroutineOutcome::TailCalls),
+            Transformed::StateMachine(machine) => (
+                machine.method,
+                CoroutineOutcome::StateMachine {
+                    fields: machine.layout.fields,
+                    debug_metadata: machine.debug_metadata,
+                },
+            ),
+        };
         self.install_transformed(index, access, &method_name, &method_desc, node)?;
-        if matches!(outcome, CoroutineOutcome::StateMachine { .. }) {
+        if let (CoroutineOutcome::StateMachine { .. }, Some(continuation_class)) =
+            (&outcome, &request.continuation_class)
+        {
             // kotlinc generates the state machine's continuation class from this class, which
             // lists it, although only the transformer's raw instructions construct it.
-            self.class_ref(&request.continuation_class);
+            self.class_ref(continuation_class);
         }
         Ok(outcome)
     }

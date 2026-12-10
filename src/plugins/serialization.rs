@@ -1326,7 +1326,7 @@ impl IrPlugin for SerializationPlugin {
             if class.is_object {
                 // A plugin-generated member has no source position: kotlinc appends it after the
                 // object's own declarations, in the class file and in `@Metadata` alike.
-                ir.fn_source_order.remove(&accessor);
+                ir.facts_mut(accessor).source_order.take();
                 continue;
             }
             if cached_serializer::is_polymorphic_base(class) {
@@ -2673,6 +2673,12 @@ mod tests {
         assert!(
             !crate::jvm::emission_readiness::jvm_can_emit(&ir),
             "a surviving PluginPlaceholder must be declined by jvm_can_emit"
+        );
+        assert_eq!(
+            crate::jvm::emission_readiness::first_residual(&ir),
+            Some(
+                "an unspecialized `serialization` plugin placeholder `encodeToString`".to_string()
+            )
         );
         // After specialization the file is emittable again.
         specialize_expression_placeholders(&mut ir, &PluginContext::default());

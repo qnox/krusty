@@ -27,8 +27,9 @@ use super::builder::{
 };
 use super::class_builder::{class_message, ClassDeclaration, KlibCarrier};
 use super::protobuf::Pb;
-use super::type_encoder::StringTable;
+use super::type_encoder::{MetadataTypeLookups, StringTable};
 use super::version_requirements::VersionRequirementTable;
+use crate::kotlin_version::ReferenceProfile;
 
 /// The top-level declarations of one source file.
 pub struct KlibFileMembers {
@@ -64,8 +65,8 @@ pub(crate) fn package_fragment(
         file,
         classes,
         annotations_in_metadata,
-        crate::metadata::MetadataTypeLookups::default().classifier_applications,
-        None,
+        ReferenceProfile::default(),
+        MetadataTypeLookups::default(),
     )
     .expect("valid metadata fixture declarations")
 }
@@ -76,14 +77,16 @@ pub(crate) fn package_fragment_with_classifier_applications(
     file: &KlibFileMembers,
     classes: &[KlibClass<'_>],
     annotations_in_metadata: bool,
-    classifier_applications: crate::metadata::ClassifierApplications<'_>,
-    intersection_approximation: Option<&dyn Fn(crate::types::Ty) -> Option<crate::types::Ty>>,
+    reference: ReferenceProfile,
+    lookups: MetadataTypeLookups<'_>,
 ) -> Result<Vec<u8>, crate::metadata::class_id::ClassIdError> {
-    let mut st = StringTable::klib(classifier_applications);
-    if let Some(approximate) = intersection_approximation {
+    let mut st = StringTable::klib(lookups.classifier_applications);
+    st.declaration_names = lookups.declaration_names;
+    st.set_klib_annotation_fields(reference);
+    if let Some(approximate) = lookups.intersection_approximation {
         st = st.with_intersection_approximation(approximate);
     }
-    let mut requirements = VersionRequirementTable::default();
+    let mut requirements = VersionRequirementTable::for_reference(reference);
     let mut contract_types = ContractTypeTable::default();
     let mut package_message = Pb::new();
     st.open_type_table();
@@ -100,7 +103,7 @@ pub(crate) fn package_fragment_with_classifier_applications(
             contract_types: &mut contract_types,
         },
         // A KLIB records no JVM parameter-assertion requirement.
-        (false, annotations_in_metadata),
+        (false, annotations_in_metadata, reference),
         &mut |st, member, record| match member {
             PackageMember::Function(_) => {
                 let file_name = st.local(&file.file_name);
@@ -134,6 +137,7 @@ pub(crate) fn package_fragment_with_classifier_applications(
     let mut class_names = Vec::new();
     for class in classes {
         let carrier = KlibCarrier {
+            legacy_annotation_fields: st.uses_legacy_klib_annotation_fields(),
             source_file: class.in_source_file.then_some(file.file_name.as_str()),
             constants: class.constants,
         };
@@ -270,7 +274,7 @@ mod tests {
         label.decl_order = 2;
         label.annotations = stamp("string-property");
         label.field_annotations = stamp("string-field");
-        let fragment = package_fragment(
+        let fragment = package_fragment_with_classifier_applications(
             &["store"],
             &KlibFileMembers {
                 file_name: "KlibAnnotations.kt".into(),
@@ -284,7 +288,10 @@ mod tests {
             },
             &[],
             true,
-        );
+            ReferenceProfile::of_release(crate::kotlin_version::KotlinVersion::new(2, 4, 21)),
+            MetadataTypeLookups::default(),
+        )
+        .expect("valid Kotlin 2.4 metadata fixture declarations");
         let decoded = crate::metadata::decode::decode_package_fragment(&fragment).unwrap();
         assert_eq!(
             decoded.strings,
@@ -352,8 +359,11 @@ mod tests {
             &members,
             &[],
             true,
-            &lexical,
-            None,
+            ReferenceProfile::default(),
+            MetadataTypeLookups {
+                classifier_applications: &lexical,
+                ..MetadataTypeLookups::default()
+            },
         )
         .unwrap();
         let expected = package_fragment_with_classifier_applications(
@@ -361,8 +371,11 @@ mod tests {
             &members,
             &[],
             true,
-            &direct,
-            None,
+            ReferenceProfile::default(),
+            MetadataTypeLookups {
+                classifier_applications: &direct,
+                ..MetadataTypeLookups::default()
+            },
         )
         .unwrap();
         assert_eq!(actual, expected);
@@ -405,8 +418,11 @@ mod tests {
             &members,
             &[],
             true,
-            &lookup,
-            None,
+            ReferenceProfile::default(),
+            MetadataTypeLookups {
+                classifier_applications: &lookup,
+                ..MetadataTypeLookups::default()
+            },
         )
         .expect("valid declared metadata class names");
         let package = parse_package_fragment_checked(&fragment).expect("a decodable fragment");
@@ -438,6 +454,7 @@ mod tests {
             visibility: crate::types::Visibility::Public,
             expansion_spelling: Default::default(),
             decl_order: 2,
+            nested: false,
         });
 
         let fragment = package_fragment(&["fixture"], &members, &[], true);
@@ -485,6 +502,7 @@ mod tests {
             visibility: crate::types::Visibility::Public,
             expansion_spelling: Default::default(),
             decl_order: 2,
+            nested: false,
         });
 
         let fragment = package_fragment(&["fixture"], &members, &[], true);

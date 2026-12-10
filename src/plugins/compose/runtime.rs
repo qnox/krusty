@@ -18,6 +18,7 @@ const COMPOSABLE_LAMBDA: &str = "androidx/compose/runtime/internal/ComposableLam
 pub(super) const COMPOSER: &str = "androidx/compose/runtime/Composer";
 const SCOPE_UPDATE_SCOPE: &str = "androidx/compose/runtime/ScopeUpdateScope";
 const FUNCTION_KEY_META: &str = "androidx/compose/runtime/internal/FunctionKeyMeta";
+const COMPOSABLE_TARGET: &str = "androidx/compose/runtime/ComposableTarget";
 const COMPOSABLE_INFERRED_TARGET: &str = "androidx/compose/runtime/ComposableInferredTarget";
 
 pub(super) fn composer() -> Ty {
@@ -44,6 +45,14 @@ pub(super) struct ComposeRuntime {
     pub(super) end_restart_group: BoundRuntimeFunction,
     pub(super) should_execute: BoundRuntimeFunction,
     pub(super) skip_to_group_end: BoundRuntimeFunction,
+    /// `startReplaceGroup(key)` and `endReplaceGroup()`, which bracket a branch.
+    pub(super) start_replace_group: BoundRuntimeFunction,
+    pub(super) end_replace_group: BoundRuntimeFunction,
+    /// `startDefaults()` and `endDefaults()`, which bracket the evaluation of a default argument
+    /// that is not a constant, and the `defaultsInvalid` getter that decides whether to evaluate it.
+    pub(super) start_defaults: BoundRuntimeFunction,
+    pub(super) end_defaults: BoundRuntimeFunction,
+    pub(super) defaults_invalid: BoundRuntimeFunction,
     pub(super) update_scope: BoundRuntimeFunction,
     pub(super) source_information: BoundRuntimeFunction,
     /// `sourceInformationMarkerStart(composer, key, information)` and
@@ -106,6 +115,16 @@ impl ComposeRuntime {
                 Ty::Boolean,
             )?,
             skip_to_group_end: function(member, "skipToGroupEnd", Vec::new(), Ty::Unit)?,
+            start_replace_group: function(member, "startReplaceGroup", vec![Ty::Int], Ty::Unit)?,
+            end_replace_group: function(member, "endReplaceGroup", Vec::new(), Ty::Unit)?,
+            start_defaults: function(member, "startDefaults", Vec::new(), Ty::Unit)?,
+            end_defaults: function(member, "endDefaults", Vec::new(), Ty::Unit)?,
+            defaults_invalid: function(
+                RuntimeDeclaration::MemberGetter(type_name(COMPOSER)),
+                "defaultsInvalid",
+                Vec::new(),
+                Ty::Boolean,
+            )?,
             update_scope: function(
                 RuntimeDeclaration::Member(type_name(SCOPE_UPDATE_SCOPE)),
                 "updateScope",
@@ -237,11 +256,27 @@ pub(super) fn call(
             substitutions: Vec::new(),
             defaults: Vec::new(),
             extension_receiver_parameter: None,
-            relational_operator: false,
+            operator: None,
         }),
         dispatch_receiver: receiver,
         args,
     })
+}
+
+/// `@ComposableTarget(applier)`, the concrete applier a function's own calls need.
+pub(super) fn composable_target(applier: &str) -> RetainedAnnotation {
+    RetainedAnnotation {
+        retention: AnnoRetention::Binary,
+        annotation: AppliedAnnotation {
+            written_order: None,
+            internal: type_name(COMPOSABLE_TARGET),
+            values: vec![(
+                "applier".to_string(),
+                AnnoValue::Const(IrConst::String(applier.into())),
+            )],
+        },
+        facts: Default::default(),
+    }
 }
 
 /// `@ComposableInferredTarget(scheme)`, the applier scheme inferred for a function's lambdas.

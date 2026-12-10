@@ -214,6 +214,12 @@ fn declares_defaults(ir: &IrFile, function: FunId) -> bool {
         .is_some_and(|defaults| defaults.iter().any(Option::is_some))
 }
 
+/// Whether `declaration` publishes a default-argument entry, before any entry is built: the
+/// predicate [`published_entry`] answers once it has been.
+pub fn publishes_entry(ir: &IrFile, declaration: FunId) -> bool {
+    is_publishable(ir, declaration)
+}
+
 /// The entry of `declaration` that callers this file cannot see reach, when it publishes one: the
 /// entry of a top-level or member declaration with defaults, built whether or not this file
 /// calls it.

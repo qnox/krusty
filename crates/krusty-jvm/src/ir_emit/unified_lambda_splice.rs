@@ -215,11 +215,14 @@ const REQUIRED_SPLICE_HAS_UNSUPPORTED_HOST: &str =
 impl Emitter<'_> {
     /// Splice `call`, whose selected literal positions are `positions`, with the host's locals from
     /// `base`. [`InlineCallOutcome::NotApplicable`] only when the host's shape is unsupported, which
-    /// is decided before anything is placed; once placed, a failure is the run's emission error.
+    /// is decided before anything is placed. An expanded default bridge must be spliced because
+    /// its descriptor and arguments describe the expanded body. After placement, a failure is the
+    /// run's emission error.
     pub(super) fn splice_selected_literals(
         &mut self,
         call: &bytecode_inline_call::ClasspathInlineCall<'_, '_>,
         positions: &[usize],
+        default_bridge_omissions: Option<&[usize]>,
         base: u16,
         code: &mut CodeBuilder,
     ) -> InlineCallOutcome {
@@ -231,7 +234,8 @@ impl Emitter<'_> {
         let (params, plan) = match self.plan_unified_splice(call, positions, base, code) {
             Ok((params, UnifiedSplice::Planned(plan))) => (params, plan),
             Ok((_, UnifiedSplice::UnsupportedHost))
-                if !call.target.inline_only
+                if default_bridge_omissions.is_none()
+                    && !call.target.inline_only
                     && !positions.iter().any(|&position| {
                         call.args
                             .get(position)
@@ -257,7 +261,8 @@ impl Emitter<'_> {
                 return InlineCallOutcome::HandledWithError;
             }
         };
-        match self.splice_unified_call(call, positions, base, (&params, &plan), code) {
+        let omitted = default_bridge_omissions.unwrap_or_default();
+        match self.splice_unified_call(call, (positions, omitted), base, (&params, &plan), code) {
             Ok(()) => InlineCallOutcome::Handled,
             Err(reason) => {
                 self.run.set_emit_error(reason.to_string());
@@ -300,7 +305,7 @@ impl Emitter<'_> {
     fn splice_unified_call(
         &mut self,
         call: &bytecode_inline_call::ClasspathInlineCall<'_, '_>,
-        positions: &[usize],
+        (positions, omitted): (&[usize], &[usize]),
         base: u16,
         (params, plan): (&[Ty], &UnifiedSplicePlan),
         code: &mut CodeBuilder,
@@ -356,9 +361,16 @@ impl Emitter<'_> {
         }
         // Probe at offset 0. Switch padding and absolute handler/external-transfer offsets require a
         // second splice at the method's real byte offset; relative branches do not.
-        let probe =
-            krusty::jvm::inline::splice_unified(body, descriptor, base, &lam_splices, 0, self.cw)
-                .ok_or("an inline body cannot be spliced around its placed lambdas")?;
+        let probe = krusty::jvm::inline::splice_unified_with_omitted(
+            body,
+            descriptor,
+            base,
+            &lam_splices,
+            omitted,
+            0,
+            self.cw,
+        )
+        .ok_or("an inline body cannot be spliced around its placed lambdas")?;
         let needs_relayout = probe.needs_relayout;
         // Ordinary branches preserve the caller's operand prefix and final-body dataflow computes
         // it. A handler clears that prefix, while an external transfer targets code outside the
@@ -381,6 +393,9 @@ impl Emitter<'_> {
                     self.adapt_physical_operand_for(capture, self.value_ty(capture), ty, code);
                     store(ty, slot, code);
                 }
+                continue;
+            }
+            if omitted.contains(&i) {
                 continue;
             }
             self.emit_value(a, code);
@@ -409,11 +424,12 @@ impl Emitter<'_> {
         }
         // RE-splice at the real method offset so any switch in the host/lambda body pads correctly.
         let splice_start = code.bytes.len();
-        let bs = krusty::jvm::inline::splice_unified(
+        let bs = krusty::jvm::inline::splice_unified_with_omitted(
             body,
             descriptor,
             base,
             &lam_splices,
+            omitted,
             splice_start,
             self.cw,
         )
@@ -447,6 +463,16 @@ impl Emitter<'_> {
         let facts = &literal.facts;
         let arity = facts.physical.len();
         let n_cap = facts.captures;
+        let context_names = self
+            .record_locals
+            .then(|| {
+                crate::parameter_names::anonymous_context_local_names(
+                    self.ir,
+                    facts.impl_fn,
+                    &self.ir.functions[facts.impl_fn as usize].params,
+                )
+            })
+            .flatten();
         krusty::trace_compiler!(
             "splice",
             "inline lambda expression={} impl={} physical={:?} semantic={:?}",
@@ -477,7 +503,7 @@ impl Emitter<'_> {
             // replaced `invoke`'s result.
             let mut scratch = CodeBuilder::new(self.frame.size());
             scratch.set_stack(arity as u16);
-            let mut lam_locals_declared: Vec<(u16, u16, String, String)> = Vec::new();
+            let mut parameter_locals = Vec::new();
             let mut lambda_slot = lambda_slot_base;
             let mut param_slots: Vec<(u16, Ty)> = cap_bindings.slots.clone();
             param_slots.extend(std::iter::repeat_n((0u16, Ty::Error), arity));
@@ -490,24 +516,47 @@ impl Emitter<'_> {
                 self.frame.reserve_through(lambda_slot);
                 store(jt, slot, &mut scratch);
                 param_slots[n_cap + j] = (slot, jt);
-                // Its scope opens once the store completes, and runs to the end of the body.
                 if self.record_locals {
-                    if let Some(name) = self
+                    let parameter = n_cap + j;
+                    let name = self
                         .ir
-                        .fn_params
-                        .get(&facts.impl_fn)
-                        .and_then(|info| info.identities.get(n_cap + j))
-                        .and_then(|identity| identity.source_name.as_ref())
-                    {
-                        lam_locals_declared.push((
-                            u16::try_from(scratch.bytes.len()).unwrap_or(u16::MAX),
+                        .facts(facts.impl_fn)
+                        .params
+                        .as_ref()
+                        .and_then(|info| info.identities.get(parameter))
+                        .and_then(|identity| identity.source_name.as_ref());
+                    let local = name
+                        .map(|name| (Some(scratch.bytes.len()), name))
+                        .or_else(|| {
+                            context_names
+                                .as_ref()
+                                .and_then(|names| names.get(parameter))
+                                .and_then(Option::as_ref)
+                                .map(|name| (None, name))
+                        });
+                    if let Some((start, name)) = local {
+                        parameter_locals.push((
+                            start,
                             slot,
-                            name.clone(),
+                            name,
                             krusty::jvm::names::type_descriptor(jt),
                         ));
                     }
                 }
             }
+            // Generated context locals share the body start, once the operand stores are done.
+            let body_start = scratch.bytes.len();
+            let mut lam_locals_declared: Vec<_> = parameter_locals
+                .into_iter()
+                .map(|(start, slot, name, descriptor)| {
+                    (
+                        u16::try_from(start.unwrap_or(body_start)).unwrap_or(u16::MAX),
+                        slot,
+                        name.clone(),
+                        descriptor,
+                    )
+                })
+                .collect();
             // The reference compiler opens an inlined lambda body with its own inline-depth marker
             // — `iconst_0; istore` into a `$i$a$-<callee>-<caller>` local — exactly as it opens an
             // inlined function body with `$i$f$<callee>`. The host's marker arrives inside the
@@ -633,6 +682,7 @@ mod tests {
             masks: vec![1],
             parameters: vec![(0, 0)],
             inline_lambdas: Vec::new(),
+            handler: true,
         };
         assert_eq!(
             bytecode_inline_call::ensure_no_unexpanded_default_masks(None),
@@ -1065,7 +1115,20 @@ mod tests {
             .expect("the failing call is recorded");
         ir.set_start_offset(site, 42);
         assert_eq!(
-            crate::ir_emit::inline_failure::diagnostic(&ir, Some(site), "reported reason"),
+            crate::ir_emit::inline_failure::diagnostic(
+                &ir,
+                Some(site),
+                Some("MissingReifiedArgument(\"T\")"),
+                "reported reason"
+            ),
+            (
+                42,
+                "reported reason\n  while inlining lib/HostKt.host(Lkotlin/jvm/functions/Function0;)V\n  inliner: MissingReifiedArgument(\"T\")"
+                    .to_string()
+            ),
+        );
+        assert_eq!(
+            crate::ir_emit::inline_failure::diagnostic(&ir, Some(site), None, "reported reason"),
             (
                 42,
                 "reported reason\n  while inlining lib/HostKt.host(Lkotlin/jvm/functions/Function0;)V"
@@ -1073,8 +1136,23 @@ mod tests {
             ),
         );
         assert_eq!(
-            crate::ir_emit::inline_failure::diagnostic(&ir, None, "reported reason"),
+            crate::ir_emit::inline_failure::diagnostic(&ir, None, None, "reported reason"),
             (0, "reported reason".to_string()),
         );
+    }
+
+    #[test]
+    fn a_later_failure_does_not_keep_an_earlier_inliner_detail() {
+        let failure = crate::ir_emit::inline_failure::InlineFailure::default();
+        failure.record_detail("first".to_string());
+        failure.record("first reason");
+        assert_eq!(failure.detail().as_deref(), Some("first"));
+        failure.record("second reason");
+        assert_eq!(failure.detail(), None);
+        failure.record_detail("third".to_string());
+        failure.record_at(1, "third reason");
+        assert_eq!(failure.detail().as_deref(), Some("third"));
+        failure.record_at(1, "fourth reason");
+        assert_eq!(failure.detail(), None);
     }
 }

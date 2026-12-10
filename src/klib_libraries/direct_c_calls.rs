@@ -46,7 +46,6 @@ pub(super) fn authenticate(
         || declaration.is_inline
         || declaration.is_expect
         || declaration.is_static
-        || declaration.vararg.is_some()
         || declaration
             .param_defaults
             .iter()
@@ -62,7 +61,12 @@ pub(super) fn authenticate(
     }
     let symbol = exact_name(annotation)
         .ok_or_else(|| fail("`@CCall.Direct` has no single string `name` argument"))?;
-    Ok(Some(DirectCFunction::new(symbol)))
+    let function = DirectCFunction::new(symbol);
+    Ok(Some(if declaration.vararg.is_some() {
+        function.variadic()
+    } else {
+        function
+    }))
 }
 
 /// The declaration facts that decide whether a Kotlin/Native standard library function is bound
@@ -76,7 +80,6 @@ pub(crate) struct RuntimeEntryShape<'a> {
     pub expect: bool,
     pub vararg: bool,
     pub context_parameters: bool,
-    pub type_parameters: bool,
     pub defaulted_parameters: bool,
     /// The `callee` string of the declaration's one `@GCUnsafeCall`; `None` when there is not
     /// exactly one application or it does not pass exactly that string.
@@ -107,7 +110,6 @@ impl<'a> RuntimeEntryShape<'a> {
             vararg: declaration.vararg.is_some(),
             context_parameters: declaration.context_count != 0
                 || !declaration.context_kinds.is_empty(),
-            type_parameters: !declaration.formals.is_empty(),
             defaulted_parameters: declaration
                 .param_defaults
                 .iter()
@@ -124,7 +126,6 @@ impl<'a> RuntimeEntryShape<'a> {
             && !self.expect
             && !self.vararg
             && !self.context_parameters
-            && !self.type_parameters
             && !self.defaulted_parameters;
         self.callee.filter(|_| plain)
     }
@@ -216,6 +217,7 @@ mod tests {
             }],
             return_value_status: Default::default(),
             contract: None,
+            equality_bound: None,
         }
     }
 
@@ -255,10 +257,30 @@ mod tests {
     }
 
     #[test]
+    fn a_variadic_c_function_is_published_as_variadic() {
+        let mut variadic = declaration(
+            type_name(CCALL_DIRECT),
+            vec![(
+                "name".to_owned(),
+                AnnotationArgument::String("fixture_sum".to_owned()),
+            )],
+        );
+        variadic.vararg = Some(0);
+        let target = authenticate(&["fixture".to_owned()], true, placement(), &variadic)
+            .expect("a variadic C declaration is valid")
+            .expect("it publishes a target");
+        assert_eq!(target.symbol(), "fixture_sum");
+        assert!(target.is_variadic());
+    }
+
+    #[test]
     fn an_authoritative_application_has_one_exact_string_name() {
         let malformed = declaration(
             type_name(CCALL_DIRECT),
-            vec![("value".to_owned(), AnnotationArgument::Other)],
+            vec![(
+                "value".to_owned(),
+                AnnotationArgument::Value(crate::types::AnnotationValue::Int(0)),
+            )],
         );
         assert_eq!(
             authenticate(&["fixture".to_owned()], true, placement(), &malformed)

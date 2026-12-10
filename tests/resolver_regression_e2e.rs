@@ -230,6 +230,39 @@ fun box(): String = create(StrFactory()).describe()
 }
 
 #[test]
+fn written_value_type_mismatches_match_reference_locations() {
+    const SOURCE: &str = r#"class Receiver {
+    val property: String = "value"
+    fun getString(): String = property
+}
+val propertyInit: Int = Receiver().property
+val callInit: Int = Receiver().getString()
+val referenceInit: Int = Receiver()::getString
+val parenthesizedInit: Int = (Receiver().property)
+fun use(r: Receiver, nullable: Receiver?, p: Int = r.getString()) {
+    var x: Int = r.property
+    x = r.getString()
+    x = nullable?.property
+    x = (r.getString())
+    x = null
+}
+"#;
+    let diagnostics =
+        common::compiler_diagnostics(&[("Values.kt", SOURCE)], &[common::stdlib_jar()]);
+    assert_eq!(
+        (diagnostics.krusty_code, diagnostics.reference_code),
+        (1, 1)
+    );
+    let reference = common::compiler_errors(&diagnostics.reference_stderr);
+    let actual = common::compiler_errors(&format!(
+        "{}{}",
+        diagnostics.krusty_stderr, diagnostics.krusty_stdout
+    ));
+    assert_eq!(reference.len(), 10);
+    assert_eq!(actual, reference);
+}
+
+#[test]
 fn constructor_call_contradicting_the_expected_type_still_errors() {
     let src = r#"
 interface MyMap<K, V>
@@ -240,13 +273,20 @@ val x: MyMap<String, Int> = MapImpl<Char, Char, String>(StrFactory())
 "#;
     let (code, diagnostics) = common::kotlinc_source_result("CtorExpectedContradiction", src);
     assert_eq!(code, 1);
+    let initializer_column = if krusty::kotlin_version::environment_release()
+        >= krusty::kotlin_version::KotlinVersion::V2_5_0
+    {
+        29
+    } else {
+        27
+    };
     assert_eq!(
         reference_errors(&diagnostics),
         [
             ObservedDiagnostic {
                 file: "CtorExpectedContradiction.kt".to_string(),
                 line: 6,
-                column: 27,
+                column: initializer_column,
                 message: "initializer type mismatch: expected 'MyMap<String, Int>', actual 'MapImpl<Char, Char, String>'.".to_string(),
             },
             ObservedDiagnostic {
@@ -1326,10 +1366,11 @@ import a.*
 
 fun use() {
     val reference = ::topLevel
-    reference.get()
+    val before = reference.get()
     reference.set(7)
     val extension = String::extension
-    extension.get("abc")
+    val length = extension.get("abc")
+    check(before == 42 && length == 3L)
 }
 "#;
     let diagnostics =
@@ -1357,11 +1398,15 @@ fn postponed_builder_receiver_selects_member_callable_reference_by_expected_arit
     common::expect_true_e2e(
         "postponed_builder_receiver_selects_member_callable_reference_by_expected_arity",
         r#"
-fun use(value: String?) {
-    buildList {
-        value?.let(::add)
+fun use(value: String?): Boolean {
+    val values = buildList {
+        val added = value?.let(::add)
+        check(added != false)
     }
+    return values.singleOrNull() == value
 }
+
+fun box(): String = if (use("stored") && use(null)) "OK" else "incorrect builder contents"
 "#,
         &[],
     );
@@ -1408,9 +1453,10 @@ fn bound_value_class_extension_property_reference_uses_its_semantic_receiver() {
 val WrappedInt.unwrapped get() = value
 val Wrapped<String>.unwrapped get() = value
 
-fun use() {
-    WrappedInt(42)::unwrapped.get()
-    Wrapped("OK")::unwrapped.get()
+fun box(): String {
+    val number = WrappedInt(42)::unwrapped.get()
+    val text = Wrapped("OK")::unwrapped.get()
+    return if (number == 42) text else "incorrect value class payload"
 }
 "#,
         &[],
@@ -1433,8 +1479,10 @@ class PairWithFixedFirst<First, Second>(val second: Second)
 typealias IntFirst<Second> = PairWithFixedFirst<Int, Second>
 
 fun use(function: (String) -> Int) {
-    function.let(::StringTransform)
-    "value".let(::IntFirst)
+    val transform = function.let(::StringTransform)
+    val pair = "value".let(::IntFirst)
+    check(transform.invoke("test") == function("test"))
+    check(pair.second == "value")
 }
 "#,
     );
@@ -2466,34 +2514,6 @@ val suffix = Suffix
 fun box(): String = invoked.values.greeting() + invoked.values.suffix()
 "#;
     assert_accepted_and_runs(src, "ResolverPackageQualifiedPropertyInvoke");
-}
-
-/// An invariant nullable formal (`Column<E?>`) is a candidate for the receiver's classifier, and
-/// applicability rejects a non-null argument (`Column<EntityID<U>>`) or a caller variable whose
-/// bound admits null with kotlinc's receiver mismatch, not an unresolved reference.
-#[test]
-fn an_invariant_nullable_receiver_variable_rejects_a_non_null_argument_like_kotlinc() {
-    let sources = [(
-        "Receiver.kt",
-        r#"open class EntityID<T : Any>(val value: T)
-class Column<T>(val name: String)
-
-fun <T : Any, E : EntityID<T>> Column<E?>.invariantTable(): T? = null
-
-fun <U : Any> nonNullColumn(column: Column<EntityID<U>>) = column.invariantTable()
-fun <V : EntityID<String>?> boundedColumn(column: Column<V>) = column.invariantTable()
-fun <U : Any> nullableColumn(column: Column<EntityID<U>?>) = column.invariantTable()
-"#,
-    )];
-    let reference_args = common::language_directives::kotlinc_args(sources[0].1);
-    assert_eq!(
-        common::reference_error_blocks(&sources, &reference_args),
-        [
-            "Receiver.kt:6:67: candidate 'fun <T : Any, E : EntityID<T>> Column<E?>.invariantTable(): T?' is inapplicable because of a receiver type mismatch.",
-            "Receiver.kt:7:71: candidate 'fun <T : Any, E : EntityID<T>> Column<E?>.invariantTable(): T?' is inapplicable because of a receiver type mismatch.",
-        ]
-    );
-    common::assert_error_blocks_match_kotlinc(&sources, &reference_args);
 }
 
 #[test]

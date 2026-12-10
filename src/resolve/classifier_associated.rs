@@ -47,7 +47,76 @@ pub(super) struct AssociatedCallSite<'a> {
     pub(super) expected: Option<Ty>,
 }
 
+/// The property a member call's callee names: an instance member, or the associated property a
+/// singleton's value also names.
+pub(super) enum CalleeProperty {
+    Member(PropertyReadSelection),
+    Associated(Box<crate::libraries::PropertyInfo>),
+}
+
+impl CalleeProperty {
+    /// An associated property's access is enforced when it is recorded.
+    pub(super) fn access(&self) -> Option<(Visibility, TypeName)> {
+        match self {
+            Self::Member(selection) => selection.access(),
+            Self::Associated(_) => None,
+        }
+    }
+
+    pub(super) fn callable_identity(&self) -> Option<crate::fir::ExternalCallableId> {
+        match self {
+            Self::Member(selection) => selection.callable_identity(),
+            Self::Associated(_) => None,
+        }
+    }
+}
+
 impl Checker<'_> {
+    /// The property a call's callee reads on `receiver`: the shared member-property selection, and
+    /// after it the associated property a singleton's value also names.
+    pub(super) fn callee_property(
+        &self,
+        scope: &CheckerScope<'_>,
+        receiver: Ty,
+        name: &str,
+    ) -> Result<Option<(Ty, CalleeProperty)>, PropertyReadAmbiguity> {
+        if let Some(selection) = self.invoke_callee_property_read(scope, receiver, name)? {
+            return Ok(Some((selection.ty(), CalleeProperty::Member(selection))));
+        }
+        let Some(internal) = receiver.non_null().obj_internal() else {
+            return Ok(None);
+        };
+        if !self
+            .resolved_type_name(internal)
+            .is_some_and(|classifier| classifier.is_object())
+        {
+            return Ok(None);
+        }
+        Ok(self
+            .resolver()
+            .associated_property(internal, name)
+            .map(|property| (property.ty, CalleeProperty::Associated(Box::new(property)))))
+    }
+
+    /// Record the callee property that `callee_property` chose as the value read.
+    pub(super) fn record_callee_property(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        callee: ExprId,
+        property: CalleeProperty,
+    ) -> Ty {
+        match property {
+            CalleeProperty::Member(selection) => {
+                self.record_property_read(scope, Some(callee), selection)
+            }
+            CalleeProperty::Associated(property) => {
+                let value = self.record_associated_property(Some(callee), *property, true);
+                self.set(callee, value);
+                value
+            }
+        }
+    }
+
     /// Record one selected property from a classifier-associated namespace. Selection has already
     /// fixed the declaration identity; this step enforces access and publishes its lowering facts.
     pub(super) fn record_associated_property(
@@ -59,14 +128,7 @@ impl Checker<'_> {
         if let Some(expression) = expr {
             self.record_associated_property_read(expression, &property);
         }
-        let access_owner = property.associated_access_owner.unwrap_or(property.owner);
-        if property.visibility != Visibility::Public
-            && !self.callable_accessible(
-                property.visibility,
-                access_owner,
-                property.getter.external_identity,
-            )
-        {
+        if !self.resolver().associated_property_accessible(&property) {
             if let Some(expr) = expr.filter(|_| report_diagnostics) {
                 let span = self.member_name_span(expr, &property.name);
                 self.report_inaccessible_associated_property(&property, span);
@@ -92,6 +154,7 @@ impl Checker<'_> {
                 ExprLowering::AssociatedPropertyRead {
                     stable_declaration: property.stable_declaration,
                     external_identity: property.getter.external_property_identity,
+                    mutable: property.setter.is_some(),
                     singleton_dispatch: property.getter.singleton_dispatch.as_deref().map(
                         |singleton| SingletonValue {
                             classifier: singleton.classifier,
@@ -290,7 +353,7 @@ impl Checker<'_> {
         if self.settle_deferred_constructor_failure(scope, call, args, applicability) {
             return Some(Ty::Error);
         }
-        let reported = call_diagnostics::report_inapplicable_callable_candidates(
+        let reported = self.report_inapplicable_candidates(
             InapplicableTopLevelCall {
                 call,
                 name,
@@ -301,15 +364,14 @@ impl Checker<'_> {
                 explicit_type_args,
             },
             candidates,
-            self,
         );
-        if !reported {
+        if reported.is_none() {
             self.diags.error(
                 self.call_callee_name_span(call),
                 INAPPLICABLE_OVERLOAD_PREFIX.to_string(),
             );
         }
-        Some(Ty::Error)
+        Some(reported.unwrap_or(Ty::Error))
     }
 
     /// The associated rung of `classifier`'s static scope for an unqualified call: the selected
@@ -469,21 +531,12 @@ impl Checker<'_> {
         } else {
             format!("'{}'", access_control::owner_display(classifier))
         };
-        let visibility = match property.visibility {
-            Visibility::Private => "private",
-            Visibility::Protected => "protected",
-            Visibility::Internal => "internal",
-            Visibility::PackagePrivate => "package-private",
-            Visibility::Public => "public",
-        };
-        self.diags.error(
-            span,
-            format!(
-                "cannot access 'companion {kind} {receiver}{}: {}': it is {visibility} in {container}.",
-                property.name,
-                property.ty.source_name(),
-            ),
+        let declaration = format!(
+            "companion {kind} {receiver}{}: {}",
+            property.name,
+            property.ty.source_name(),
         );
+        self.report_companion_visibility(span, &declaration, property.visibility, &container);
     }
 
     /// `C.name` naming `classifier`'s associated property.
@@ -593,16 +646,27 @@ impl Checker<'_> {
         } else {
             format!("'{}'", access_control::owner_display(classifier))
         };
-        let visibility = match function.visibility {
+        self.report_companion_visibility(span, &declaration, function.visibility, &container);
+    }
+
+    fn report_companion_visibility(
+        &mut self,
+        span: Span,
+        declaration: &str,
+        visibility: Visibility,
+        container: &str,
+    ) {
+        let visibility = match visibility {
             Visibility::Private => "private",
             Visibility::Protected => "protected",
             Visibility::Internal => "internal",
             Visibility::PackagePrivate => "package-private",
             Visibility::Public => "public",
         };
-        self.diags.error(
+        self.diags.error_named(
             span,
-            format!("cannot access '{declaration}': it is {visibility} in {container}."),
+            crate::diag::names::INVISIBLE_REFERENCE,
+            format!("Cannot access '{declaration}': it is {visibility} in {container}."),
         );
     }
 

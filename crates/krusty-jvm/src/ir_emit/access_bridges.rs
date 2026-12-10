@@ -246,14 +246,15 @@ pub(super) struct MemberAccessBridges {
 }
 
 impl MemberAccessBridges {
-    /// Hand the planned bridges to the emit run, which every emission of this file reads.
-    pub(super) fn publish(&self, run: &super::EmitRun) {
-        run.private_member_access_bridges
-            .borrow_mut()
-            .clone_from(&self.private);
-        run.protected_member_access_bridges
-            .borrow_mut()
-            .clone_from(&self.protected);
+    /// Hand the planned bridges to the emit run and return the call sites of private bridges
+    /// for the static accessor plan to consume.
+    pub(super) fn publish(
+        self,
+        run: &super::EmitRun,
+    ) -> krusty::fx_hash::HashMap<krusty::ir::ExprId, (u32, u32)> {
+        *run.private_member_access_bridges.borrow_mut() = self.private;
+        *run.protected_member_access_bridges.borrow_mut() = self.protected;
+        self.private_calls
     }
 }
 
@@ -291,10 +292,32 @@ fn protected_bridge_owner(
 fn exported_protected_bridge_owner(
     ir: &IrFile,
     caller: Option<krusty::ir::ClassId>,
-    export_private: bool,
+    exports: ProtectedExport,
+    target_owner: krusty::types::TypeName,
 ) -> Option<krusty::types::TypeName> {
-    let caller = caller.filter(|_| export_private)?;
-    Some(ir.classes.get(caller as usize)?.fq_name)
+    let caller = caller?;
+    let owner = ir.classes.get(caller as usize)?.fq_name;
+    match exports {
+        ProtectedExport::InlineBody => Some(owner),
+        // A `crossinline` literal of an ordinary function moves into an object of the function's own
+        // package, which reaches a package-visible member directly; from another package kotlinc
+        // goes through the accessor.
+        ProtectedExport::CrossinlineLiteral if owner.namespace() != target_owner.namespace() => {
+            Some(owner)
+        }
+        ProtectedExport::CrossinlineLiteral | ProtectedExport::NotExported => None,
+    }
+}
+
+/// What copies the code of a protected member's use into other classes.
+#[derive(Clone, Copy)]
+enum ProtectedExport {
+    /// The use stands in a non-private inline function's own body, copied into callers anywhere.
+    InlineBody,
+    /// The use stands in a `crossinline` literal the callee may move into an object of its own.
+    CrossinlineLiteral,
+    /// The use stands in code no other class receives a copy of.
+    NotExported,
 }
 
 /// The bridge a protected property of this module's class goes through when a non-private inline
@@ -307,6 +330,7 @@ fn exported_source_property_bridge(
     realizations: &crate::property_realizations::PropertyRealizations,
     expression: krusty::ir::ExprId,
     caller: Option<krusty::ir::ClassId>,
+    exports: ProtectedExport,
 ) -> Option<ProtectedMemberAccessBridge> {
     let caller = caller?;
     let (operation, write) = match ir.expr(expression) {
@@ -328,6 +352,15 @@ fn exported_source_property_bridge(
         return None;
     };
     let class = ir.classes.get(declaring as usize)?;
+    let in_declaring_package = ir
+        .classes
+        .get(caller as usize)
+        .is_some_and(|caller| caller.fq_name_id().namespace() == class.fq_name_id().namespace());
+    match exports {
+        ProtectedExport::InlineBody => {}
+        ProtectedExport::CrossinlineLiteral if !in_declaring_package => {}
+        ProtectedExport::CrossinlineLiteral | ProtectedExport::NotExported => return None,
+    }
     let property = class.properties.get(index as usize)?;
     let visibility = if write {
         property.setter_visibility
@@ -490,6 +523,29 @@ fn protected_property_parameter_names(
     names
 }
 
+/// Plan the private and protected member bridges and hand them to the emit run.
+///
+/// Both emission passes read the same IR and the bridges depend on neither dead nor rescued
+/// lambdas, so only the discovery pass computes them. The static accessors do depend on which
+/// lambda implementations are emitted, so [`static_accessors::replan`] runs on every pass.
+pub(super) fn plan_member_bridges(
+    ir: &IrFile,
+    facade: &str,
+    env: &EmitEnv,
+    opts: &EmitOptions,
+    contexts: &[static_accessors::EmissionContext],
+) {
+    let private_calls = cross_owner_member_calls(
+        ir,
+        facade,
+        contexts,
+        opts.jvm_default != JvmDefaultMode::Disable,
+        env.property_realizations,
+    )
+    .publish(env.run);
+    *env.run.private_member_bridge_calls.borrow_mut() = private_calls;
+}
+
 /// Find private instance calls whose caller and declaration are different JVM classes, and
 /// protected calls physically emitted outside the checked receiver subclass that grants access.
 ///
@@ -513,11 +569,22 @@ pub(super) fn cross_owner_member_calls(
                     export_private: bool| {
         let mut seen = krusty::fx_hash::HashSet::default();
         let mut crossinline = crate::inline_parameters::CrossinlineBodies::default();
+        // A protected member is bridged for the callee's own inline body, which is copied into
+        // classes of other packages. A `crossinline` literal in an ordinary function moves into an
+        // object of the function's own package, which reaches a package-visible member directly.
+        let body_exports = export_private;
         let mut stack = vec![(root, export_private)];
         while let Some((expression, export_private)) = stack.pop() {
             if !seen.insert(expression) {
                 continue;
             }
+            let exports = if body_exports {
+                ProtectedExport::InlineBody
+            } else if export_private {
+                ProtectedExport::CrossinlineLiteral
+            } else {
+                ProtectedExport::NotExported
+            };
             stack.extend(crossinline.children(ir, expression, export_private));
             // Local members carry a `FunId`; sibling-source members carry the exact stable module
             // declaration selected by FIR. Neither path reconstructs identity from owner/name. A
@@ -619,7 +686,14 @@ pub(super) fn cross_owner_member_calls(
                             !bridge_owner.matches(owner)
                                 && bridge_owner.namespace() != target_class.fq_name_id().namespace()
                         })
-                        .or_else(|| exported_protected_bridge_owner(ir, caller, export_private));
+                        .or_else(|| {
+                            exported_protected_bridge_owner(
+                                ir,
+                                caller,
+                                exports,
+                                target_class.fq_name_id(),
+                            )
+                        });
                     if let Some(bridge_owner) = bridge_owner {
                         let function = &ir.functions[target as usize];
                         let target_parameters = jvm_function_params(ir, target);
@@ -713,7 +787,12 @@ pub(super) fn cross_owner_member_calls(
                         if let Some(bridge_owner) =
                             protected_bridge_owner(ir, expression, receiver, owner, target_owner)
                                 .or_else(|| {
-                                    exported_protected_bridge_owner(ir, caller, export_private)
+                                    exported_protected_bridge_owner(
+                                        ir,
+                                        caller,
+                                        exports,
+                                        target_owner,
+                                    )
                                 })
                         {
                             krusty::trace_compiler!(
@@ -790,7 +869,9 @@ pub(super) fn cross_owner_member_calls(
                     };
                     if let Some(bridge_owner) =
                         protected_bridge_owner(ir, expression, receiver, owner, target_owner)
-                            .or_else(|| exported_protected_bridge_owner(ir, caller, export_private))
+                            .or_else(|| {
+                                exported_protected_bridge_owner(ir, caller, exports, target_owner)
+                            })
                     {
                         let mut target_parameters = property.context_parameters.clone();
                         if let Some(extension) = property.extension_receiver {
@@ -831,11 +912,11 @@ pub(super) fn cross_owner_member_calls(
                     }
                 }
             }
-            if export_private && !protected.contains_key(&expression) {
+            if let std::collections::hash_map::Entry::Vacant(vacant) = protected.entry(expression) {
                 if let Some(bridge) =
-                    exported_source_property_bridge(ir, realizations, expression, caller)
+                    exported_source_property_bridge(ir, realizations, expression, caller, exports)
                 {
-                    protected.insert(expression, bridge);
+                    vacant.insert(bridge);
                 }
             }
             if let std::collections::hash_map::Entry::Vacant(e) = protected.entry(expression) {

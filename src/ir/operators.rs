@@ -148,8 +148,34 @@ impl super::IrExpr {
             arg,
             type_operand,
             erased: None,
+            klib_operand_coercion: false,
+            same_erased_upper_bound: false,
+            parameter_names: None,
             klib: super::IrKlibChecks::default(),
         }
+    }
+
+    /// This cast recording the parameter names its target's function types were written with.
+    pub fn with_parameter_names(mut self, names: Option<Box<super::CastParameterNames>>) -> Self {
+        if let Self::TypeOp {
+            parameter_names, ..
+        } = &mut self
+        {
+            *parameter_names = names;
+        }
+        self
+    }
+
+    /// This cast recording that its operand type and target erase to one classifier.
+    pub fn with_same_erased_upper_bound(mut self, same: bool) -> Self {
+        if let Self::TypeOp {
+            same_erased_upper_bound,
+            ..
+        } = &mut self
+        {
+            *same_erased_upper_bound = same;
+        }
+        self
     }
 
     /// This type operation recording the erasure a cast to a type parameter checks.

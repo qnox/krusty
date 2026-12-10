@@ -21,6 +21,10 @@ pub(super) struct CallCandidateScore {
     /// Every checked lambda body's result fits its parameter. Applicability never depends on
     /// it; only a refinable most-specific tie consults it.
     pub(super) lambda_result_fits: bool,
+    /// An argument is a result-only producer whose result class no input relates to its
+    /// parameter's class. The candidate stays for a lone-candidate report, but an overload the
+    /// result does reach replaces it.
+    pub(super) unreachable_result: bool,
 }
 
 /// Receiver application and argument mapping keep separate declaration coordinates. Only source
@@ -63,9 +67,32 @@ impl DeclaredParameters<'_> {
 }
 
 impl CallCandidateScore {
+    /// A candidate whose arguments fit with no lambda result or producer evidence to weigh.
+    pub(super) fn fitting(rank: (usize, std::cmp::Reverse<usize>, bool)) -> Self {
+        Self {
+            rank,
+            sam_signatures: Vec::new(),
+            lambda_result_fits: true,
+            unreachable_result: false,
+        }
+    }
+
     pub(super) fn uses_sam_conversion(&self) -> bool {
         self.sam_signatures.iter().any(Option::is_some)
     }
+}
+
+/// The integer conversions Kotlin permits at an argument boundary. A typed nonliteral is
+/// never interchangeable with another numeric type merely because both have scalar carriers.
+pub(super) fn integer_argument_adapts(
+    checker: &Checker<'_>,
+    argument: ExprId,
+    expected: Ty,
+    actual: Ty,
+    implicit_coercion: bool,
+) -> bool {
+    call_arg_kind(checker.file, argument, actual).adapts_integer_literal_to(expected)
+        || checker.implicit_integer_coercion_applies(argument, expected, implicit_coercion)
 }
 
 /// Score one semantic call shape against syntax-aware partial arguments.
@@ -106,6 +133,7 @@ pub(super) fn score_with_declaration(
     });
     let sam_signatures = std::cell::RefCell::new(vec![None; args.len()]);
     let lambda_result_mismatch = std::cell::Cell::new(false);
+    let unreachable_result_seen = std::cell::Cell::new(false);
     let record_sam = |source: usize, expected: Ty| {
         let signature = checker.semantic_sam_signature(expected)?;
         *sam_signatures.borrow_mut().get_mut(source)? = Some(signature);
@@ -197,18 +225,16 @@ pub(super) fn score_with_declaration(
         let contextual_collection_literal =
             checker.file.collection_literal_calls.contains(&argument.0)
                 && checker.collection_literal_target_available(expected);
-        let contextual_name = checker
-            .postponed_context_sensitive_name(scope, argument)
-            .is_some_and(|name| checker.context_sensitive_name_matches(name, expected));
+        let contextual_name = checker.context_sensitive_argument_matches(scope, argument, expected);
         crate::trace_compiler!(
-                "expected_call",
-                "score argument={argument:?} parameter={parameter} expected={expected:?} actual={semantic_actual:?} exact={}",
-                call_sig
-                    .exact_params
-                    .get(parameter)
-                    .copied()
-                    .unwrap_or(false),
-            );
+            "expected_call",
+            "score argument={argument:?} parameter={parameter} expected={expected:?} actual={semantic_actual:?} exact={}",
+            call_sig
+                .exact_params
+                .get(parameter)
+                .copied()
+                .unwrap_or(false),
+        );
         if (checker.postponed_call_mentions(expected)
             || checker.postponed_call_mentions(semantic_actual))
             && !call_constraints::postponed_argument_constraint_is_satisfiable(
@@ -295,13 +321,7 @@ pub(super) fn score_with_declaration(
                 let fits = checker.receiver_is_assignable(actual.ret, expected.ret)
                     || expected.ret == Ty::Unit;
                 lambda_result_mismatch.set(lambda_result_mismatch.get() || !fits);
-                Ty::fun_with_shape(
-                    actual.params.clone(),
-                    expected.ret,
-                    actual.context_count,
-                    actual.has_receiver,
-                    actual.suspend,
-                )
+                actual.with_components(actual.params.clone(), expected.ret)
             }
             _ => semantic_actual,
         };
@@ -315,8 +335,26 @@ pub(super) fn score_with_declaration(
         // A result-only producer is an ordinary fit for a parameter its result can bind. For any
         // other parameter (`emptyList()` against a function type) it stays a candidate, so a lone
         // one still reports the argument mismatch, but it ranks below every candidate that binds.
-        checker
-            .argument_uses_context_only_result(scope, argument)
+        let context_only_result = checker.argument_uses_context_only_result(scope, argument);
+        // A producer whose result class no input can relate to the parameter's class does not
+        // fit it, however open its type arguments are: `eq(mk())` with `mk(): Box<U>` never
+        // reaches a parameter fixed to `Int?`. It stays a candidate, so a lone one still reports
+        // the argument mismatch, but it ranks below an overload its result reaches. A spread or
+        // named vararg array is measured by its elements, not by the array the producer returns.
+        let whole_vararg_array = checker.file.is_spread_arg(argument)
+            || (call_sig.vararg_index == Some(parameter)
+                && arg_names
+                    .and_then(|names| names.get(source))
+                    .is_some_and(Option::is_some));
+        let unreachable_result = context_only_result
+            && !contextual_call_result
+            && !whole_vararg_array
+            && !checker.context_only_result_reaches(argument, expected);
+        if unreachable_result {
+            unreachable_result_seen.set(true);
+            return Some(2);
+        }
+        context_only_result
             .then_some(usize::from(contextual_call_result))
             .or_else(|| {
                 let fit = checker.member_argument_score(expected, semantic_actual)?;
@@ -360,22 +398,18 @@ pub(super) fn score_with_declaration(
                     .flatten()
             })
             .or_else(|| {
-                call_arg_kind(checker.file, argument, semantic_actual)
-                    .adapts_integer_literal_to(expected)
-                    .then_some(1)
-            })
-            .or_else(|| {
-                checker
-                    .implicit_integer_coercion_applies(
-                        argument,
-                        expected,
-                        call_sig
-                            .implicit_integer_coercion
-                            .get(parameter)
-                            .copied()
-                            .unwrap_or(false),
-                    )
-                    .then_some(1)
+                integer_argument_adapts(
+                    checker,
+                    argument,
+                    expected,
+                    semantic_actual,
+                    call_sig
+                        .implicit_integer_coercion
+                        .get(parameter)
+                        .copied()
+                        .unwrap_or(false),
+                )
+                .then_some(1)
             })
     };
     // A not-yet-checked lambda slot (a plan's partial pass leaves it untyped): a function-type
@@ -512,6 +546,7 @@ pub(super) fn score_with_declaration(
             ),
             sam_signatures: sam_signatures.into_inner(),
             lambda_result_fits: !lambda_result_mismatch.get(),
+            unreachable_result: unreachable_result_seen.get(),
         });
     }
     if arg_names.is_none() && !trailing_lambda {
@@ -541,6 +576,7 @@ pub(super) fn score_with_declaration(
             ),
             sam_signatures: sam_signatures.into_inner(),
             lambda_result_fits: !lambda_result_mismatch.get(),
+            unreachable_result: unreachable_result_seen.get(),
         });
     }
     let slots =
@@ -578,6 +614,7 @@ pub(super) fn score_with_declaration(
         ),
         sam_signatures: sam_signatures.into_inner(),
         lambda_result_fits: !lambda_result_mismatch.get(),
+        unreachable_result: unreachable_result_seen.get(),
     })
 }
 

@@ -363,7 +363,7 @@ impl File {
                     }
                     exprs(self, trailing.iter().copied(), &label)?;
                 }
-                Expr::When { subject, arms } => {
+                Expr::When { subject, arms, .. } => {
                     exprs(self, subject.iter().copied(), &label)?;
                     for arm in arms {
                         exprs(

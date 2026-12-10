@@ -10,9 +10,18 @@ use std::cell::Cell;
 use crate::fx_hash::HashMap;
 
 use crate::ast::{BinOp, Expr, ExprId, File, TemplatePart, UnOp};
-use crate::kt_string::{KtString, KtStringBuf};
+use crate::kt_string::{self, KtString, KtStringBuf};
+use crate::libraries::builtin_declaration::{
+    builtin_property_operation, BuiltinMemberDeclaration, IntrinsicPropertyOperation,
+};
+use crate::libraries::builtin_member_realization::{
+    unsigned_bitwise_combination, UnsignedBitwiseCombination,
+};
+use crate::libraries::intrinsic_const_numeric::is_intrinsic_const;
 use crate::libraries::{CompilerIntrinsic, LibConst, LibraryConst, PrimitiveBinaryIntrinsic};
-use crate::types::{SemanticCallRole, Ty};
+use crate::types::{
+    ConstStringOperation, ConstUnaryNumeric, SemanticCallRole, SemanticCallableOwner, Ty,
+};
 
 use super::{ExprLowering, ResolvedCall, ResolvedEnumEntry, SyntheticOperatorCall};
 
@@ -104,6 +113,7 @@ pub(crate) struct CheckedConstantExpression<'a> {
     pub file: &'a File,
     pub expression_types: &'a [Ty],
     pub resolved_constants: &'a HashMap<ExprId, LibraryConst>,
+    pub resolved_constant_receivers: &'a HashMap<ExprId, ExprId>,
     pub resolved_calls: &'a HashMap<ExprId, ResolvedCall>,
     pub resolved_operator_calls: &'a HashMap<(ExprId, SyntheticOperatorCall), ResolvedCall>,
     pub resolved_enum_entries: &'a HashMap<ExprId, ResolvedEnumEntry>,
@@ -111,12 +121,95 @@ pub(crate) struct CheckedConstantExpression<'a> {
 }
 
 impl super::Checker<'_> {
+    pub(super) fn evaluate_property_constant(
+        &mut self,
+        initializer: ExprId,
+        ty: Ty,
+    ) -> Option<LibraryConst> {
+        match evaluate_checked(self.checked_constant_context(), initializer, ty) {
+            Ok(value) => value,
+            Err(failure) => {
+                self.report_constant_initializer_failure(initializer, ty, failure);
+                None
+            }
+        }
+    }
+
+    fn report_constant_initializer_failure(
+        &mut self,
+        initializer: ExprId,
+        ty: Ty,
+        failure: ConstantFailure,
+    ) {
+        use crate::diag::names;
+        use crate::kotlin_version::KotlinVersion;
+
+        let precise = self.file.language.reference.release() >= KotlinVersion::V2_5_0;
+        let property_flags = self
+            .expr_lowers
+            .get(&failure.expression)
+            .and_then(ordinary_property_declaration)
+            .and_then(|declaration| self.source_property_flags(declaration));
+        if !ty.can_be_used_for_const_val()
+            || (!precise && failure.kind == ConstantFailureKind::StringIndexOutOfBounds)
+            || (failure.kind == ConstantFailureKind::PropertyRead
+                && property_flags
+                    .is_some_and(|flags| flags.has(crate::fir::DeclarationFlags::CONST)))
+        {
+            return;
+        }
+        let at = if precise {
+            failure.expression
+        } else {
+            initializer
+        };
+        let (name, message) = match failure.kind {
+            ConstantFailureKind::PropertyRead if Self::is_literal_val_candidate(property_flags) => {
+                (
+                    names::NON_CONST_VAL_USED_IN_CONSTANT_EXPRESSION,
+                    "Only 'const val' can be used in constant expressions.",
+                )
+            }
+            ConstantFailureKind::ConditionalBranch if precise => (
+                names::CONST_VAL_WITH_CONTROL_FLOW_IN_INITIALIZER,
+                "Const 'val' initializer cannot contain controlflow.",
+            ),
+            _ => (
+                names::CONST_VAL_WITH_NON_CONST_INITIALIZER,
+                "Const 'val' initializer must be a constant value.",
+            ),
+        };
+        self.diags.error_named(self.span(at), name, message);
+    }
+
+    pub(super) fn source_property_flags(
+        &self,
+        declaration: Option<crate::fir::DeclarationId>,
+    ) -> Option<crate::fir::DeclarationFlags> {
+        self.finalized_declaration_facts?
+            .declaration_header(declaration?)
+            .map(|header| header.flags)
+    }
+
+    pub(super) fn is_literal_val_candidate(flags: Option<crate::fir::DeclarationFlags>) -> bool {
+        use crate::fir::DeclarationFlags as F;
+
+        flags.is_some_and(|flags| {
+            flags.has(F::LITERAL_INITIALIZER)
+                && !flags.has(F::CONST)
+                && !flags.has(F::MUTABLE)
+                && !flags.has(F::CUSTOM_GETTER)
+                && !flags.has(F::DELEGATED)
+        })
+    }
+
     /// The checked facts this checker has recorded so far, for evaluating a constant expression.
     pub(super) fn checked_constant_context(&self) -> CheckedConstantExpression<'_> {
         CheckedConstantExpression {
             file: self.file,
             expression_types: &self.expr_types,
             resolved_constants: &self.resolved_constants,
+            resolved_constant_receivers: &self.resolved_constant_receivers,
             resolved_calls: &self.resolved_calls,
             resolved_operator_calls: &self.resolved_operator_calls,
             resolved_enum_entries: &self.resolved_enum_entries,
@@ -135,11 +228,41 @@ pub(crate) fn checked_constant_expression(
     expression: ExprId,
     declared_ty: Ty,
 ) -> Option<LibraryConst> {
-    Evaluator {
+    evaluate_checked(context, expression, declared_ty)
+        .ok()
+        .flatten()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ConstantFailureKind {
+    StringIndexOutOfBounds,
+    ConditionalBranch,
+    PropertyRead,
+    NonConstant,
+}
+
+#[derive(Clone, Copy)]
+struct ConstantFailure {
+    expression: ExprId,
+    kind: ConstantFailureKind,
+}
+
+/// The error identifies an operation that constant evaluation explicitly rejects.
+fn evaluate_checked(
+    context: CheckedConstantExpression<'_>,
+    expression: ExprId,
+    declared_ty: Ty,
+) -> Result<Option<LibraryConst>, ConstantFailure> {
+    let evaluator = Evaluator {
         context,
         depth: Cell::new(0),
+        failure: Cell::new(None),
+    };
+    let value = evaluator.evaluate(expression, Some(declared_ty));
+    match evaluator.failure.get() {
+        Some(failure) => Err(failure),
+        None => Ok(value),
     }
-    .evaluate(expression, Some(declared_ty))
 }
 
 /// How many evaluation levels run between stack-headroom checks, on the schedule the checked-FIR
@@ -152,6 +275,7 @@ struct Evaluator<'a> {
     /// source nesting at `MAX_SEMANTIC_EXPR_DEPTH`, and the recursion grows the stack as it
     /// descends so that bound is survivable on any thread.
     depth: Cell<u32>,
+    failure: Cell<Option<ConstantFailure>>,
 }
 
 impl<'a> Evaluator<'a> {
@@ -161,7 +285,10 @@ impl<'a> Evaluator<'a> {
     }
 
     fn selected_role(&self, expression: ExprId) -> Option<SemanticCallRole> {
-        selected_member_role(self.context, expression)
+        match self.context.resolved_calls.get(&expression)? {
+            ResolvedCall::Member(member) => member.member.semantic_role,
+            _ => None,
+        }
     }
 
     fn selected_intrinsic(
@@ -199,13 +326,63 @@ impl<'a> Evaluator<'a> {
 
     fn evaluate_node(&self, expression: ExprId, requested: Option<Ty>) -> Option<LibraryConst> {
         let ty = self.expression_ty(expression, requested)?;
+        // A value-qualified read still evaluates its receiver at runtime even when the value
+        // read from the selected declaration can be folded.
+        if let Some(&receiver) = self.context.resolved_constant_receivers.get(&expression) {
+            return self.reject(receiver, ConstantFailureKind::NonConstant);
+        }
         if let Some(constant) = self.context.resolved_constants.get(&expression) {
             return retype_constant(constant.clone(), ty);
         }
         if let Some(literal) = source_literal_constant(self.context.file, expression, ty) {
             return Some(literal);
         }
+        if self
+            .context
+            .expr_lowers
+            .get(&expression)
+            .and_then(ordinary_property_declaration)
+            .is_some()
+        {
+            return self.reject(expression, ConstantFailureKind::PropertyRead);
+        }
         match self.context.file.expr(expression) {
+            Expr::If { .. } | Expr::When { .. } => {
+                self.reject(expression, ConstantFailureKind::ConditionalBranch)
+            }
+            Expr::Block {
+                trailing: Some(when),
+                ..
+            } if self.context.file.when_subject_variables.contains(&when.0) => {
+                self.reject(*when, ConstantFailureKind::ConditionalBranch)
+            }
+            Expr::Try { .. } => self.reject(expression, ConstantFailureKind::NonConstant),
+            Expr::Call { .. } if self.invokes_function_value(expression) => {
+                self.reject(expression, ConstantFailureKind::NonConstant)
+            }
+            Expr::Call { args, .. }
+                if let Some(ResolvedCall::TopLevel(call)) =
+                    self.context.resolved_calls.get(&expression) =>
+            {
+                if self.context.file.language.intrinsic_const_evaluation
+                    && is_character_factory(call)
+                {
+                    let [code] = args.as_slice() else { return None };
+                    let code = self.evaluate(*code, None)?;
+                    let value = constant_i32(&code).and_then(|code| u16::try_from(code).ok());
+                    if let Some(unit) = value {
+                        return Some(LibraryConst {
+                            ty,
+                            value: LibConst::Int(i32::from(unit)),
+                        });
+                    }
+                    return self.reject(expression, ConstantFailureKind::NonConstant);
+                }
+                if call.stable_declaration.is_some() || call.source_decl.is_some() {
+                    return self.reject(expression, ConstantFailureKind::NonConstant);
+                }
+                None
+            }
             Expr::Unary { op, operand } => {
                 let operand = self.evaluate(*operand, None)?;
                 evaluate_unary(*op, operand, ty)
@@ -231,35 +408,37 @@ impl<'a> Evaluator<'a> {
                     value: LibConst::Str(output.finish()),
                 })
             }
-            Expr::Member { receiver, .. } => match self.selected_role(expression)? {
-                SemanticCallRole::KotlinStringLength => {
-                    let text = self.evaluate(*receiver, None)?;
-                    let length = crate::fir::constant_string_length(
-                        &crate::fir::library_constant_value(&text),
-                    )?;
-                    Some(LibraryConst {
-                        ty,
-                        value: LibConst::Int(i32::try_from(length).ok()?),
-                    })
+            Expr::Member { receiver, .. } => {
+                match selected_intrinsic_property_operation(self.context, expression)? {
+                    IntrinsicPropertyOperation::StringLength => {
+                        let text = self.evaluate(*receiver, None)?;
+                        let length = crate::fir::constant_string_length(
+                            &crate::fir::library_constant_value(&text),
+                        )?;
+                        Some(LibraryConst {
+                            ty,
+                            value: LibConst::Int(i32::try_from(length).ok()?),
+                        })
+                    }
+                    IntrinsicPropertyOperation::EnumName => {
+                        let entry = intrinsic_const_enum_entry(self.context, *receiver)?;
+                        Some(LibraryConst {
+                            ty,
+                            value: LibConst::Str(KtString::from(entry.name.as_str())),
+                        })
+                    }
+                    IntrinsicPropertyOperation::CallableReferenceName
+                        if self.context.file.language.intrinsic_const_evaluation =>
+                    {
+                        let name = self.reference_name(*receiver)?;
+                        Some(LibraryConst {
+                            ty,
+                            value: LibConst::Str(KtString::from(name)),
+                        })
+                    }
+                    _ => None,
                 }
-                SemanticCallRole::KotlinEnumName => {
-                    let entry = intrinsic_const_enum_entry(self.context, *receiver)?;
-                    Some(LibraryConst {
-                        ty,
-                        value: LibConst::Str(KtString::from(entry.name.as_str())),
-                    })
-                }
-                SemanticCallRole::KotlinCallableReferenceName
-                    if self.context.file.language.intrinsic_const_evaluation =>
-                {
-                    let name = self.reference_name(*receiver)?;
-                    Some(LibraryConst {
-                        ty,
-                        value: LibConst::Str(KtString::from(name)),
-                    })
-                }
-                _ => None,
-            },
+            }
             Expr::Call { callee, args }
                 if args.is_empty()
                     && self.selected_role(expression)
@@ -276,7 +455,71 @@ impl<'a> Evaluator<'a> {
                     value: LibConst::Str(output.finish()),
                 })
             }
+            Expr::Call { callee, args }
+                if let Some(operation) = self.selected_string_operation(expression) =>
+            {
+                let Expr::Member { receiver, .. } = self.context.file.expr(*callee) else {
+                    return None;
+                };
+                let receiver = self.evaluate(*receiver, None)?;
+                let argument = match args.as_slice() {
+                    [] => None,
+                    [argument] => Some(self.evaluate(*argument, None)?),
+                    _ => return None,
+                };
+                evaluate_string_operation(operation, &receiver, argument.as_ref(), ty)
+            }
             Expr::Call { callee, args } if args.is_empty() => {
+                if let Some(operation) = selected_unary_numeric_operation(self.context, expression)
+                {
+                    let Expr::Member { receiver, .. } = self.context.file.expr(*callee) else {
+                        return None;
+                    };
+                    if !self.context.file.language.intrinsic_const_evaluation {
+                        return self.reject(expression, ConstantFailureKind::NonConstant);
+                    }
+                    let Some(operand) = self.evaluate(*receiver, None) else {
+                        return if self.failure.get().is_none() {
+                            let at = if operation == ConstUnaryNumeric::Conversion {
+                                *receiver
+                            } else {
+                                expression
+                            };
+                            self.reject(at, ConstantFailureKind::NonConstant)
+                        } else {
+                            None
+                        };
+                    };
+                    let value = crate::fir::library_constant_value(&operand);
+                    let value = match operation {
+                        ConstUnaryNumeric::Increment => {
+                            crate::fir::numeric_step(&value, operand.ty, 1)
+                        }
+                        ConstUnaryNumeric::Decrement => {
+                            crate::fir::numeric_step(&value, operand.ty, -1)
+                        }
+                        ConstUnaryNumeric::Conversion => {
+                            crate::fir::convert_intrinsic_numeric(&value, operand.ty, ty)
+                        }
+                    }?;
+                    let value = match value {
+                        crate::fir::FirConstant::Char(value) => LibConst::Int(i32::from(value)),
+                        crate::fir::FirConstant::Int(value)
+                        | crate::fir::FirConstant::UInt(value) => LibConst::Int(value as i32),
+                        crate::fir::FirConstant::Long(value)
+                        | crate::fir::FirConstant::ULong(value) => LibConst::Long(value),
+                        crate::fir::FirConstant::Float(value) => LibConst::Float(value),
+                        crate::fir::FirConstant::Double(value) => LibConst::Double(value),
+                        _ => return None,
+                    };
+                    return retype_constant(
+                        LibraryConst {
+                            ty: operand.ty,
+                            value,
+                        },
+                        ty,
+                    );
+                }
                 let intrinsic = self
                     .context
                     .resolved_calls
@@ -294,19 +537,93 @@ impl<'a> Evaluator<'a> {
                     _ => None,
                 }
             }
-            Expr::Call { callee, args } if args.len() == 1 => {
-                let intrinsic = self
+            Expr::Index { array, indices }
+                if self
                     .context
                     .resolved_calls
                     .get(&expression)
-                    .and_then(ResolvedCall::compiler_intrinsic)?;
+                    .is_some_and(is_string_get) =>
+            {
+                let [index] = indices.as_slice() else {
+                    return None;
+                };
+                let receiver = self.evaluate(*array, None)?;
+                let index = self.evaluate(*index, None)?;
+                self.string_index(expression, receiver, index, ty)
+            }
+            Expr::Call { callee, args } if args.len() == 1 => {
+                let selected = self.context.resolved_calls.get(&expression)?;
                 let Expr::Member { receiver, .. } = self.context.file.expr(*callee) else {
                     return None;
                 };
+                if ty.is_unsigned() {
+                    let operation = selected_unsigned_bitwise_combination(selected)?;
+                    let receiver = self.evaluate(*receiver, None)?;
+                    let argument = self.evaluate(args[0], None)?;
+                    return evaluate_unsigned_bitwise_combination(
+                        operation, receiver, argument, ty,
+                    );
+                }
+                let intrinsic = if is_string_get(selected) {
+                    None
+                } else {
+                    Some(selected.compiler_intrinsic()?)
+                };
                 let receiver = self.evaluate(*receiver, None)?;
                 let argument = self.evaluate(args[0], None)?;
-                evaluate_primitive_intrinsic(intrinsic, receiver, argument, ty)
+                match intrinsic {
+                    Some(intrinsic) => {
+                        evaluate_primitive_intrinsic(intrinsic, receiver, argument, ty)
+                    }
+                    None => self.string_index(expression, receiver, argument, ty),
+                }
             }
+            _ => None,
+        }
+    }
+
+    fn string_index(
+        &self,
+        expression: ExprId,
+        receiver: LibraryConst,
+        index: LibraryConst,
+        ty: Ty,
+    ) -> Option<LibraryConst> {
+        let LibConst::Str(text) = receiver.value else {
+            return None;
+        };
+        match text.unit_at(i64::from(constant_i32(&index)?)) {
+            Some(unit) => Some(LibraryConst {
+                ty,
+                value: LibConst::Int(i32::from(unit)),
+            }),
+            None => self.reject(expression, ConstantFailureKind::StringIndexOutOfBounds),
+        }
+    }
+
+    fn reject(&self, expression: ExprId, kind: ConstantFailureKind) -> Option<LibraryConst> {
+        self.failure.set(Some(ConstantFailure { expression, kind }));
+        None
+    }
+
+    fn invokes_function_value(&self, expression: ExprId) -> bool {
+        matches!(
+            self.context.expr_lowers.get(&expression),
+            Some(ExprLowering::Invoke { .. } | ExprLowering::ReceiverFnInvoke { .. })
+        )
+    }
+
+    /// The string operation kotlinc's evaluator knows by name that the call at `expression`
+    /// selected. Only `+IntrinsicConstEvaluation` makes one a constant.
+    fn selected_string_operation(&self, expression: ExprId) -> Option<ConstStringOperation> {
+        if !self.context.file.language.intrinsic_const_evaluation {
+            return None;
+        }
+        match self.context.resolved_calls.get(&expression)? {
+            ResolvedCall::Extension(call) => match call.callable.semantic_role {
+                Some(SemanticCallRole::IntrinsicConstString(operation)) => Some(operation),
+                _ => None,
+            },
             _ => None,
         }
     }
@@ -393,21 +710,108 @@ impl<'a> Evaluator<'a> {
     }
 }
 
-/// The language role of the member declaration selected at `expression`: a property read's
-/// selected accessor, as checked FIR takes it, else the selected member call's declaration.
-pub(super) fn selected_member_role(
+/// The source declaration, if available, behind a selected ordinary property access.
+/// Intrinsic properties are evaluated by their selected accessor instead.
+pub(super) fn ordinary_property_declaration(
+    lowering: &ExprLowering,
+) -> Option<Option<crate::fir::DeclarationId>> {
+    match lowering {
+        ExprLowering::TopLevelPropertyGet(access)
+        | ExprLowering::ExtensionPropertyGet { access } => {
+            let property = &access.property;
+            (!property.is_const
+                && !property.metadata_constant_read
+                && !is_intrinsic_const(&property.getter.annotations))
+            .then_some(property.stable_declaration)
+        }
+        ExprLowering::MemberPropertyRead {
+            accessor: Some(accessor),
+            ..
+        } if is_intrinsic_const(&accessor.annotations) => None,
+        ExprLowering::MemberPropertyRead {
+            metadata_constant_read: true,
+            ..
+        }
+        | ExprLowering::AssociatedPropertyRead {
+            metadata_constant_read: true,
+            ..
+        } => None,
+        ExprLowering::MemberPropertyRead {
+            stable_declaration, ..
+        }
+        | ExprLowering::AssociatedPropertyRead {
+            stable_declaration, ..
+        }
+        | ExprLowering::MemberExtensionPropertyRead {
+            stable_declaration, ..
+        } => Some(*stable_declaration),
+        ExprLowering::ClassifierPropertyRead { .. } => Some(None),
+        _ => None,
+    }
+}
+
+fn is_character_factory(call: &super::ResolvedTopLevelCall) -> bool {
+    let callable = &call.callable;
+    callable.declaration_owner
+        == Some(SemanticCallableOwner::Package(
+            crate::types::wk::kotlin_package(),
+        ))
+        && callable.name == "Char"
+        && callable.params == [Ty::Int]
+        && callable.ret == Ty::Char
+        && callable.context_count == 0
+        && callable.source_receiver.is_none()
+        && callable.vararg_index.is_none()
+        && !callable.suspend
+        && callable
+            .generic_sig
+            .as_ref()
+            .is_none_or(|sig| sig.formals.is_empty())
+}
+
+/// The selected getter must be annotated and match the builtin's exact declaration signature.
+pub(super) fn selected_intrinsic_property_operation(
     context: CheckedConstantExpression<'_>,
     expression: ExprId,
-) -> Option<SemanticCallRole> {
-    if let Some(ExprLowering::MemberPropertyRead {
+) -> Option<IntrinsicPropertyOperation> {
+    let ExprLowering::MemberPropertyRead {
         accessor: Some(accessor),
+        name,
         ..
-    }) = context.expr_lowers.get(&expression)
-    {
-        return accessor.semantic_role;
-    }
+    } = context.expr_lowers.get(&expression)?
+    else {
+        return None;
+    };
+    is_intrinsic_const(&accessor.annotations).then_some(())?;
+    let SemanticCallableOwner::Classifier(owner) = accessor.declaration_owner? else {
+        return None;
+    };
+    builtin_property_operation(&BuiltinMemberDeclaration {
+        owner,
+        name,
+        params: accessor
+            .declared_params
+            .as_deref()
+            .unwrap_or(&accessor.params),
+        ret: accessor.declared_ret.unwrap_or(accessor.ret),
+        is_property: true,
+        is_operator: false,
+        is_infix: false,
+        annotations: &accessor.annotations,
+    })
+}
+
+pub(super) fn selected_unary_numeric_operation(
+    context: CheckedConstantExpression<'_>,
+    expression: ExprId,
+) -> Option<ConstUnaryNumeric> {
     match context.resolved_calls.get(&expression)? {
-        ResolvedCall::Member(member) => member.member.semantic_role,
+        ResolvedCall::Member(call) => {
+            crate::libraries::intrinsic_const_numeric::selected_member_unary(&call.member)
+        }
+        ResolvedCall::Extension(call) => {
+            crate::libraries::intrinsic_const_numeric::selected_callable_unary(&call.callable)
+        }
         _ => None,
     }
 }
@@ -426,6 +830,51 @@ pub(super) fn intrinsic_const_enum_entry<'a>(
         .flatten()
 }
 
+/// Match the selected declaration; an extension named `get` is a different callable.
+fn is_string_get(selected: &ResolvedCall) -> bool {
+    matches!(selected, ResolvedCall::Member(call)
+        if call.member.declaration_owner
+            == Some(crate::types::SemanticCallableOwner::Classifier(crate::types::wk::string()))
+            && call.member.name == "get"
+            && call.member.params.as_slice() == [Ty::Int]
+            && call.member.ret == Ty::Char)
+}
+
+/// The value of a `String` extension kotlinc's evaluator folds, over a constant receiver and the
+/// constant argument of `trimMargin`, whose omitted prefix is the declaration's default.
+fn evaluate_string_operation(
+    operation: ConstStringOperation,
+    receiver: &LibraryConst,
+    argument: Option<&LibraryConst>,
+    ty: Ty,
+) -> Option<LibraryConst> {
+    let LibConst::Str(text) = &receiver.value else {
+        return None;
+    };
+    let value = match (operation, argument) {
+        (ConstStringOperation::Uppercase, None) => kt_string::to_uppercase(text),
+        (ConstStringOperation::Lowercase, None) => kt_string::to_lowercase(text),
+        (ConstStringOperation::Trim, None) => kt_string::trim(text),
+        (ConstStringOperation::TrimStart, None) => kt_string::trim_start(text),
+        (ConstStringOperation::TrimEnd, None) => kt_string::trim_end(text),
+        (ConstStringOperation::TrimIndent, None) => kt_string::trim_indent(text),
+        (ConstStringOperation::TrimMargin, None) => {
+            kt_string::trim_margin(text, &KtString::from(kt_string::DEFAULT_MARGIN_PREFIX))?
+        }
+        (ConstStringOperation::TrimMargin, Some(prefix)) => {
+            let LibConst::Str(prefix) = &prefix.value else {
+                return None;
+            };
+            kt_string::trim_margin(text, prefix)?
+        }
+        _ => return None,
+    };
+    Some(LibraryConst {
+        ty,
+        value: LibConst::Str(value),
+    })
+}
+
 /// `constant` with a NaN replaced by its type's canonical NaN (`Float.NaN`, `Double.NaN`).
 fn canonical_nan(constant: LibraryConst) -> LibraryConst {
     let value = match constant.value {
@@ -434,6 +883,58 @@ fn canonical_nan(constant: LibraryConst) -> LibraryConst {
         value => value,
     };
     LibraryConst { value, ..constant }
+}
+
+fn selected_unsigned_bitwise_combination(
+    selected: &ResolvedCall,
+) -> Option<UnsignedBitwiseCombination> {
+    let ResolvedCall::Member(call) = selected else {
+        return None;
+    };
+    let member = &call.member;
+    let SemanticCallableOwner::Classifier(owner) = member.declaration_owner? else {
+        return None;
+    };
+    if !is_intrinsic_const(&member.annotations) {
+        return None;
+    }
+    unsigned_bitwise_combination(&BuiltinMemberDeclaration {
+        owner,
+        name: &member.name,
+        params: &member.params,
+        ret: member.ret,
+        is_property: false,
+        is_operator: member.is_operator(),
+        is_infix: member.is_infix(),
+        annotations: &member.annotations,
+    })
+}
+
+fn evaluate_unsigned_bitwise_combination(
+    operation: UnsignedBitwiseCombination,
+    receiver: LibraryConst,
+    argument: LibraryConst,
+    ty: Ty,
+) -> Option<LibraryConst> {
+    let (left, right) = match ty.non_null() {
+        Ty::UInt => (
+            i64::from(constant_i32(&receiver)?),
+            i64::from(constant_i32(&argument)?),
+        ),
+        Ty::ULong => (constant_i64(&receiver)?, constant_i64(&argument)?),
+        _ => return None,
+    };
+    let bits = match operation {
+        UnsignedBitwiseCombination::And => left & right,
+        UnsignedBitwiseCombination::Or => left | right,
+        UnsignedBitwiseCombination::Xor => left ^ right,
+    };
+    let value = match ty.non_null() {
+        Ty::UInt => LibConst::Int(bits as i32),
+        Ty::ULong => LibConst::Long(bits),
+        _ => return None,
+    };
+    Some(LibraryConst { ty, value })
 }
 
 fn evaluate_primitive_intrinsic(

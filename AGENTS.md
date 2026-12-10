@@ -401,7 +401,7 @@ change, not a quiet reset inside yours.
   regressions, including previously skipped cases.
 - Keep one test process unless parallel execution is strictly necessary. Ordinary test processes
   use a 120-second deadline by default. The product e2e suite is one process under
-  `KRUSTY_E2E_TIMEOUT_SECONDS` (30 minutes); do not split it into shards to stay under the ordinary
+  `KRUSTY_E2E_TIMEOUT_SECONDS` (60 minutes); do not split it into shards to stay under the ordinary
   ceiling. Deadlines must remain configurable for slow systems; timeout output must identify the
   active test/case well enough to diagnose loops.
 

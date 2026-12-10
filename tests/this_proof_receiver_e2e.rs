@@ -2,7 +2,7 @@
 //! receiver beside `B`, and a nullable declaration stays nullable.
 
 use super::common;
-use super::diagnostics_parity_support::{errors, ObservedError};
+use super::diagnostics_parity_support::{errors, expected_unsafe_call, ObservedError};
 
 #[test]
 fn nullable_declared_receiver_stays_nullable_after_a_nullable_proof() {
@@ -18,9 +18,7 @@ fn nullable_declared_receiver_stays_nullable_after_a_nullable_proof() {
         file: "NullableProof.kt".to_string(),
         line: 4,
         column: 28,
-        message: "only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable \
-                      receiver of type 'B? & A?'."
-            .to_string(),
+        message: expected_unsafe_call("B? & A?"),
     }];
     assert_eq!(errors(&result.reference_stderr), expected);
     assert_eq!(errors(&result.krusty_stderr), expected);

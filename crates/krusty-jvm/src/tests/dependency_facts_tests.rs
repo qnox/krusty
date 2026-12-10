@@ -3,7 +3,7 @@
 
 use krusty::compilation_target::CompilationTarget;
 use std::cell::RefCell;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use krusty::backend::{
     referenced_dependencies, Artifact, Backend, BackendCallableFact, BackendPropertyFact,
@@ -236,7 +236,7 @@ fn property_carriers(ir: &krusty::ir::IrFile) -> Vec<(&'static str, ExternalProp
 
 /// Records the frozen facts of every file after checking them against the provider's own records.
 struct FactRecorder {
-    classpath: Rc<Classpath>,
+    classpath: Arc<Classpath>,
     callables: RefCell<Recorded>,
     carriers: RefCell<Vec<(&'static str, ExternalCallableId)>>,
     properties: RefCell<Vec<(ExternalPropertyId, BackendPropertyFact)>>,
@@ -370,7 +370,7 @@ fn platform_paths() -> Vec<std::path::PathBuf> {
 fn analyze(
     source: &str,
     stem: &str,
-    classpath: &Rc<Classpath>,
+    classpath: &Arc<Classpath>,
     diagnostics: &mut DiagSink,
 ) -> krusty::frontend::SourceSetAnalysis {
     let inputs = [SourceInput::kotlin(source).with_file_stem(stem)];
@@ -389,7 +389,7 @@ fn analyze(
 
 fn analyze_many(
     sources: &[(&str, &str)],
-    classpath: &Rc<Classpath>,
+    classpath: &Arc<Classpath>,
     diagnostics: &mut DiagSink,
 ) -> (krusty::frontend::SourceSetAnalysis, Vec<String>) {
     let inputs = sources
@@ -415,7 +415,7 @@ fn analyze_many(
 
 /// Compile the repository-owned library with krusty and return the directory holding its classes.
 fn compile_library() -> std::path::PathBuf {
-    let classpath = Rc::new(Classpath::new(platform_paths()));
+    let classpath = Arc::new(Classpath::new(platform_paths()));
     let mut diagnostics = DiagSink::new();
     let (analysis, stems) = analyze_many(
         &[(LIBRARY, "Lib"), (OTHER_LIBRARY, "Other")],
@@ -463,7 +463,7 @@ fn frozen_facts(program: &str) -> Frozen {
     let library = compile_library();
     let mut paths = platform_paths();
     paths.push(library.clone());
-    let classpath = Rc::new(Classpath::new(paths));
+    let classpath = Arc::new(Classpath::new(paths));
     let mut diagnostics = DiagSink::new();
     let analysis = analyze(program, "Program", &classpath, &mut diagnostics);
     let recorder = FactRecorder {
@@ -713,7 +713,7 @@ fn an_identity_its_provider_cannot_answer_is_an_internal_error() {
             substitutions: Vec::new(),
             defaults: Vec::new(),
             extension_receiver_parameter: None,
-            relational_operator: false,
+            operator: None,
         }),
         dispatch_receiver: None,
         args: Vec::new(),
@@ -745,7 +745,7 @@ fn selected_singletons_are_frozen_per_call_edge_not_on_the_provider_base_record(
             substitutions: Vec::new(),
             defaults: Vec::new(),
             extension_receiver_parameter: None,
-            relational_operator: false,
+            operator: None,
         }),
         dispatch_receiver: Some(receiver),
         args: Vec::new(),
@@ -763,7 +763,7 @@ fn selected_singletons_are_frozen_per_call_edge_not_on_the_provider_base_record(
             substitutions: Vec::new(),
             defaults: Vec::new(),
             extension_receiver_parameter: None,
-            relational_operator: false,
+            operator: None,
         }),
         dispatch_receiver: Some(inherited_receiver),
         args: Vec::new(),
@@ -798,7 +798,9 @@ fn selected_singletons_are_frozen_per_call_edge_not_on_the_provider_base_record(
             klib_body_vararg_index: None,
             klib_body_parameter_defaults: None,
             declares_parameter_defaults: false,
+            default_parameters: Default::default(),
             composable_parameters: Default::default(),
+            target_scheme: None,
         },
     };
 
@@ -863,6 +865,7 @@ fn a_klib_declaration_signature_is_frozen_with_its_callable() {
         annotation_applications: Vec::new(),
         return_value_status: Default::default(),
         contract: None,
+        equality_bound: None,
     };
     let provider = krusty::klib_libraries::KlibLibraries::from_packages(vec![(
         vec!["kotlin".to_string(), "io".to_string()],
@@ -889,7 +892,7 @@ fn a_klib_declaration_signature_is_frozen_with_its_callable() {
             substitutions: Vec::new(),
             defaults: Vec::new(),
             extension_receiver_parameter: None,
-            relational_operator: false,
+            operator: None,
         }),
         dispatch_receiver: None,
         args: Vec::new(),
@@ -981,7 +984,9 @@ fn a_plugin_added_dependency_super_call_is_frozen_once() {
         klib_body_vararg_index: None,
         klib_body_parameter_defaults: None,
         declares_parameter_defaults: false,
+        default_parameters: Default::default(),
         composable_parameters: Default::default(),
+        target_scheme: None,
     };
     let queries = std::cell::Cell::new(0);
     facts

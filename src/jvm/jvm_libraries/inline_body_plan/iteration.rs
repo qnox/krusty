@@ -1319,9 +1319,9 @@ mod tests {
             .expect("collection-transform provider test requires the repository Kotlin stdlib");
         let jdk = crate::toolchain::jdk_modules()
             .expect("collection-transform provider test requires the repository JDK modules");
-        let libraries = JvmLibraries::new(std::rc::Rc::new(crate::jvm::classpath::Classpath::new(
-            vec![stdlib, jdk],
-        )))
+        let libraries = JvmLibraries::new(std::sync::Arc::new(
+            crate::jvm::classpath::Classpath::new(vec![stdlib, jdk]),
+        ))
         .expect("JVM provider initialization");
         for (
             name,
@@ -1517,16 +1517,14 @@ mod tests {
         let Some(stdlib) = crate::toolchain::stdlib_jar() else {
             return;
         };
-        let libraries = JvmLibraries::new(std::rc::Rc::new(crate::jvm::classpath::Classpath::new(
-            vec![stdlib],
-        )))
-        .expect("JVM provider initialization");
-        let for_each = callable(
-            &libraries,
-            "kotlin/collections",
-            "forEach",
-            "(Ljava/lang/Iterable;Lkotlin/jvm/functions/Function1;)V",
-        );
+        let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(vec![stdlib]));
+        let libraries = JvmLibraries::new(classpath.clone()).expect("JVM provider initialization");
+        let descriptor = "(Ljava/lang/Iterable;Lkotlin/jvm/functions/Function1;)V";
+        let part = "kotlin/collections/CollectionsKt___CollectionsKt";
+        let for_each = callable(&libraries, "kotlin/collections", "forEach", descriptor);
+        let body = classpath
+            .method_code(part, "forEach", descriptor)
+            .expect("Iterable.forEach has a declaration body");
         let Some(InlineBodyPlan::Iteration { frame, .. }) = for_each.inline_body_plan.as_deref()
         else {
             panic!("Iterable.forEach must publish an iteration plan")
@@ -1538,12 +1536,9 @@ mod tests {
             .as_ref()
             .expect("forEach maps its own body lines");
         assert_eq!(source.file.as_ref(), "_Collections.kt");
-        assert_eq!(
-            source.path.as_ref(),
-            "kotlin/collections/CollectionsKt___CollectionsKt"
-        );
-        assert_eq!(source.invoke_line, 2199);
-        assert_eq!(source.close_line, 2200);
+        assert_eq!(source.path.as_ref(), part);
+        assert_eq!(source.invoke_line, body.lines.first().expect("loop line").1);
+        assert_eq!(source.close_line, body.lines.last().expect("return line").1);
         assert_eq!(source.element.as_deref(), Some("element"));
     }
 
@@ -1559,9 +1554,9 @@ mod tests {
         let Some(stdlib) = crate::toolchain::stdlib_jar() else {
             return;
         };
-        let libraries = JvmLibraries::new(std::rc::Rc::new(crate::jvm::classpath::Classpath::new(
-            vec![stdlib],
-        )))
+        let libraries = JvmLibraries::new(std::sync::Arc::new(
+            crate::jvm::classpath::Classpath::new(vec![stdlib]),
+        ))
         .expect("JVM provider initialization");
         assert_plan(
             &libraries,
@@ -1668,9 +1663,9 @@ mod tests {
         ) else {
             return;
         };
-        let libraries = JvmLibraries::new(std::rc::Rc::new(crate::jvm::classpath::Classpath::new(
-            vec![stdlib, jdk],
-        )))
+        let libraries = JvmLibraries::new(std::sync::Arc::new(
+            crate::jvm::classpath::Classpath::new(vec![stdlib, jdk]),
+        ))
         .expect("JVM provider initialization");
         assert_plan(
             &libraries,
@@ -1715,9 +1710,9 @@ mod tests {
         let Some(stdlib) = crate::toolchain::stdlib_jar() else {
             return;
         };
-        let libraries = JvmLibraries::new(std::rc::Rc::new(crate::jvm::classpath::Classpath::new(
-            vec![stdlib],
-        )))
+        let libraries = JvmLibraries::new(std::sync::Arc::new(
+            crate::jvm::classpath::Classpath::new(vec![stdlib]),
+        ))
         .expect("JVM provider initialization");
         let mut declaration = callable(
             &libraries,
@@ -1767,9 +1762,9 @@ mod tests {
         let Some(stdlib) = crate::toolchain::stdlib_jar() else {
             return;
         };
-        let libraries = JvmLibraries::new(std::rc::Rc::new(crate::jvm::classpath::Classpath::new(
-            vec![stdlib],
-        )))
+        let libraries = JvmLibraries::new(std::sync::Arc::new(
+            crate::jvm::classpath::Classpath::new(vec![stdlib]),
+        ))
         .expect("JVM provider initialization");
         let plain = callable(
             &libraries,

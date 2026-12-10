@@ -23,6 +23,28 @@ pub(crate) fn infer_generic_call_constraints_from_symbols(
     )
 }
 
+/// Whether an integer literal argument adds no constraint of its own because every formal it
+/// touches is already fixed by the other arguments to a type the literal adapts to (`13` against
+/// `S = Byte` fixed by a `Column<Byte>`). Kotlin integer literals are adaptable lower bounds, not
+/// fixed `Int`s, so a literal that fits what the rest of the call fixed must not widen it.
+pub(crate) fn integer_literal_adapts_to_existing_bindings(
+    source: &dyn SymbolSource,
+    signature: &GenericSig,
+    literal: (usize, Ty, bool),
+    vararg_index: Option<usize>,
+    preliminary: &GSigBinds,
+    adapts_to: impl Fn(Ty) -> bool,
+) -> bool {
+    let constrained =
+        infer_generic_call_constraints_from_symbols(source, signature, [literal], vararg_index);
+    !constrained.bindings.is_empty()
+        && constrained.bindings.keys().all(|formal| {
+            preliminary
+                .get(formal)
+                .is_some_and(|&target| adapts_to(target))
+        })
+}
+
 /// Infer value-argument constraints together with the callable's semantic extension receiver.
 /// Receiver evidence participates in the same declaration-bound graph but has no source-argument
 /// ordinal, so it cannot be misreported as an argument mismatch.
@@ -155,9 +177,24 @@ fn infer_generic_call_constraints_with_receiver_and_argument_ordinals(
         if invariantly_fixed.contains(formal.as_str()) {
             continue;
         }
-        constraints
-            .nullable_flexible_roots
-            .insert(formal.to_string());
+        // A bare `null` has no type of its own. It still contributes `Nothing?`, but it does not
+        // freeze the variable: `completedFuture(null)` expected as `Future<String>` fixes `U` to
+        // `String`, and the platform parameter accepts the null. A nullable value (`String?`)
+        // does freeze it, so a non-null expectation cannot widen that value back.
+        let null_only = actual == Ty::Null
+            || matches!(actual.kind(), TyKind::Nullable(inner) if inner == Ty::Nothing);
+        if !null_only {
+            constraints
+                .nullable_flexible_roots
+                .insert(formal.to_string());
+        }
+        // The root was `actual <: T!`. The variable extracted above keeps its declared bound,
+        // which for a Java parameter is the upper face (`Any?`), not another platform wrapper.
+        let actual = if source.precise_flexible_lower_constraint() {
+            precise_nullable_lower(actual)
+        } else {
+            actual
+        };
         collect_call_inference_constraints(
             source,
             variable,
@@ -493,6 +530,20 @@ impl CallInferenceConstraints {
         {
             return false;
         }
+        // A capture is evidence only as a whole argument; one nested in a type is read through
+        // the projection it was made from, so the value that contributes it and the projection
+        // it was written as are one lower bound.
+        let actual = if matches!(position, ConstraintPosition::Lower)
+            && actual.mentions_capture()
+            && !actual.non_null().is_captured()
+        {
+            let oracle = crate::symbol_resolver::SourceOracle(source);
+            actual.approximate_published_captures(&|classifier, index| {
+                crate::assignable::TypeOracle::type_param_variance(&oracle, classifier, index)
+            })
+        } else {
+            actual
+        };
         match position {
             ConstraintPosition::Lower => {
                 let inputs = self.lower_inputs.entry(name.to_string()).or_default();
@@ -506,10 +557,14 @@ impl CallInferenceConstraints {
                 // applicable, while the VALUE read out of it is approximated where it is recorded.
                 // A second, concrete constraint merges as before, which strips the projection and
                 // widens — an invariant occurrence then rejects the write, exactly as kotlinc does.
-                let merged = merge_inferred_lower_bounds_from_symbols(
-                    source,
-                    &inputs.iter().map(|(actual, _)| *actual).collect::<Vec<_>>(),
-                );
+                // One type contributed twice (by two origins) is one lower bound, not a join.
+                let mut distinct = Vec::with_capacity(inputs.len());
+                for (actual, _) in inputs.iter() {
+                    if !distinct.contains(actual) {
+                        distinct.push(*actual);
+                    }
+                }
+                let merged = merge_inferred_lower_bounds_from_symbols(source, &distinct);
                 self.lower
                     .insert(crate::types::TyParamName::new(name), merged);
             }
@@ -945,7 +1000,27 @@ fn type_depth(ty: Ty) -> usize {
 /// keeps its own nullability (`Foo? <: T!` is `Foo? <: T`), and a projection is not a type.
 /// An already flexible actual stays as it is. A type variable stays rigid: its flexibility is
 /// recorded on its bound, not by a platform wrapper, and wrapping it reads as `X & Any!`.
-fn flexible_lower_bound(bound: Ty, actual: Ty, position: ConstraintPosition) -> Ty {
+/// `+PreciseSimplificationToFlexibleLowerConstraint` reads `Foo? <: T!` as `(Foo .. Foo?)`.
+fn precise_nullable_lower(actual: Ty) -> Ty {
+    if actual == Ty::Null
+        || matches!(
+            actual.kind(),
+            TyKind::TyParam(..) | TyKind::Var(..) | TyKind::DefinitelyNotNull(_)
+        )
+        || actual.projection_inner().is_some()
+        || !actual.admits_null()
+    {
+        return actual;
+    }
+    let face = actual.non_null();
+    if face == Ty::Error {
+        actual
+    } else {
+        Ty::platform_nullable(face)
+    }
+}
+
+fn flexible_lower_bound(precise: bool, bound: Ty, actual: Ty, position: ConstraintPosition) -> Ty {
     let reaches_flexibly = matches!(position, ConstraintPosition::Lower)
         && bound.is_platform_nullable()
         && !actual.admits_null()
@@ -956,10 +1031,28 @@ fn flexible_lower_bound(bound: Ty, actual: Ty, position: ConstraintPosition) -> 
         )
         && actual.projection_inner().is_none();
     if reaches_flexibly {
-        Ty::platform_nullable(actual)
-    } else {
-        actual
+        return Ty::platform_nullable(actual);
     }
+    // `+PreciseSimplificationToFlexibleLowerConstraint`: `Foo? <: T!` contributes
+    // `(Foo .. Foo?)`, so a non-null expectation can still fix `T`. Without it the
+    // nullable actual fixes `T` to `Foo?`.
+    if precise
+        && matches!(position, ConstraintPosition::Lower)
+        && bound.is_platform_nullable()
+        && actual.admits_null()
+        && actual != Ty::Null
+        && !matches!(
+            actual.kind(),
+            TyKind::TyParam(..) | TyKind::Var(..) | TyKind::DefinitelyNotNull(_)
+        )
+        && actual.projection_inner().is_none()
+    {
+        let face = actual.non_null();
+        if face != Ty::Error {
+            return Ty::platform_nullable(face);
+        }
+    }
+    actual
 }
 
 fn collect_call_inference_constraints(
@@ -972,7 +1065,12 @@ fn collect_call_inference_constraints(
 ) {
     match shape.kind() {
         TyKind::TyParam(name, bound) | TyKind::Var(name, bound) => {
-            let actual = flexible_lower_bound(bound, actual, position);
+            let actual = flexible_lower_bound(
+                source.precise_flexible_lower_constraint(),
+                bound,
+                actual,
+                position,
+            );
             constraints.insert(source, name.as_str(), actual, position, origin);
         }
         TyKind::Nullable(inner) => {
@@ -1015,10 +1113,7 @@ fn collect_call_inference_constraints(
         TyKind::InProjection(inner) => collect_call_inference_constraints(
             source,
             inner,
-            match actual.kind() {
-                TyKind::OutProjection(_) | TyKind::StarProjection(_) => Ty::Nothing,
-                _ => actual.projection_inner().unwrap_or(actual),
-            },
+            actual.contributed_to_in_projection(),
             position.through(crate::types::TypeVariance::In),
             origin,
             constraints,
@@ -1026,7 +1121,7 @@ fn collect_call_inference_constraints(
         TyKind::OutProjection(inner) => collect_call_inference_constraints(
             source,
             inner,
-            actual.projection_inner().unwrap_or(actual),
+            actual.contributed_to_out_projection(),
             position,
             origin,
             constraints,
@@ -1205,31 +1300,54 @@ mod tests {
         let lower = ConstraintPosition::Lower;
 
         assert_eq!(
-            flexible_lower_bound(java_occurrence, Ty::String, lower),
+            flexible_lower_bound(false, java_occurrence, Ty::String, lower),
             Ty::platform_nullable(Ty::String)
         );
         assert_eq!(
-            flexible_lower_bound(java_occurrence, Ty::Int, lower),
+            flexible_lower_bound(false, java_occurrence, Ty::Int, lower),
             Ty::platform_nullable(Ty::Int)
         );
         assert_eq!(
-            flexible_lower_bound(java_occurrence, Ty::nullable(Ty::String), lower),
+            flexible_lower_bound(false, java_occurrence, Ty::nullable(Ty::String), lower),
             Ty::nullable(Ty::String),
             "`Foo? <: T!` is `Foo? <: T`"
         );
         assert_eq!(
-            flexible_lower_bound(java_occurrence, Ty::String, ConstraintPosition::Upper),
+            flexible_lower_bound(
+                false,
+                java_occurrence,
+                Ty::String,
+                ConstraintPosition::Upper
+            ),
             Ty::String
         );
         assert_eq!(
-            flexible_lower_bound(kotlin_occurrence, Ty::String, lower),
+            flexible_lower_bound(false, kotlin_occurrence, Ty::String, lower),
             Ty::String
         );
         let variable = Ty::ty_param("X", kotlin_occurrence);
         assert_eq!(
-            flexible_lower_bound(java_occurrence, variable, lower),
+            flexible_lower_bound(false, java_occurrence, variable, lower),
             variable,
             "a caller's type variable stays rigid"
+        );
+        assert_eq!(
+            flexible_lower_bound(true, java_occurrence, Ty::nullable(Ty::String), lower),
+            Ty::platform_nullable(Ty::String),
+            "`Foo? <: T!` is `(Foo .. Foo?) <: T` when the precise simplification is enabled"
+        );
+        assert_eq!(
+            flexible_lower_bound(true, java_occurrence, Ty::nullable(Ty::Nothing), lower),
+            Ty::platform_nullable(Ty::Nothing),
+            "a null literal's `Nothing? <: T!` becomes the flexible non-null face"
+        );
+        assert_eq!(
+            precise_nullable_lower(Ty::nullable(Ty::Nothing)),
+            Ty::platform_nullable(Ty::Nothing)
+        );
+        assert_eq!(
+            precise_nullable_lower(Ty::nullable(Ty::String)),
+            Ty::platform_nullable(Ty::String)
         );
     }
 }

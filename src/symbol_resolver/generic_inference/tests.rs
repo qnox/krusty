@@ -591,6 +591,70 @@ fn callable_reference_expectation_keeps_invariant_expected_result_equalities() {
 }
 
 #[test]
+fn a_platform_collection_result_uses_one_face_for_binding_and_constraints() {
+    struct CollectionFaces {
+        lower: Ty,
+        upper: Ty,
+    }
+
+    impl SymbolSource for CollectionFaces {
+        fn platform_flexible_upper_bound(&self, lower: Ty) -> Ty {
+            if lower == self.lower {
+                self.upper
+            } else {
+                lower
+            }
+        }
+    }
+
+    let any = Ty::nullable(Ty::obj("kotlin/Any"));
+    let key = crate::types::TyParamName::new("K");
+    let value = crate::types::TyParamName::new("V");
+    let signature = GenericSig {
+        formals: vec![key, value],
+        formal_bounds: vec![vec![], vec![]],
+        receiver: None,
+        params: Vec::new(),
+        ret: Ty::obj_args(
+            "test/ReadOnly",
+            &[Ty::ty_param("K", any), Ty::ty_param("V", any)],
+        ),
+        return_policy: crate::libraries::GenericReturnPolicy::Exact,
+    };
+    let concrete = Ty::obj("test/Concrete");
+    let arguments = [Ty::String, Ty::out_projection(concrete)];
+    let source = CollectionFaces {
+        lower: Ty::obj_args("test/Mutable", &arguments),
+        upper: Ty::obj_args("test/ReadOnly", &arguments),
+    };
+    for expected in [
+        Ty::platform_nullable(source.lower),
+        Ty::mutability_flexible(source.lower),
+    ] {
+        let bindings =
+            infer_generic_return_bindings_from_symbols(&source, &signature, expected, |_, _| true)
+                .expect("the read-only face constrains both result parameters");
+        assert_eq!(bindings.get("K"), Some(&Ty::String));
+        assert_eq!(bindings.get("V"), Some(&concrete));
+        assert_eq!(
+            expected_constrained_result_formals(&source, &signature, expected),
+            crate::fx_hash::HashSet::from_iter([key, value]),
+        );
+        assert_eq!(
+            unprojected_expected_result_formals(&source, &signature, expected, &bindings),
+            crate::fx_hash::HashSet::from_iter([key]),
+        );
+    }
+    assert!(infer_generic_return_bindings_from_symbols(
+        &source,
+        &signature,
+        source.lower,
+        |_, _| true
+    )
+    .is_none());
+}
+
+#[test]
 fn nested_flexible_result_occurrence_is_an_expected_equality() {
     let any = Ty::platform_nullable(Ty::obj("kotlin/Any"));
     let variable = Ty::ty_param("T", any);
@@ -1034,11 +1098,23 @@ fn nullable_and_exact_dnn_paths_merge_without_losing_the_caller_bound() {
 
     assert_ne!(provenance, compact);
     assert!(matches!(provenance.kind(), TyKind::DefinitelyNotNull(_)));
-    for (left, right) in [(provenance, compact), (compact, provenance)] {
+    let flexible_collection = Ty::mutability_flexible(Ty::obj_args(
+        "kotlin/collections/MutableMap",
+        &[Ty::String, Ty::String],
+    ));
+    for (left, right, expected) in [
+        (provenance, compact, provenance),
+        (compact, provenance, provenance),
+        (
+            flexible_collection,
+            flexible_collection,
+            flexible_collection,
+        ),
+    ] {
         assert_eq!(
             merge_inferred_ty_from_symbols(Some(&crate::libraries::EmptySymbolSource), left, right),
-            provenance,
-            "the semantic join must retain nullable-formal provenance in either order"
+            expected,
+            "the semantic join must retain type qualifiers for {left:?} and {right:?}"
         );
     }
     let inferred = infer_generic_call_constraints_from_symbols(
@@ -1128,6 +1204,30 @@ fn nullable_input_fixes_a_root_flexible_variable_before_expected_result_inferenc
     assert_eq!(inferred.bindings.get("T"), Some(&actual));
     assert_eq!(inferred.nullable_flexible_roots.len(), 1);
     assert!(inferred.nullable_flexible_roots.contains("T"));
+}
+
+#[test]
+fn a_null_literal_does_not_freeze_a_root_flexible_variable() {
+    let any = Ty::platform_nullable(Ty::obj("kotlin/Any"));
+    let variable = Ty::ty_param("T", any);
+    let signature = GenericSig {
+        formals: vec![crate::types::TyParamName::new("T")],
+        formal_bounds: vec![vec![any]],
+        receiver: None,
+        params: vec![Ty::platform_nullable(variable)],
+        ret: Ty::platform_nullable(Ty::obj_args("kotlin/collections/MutableList", &[variable])),
+        return_policy: crate::libraries::GenericReturnPolicy::Exact,
+    };
+
+    let inferred = infer_generic_call_constraints_from_symbols(
+        &crate::libraries::EmptySymbolSource,
+        &signature,
+        [(0, Ty::Null, false)],
+        None,
+    );
+
+    assert_eq!(inferred.bindings.get("T"), Some(&Ty::nullable(Ty::Nothing)));
+    assert!(inferred.nullable_flexible_roots.is_empty());
 }
 
 #[test]
@@ -1237,7 +1337,7 @@ impl crate::symbol_source::SymbolSource for ExpandingNest {
         &self,
         namespace: crate::symbol_source::SymbolNamespace,
         name: &str,
-    ) -> std::rc::Rc<crate::libraries::ResolvedSymbols> {
+    ) -> std::sync::Arc<crate::libraries::ResolvedSymbols> {
         let identity = namespace.existing_classifier(name);
         let classifier = identity
             .filter(|identity| identity.matches("test/Nest"))
@@ -1254,7 +1354,7 @@ impl crate::symbol_source::SymbolSource for ExpandingNest {
                 )];
                 std::sync::Arc::new(classifier)
             });
-        std::rc::Rc::new(crate::libraries::ResolvedSymbols {
+        std::sync::Arc::new(crate::libraries::ResolvedSymbols {
             classifier_name: classifier.as_ref().and(identity),
             classifier,
             ..crate::libraries::ResolvedSymbols::default()

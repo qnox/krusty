@@ -46,6 +46,27 @@ pub struct IrTypeCheck {
     /// `NullPointerException` ([`Quirk::NullCastToNonNullTypeIsClassCast`]): a non-null `as`, or
     /// a generic declaration's result read at a non-null substitution, which then rejects `null`.
     pub null_is_class_cast: bool,
+    /// Whether a non-null `as` to a type parameter accepts `null` unchecked, as kotlinc-wasm does
+    /// ([`Quirk::NullCastToNonNullTypeParameterIsUnchecked`]); else it throws
+    /// `NullPointerException`.
+    pub null_passes_to_type_parameter: bool,
+    /// Unboxing a value whose checked type is already the nullable primitive (`Int? as Int`).
+    /// A wider reference (`Any? as Int`) stays [`NullablePrimitiveUnbox::Other`]. While
+    /// [`Quirk::NullablePrimitiveUnboxTraps`] is reproduced the unbox reads through `null`;
+    /// otherwise it throws `NullPointerException`.
+    pub nullable_primitive_unbox: NullablePrimitiveUnbox,
+}
+
+/// What a cast that unboxes a nullable primitive does with `null`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum NullablePrimitiveUnbox {
+    /// This operation is not an unbox of a value already typed as that nullable primitive.
+    #[default]
+    Other,
+    /// Read through `null`, so the program traps.
+    Traps,
+    /// Throw `NullPointerException`, then read the value out of its box.
+    NullPointer,
 }
 
 impl IrFile {
@@ -57,28 +78,61 @@ impl IrFile {
         let null_cast = IrKlibChecks::reproducing(profile, Quirk::NullCastToNonNullTypeIsClassCast);
         let suspend_cast =
             IrKlibChecks::reproducing(profile, Quirk::SuspendFunctionCastChecksSuspendInterface);
+        let unchecked_parameter_cast =
+            IrKlibChecks::reproducing(profile, Quirk::NullCastToNonNullTypeParameterIsUnchecked);
+        let unbox_traps = IrKlibChecks::reproducing(profile, Quirk::NullablePrimitiveUnboxTraps);
         self.null_receiver_is_unchecked =
             IrKlibChecks::reproducing(profile, Quirk::NullReceiverIsNotChecked);
         for position in 0..self.exprs.len() {
             let id = position as ExprId;
             match &self.exprs[position] {
                 IrExpr::TypeOp {
-                    op, type_operand, ..
+                    op,
+                    arg,
+                    type_operand,
+                    ..
                 } => {
-                    let (op, type_operand) = (*op, *type_operand);
-                    let check = |suspend_checked: bool, null_is_class_cast: bool| IrTypeCheck {
-                        function_interface: self.cast_function_interface(
-                            id,
-                            op,
-                            type_operand,
-                            suspend_checked,
-                        ),
-                        null_is_class_cast: null_is_class_cast
-                            && self.rejects_null_as_class_cast(id, op, type_operand),
+                    let (op, arg, type_operand) = (*op, *arg, *type_operand);
+                    let to_type_parameter =
+                        op == IrTypeOp::CastNonNull && type_operand.non_null().is_ty_param();
+                    let unboxes = self.unboxes_nullable_primitive(arg, op, type_operand);
+                    let primitive_unbox = |traps| match (unboxes, traps) {
+                        (false, _) => NullablePrimitiveUnbox::Other,
+                        (true, true) => NullablePrimitiveUnbox::Traps,
+                        (true, false) => NullablePrimitiveUnbox::NullPointer,
                     };
+                    let check =
+                        |suspend_checked: bool,
+                         null_is_class_cast: bool,
+                         unchecked: bool,
+                         nullable_primitive_unbox: NullablePrimitiveUnbox| {
+                            IrTypeCheck {
+                                function_interface: self.cast_function_interface(
+                                    id,
+                                    op,
+                                    type_operand,
+                                    suspend_checked,
+                                ),
+                                null_is_class_cast: null_is_class_cast
+                                    && !to_type_parameter
+                                    && self.rejects_null_as_class_cast(id, op, type_operand),
+                                null_passes_to_type_parameter: unchecked && to_type_parameter,
+                                nullable_primitive_unbox,
+                            }
+                        };
                     let checks = IrKlibChecks {
-                        native: check(suspend_cast.native, null_cast.native),
-                        wasm: check(suspend_cast.wasm, null_cast.wasm),
+                        native: check(
+                            suspend_cast.native,
+                            null_cast.native,
+                            unchecked_parameter_cast.native,
+                            primitive_unbox(unbox_traps.native),
+                        ),
+                        wasm: check(
+                            suspend_cast.wasm,
+                            null_cast.wasm,
+                            unchecked_parameter_cast.wasm,
+                            primitive_unbox(unbox_traps.wasm),
+                        ),
                     };
                     if let IrExpr::TypeOp { klib, .. } = &mut self.exprs[position] {
                         *klib = checks;
@@ -181,6 +235,16 @@ impl IrFile {
         }
     }
 
+    /// Whether `as` unboxes a value whose type is already the nullable form of `target`
+    /// (`value as Int` for `value: Int?`). A wider reference (`Any? as Int`) is a checked cast.
+    fn unboxes_nullable_primitive(&self, arg: ExprId, op: IrTypeOp, target: Ty) -> bool {
+        op == IrTypeOp::CastNonNull
+            && target.boxed_ref().is_some()
+            && self
+                .checked_type(arg)
+                .is_some_and(|source| source.is_nullable() && source.non_null() == target)
+    }
+
     /// Whether the operation `id` rejects a `null` operand at all: a non-null `as`, or the
     /// coercion of a generic declaration's result to its non-null substitution, which kotlinc-wasm
     /// casts as well.
@@ -217,6 +281,7 @@ mod tests {
             context_count: 0,
             has_receiver: false,
             suspend,
+            annotations: Vec::new(),
         })))
     }
 
@@ -261,6 +326,51 @@ mod tests {
             Ty::nullable(Ty::String),
         );
         assert_eq!(nullable, IrKlibChecks::default());
+    }
+
+    #[test]
+    fn a_nullable_primitive_unbox_traps_only_while_wasm_reproduces_the_defect() {
+        let record = |profile| {
+            let mut ir = IrFile {
+                reference: profile,
+                ..IrFile::default()
+            };
+            let element = ir.add_expr(IrExpr::Const(IrConst::Null));
+            ir.set_logical_type(element, Ty::nullable(Ty::Int));
+            let unbox = ir.add_expr(IrExpr::type_op(IrTypeOp::CastNonNull, element, Ty::Int));
+            let wider = ir.add_expr(IrExpr::Const(IrConst::Null));
+            ir.set_logical_type(wider, Ty::nullable(Ty::obj("kotlin/Any")));
+            let cast = ir.add_expr(IrExpr::type_op(IrTypeOp::CastNonNull, wider, Ty::Int));
+            ir.record_klib_checks();
+            [unbox, cast].map(|id| match ir.expr(id) {
+                IrExpr::TypeOp { klib, .. } => (
+                    klib.native.nullable_primitive_unbox,
+                    klib.wasm.nullable_primitive_unbox,
+                ),
+                _ => panic!("a type operation stays a type operation"),
+            })
+        };
+        assert_eq!(
+            record(ReferenceProfile::default()),
+            [
+                (
+                    NullablePrimitiveUnbox::NullPointer,
+                    NullablePrimitiveUnbox::Traps
+                ),
+                (NullablePrimitiveUnbox::Other, NullablePrimitiveUnbox::Other),
+            ]
+        );
+        let fixed = ReferenceProfile::default().with_fixes(QuirkFixes::all(QuirkKind::Defect));
+        assert_eq!(
+            record(fixed),
+            [
+                (
+                    NullablePrimitiveUnbox::NullPointer,
+                    NullablePrimitiveUnbox::NullPointer
+                ),
+                (NullablePrimitiveUnbox::Other, NullablePrimitiveUnbox::Other),
+            ]
+        );
     }
 
     #[test]

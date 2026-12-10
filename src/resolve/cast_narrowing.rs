@@ -4,12 +4,13 @@
 //! there has run. `&&` and `||` do not: their right operands can be skipped. A cast to a type
 //! parameter also records the erasure the runtime checks.
 
-use crate::ast::{Expr, ExprId, StmtId};
+use crate::ast::{Expr, ExprId, StmtId, TypeRef};
+use crate::ir::{CastParameterNames, SelectedAliasShape, WrittenNameSource};
 use crate::symbol_source::SymbolSource;
 use crate::types::{Ty, TyKind};
 
 use super::scope::{NarrowPath, ScopeKind};
-use super::{Checker, CheckerScope};
+use super::{Checker, CheckerScope, ExprLowering};
 
 impl Checker<'_> {
     /// `Array` has no runtime type without its element: a bare `is Array`/`as Array` target is
@@ -26,6 +27,65 @@ impl Checker<'_> {
         bare
     }
 
+    /// Publishes the runtime plan of the cast `e`: its type-parameter erasure, and whether the
+    /// operand's type and the target erase to one classifier (the rule `is` plans with), so that
+    /// the cast can only change type arguments or nullability.
+    pub(super) fn plan_runtime_cast(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        e: ExprId,
+        operand: Ty,
+        target: Ty,
+        safe_cast: bool,
+        trusts_smart_cast: bool,
+    ) {
+        let parameter_names = match self.file.expr(e) {
+            Expr::As { ty, .. } if !safe_cast => {
+                Some(self.written_cast_parameter_names(ty, target))
+            }
+            _ => None,
+        }
+        .filter(|names| !names.is_empty())
+        .map(Box::new);
+        let erased = self.runtime_cast_erasure(scope, target, safe_cast);
+        let same_erased_upper_bound =
+            crate::erased_upper_bound::same_erased_upper_bound(&self.fed_source(), operand, target);
+        self.expr_lowers.insert(
+            e,
+            ExprLowering::RuntimeCast {
+                erased,
+                trusts_smart_cast,
+                same_erased_upper_bound,
+                parameter_names,
+            },
+        );
+    }
+
+    /// The parameter names `written` spells for the function types inside the checked `target`.
+    fn written_cast_parameter_names(&self, written: &TypeRef, target: Ty) -> CastParameterNames {
+        CastParameterNames::of_written(
+            written,
+            target,
+            &WrittenNameSource {
+                name_at: &|occurrence| {
+                    self.file
+                        .function_type_parameter_names
+                        .get(&occurrence)
+                        .map(|name| name.as_str().into())
+                },
+                alias_at: &|reference| {
+                    self.selected_type_alias_applications
+                        .get(&(reference.span.lo, reference.span.hi))
+                        .map(|alias| SelectedAliasShape {
+                            formals: alias.formals.clone(),
+                            expansion: alias.expansion,
+                            spelling: alias.expansion_spelling.clone(),
+                        })
+                },
+            },
+        )
+    }
+
     /// What a runtime cast to `target` checks when `target` is a type parameter: its erasure over
     /// the bounds in scope. A reified parameter is specialized at its inline site, so it is
     /// checked as written.
@@ -40,7 +100,7 @@ impl Checker<'_> {
             safe_cast,
             |parameter| match parameter.kind() {
                 TyKind::TyParam(identity, _) | TyKind::Var(identity, _) => scope
-                    .map_tparam_identity(identity, |_, reified| reified)
+                    .map_tparam_identity(identity, |_, _, reified| reified)
                     .unwrap_or(false),
                 _ => false,
             },
@@ -69,6 +129,9 @@ impl Checker<'_> {
     /// with a fixed application (`typealias IntAuto = Auto<Int>`) stays `Auto<Int>`, and a type
     /// parameter target (`x as T`) is already complete.
     pub(super) fn cast_target_with_operand_arguments(&self, operand: Ty, target: Ty) -> Ty {
+        // The operand's type arguments are read, not written: a capture among them is the
+        // projection it was made from (`Gen<Cap(*)>` is `Gen<*>`).
+        let operand = operand.approximate_captures();
         let classifier = target.non_null();
         if !classifier.type_args().is_empty()
             || classifier.is_ty_param()

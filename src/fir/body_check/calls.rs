@@ -190,7 +190,13 @@ impl BodyFirChecker<'_> {
                 })?;
                 Ok(FirConversion {
                     origin: self.expression_origin(expression)?,
-                    kind: FirConversionKind::SmartCast { to },
+                    kind: super::arguments::checked_smart_cast(
+                        self.body
+                            .expr(value)
+                            .expect("checked receiver expression")
+                            .ty,
+                        to,
+                    ),
                 })
             })
             .transpose()?;
@@ -519,10 +525,10 @@ impl BodyFirChecker<'_> {
             crate::libraries::CompilerIntrinsic::TrimIndent => {
                 Some(crate::kt_string::trim_indent(&receiver))
             }
-            crate::libraries::CompilerIntrinsic::TrimMargin => Some(crate::kt_string::trim_margin(
+            crate::libraries::CompilerIntrinsic::TrimMargin => crate::kt_string::trim_margin(
                 &receiver,
-                &crate::kt_string::KtString::from("|"),
-            )),
+                &crate::kt_string::KtString::from(crate::kt_string::DEFAULT_MARGIN_PREFIX),
+            ),
             _ => None,
         }
     }
@@ -631,6 +637,9 @@ impl BodyFirChecker<'_> {
                     overridden_results: &member.overridden_results,
                     semantic_role: member.semantic_role,
                     intrinsic_const: targets::is_intrinsic_const(&member.annotations),
+                    numeric_unary: crate::libraries::intrinsic_const_numeric::selected_member_unary(
+                        member,
+                    ),
                     overridden_declarations: &member.overridden_declarations,
                     suspend: member.suspend(),
                     inline: member.inline,
@@ -788,13 +797,14 @@ impl BodyFirChecker<'_> {
             | FirCallTarget::Classifier { .. }
             | FirCallTarget::Super { .. } => None,
         };
-        let arguments = self.call_arguments_with_context(
+        let checked_arguments = self.call_arguments_with_context(
             expression,
             arguments,
             &parameters,
             extension.context_args.iter().map(Option::as_ref),
             ArgumentVararg::of_source_parameters(extension.vararg_index),
         )?;
+        let arguments = self.string_plus_arguments(&target, arguments, checked_arguments);
         Ok(FirExprKind::Call(FirCall {
             target,
             dispatch_receiver,
@@ -831,13 +841,18 @@ impl BodyFirChecker<'_> {
         } else {
             extension.callable.inline_body_plan.as_deref()
         };
+        let inline_dependency = extension
+            .callable
+            .external_identity
+            .filter(|_| extension.callable.inline.can_inline());
         let operation = if super::string_plus::is_string_plus_extension(extension) {
             Some(FirIntrinsic::StringPlus {
                 operator: matches!(self.file.expr(expression), Expr::Binary { .. }),
+                inline_dependency,
             })
         } else {
             (selected_intrinsic == Some(crate::libraries::CompilerIntrinsic::NullableAnyToString))
-                .then_some(FirIntrinsic::NullableAnyToString)
+                .then_some(FirIntrinsic::NullableAnyToString { inline_dependency })
         };
         if let Some(operation) = operation {
             if extension.callable.singleton_dispatch.is_some() {
@@ -930,6 +945,10 @@ impl BodyFirChecker<'_> {
                         intrinsic_const: targets::is_intrinsic_const(
                             &extension.callable.annotations,
                         ),
+                        numeric_unary:
+                            crate::libraries::intrinsic_const_numeric::selected_callable_unary(
+                                &extension.callable,
+                            ),
                         overridden_declarations: &extension.callable.overridden_declarations,
                         suspend: extension.callable.suspend,
                         inline: extension.callable.inline,
@@ -1136,6 +1155,10 @@ impl BodyFirChecker<'_> {
                             .into_boxed_slice(),
                         semantic_role: selected.member.semantic_role,
                         intrinsic_const: targets::is_intrinsic_const(&selected.member.annotations),
+                        numeric_unary:
+                            crate::libraries::intrinsic_const_numeric::selected_member_unary(
+                                &selected.member,
+                            ),
                         overridden_declarations: selected.member.overridden_declarations.clone(),
                         suspend: selected.member.suspend(),
                         inline: selected.member.inline,
@@ -1235,6 +1258,10 @@ impl BodyFirChecker<'_> {
                         intrinsic_const: targets::is_intrinsic_const(
                             &selected.callable.annotations,
                         ),
+                        numeric_unary:
+                            crate::libraries::intrinsic_const_numeric::selected_callable_unary(
+                                &selected.callable,
+                            ),
                         overridden_declarations: selected.callable.overridden_declarations.clone(),
                         suspend: selected.callable.suspend,
                         inline: selected.callable.inline,
@@ -1337,6 +1364,7 @@ impl BodyFirChecker<'_> {
                             .into_boxed_slice(),
                         semantic_role: None,
                         intrinsic_const: false,
+                        numeric_unary: None,
                         overridden_declarations: Box::new([]),
                         suspend: *suspend,
                         inline: *inline,
@@ -1494,6 +1522,9 @@ impl BodyFirChecker<'_> {
                 overridden_results: &callable.overridden_results,
                 semantic_role: callable.semantic_role,
                 intrinsic_const: targets::is_intrinsic_const(&callable.annotations),
+                numeric_unary: crate::libraries::intrinsic_const_numeric::selected_callable_unary(
+                    callable,
+                ),
                 overridden_declarations: &callable.overridden_declarations,
                 suspend: callable.suspend,
                 inline: callable.inline,
@@ -1530,6 +1561,7 @@ impl BodyFirChecker<'_> {
             overridden_results,
             semantic_role,
             intrinsic_const,
+            numeric_unary,
             overridden_declarations,
             suspend,
             inline,
@@ -1607,6 +1639,7 @@ impl BodyFirChecker<'_> {
                     .into_boxed_slice(),
                 semantic_role,
                 intrinsic_const,
+                numeric_unary,
                 overridden_declarations: overridden_declarations.into(),
                 suspend,
                 inline,
@@ -2037,6 +2070,7 @@ impl BodyFirChecker<'_> {
         let operation = if super::string_plus::is_string_plus_member(&selected.member) {
             Some(FirIntrinsic::StringPlus {
                 operator: matches!(self.file.expr(expression), Expr::Binary { .. }),
+                inline_dependency: None,
             })
         } else {
             match primitive_operation {
@@ -2044,14 +2078,18 @@ impl BodyFirChecker<'_> {
                     Some(FirIntrinsic::StringGet)
                 }
                 Some(crate::libraries::CompilerIntrinsic::NullableAnyToString) => {
-                    Some(FirIntrinsic::NullableAnyToString)
+                    Some(FirIntrinsic::NullableAnyToString {
+                        inline_dependency: None,
+                    })
                 }
                 _ => None,
             }
         };
         if let Some(operation) = operation {
-            let expected_arguments =
-                usize::from(!matches!(operation, FirIntrinsic::NullableAnyToString));
+            let expected_arguments = usize::from(!matches!(
+                operation,
+                FirIntrinsic::NullableAnyToString { .. }
+            ));
             if arguments.len() != expected_arguments {
                 return Err(self.failure(
                     self.file.expr_span(expression),
@@ -2066,23 +2104,10 @@ impl BodyFirChecker<'_> {
                     )
                 })
             };
-            return Ok(FirExprKind::Call(FirCall {
-                target: FirCallTarget::Intrinsic {
-                    operation,
-                    receiver: Some(resolved(selected.receiver)?),
-                    parameters: selected
-                        .member
-                        .params
-                        .iter()
-                        .copied()
-                        .map(resolved)
-                        .collect::<Result<Vec<_>, _>>()?
-                        .into_boxed_slice(),
-                    result: resolved(selected.ret)?,
-                },
-                dispatch_receiver: Some(receiver),
-                extension_receiver: None,
-                parameter_types: selected
+            let target = FirCallTarget::Intrinsic {
+                operation,
+                receiver: Some(resolved(selected.receiver)?),
+                parameters: selected
                     .member
                     .params
                     .iter()
@@ -2090,17 +2115,33 @@ impl BodyFirChecker<'_> {
                     .map(resolved)
                     .collect::<Result<Vec<_>, _>>()?
                     .into_boxed_slice(),
-                arguments: self.call_arguments_with_context(
-                    expression,
-                    arguments,
-                    &selected.member.params,
-                    selected.context_args.iter().map(Option::as_ref),
-                    self.declared_argument_vararg(
-                        self.file.expr_span(expression),
-                        selected.member.call_sig.vararg_index,
-                        selected.context_args.len(),
-                    )?,
+                result: resolved(selected.ret)?,
+            };
+            let parameter_types = selected
+                .member
+                .params
+                .iter()
+                .copied()
+                .map(resolved)
+                .collect::<Result<Vec<_>, _>>()?
+                .into_boxed_slice();
+            let checked_arguments = self.call_arguments_with_context(
+                expression,
+                arguments,
+                &selected.member.params,
+                selected.context_args.iter().map(Option::as_ref),
+                self.declared_argument_vararg(
+                    self.file.expr_span(expression),
+                    selected.member.call_sig.vararg_index,
+                    selected.context_args.len(),
                 )?,
+            )?;
+            return Ok(FirExprKind::Call(FirCall {
+                arguments: self.string_plus_arguments(&target, arguments, checked_arguments),
+                target,
+                dispatch_receiver: Some(receiver),
+                extension_receiver: None,
+                parameter_types,
                 substitutions: Box::new([]),
             }));
         }
@@ -2350,6 +2391,9 @@ impl BodyFirChecker<'_> {
                 overridden_results: &selected.member.overridden_results,
                 semantic_role: selected.member.semantic_role,
                 intrinsic_const: targets::is_intrinsic_const(&selected.member.annotations),
+                numeric_unary: crate::libraries::intrinsic_const_numeric::selected_member_unary(
+                    &selected.member,
+                ),
                 overridden_declarations: &selected.member.overridden_declarations,
                 suspend: selected.member.suspend(),
                 inline: selected.member.inline,
@@ -2447,6 +2491,66 @@ impl BodyFirChecker<'_> {
         Ok(FirExprKind::Call(call))
     }
 
+    /// The checked call of a member-extension operator convention: the implicit dispatch receiver
+    /// the checker selected, the explicit value as the extension receiver, then the operands.
+    pub(super) fn member_extension_operator_call_on_value(
+        &mut self,
+        expression: ExprId,
+        selected: &ResolvedCall,
+        explicit_receiver: FirExprId,
+        operands: &[ExprId],
+    ) -> Result<FirCall, BodyCheckFailure> {
+        let ResolvedCall::MemberExtension {
+            dispatch_receiver,
+            context_args,
+            ..
+        } = selected
+        else {
+            return Err(self.failure(
+                self.file.expr_span(expression),
+                BodyCheckFailureKind::UnsupportedCallShape,
+            ));
+        };
+        let target = self.member_extension_call_target(expression, selected)?;
+        let cause = self.expression_origin(expression)?;
+        let dispatch_receiver = self
+            .materialize_implicit_receiver(
+                cause,
+                self.file.expr_span(expression),
+                dispatch_receiver,
+            )?
+            .ok_or_else(|| {
+                self.failure(
+                    self.file.expr_span(expression),
+                    BodyCheckFailureKind::UnsupportedCallShape,
+                )
+            })?;
+        let arguments = self.call_arguments_with_context(
+            expression,
+            operands,
+            &target.parameters,
+            context_args.iter().map(Option::as_ref),
+            target.argument_vararg,
+        )?;
+        let parameter_types =
+            self.published_parameter_types(self.file.expr_span(expression), &target.parameters)?;
+        Ok(FirCall {
+            target: target.target,
+            dispatch_receiver: Some(dispatch_receiver),
+            extension_receiver: Some(FirReceiver {
+                value: explicit_receiver,
+                conversion: None,
+            }),
+            parameter_types,
+            arguments: self.member_extension_arguments(
+                expression,
+                arguments,
+                target.extension_parameter,
+            )?,
+            substitutions: target.substitutions,
+        })
+    }
+
     pub(super) fn source_member_operator_call_on_value(
         &mut self,
         expression: ExprId,
@@ -2454,13 +2558,7 @@ impl BodyFirChecker<'_> {
         explicit_receiver: FirExprId,
         operands: &[ExprId],
     ) -> Result<FirCall, BodyCheckFailure> {
-        if let Some(
-            ref selected @ ResolvedCall::MemberExtension {
-                ref dispatch_receiver,
-                ref context_args,
-                ..
-            },
-        ) = self
+        if let Some(selected @ ResolvedCall::MemberExtension { .. }) = self
             .info
             .resolved_operator_call(expression, convention)
             .cloned()
@@ -2470,44 +2568,12 @@ impl BodyFirChecker<'_> {
                     .flatten()
             })
         {
-            let target = self.member_extension_call_target(expression, selected)?;
-            let cause = self.expression_origin(expression)?;
-            let dispatch_receiver = self
-                .materialize_implicit_receiver(
-                    cause,
-                    self.file.expr_span(expression),
-                    dispatch_receiver,
-                )?
-                .ok_or_else(|| {
-                    self.failure(
-                        self.file.expr_span(expression),
-                        BodyCheckFailureKind::UnsupportedCallShape,
-                    )
-                })?;
-            let arguments = self.call_arguments_with_context(
+            return self.member_extension_operator_call_on_value(
                 expression,
+                &selected,
+                explicit_receiver,
                 operands,
-                &target.parameters,
-                context_args.iter().map(Option::as_ref),
-                target.argument_vararg,
-            )?;
-            let parameter_types = self
-                .published_parameter_types(self.file.expr_span(expression), &target.parameters)?;
-            return Ok(FirCall {
-                target: target.target,
-                dispatch_receiver: Some(dispatch_receiver),
-                extension_receiver: Some(FirReceiver {
-                    value: explicit_receiver,
-                    conversion: None,
-                }),
-                parameter_types,
-                arguments: self.member_extension_arguments(
-                    expression,
-                    arguments,
-                    target.extension_parameter,
-                )?,
-                substitutions: target.substitutions,
-            });
+            );
         }
         let ExpressionMemberOperatorTarget {
             target,

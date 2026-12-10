@@ -6,7 +6,7 @@ use krusty::jvm::classfile::{
     ACC_STRICT, ACC_SYNCHRONIZED, ACC_SYNTHETIC, ACC_VARARGS,
 };
 
-use super::{IrExpr, LambdaMode, LambdaModes};
+use super::LambdaClassLookup;
 
 pub(super) fn jvm_visibility(visibility: krusty::types::Visibility) -> u16 {
     match visibility {
@@ -32,7 +32,7 @@ pub(super) fn declared_method_access(
     owner: &str,
     instance: bool,
     holder_static: bool,
-    lambda_modes: LambdaModes,
+    lambda_classes: LambdaClassLookup<'_>,
 ) -> u16 {
     let visibility = ir.method_visibility(fid);
     let private = visibility.is_private();
@@ -72,10 +72,7 @@ pub(super) fn declared_method_access(
             // narrowest visibility that keeps the delegation working.
             // A static interface method must carry exactly one of ACC_PUBLIC / ACC_PRIVATE
             // (JVMS 4.6), so an interface's impl opens all the way to public instead.
-            match (
-                lambda_impl_uses_class_strategy(ir, fid, lambda_modes),
-                owner_is_iface,
-            ) {
+            match (lambda_classes.method(ir, fid).is_some(), owner_is_iface) {
                 (true, true) => ACC_PUBLIC,
                 (true, false) => 0,
                 (false, _) => ACC_PRIVATE,
@@ -153,49 +150,6 @@ pub(super) fn varargs_access(ir: &IrFile, fid: u32) -> u16 {
     } else {
         0
     }
-}
-
-/// Whether `fid` is the implementation selected for a class-realized closure. This consumes the
-/// explicit IR edge from a lambda to its implementation; generated method spelling is never used as
-/// identity, and mixed `-Xlambdas`/`-Xsam-conversions` modes select only the matching closure kind.
-pub(super) fn class_realized_lambda_method(
-    ir: &IrFile,
-    fid: u32,
-    modes: LambdaModes,
-) -> Option<&str> {
-    let runtime_reified = ir.runtime_reified_lambda_implementations.contains(&fid)
-        || ir.inline_anonymous_lambdas.contains(&fid);
-    ir.exprs.iter().find_map(|expression| {
-        let IrExpr::Lambda {
-            impl_fn,
-            arity,
-            captures,
-            sam,
-            ..
-        } = expression
-        else {
-            return None;
-        };
-        if *impl_fn != fid {
-            return None;
-        }
-        let bounded_erasure = || {
-            sam.as_ref().is_some_and(|target| {
-                super::lambda_class::bounded_erasure_needs_class(ir, fid, target, captures.len())
-            })
-        };
-        (runtime_reified
-            || super::lambda_mode_for(modes, sam.as_deref(), *arity) == LambdaMode::Class
-            || bounded_erasure())
-        .then_some(
-            sam.as_ref()
-                .map_or("invoke", |target| target.method.as_str()),
-        )
-    })
-}
-
-pub(super) fn lambda_impl_uses_class_strategy(ir: &IrFile, fid: u32, modes: LambdaModes) -> bool {
-    class_realized_lambda_method(ir, fid, modes).is_some()
 }
 
 /// `ACC_VARARGS` for a primary constructor whose last physical parameter is its `vararg`.
@@ -288,4 +242,16 @@ pub(super) fn primary_constructor_access(
         }
     };
     access | primary_constructor_varargs(class)
+}
+
+/// A private primary `<init>` carries no synthesized parameter nullability. kotlinc omits those
+/// annotations on the private constructor of a sealed class, an enum, a value class, and a class
+/// with an explicit private constructor.
+pub(super) fn primary_constructor_is_private(
+    ir: &IrFile,
+    class: &krusty::ir::IrClass,
+    is_continuation: bool,
+    value_param_ctor: bool,
+) -> bool {
+    primary_constructor_access(ir, class, is_continuation, value_param_ctor) & ACC_PRIVATE != 0
 }

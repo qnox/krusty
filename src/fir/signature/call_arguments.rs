@@ -24,6 +24,9 @@ pub struct SigCallArgument {
     /// Whether this argument is a lambda literal. Overload resolution applies lambda-specific rules
     /// to one, most visibly coercion of its result to an expected `Unit`.
     pub lambda: bool,
+    /// Whether this argument was written as a trailing lambda outside the call's parentheses. It
+    /// fills the last value parameter, past any defaulted parameters before it.
+    pub trailing_lambda: bool,
 }
 
 /// A call argument after its compact expression has been evaluated. Names borrow the temporary
@@ -36,6 +39,7 @@ pub struct ResolvedSigCallArgument<'a> {
     pub spread: bool,
     pub integer_literal: Option<crate::integer_constant::IntegerConstant>,
     pub lambda: bool,
+    pub trailing_lambda: bool,
     /// This provisional argument is itself a call whose generic result can be rebound by the
     /// enclosing callable's selected parameter. It is set only while probing the compact graph;
     /// materialization immediately re-evaluates the call with that expectation.
@@ -53,6 +57,7 @@ pub enum SigCallArgumentProbe<'a> {
         implicit_it: bool,
         name: Option<&'a str>,
         spread: bool,
+        trailing_lambda: bool,
     },
     PostponedCallableReference {
         name: Option<&'a str>,
@@ -70,8 +75,34 @@ impl<'a> SigCallArgumentProbe<'a> {
         }
     }
 
+    /// Whether this argument was written as a trailing lambda.
+    pub fn trailing_lambda(&self) -> bool {
+        match self {
+            SigCallArgumentProbe::Typed(argument) => argument.trailing_lambda,
+            SigCallArgumentProbe::PostponedLambda {
+                trailing_lambda, ..
+            } => *trailing_lambda,
+            SigCallArgumentProbe::PostponedCallableReference { .. } => false,
+        }
+    }
+
     /// Whether this argument is already typed rather than a postponed literal or reference.
     pub fn is_typed(&self) -> bool {
         matches!(self, SigCallArgumentProbe::Typed(_))
+    }
+
+    /// A callable reference has a natural type, so a call whose candidates disagree on its
+    /// function type leaves it unshaped and selection picks the overload accepting it, and the
+    /// arguments beside it (`flatMapTo(LinkedHashSet(), Bar::list)`) stay as typed as the call left
+    /// them. A lambda has no natural type and still needs a shape: `failure` reports its call.
+    pub fn unshaped<E>(
+        arguments: &[Self],
+        failure: impl FnOnce() -> E,
+    ) -> Result<Box<[Option<ResolvedTy>]>, E> {
+        let lambda = |argument: &Self| matches!(argument, Self::PostponedLambda { .. });
+        match arguments.iter().any(lambda) {
+            true => Err(failure()),
+            false => Ok(vec![None; arguments.len()].into_boxed_slice()),
+        }
     }
 }

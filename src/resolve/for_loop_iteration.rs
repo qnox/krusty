@@ -26,9 +26,8 @@ pub struct ProgressionPlan {
     pub first: LoopMemberProperty,
     pub last: LoopMemberProperty,
     pub step: LoopMemberProperty,
-    /// The comparison a counted loop over unsigned elements orders them with: the declaration
-    /// carrying the provider's `UnsignedCompare` role for the element's carrier. `None` for a
-    /// signed or `Char` element.
+    /// The comparison a counted loop over unsigned elements orders them with, the declaration
+    /// [`super::range_runtime::unsigned_compare`] selects. `None` for a signed or `Char` element.
     pub compare: Option<RuntimeFunction>,
 }
 
@@ -514,6 +513,9 @@ impl Checker<'_> {
             self.record_char_sequence_indexing(Ty::obj_name(wk::char_sequence()));
         }
         target.enhancement = ProtocolEnhancement { iterator, element };
+        if let Some(element) = self.intersection_iteration_element(scope, iterable) {
+            target.elem_ty = element;
+        }
         let elem = target.elem_ty;
         self.iterator_protocols.insert(iterable, target);
         Ok(Some(elem))
@@ -814,7 +816,7 @@ impl Checker<'_> {
         let (namespace, name) = crate::symbol_source::SymbolNamespace::classifier_key(
             crate::libraries::RuntimeExceptionKind::IllegalArgument.classifier(),
         );
-        let record = source.symbols(namespace, name);
+        let record = source.classifier_symbols(namespace, name);
         let (classifier_name, classifier) = (record.classifier_name?, record.classifier.clone()?);
         let selected = crate::symbol_resolver::select_constructor_declaration_from_type(
             self.libraries,
@@ -829,33 +831,14 @@ impl Checker<'_> {
         })
     }
 
-    /// The comparison a counted loop orders two `element` values with. kotlinc passes it the value
-    /// class's declared underlying carrier, and the provider publishes the declaration that plays
-    /// that role (`CompilerIntrinsic::UnsignedCompare`) after checking its full signature. Exactly
-    /// one declaration may carry it: a second one on the classpath leaves the plan unselected
-    /// rather than letting candidate order decide which one a compiler-generated loop calls.
+    /// The comparison a counted loop orders two `element` values with: the selection range
+    /// membership uses too ([`super::range_runtime::unsigned_compare`]).
     pub(super) fn unsigned_loop_compare(&self, element: Ty) -> Option<RuntimeFunction> {
-        let carrier = self
-            .fed_source()
-            .classifier(element.kotlin_class_internal()?)?
-            .value_underlying?;
-        let role = crate::libraries::CompilerIntrinsic::UnsignedCompare { carrier };
-        let (package, name) =
-            crate::libraries::builtin_top_level_realization::runtime_function_declaration(role)?;
-        let scope = [package];
-        let mut candidates = self
-            .resolver_in_scope(&scope)
-            .top_level_candidates(name)
-            .into_iter()
-            .filter(|candidate| candidate.callable.compiler_intrinsic == Some(role));
-        let (Some(selected), None) = (candidates.next(), candidates.next()) else {
-            return None;
-        };
-        let callable = selected.callable;
+        let selected = super::range_runtime::unsigned_compare(&self.fed_source(), element)?;
         Some(RuntimeFunction {
-            function: callable.external_identity?,
-            parameters: callable.params.into_boxed_slice(),
-            result: callable.ret,
+            function: selected.function,
+            parameters: selected.parameters.into_boxed_slice(),
+            result: selected.result,
         })
     }
 
@@ -863,7 +846,7 @@ impl Checker<'_> {
     /// reaches, through the same candidate collection and overload selection as a source call to
     /// it. The call is kotlinc's own, so the declaration's visibility (`@PublishedApi internal`)
     /// does not restrict it; an ambiguous or inapplicable family selects nothing.
-    fn select_runtime_function(
+    pub(super) fn select_runtime_function(
         &self,
         package: crate::types::TypeName,
         name: &str,
@@ -875,13 +858,14 @@ impl Checker<'_> {
             .iter()
             .map(|argument| crate::symbol_resolver::CallArgKind::Typed(*argument))
             .collect::<Vec<_>>();
-        let (selected, _) = resolver.select_top_level_function_candidates_ignoring_visibility(
+        let (_, callable) = resolver.select_top_level_function_candidates_ignoring_visibility(
             name,
             resolver.top_level_candidates(name),
             &arguments,
             &[],
         )?;
-        let callable = selected.callable;
+        // The selection's applied callable carries the declaration's Kotlin result (`Nothing`),
+        // not the platform erasure (`Void`) the provider's raw candidate record keeps.
         Some(RuntimeFunction {
             function: callable.external_identity?,
             parameters: callable.params.into_boxed_slice(),

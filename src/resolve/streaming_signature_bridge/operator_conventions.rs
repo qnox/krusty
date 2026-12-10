@@ -41,14 +41,7 @@ impl ProductionSignatureSemantics<'_> {
             }
         }
 
-        let argument_names = arguments
-            .iter()
-            .map(|argument| argument.name.map(str::to_owned))
-            .collect::<Vec<_>>();
-        let argument_names = argument_names
-            .iter()
-            .any(Option::is_some)
-            .then_some(argument_names.as_slice());
+        let argument_names = Self::written_argument_names(arguments);
         let argument_kinds = arguments
             .iter()
             .map(Self::call_argument_kind)
@@ -61,7 +54,7 @@ impl ProductionSignatureSemantics<'_> {
                 spelling,
                 lookups::SignatureMemberExtensionArguments {
                     arguments: &argument_kinds,
-                    names: argument_names,
+                    names: argument_names.as_deref(),
                     ..Default::default()
                 },
                 super::super::CallResultConstraint::direct(None),
@@ -155,6 +148,7 @@ impl ProductionSignatureSemantics<'_> {
             {
                 return self
                     .apply_demanded_member(
+                        scope,
                         receiver.get(),
                         &member,
                         &signature,
@@ -169,13 +163,15 @@ impl ProductionSignatureSemantics<'_> {
             {
                 return self
                     .apply_demanded_source_callable(
+                        scope,
                         source,
-                        Some(receiver.get()),
-                        &signature,
-                        &argument_types,
-                        None,
-                        &[],
-                        None,
+                        super::demanded_source_call::DemandedSourceCall::with_mapped_arguments(
+                            Some(receiver.get()),
+                            &signature,
+                            &argument_types,
+                            &[],
+                            None,
+                        ),
                     )
                     .map(Some);
             }
@@ -254,6 +250,7 @@ pub(super) fn selects_in_place_assignment(
         spread: false,
         integer_literal: None,
         lambda: false,
+        trailing_lambda: false,
         contextual_call: false,
         wrapped_contextual_call: false,
     }];

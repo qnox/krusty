@@ -1368,7 +1368,8 @@ impl Parser<'_> {
                 reference
             }
             _ => {
-                self.diags.error(span, "expected an expression");
+                self.diags
+                    .syntax_error(span, "Syntax error: Expecting an expression.");
                 self.bump();
                 self.file.add_expr(Expr::Name("<error>".to_string()), span)
             }
@@ -1548,7 +1549,7 @@ impl Parser<'_> {
         }
         if catches.is_empty() && finally.is_none() {
             self.diags
-                .error(start, "expected 'catch' or 'finally' after try body");
+                .syntax_error(start, "expected 'catch' or 'finally' after try body");
         }
         let end = self.t[self.i.saturating_sub(1)].span;
         self.file.add_expr(
@@ -1616,7 +1617,14 @@ impl Parser<'_> {
         // subject stay in the enclosing mode, so `f(when\n(x) { … })` reads its subject.
         let (arms, end) = self.with_newlines_significant(|parser| parser.parse_when_arms(subject));
         let span = Span::new(start.lo, end.hi);
-        let when_expr = self.file.add_expr(Expr::When { subject, arms }, span);
+        let when_expr = self.file.add_expr(
+            Expr::When {
+                subject,
+                arms,
+                keyword_span: start,
+            },
+            span,
+        );
         match subject_var {
             Some((stmt, _)) => {
                 self.file.when_subject_variables.insert(when_expr.0);
@@ -1885,19 +1893,23 @@ impl Parser<'_> {
     /// argument list. Used to disambiguate `@Ann("a") String` (annotation args) from
     /// `@Composable () -> Unit` (function type).
     pub(super) fn paren_group_precedes_arrow(&self, at: usize) -> bool {
+        self.token_after_paren_group(at)
+            .and_then(|after| self.t.get(after))
+            .is_some_and(|token| token.kind == TokenKind::Arrow)
+    }
+
+    /// The token index following a parenthesized group beginning at `at`.
+    pub(super) fn token_after_paren_group(&self, at: usize) -> Option<usize> {
         let mut j = at;
         let mut depth = 0i32;
         loop {
             match self.t.get(j).map(|t| t.kind) {
-                None => return false,
+                None => return None,
                 Some(TokenKind::LParen) => depth += 1,
                 Some(TokenKind::RParen) => {
                     depth -= 1;
                     if depth == 0 {
-                        return self
-                            .t
-                            .get(j + 1)
-                            .is_some_and(|t| t.kind == TokenKind::Arrow);
+                        return Some(j + 1);
                     }
                 }
                 _ => {}
@@ -1972,6 +1984,15 @@ impl Parser<'_> {
         self.bare_branch_value = trailing_is_value;
         let s = self.parse_stmt();
         self.bare_branch_value = false;
+        if let Stmt::LocalFun(function) = self.file.stmt(s) {
+            if function.name != "<error>" {
+                self.diags.error_named(
+                    function.name_span,
+                    crate::diag::names::SINGLE_ANONYMOUS_FUNCTION_WITH_NAME_ERROR,
+                    "Anonymous functions with names are prohibited.",
+                );
+            }
+        }
         // A bare expression branch stays a bare expression (its value is the branch value);
         // a real statement (`return`, assignment, `s += i`, …) becomes a Unit-valued block.
         if let Stmt::Expr(e) = self.file.stmt(s) {
