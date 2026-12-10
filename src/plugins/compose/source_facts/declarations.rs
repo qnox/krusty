@@ -367,6 +367,7 @@ pub(super) fn unsupported_group_annotation(ir: &IrFile, function: FunId) -> Opti
 /// parameter, which kotlinc evaluates in a defaults group of its own when it is not static.
 pub(super) fn unsupported_defaults(
     ir: &IrFile,
+    facts: &super::default_static::StaticFacts<'_>,
     function: FunId,
     frame: u32,
 ) -> Option<&'static str> {
@@ -386,7 +387,7 @@ pub(super) fn unsupported_defaults(
         || defaults
             .iter()
             .flatten()
-            .any(|&default| default_kind(ir, default, frame).is_none()))
+            .any(|&default| default_kind(ir, facts, default, frame).is_none()))
     .then_some(
         "a composable function with a default argument that is neither a constant, an object, nor \
          computed from a parameter",
