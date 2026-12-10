@@ -116,7 +116,13 @@ impl super::Classpath {
         &self,
         fields: &crate::fx_hash::HashSet<String>,
     ) {
-        for symbols in self.symbols_memo.borrow_mut().values_mut() {
+        for symbols in self
+            .records()
+            .symbol_memos
+            .borrow_mut()
+            .records
+            .values_mut()
+        {
             for field in fields {
                 symbols.remove(field.as_str());
             }
