@@ -95,9 +95,6 @@ coroutines/inlineClasses/resume/boxUnboxInsideCoroutine_nonLocalReturn.kt
 coroutines/inlineClasses/resumeWithException/boxUnboxInsideCoroutine_nonLocalReturn.kt
 coroutines/inlineGenericFunCalledFromSubclass.kt
 coroutines/inlinedTryCatchFinally.kt
-coroutines/intrinsicSemantics/intercepted.kt
-coroutines/intrinsicSemantics/releaseIntercepted.kt
-coroutines/intrinsicSemantics/startCoroutineUninterceptedOrReturnInterception.kt
 coroutines/kt21080.kt
 coroutines/kt28844.kt
 coroutines/kt45377.kt

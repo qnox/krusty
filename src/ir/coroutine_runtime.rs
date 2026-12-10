@@ -60,4 +60,21 @@ pub struct IrCoroutineBase {
     /// The entry's `Result` parameter, when the target's protocol passes the resumed value as an
     /// argument instead of through the base's inherited state.
     pub resume_entry_parameter: Option<crate::types::Ty>,
+    /// The base's inherited slots a resume stores the value or failure in, when its entry takes no
+    /// argument.
+    pub inbox: Option<IrCoroutineInbox>,
+}
+
+/// The protected properties a base class's `resumeWith` fills before it calls its resume entry:
+/// `result` on a success, `exception` on a failure.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct IrCoroutineInbox {
+    /// The property holding the resumed value.
+    pub result: ExternalPropertyId,
+    /// The declared type of [`Self::result`].
+    pub result_ty: crate::types::Ty,
+    /// The property holding the resumed failure.
+    pub exception: ExternalPropertyId,
+    /// The declared type of [`Self::exception`].
+    pub exception_ty: crate::types::Ty,
 }

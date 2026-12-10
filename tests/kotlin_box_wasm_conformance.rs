@@ -1124,10 +1124,24 @@ fn wasm_continuation_interceptor_lookup_in_a_suspension_runs() {
 }
 
 #[test]
+fn wasm_suspension_resumed_with_a_failure_then_a_value_runs() {
+    let source = include_str!("box_regressions/SuspensionResumedWithFailureThenValue.kt");
+    expect_reference_box(source, "wasmSuspensionResumedWithFailureThenValue");
+    expect_wasm_box(source, "wasmSuspensionResumedWithFailureThenValue");
+}
+
+#[test]
 fn wasm_start_coroutine_unintercepted_with_receiver_runs() {
     let source = include_str!("box_regressions/StartCoroutineUninterceptedOrReturnWithReceiver.kt");
     expect_reference_box(source, "wasmStartCoroutineUninterceptedWithReceiver");
     expect_wasm_box(source, "wasmStartCoroutineUninterceptedWithReceiver");
+}
+
+#[test]
+fn wasm_an_intercepted_machine_is_one_instance_and_released_on_completion() {
+    let source = include_str!("box_regressions/InterceptedMachineIdentity.kt");
+    expect_reference_box(source, "wasmInterceptedMachineIdentity");
+    expect_wasm_box(source, "wasmInterceptedMachineIdentity");
 }
 
 /// Run `src` directly against both Wasm targets' KLIBs and runtimes; every target must answer `OK`.

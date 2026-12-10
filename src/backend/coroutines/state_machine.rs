@@ -96,7 +96,7 @@ pub(super) fn realize(
     // lets the machine inherit the resume protocol from it.
     let inherited_base = runtime
         .base
-        .filter(|base| base.resume_entry_parameter.is_some());
+        .filter(|base| base.resume_entry_parameter.is_some() || base.inbox.is_some());
     let type_arguments = type_parameters
         .iter()
         .map(IrTypeParameter::ty)
@@ -189,7 +189,15 @@ pub(super) fn realize(
     ir.note_class_method(class, run);
 
     if let Some(base) = inherited_base {
-        let entry = build_resume_entry(ir, class, machine_result_ty, any, result_field)?;
+        let entry = build_resume_entry(
+            ir,
+            class,
+            runtime,
+            base,
+            machine_result_ty,
+            any,
+            result_field,
+        )?;
         ir.synthetic_methods.insert(entry);
         ir.note_class_method(class, entry);
         ir.classes[class as usize].methods = vec![run, entry];
@@ -690,20 +698,93 @@ fn build_resume_with(ir: &mut IrFile, contract: ResumeContract) -> Result<u32, R
 fn build_resume_entry(
     ir: &mut IrFile,
     class: ClassId,
+    runtime: crate::ir::IrCoroutineRuntime,
+    base: crate::ir::IrCoroutineBase,
     machine_result_ty: Ty,
     any: Ty,
     result_field: u32,
 ) -> Result<u32, ReentryDecline> {
     let owner = ir.classes[class as usize].fq_name_id();
-    let resumed = ir.add_expr(IrExpr::GetValue(1));
     let receiver = ir.add_expr(IrExpr::GetValue(0));
     ir.set_logical_type(receiver, Ty::obj_name(owner));
-    let store = ir.add_expr(IrExpr::SetField {
-        receiver,
-        class,
-        index: result_field,
-        value: resumed,
-    });
+    let mut statements = Vec::new();
+    let takes_result = match base.inbox {
+        // The base's `resumeWith` stored the value or the failure in its own slots.
+        Some(inbox) => {
+            let inbox_read = |ir: &mut IrFile, target, ty| {
+                let this = ir.add_expr(IrExpr::GetValue(0));
+                ir.set_logical_type(this, Ty::obj_name(owner));
+                let read = ir.add_expr(IrExpr::Checked(Box::new(
+                    crate::ir::IrCheckedOperation::ExternalPropertyRead {
+                        target,
+                        dispatch: crate::ir::IrPropertyDispatch::Ordinary,
+                        receiver: Some(this),
+                        arguments: Vec::new(),
+                        parameters: Vec::new(),
+                        result: ty,
+                        substitutions: Vec::new(),
+                        source_receiver: Some(Ty::obj_name(base.class)),
+                    },
+                )));
+                ir.set_logical_type(read, ty);
+                read
+            };
+            let failure = inbox_read(ir, inbox.exception, inbox.exception_ty);
+            let absent = ir.add_expr(IrExpr::Const(crate::ir::IrConst::Null));
+            let failed = ir.add_expr(IrExpr::primitive_bin_op(
+                crate::ir::IrBinOp::RefEq,
+                failure,
+                absent,
+            ));
+            let value = inbox_read(ir, inbox.result, inbox.result_ty);
+            let success = result_holding(ir, runtime, machine_result_ty, value);
+            let thrown = inbox_read(ir, inbox.exception, inbox.exception_ty);
+            let failure = failure_result(ir, runtime, machine_result_ty, thrown);
+            let resumed = ir.add_expr(IrExpr::When {
+                branches: vec![(Some(failed), success), (None, failure)],
+                origin: crate::ir::IrWhenOrigin::Synthesized,
+            });
+            ir.set_logical_type(resumed, machine_result_ty);
+            // The failure is consumed: a later success must not see it again.
+            let this = ir.add_expr(IrExpr::GetValue(0));
+            ir.set_logical_type(this, Ty::obj_name(owner));
+            let cleared = ir.add_expr(IrExpr::Const(crate::ir::IrConst::Null));
+            ir.set_logical_type(cleared, inbox.exception_ty);
+            let clear = ir.add_expr(IrExpr::Checked(Box::new(
+                crate::ir::IrCheckedOperation::ExternalPropertyWrite {
+                    target: inbox.exception,
+                    dispatch: crate::ir::IrPropertyDispatch::Ordinary,
+                    receiver: Some(this),
+                    arguments: vec![cleared],
+                    parameters: vec![inbox.exception_ty],
+                    result: Ty::Unit,
+                    substitutions: Vec::new(),
+                    source_receiver: Some(Ty::obj_name(base.class)),
+                },
+            )));
+            ir.set_logical_type(clear, Ty::Unit);
+            let store = ir.add_expr(IrExpr::SetField {
+                receiver,
+                class,
+                index: result_field,
+                value: resumed,
+            });
+            statements.push(store);
+            statements.push(clear);
+            false
+        }
+        None => {
+            let resumed = ir.add_expr(IrExpr::GetValue(1));
+            let store = ir.add_expr(IrExpr::SetField {
+                receiver,
+                class,
+                index: result_field,
+                value: resumed,
+            });
+            statements.push(store);
+            true
+        }
+    };
     let step_receiver = ir.add_expr(IrExpr::GetValue(0));
     ir.set_logical_type(step_receiver, Ty::obj_name(owner));
     let step = ir.add_expr(IrExpr::MethodCall {
@@ -714,22 +795,34 @@ fn build_resume_entry(
     });
     ir.set_logical_type(step, any);
     let returned = ir.add_expr(IrExpr::Return(Some(step)));
+    statements.push(returned);
     let body = ir.add_expr(IrExpr::Block {
-        stmts: vec![store, returned],
+        stmts: statements,
         value: None,
     });
     let entry = ir.add_fun(IrFunction {
-        name: "invokeSuspend".to_string(),
-        params: vec![machine_result_ty],
+        name: if takes_result {
+            "invokeSuspend"
+        } else {
+            "doResume"
+        }
+        .to_string(),
+        params: if takes_result {
+            vec![machine_result_ty]
+        } else {
+            Vec::new()
+        },
         ret: any,
         body: Some(body),
         is_static: false,
         dispatch_receiver: Some(owner),
-        param_checks: vec![None],
+        param_checks: if takes_result { vec![None] } else { Vec::new() },
     });
-    ir.facts_mut(entry).params = Some(crate::ir::FnParamInfo::identities(vec![
-        IrParameterIdentity::generated(IrGeneratedParameterRole::ContinuationResult, None),
-    ]));
+    if takes_result {
+        ir.facts_mut(entry).params = Some(crate::ir::FnParamInfo::identities(vec![
+            IrParameterIdentity::generated(IrGeneratedParameterRole::ContinuationResult, None),
+        ]));
+    }
     Ok(entry)
 }
 
@@ -743,7 +836,18 @@ fn publish_resume_entry(
 ) {
     let owner = ir.classes[class as usize].fq_name_id();
     let target = crate::fir::ResolvedFunctionOverrideTarget::External(base.resume_entry);
-    let declared = base.resume_entry_parameter.unwrap_or(machine_result_ty);
+    let takes_result = base.resume_entry_parameter.is_some();
+    let declared_parameters = base.resume_entry_parameter.into_iter().collect::<Vec<_>>();
+    let applied_parameters = if takes_result {
+        vec![machine_result_ty]
+    } else {
+        Vec::new()
+    };
+    let identities = if takes_result {
+        vec![crate::fir::ResolvedParameterIdentity::Unnamed { ordinal: 0 }]
+    } else {
+        Vec::new()
+    };
     ir.function_overrides
         .entry(owner)
         .or_default()
@@ -756,18 +860,19 @@ fn publish_resume_entry(
             overridden_semantic_role: None,
             collection_barrier: None,
             overridden_is_interface: false,
-            name: "invokeSuspend".to_string(),
-            declared_parameters: vec![declared],
+            name: if takes_result {
+                "invokeSuspend"
+            } else {
+                "doResume"
+            }
+            .to_string(),
+            declared_parameters,
             declared_result: any,
-            applied_parameters: vec![machine_result_ty],
+            applied_parameters: applied_parameters.clone(),
             applied_result: any,
-            implementation_parameters: vec![machine_result_ty],
-            implementation_parameter_identities: vec![
-                crate::fir::ResolvedParameterIdentity::Unnamed { ordinal: 0 },
-            ],
-            overridden_parameter_identities: vec![crate::fir::ResolvedParameterIdentity::Unnamed {
-                ordinal: 0,
-            }],
+            implementation_parameters: applied_parameters,
+            implementation_parameter_identities: identities.clone(),
+            overridden_parameter_identities: identities,
             implementation_result: any,
             suspend: false,
             has_kotlin_superclass_override: false,
