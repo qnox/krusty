@@ -65,6 +65,9 @@ fn a_reference_with_contexts_and_a_receiver_is_one_class() {
             "FunInterfaceReferenceContextsAndReceiverKt$box$a1$1$1",
             "FunInterfaceReferenceContextsAndReceiverKt$box$a2$1$1",
             "FunInterfaceReferenceContextsAndReceiverKt$box$a3$1$1",
+        ],
+    );
+}
 
 /// kotlinc calls and reflects an unsigned value class's `hashCode()` as its static `hashCode-impl`
 /// over the carrier, for a direct call and a bound reference alike.
