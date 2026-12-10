@@ -36,14 +36,8 @@ pub(super) fn publish(
         let plan = wrapper_plan(ir, function);
         let mut wrappers = Vec::with_capacity(plan.len());
         for overload in plan {
-            let Some(body) = wrapper_body(index, ir, context, function, callable, &overload.kept)
-                .map_err(FirFileLoweringFailure::Body)?
-            else {
-                // A function whose defaults or template this file does not hold publishes no
-                // bodies, and its target forwards to the function's own default entry.
-                wrappers.clear();
-                break;
-            };
+            let body = wrapper_body(index, ir, context, function, callable, &overload.kept)
+                .map_err(FirFileLoweringFailure::Body)?;
             wrappers.push(IrVersionWrapper {
                 kept: overload.kept,
                 body,
@@ -83,8 +77,9 @@ fn wrapper_plan(
     crate::ir::version_overloads::plan(&spelled)
 }
 
-/// The expansion of `function` over the overload keeping `kept`, or `None` when the function
-/// holds no default for a parameter the overload omits.
+/// The expansion of `function` over the overload keeping `kept`. The overload omits parameters
+/// the function must declare a default for: a versioned parameter without one is a frontend error,
+/// so a function that holds none here is a failed expansion, not a body to leave out.
 fn wrapper_body(
     index: &ResolvedModuleIndex,
     ir: &mut IrFile,
@@ -92,19 +87,19 @@ fn wrapper_body(
     function: FunId,
     callable: CallableId,
     kept: &[usize],
-) -> Result<Option<ExprId>, FirLoweringFailure> {
+) -> Result<ExprId, FirLoweringFailure> {
     let shape = &ir.functions[function as usize];
     let receiver = u32::from(shape.dispatch_receiver.is_some());
     let parameter_count = shape.params.len();
     let result = shape.ret;
     let name = ir.name_before_part_suffix(function);
     let Some(defaults) = ir.param_defaults(function) else {
-        return Ok(None);
+        return Err(FirLoweringFailure::InlineExpansionDeclined(callable));
     };
     if (0..parameter_count).any(|parameter| {
         !kept.contains(&parameter) && defaults.get(parameter).copied().flatten().is_none()
     }) {
-        return Ok(None);
+        return Err(FirLoweringFailure::InlineExpansionDeclined(callable));
     }
     let header = index
         .callable(callable)
@@ -163,5 +158,4 @@ fn wrapper_body(
         None,
         origin,
     )
-    .map(Some)
 }
