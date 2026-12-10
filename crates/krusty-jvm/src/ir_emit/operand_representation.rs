@@ -249,15 +249,7 @@ impl Emitter<'_> {
                 Ty::obj("java/lang/Object")
             }
             Some(ErasedResult::BlockValue { result, slot }) => {
-                let marked = match self.ir.expr(expression) {
-                    IrExpr::Block { stmts, .. } if !stmts.is_empty() => expression,
-                    _ => result,
-                };
-                let inserted = self.erased_results.insert(marked);
-                self.emit_value(expression, code);
-                if inserted {
-                    self.erased_results.remove(&marked);
-                }
+                self.emit_block_with_deferred_tail(expression, result, code);
                 slot
             }
             Some(ErasedResult::Invocation) => {
@@ -291,6 +283,34 @@ impl Emitter<'_> {
                 self.mark_expression_line(coercion, line, code);
                 code.nop();
             }
+        }
+    }
+
+    /// A block whose statements and scopes stay where they are while its consumer decides how its
+    /// tail is represented. Inline copies and boundaries, external expansions and frame closes,
+    /// transformed or spliced frames, and blocks that mark their own line carry representation of
+    /// their own.
+    pub(super) fn is_ordinary_block(&self, block: ExprId, stmts: &[u32]) -> bool {
+        !self.ir.is_inline_copy(block)
+            && !self.ir.is_inline_result_boundary(block)
+            && !self.ir.external_inline_expansions.contains(&block)
+            && !self.ir.external_frame_closes.contains_key(&block)
+            && self.transformed_result(block).is_none()
+            && !crate::line_numbers::marks_line_at_start(self.ir, block)
+            && !self.opens_spliced_lambda_frame(stmts)
+    }
+
+    /// Emit `block` with its tail left in the declaration's erased slot for the consumer to narrow.
+    pub(super) fn emit_block_with_deferred_tail(
+        &mut self,
+        block: ExprId,
+        tail: ExprId,
+        code: &mut CodeBuilder,
+    ) {
+        let inserted = self.erased_results.insert(tail);
+        self.emit_value(block, code);
+        if inserted {
+            self.erased_results.remove(&tail);
         }
     }
 
@@ -340,14 +360,7 @@ impl Emitter<'_> {
             IrExpr::Block {
                 stmts,
                 value: Some(result),
-            } if stmts.is_empty()
-                || (!self.ir.is_inline_copy(expression)
-                    && !self.ir.is_inline_result_boundary(expression)
-                    && !self.ir.external_inline_expansions.contains(&expression)
-                    && !self.ir.callable_scopes.contains(&expression)
-                    && self.transformed_result(expression).is_none()
-                    && !self.opens_spliced_lambda_frame(stmts)) =>
-            {
+            } if stmts.is_empty() || self.is_ordinary_block(expression, stmts) => {
                 match self.erased_reference_result(*result) {
                     Some(ErasedResult::Coerced { slot, .. }) => Some(ErasedResult::BlockValue {
                         result: *result,

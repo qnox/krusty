@@ -198,8 +198,6 @@ impl Emitter<'_> {
         value: Option<u32>,
         code: &mut CodeBuilder,
     ) {
-        // A consumer of the erased tail must not change how a statement emits a shared value.
-        let erase_tail = !stmts.is_empty() && self.erased_results.remove(&block);
         // External inline plans record only their semantic boundary in common IR. When evaluation
         // begins with caller operands already live, the finished-method FixStack pass derives and
         // restores their complete JVM representation from these markers.
@@ -387,11 +385,7 @@ impl Emitter<'_> {
                             self.emit_copied_frame_result_before_adaptation(result, value, code),
                         );
                     } else {
-                        let inserted = erase_tail && self.erased_results.insert(value);
                         self.emit_value(value, code);
-                        if inserted {
-                            self.erased_results.remove(&value);
-                        }
                     }
                 }
             }
