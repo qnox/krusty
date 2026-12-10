@@ -260,6 +260,7 @@ impl<'a> BodyLowering<'a> {
             member.receiver,
             &member.fields,
             member.properties.clone(),
+            member.value,
         ));
         self.reading_outer_instance(member.class, member.outer)
             .designating_within(member.enclosing.clone())
