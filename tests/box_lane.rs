@@ -572,35 +572,41 @@ pub(crate) fn compile_source_inputs_with_features<B: Backend>(
     })
 }
 
-/// Compile a named fixture with a common fragment and its platform refinement.
-pub(crate) fn with_two_source_fragments<T>(
+/// Compile a named fixture with the source memberships declared by its folded module.
+pub(crate) fn with_source_fragments<T>(
     source: &str,
     run: impl FnOnce(&[SourceInput<'_>]) -> T,
 ) -> T {
-    use krusty::source::SourceFragment;
-
     let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
     let units = krusty::conformance::module_units(&modules);
     let [unit] = units.as_slice() else {
         panic!("the common and platform sources compile as one module");
     };
     assert!(unit.common_file_count != 0 && unit.common_file_count < unit.files.len());
-    let common = SourceFragment::new(0, []).with_name("common");
-    let platform = SourceFragment::new(1, [0]).with_name("platform");
-    let inputs = unit
+    run(&module_source_inputs(unit).expect("valid fragment memberships"))
+}
+
+fn module_source_inputs(
+    unit: &krusty::conformance::ModuleUnit,
+) -> Result<Vec<SourceInput<'_>>, String> {
+    let memberships = unit.source_memberships()?;
+    Ok(unit
         .files
         .iter()
         .enumerate()
-        .map(|(index, (file, text))| {
-            let input = SourceInput::kotlin(text).with_file_stem(file);
+        .map(|(index, (stem, source))| {
+            let input = SourceInput::kotlin(source).with_file_stem(stem);
+            let input = match memberships.get(index) {
+                Some(fragment) => input.with_fragment(*fragment),
+                None => input,
+            };
             if index < unit.common_file_count {
-                input.common().with_fragment(common)
+                input.common()
             } else {
-                input.with_fragment(platform)
+                input
             }
         })
-        .collect::<Vec<_>>();
-    run(&inputs)
+        .collect())
 }
 
 /// The KLIB archives one corpus module is analyzed against: its dependency closure, and the
@@ -645,19 +651,7 @@ pub fn analyze_module(
             "the {target:?} corpus lane received a {backend_target:?} backend"
         )));
     }
-    let inputs = unit
-        .files
-        .iter()
-        .enumerate()
-        .map(|(index, (stem, source))| {
-            let input = SourceInput::kotlin(source).with_file_stem(stem);
-            if index < unit.common_file_count {
-                input.common()
-            } else {
-                input
-            }
-        })
-        .collect::<Vec<_>>();
+    let inputs = module_source_inputs(unit).map_err(Outcome::Harness)?;
     let stems = unit
         .files
         .iter()

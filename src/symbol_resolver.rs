@@ -105,10 +105,10 @@ pub(crate) use generic_inference::*;
 pub(crate) use hierarchy_projection::{
     applied_hierarchy, apply_subtype_arguments_from_supertype, classifier_bindings,
     classifier_companion_instance, classifier_value_receiver, direct_supertypes,
-    inherited_classifier_shape, member_scope_receiver, supports_member_lookup,
-    ClassifierCompanionInstance, SupertypeProjectionCache,
+    inherited_classifier_shape, member_scope_receiver, projected_supertypes,
+    supports_member_lookup, ClassifierCompanionInstance,
 };
-use hierarchy_projection::{projected_supertypes, receiver_hierarchy, supertype_with_classifier};
+use hierarchy_projection::{receiver_hierarchy, supertype_with_classifier};
 pub use lambda_call_shape::LambdaCallShape;
 pub(crate) use member_hierarchy::{
     apply_inner_alias_outer_in_source, apply_inner_classifier_outer_in_source,

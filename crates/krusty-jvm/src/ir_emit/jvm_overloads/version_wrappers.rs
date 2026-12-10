@@ -78,7 +78,7 @@ pub(super) fn wrapper_annotations(
                 ),
                 (
                     "level".to_string(),
-                    krusty::ir::AnnoValue::Enum(
+                    krusty::ir::AnnoValue::enum_entry(
                         krusty::types::type_name(DEPRECATION_LEVEL),
                         "ERROR".to_string(),
                     ),

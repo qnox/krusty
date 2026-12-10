@@ -303,6 +303,17 @@ pub trait SymbolSource {
         None
     }
 
+    /// An applied nominal hierarchy edge in this provider's source view. The hierarchy
+    /// declaration can change across fragments even when the input type is identical.
+    fn project_nominal_supertypes(&self, ty: Ty) -> Option<Vec<Ty>> {
+        let classifier = self.classifier_for_hierarchy(ty.kotlin_class_internal()?)?;
+        Some(crate::symbol_resolver::projected_supertypes(
+            self,
+            &classifier,
+            ty,
+        ))
+    }
+
     /// Whether `name` is a package directly inside `parent` in this source.
     ///
     /// A Kotlin reference is resolved one segment at a time, and each prefix denotes a package, a
@@ -771,6 +782,8 @@ pub(crate) struct SymbolQueryCache {
             Option<Option<crate::types::ClassifierDeclarationName>>,
         >,
     >,
+    /// Applied nominal parents are valid only within the declaration view this cache owns.
+    nominal_supertypes: std::cell::RefCell<crate::fx_hash::HashMap<Ty, Box<[Ty]>>>,
     /// Keyed by NAME, and every miss and hit hashes that string. The default hasher is SipHash,
     /// which is a cryptographic-strength choice this cache does not need: the keys are internal
     /// declaration spellings, never attacker-supplied, and the map lives and dies inside one source
@@ -866,6 +879,18 @@ impl SymbolSource for CachedCompositeSource<'_> {
 
     fn companion_protected_member_exposure(&self, member: CompanionMember<'_>) -> Option<bool> {
         self.source.companion_protected_member_exposure(member)
+    }
+
+    fn project_nominal_supertypes(&self, ty: Ty) -> Option<Vec<Ty>> {
+        if let Some(applied) = self.cache.nominal_supertypes.borrow().get(&ty) {
+            return Some(applied.to_vec());
+        }
+        let applied = self.source.project_nominal_supertypes(ty)?;
+        self.cache
+            .nominal_supertypes
+            .borrow_mut()
+            .insert(ty, applied.clone().into_boxed_slice());
+        Some(applied)
     }
 
     fn actualized_expect(&self, internal: TypeName) -> Option<TypeName> {

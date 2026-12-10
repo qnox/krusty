@@ -1029,6 +1029,19 @@ impl SymbolTable {
             .find(|class| class.stable_declaration == Some(declaration))
     }
 
+    pub(super) fn class_with_declaration_mut(
+        &mut self,
+        internal: TypeName,
+        declaration: crate::fir::DeclarationId,
+    ) -> Option<&mut ClassSig> {
+        self.retained_expect_classes
+            .get_mut(&internal)
+            .into_iter()
+            .flatten()
+            .chain(self.classes.get_mut(&internal))
+            .find(|class| class.stable_declaration == Some(declaration))
+    }
+
     pub(super) fn class_declarations(&self) -> impl Iterator<Item = &ClassSig> {
         self.classes
             .values()
