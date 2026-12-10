@@ -17,6 +17,9 @@ fun plain(): String = "plain"
 @Deprecated("kept for the program")
 fun retired(): String = "retired"
 
+@Deprecated("kept with a level", level = DeprecationLevel.WARNING)
+fun levelled(): String = "levelled"
+
 class Holder(base: Int) {
     @Suppress("UNUSED")
     val size: Int = base + 1
@@ -38,6 +41,8 @@ fun box(): String {
     if (plain() != "plain") return "plain: ${plain()}"
     @Suppress("DEPRECATION")
     if (retired() != "retired") return "retired: ${retired()}"
+    @Suppress("DEPRECATION")
+    if (levelled() != "levelled") return "levelled"
     val holder = Holder(2)
     if (holder.size != 3) return "size: ${holder.size}"
     if (holder.describe() != "holder3") return "describe: ${holder.describe()}"

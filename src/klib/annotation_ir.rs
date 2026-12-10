@@ -105,6 +105,15 @@ fn value(body: &mut FunctionBody, ty: Ty, argument: &AnnoValue) -> Option<BodyEx
             text.as_str()?;
             Some(body.push(Ty::String, BodyKind::Const(constant.clone())))
         }
+        AnnoValue::Enum(classifier, name) if ty.kotlin_class_internal() == Some(*classifier) => {
+            Some(body.push(
+                ty,
+                BodyKind::GetEnumValue {
+                    classifier: *classifier,
+                    name: name.as_str().into(),
+                },
+            ))
+        }
         AnnoValue::Array(elements) => vararg(body, ty, elements),
         _ => None,
     }
