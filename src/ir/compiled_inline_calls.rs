@@ -177,13 +177,23 @@ impl IrFile {
         self.compiled_inline_calls.expansions.get(&region).copied()
     }
 
-    /// Whether any region of this file was expanded in IR from `function`'s template. A rewrite of
-    /// `function`'s body after that point would leave those expansions holding the old body.
-    pub fn inline_template_was_expanded(&self, function: FunId) -> bool {
+    /// Whether any region of this file was expanded in IR from `callee`'s template.
+    pub fn inline_template_was_expanded(&self, callee: crate::fir::CallableId) -> bool {
         self.compiled_inline_calls
             .expansions
             .values()
-            .any(|&expanded| expanded == function)
+            .any(|&expanded| expanded == callee)
+    }
+
+    /// The checked callable this file declares as `function`, if the checked frontend named one.
+    /// The imported copy of another file's inline template is not this file's declaration.
+    pub fn declared_callable(&self, function: FunId) -> Option<crate::fir::CallableId> {
+        if self.foreign_inline_templates.contains(&function) {
+            return None;
+        }
+        self.checked_callable_functions
+            .iter()
+            .find_map(|(&callable, &realized)| (realized == function).then_some(callable))
     }
 
     /// Every call of this file inlined from a compiled body, with the function it inlines.

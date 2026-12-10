@@ -20,19 +20,29 @@ pub struct ModuleFile<'a> {
     pub callables: &'a mut CheckedBackendCallables,
 }
 
-impl ModuleFile<'_> {
-    /// Whether a caller in this file was expanded from `function`'s body, so that rewriting the
-    /// body now would leave that caller holding the old one. A transform refuses such a function.
-    pub fn inline_body_was_expanded(&self, function: crate::ir::FunId) -> bool {
-        self.ir.inline_template_was_expanded(function)
-    }
+/// Whether any file of the module expanded `function`, declared by `files[declaring]`, into a
+/// caller, so that rewriting its body now would leave that caller holding the old one. A
+/// transform refuses such a function. The answer is by the function's checked callable identity,
+/// which every file shares: a caller in another file holds an imported copy of the template, under
+/// a function id of its own.
+pub fn inline_body_was_expanded(
+    files: &[ModuleFile<'_>],
+    declaring: usize,
+    function: crate::ir::FunId,
+) -> bool {
+    let Some(callable) = files[declaring].ir.declared_callable(function) else {
+        return false;
+    };
+    files
+        .iter()
+        .any(|file| file.ir.inline_template_was_expanded(callable))
 }
 
 /// Rewrites the checked IR of a module. A failure is reported to `diags`, and then nothing of the
 /// module is lowered.
 ///
 /// The transform runs after Pass 2 has expanded same-module inline calls, so it must not rewrite
-/// the body of an inline function a caller expanded ([`ModuleFile::inline_body_was_expanded`]):
+/// the body of an inline function a caller expanded ([`inline_body_was_expanded`]):
 /// that caller already holds the body it replaces.
 pub trait CheckedModuleTransform {
     fn transform(&mut self, files: &mut [ModuleFile<'_>], diags: &mut DiagSink);
@@ -173,14 +183,17 @@ mod tests {
 
     struct ExpandedBodies<'e> {
         found: &'e RefCell<Vec<String>>,
+        stems: Vec<String>,
     }
 
     impl CheckedModuleTransform for ExpandedBodies<'_> {
         fn transform(&mut self, files: &mut [ModuleFile<'_>], _diags: &mut DiagSink) {
-            for file in files.iter() {
+            for (index, file) in files.iter().enumerate() {
                 for (function, declared) in file.ir.functions.iter().enumerate() {
-                    if file.inline_body_was_expanded(function as crate::ir::FunId) {
-                        self.found.borrow_mut().push(declared.name.to_string());
+                    if inline_body_was_expanded(files, index, function as crate::ir::FunId) {
+                        self.found
+                            .borrow_mut()
+                            .push(format!("{}:{}", self.stems[index], declared.name));
                     }
                 }
             }
@@ -188,7 +201,7 @@ mod tests {
     }
 
     #[test]
-    fn a_transform_sees_which_inline_bodies_a_caller_already_expanded() {
+    fn a_transform_sees_which_inline_bodies_a_caller_in_any_file_already_expanded() {
         let sources = [
             (
                 "Callee",
@@ -202,7 +215,10 @@ mod tests {
         let mut diags = DiagSink::new();
         let analysis = analysis(&sources, &mut diags);
         let stems = sources.map(|(stem, _)| stem.to_string()).to_vec();
-        let mut transform = ExpandedBodies { found: &found };
+        let mut transform = ExpandedBodies {
+            found: &found,
+            stems: stems.clone(),
+        };
         super::super::emit_analyzed_transforming(
             analysis,
             &stems,
@@ -212,6 +228,7 @@ mod tests {
             &mut |_, _| {},
         );
         assert!(diags.diags.is_empty(), "{:#?}", diags.diags);
-        assert_eq!(found.into_inner(), ["used".to_string()]);
+        // The callee's own file reports `used`, which only the other file expanded.
+        assert_eq!(found.into_inner(), ["Callee:used".to_string()]);
     }
 }
