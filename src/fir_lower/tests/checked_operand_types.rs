@@ -105,7 +105,8 @@ fn a_negated_containment_call_records_its_boolean_operand() {
 
 /// `b - a` inside `Comparator { a, b -> b - a }` subtracts scalars. Both parameters arrive as the
 /// platform box the Java method selected; each operand is coerced to `Int` before `isub`. The
-/// argument keeps the platform null check and unboxes after it.
+/// argument keeps the platform null check, kotlinc's name-less `checkNotNull` of a local read, and
+/// unboxes after it.
 #[test]
 fn a_comparator_lambda_unboxes_its_platform_parameters() {
     let ir = lower_single_source_with_jvm_stdlib(
@@ -166,6 +167,19 @@ fn unbox_chain(ir: &IrFile, mut expression: u32) -> UnboxChain {
             IrExpr::NotNullAssert { operand, .. } => {
                 null_checked = true;
                 expression = *operand;
+            }
+            // A parameter read is checked by name-less `checkNotNull` over the stable read, then
+            // read again for its use.
+            IrExpr::Block {
+                stmts,
+                value: Some(value),
+            } if !stmts.is_empty()
+                && stmts.iter().all(|statement| {
+                    matches!(ir.expr(*statement), IrExpr::NotNullAssert { .. })
+                }) =>
+            {
+                null_checked = true;
+                expression = *value;
             }
             IrExpr::GetValue(_) => {
                 return UnboxChain {

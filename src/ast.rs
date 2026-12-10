@@ -2495,6 +2495,15 @@ fn expr_refs_name_inner(
 // ---- S-expression debug printer (used by parser tests) ---------------------------------------
 
 impl File {
+    /// The whole written type that begins at `anchor` (its type arguments and nullability
+    /// included), or `anchor` itself when the type is written as that one token.
+    pub fn written_type_span(&self, anchor: Span) -> Span {
+        self.written_type_spans
+            .get(&anchor)
+            .copied()
+            .unwrap_or(anchor)
+    }
+
     pub fn debug_tree(&self) -> String {
         let mut s = String::new();
         for &d in &self.decls {

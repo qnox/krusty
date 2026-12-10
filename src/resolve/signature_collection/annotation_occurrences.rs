@@ -129,6 +129,40 @@ pub(in crate::resolve) fn extend_header_lexical_nested_classifier_names(
     extend_static_rung_classifier_names(file, lexical_owner_ranks, Some(header_owner), class_names);
 }
 
+/// Classifiers visible while a nested typealias's right-hand side is typed.
+///
+/// Direct nested classifiers, including each owner's companion, come from
+/// [`extend_lexical_nested_classifier_names`]. The owner chain only supplies that function's
+/// ranks (nearest is lowest). Inherited nested classifiers use [`InheritedNestedClassifiers`],
+/// the same installation as the classifier body: enclosing inheritors first, then the owner's
+/// own, then the static rung so an own or companion classifier shadows an inherited one.
+pub(in crate::resolve) fn install_nested_alias_classifier_scope(
+    names: &mut ClassNames,
+    file: &File,
+    owner: TypeName,
+    target: &TypeRef,
+    inheritance: &InheritedNestedClassifiers<'_>,
+) {
+    let mut referenced = crate::fx_hash::HashSet::default();
+    collect_typeref_names(target, &mut referenced);
+    let mut chain = Vec::new();
+    let mut current = Some(owner);
+    while let Some(name) = current {
+        chain.push(name);
+        current = name.nested_owner();
+    }
+    if chain.len() > 1 {
+        inheritance.extend(names, &referenced, &chain[1..], false);
+    }
+    inheritance.extend(names, &referenced, std::slice::from_ref(&owner), false);
+    let ranks = chain
+        .into_iter()
+        .enumerate()
+        .map(|(rank, name)| (name, rank))
+        .collect::<HashMap<_, _>>();
+    extend_lexical_nested_classifier_names(file, &ranks, names);
+}
+
 fn extend_static_rung_classifier_names(
     file: &File,
     lexical_owner_ranks: &HashMap<TypeName, usize>,
@@ -187,21 +221,31 @@ fn extend_static_rung_classifier_names(
             std::collections::hash_map::Entry::Occupied(_) => {}
         }
     }
-    for (simple, (_, internal)) in lexical_nested {
-        class_names.insert_name(simple, internal);
+    for (simple, (_, internal)) in &lexical_nested {
+        class_names.insert_name(simple.clone(), *internal);
     }
-    install_lexical_type_aliases(file, &static_rungs, header_owner, class_names);
+    install_lexical_type_aliases(
+        file,
+        &static_rungs,
+        header_owner,
+        &lexical_nested,
+        class_names,
+    );
 }
 
-/// Install a lexical typealias from the expansion `source_alias_expansion` already selected.
+/// Install nested alias expansions already seeded for this file.
 ///
-/// Member headers are typed from this name inventory, so the selected expansion has to be present
-/// before those headers. This does not resolve the template again: a chain waits until the alias
-/// it names has been installed, which is the same selection `seed_source_alias_expansions` uses.
+/// `seed_source_alias_expansions` types the templates, including an alias that names a sibling
+/// alias declared later. A same-named top-level class stays in the file map and must not settle
+/// the nested alias early. This only ranks the seeded templates into the lexical scope: a nearer
+/// rung wins a shared spelling, and a nested class on an equal or nearer rung keeps its spelling.
+/// A failed right-hand side is a `Ready` expansion whose type is an error, installed here with
+/// the others.
 fn install_lexical_type_aliases(
     file: &File,
     static_rungs: &HashMap<TypeName, usize>,
     header_owner: Option<TypeName>,
+    nested_classes: &HashMap<String, (usize, TypeName)>,
     class_names: &mut ClassNames,
 ) {
     let declaration_internal = |class: &ClassDecl| {
@@ -229,50 +273,28 @@ fn install_lexical_type_aliases(
         }
     }
     aliases.sort_by_key(|(rank, _, alias)| (*rank, alias.span.lo));
-    let mut settled = vec![false; aliases.len()];
-    loop {
-        let mut progressed = false;
-        for (index, (_, owner, alias)) in aliases.iter().enumerate() {
-            if settled[index]
-                || class_names.alias_expansion(&alias.name).is_some()
-                || class_names.get(&alias.name).is_some()
-            {
-                settled[index] = true;
-                continue;
-            }
-            let pending = aliases.iter().any(|(_, _, other)| {
-                other.name == alias.target.name
-                    && class_names.alias_expansion(&other.name).is_none()
-            });
-            let declared = SourceAliasDeclaration {
-                identity: crate::types::type_name_child(*owner, &alias.name),
-                declaration_name: crate::types::ClassifierDeclarationName::Nested {
-                    owner: *owner,
-                    name: alias.name.as_str().into(),
-                },
-            };
-            match source_alias_expansion(
-                class_names,
-                &alias.type_params,
-                &alias.target,
-                declared,
-                pending,
-            ) {
-                SourceAliasSeed::Ready(expansion) => {
-                    class_names.insert_name(alias.name.clone(), expansion.target);
-                    class_names
-                        .insert_source_alias_identity(alias.name.clone(), expansion.identity);
-                    class_names.insert_alias_expansion(alias.name.clone(), expansion);
-                    settled[index] = true;
-                    progressed = true;
-                }
-                SourceAliasSeed::Skip => settled[index] = true,
-                SourceAliasSeed::Wait => {}
-            }
+    let mut installed = HashMap::<String, usize>::default();
+    for (rank, owner, alias) in aliases {
+        if installed
+            .get(&alias.name)
+            .is_some_and(|installed_rank| *installed_rank <= rank)
+        {
+            continue;
         }
-        if !progressed {
-            break;
+        if nested_classes
+            .get(&alias.name)
+            .is_some_and(|(class_rank, _)| *class_rank <= rank)
+        {
+            continue;
         }
+        let identity = crate::types::type_name_child(owner, &alias.name);
+        let Some(expansion) = class_names.alias_expansion_by_identity(identity).cloned() else {
+            continue;
+        };
+        class_names.insert_name(alias.name.clone(), expansion.target);
+        class_names.insert_source_alias_identity(alias.name.clone(), expansion.identity);
+        class_names.insert_alias_expansion(alias.name.clone(), expansion);
+        installed.insert(alias.name.clone(), rank);
     }
 }
 

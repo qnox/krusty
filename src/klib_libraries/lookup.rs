@@ -9,10 +9,12 @@ use super::classifier_records::{associated_callables, classifier_record};
 use super::declaration_signatures::{SignedFunction, SignedProperty};
 use super::external_identities::ExternalIdentities;
 use super::inventory::PackageInventory;
+use crate::fir::ExternalCallableId;
 use crate::libraries::{
     declared_function, declared_property, function_classifiers, CallablePlacement, Callables,
-    ClassifierDeclaration, ExternalCallableKind, FnKind, FunctionInfo, FunctionSet,
-    PropertyAccessorNames, PropertyInfo, PropertySet, ResolvedSymbols,
+    ClassifierDeclaration, ExternalCallableKind, ExternalCallableRealization, FnKind, FunctionInfo,
+    FunctionSet, KlibDependencyCallable, PropertyAccessorNames, PropertyInfo, PropertySet,
+    ResolvedSymbols,
 };
 use crate::symbol_source::SymbolNamespace;
 use crate::types::TypeName;
@@ -25,9 +27,30 @@ type NamespaceRecords = HashMap<Box<str>, Rc<ResolvedSymbols>>;
 #[derive(Default)]
 pub(super) struct SymbolLookups {
     records: RefCell<HashMap<SymbolNamespace, NamespaceRecords>>,
+    dependency_callables: RefCell<HashMap<KlibDependencyCallable, DependencyCallable>>,
 }
 
+/// The identity and realization a linked dependency declaration resolves to, if it resolves.
+type DependencyCallable = Option<(ExternalCallableId, ExternalCallableRealization)>;
+
 impl SymbolLookups {
+    /// The declaration `linked` names, realized at most once: every walk, support unit and inline
+    /// template that reaches the same dependency reads the first realization.
+    pub(super) fn dependency_callable(
+        &self,
+        linked: &KlibDependencyCallable,
+        realize: impl FnOnce() -> DependencyCallable,
+    ) -> DependencyCallable {
+        if let Some(known) = self.dependency_callables.borrow().get(linked) {
+            return known.clone();
+        }
+        let realized = realize();
+        self.dependency_callables
+            .borrow_mut()
+            .insert(linked.clone(), realized.clone());
+        realized
+    }
+
     pub(super) fn symbols(
         &self,
         namespace: SymbolNamespace,

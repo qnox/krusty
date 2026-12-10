@@ -46,7 +46,6 @@ pub(super) fn authenticate(
         || declaration.is_inline
         || declaration.is_expect
         || declaration.is_static
-        || declaration.vararg.is_some()
         || declaration
             .param_defaults
             .iter()
@@ -62,7 +61,12 @@ pub(super) fn authenticate(
     }
     let symbol = exact_name(annotation)
         .ok_or_else(|| fail("`@CCall.Direct` has no single string `name` argument"))?;
-    Ok(Some(DirectCFunction::new(symbol)))
+    let function = DirectCFunction::new(symbol);
+    Ok(Some(if declaration.vararg.is_some() {
+        function.variadic()
+    } else {
+        function
+    }))
 }
 
 /// The declaration facts that decide whether a Kotlin/Native standard library function is bound
@@ -250,6 +254,23 @@ mod tests {
                 .expect("an unrelated annotation is valid"),
             None
         );
+    }
+
+    #[test]
+    fn a_variadic_c_function_is_published_as_variadic() {
+        let mut variadic = declaration(
+            type_name(CCALL_DIRECT),
+            vec![(
+                "name".to_owned(),
+                AnnotationArgument::String("fixture_sum".to_owned()),
+            )],
+        );
+        variadic.vararg = Some(0);
+        let target = authenticate(&["fixture".to_owned()], true, placement(), &variadic)
+            .expect("a variadic C declaration is valid")
+            .expect("it publishes a target");
+        assert_eq!(target.symbol(), "fixture_sum");
+        assert!(target.is_variadic());
     }
 
     #[test]

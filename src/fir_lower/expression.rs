@@ -572,9 +572,12 @@ impl BodyLowering<'_> {
                             asserted
                         }
                     }
-                    FirTypeOperation::SafeCast(plan) => {
-                        self.safe_cast_expression(operand_id, target.get(), plan.erased)?
-                    }
+                    FirTypeOperation::SafeCast(plan) => self.safe_cast_expression(
+                        operand_id,
+                        target.get(),
+                        plan.erased,
+                        plan.trusts_smart_cast,
+                    )?,
                     FirTypeOperation::Is(plan) => self.type_test(
                         false,
                         operand,
@@ -922,7 +925,7 @@ impl BodyLowering<'_> {
                 )? {
                     expanded
                 } else {
-                    self.ir.add_expr(IrExpr::Checked(Box::new(
+                    let construction = self.ir.add_expr(IrExpr::Checked(Box::new(
                         crate::ir::IrCheckedOperation::RangeConstruction {
                             operation: *operation,
                             start,
@@ -932,7 +935,13 @@ impl BodyLowering<'_> {
                             result: expression.ty.get(),
                             declaration: *declaration,
                         },
-                    )))
+                    )));
+                    // The selected `rangeTo` is an inline declaration (`UInt.rangeTo`) the
+                    // target realizes in place, with the operands as the body reads them.
+                    if *ends_inlined_call {
+                        self.ir.external_inline_expansions.insert(construction);
+                    }
+                    construction
                 }
             }
             FirExprKind::StringTemplate(_) => {

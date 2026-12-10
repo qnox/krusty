@@ -31,6 +31,85 @@ fn duplicate_classifier_identity_is_ambiguous_without_losing_forward_identities(
     assert_eq!(index.classifier_declaration(identity), None);
 }
 
+#[test]
+fn a_fork_publishes_declarations_the_frozen_module_and_its_other_forks_never_see() {
+    let header = ResolvedDeclarationHeader {
+        kind: DeclarationKind::Classifier,
+        owner: None,
+        name: None,
+        visibility: crate::types::Visibility::Public,
+        flags: DeclarationFlags::default(),
+        initialization_order: None,
+    };
+    let module_class = DeclarationId::from_raw(0);
+    let first_local = DeclarationId::from_raw(1);
+    let second_local = DeclarationId::from_raw(2);
+    let mut module = ResolvedModuleIndex::default();
+    module.publish_declaration_header(module_class, header, Some("Module"));
+    module.freeze();
+
+    let mut first = module.fork();
+    let mut second = module.fork();
+    first.publish_declaration_header(first_local, header, Some("FirstLocal"));
+    second.publish_declaration_header(second_local, header, Some("SecondLocal"));
+
+    assert_eq!(first.declaration_name(module_class), Some("Module"));
+    assert_eq!(first.declaration_name(first_local), Some("FirstLocal"));
+    assert_eq!(first.declaration_header(second_local), None);
+    assert!(first.declarations_named("SecondLocal").is_empty());
+    assert_eq!(second.declaration_name(module_class), Some("Module"));
+    assert_eq!(second.declaration_name(second_local), Some("SecondLocal"));
+    assert_eq!(second.declaration_header(first_local), None);
+    assert_eq!(module.declaration_header(first_local), None);
+    assert_eq!(module.declaration_header(second_local), None);
+    assert!(module.declarations_named("FirstLocal").is_empty());
+    assert_eq!(module, module.fork());
+}
+
+#[test]
+fn a_source_fork_keeps_the_inline_bodies_it_retains_from_the_module_and_other_forks() {
+    let declarations = (0..3).map(DeclarationId::from_raw).collect::<Vec<_>>();
+    let signatures = declarations
+        .iter()
+        .map(|declaration| {
+            let signature = ResolvedSignature::new([], crate::types::Ty::Unit).unwrap();
+            (*declaration, SignatureState::Resolved(signature))
+        })
+        .collect();
+    let mut index = finalize_signatures(declarations, signatures).unwrap();
+    let mut inline = |raw: u32, name: &str| {
+        index.publish_function(
+            CallableId::from_raw(raw),
+            DeclarationId::from_raw(raw),
+            name,
+            true,
+        )
+    };
+    let shared = inline(0, "shared");
+    let first_local = inline(1, "firstLocal");
+    let second_local = inline(2, "secondLocal");
+    let body = |callable: &ResolvedCallableHeader| {
+        FirBody::new(BodyOwnerId::from_raw(callable.declaration.raw()))
+    };
+    let mut module = InlineBodyStore::default();
+    module.insert(shared, body(&shared));
+
+    let source = SourceFileId::from_raw(0);
+    let mut first = module.fork_for_source(source);
+    let mut second = module.fork_for_source(source);
+    first.insert(first_local, body(&first_local));
+    second.insert(second_local, body(&second_local));
+
+    assert!(first.get(shared.id).is_some());
+    assert!(first.get(first_local.id).is_some());
+    assert!(first.get(second_local.id).is_none());
+    assert!(second.get(shared.id).is_some());
+    assert!(second.get(second_local.id).is_some());
+    assert!(second.get(first_local.id).is_none());
+    assert!(module.get(first_local.id).is_none());
+    assert_eq!((module.len(), first.len(), second.len()), (1, 2, 2));
+}
+
 /// The inherited defaults override planning publishes for each named classifier of `source`.
 fn published_inherited_defaults(
     source: &str,
