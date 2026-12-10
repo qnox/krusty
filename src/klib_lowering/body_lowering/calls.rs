@@ -1620,6 +1620,12 @@ impl BodyLowering<'_> {
                     (Some(self.operand(argument, declared)?), Some(declared))
                 } else {
                     let lowered = self.expression(argument)?;
+                    // A legacy producer's atomic read of a reference field is the `Any?` the
+                    // field stores, which the member called on it reads as its class.
+                    let actual = self.lowered_type(lowered);
+                    let lowered = self
+                        .atomic_reference_read(lowered, actual, declared)
+                        .unwrap_or(lowered);
                     let applied = self.class_arguments(lowered, declared)?;
                     let captured = self.star_captures(applied, callee.class_type_parameters);
                     bindings.extend(callee.class_type_parameters.iter().cloned().zip(captured));
