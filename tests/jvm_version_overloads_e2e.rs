@@ -235,6 +235,76 @@ class AllVersioned(@IntroducedAt("1") val value: String = "OK")
 }
 
 #[test]
+fn a_short_inline_version_wrapper_copies_the_checked_body() {
+    let source = r#"@file:OptIn(ExperimentalVersionOverloading::class)
+
+private fun identity(x: Int): Int = x
+internal inline fun versioned(@IntroducedAt("1") x: Int = 0): Int = identity(x)
+
+fun box(): String {
+    if (versioned() != 0) return "fail"
+    return "OK"
+}
+
+fun splitComparison(amount: Int): Int {
+    if (amount !=
+        versioned()) return 1
+    return 0
+}
+"#;
+    assert_classes_identical_on_2_5("InlineVersionWrapper", source, &["InlineVersionWrapperKt"]);
+}
+
+#[test]
+fn inline_version_wrappers_outside_the_short_shape_match_kotlinc() {
+    let source = r#"@file:OptIn(ExperimentalVersionOverloading::class)
+@file:Suppress("NOTHING_TO_INLINE")
+
+fun seed(): Int = 3
+inline fun computedDefault(@IntroducedAt("1") x: Int = seed()): Int = x + 1
+inline fun textual(@IntroducedAt("1") s: String = "a"): String = s + "b"
+inline fun <T> generic(@IntroducedAt("1") value: T? = null): String = value.toString()
+inline fun keptParameter(first: Int, @IntroducedAt("1") second: Int = 2): Int = first + second
+inline fun earlyReturn(@IntroducedAt("1") x: Int = 1): Int {
+    if (x > 5) return 5
+    return x
+}
+inline fun String.extension(@IntroducedAt("1") suffix: String = "!"): String = this + suffix
+inline fun noResult(@IntroducedAt("1") x: Int = 1) {
+    seed() + x
+}
+
+class Holder {
+    inline fun member(@IntroducedAt("1") x: Int = 5): Int = x
+    inline fun String.memberExtension(@IntroducedAt("1") suffix: String = "?"): String = this + suffix
+}
+
+object Singleton {
+    @JvmStatic
+    inline fun render(@IntroducedAt("1") x: Int = 4): Int = x
+}
+"#;
+    assert_classes_identical_on_2_5(
+        "InlineWrapperShapes",
+        source,
+        &["InlineWrapperShapesKt", "Holder", "Singleton"],
+    );
+}
+
+#[test]
+fn short_inline_wrapper_markers_use_their_own_jvm_names() {
+    let source = r#"@file:OptIn(ExperimentalVersionOverloading::class)
+@file:Suppress("NOTHING_TO_INLINE")
+
+@JvmName("renamed")
+inline fun originalName(@IntroducedAt("1") x: Int = 7): Int = x
+
+inline fun uintReturn(@IntroducedAt("1") x: UInt = 71u): UInt = x
+"#;
+    assert_classes_identical_on_2_5("MarkerNames", source, &["MarkerNamesKt"]);
+}
+
+#[test]
 fn jvm_overloads_and_versioned_primary_constructors_report_their_clash() {
     let source = r#"@file:OptIn(ExperimentalVersionOverloading::class)
 class Combined @JvmOverloads constructor(val value: String = "OK", @IntroducedAt("1") val ignored: Int = 0)
