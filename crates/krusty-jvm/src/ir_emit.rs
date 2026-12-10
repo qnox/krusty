@@ -3219,6 +3219,7 @@ fn emit_enum_class(
         &gent,
         Some(&format!("()Lkotlin/enums/EnumEntries<L{fq};>;")),
     );
+    emit_members(&mut cw, &schedule.frontend_generated);
     // `@JvmOverloads` follows the synthesized members: kotlinc's enum lowering runs before it.
     jvm_overloads::emit_class_overloads(ir, c, 0x0002, &overload_sites, facade, &mut cw, env);
     emit_members(&mut cw, &schedule.local_functions);
@@ -3250,8 +3251,7 @@ fn emit_enum_class(
         &vbuild,
     );
 
-    emit_members(&mut cw, &schedule.lambdas);
-    emit_members(&mut cw, &schedule.plugin_generated);
+    emit_members(&mut cw, &schedule.trailing_members());
     // The erased bridge for an explicitly overridden generic interface method is emitted after
     // the array builder, before the enum's static initializer.
     jvm_static_members::emit_companion_bridges(ir, c, &mut cw, env);
