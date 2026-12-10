@@ -23104,6 +23104,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         extension_receiver_labels: Vec::new(),
         local_function_receivers: crate::fx_hash::HashSet::default(),
         field_ty: None,
+        field_stable: false,
         field_receiver_identity: None,
         expr_lowers: selected_external_members::SelectionTable::new(&selected_external_members),
         selected_callable_reference_diagnostics: HashMap::default(),
@@ -25099,6 +25100,9 @@ struct Checker<'a> {
     /// The backing-field type while checking a property accessor body — makes the `field`
     /// soft-keyword resolve to the property's backing field. `None` outside an accessor.
     field_ty: Option<Ty>,
+    /// Whether the property being checked has a backing field no other read can change (a `val`),
+    /// so a proof about `field` survives to its next read.
+    field_stable: bool,
     /// Exact receiver-scope identity that owns `field`. Nested lambdas and local classifiers add
     /// nearer receiver rungs, so neither a saved depth nor a type search can identify the
     /// accessor's dispatch instance reliably.
@@ -26178,6 +26182,7 @@ impl<'a> Checker<'a> {
         &mut self,
         ret_ty: Ty,
         field_ty: Option<Ty>,
+        field_stable: bool,
         field_scope: &CheckerScope<'_>,
         f: impl FnOnce(&mut Self) -> R,
     ) -> R {
@@ -26189,11 +26194,13 @@ impl<'a> Checker<'a> {
         });
         let prev_ret = std::mem::replace(&mut self.ret_ty, ret_ty);
         let prev_field = std::mem::replace(&mut self.field_ty, field_ty);
+        let prev_stable = std::mem::replace(&mut self.field_stable, field_stable);
         let previous_receiver =
             std::mem::replace(&mut self.field_receiver_identity, field_receiver_identity);
         let r = f(self);
         self.ret_ty = prev_ret;
         self.field_ty = prev_field;
+        self.field_stable = prev_stable;
         self.field_receiver_identity = previous_receiver;
         r
     }
@@ -40415,7 +40422,21 @@ impl<'a> Checker<'a> {
                     self.mark_implicit_receiver_selection(e, receiver);
                 }
                 self.expr_lowers.insert(e, ExprLowering::BackingFieldRead);
-                self.field_ty.unwrap()
+                let declared = self.field_ty.unwrap();
+                let root = scope::PathRoot::BackingField {
+                    stable: self.field_stable,
+                };
+                self.read_flow_roots.insert(e, root.clone());
+                // A proof about a stable field applies to its next read, as it does to a `val`.
+                let path = NarrowPath::root_only(root);
+                match self.lookup_path_narrowing(scope, &path) {
+                    Some(narrowed)
+                        if self.stable_path_ty(scope, &path, self.span(e)) == Some(declared) =>
+                    {
+                        narrowed
+                    }
+                    _ => declared,
+                }
             }
             None => {
                 // A genuinely narrowed `this` needs the dedicated cast handoff below. The ordinary

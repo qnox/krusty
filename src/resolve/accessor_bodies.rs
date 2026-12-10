@@ -32,27 +32,37 @@ impl Checker<'_> {
     ) {
         let policy_depth =
             self.push_accessor_policies(scope, property, PropertyAnnotationSite::Getter);
-        self.with_ret_field(result.ty, result.field, scope, |checker| match body {
-            FunBody::Expr(body) => {
-                checker.check_expression_getter(
-                    scope,
-                    *body,
-                    result.ty,
-                    result.declared,
-                    result.declaration,
-                );
-                if !result.declared {
-                    if let Some(declaration) = result.declaration {
-                        checker.record_inferred_property_publication(declaration, *body, result.ty);
+        self.with_ret_field(
+            result.ty,
+            result.field,
+            !property.is_var,
+            scope,
+            |checker| match body {
+                FunBody::Expr(body) => {
+                    checker.check_expression_getter(
+                        scope,
+                        *body,
+                        result.ty,
+                        result.declared,
+                        result.declaration,
+                    );
+                    if !result.declared {
+                        if let Some(declaration) = result.declaration {
+                            checker.record_inferred_property_publication(
+                                declaration,
+                                *body,
+                                result.ty,
+                            );
+                        }
                     }
                 }
-            }
-            FunBody::Block(body) => {
-                checker.check_executable_body(scope, *body);
-                checker.report_missing_return(result.ty, *body);
-            }
-            FunBody::None => {}
-        });
+                FunBody::Block(body) => {
+                    checker.check_executable_body(scope, *body);
+                    checker.report_missing_return(result.ty, *body);
+                }
+                FunBody::None => {}
+            },
+        );
         self.active_lexical_policies.truncate(policy_depth);
     }
 
@@ -68,7 +78,7 @@ impl Checker<'_> {
     ) {
         let policy_depth =
             self.push_accessor_policies(scope, property, PropertyAnnotationSite::Setter);
-        self.with_ret_field(Ty::Unit, field, scope, |checker| {
+        self.with_ret_field(Ty::Unit, field, !property.is_var, scope, |checker| {
             let setter_scope = scope.child(ScopeKind::Function { receiver: None });
             let parameter = crate::ast::setter_param_or_value(setter.param.as_ref());
             checker.declare(&setter_scope, &parameter, value, true);
