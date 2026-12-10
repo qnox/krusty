@@ -479,7 +479,8 @@ pub struct PluginExpressionDeclaration {
     pub operation: &'static str,
 }
 
-pub trait SemanticPlatform: crate::symbol_source::SymbolSource {
+/// The worker threads of one compilation query one platform, so a platform is shareable.
+pub trait SemanticPlatform: crate::symbol_source::SymbolSource + Send + Sync {
     fn klib_dependency_body_facts(&self) -> Option<DependencyBodyFacts<'_>> {
         None
     }
