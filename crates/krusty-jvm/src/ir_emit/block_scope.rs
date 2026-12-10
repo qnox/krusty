@@ -67,7 +67,9 @@ impl Emitter<'_> {
         }
         // A suspension point owns its result's discard at the resumption join.
         // A copied inline body closes its own frame around its result.
-        if matches!(self.ir.expr(tail), IrExpr::Block { .. })
+        // A safe call is a block only for its null guard: its value is the nullable result.
+        if (matches!(self.ir.expr(tail), IrExpr::Block { .. })
+            && !self.ir.safe_calls.contains(&tail))
             || self.machine_suspensions.contains_key(&tail)
             || self.transformed_result(tail).is_some()
             || self.is_transformed_block(block)
