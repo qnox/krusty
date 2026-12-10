@@ -23,13 +23,13 @@ use crate::names::{property_getter_name, property_setter_name, COMPANION_OBJECT_
 use crate::symbol_resolver::{CallArgKind, InheritedNestedClassifier};
 // The compilation-scoped supertype cache is a resolver fact. The driver and the frontend
 // facade enter it through this name so they stay on the resolve contract.
-pub(crate) use crate::symbol_resolver::SupertypeProjectionCache;
 use crate::symbol_source::{CachedCompositeSource, SymbolQueryCache, SymbolSource};
 use crate::type_engine::{DeclKey, DeclineReason, Resolution, TypeEngine};
 use crate::types::{
     existing_type_name, semantic_value_parameter_ty, ty_mentions_param, type_name,
     type_name_nested_child, Ty, TypeName, Visibility,
 };
+use scope::DeclinedFlowNarrowing;
 use scope::{ContextReceiver, ContextReceiverKind, FlowExclusion, NarrowPath, Ns, ScopeKind};
 mod callable_signature;
 mod class_capture_discovery;
@@ -290,7 +290,7 @@ use inner_constructor_calls::BoundInnerConstruction;
 mod import_diagnostics;
 mod inspection_analysis;
 pub(crate) use import_diagnostics::{check_import_deprecations, check_module_import_paths};
-mod equality_bounds;
+pub(crate) mod equality_bounds;
 mod integer_constants;
 mod interface_delegate_calls;
 mod interface_delegation;
@@ -4606,6 +4606,21 @@ impl<'a> Checker<'a> {
             || !matches!(self.select_property_read(scope, recv, name), Ok(None))
     }
 
+    /// Whether a non-null receiver can supply a read with this member name.
+    fn member_read_exists_on_non_null(
+        &self,
+        scope: &CheckerScope<'_>,
+        recv: Ty,
+        name: &str,
+    ) -> bool {
+        let non_null = recv.non_null().definitely_non_null();
+        matches!((non_null, name), (Ty::String, "length"))
+            || (name == "size" && non_null.array_elem().is_some())
+            || !matches!(self.select_property_read(scope, non_null, name), Ok(None))
+            || self.select_instance_member(non_null, name, &[]).is_some()
+            || self.libraries.intrinsic_property(non_null, name).is_some()
+    }
+
     /// Bounds beyond a type parameter's first/erased bound. Lexically declared parameters obtain
     /// them from the active scope. A contextual callable can also expose a stable parameter owned
     /// by another declaration (`G<out captured>.check { it... }`); its globally unique semantic
@@ -4719,14 +4734,6 @@ impl<'a> Checker<'a> {
             return ret;
         }
         if crate::assignable::can_be_null(self, rt) {
-            let exists_on_non_null = |this: &Self, recv: Ty| {
-                let non_null = recv.non_null().definitely_non_null();
-                matches!((non_null, name), (Ty::String, "length"))
-                    || (name == "size" && non_null.array_elem().is_some())
-                    || !matches!(this.select_property_read(scope, non_null, name), Ok(None))
-                    || this.select_instance_member(non_null, name, &[]).is_some()
-                    || this.libraries.intrinsic_property(non_null, name).is_some()
-            };
             // A narrowing shadow may have replaced the receiver's flow type with one that has no
             // members (`Nothing?` after a `t = null` write); kotlinc still resolves the member
             // against the DECLARED type before rejecting the call on the narrowed receiver.
@@ -4741,7 +4748,7 @@ impl<'a> Checker<'a> {
                 .and_then(|receiver| self.narrowed_read_base.get(&receiver).copied());
             let declined = declined_receiver.and_then(|receiver| {
                 self.declined_smartcast_target(scope, receiver, |this, target| {
-                    exists_on_non_null(this, target)
+                    this.member_read_exists_on_non_null(scope, target, name)
                 })
             });
             if declined.is_some() {
@@ -4750,8 +4757,9 @@ impl<'a> Checker<'a> {
                 }
                 return Ty::Error;
             }
-            if exists_on_non_null(self, rt)
-                || narrowed_base.is_some_and(|base| exists_on_non_null(self, base))
+            if self.member_read_exists_on_non_null(scope, rt, name)
+                || narrowed_base
+                    .is_some_and(|base| self.member_read_exists_on_non_null(scope, base, name))
             {
                 if report_diagnostics {
                     let nullable_member_span =
@@ -4791,8 +4799,10 @@ impl<'a> Checker<'a> {
                 Expr::Member { receiver, .. } => Some(*receiver),
                 _ => None,
             });
-            let message = self.unresolved_property_read_diagnostic(scope, receiver, name, rt);
-            self.diags.report_error(diagnostic_span, message);
+            if !self.report_declined_member_read(scope, receiver, name) {
+                let message = self.unresolved_property_read_diagnostic(scope, receiver, name, rt);
+                self.diags.report_error(diagnostic_span, message);
+            }
         }
         Ty::Error
     }
@@ -7966,7 +7976,7 @@ impl<'a> Checker<'a> {
                                     return Ty::Error;
                                 }
                                 let ret = m.ret;
-                                if let Some(target) = ResolvedSuperCall::selected(
+                                if let Some(target) = self.selected_super_function(
                                     dispatch_receiver.clone(),
                                     sup,
                                     false,
@@ -8046,7 +8056,7 @@ impl<'a> Checker<'a> {
                                 return Ty::Error;
                             }
                             let ret = member.ret;
-                            if let Some(target) = ResolvedSuperCall::selected(
+                            if let Some(target) = self.selected_super_function(
                                 dispatch_receiver.clone(),
                                 *iface,
                                 true,
@@ -24977,7 +24987,6 @@ struct LambdaCheckMode {
 type InnerOwnerTypeParameter = (String, String, Ty, Vec<Ty>);
 type DemandReject<'a> = &'a dyn Fn(&str, Span) -> bool;
 type FlowNarrowing = (NarrowPath, Ty);
-type DeclinedFlowNarrowing = (String, Ty);
 type OwnedPropertyFacts = (
     TypeName,
     Ty,
@@ -31142,15 +31151,14 @@ impl<'a> Checker<'a> {
 
     /// The flow narrowings a condition establishes for the branch where it holds (`for_else` =
     /// the FALSE branch): `x != null`, `x is T`, and their safe-call/property-path forms. Each
-    /// entry is a stable [`NarrowPath`] and the type it is proven to have. A proof declined only
-    /// because a capturing closure mutates the variable is recorded in `declined` (name + target)
-    /// so the use that needed it can report kotlinc's SMARTCAST_IMPOSSIBLE.
+    /// entry is a stable [`NarrowPath`] and the type it is proven to have. Declined proofs can
+    /// still explain a diagnostic at a use that requires the failed refinement.
     fn smartcast_narrowings(
         &self,
         scope: &CheckerScope<'_>,
         cond: ExprId,
         for_else: bool,
-        declined: &mut Vec<(String, Ty)>,
+        declined: &mut Vec<DeclinedFlowNarrowing>,
     ) -> Vec<(NarrowPath, Ty)> {
         let mut out = Vec::new();
         // `x != null` (then-branch) / `x == null` (else-branch) narrows `T?` to `T`; the opposite
@@ -31244,13 +31252,13 @@ impl<'a> Checker<'a> {
 
     /// Bring the narrowings a condition proves into scope for a guarded region. The single
     /// application point for every site (`if`/`while` branches, `&&`/`||` right operands,
-    /// early-return guards, contract statements). `declined` casts (a capturing closure mutates
-    /// the variable) live in the same frame so a later nullable-receiver use can name them.
+    /// early-return guards, contract statements). Declined casts live in the same frame so
+    /// a later use that needs them can report why the value is unstable.
     fn apply_narrowings(
         &mut self,
         scope: &CheckerScope<'_>,
         casts: &[(NarrowPath, Ty)],
-        declined: &[(String, Ty)],
+        declined: &[DeclinedFlowNarrowing],
         compound: bool,
     ) {
         for (path, ty) in casts {
@@ -31269,9 +31277,7 @@ impl<'a> Checker<'a> {
             scope.narrow_intersection(path.clone(), *ty);
             self.apply_narrowing_unchecked(scope, path, *ty);
         }
-        for (name, ty) in declined {
-            scope.decline_cast(name, *ty);
-        }
+        scope.decline_casts(declined);
     }
 
     /// Record a property-path narrowing in the scope that proved it.
@@ -31990,6 +31996,7 @@ impl<'a> Checker<'a> {
             }
         }
         if !self.fragment.is_type_use_annotations() {
+            self.check_class_function_supertypes(cl);
             self.check_class_missing_supertypes(cl, d, current_owner, is_anonymous_object);
         }
         self.validate_class_superclass(d, cl, current_owner, body_local_class);
@@ -33009,7 +33016,7 @@ impl<'a> Checker<'a> {
                             candidates.iter().any(|candidate| {
                                 candidate.visibility != Visibility::Private
                                     && !candidate.flags.is_final
-                                    && crate::symbol_resolver::function_input_shapes_match(
+                                    && crate::symbol_resolver::function_override_input_slots_match(
                                         &source,
                                         candidate,
                                         implementation,
@@ -37356,10 +37363,7 @@ impl<'a> Checker<'a> {
         {
             return;
         }
-        if actual.is_nullable()
-            && !expected.is_nullable()
-            && self.report_declined_read(span, expected)
-        {
+        if self.report_declined_read(span, expected, actual) {
             return;
         }
         crate::trace_compiler!(

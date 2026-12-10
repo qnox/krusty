@@ -1530,6 +1530,13 @@ impl<'a> CommonIrBodySink<'a> {
                         is_last: vararg + 1 == signature.parameters.len(),
                     });
             }
+            if let Some(bound) = index.callable_equality_bound(callable.id) {
+                self.ir.declared_parameters_mut(function).equality_bound =
+                    Some(crate::ir::IrEqualityBoundParameter {
+                        index: callable.shape.context_parameter_count as usize,
+                        bound: bound.get(),
+                    });
+            }
             attach_callable_generic_facts(index, declaration, function, self.ir);
             assert!(
                 self.ir
@@ -1634,13 +1641,6 @@ impl<'a> CommonIrBodySink<'a> {
             .is_some();
         if !default_fragment && self.ir.functions[function as usize].body.is_some() {
             return Err(FirFileLoweringFailure::DuplicateBody(callable.id));
-        }
-        if let Some(guard) = body.equality_bound_guard() {
-            self.ir.declared_parameters_mut(function).equality_bound =
-                Some(crate::ir::IrEqualityBoundParameter {
-                    index: guard.ordinal as usize,
-                    bound: guard.bound.get(),
-                });
         }
         if callable.is_inline() {
             let (modifiers, modes) = body.inline_parameter_contract();

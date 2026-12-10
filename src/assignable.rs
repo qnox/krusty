@@ -714,7 +714,7 @@ fn same_type_argument_with(comparison: ShapeComparison<'_>, left: Ty, right: Ty)
         | (TyKind::Var(a, a_bound), TyKind::Var(b, b_bound)) => {
             a == b
                 && (comparison.parameters == ParameterFaces::Joined
-                    || a_bound.upper_bound_admits_null() == b_bound.upper_bound_admits_null())
+                    || same_parameter_face(a_bound, b_bound))
         }
         // `T & Any` has two spellings: the provenance wrapper a nullable binding leaves and the
         // compact parameter whose occurrence bound excludes null. They are one argument.
@@ -794,6 +794,71 @@ enum ParameterFaces {
     Distinct,
 }
 
+/// Whether two occurrences of one parameter, carrying these occurrence bounds, are the same face
+/// of it. `T & Any` tightens a bound that admits null to one that does not. A flexible bound such
+/// as a Java parameter's `Any!` admits either face, so it agrees with both: a Kotlin `<T : Any>`
+/// declaration shares a slot with a Java `<T>`.
+fn same_parameter_face(left: Ty, right: Ty) -> bool {
+    match (bound_admits_null(left), bound_admits_null(right)) {
+        (Some(left), Some(right)) => left == right,
+        _ => true,
+    }
+}
+
+/// Whether two types that subtyping already relates both ways agree on every type parameter's
+/// face. Subtyping relates a parameter to itself whatever its occurrence bound, so it equates `T`
+/// with `T & Any`; kotlinc does not. A position that is flexible on either side (a Java type, a
+/// mutability-flexible collection) admits either face, and a position where the two shapes part
+/// was already decided by subtyping.
+pub(crate) fn parameter_faces_agree(left: Ty, right: Ty) -> bool {
+    let each = |left: &[Ty], right: &[Ty]| {
+        left.len() != right.len()
+            || left
+                .iter()
+                .zip(right)
+                .all(|(&left, &right)| parameter_faces_agree(left, right))
+    };
+    match (left.kind(), right.kind()) {
+        (TyKind::TyParam(a, a_bound), TyKind::TyParam(b, b_bound))
+        | (TyKind::Var(a, a_bound), TyKind::Var(b, b_bound)) => {
+            a != b || same_parameter_face(a_bound, b_bound)
+        }
+        (TyKind::DefinitelyNotNull(wrapped), _) => {
+            parameter_faces_agree(wrapped.definitely_non_null(), right)
+        }
+        (_, TyKind::DefinitelyNotNull(wrapped)) => {
+            parameter_faces_agree(left, wrapped.definitely_non_null())
+        }
+        (TyKind::Nullable(left), TyKind::Nullable(right))
+        | (TyKind::InProjection(left), TyKind::InProjection(right))
+        | (TyKind::OutProjection(left), TyKind::OutProjection(right)) => {
+            parameter_faces_agree(left, right)
+        }
+        (TyKind::Obj(a, left), TyKind::Obj(b, right)) => a != b || each(&left, &right),
+        (TyKind::Fun(left), TyKind::Fun(right)) => {
+            each(&left.params, &right.params) && parameter_faces_agree(left.ret, right.ret)
+        }
+        _ => true,
+    }
+}
+
+/// Whether a bound chain admits `null`, or `None` where it ends at a flexible platform type.
+fn bound_admits_null(bound: Ty) -> Option<bool> {
+    let mut current = bound;
+    let mut seen = crate::fx_hash::HashSet::default();
+    loop {
+        match current.kind() {
+            TyKind::Nullable(_) | TyKind::Null => return Some(true),
+            TyKind::PlatformNullable(_) => return None,
+            TyKind::TyParam(name, next) | TyKind::Var(name, next) if seen.insert(name) => {
+                current = next
+            }
+            TyKind::Captured(_, bounds) => current = bounds.upper,
+            _ => return Some(false),
+        }
+    }
+}
+
 /// The context of one type-shape comparison: the hierarchy facts it may consult and how it treats
 /// a type parameter's faces.
 #[derive(Clone, Copy)]
@@ -862,10 +927,12 @@ fn same_flexible_type_with(comparison: ShapeComparison<'_>, left: Ty, right: Ty)
 }
 
 /// `other` matches `inner` at either bound of its flexible interval: the retained lower bound,
-/// that bound made nullable, or the oracle's read-only collection face of the lower bound.
+/// its definitely-non-null face (a parameter's `T!` spans `T & Any` to `T?`), that bound made
+/// nullable, or the oracle's read-only collection face of the lower bound.
 fn flexible_bound_matches(comparison: ShapeComparison<'_>, inner: Ty, other: Ty) -> bool {
     let upper = platform_shape_upper_bound(comparison.oracle.platform_flexible_upper_bound(inner));
     same_type_argument_with(comparison, other, inner)
+        || same_type_argument_with(comparison, other, inner.definitely_non_null())
         || same_type_argument_with(comparison, other, Ty::nullable(inner))
         || (upper != inner
             && (same_type_argument_with(comparison, other, upper)

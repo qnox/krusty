@@ -133,7 +133,6 @@ delegation/delegationDifferentModule.kt
 enum/defaultCtor/noPrimaryConstructor.kt
 enum/enumEntriesNameClashes.kt
 enum/enumEntryMembers.kt
-enum/sortEnumEntries.kt
 evaluate/intrinsicConst/equals_after.kt
 extensionProperties/extensionPropertyDifferentReceiver.kt
 fakeOverride/intersectionInLocal.kt
@@ -234,10 +233,7 @@ reflection/types/innerGenericArguments.kt
 reflection/types/typeArguments.kt
 reflection/types/useSiteVariance.kt
 regressions/directInvokeNameBasedDestructuring.kt
-regressions/kt2017.kt
 regressions/kt2246.kt
-regressions/kt5056.kt
-regressions/kt6434.kt
 regressions/objectCaptureOuterConstructorProperty.kt
 reified/callableReferenceInlinedFunFromOtherModule.kt
 reified/reifiedIntersectionTypeArgumentCrossModule.kt

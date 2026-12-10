@@ -134,6 +134,13 @@ impl SymbolSource for ResolverSource<'_> {
         }
     }
 
+    fn project_nominal_supertypes(&self, ty: Ty) -> Option<Vec<Ty>> {
+        match self {
+            Self::Direct(source) => source.project_nominal_supertypes(ty),
+            Self::Memoized(source) => source.project_nominal_supertypes(ty),
+        }
+    }
+
     fn actualized_expect(&self, internal: TypeName) -> Option<TypeName> {
         match self {
             Self::Direct(source) => source.actualized_expect(internal),
@@ -203,7 +210,7 @@ impl SymbolSource for ResolverSource<'_> {
         }
     }
 
-    fn type_variable_bounds(&self, name: &str) -> Vec<Ty> {
+    fn type_variable_bounds(&self, name: &str) -> Option<Vec<Ty>> {
         match self {
             Self::Direct(source) => source.type_variable_bounds(name),
             Self::Memoized(source) => source.type_variable_bounds(name),

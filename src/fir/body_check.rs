@@ -638,11 +638,20 @@ impl BodyFirChecker<'_> {
     }
 
     fn safe_call_guard_receiver(&self, mut receiver: FirReceiver) -> FirReceiver {
-        while let Some(FirExprKind::ImplicitConversion { value, .. }) = self
+        while let Some(FirExprKind::ImplicitConversion { value, conversion }) = self
             .body
             .expr(receiver.value)
             .map(|expression| &expression.kind)
         {
+            // A checked nullable reference refinement is part of the receiver expression.
+            // Its cast preserves null. Operand conversions that need a present value remain
+            // on the selector so they are evaluated after the guard.
+            if let FirConversionKind::SmartCast { to, .. } = conversion.kind {
+                let target = to.get();
+                if target.is_nullable() && target.non_null().is_reference() {
+                    break;
+                }
+            }
             receiver.value = *value;
         }
         receiver.conversion = None;

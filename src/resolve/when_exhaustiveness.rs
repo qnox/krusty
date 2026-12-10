@@ -5,8 +5,8 @@ use super::for_loop_iteration::RuntimeFunction;
 use super::receiver_flow::ReceiverNarrowing;
 use super::scope::FlowExclusion;
 use super::{
-    conditional_branch, control_flow_join, Checker, CheckerScope, CompletedFlow, ExprLowering,
-    NarrowPath, ScopeKind, Wanted,
+    conditional_branch, control_flow_join, Checker, CheckerScope, CompletedFlow,
+    DeclinedFlowNarrowing, ExprLowering, NarrowPath, ScopeKind, Wanted,
 };
 use crate::ast::{Expr, ExprId, WhenArm};
 use crate::diag::{names, Span};
@@ -54,9 +54,9 @@ impl Checker<'_> {
                 body: ExprId,
                 ty: Ty,
                 fallthrough_casts: Vec<(NarrowPath, Ty)>,
-                fallthrough_declined: Vec<(String, Ty)>,
+                fallthrough_declined: Vec<DeclinedFlowNarrowing>,
                 arm_casts: Vec<(NarrowPath, Ty)>,
-                arm_declined: Vec<(String, Ty)>,
+                arm_declined: Vec<DeclinedFlowNarrowing>,
                 this_narrow: Option<ReceiverNarrowing>,
             }
             let mut arm_results = Vec::with_capacity(arms.len());
@@ -82,7 +82,7 @@ impl Checker<'_> {
             let entry_intersections = self.local_edge_intersections(scope, &locals);
             let mut arm_exits = Vec::with_capacity(arms.len());
             let mut fallthrough_casts: Vec<(NarrowPath, Ty)> = Vec::new();
-            let mut fallthrough_declined: Vec<(String, Ty)> = Vec::new();
+            let mut fallthrough_declined: Vec<DeclinedFlowNarrowing> = Vec::new();
             let mut completing_flows = Vec::new();
             for arm in &arms {
                 let incoming_fallthrough_casts = fallthrough_casts.clone();
@@ -146,13 +146,12 @@ impl Checker<'_> {
                     fallthrough_declined.append(&mut declined);
                 }
                 // A single condition establishes its true-branch facts in the arm body. Conditions
-                // separated by commas are alternatives, so none of their facts holds for every
-                // path into the body.
+                // separated by commas are alternatives: only what every one of them proves holds.
                 let (mut arm_casts, mut arm_declined) = match arm.conditions.as_slice() {
                     [condition] => {
                         self.when_condition_narrowings(cond_scope, subject, *condition, true)
                     }
-                    _ => (Vec::new(), Vec::new()),
+                    conditions => self.when_alternative_narrowings(cond_scope, subject, conditions),
                 };
                 // `when (this) { is B -> … }` narrows the implicit receiver to `B` in that arm's
                 // body (the `when`-subject analog of `if (this is B)`).
@@ -267,7 +266,9 @@ impl Checker<'_> {
                 result.unwrap_or(Ty::Unit),
                 arm_results.iter().map(|record| (record.body, record.ty)),
             );
-            let missing = if has_else {
+            let needs_else_for_expect =
+                !has_else && subj_ty.is_some_and(|ty| self.is_expect_sealed_subject(ty));
+            let missing = if has_else || needs_else_for_expect {
                 None
             } else {
                 self.when_missing_branches(scope, subject, subj_ty, &arms)
@@ -292,6 +293,17 @@ impl Checker<'_> {
                     self.warn_platform_when_without_null(keyword_span, platform_subject, &arms);
                 }
                 result.unwrap_or(Ty::Unit)
+            } else if needs_else_for_expect {
+                self.diags.error_named(
+                    keyword_span,
+                    crate::diag::names::NO_ELSE_IN_WHEN,
+                    "'when' expression must be exhaustive. Add an 'else' branch ('when' with expect sealed subject cannot be exhaustive without else branch).",
+                );
+                if value_required {
+                    Ty::Error
+                } else {
+                    Ty::Unit
+                }
             } else if value_required {
                 let span = self.span(e);
                 self.diags.error_with_editor_span(
@@ -414,6 +426,22 @@ impl Checker<'_> {
                 format!("'when' subject of type '{subject}' can be null in Java, but null is not handled in any branch. Consider adding a 'null' branch."),
             );
         }
+    }
+
+    /// An actual can add sealed descendants that the common fragment cannot know about.
+    fn is_expect_sealed_subject(&self, ty: Ty) -> bool {
+        use crate::fir::DeclarationFlags;
+        let Some(index) = self.resolved_index else {
+            return false;
+        };
+        ty.non_null()
+            .obj_internal()
+            .and_then(|classifier| index.classifier_in_source(classifier, Some(self.file_index)))
+            .and_then(|declaration| index.declaration_header(declaration))
+            .is_some_and(|header| {
+                header.flags.has(DeclarationFlags::EXPECT)
+                    && header.flags.has(DeclarationFlags::SEALED)
+            })
     }
 
     /// Every sealed descendant of `roots`, transitively (the roots themselves included). A sealed class

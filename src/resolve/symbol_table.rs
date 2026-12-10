@@ -1001,6 +1001,21 @@ impl SymbolTable {
             })
     }
 
+    /// The interface flag of the classifier selected in this source fragment.
+    pub(super) fn classifier_interface_in_source(
+        &self,
+        classifier: TypeName,
+        source: crate::fir::SourceFileId,
+    ) -> Option<bool> {
+        self.class_in_source(classifier, Some(source.raw()))
+            .map(ClassSig::is_interface)
+            .or_else(|| {
+                self.libraries
+                    .classifier(classifier)
+                    .map(|declaration| declaration.is_interface())
+            })
+    }
+
     pub(super) fn class_with_declaration(
         &self,
         internal: TypeName,
@@ -1011,6 +1026,19 @@ impl SymbolTable {
             .into_iter()
             .flatten()
             .chain(self.class_by_type_name(internal))
+            .find(|class| class.stable_declaration == Some(declaration))
+    }
+
+    pub(super) fn class_with_declaration_mut(
+        &mut self,
+        internal: TypeName,
+        declaration: crate::fir::DeclarationId,
+    ) -> Option<&mut ClassSig> {
+        self.retained_expect_classes
+            .get_mut(&internal)
+            .into_iter()
+            .flatten()
+            .chain(self.classes.get_mut(&internal))
             .find(|class| class.stable_declaration == Some(declaration))
     }
 

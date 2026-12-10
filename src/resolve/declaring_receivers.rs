@@ -19,13 +19,45 @@ impl Checker<'_> {
         let mut statements = std::mem::take(&mut self.resolved_stmt_operator_calls);
         {
             let source = self.fed_source();
-            let selected = calls
-                .values_mut()
-                .chain(operators.values_mut().map(|target| target.call.as_mut()))
-                .chain(statements.values_mut().map(|target| target.call.as_mut()));
-            for call in selected {
-                if let ResolvedCall::Member(selected) = call {
-                    selected.declaring_receiver = declaring_receiver(&source, selected);
+            let publish = |call: &mut ResolvedCall| {
+                let ResolvedCall::Member(selected) = call else {
+                    return None;
+                };
+                let actual = selected.member.stable_declaration.and_then(|declaration| {
+                    self.resolved_index?
+                        .source_fragments()
+                        .actualized_alias_callable(declaration)
+                });
+                if let Some(declaration) = actual.and_then(|actual| {
+                    self.libraries
+                        .external_callable(actual.external)
+                        .map(|declaration| (actual.receiver, declaration.callable))
+                }) {
+                    let (receiver, callable) = declaration;
+                    let mut implementation = ResolvedMember::from_callable(
+                        receiver,
+                        callable,
+                        selected.projected_return_hazard,
+                    );
+                    implementation.declaring_receiver =
+                        declaring_receiver(&source, &implementation);
+                    implementation.actualized_expect_member = true;
+                    implementation.ret = selected.ret;
+                    implementation.member.params = std::mem::take(&mut selected.member.params);
+                    implementation.member.call_sig = selected.member.call_sig.clone();
+                    implementation.context_args = std::mem::take(&mut selected.context_args);
+                    return Some(ResolvedCall::Member(implementation));
+                }
+                selected.declaring_receiver = declaring_receiver(&source, selected);
+                None
+            };
+            calls.replace_selections(publish);
+            // An operator convention keeps the generic facts and argument slots it recorded: the
+            // actualized declaration replaces only the selected call and carries the same
+            // parameters and signature over.
+            for target in operators.values_mut().chain(statements.values_mut()) {
+                if let Some(replacement) = publish(target.call.as_mut()) {
+                    *target.call = replacement;
                 }
             }
         }

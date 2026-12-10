@@ -1948,6 +1948,8 @@ pub struct File {
     /// The full source range of a written type, keyed by its shorter classifier anchor.
     /// A type whose anchor already covers the full range needs no entry.
     pub written_type_spans: crate::fx_hash::HashMap<Span, Span>,
+    /// Complete written supertype list, keyed by its first type reference.
+    pub written_supertype_lists: crate::fx_hash::HashMap<u32, Span>,
     /// Every `typealias Name<T…> = Target`: the alias name, its declared type-parameter names, and
     /// the complete source target shape. Resolution binds this once for semantic use and metadata.
     pub type_alias_fun: Vec<(String, Vec<String>, TypeRef)>,
@@ -2086,6 +2088,38 @@ impl File {
             .get(id.0 as usize)
             .copied()
             .or_else(|| self.retained_expr_spans.get(&id).copied())
+    }
+
+    /// The span the frontend assigns to a call or property read for emitted source positions.
+    pub(crate) fn expression_source_span(&self, expression: ExprId) -> Span {
+        let index = expression.0 as usize;
+        let expr = self.expr(expression);
+        let member_name_span = |index: usize, name: &str| {
+            self.exact_member_name_spans
+                .get(&(index as u32))
+                .copied()
+                .unwrap_or_else(|| {
+                    let span = self.expr_spans[index];
+                    Span::new(span.hi.saturating_sub(name.len() as u32), span.hi)
+                })
+        };
+        match expr {
+            // kotlinc anchors a binary-operator form `a foo b` at its left operand, like `a + b`,
+            // even when the name starts the next line inside parentheses.
+            Expr::Call { .. } if self.infix_calls.contains(&(index as u32)) => {
+                self.expr_spans[index]
+            }
+            Expr::Call { callee, .. } => match &self.expr_arena[callee.0 as usize] {
+                Expr::Member { name, .. } | Expr::SafeCall { name, .. } => {
+                    member_name_span(callee.0 as usize, name)
+                }
+                _ => self.expr_spans[callee.0 as usize],
+            },
+            Expr::Member { name, .. } | Expr::SafeCall { name, .. } => {
+                member_name_span(index, name)
+            }
+            _ => self.expr_spans[index],
+        }
     }
 
     /// The span of the name the member access `member` (`receiver.name`, or a safe call

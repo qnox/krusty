@@ -170,10 +170,14 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// Whether `call` was checked as a nested annotation: a call the checker typed as an
-    /// annotation class without selecting a callable for it.
-    fn constructs_nested_annotation(&self, call: ExprId) -> bool {
+    /// A nested annotation selects a constructor or an annotation application. A function
+    /// returning an annotation is still an ordinary call, including through a function value.
+    pub(super) fn constructs_nested_annotation(&self, call: ExprId) -> bool {
         !self.resolved_calls.contains_key(&call)
+            && !matches!(
+                self.expr_lowers.get(&call),
+                Some(ExprLowering::Invoke { .. } | ExprLowering::ReceiverFnInvoke { .. })
+            )
             && self.expr_types[call.0 as usize]
                 .kotlin_class_internal()
                 .is_some_and(|annotation| self.annotation_shape(annotation).is_some())
