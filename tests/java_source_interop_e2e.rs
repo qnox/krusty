@@ -714,6 +714,7 @@ const val STRING_NE: Boolean = Bar.STRING_NE
 const val STRING_EQ_FALSE: Boolean = Bar.STRING_EQ_FALSE
 const val STRING_JOINED_EQ: Boolean = Bar.STRING_JOINED_EQ
 const val PLAIN: String = Bar.PLAIN
+const val INFERRED = Bar.PLAIN
 const val TEXT_CONST: String = Bar.TEXT
 const val JOINED_CONST: String = Bar.JOINED
 
@@ -1401,6 +1402,46 @@ fun call(value: String?) {
     assert_eq!(
         diagnostics,
         ["argument type mismatch: actual type is 'String?', but 'String' was expected."]
+    );
+}
+
+#[test]
+fn java_constant_field_keeps_its_explicit_nullable_annotation() {
+    let java = [
+        (
+            "Nullable.java",
+            r#"
+package org.jetbrains.annotations;
+import java.lang.annotation.*;
+@Target(ElementType.FIELD)
+@Retention(RetentionPolicy.CLASS)
+public @interface Nullable {}
+"#,
+        ),
+        (
+            "Lib.java",
+            r#"
+import org.jetbrains.annotations.*;
+public class Lib {
+    @Nullable public static final String TEXT = "hello";
+    public static final String PLAIN = "plain";
+}
+"#,
+        ),
+    ];
+    let Some(diagnostics) = mixed_diagnostics(
+        &java,
+        r#"
+fun annotated(): String = Lib.TEXT
+fun plain(): String = Lib.PLAIN
+"#,
+    ) else {
+        return;
+    };
+
+    assert_eq!(
+        diagnostics,
+        ["return type mismatch: expected 'String', actual 'String?'."]
     );
 }
 
