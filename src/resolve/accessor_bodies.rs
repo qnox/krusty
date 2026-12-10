@@ -4,10 +4,11 @@
 //! applications written for that use-site (`@get:OptIn(M::class)`) and the accessor's own
 //! (`@OptIn(M::class) get()`), nested in the property's declaration policies.
 
-use crate::ast::{FunBody, PropAccessor, PropDecl};
+use crate::ast::{ExprId, FunBody, PropAccessor, PropDecl};
 use crate::types::{PropertyAnnotationSite, Ty};
 
-use super::{Checker, CheckerScope, ScopeKind};
+use super::scope::PathRoot;
+use super::{Checker, CheckerScope, ExprLowering, NarrowPath, ScopeKind};
 
 /// What a getter body is checked against.
 pub(super) struct GetterResult {
@@ -95,5 +96,54 @@ impl Checker<'_> {
             }
         });
         self.active_lexical_policies.truncate(policy_depth);
+    }
+
+    pub(super) fn with_ret_field<R>(
+        &mut self,
+        ret_ty: Ty,
+        field_ty: Option<Ty>,
+        field_stable: bool,
+        field_scope: &CheckerScope<'_>,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let field_receiver_identity = field_ty.and_then(|_| {
+            self.implicit_receivers(field_scope)
+                .into_iter()
+                .find(|receiver| receiver.class_receiver)
+                .map(|receiver| receiver.identity)
+        });
+        let prev_ret = std::mem::replace(&mut self.ret_ty, ret_ty);
+        let prev_field = std::mem::replace(&mut self.field_ty, field_ty);
+        let prev_stable = std::mem::replace(&mut self.field_stable, field_stable);
+        let previous_receiver =
+            std::mem::replace(&mut self.field_receiver_identity, field_receiver_identity);
+        let r = f(self);
+        self.ret_ty = prev_ret;
+        self.field_ty = prev_field;
+        self.field_stable = prev_stable;
+        self.field_receiver_identity = previous_receiver;
+        r
+    }
+
+    /// The type of the `field` read `read` in an accessor: the backing field's declared type, or
+    /// the type a null check or type test proved when the field is stable (a `val`'s), since no
+    /// other read can change it before this one.
+    pub(super) fn backing_field_read_ty(&mut self, scope: &CheckerScope<'_>, read: ExprId) -> Ty {
+        let declared = self.field_ty.expect("`field` is read inside an accessor");
+        let root = PathRoot::BackingField {
+            stable: self.field_stable,
+        };
+        self.expr_lowers
+            .insert(read, ExprLowering::BackingFieldRead { storage: declared });
+        self.read_flow_roots.insert(read, root.clone());
+        let path = NarrowPath::root_only(root);
+        match self.lookup_path_narrowing(scope, &path) {
+            Some(narrowed)
+                if self.stable_path_ty(scope, &path, self.span(read)) == Some(declared) =>
+            {
+                narrowed
+            }
+            _ => declared,
+        }
     }
 }
