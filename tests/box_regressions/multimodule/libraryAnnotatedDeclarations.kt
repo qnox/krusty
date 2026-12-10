@@ -32,6 +32,14 @@ fun relocated(): String = "relocated"
 @OptIn(ExperimentalStdlibApi::class, ExperimentalUnsignedTypes::class)
 fun checked(): String = "checked"
 
+@Suppress("UNUSED")
+class Marked(val tag: String)
+
+@Deprecated("retired class", level = DeprecationLevel.WARNING)
+class Retired {
+    fun name(): String = "retired"
+}
+
 class Holder(base: Int) {
     @Suppress("UNUSED")
     val size: Int = base + 1
@@ -59,6 +67,8 @@ fun box(): String {
     if (relocated() != "relocated") return "relocated"
     if (checked() != "checked") return "checked"
     if (viaGetter != 7) return "viaGetter"
+    if (Marked("m").tag != "m") return "marked"
+    if (@Suppress("DEPRECATION") Retired().name() != "retired") return "retired class"
     viaSetter = 4
     if (viaSetter != 4) return "viaSetter"
     val holder = Holder(2)

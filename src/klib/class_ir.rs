@@ -52,6 +52,8 @@ pub(super) struct PreparedClass {
     members: Vec<PreparedMember>,
     /// A value class's underlying property, by name and type.
     value_representation: Option<(String, Ty)>,
+    /// The applications of annotations the class's declaration states.
+    annotations: Vec<super::annotation_ir::PreparedAnnotation>,
 }
 
 enum PreparedMember {
@@ -457,6 +459,7 @@ fn prepared_class(
         supertypes: supertypes(ir, class)?,
         members,
         value_representation,
+        annotations: super::annotation_ir::prepare(&class.applied_annotations, facts)?,
     })
 }
 
@@ -504,8 +507,7 @@ fn body_scope<'a>(
     }
 }
 
-/// A source class, top-level or a member of another class, with no applied annotations and no
-/// enum-entry body, data, value, inner or other special kind.
+/// A source class, top-level or a member of another class, with no enum-entry body, data, value, inner or other special kind.
 fn ordinary_class(class: &IrClass) -> bool {
     class.is_source_declared
         && !class.is_compiler_generated
@@ -525,7 +527,6 @@ fn ordinary_class(class: &IrClass) -> bool {
             || class.is_script)
         && class.captured_type_params.is_empty()
         && class.published_nested_classifiers.is_empty()
-        && !class.applied_annotations.declares_annotations()
         && !class.explicit_param_stores
         && class.pre_super_param_fields.is_empty()
         && class.super_arg_prelude.is_empty()
@@ -1161,6 +1162,11 @@ impl<'w> ClassWriter<'w> {
         base.field_varint(1, symbol(signature, CLASS_SYMBOL));
         base.field_varint(2, u64::from(tables.string("DEFINED")));
         base.field_varint(4, class.flags);
+        for annotation in &class.annotations {
+            let encoded =
+                BodyEncoder::new(tables, 0, &[], &[]).annotation(&annotation.body, annotation.call);
+            base.repeated_message(5, &encoded);
+        }
         let this_symbol = symbol(tables.local_signature(), RECEIVER_PARAMETER_SYMBOL);
         let this_receiver =
             self.parameter("<this>", class.self_type, this_symbol, "INSTANCE_RECEIVER");
