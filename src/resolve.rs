@@ -11009,9 +11009,13 @@ impl<'a> Checker<'a> {
                             }
                         }
                     }
-                    if let Some(ref pts) = selected_lambda_pts {
-                        if matches!(self.file.expr(a), Expr::Lambda { .. }) && i < pts.len() {
-                            let selected_params = pts[i]
+                    if let Some(inputs) = lambda_call_shapes::postponed_lambda_inputs(
+                        selected_lambda_pts.as_deref(),
+                        selected_lambda_expected.as_deref(),
+                        i,
+                    ) {
+                        if matches!(self.file.expr(a), Expr::Lambda { .. }) {
+                            let selected_params = inputs
                                 .iter()
                                 .map(|parameter| {
                                     crate::symbol_resolver::ty_subst_keep_unbound(
