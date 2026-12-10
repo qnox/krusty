@@ -375,6 +375,12 @@ struct LoopEntryBinding {
     capture_identity: Option<u32>,
 }
 
+/// The writes a checked loop performed and what each variable read as at its entry.
+pub(super) struct CheckedLoop {
+    writes: TryBodyWrites,
+    entry_reads: HashMap<u32, Ty>,
+}
+
 /// What a checked loop leaves behind: the writes it performed, and what each variable visible at
 /// its entry read as there, by flow identity.
 struct LoopExit<'a> {
@@ -543,7 +549,7 @@ impl Checker<'_> {
         body: ExprId,
         label: Option<String>,
     ) {
-        self.check_loop_with_writes(scope, &[cond, body], |checker| {
+        let checked = self.check_loop_keeping_writes(scope, &[cond, body], |checker| {
             let ct = checker.expr(scope, cond);
             checker.expect_assignable(Ty::Boolean, ct, checker.span(cond), "while condition");
             // `while (x != null) …` — the condition holds on body entry, so narrow stable
@@ -577,7 +583,7 @@ impl Checker<'_> {
             }
             // The body may have replaced the value the condition read. The same exit clear that
             // drops a narrowing of a written root drops this unpublished fact.
-            self.clear_narrowings_for_loop_parts(scope, LoopParts::Independent(&[cond, body]));
+            self.clear_loop_exit(scope, LoopParts::Independent(&[cond, body]), &checked);
             return;
         }
         let (casts, declined) = self.condition_narrowings(scope, cond, false);
@@ -782,18 +788,45 @@ impl Checker<'_> {
         expressions: &[ExprId],
         check: impl FnOnce(&mut Self),
     ) {
+        self.check_loop_keeping_writes(scope, expressions, check);
+    }
+
+    /// [`Self::check_loop_with_writes`] that also hands back what the loop wrote, for a caller
+    /// that clears the loop's exit again.
+    fn check_loop_keeping_writes(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        expressions: &[ExprId],
+        check: impl FnOnce(&mut Self),
+    ) -> CheckedLoop {
         let parts = LoopParts::Independent(expressions);
         let entry_reads = self.clear_narrowings_for_loop_parts(scope, parts, None);
         let (_, writes) = self.try_body_written_bindings(|checker| {
             check(checker);
             Ty::Unit
         });
+        let checked = CheckedLoop {
+            writes,
+            entry_reads,
+        };
+        self.clear_loop_exit(scope, parts, &checked);
+        checked
+    }
+
+    /// Clear what a checked loop's writes invalidated at its exit, keeping the type every write and
+    /// the entry still prove.
+    fn clear_loop_exit(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        parts: LoopParts<'_>,
+        checked: &CheckedLoop,
+    ) {
         self.clear_narrowings_for_loop_parts(
             scope,
             parts,
             Some(LoopExit {
-                writes: &writes,
-                entry_reads: &entry_reads,
+                writes: &checked.writes,
+                entry_reads: &checked.entry_reads,
             }),
         );
     }
