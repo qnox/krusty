@@ -39122,9 +39122,9 @@ impl<'a> Checker<'a> {
                 && ty.targs[0].name == "Nothing"
                 && !ty.targs[0].nullable()
             {
-                self.diags.error(
-                    ty.span,
-                    "cannot check for instance of erased type 'Array<Nothing>'.".to_string(),
+                self.diags.report_error(
+                    self.file.written_type_span(ty.span),
+                    crate::diagnostic_wording::cannot_check_for_erased("Array<Nothing>"),
                 );
                 return self.set(e, Ty::Error);
             }
@@ -39153,9 +39153,9 @@ impl<'a> Checker<'a> {
                         Some(shape) => self.erased_function_shape_display(scope, shape),
                         None => self.diagnostic_type_name(tt, &[tt]),
                     };
-                    self.diags.error(
-                        ty.span,
-                        format!("cannot check for instance of erased type '{rendered}'."),
+                    self.diags.report_error(
+                        self.file.written_type_span(ty.span),
+                        crate::diagnostic_wording::cannot_check_for_erased(&rendered),
                     );
                     return Ty::Error;
                 }
