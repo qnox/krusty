@@ -15,6 +15,7 @@ use super::{ir_signature, KlibCalleeOrigin, KlibDeclarationBodies};
 use crate::fx_hash::HashSet;
 use crate::libraries::{KlibDeclarationSignature, KlibDependencyCallable};
 use crate::metadata::id_signature::{KlibAccessorIdSignature, KlibPublicIdSignature};
+use crate::metadata::klib_ir::semantic_types::function_classifier_supertypes;
 use crate::metadata::klib_ir::tree::{KlibIrArena, KlibIrClass, KlibIrMember, KlibIrType};
 use crate::metadata::klib_ir::KlibIrSignature;
 
@@ -28,9 +29,14 @@ impl KlibDeclarationBodies {
         body_module: &str,
         declaration: &KlibDeclarationSignature,
     ) -> KlibCalleeOrigin {
+        // A language-declared function classifier has no serialized class: its members are the
+        // ones its declared supertypes provide.
         let class = match self.member_class(body_module, declaration) {
-            Ok(Some((arena, class, _))) => (arena, class),
-            Ok(None) => return KlibCalleeOrigin::Missing,
+            Ok(Some((arena, class, _))) => Some((arena, class)),
+            Ok(None) if language_function_supertypes(declaration).is_empty() => {
+                return KlibCalleeOrigin::Missing
+            }
+            Ok(None) => None,
             Err(()) => return KlibCalleeOrigin::Ambiguous,
         };
         let found = match self.inherited(body_module, declaration) {
@@ -45,9 +51,9 @@ impl KlibDeclarationBodies {
                     .iter()
                     .filter(|identity| self.function_has_body(identity) == Some(true))
                     .collect::<Vec<_>>();
-                match implemented.as_slice() {
-                    [one] => KlibCalleeOrigin::Exact((*one).clone()),
-                    [] => self.most_specific(body_module, class, several),
+                match (implemented.as_slice(), class) {
+                    ([one], _) => KlibCalleeOrigin::Exact((*one).clone()),
+                    ([], Some(class)) => self.most_specific(body_module, class, several),
                     _ => KlibCalleeOrigin::Ambiguous,
                 }
             }
@@ -136,6 +142,15 @@ impl KlibDeclarationBodies {
                 KlibCalleeOrigin::Missing => {}
             }
             let Some((arena, class, member)) = self.member_class(body_module, &declaration)? else {
+                pending.extend(
+                    language_function_supertypes(&declaration)
+                        .into_iter()
+                        .filter_map(|supertype| {
+                            as_member_of(&declaration, &supertype).map(|inherited| {
+                                (inherited, applied_member::Application::default())
+                            })
+                        }),
+                );
                 continue;
             };
             let application = application.rooted_at(class);
@@ -561,6 +576,19 @@ fn member_functions<'a>(
         .into_iter()
         .filter(|function| function.constructor || function.dispatch_receiver.is_some())
         .collect()
+}
+
+/// The declared supertypes of the language-declared function classifier that owns `declaration`;
+/// empty when no such classifier does. No KLIB serializes `FunctionN`, `KFunctionN` or
+/// `SuspendFunctionN`, so the compiler's declaration of the classifier is the one place its
+/// supertypes, and so its inherited members, are stated.
+fn language_function_supertypes(
+    declaration: &KlibDeclarationSignature,
+) -> Vec<KlibPublicIdSignature> {
+    let KlibDeclarationSignature::Public(member) = declaration else {
+        return Vec::new();
+    };
+    function_classifier_supertypes(member)
 }
 
 /// `declaration` as the same member of `class`.

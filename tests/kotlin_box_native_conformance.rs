@@ -1084,6 +1084,20 @@ fn native_official_dependency_override_call_takes_the_inherited_default() {
     );
 }
 
+// PLATFORM-SPECIFIC: official Kotlin/Native KLIB production and linking, as above. The complete
+// portable Kotlin input is the shared multi-module regression.
+//
+/// A library data class's generated `hashCode` hashes a function-typed property. The official
+/// producer serializes the call as a member of `kotlin.Function3`, which no KLIB declares: the
+/// language owns function classifiers, whose `hashCode` is the one `Any` declares.
+#[test]
+fn native_official_dependency_data_class_hashes_its_function_typed_property() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/dependencyDataClassFunctionTypeHashCode.kt"),
+        "dependencyDataClassFunctionTypeHashCode",
+    );
+}
+
 /// A library body calls an array factory with no elements: the omitted vararg is an empty pack.
 #[test]
 fn native_official_dependency_array_factory_with_no_elements_is_empty() {
@@ -1092,6 +1106,21 @@ fn native_official_dependency_array_factory_with_no_elements_is_empty() {
             "box_regressions/multimodule/DependencyBodyCallsArrayFactoryWithNoElements.kt"
         ),
         "DependencyBodyCallsArrayFactoryWithNoElements",
+    );
+}
+
+// PLATFORM-SPECIFIC: official Kotlin/Native KLIB production and linking, as above. The complete
+// portable Kotlin input is the shared multi-module regression.
+//
+/// As above for a reflective function type: `KFunction1.hashCode` reaches `Any` through the
+/// classifier's declared supertypes `KFunction` and `Function1`.
+#[test]
+fn native_official_dependency_data_class_hashes_its_reflective_function_typed_property() {
+    run_native_against_official_producer(
+        include_str!(
+            "box_regressions/multimodule/dependencyDataClassReflectiveFunctionTypeHashCode.kt"
+        ),
+        "dependencyDataClassReflectiveFunctionTypeHashCode",
     );
 }
 
