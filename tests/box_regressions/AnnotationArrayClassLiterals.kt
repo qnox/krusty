@@ -1,3 +1,8 @@
+// TARGET_BACKEND: JVM
+// PLATFORM-SPECIFIC: kotlinc for Wasm rejects `Array<T>::class` ("only classes are allowed on the
+// left-hand side of a class literal"), so this whole program is a JVM fixture.
+// AnnotationArrayClassLiteralsPortable.kt keeps every literal the other targets accept.
+
 @file:OptIn(kotlin.ExperimentalUnsignedTypes::class)
 
 import kotlin.reflect.KClass
