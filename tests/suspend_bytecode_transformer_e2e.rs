@@ -453,7 +453,7 @@ fn a_chained_suspend_extension_reuses_its_unnamed_receiver_slot() {
 /// KLIB provides does not lower for wasm yet.
 #[test]
 fn a_chained_reified_suspend_extension_reuses_its_unnamed_receiver_slot() {
-    let concrete = "suspend inline fun Reply.body(): Any? = unwrap()";
+    let concrete = "suspend inline fun Reply.body(): String = unwrap() as String";
     let reified = "suspend inline fun <reified T> Reply.body(): T = unwrap() as T";
     assert!(CHAINED_RECEIVER_PROGRAM.contains(concrete));
     let differences =

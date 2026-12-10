@@ -99,7 +99,9 @@ pub(super) fn is_string_constant(insn: &Insn) -> bool {
     matches!(insn, Insn::Ldc(Constant::String(_)))
 }
 
-/// `Intrinsics.checkNotNullExpressionValue` or the older `checkExpressionValueIsNotNull`.
+/// `Intrinsics.checkNotNullExpressionValue`, the older `checkExpressionValueIsNotNull`, or the
+/// `checkNotNull(value, message)` a non-null `as` writes: each takes the checked value and its
+/// message.
 pub(super) fn is_expression_null_check(insn: &Insn) -> bool {
     matches!(
         insn,
@@ -108,7 +110,9 @@ pub(super) fn is_expression_null_check(insn: &Insn) -> bool {
                 && desc == "(Ljava/lang/Object;Ljava/lang/String;)V"
                 && matches!(
                     name.as_str(),
-                    "checkNotNullExpressionValue" | "checkExpressionValueIsNotNull"
+                    "checkNotNullExpressionValue"
+                        | "checkExpressionValueIsNotNull"
+                        | "checkNotNull"
                 )
     )
 }
