@@ -355,7 +355,9 @@ mod tests {
             } else {
                 assert_allowed_crate_modules_in_file
             };
-            if path.ends_with("java_stub.rs") {
+            if path.ends_with("java_stub.rs") || path.starts_with(source_path("src/jvm/java_stub")) {
+                // The Java stub unit as a whole reads the Java source model it stubs, including
+                // its constant-link resolution in `java_stub/constant_links.rs`.
                 let mut allowed = allowed.to_vec();
                 allowed.push("java_source");
                 check(&path, &allowed);

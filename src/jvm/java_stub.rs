@@ -26,9 +26,8 @@ use super::classfile::{
 };
 use crate::fx_hash::{HashMap, HashSet};
 use crate::java_source::{
-    lex_java, parse_raw_file, primitive_desc, resolve_internal_name,
-    resolve_internal_name_with_depth, DeclKind, FileCtx, JavaConstant, JavaFieldInitializer,
-    Member, RawDecl, ResolvedJavaName, SrcType, SrcWildcard, STUB_DEFAULT,
+    lex_java, parse_raw_file, primitive_desc, resolve_internal_name_with_depth, DeclKind, FileCtx,
+    JavaFieldInitializer, Member, RawDecl, ResolvedJavaName, SrcType, SrcWildcard, STUB_DEFAULT,
 };
 
 #[cfg(test)]
