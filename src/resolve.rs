@@ -24207,7 +24207,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
     let delegate_setvalue_targets = delegate_setvalue_targets.into_entries();
     let delegate_provide_targets = delegate_provide_targets.into_entries();
     let resolved_sam_conversions =
-        captured_call_results::approximate_sam_conversions(resolved_sam_conversions.into_entries());
+        intersection_inference::completed(resolved_sam_conversions, &selected_generic_calls);
     if !capture_discovery && !fragment.publishes_annotation_metadata() {
         if let Some(syms) = syms.pass_one_symbols_mut() {
             publish_checked_primary_constructor_types(

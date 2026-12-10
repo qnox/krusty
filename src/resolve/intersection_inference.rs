@@ -8,6 +8,9 @@
 use super::*;
 use crate::types::TyKind;
 
+mod sam_arguments;
+pub(in crate::resolve) use sam_arguments::completed;
+
 pub(super) fn record_direct_lower_input(
     signature: Option<&crate::libraries::GenericSig>,
     declared: Ty,
@@ -53,6 +56,9 @@ pub(super) struct SelectedGenericCall {
     /// [`Checker::approximated_intersection_arguments`]). The substitution stays the intersection;
     /// a parameter type checked FIR publishes carries the approximation in its place.
     published_intersections: HashMap<usize, Ty>,
+    /// The call's arguments converted to a functional interface whose converted type applies an
+    /// intersection type (see `sam_intersection_arguments`).
+    pub(super) intersection_sam_arguments: Vec<ExprId>,
 }
 
 impl SelectedGenericCall {
@@ -1124,8 +1130,10 @@ impl Checker<'_> {
                 intersections,
                 reified_runtimes,
                 published_intersections,
+                intersection_sam_arguments: Vec::new(),
             },
         );
+        self.record_intersection_sam_arguments(call, signature, call_sig);
 
         let result_formal = match signature.ret.kind() {
             TyKind::TyParam(formal, _) | TyKind::Var(formal, _) => Some(formal.as_str()),

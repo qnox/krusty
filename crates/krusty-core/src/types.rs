@@ -1078,6 +1078,11 @@ impl Ty {
         }
     }
 
+    /// Whether an intersection type occurs anywhere in this type, including inside its arguments.
+    pub fn mentions_intersection(self) -> bool {
+        self.mentions_marker(&|ty| matches!(ty.kind(), TyKind::Intersection(_)))
+    }
+
     pub fn mentions_ty_param(self) -> bool {
         match self.kind() {
             TyKind::TyParam(..) | TyKind::Var(..) => true,
