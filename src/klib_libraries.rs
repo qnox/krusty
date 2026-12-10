@@ -87,6 +87,81 @@ pub struct KlibLibraries {
 }
 
 impl KlibLibraries {
+    /// The declaration a linked dependency names, realized once per compilation by
+    /// `SymbolLookups::dependency_callable`.
+    fn realize_dependency_callable(
+        &self,
+        linked: &crate::libraries::KlibDependencyCallable,
+    ) -> Option<(
+        crate::fir::ExternalCallableId,
+        crate::libraries::ExternalCallableRealization,
+    )> {
+        let bound = self.bound_dependency(linked);
+        // A file-private intrinsic is published under the public identity its metadata declares.
+        let identity = self
+            .inventory
+            .intrinsic_facts()
+            .file_private_public_identity(&bound)
+            .unwrap_or(&bound);
+        // A serialized identity names one declaration: a function, a property accessor or a
+        // constructor.
+        let external =
+            if let Some((placement, signed)) = self.inventory.dependency_function(identity) {
+                let package = crate::libraries::EnclosingBounds::default();
+                let enclosing = self
+                    .inventory
+                    .dependency_declaring_class(identity)
+                    .map_or(&package, |(_, class)| class.type_parameters.enclosing());
+                lookup::published_function(&self.identities, signed, placement, enclosing)
+                    .callable
+                    .external_identity?
+            } else if let Some((placement, signed, classifier)) =
+                self.inventory.dependency_property(identity)
+            {
+                let package = crate::libraries::EnclosingBounds::default();
+                let enclosing = classifier.map_or(&package, |classifier| {
+                    classifier.type_parameters.enclosing()
+                });
+                let property =
+                    lookup::published_property(&self.identities, signed, placement, enclosing);
+                // The accessor the identity serializes; the realization check below proves it.
+                let setter = signed.setter.as_ref().is_some_and(|setter| {
+                    identity.declaration
+                        == crate::libraries::KlibDeclarationSignature::Accessor(setter.clone())
+                });
+                if setter {
+                    property.setter?.external_identity?
+                } else {
+                    property.getter.external_identity?
+                }
+            } else if let Some((owner, classifier, constructor)) =
+                self.inventory.dependency_constructor(identity)
+            {
+                classifier_records::published_constructor(
+                    &self.identities,
+                    owner,
+                    classifier,
+                    constructor,
+                )
+                .external_identity?
+            } else {
+                // An enum class's implicit `values`, `valueOf` or `entries` getter, normalized
+                // exactly as the class publishes it.
+                let (owner, classifier) = self.inventory.dependency_enum_member(identity)?;
+                classifier_records::enum_class_members(&self.identities, owner, classifier)
+                    .into_iter()
+                    .filter_map(|(_, member)| member.external_identity)
+                    .find(|&external| {
+                        self.external_callable(external).is_some_and(|realization| {
+                            realization.dependency_callable.as_ref() == Some(linked)
+                        })
+                    })?
+            };
+        let realization = self.external_callable(external)?;
+        (realization.dependency_callable.as_ref() == Some(linked))
+            .then_some((external, realization))
+    }
+
     /// The identity the inventory holds for the declaration the program links `linked` to: the
     /// declaration of the same signature in the library the checker bound it to, which is the one
     /// class the inventory keeps for the name.
@@ -357,70 +432,8 @@ impl SymbolSource for KlibLibraries {
         crate::fir::ExternalCallableId,
         crate::libraries::ExternalCallableRealization,
     )> {
-        let bound = self.bound_dependency(linked);
-        // A file-private intrinsic is published under the public identity its metadata declares.
-        let identity = self
-            .inventory
-            .intrinsic_facts()
-            .file_private_public_identity(&bound)
-            .unwrap_or(&bound);
-        // A serialized identity names one declaration: a function, a property accessor or a
-        // constructor.
-        let external =
-            if let Some((placement, signed)) = self.inventory.dependency_function(identity) {
-                let package = crate::libraries::EnclosingBounds::default();
-                let enclosing = self
-                    .inventory
-                    .dependency_declaring_class(identity)
-                    .map_or(&package, |(_, class)| class.type_parameters.enclosing());
-                lookup::published_function(&self.identities, signed, placement, enclosing)
-                    .callable
-                    .external_identity?
-            } else if let Some((placement, signed, classifier)) =
-                self.inventory.dependency_property(identity)
-            {
-                let package = crate::libraries::EnclosingBounds::default();
-                let enclosing = classifier.map_or(&package, |classifier| {
-                    classifier.type_parameters.enclosing()
-                });
-                let property =
-                    lookup::published_property(&self.identities, signed, placement, enclosing);
-                // The accessor the identity serializes; the realization check below proves it.
-                let setter = signed.setter.as_ref().is_some_and(|setter| {
-                    identity.declaration
-                        == crate::libraries::KlibDeclarationSignature::Accessor(setter.clone())
-                });
-                if setter {
-                    property.setter?.external_identity?
-                } else {
-                    property.getter.external_identity?
-                }
-            } else if let Some((owner, classifier, constructor)) =
-                self.inventory.dependency_constructor(identity)
-            {
-                classifier_records::published_constructor(
-                    &self.identities,
-                    owner,
-                    classifier,
-                    constructor,
-                )
-                .external_identity?
-            } else {
-                // An enum class's implicit `values`, `valueOf` or `entries` getter, normalized
-                // exactly as the class publishes it.
-                let (owner, classifier) = self.inventory.dependency_enum_member(identity)?;
-                classifier_records::enum_class_members(&self.identities, owner, classifier)
-                    .into_iter()
-                    .filter_map(|(_, member)| member.external_identity)
-                    .find(|&external| {
-                        self.external_callable(external).is_some_and(|realization| {
-                            realization.dependency_callable.as_ref() == Some(linked)
-                        })
-                    })?
-            };
-        let realization = self.external_callable(external)?;
-        (realization.dependency_callable.as_ref() == Some(linked))
-            .then_some((external, realization))
+        self.lookups
+            .dependency_callable(linked, || self.realize_dependency_callable(linked))
     }
 
     fn is_platform_stdlib_dependency(

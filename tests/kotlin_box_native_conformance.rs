@@ -1229,6 +1229,14 @@ fn compile_native_against_official_producer(source: &str, stem: &str) {
     std::fs::remove_dir_all(work).expect("remove the producer directory");
 }
 
+#[test]
+fn native_virtual_getter_reads_a_captured_inline_parameter_from_an_official_klib() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/objectCapturesInlineParameter.kt"),
+        "objectCapturesInlineParameter",
+    );
+}
+
 // PLATFORM-SPECIFIC: Kotlin/Native's order of class initialization (`class_initialization_order`).
 #[test]
 fn native_class_initialization_follows_kotlin_native() {

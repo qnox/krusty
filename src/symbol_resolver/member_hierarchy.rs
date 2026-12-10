@@ -1077,7 +1077,7 @@ fn normalized_function_result(function: &FunctionInfo, result: Ty) -> Ty {
     let Some(signature) = function.generic_sig.as_ref() else {
         return result;
     };
-    let default_bound = Ty::nullable(Ty::obj("kotlin/Any"));
+    let default_bound = Ty::nullable(Ty::obj_name(crate::types::wk::any()));
     let bounds = signature
         .formals
         .iter()
