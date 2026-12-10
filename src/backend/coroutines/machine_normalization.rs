@@ -24,6 +24,10 @@ impl CoroutineRepresentation for FrameRepresentation {
         None
     }
 
+    fn keeps_direct_suspending_initializer(&self) -> bool {
+        false
+    }
+
     fn suspension_result(&self, declared: Ty, callee_formals: &[IrTypeParameter]) -> Ty {
         let mut named = Vec::new();
         crate::ir::type_reflection::type_parameters_named_by(declared, &mut named);
