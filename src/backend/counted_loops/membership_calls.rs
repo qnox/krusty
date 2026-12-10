@@ -446,16 +446,17 @@ fn range_builder(
     if let (Some(SemanticCallableOwner::Classifier(owner)), ExternalCallableKind::Member) =
         (fact.declaration_owner, fact.kind)
     {
-        // `UByte.rangeTo(UByte)` and `UShort.rangeTo(UShort)` build a `UIntRange`; kotlinc's
-        // `RangeToHandler` matches them with the other progression element types.
-        let narrow = [Ty::UByte, Ty::UShort]
-            .into_iter()
-            .find(|ty| ty.kotlin_class_internal() == Some(owner))?;
+        // `E.rangeTo(E)` and `E.rangeUntil(E)` of a progression element type `E` build a progression
+        // of `E`; kotlinc's `RangeToHandler` and `RangeUntilHandler` match them by that declaration.
         return match (fact.name.as_str(), fact.params.as_slice()) {
-            ("rangeTo", [end]) if *end == narrow => {
+            ("rangeTo", [end])
+                if is_progression_element(*end) && end.kotlin_class_internal() == Some(owner) =>
+            {
                 Some(LiteralKind::Scalar(FirRangeOperation::Through))
             }
-            ("rangeUntil", [end]) if *end == narrow => {
+            ("rangeUntil", [end])
+                if is_progression_element(*end) && end.kotlin_class_internal() == Some(owner) =>
+            {
                 Some(LiteralKind::Scalar(FirRangeOperation::OpenEnd))
             }
             _ => None,
