@@ -137,7 +137,6 @@ kt51846_backendThreadsValidation2.args
 kt51846_backendThreadsValidation3.args
 languageVersion/deprecatedLanguageVersion.args
 languageVersion/languageVersion.args
-legacySmartCastsAfterTry.args
 localTypeAliasesEnabled.args
 localTypeAliasesError.args
 modulesWithDependencyCycle.args
