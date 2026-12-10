@@ -427,8 +427,8 @@ suspend fun consumed() {
 
 #[test]
 fn a_chained_suspend_extension_reuses_its_unnamed_receiver_slot() {
-    let modules = krusty::conformance::split_modules(CHAINED_RECEIVER_PROGRAM)
-        .expect("a two-module program");
+    let modules =
+        krusty::conformance::split_modules(CHAINED_RECEIVER_PROGRAM).expect("a two-module program");
     let source = |name: &str| {
         let module = modules
             .iter()
