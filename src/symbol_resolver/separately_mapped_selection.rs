@@ -23,6 +23,34 @@ pub(crate) struct CandidateCall {
     pub(crate) parameter_by_argument: Box<[Option<u32>]>,
 }
 
+/// A declaration with the arguments it is called with and the source argument each of its
+/// parameters takes (`None` for one left to its default).
+pub(crate) struct MappedDeclaration<'a> {
+    pub(crate) function: &'a FunctionInfo,
+    pub(crate) args: &'a [CallArgKind],
+    pub(crate) slots: &'a [Option<usize>],
+}
+
+impl CandidateCall {
+    /// A mapping given as the source argument each parameter takes (`slots`, in parameter order).
+    pub(crate) fn from_slots(
+        args: &[CallArgKind],
+        slots: &[Option<usize>],
+        source_arguments: usize,
+    ) -> Self {
+        let parameter_by_argument = (0..source_arguments)
+            .map(|source| {
+                let parameter = slots.iter().position(|slot| *slot == Some(source))?;
+                u32::try_from(parameter).ok()
+            })
+            .collect();
+        Self {
+            args: args.to_vec(),
+            parameter_by_argument,
+        }
+    }
+}
+
 /// The argument list a callable family is selected under.
 #[derive(Clone, Copy)]
 pub(crate) enum FamilyArguments<'a> {

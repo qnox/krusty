@@ -9,7 +9,9 @@ use super::declaration_specificity::{
     discriminate_generics, retain_fixed_arity_among_equally_specific,
 };
 use super::overload_selection::low_priority_in_overload_resolution;
-use super::separately_mapped_selection::{select_separately_mapped, SeparatelyMapped};
+use super::separately_mapped_selection::{
+    select_separately_mapped, MappedDeclaration, SeparatelyMapped,
+};
 use super::*;
 
 /// One declaration instantiated for the call under its own arguments.
@@ -28,6 +30,16 @@ pub(crate) enum TopLevelSelection<T> {
     None,
     Selected(T),
     Ambiguous(Vec<FunctionInfo>),
+}
+
+impl<T> TopLevelSelection<T> {
+    /// The selected declaration; a call no declaration accepts, or an ambiguous one, has none.
+    pub(crate) fn selected(self) -> Option<T> {
+        match self {
+            Self::Selected(selected) => Some(selected),
+            Self::None | Self::Ambiguous(_) => None,
+        }
+    }
 }
 
 impl SymbolResolver<'_> {
@@ -348,6 +360,40 @@ impl SymbolResolver<'_> {
         shape: impl Fn(&T) -> (bool, usize, Option<Vec<Ty>>),
     ) {
         retain_fixed_arity_among_equally_specific(&self.src, candidates, shape);
+    }
+
+    /// The declaration final selection takes among `mappings`, each a declaration with its own
+    /// arguments and the source argument each parameter takes: the index of the one selected.
+    pub(crate) fn choose_among_mappings(
+        &self,
+        name: &str,
+        mappings: &[MappedDeclaration<'_>],
+        source: &[CallArgKind],
+        type_args: &[Ty],
+    ) -> Option<usize> {
+        let calls = mappings
+            .iter()
+            .map(|mapped| CandidateCall::from_slots(mapped.args, mapped.slots, source.len()))
+            .collect::<Vec<_>>();
+        let (selected, _) = self
+            .select_top_level_candidates(
+                name,
+                mappings
+                    .iter()
+                    .map(|mapped| mapped.function.clone())
+                    .collect(),
+                FamilyArguments::PerCandidate {
+                    calls: &calls,
+                    source,
+                },
+                type_args,
+                None,
+                false,
+            )
+            .selected()?;
+        mappings
+            .iter()
+            .position(|mapped| mapped.function.stable_declaration == selected.stable_declaration)
     }
 
     /// Infer one declaration's type arguments from its own arguments and instantiate its value

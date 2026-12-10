@@ -130,7 +130,26 @@ impl ProductionSignatureSemantics<'_> {
                     .collect(),
             )
         });
-        (selections.len() == 1).then(|| selections.pop()).flatten()
+        if selections.len() > 1 {
+            // Equally specific declarations are already decided; what remains differs in
+            // specificity, which the selector final selection uses decides.
+            let source = arguments
+                .iter()
+                .map(Self::probe_argument_kind)
+                .collect::<Vec<_>>();
+            let mappings = selections
+                .iter()
+                .map(|selection| crate::symbol_resolver::MappedDeclaration {
+                    function: &selection.selected,
+                    args: &selection.kinds,
+                    slots: &selection.slots,
+                })
+                .collect::<Vec<_>>();
+            let index =
+                resolver.choose_among_mappings(spelling, &mappings, &source, type_arguments)?;
+            return Some(selections.swap_remove(index));
+        }
+        selections.pop()
     }
 
     /// Candidates grouped by the parameter each source argument maps to. A call whose
