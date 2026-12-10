@@ -108,62 +108,6 @@ pub(crate) fn publish_checked_local_signatures_in_active_root(
     )
 }
 
-/// Publish the written parents of a body-local classifier at their source ordinals, as the
-/// streamed path does for every other classifier, when its header does not carry them yet. The
-/// checked supertypes follow the header's declared order, superclass included: a superclass
-/// written with a constructor call is the separate explicit parent, and a listed one owns its slot
-/// among the other parents.
-fn publish_local_written_parents(
-    info: &super::super::TypeInfo,
-    index: &mut crate::fir::ResolvedModuleIndex,
-    platform: &dyn crate::libraries::SemanticPlatform,
-    declaration: crate::fir::DeclarationId,
-    class_decl: &crate::ast::ClassDecl,
-) -> bool {
-    if index
-        .classifier_header(declaration)
-        .is_none_or(|header| header.checked_parents.is_some())
-    {
-        return true;
-    }
-    let checked = match info.checked_local_supertypes.get(&declaration) {
-        Some(supertypes) => supertypes.to_vec(),
-        None if class_decl.base_class.is_some() || !class_decl.supertypes.is_empty() => {
-            return false;
-        }
-        None => Vec::new(),
-    };
-    let is_interface = |ty: Ty| {
-        let Some(owner) = ty.non_null().kotlin_class_internal() else {
-            return false;
-        };
-        index
-            .classifier_declaration(owner)
-            .and_then(|declaration| index.declaration_header(declaration))
-            .is_some_and(|header| header.flags.has(crate::fir::DeclarationFlags::INTERFACE))
-            || platform
-                .classifier(owner)
-                .is_some_and(|classifier| classifier.is_interface())
-    };
-    let superclass_slot = (!class_decl.is_interface())
-        .then(|| checked.iter().position(|ty| !is_interface(*ty)))
-        .flatten();
-    let (explicit, listed, supertypes) = if class_decl.base_class.is_some() {
-        let explicit = superclass_slot.map(|slot| checked[slot]);
-        let rest = checked
-            .iter()
-            .enumerate()
-            .filter(|(slot, _)| Some(*slot) != superclass_slot)
-            .map(|(_, ty)| *ty)
-            .collect::<Vec<_>>();
-        (explicit, None, rest)
-    } else {
-        (None, superclass_slot, checked)
-    };
-    index.publish_checked_classifier_parents(declaration, explicit, listed, &supertypes);
-    true
-}
-
 pub(crate) fn publish_checked_local_signatures_in_pass_two_root(
     file: &File,
     active: &crate::fir::ActiveSourceDeclarations,
@@ -979,7 +923,14 @@ fn publish_checked_local_signatures_selected(
                 failed.push(declaration);
                 continue;
             }
-            if !publish_local_written_parents(info, index, platform, declaration, class_decl) {
+            if !index.publish_local_written_parents(
+                declaration,
+                info.checked_local_supertypes
+                    .get(&declaration)
+                    .map(|parents| &parents[..]),
+                class_decl,
+                platform,
+            ) {
                 failed.push(declaration);
                 continue;
             }
@@ -1060,7 +1011,14 @@ fn publish_checked_local_signatures_selected(
                 continue;
             }
         }
-        if !publish_local_written_parents(info, index, platform, declaration, class_decl) {
+        if !index.publish_local_written_parents(
+            declaration,
+            info.checked_local_supertypes
+                .get(&declaration)
+                .map(|parents| &parents[..]),
+            class_decl,
+            platform,
+        ) {
             failed.push(declaration);
             continue;
         }

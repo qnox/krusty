@@ -246,6 +246,58 @@ impl ResolvedModuleIndex {
         );
     }
 
+    /// Publish the written parents of a body-local classifier at their source ordinals, as the
+    /// streamed path does for every other classifier, when its header does not carry them yet.
+    /// The checked supertypes follow the header's declared order, superclass included: a
+    /// superclass written with a constructor call is the separate explicit parent, and a listed
+    /// one owns its slot among the other parents. `false` when a written parent was not checked.
+    pub(crate) fn publish_local_written_parents(
+        &mut self,
+        declaration: DeclarationId,
+        checked: Option<&[Ty]>,
+        class: &crate::ast::ClassDecl,
+        platform: &dyn crate::libraries::SemanticPlatform,
+    ) -> bool {
+        if self
+            .classifier_header(declaration)
+            .is_none_or(|header| header.checked_parents.is_some())
+        {
+            return true;
+        }
+        let checked = match checked {
+            Some(supertypes) => supertypes,
+            None if class.base_class.is_some() || !class.supertypes.is_empty() => return false,
+            None => &[],
+        };
+        let is_interface = |ty: Ty| {
+            let Some(owner) = ty.non_null().kotlin_class_internal() else {
+                return false;
+            };
+            self.classifier_declaration(owner)
+                .and_then(|declaration| self.declaration_header(declaration))
+                .is_some_and(|header| header.flags.has(DeclarationFlags::INTERFACE))
+                || platform
+                    .classifier(owner)
+                    .is_some_and(|classifier| classifier.is_interface())
+        };
+        let superclass_slot = (!class.is_interface())
+            .then(|| checked.iter().position(|ty| !is_interface(*ty)))
+            .flatten();
+        let (explicit, listed, supertypes) = if class.base_class.is_some() {
+            let rest = checked
+                .iter()
+                .enumerate()
+                .filter(|(slot, _)| Some(*slot) != superclass_slot)
+                .map(|(_, ty)| *ty)
+                .collect::<Vec<_>>();
+            (superclass_slot.map(|slot| checked[slot]), None, rest)
+        } else {
+            (None, superclass_slot, checked.to_vec())
+        };
+        self.publish_checked_classifier_parents(declaration, explicit, listed, &supertypes);
+        true
+    }
+
     pub(crate) fn publish_checked_classifier_parents(
         &mut self,
         declaration: DeclarationId,
