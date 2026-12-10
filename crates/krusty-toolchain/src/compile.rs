@@ -12,6 +12,7 @@
 mod arguments;
 mod avoidance;
 mod classpath;
+mod compiler;
 mod jdk;
 mod ksp;
 mod order;
