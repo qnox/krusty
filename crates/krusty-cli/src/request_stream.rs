@@ -19,11 +19,11 @@ pub type Answer = Box<dyn FnOnce() -> String + Send>;
 
 /// Serve the requests `input` holds until it ends. `accept` reads a line as a request; an error
 /// from it ends the serving with that error, after the requests before it. Blank lines are
-/// skipped. Each answer is written to `output` as one line and flushed.
+/// skipped, and a line `accept` has no answer for is answered by nothing. Each answer is written to `output` as one line and flushed.
 pub fn serve<W: Write + Send + 'static>(
     input: &mut dyn BufRead,
     output: &Arc<Mutex<W>>,
-    accept: &dyn Fn(&str) -> Result<Answer, String>,
+    accept: &dyn Fn(&str) -> Result<Option<Answer>, String>,
     submit: &dyn Fn(Job),
 ) -> Result<(), String> {
     for line in input.lines() {
@@ -31,7 +31,10 @@ pub fn serve<W: Write + Send + 'static>(
         if line.trim().is_empty() {
             continue;
         }
-        let answer = accept(&line)?;
+        // A line may be one that takes no answer of its own.
+        let Some(answer) = accept(&line)? else {
+            continue;
+        };
         let output = Arc::clone(output);
         submit(Box::new(move || {
             let answer = answer();
@@ -47,21 +50,27 @@ pub fn serve<W: Write + Send + 'static>(
 mod tests {
     use super::*;
 
-    fn upper(line: &str) -> Result<Answer, String> {
+    fn upper(line: &str) -> Result<Option<Answer>, String> {
         if line == "stop" {
             return Err("asked to stop".to_owned());
         }
+        if line == "quiet" {
+            return Ok(None);
+        }
         let line = line.to_owned();
-        Ok(Box::new(move || line.to_uppercase()))
+        Ok(Some(Box::new(move || line.to_uppercase())))
     }
 
     #[test]
     fn every_request_is_answered_when_its_job_runs_in_whatever_order() {
         let output = Arc::new(Mutex::new(Vec::new()));
         let jobs = Mutex::new(Vec::new());
-        let served = serve(&mut "a\n\n  \nb\nc\n".as_bytes(), &output, &upper, &|job| {
-            jobs.lock().unwrap().push(job)
-        });
+        let served = serve(
+            &mut "a\n\n  \nb\nquiet\nc\n".as_bytes(),
+            &output,
+            &upper,
+            &|job| jobs.lock().unwrap().push(job),
+        );
         assert_eq!(served, Ok(()));
         assert_eq!(*output.lock().unwrap(), b"");
         for job in jobs.into_inner().unwrap().into_iter().rev() {

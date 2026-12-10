@@ -118,7 +118,7 @@ fn run_command_server() {
         let served = krusty_cli::request_stream::serve(
             &mut std::io::stdin().lock(),
             &output,
-            &|line| krusty_cli::command_server::accept(line, run_command_line),
+            &|line| krusty_cli::command_server::accept(line, run_command_line).map(Some),
             submit,
         );
         *fed.lock()
@@ -552,31 +552,47 @@ fn run_persistent_worker(startup: &[String]) {
             std::process::exit(2);
         }
     };
-    let stdin = std::io::stdin();
-    let stdout = std::io::stdout();
-    let mut input = stdin.lock();
-    let mut output = stdout.lock();
-    // A panic inside the compiler must fail ONE request, not the worker process: bazel would
-    // otherwise lose the worker mid-build and report it as a crash rather than as this target's
-    // failure. `compile` has `expect`s, and a compiler does panic in the field.
-    let serve = |unit: krusty_cli::worker::WorkUnit| {
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| compile_work_unit(unit)))
-            .unwrap_or_else(|payload| {
-                let detail = payload
-                    .downcast_ref::<&str>()
-                    .map(|s| s.to_string())
-                    .or_else(|| payload.downcast_ref::<String>().cloned())
-                    .unwrap_or_else(|| "panic".to_string());
-                Err(WorkFailure::new(
-                    FailureKind::Internal,
-                    format!("krusty: internal compiler panic: {detail}\n"),
-                ))
-            })
-    };
-    if let Err(error) = krusty_cli::worker::run(&mut input, &mut output, &setup, &serve) {
+    let serving = krusty_cli::worker::Serving::new(setup, std::sync::Arc::new(serve_work_unit));
+    let output = std::sync::Arc::new(std::sync::Mutex::new(std::io::stdout()));
+    let served = std::sync::Mutex::new(Ok(()));
+    // The requests are jobs on the process's pool: this thread and the pool's run them, and a
+    // thread of its own waits for bazel's next request.
+    krusty::worker_pool::Pool::of_process().run_submitted(|submit| {
+        let ended = krusty_cli::request_stream::serve(
+            &mut std::io::stdin().lock(),
+            &output,
+            &|line| Ok(serving.accept(line)),
+            submit,
+        );
+        *served
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = ended;
+    });
+    let served = served
+        .into_inner()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Err(error) = served {
         eprintln!("krusty: worker: {error}");
         std::process::exit(1);
     }
+}
+
+/// Compile one work request. A panic inside the compiler must fail ONE request, not the worker
+/// process: bazel would otherwise lose the worker mid-build and report it as a crash rather than
+/// as this target's failure. `compile` has `expect`s, and a compiler does panic in the field.
+fn serve_work_unit(unit: krusty_cli::worker::WorkUnit) -> Result<(), WorkFailure> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| compile_work_unit(unit)))
+        .unwrap_or_else(|payload| {
+            let detail = payload
+                .downcast_ref::<&str>()
+                .map(|s| s.to_string())
+                .or_else(|| payload.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "panic".to_string());
+            Err(WorkFailure::new(
+                FailureKind::Internal,
+                format!("krusty: internal compiler panic: {detail}\n"),
+            ))
+        })
 }
 
 /// Run one translated work request: compile, then satisfy the outputs bazel declared for the action.
