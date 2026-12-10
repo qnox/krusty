@@ -315,11 +315,13 @@ pub(super) fn emit_lambda_class(
             |cw, code| {
                 let bound = captures
                     .iter()
-                    .map(|capture| function_reference_class::BoundField {
+                    .enumerate()
+                    .map(|(index, capture)| function_reference_class::BoundField {
                         class: &class,
                         name: &capture.names.field,
                         descriptor: &capture.descriptor,
                         ty: capture.semantic,
+                        context: index >= usize::from(delegate.bound),
                     })
                     .collect::<Vec<_>>();
                 function_reference_class::emit_reference_delegate(
