@@ -1663,17 +1663,13 @@ fn stdlib_calls_reach_header_declared_callees() {
     // An unsigned constant is serialized as its signed bits, typed unsigned, and now lowers: the
     // six reaches that declined at it go on to decline at a member call or a property accessor
     // signature, where the deeper bodies are counted once per path that reaches them.
-    // A function body now reads a type parameter its arena does not declare (a function
-    // class's, or another class's) as its erasure and passes a function value where its
-    // function class's erased type is expected, so ten more paths reach further and decline at
-    // a member call.
     let archive = crate::klib::KlibArchive::open(&root.join("klib/common/stdlib"))
         .expect("the selected Native stdlib");
     let manifest = archive.manifest().expect("the Native stdlib manifest");
     // Distributions can contain a stdlib built by a development compiler. Key the measured
     // counts by the producer identity embedded in that archive.
     let (generics, members, unserialized) = match manifest.compiler_version() {
-        Some("2.4.20-dev-7885") => (168, 107, 100),
+        Some("2.4.20-dev-7885") => (168, 97, 100),
         Some("2.5.0-dev-9169") => (157, 101, 112),
         producer => panic!("no measured Native stdlib callee counts for {producer:?}"),
     };

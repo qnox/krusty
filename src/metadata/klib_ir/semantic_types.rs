@@ -69,6 +69,11 @@ impl KlibTypeParameters {
         self.erasures.contains(symbol)
     }
 
+    /// Whether any type parameter of another declaration is bound to its erasure.
+    pub(crate) fn binds_any_erasure(&self) -> bool {
+        !self.erasures.is_empty()
+    }
+
     /// Record the bound formal `semantic` as declared `reified`.
     pub(crate) fn mark_reified(&mut self, semantic: Ty) {
         self.reified.insert(semantic);

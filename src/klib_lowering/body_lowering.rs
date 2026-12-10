@@ -1259,13 +1259,17 @@ impl<'a> BodyLowering<'a> {
         if is_value_of(actual, expected) {
             return Ok(lowered);
         }
-        // A function value crosses into a function type of the same `FunctionN` class unchanged,
-        // as kotlinc-native adapts a value by the erasure of both types: a prepared inline body
-        // passes one of its generic function values at the declaration's erasures, and a
-        // generated atomicfu helper takes its action at `Any?` while its caller's lambda keeps
-        // the element type it reads. This is a representation boundary, not a Kotlin function
-        // subtype conversion; the value is used at the type it was declared with.
-        if same_function_class(actual, expected) {
+        // A function value crosses into its own erasure unchanged: a prepared inline body passes
+        // one of its generic function values at the declaration's erasures, and a body that
+        // binds another declaration's type parameter to its erasure passes a generated atomicfu
+        // helper's action at `Any?` where its caller's lambda keeps the element type it reads.
+        // This is a representation boundary, not a Kotlin function subtype conversion; the value
+        // is used at the type it was declared with.
+        let erased_function = matches!(actual.non_null().kind(), crate::types::TyKind::Fun(_))
+            && self.header.erased(actual) == expected;
+        if erased_function
+            || (self.types.binds_any_erasure() && erases_function_positions(actual, expected))
+        {
             let erased = self.coercion(lowered, expected);
             self.erasure_coercions.insert(erased);
             return Ok(erased);
@@ -1688,9 +1692,10 @@ fn unsupported<T>(form: &'static str) -> Lowered<T> {
     Err(KlibBodyDeclineReason::UnsupportedOperation(form))
 }
 
-/// Whether `actual` and `expected` are function types of one `FunctionN` (or
-/// `SuspendFunctionN`) class with the same nullability, the class both erase to.
-fn same_function_class(actual: Ty, expected: Ty) -> bool {
+/// Whether `expected` is `actual`'s function type with some parameter or result types erased to
+/// `Any?`: the same `FunctionN` (or `SuspendFunctionN`) class and nullability, each position the
+/// same type or the top type an erased type parameter reads as.
+fn erases_function_positions(actual: Ty, expected: Ty) -> bool {
     let (
         crate::types::TyKind::Fun(actual_signature),
         crate::types::TyKind::Fun(expected_signature),
@@ -1698,9 +1703,19 @@ fn same_function_class(actual: Ty, expected: Ty) -> bool {
     else {
         return false;
     };
+    let top = Ty::nullable(Ty::obj("kotlin/Any"));
+    let position = |actual: Ty, expected: Ty| actual == expected || expected == top;
     actual.is_nullable() == expected.is_nullable()
         && actual_signature.params.len() == expected_signature.params.len()
         && actual_signature.suspend == expected_signature.suspend
+        && actual_signature.context_count == expected_signature.context_count
+        && actual_signature.has_receiver == expected_signature.has_receiver
+        && position(actual_signature.ret, expected_signature.ret)
+        && actual_signature
+            .params
+            .iter()
+            .zip(&expected_signature.params)
+            .all(|(actual, expected)| position(*actual, *expected))
 }
 
 /// A value typed `actual` is one of `expected` without a conversion: the same type, or the null
@@ -1963,7 +1978,7 @@ mod capture_conversion_tests {
 
 #[cfg(test)]
 mod function_class_tests {
-    use super::same_function_class;
+    use super::erases_function_positions;
     use crate::types::Ty;
 
     fn function(params: &[Ty], suspend: bool) -> Ty {
@@ -1976,22 +1991,27 @@ mod function_class_tests {
         let any = Ty::nullable(Ty::obj("kotlin/Any"));
         // A legacy atomicfu helper takes its action at `(Any?) -> Unit`; the caller's lambda
         // reads a node.
-        assert!(same_function_class(
+        assert!(erases_function_positions(
             function(&[node], false),
             function(&[any], false)
         ));
-        assert!(!same_function_class(
+        assert!(!erases_function_positions(
             function(&[node], false),
             function(&[any, any], false)
         ));
-        assert!(!same_function_class(
+        assert!(!erases_function_positions(
             function(&[node], false),
             function(&[any], true)
         ));
-        assert!(!same_function_class(
+        assert!(!erases_function_positions(
             Ty::nullable(function(&[node], false)),
             function(&[any], false)
         ));
-        assert!(!same_function_class(node, any));
+        // A position that is neither the same type nor the erased top type is no erasure.
+        assert!(!erases_function_positions(
+            function(&[node], false),
+            function(&[Ty::obj("demo/Other")], false)
+        ));
+        assert!(!erases_function_positions(node, any));
     }
 }
