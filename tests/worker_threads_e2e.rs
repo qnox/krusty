@@ -254,3 +254,83 @@ fn a_failing_module_reports_on_the_pool_what_it_reports_in_order() {
     assert_eq!(in_order.diagnostics, FAILING_MODULE_DIAGNOSTICS);
     assert!(in_order.classes.is_empty());
 }
+
+/// `-Xbackend-threads` is kotlinc's count of threads for independent work. A value kotlinc
+/// refuses is refused with the same status and words, and a count it accepts changes nothing
+/// about what the command line writes.
+#[test]
+fn the_thread_count_argument_is_read_as_kotlinc_reads_it() {
+    let dir = common::scratch_dir().expect("allocate a scratch directory");
+    for (name, text) in MODULE {
+        std::fs::write(dir.join(name), text).expect("write a source");
+    }
+    let arguments = |output: &str, threads: &str| {
+        let mut arguments: Vec<String> = MODULE
+            .iter()
+            .map(|(name, _)| dir.join(name).to_string_lossy().into_owned())
+            .collect();
+        arguments.extend([
+            format!("-Xbackend-threads={threads}"),
+            "-d".to_string(),
+            dir.join(output).to_string_lossy().into_owned(),
+        ]);
+        arguments
+    };
+    let krusty = |output: &str, threads: &str| {
+        std::process::Command::new(common::krusty_binary())
+            .args(arguments(output, threads))
+            .output()
+            .expect("run krusty")
+    };
+
+    for refused in ["many", "-1"] {
+        let (code, stderr) =
+            common::kotlinc_server::kotlinc_compile_unrecorded(&arguments("refused", refused))
+                .expect("the reference kotlinc is available");
+        assert_eq!(code, 1, "kotlinc with {refused}: {stderr}");
+        common::assert_same_cli_diagnostic_stream(
+            &krusty("refused", refused),
+            code,
+            &stderr,
+            &dir,
+            &[refused],
+        );
+    }
+
+    let classes = |output: &str| {
+        let mut classes = Vec::new();
+        let mut pending = vec![dir.join(output)];
+        while let Some(directory) = pending.pop() {
+            for entry in std::fs::read_dir(&directory).expect("read the output") {
+                let path = entry.expect("read an output entry").path();
+                if path.is_dir() {
+                    pending.push(path);
+                } else {
+                    let name = path
+                        .strip_prefix(dir.join(output))
+                        .expect("an output file is under the output directory")
+                        .to_string_lossy()
+                        .into_owned();
+                    classes.push((name, std::fs::read(&path).expect("read an output file")));
+                }
+            }
+        }
+        classes.sort();
+        classes
+    };
+    for (output, threads) in [("one", "1"), ("three", "3"), ("cores", "0")] {
+        let ran = krusty(output, threads);
+        assert_eq!(
+            (
+                ran.status.code(),
+                String::from_utf8_lossy(&ran.stderr).into_owned()
+            ),
+            (Some(0), String::new()),
+            "-Xbackend-threads={threads}"
+        );
+    }
+    let one = classes("one");
+    assert!(!one.is_empty());
+    assert_eq!(classes("three"), one);
+    assert_eq!(classes("cores"), one);
+}
