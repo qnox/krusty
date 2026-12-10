@@ -2,7 +2,7 @@
 //! expected type of the call's context is checked against it as well: kotlinc reports the
 //! return, initializer or argument mismatch of the context along with the argument mismatch.
 
-use krusty::kotlin_version::{Quirk, ReferenceProfile, environment_release};
+use krusty::kotlin_version::{environment_release, Quirk, ReferenceProfile};
 
 use super::common;
 
@@ -65,9 +65,8 @@ fn a_rejected_call_in_an_initializer_meets_the_declared_type() {
     } else {
         26
     };
-    let initializer = format!(
-        "Main.kt:3:{column}: initializer type mismatch: expected 'Int', actual 'String'."
-    );
+    let initializer =
+        format!("Main.kt:3:{column}: initializer type mismatch: expected 'Int', actual 'String'.");
     assert_errors_match_kotlinc(
         &format!("{DECLARATIONS}fun use() {{ val x: Int = f(N()) }}\n"),
         &[

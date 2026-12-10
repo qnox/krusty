@@ -6,8 +6,8 @@
 //! is only the unchecked `as?` cast, pinned by `tests/kotlinc_defects_e2e.rs`.
 
 use krusty::compilation_target::CompilationTarget;
-use krusty::kotlin_version::{Quirk, ReferenceProfile};
 use krusty::klib_libraries::{KlibLibraries, KlibLibraryInput, KlibStdlibSemantics};
+use krusty::kotlin_version::{Quirk, ReferenceProfile};
 
 use super::common::{self, CompilerOutcome};
 
@@ -108,7 +108,11 @@ fun lengthAfterContinue(x: Any): Int {\n\
                 .has(Quirk::WhileBreakPublishesFalseEdge);
         assert_eq!(
             answer,
-            if publishes_false_edge { "break-other" } else { "OK" }
+            if publishes_false_edge {
+                "break-other"
+            } else {
+                "OK"
+            }
         );
     }
 }
