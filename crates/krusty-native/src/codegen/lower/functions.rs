@@ -463,8 +463,10 @@ impl<'a> FileLowering<'a> {
             let sam_identity = {
                 sam.as_ref().and_then(|target| {
                     target.compares_wrapped_value(captures.len()).then(|| {
+                        let fused = self.fused_reference_conversion_is_distinct(target);
                         ReferenceIdentity::Local(format!(
-                            "kt_refid_sam_{}",
+                            "kt_refid_sam{}_{}",
+                            if fused { "_fused" } else { "" },
                             super::super::super::symbols::c_identifier(&target.classifier.render())
                         ))
                     })

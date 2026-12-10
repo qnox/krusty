@@ -303,11 +303,14 @@ unchanged.
   rather than compile C.
 - **The library is metadata only** (`src/native/cinterop/library/`), laid out as
   `cinterop -Xccall-mode direct` lays one out: manifest, module header and package fragments, with
-  no IR and no bitcode. Its declarations are those of the `.def` file's own headers (all of them,
-  or those its `headerFilter` names) and of its code, plus every struct, enum and typedef they
-  reference. The library depends only on the standard library, so a referenced type from another
-  header (`size_t`, `__va_list_tag`) is declared in it too, as Kotlin/Native declares it with
-  `-no-default-libs`. Types from the platform libraries are not yet imported from them.
+  no IR and no bitcode. A dependency KLIB's body that calls one of its C functions links to that
+  function's metadata declaration by exact signature, as to one a library serializes, and the call
+  is the same direct call a source call is. The library's declarations are those of the `.def`
+  file's own headers (all of them, or those its `headerFilter` names) and of its code, plus every
+  struct, enum and typedef they reference. The library depends only on the standard library, so a
+  referenced type from another header (`size_t`, `__va_list_tag`) is declared in it too, as
+  Kotlin/Native declares it with `-no-default-libs`. Types from the platform libraries are not yet
+  imported from them.
 - **Per-target ABI, never the host's.** Struct layout, integer widths (`long` is 64-bit on LP64
   Linux and macOS, 32-bit on LLP64 Windows) and how a struct is passed by value are computed for
   the target: SysV x86-64, AAPCS64 (and Apple's variant), RISC-V LP64D, and Win64.
@@ -331,7 +334,12 @@ unchanged.
   particular, `-Xccall-mode both` is refused because the library has no indirect-call bridges.
   It writes a packed `.klib` named after `-o` (a directory with `-nopack`), whose package is
   `-pkg`, else the `.def` file's `package`, else the `.def` file's name, as Kotlin/Native chooses
-  it. Headers are read from the build machine's include directories below the sysroot `/`.
+  it. Headers are read below the target's own sysroot, never the build machine's `/`. The sysroot
+  is the glibc archive that Kotlin/Native builds the target against, pinned by URL and SHA-256 in
+  `src/native_sysroots.tsv`, downloaded into krusty's dependency cache on first use
+  (`KRUSTY_NATIVE_SYSROOT_MIRROR` names another base URL for the same file). krusty reads no
+  Kotlin/Native distribution or `~/.konan` to find it. The manifest's `includedHeaders` name
+  sysroot headers relative to it (`usr/include/…`), as Kotlin/Native's do.
 - **Link facts travel with the library.** The `-l`/`-L` options of `linkerOpts` (and of
   `-linker-option`) are resolved when the library is made: each `lib<name>.so` is found in the
   `-L` directories, then the target's multiarch and common library directories, and read into an

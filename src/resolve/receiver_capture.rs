@@ -13,6 +13,8 @@ use std::cell::RefCell;
 use crate::fx_hash::HashMap;
 use crate::types::{CaptureId, Ty, TyKind, TypeName};
 
+pub(in crate::resolve) mod projection_capture;
+
 use super::scope::PathRoot;
 use crate::ast::Expr;
 
@@ -203,7 +205,7 @@ impl Checker<'_> {
     }
 
     fn capture_projected_arguments(&self, site: &CaptureSite, ty: Ty) -> Ty {
-        super::projection_capture::capture_projected_arguments(
+        projection_capture::capture_projected_arguments(
             ty,
             &|owner| self.resolved_type_name(owner),
             &|owner, index| crate::assignable::TypeOracle::type_param_variance(self, owner, index),

@@ -501,8 +501,8 @@ pub(super) struct EmitEnv<'a> {
     inner_classes: crate::inner_classes::InnerClasses,
     /// `-java-parameters`: name each declared parameter in a `MethodParameters` attribute.
     java_parameters: bool,
-    /// `-Xstring-concat=inline`: build string concatenations with `StringBuilder` at every target.
-    string_concat: StringConcatMode,
+    /// `-Xstring-concat` and `-Xwhen-expressions`, resolved for this target.
+    expression_modes: emit_options::ExpressionModes,
     /// `-Xuse-inline-scopes-numbers`: name inlined locals by their inline scope's number.
     inline_scopes_numbers: bool,
     /// The `@kotlin.Metadata` `mv` (`-language-version`, or [`DEFAULT_METADATA_VERSION`]) and
@@ -511,7 +511,7 @@ pub(super) struct EmitEnv<'a> {
 }
 
 use crate::override_results::boxes_sam_result;
-pub use krusty::jvm::emit_modes::{JvmDefaultMode, LambdaMode, LambdaModes};
+pub use krusty::jvm::emit_modes::{JvmDefaultMode, LambdaMode, LambdaModes, WhenExpressionMode};
 
 /// How the closure of a lambda (or a conversion to `sam`) of `arity` parameters is realized under
 /// `modes`. A callable-reference adapter, a high-arity function, and a SAM method with a boxed
@@ -616,11 +616,8 @@ fn attach_declared_method_debug(
     }
 }
 
-/// Attach kotlinc's `@org.jetbrains.annotations.NotNull` / `@Nullable` to a plain property class's
-/// synthesized members: each non-null reference-typed return/parameter gets `@NotNull`, each nullable
-/// reference gets `@Nullable` (primitives get nothing). Covers the ctor's reference params, each
-/// getter's reference return, and each `var` setter's reference param — the shape kotlinc emits for a
-/// class with reference-typed properties. Call after `attach_synth_debug_tables`.
+/// Attach declaration nullability to the primary constructor, hoisted companion accessors, and
+/// generated data-class methods. Ordinary member accessors attach their own annotations as they emit.
 fn attach_synth_nullability(
     ir: &IrFile,
     c: &krusty::ir::IrClass,
@@ -709,32 +706,6 @@ fn attach_synth_nullability(
             })
             .collect();
         cw.set_method_param_annotations("<init>", &ctor_desc, &user);
-    }
-    // Accessors: a reference getter annotates its return; a `var` reference setter its parameter.
-    for (index, f) in c
-        .fields
-        .iter()
-        .enumerate()
-        .filter(|(_, f)| !f.is_compiler_generated())
-    {
-        let Some(a) = declared_property_annotation(c, index) else {
-            continue;
-        };
-        let (getter, setter) = accessor_jvm_names(ir, c, &f.name);
-        // The accessor's own descriptor: an explicit backing field (`val x: Any? field: String`)
-        // stores a narrower type than the getter returns.
-        let accessor_desc = c
-            .properties
-            .iter()
-            .position(|property| property.backing_field == Some(index as u32))
-            .map_or_else(
-                || desc(f.ty),
-                |property| desc(declared_property_accessor_jvm(ir, c, property as u32, f)),
-            );
-        cw.set_method_nullability(&getter, &format!("(){accessor_desc}"), Some(a), &[]);
-        if !f.is_final() {
-            cw.set_method_nullability(&setter, &format!("({accessor_desc})V"), None, &[Some(a)]);
-        }
     }
     // Data-class synthesized methods: `copy` returns the class (`@NotNull`), `toString` returns
     // `String` (`@NotNull`), `equals`' `other` param is `@Nullable`, and a reference-typed `componentN`
@@ -1512,8 +1483,7 @@ fn emit_scheduled_member(
                 fq_name,
                 formatter: signature_formatter,
                 param_assertions,
-                override_results: env.override_results,
-                run: env.run,
+                env,
             };
             declared_property_accessor::emit(
                 &accessor_owner,
@@ -2555,9 +2525,10 @@ fn emit_class(
     // and simple name, at kotlinc's post-metadata pool position, in the table's sorted order. An
     // ANONYMOUS class has neither for its own row; its enclosing refs use the window in `finish`.
     if !state_machine && !c.is_anonymous_object {
-        cw.intern_post_metadata_attribute_refs();
+        env.run.finish_class_with_post_metadata_refs(cw)
+    } else {
+        env.run.finish_class(cw)
     }
-    env.run.finish_class(cw)
 }
 
 pub(crate) fn parse_physical_method_desc(desc: &str) -> Option<(Vec<Ty>, Ty)> {
@@ -3452,8 +3423,7 @@ fn emit_enum_class(
     }
     // The `EnclosingMethod` refs, then each retained row's outer-class ref and simple name, intern
     // at kotlinc's post-metadata window — the same step every other classifier path takes.
-    cw.intern_post_metadata_attribute_refs();
-    env.run.finish_class(cw)
+    env.run.finish_class_with_post_metadata_refs(cw)
 }
 
 /// Emit function `fid` as a method on `owner`. `instance` = an instance method (`this` in slot 0).
@@ -4351,8 +4321,8 @@ struct Emitter<'a> {
     /// Independent realization strategies for plain lambdas and SAM conversions.
     lambda_modes: LambdaModes,
     class_lambda_methods: &'a ClassLambdaMethods,
-    /// `-Xstring-concat=inline`: never build a concatenation with `invokedynamic`.
-    string_concat: StringConcatMode,
+    /// `-Xstring-concat` and `-Xwhen-expressions`, resolved for this target.
+    expression_modes: emit_options::ExpressionModes,
     /// The scope numbering of the method being emitted, under `-Xuse-inline-scopes-numbers`.
     inline_scopes: Option<krusty::jvm::inliner::InlineScopes>,
     /// Placed lambdas whose bodies are being emitted, innermost last, with their callers' numbering.
@@ -4483,7 +4453,7 @@ impl<'a> Emitter<'a> {
             this_uninitialized: false,
             lambda_modes: env.lambda_modes,
             class_lambda_methods: env.class_lambda_methods,
-            string_concat: env.string_concat,
+            expression_modes: env.expression_modes,
             inline_scopes: env
                 .inline_scopes_numbers
                 .then(|| krusty::jvm::inliner::InlineScopes {
