@@ -723,9 +723,21 @@ pub(super) fn emit_func_ref_class(
 /// Leave a new runtime reference carrying `fr`'s identity on the stack, as kotlinc's
 /// `FunctionAdapter.getFunctionDelegate` builds the reference a fun interface conversion wraps:
 /// `new FunctionReferenceImpl(arity, owner.class, name, signature, flags)` (`AdaptedFunctionReference` for an adapted reference).
+/// A value the class that fused a reference with its fun interface conversion stores for the
+/// reference to bind: the class, and the field's name, descriptor and type.
+pub(super) struct BoundField<'a> {
+    pub class: &'a str,
+    pub name: &'a str,
+    pub descriptor: &'a str,
+    pub ty: Ty,
+    /// The value binds a context parameter, rather than the receiver.
+    pub context: bool,
+}
+
 pub(super) fn emit_reference_delegate(
     ir: &IrFile,
     fr: &krusty::ir::FuncRef,
+    bound: &[BoundField<'_>],
     facade: &str,
     code: &mut CodeBuilder,
     cw: &mut ClassWriter,
@@ -751,6 +763,44 @@ pub(super) fn emit_reference_delegate(
     code.new_obj(class);
     code.dup();
     code.push_int(i32::from(physical_arity), cw);
+    // The values the reference binds: the context arguments as one array, each boxed as the array
+    // holds it, or the receiver as an object. The array waits in the first local, as kotlinc keeps it.
+    // A release whose carrier shares one slot between a lone context and the receiver passes that
+    // context as the receiver, like a bound receiver.
+    let contexts = fr.bound_contexts as usize;
+    let contexts_as_array = contexts > 0
+        && !crate::function_references::context_uses_receiver_slot(ir, contexts, fr.bound);
+    let mut bound_arguments = String::new();
+    let mut bound_count = 0;
+    if contexts_as_array {
+        let object = cw.class_ref("java/lang/Object");
+        code.push_int(
+            i32::try_from(contexts).expect("a reference binds few contexts"),
+            cw,
+        );
+        code.anewarray(object);
+        code.astore(1);
+        for (index, field) in bound.iter().filter(|field| field.context).enumerate() {
+            code.aload(1);
+            code.push_int(
+                i32::try_from(index).expect("a reference binds few contexts"),
+                cw,
+            );
+            push_bound_field(code, cw, field);
+            code.array_store(0x53, 1);
+        }
+        code.aload(1);
+        bound_arguments.push_str("[Ljava/lang/Object;");
+        bound_count += 1;
+    }
+    let receiver = bound
+        .iter()
+        .find(|field| !field.context || !contexts_as_array);
+    if let Some(receiver) = receiver {
+        push_bound_field(code, cw, receiver);
+        bound_arguments.push_str("Ljava/lang/Object;");
+        bound_count += 1;
+    }
     push_reflection_owner(code, cw, fr.owner_class, &owner_class);
     code.push_string(&fr.fn_name, cw);
     code.push_string(&signature, cw);
@@ -758,9 +808,20 @@ pub(super) fn emit_reference_delegate(
     let constructor = cw.methodref(
         runtime,
         "<init>",
-        "(ILjava/lang/Class;Ljava/lang/String;Ljava/lang/String;I)V",
+        &format!(
+            "(I{}Ljava/lang/Class;Ljava/lang/String;Ljava/lang/String;I)V",
+            bound_arguments
+        ),
     );
-    code.invokespecial(constructor, 5, 0);
+    code.invokespecial(constructor, 5 + bound_count, 0);
+}
+
+/// Load a stored bound value of the fused class as an object.
+fn push_bound_field(code: &mut CodeBuilder, cw: &mut ClassWriter, field: &BoundField<'_>) {
+    code.aload(0);
+    let reference = cw.fieldref(field.class, field.name, field.descriptor);
+    code.getfield(reference, slot_words(jvm_value_ty(&field.ty)) as i32);
+    scalar_coercion::box_prim_free(cw, code, field.ty);
 }
 
 /// The JVM signature a reference reflects its declaration as (`name(descriptor)result`).

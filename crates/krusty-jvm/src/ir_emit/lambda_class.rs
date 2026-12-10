@@ -156,6 +156,7 @@ pub(super) fn emit_lambda_class(
                 )
             }),
             ty: jvm_value_ty(&field.ty),
+            semantic: field.ty,
             descriptor: ir_type_desc(&field.ty),
             // A call-site-regenerated anonymous object carries the declaration-erased descriptor
             // but publishes no capture-field or constructor generic signature. Its exact
@@ -312,7 +313,20 @@ pub(super) fn emit_lambda_class(
             &target.classifier.render(),
             false,
             |cw, code| {
-                function_reference_class::emit_reference_delegate(ir, delegate, facade, code, cw)
+                let bound = captures
+                    .iter()
+                    .enumerate()
+                    .map(|(index, capture)| function_reference_class::BoundField {
+                        class: &class,
+                        name: &capture.names.field,
+                        descriptor: &capture.descriptor,
+                        ty: capture.semantic,
+                        context: index >= usize::from(delegate.bound),
+                    })
+                    .collect::<Vec<_>>();
+                function_reference_class::emit_reference_delegate(
+                    ir, delegate, &bound, facade, code, cw,
+                )
             },
         );
     }
@@ -468,6 +482,9 @@ struct Capture {
     /// Whether the regenerated constructor retains this parameter's debug-local row.
     constructor_local: bool,
     ty: Ty,
+    /// The type the capture has before its JVM carrier is chosen: an unsigned value is boxed as
+    /// its value class, not as the wrapper of its carrier.
+    semantic: Ty,
     descriptor: String,
     signature: Option<String>,
     parameter_signature: Option<String>,
