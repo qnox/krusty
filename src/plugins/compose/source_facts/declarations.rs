@@ -2,7 +2,7 @@
 //! member of a top-level class, whose dispatch receiver is the last value kotlinc's `$changed`
 //! tracks.
 
-use super::ParameterStability;
+use super::{default_kind, ParameterStability};
 use crate::fx_hash::HashSet;
 use crate::ir::{FunId, IrFile};
 use crate::types::{Ty, TyKind};
@@ -122,7 +122,11 @@ impl Declaration {
             Some("a composable function with a context parameter")
         } else if self.has_vararg {
             Some("a composable function with a vararg parameter")
-        } else if let Some(&Err(what)) = stabilities.iter().find(|stability| stability.is_err()) {
+        } else if let Some(&Err(what)) = stabilities
+            .iter()
+            .filter(|_| !self.bodiless)
+            .find(|stability| stability.is_err())
+        {
             Some(what)
         } else if self.inline {
             Some("an inline composable function")
@@ -340,4 +344,34 @@ pub(super) fn unsupported_group_annotation(ir: &IrFile, function: FunId) -> Opti
             .contains(&crate::types::type_name(annotation))
             .then_some(what)
     })
+}
+
+/// A default argument the pass does not apply yet: one that is neither static nor computed from a
+/// parameter, which kotlinc evaluates in a defaults group of its own when it is not static.
+pub(super) fn unsupported_defaults(
+    ir: &IrFile,
+    function: FunId,
+    frame: u32,
+) -> Option<&'static str> {
+    let defaults = ir.param_defaults(function)?;
+    // A function without a body keeps its defaults in its signature: kotlinc adds no group to assign them.
+    if ir.functions[function as usize].body.is_none() {
+        return defaults
+            .iter()
+            .any(Option::is_some)
+            .then_some("a composable function without a body with a default argument");
+    }
+    // One `$default` int holds a bit per parameter.
+    if defaults.len() > 31 {
+        return Some("a composable function with default arguments and more than 31 parameters");
+    }
+    (ir.param_defaults_stub_only(function)
+        || defaults
+            .iter()
+            .flatten()
+            .any(|&default| default_kind(ir, default, frame).is_none()))
+    .then_some(
+        "a composable function with a default argument that is neither a constant, an object, nor \
+         computed from a parameter",
+    )
 }
