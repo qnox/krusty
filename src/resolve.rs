@@ -23107,7 +23107,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         extension_receiver_labels: Vec::new(),
         local_function_receivers: crate::fx_hash::HashSet::default(),
         field_ty: None,
-        field_stable: false,
+        field_root: None,
         field_receiver_identity: None,
         expr_lowers: selected_external_members::SelectionTable::new(&selected_external_members),
         selected_callable_reference_diagnostics: HashMap::default(),
@@ -25103,9 +25103,8 @@ struct Checker<'a> {
     /// The backing-field type while checking a property accessor body — makes the `field`
     /// soft-keyword resolve to the property's backing field. `None` outside an accessor.
     field_ty: Option<Ty>,
-    /// Whether the property being checked has a backing field no other read can change (a `val`),
-    /// so a proof about `field` survives to its next read.
-    field_stable: bool,
+    /// The path root `field` names in the accessor being checked.
+    field_root: Option<scope::PathRoot>,
     /// Exact receiver-scope identity that owns `field`. Nested lambdas and local classifiers add
     /// nearer receiver rungs, so neither a saved depth nor a type search can identify the
     /// accessor's dispatch instance reliably.

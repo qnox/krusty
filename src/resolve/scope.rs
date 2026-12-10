@@ -171,10 +171,11 @@ pub(crate) enum PathRoot {
     Receiver((usize, usize)),
     /// A top-level property, by its selected declaration.
     TopLevel(PathProperty),
-    /// The backing field `field` names inside one property accessor. The accessor being checked
-    /// owns exactly one, so the root needs no further identity. A `val`'s field is stable; a
-    /// `var`'s can change between two reads, so no proof about it outlives the read.
-    BackingField { stable: bool },
+    /// The backing field `field` names inside the accessors of the property declared at
+    /// `property`. A `val`'s field is stable; a `var`'s can change between two reads, so no proof
+    /// about it outlives the read. An accessor nested in another's body names its own property,
+    /// so it never reads the outer field's proofs.
+    BackingField { property: Span, stable: bool },
 }
 
 /// A selected property declaration, as the checker's selection of one read recorded it: the

@@ -36,7 +36,7 @@ impl Checker<'_> {
         self.with_ret_field(
             result.ty,
             result.field,
-            !property.is_var,
+            property,
             scope,
             |checker| match body {
                 FunBody::Expr(body) => {
@@ -79,7 +79,7 @@ impl Checker<'_> {
     ) {
         let policy_depth =
             self.push_accessor_policies(scope, property, PropertyAnnotationSite::Setter);
-        self.with_ret_field(Ty::Unit, field, !property.is_var, scope, |checker| {
+        self.with_ret_field(Ty::Unit, field, property, scope, |checker| {
             let setter_scope = scope.child(ScopeKind::Function { receiver: None });
             let parameter = crate::ast::setter_param_or_value(setter.param.as_ref());
             checker.declare(&setter_scope, &parameter, value, true);
@@ -98,11 +98,11 @@ impl Checker<'_> {
         self.active_lexical_policies.truncate(policy_depth);
     }
 
-    pub(super) fn with_ret_field<R>(
+    fn with_ret_field<R>(
         &mut self,
         ret_ty: Ty,
         field_ty: Option<Ty>,
-        field_stable: bool,
+        property: &PropDecl,
         field_scope: &CheckerScope<'_>,
         f: impl FnOnce(&mut Self) -> R,
     ) -> R {
@@ -114,13 +114,17 @@ impl Checker<'_> {
         });
         let prev_ret = std::mem::replace(&mut self.ret_ty, ret_ty);
         let prev_field = std::mem::replace(&mut self.field_ty, field_ty);
-        let prev_stable = std::mem::replace(&mut self.field_stable, field_stable);
+        let field_root = field_ty.map(|_| PathRoot::BackingField {
+            property: property.span,
+            stable: !property.is_var,
+        });
+        let prev_root = std::mem::replace(&mut self.field_root, field_root);
         let previous_receiver =
             std::mem::replace(&mut self.field_receiver_identity, field_receiver_identity);
         let r = f(self);
         self.ret_ty = prev_ret;
         self.field_ty = prev_field;
-        self.field_stable = prev_stable;
+        self.field_root = prev_root;
         self.field_receiver_identity = previous_receiver;
         r
     }
@@ -130,9 +134,10 @@ impl Checker<'_> {
     /// other read can change it before this one.
     pub(super) fn backing_field_read_ty(&mut self, scope: &CheckerScope<'_>, read: ExprId) -> Ty {
         let declared = self.field_ty.expect("`field` is read inside an accessor");
-        let root = PathRoot::BackingField {
-            stable: self.field_stable,
-        };
+        let root = self
+            .field_root
+            .clone()
+            .expect("`field` is read inside an accessor");
         self.expr_lowers
             .insert(read, ExprLowering::BackingFieldRead { storage: declared });
         self.read_flow_roots.insert(read, root.clone());
