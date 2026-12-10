@@ -1125,7 +1125,6 @@ inlineEvaluationOrder/lambdaPropertyExtracted.kt
 inlineEvaluationOrder/logicalAnd.kt
 inlineEvaluationOrder/logicalAndOrMultipleInlineCalls.kt
 inlineEvaluationOrder/logicalOr.kt
-inlineSizeReduction/propertyReassignment.kt
 innerClass/inCallableReferenceLHSclassReference.kt
 innerClass/qualifiedThis.kt
 innerNested/kt63732.kt
