@@ -24,7 +24,6 @@ use crate::names::{property_getter_name, property_setter_name, COMPANION_OBJECT_
 use crate::symbol_resolver::{CallArgKind, InheritedNestedClassifier};
 // The compilation-scoped supertype cache is a resolver fact. The driver and the frontend
 // facade enter it through this name so they stay on the resolve contract.
-pub(crate) use crate::symbol_resolver::SupertypeProjectionCache;
 use crate::symbol_source::{CachedCompositeSource, SymbolQueryCache, SymbolSource};
 use crate::type_engine::{DeclKey, DeclineReason, Resolution, TypeEngine};
 use crate::types::{
@@ -7962,7 +7961,7 @@ impl<'a> Checker<'a> {
                                     return Ty::Error;
                                 }
                                 let ret = m.ret;
-                                if let Some(target) = ResolvedSuperCall::selected(
+                                if let Some(target) = self.selected_super_function(
                                     dispatch_receiver.clone(),
                                     sup,
                                     false,
@@ -8042,7 +8041,7 @@ impl<'a> Checker<'a> {
                                 return Ty::Error;
                             }
                             let ret = member.ret;
-                            if let Some(target) = ResolvedSuperCall::selected(
+                            if let Some(target) = self.selected_super_function(
                                 dispatch_receiver.clone(),
                                 *iface,
                                 true,
@@ -31609,6 +31608,7 @@ impl<'a> Checker<'a> {
             }
         }
         if !self.fragment.is_type_use_annotations() {
+            self.check_class_function_supertypes(cl);
             self.check_class_missing_supertypes(cl, d, current_owner, is_anonymous_object);
         }
         self.validate_class_superclass(d, cl, current_owner, body_local_class);

@@ -2002,9 +2002,6 @@ where
             file.release_body_arenas();
         }
     }
-    // Signatures are finalized above. Remember applied supertypes until this compilation's
-    // checking and inline preparation finish; the next source set must not see them.
-    let _supertype_projection = crate::resolve::SupertypeProjectionCache::enter();
     let (types, streamed) = if retain_inspection_analysis {
         let retained_anonymous_captures = crate::resolve::discover_anonymous_object_captures(
             &files[..inferred_end],
