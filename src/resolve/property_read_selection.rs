@@ -442,7 +442,9 @@ impl Checker<'_> {
                     (None, None)
                 };
                 let member = PropertyReadSelection::Member(Box::new(PropertyReadMemberSelection {
-                    name: name.to_string(),
+                    name: selected_property
+                        .as_ref()
+                        .map_or_else(|| name.to_owned(), |declaration| declaration.name.clone()),
                     ty,
                     owner,
                     interface: selected.interface,

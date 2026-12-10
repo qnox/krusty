@@ -246,14 +246,15 @@ pub(super) struct MemberAccessBridges {
 }
 
 impl MemberAccessBridges {
-    /// Hand the planned bridges to the emit run, which every emission of this file reads.
-    pub(super) fn publish(&self, run: &super::EmitRun) {
-        run.private_member_access_bridges
-            .borrow_mut()
-            .clone_from(&self.private);
-        run.protected_member_access_bridges
-            .borrow_mut()
-            .clone_from(&self.protected);
+    /// Hand the planned bridges to the emit run and return the call sites of private bridges
+    /// for the static accessor plan to consume.
+    pub(super) fn publish(
+        self,
+        run: &super::EmitRun,
+    ) -> krusty::fx_hash::HashMap<krusty::ir::ExprId, (u32, u32)> {
+        *run.private_member_access_bridges.borrow_mut() = self.private;
+        *run.protected_member_access_bridges.borrow_mut() = self.protected;
+        self.private_calls
     }
 }
 
@@ -520,6 +521,29 @@ fn protected_property_parameter_names(
         }));
     }
     names
+}
+
+/// Plan the private and protected member bridges and hand them to the emit run.
+///
+/// Both emission passes read the same IR and the bridges depend on neither dead nor rescued
+/// lambdas, so only the discovery pass computes them. The static accessors do depend on which
+/// lambda implementations are emitted, so [`static_accessors::replan`] runs on every pass.
+pub(super) fn plan_member_bridges(
+    ir: &IrFile,
+    facade: &str,
+    env: &EmitEnv,
+    opts: &EmitOptions,
+    contexts: &[static_accessors::EmissionContext],
+) {
+    let private_calls = cross_owner_member_calls(
+        ir,
+        facade,
+        contexts,
+        opts.jvm_default != JvmDefaultMode::Disable,
+        env.property_realizations,
+    )
+    .publish(env.run);
+    *env.run.private_member_bridge_calls.borrow_mut() = private_calls;
 }
 
 /// Find private instance calls whose caller and declaration are different JVM classes, and

@@ -5,7 +5,7 @@
 //! compile successfully into something other than what it asks kotlinc for.
 
 use std::path::PathBuf;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use krusty::features::CompilationTarget;
 use krusty::jvm::classpath::Classpath;
@@ -15,7 +15,7 @@ use krusty::language_settings::LanguageSettings;
 use krusty::language_version::LanguageVersion;
 use krusty::plugins::cli::PluginConfig;
 pub use krusty::plugins::command_line::PluginResolution;
-use krusty_jvm::ir_emit::{JvmDefaultMode, LambdaModes, StringConcatMode};
+use krusty_jvm::ir_emit::{JvmDefaultMode, LambdaModes, StringConcatMode, WhenExpressionMode};
 use krusty_jvm::JvmBackend;
 
 use crate::kotlinc_arguments::{self, Catalog, Disposition, Lifecycle, Origin, ValueKind};
@@ -213,6 +213,7 @@ pub struct Options {
     pub assertions: Option<String>,
     /// `-Xstring-concat`: how a string concatenation is built.
     pub string_concat: StringConcatMode,
+    pub when_expressions: WhenExpressionMode,
     /// `-Xuse-inline-scopes-numbers` (kotlinc's `USE_INLINE_SCOPES_NUMBERS` configuration): name
     /// inlined locals by their inline scope's number instead of `$iv` suffixes.
     pub inline_scopes_numbers: bool,
@@ -288,6 +289,7 @@ impl Default for Options {
             return_value_checker: None,
             assertions: None,
             string_concat: StringConcatMode::default(),
+            when_expressions: WhenExpressionMode::default(),
             inline_scopes_numbers: false,
             opt_in: Vec::new(),
             suppress_version_warnings: false,
@@ -587,6 +589,9 @@ fn read(
         .language_settings
         .features
         .has("JvmInlineScopesNumbers");
+    if let Some(warning) = arguments::when_expressions_warning(&opts) {
+        opts.warnings.push(warning);
+    }
     // kotlinc reports a repeated source root after the configuration warnings.
     opts.warnings.append(&mut duplicate_roots);
     opts
@@ -727,7 +732,7 @@ impl Options {
     /// The JVM backend this command line selects, emitting against `classpath`. The `krusty`
     /// executable and every in-process compile that runs under a parsed command line build their
     /// backend here, so the two cannot select different output shapes from the same arguments.
-    pub fn jvm_backend(&self, classpath: Rc<Classpath>) -> JvmBackend {
+    pub fn jvm_backend(&self, classpath: Arc<Classpath>) -> JvmBackend {
         // The selected source-language level stamps `@kotlin.Metadata` and `.kotlin_module`, as
         // kotlinc does; the internal metadata override is kept separate for controlled emission
         // comparisons.
@@ -741,6 +746,7 @@ impl Options {
             .with_java_parameters(self.java_parameters)
             .with_lambda_modes(self.lambda_modes)
             .with_string_concat(self.string_concat)
+            .with_when_expressions(self.when_expressions)
             .with_inline_scopes_numbers(self.inline_scopes_numbers)
             .with_param_assertions(!self.no_param_assertions)
             .with_call_assertions(!self.no_call_assertions)
@@ -1434,14 +1440,26 @@ mod tests {
     }
 
     #[test]
-    fn when_expressions_selects_inline_only() {
+    fn when_expressions_modes_follow_the_target() {
+        let inline = parse_args(&["-jvm-target", "25", "-Xwhen-expressions=inline", "x.kt"]);
+        assert_eq!(inline.when_expressions, WhenExpressionMode::Inline);
+        assert!(inline.errors.is_empty());
+        assert!(inline.warnings.is_empty());
+
+        let indy = parse_args(&["-jvm-target", "21", "-Xwhen-expressions=indy", "x.kt"]);
+        assert_eq!(indy.when_expressions, WhenExpressionMode::Indy);
+        assert!(indy.errors.is_empty());
+        assert!(indy.warnings.is_empty());
+
+        let below_21 = parse_args(&["-jvm-target", "17", "-Xwhen-expressions=indy", "x.kt"]);
+        assert!(below_21.errors.is_empty());
         assert_eq!(
-            parse_args(&["-Xwhen-expressions=inline", "x.kt"]).errors,
-            Vec::<String>::new()
-        );
-        assert_eq!(
-            parse_args(&["-Xwhen-expressions=indy", "x.kt"]).errors,
-            vec!["-Xwhen-expressions=indy selects an output shape krusty does not emit"]
+            below_21.warnings,
+            [CliWarning {
+                name: Some(krusty::diag::names::COMPILER_ARGUMENTS_WARNING),
+                leveled: true,
+                message: "`-Xwhen-expressions=indy` does nothing with JVM target `17`.".into(),
+            }]
         );
         assert_eq!(
             parse_args(&["-Xwhen-expressions=sideways", "x.kt"]).errors,

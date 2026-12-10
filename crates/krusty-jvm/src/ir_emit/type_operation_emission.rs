@@ -539,7 +539,10 @@ impl Emitter<'_> {
             code.push_string(
                 &format!(
                     "null cannot be cast to non-null type {}",
-                    self.rendered_cast_target(target_semantic)
+                    self.rendered_cast_target(
+                        target_semantic,
+                        self.written_parameter_names(expression)
+                    )
                 ),
                 self.cw,
             );
@@ -576,9 +579,14 @@ impl Emitter<'_> {
     /// A cast target as kotlinc's IR renderer spells it in
     /// `null cannot be cast to non-null type …`, where a class in the root package reads
     /// `<root>.Token`.
-    fn rendered_cast_target(&self, ty: Ty) -> String {
+    fn rendered_cast_target(
+        &self,
+        ty: Ty,
+        names: Option<&krusty::ir::CastParameterNames>,
+    ) -> String {
         self.ir.rendered_cast_target(
             ty,
+            names,
             &|function| {
                 Some(
                     self.ir
@@ -592,7 +600,20 @@ impl Emitter<'_> {
 
     /// A reified cast target the inliner substitutes renders through the same IR renderer.
     pub(super) fn rendered_inlined_cast_target(&self, ty: Ty) -> String {
-        self.rendered_cast_target(ty)
+        self.rendered_cast_target(ty, None)
+    }
+
+    /// The parameter names the checker recorded for the function types a written cast spells.
+    fn written_parameter_names(
+        &self,
+        expression: ExprId,
+    ) -> Option<&krusty::ir::CastParameterNames> {
+        match self.ir.expr(expression) {
+            IrExpr::TypeOp {
+                parameter_names, ..
+            } => parameter_names.as_deref(),
+            _ => None,
+        }
     }
 
     /// Emit an implicit coercion's producer exactly as ordinary type-operation emission does, but

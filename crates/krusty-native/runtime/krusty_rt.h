@@ -661,15 +661,6 @@ KRef kt_iterable_last_matching(KRef iterable, KRef predicate);
 KRef kt_iterable_fold(KRef iterable, KRef initial, KRef operation);
 void kt_iterable_for_each_indexed(KRef iterable, KRef action);
 KRef kt_iterable_to_list(KRef iterable);
-/* `list.sortWith(comparator)` in place, and `xs.sortedWith(comparator)` answering a new list. The
-   comparator is an ordinary function value of two arguments — a `Comparator` this runtime makes is
-   a `Function2`, nothing but its one member ever being asked of it — so the comparison goes through
-   the same invoke slot every function value declares. STABLE, as Kotlin's are. */
-void kt_list_sort_with(KRef list, KRef comparator);
-/* `comparator.compare(a, b)` written out by a program: the same invoke the sort makes, with the
-   boxed answer unwrapped to the `Int` the call site asked for. */
-kt_int kt_comparator_compare(KRef comparator, KRef left, KRef right);
-KRef kt_iterable_sorted_with(KRef iterable, KRef comparator);
 KRef kt_iterable_reversed(KRef iterable);
 kt_int kt_iterable_index_of(KRef iterable, KRef value);
 kt_boolean kt_iterable_contains(KRef iterable, KRef value);
@@ -684,21 +675,6 @@ kt_double kt_iterable_sum_of_double(KRef iterable, KRef selector);
    from the declaration's physical parameter, as it is for `plusAssign`. */
 KRef kt_iterable_plus_element(KRef iterable, KRef element);
 KRef kt_iterable_plus_all(KRef iterable, KRef tail);
-
-/* ---- lazy ---------------------------------------------------------------------------------- */
-
-/* `by lazy { … }`: the initializer until it has run, the value afterwards, and the one bit that
-   says which. The initializer is dropped once it has run, as Kotlin's own `SynchronizedLazyImpl`
-   does — it is no longer reachable from the program, so keeping it would keep its captures alive
-   for nothing.
-
-   Single-threaded for now: this target has no threads, and Kotlin's default mode synchronizes. When
-   threads arrive, this is where that lock goes. */
-extern const KType kt_type_lazy;
-
-KRef kt_lazy_of(KRef initializer);
-KRef kt_lazy_value(KRef lazy);
-kt_boolean kt_lazy_is_initialized(KRef lazy);
 
 /* ---- pairs --------------------------------------------------------------------------------- */
 
@@ -823,6 +799,8 @@ kt_long kt_range_iterator_next(KRef iterator);
 /* Defaults, callable directly for `super.toString()` and friends. */
 kt_boolean kt_any_equals(KRef self, KRef other);
 kt_int kt_any_hash_code(KRef self);
+/* The standard library's `identityHashCode`, by the symbol its `@GCUnsafeCall` names. */
+kt_int Kotlin_Any_hashCode(KRef self);
 KRef kt_any_to_string(KRef self);
 
 /* `a.equals(b)` and `a.hashCode()` through the receiver's vtable; null-safe in Kotlin's sense
@@ -1092,6 +1070,9 @@ KRef kt_hash_map_new(void);
 KRef kt_hash_set_new(void);
 KRef kt_hash_map_with_capacity(kt_int capacity);
 KRef kt_hash_set_with_capacity(kt_int capacity);
+KRef kt_hash_set_build(KRef self);
+kt_boolean kt_set_check_mutable(KRef self);
+KRef kt_hash_map_build(KRef self);
 /* `emptyMap()` and `emptySet()`, and so `mapOf()` and `setOf()`: the one read-only `EmptyMap` and
    `EmptySet`, the same object on every call. Neither is a `MutableMap` or `MutableSet`, so no
    member that writes is ever handed one. */

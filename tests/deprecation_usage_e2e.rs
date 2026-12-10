@@ -529,7 +529,7 @@ fun use(host: Host) {
 
 /// Diagnostics of `checked` when `support` files are inferred dependency sources.
 fn inferred_dependency_diagnostics(checked: &str, support: &[&str]) -> Vec<String> {
-    let classpath = std::rc::Rc::new(krusty::jvm::classpath::Classpath::new(vec![
+    let classpath = std::sync::Arc::new(krusty::jvm::classpath::Classpath::new(vec![
         common::stdlib_jar(),
         common::jdk_modules(),
     ]));

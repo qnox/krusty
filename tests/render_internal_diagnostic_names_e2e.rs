@@ -703,6 +703,78 @@ fun use() { two(1); P(y = 2); listOf(1).subList(0) }
                 "Missing.kt:5:41: error: [NO_VALUE_FOR_PARAMETER] No value passed for parameter 'toIndex'.",
             ],
         },
+        // A block body that can reach its end where a value is required: kotlinc reports it at the
+        // body's closing brace, for functions, accessors and local functions alike.
+        Case {
+            file: "NoReturn.kt",
+            source: "\
+fun plain(): Int {
+}
+class C {
+    val p: Int
+        get() {
+        }
+    fun m(b: Boolean): String {
+        if (b) return \"\"
+    }
+}
+fun local() {
+    fun inner(): Int {
+    }
+}
+",
+            arguments: &[],
+            diagnostics: &[
+                "NoReturn.kt:2:1: error: [NO_RETURN_IN_FUNCTION_WITH_BLOCK_BODY] Missing return statement.",
+                "NoReturn.kt:6:9: error: [NO_RETURN_IN_FUNCTION_WITH_BLOCK_BODY] Missing return statement.",
+                "NoReturn.kt:9:5: error: [NO_RETURN_IN_FUNCTION_WITH_BLOCK_BODY] Missing return statement.",
+                "NoReturn.kt:13:5: error: [NO_RETURN_IN_FUNCTION_WITH_BLOCK_BODY] Missing return statement.",
+            ],
+        },
+        // A `when` used as a value that its branches do not cover: the diagnostic names the
+        // branches the subject still needs, or only `else` where none can be named.
+        Case {
+            file: "Exhaustive.kt",
+            source: "\
+enum class E { A, B, C }
+sealed class S
+class S1 : S()
+class S2 : S()
+fun enumWhen(e: E): Int = when (e) { E.A -> 1 }
+fun sealedWhen(s: S): Int = when (s) { is S1 -> 1 }
+fun plain(i: Int): Int = when (i) { 1 -> 1 }
+fun bool(b: Boolean): Int = when (b) { true -> 1 }
+fun nullable(e: E?): Int = when (e) { E.A -> 1; E.B -> 2; E.C -> 3 }
+",
+            arguments: &[],
+            diagnostics: &[
+                "Exhaustive.kt:5:27: error: [NO_ELSE_IN_WHEN] 'when' expression must be exhaustive. Add the 'B', 'C' branches or an 'else' branch.",
+                "Exhaustive.kt:6:29: error: [NO_ELSE_IN_WHEN] 'when' expression must be exhaustive. Add the 'is S2' branch or an 'else' branch.",
+                "Exhaustive.kt:7:26: error: [NO_ELSE_IN_WHEN] 'when' expression must be exhaustive. Add an 'else' branch.",
+                "Exhaustive.kt:8:29: error: [NO_ELSE_IN_WHEN] 'when' expression must be exhaustive. Add the 'false' branch or an 'else' branch.",
+                "Exhaustive.kt:9:28: error: [NO_ELSE_IN_WHEN] 'when' expression must be exhaustive. Add the 'null' branch or an 'else' branch.",
+            ],
+        },
+        // A runtime type test whose target's arguments the operand does not prove.
+        Case {
+            file: "Erased.kt",
+            source: "\
+fun f(a: Any, l: List<String>) {
+    a is List<String>
+    a as? List<Int>
+    l is MutableList<String>
+    a is Array<String>
+}
+class G<T>
+fun g(a: Any) { a is G<Int> }
+",
+            arguments: &[],
+            diagnostics: &[
+                "Erased.kt:2:10: error: [CANNOT_CHECK_FOR_ERASED] Cannot check for instance of erased type 'List<String>'.",
+                "Erased.kt:5:10: error: [CANNOT_CHECK_FOR_ERASED] Cannot check for instance of erased type 'Array<String>'.",
+                "Erased.kt:8:22: error: [CANNOT_CHECK_FOR_ERASED] Cannot check for instance of erased type 'G<Int>'.",
+            ],
+        },
         Case {
             file: "Forbidden.kt",
             source: "\

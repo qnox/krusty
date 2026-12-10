@@ -50,9 +50,9 @@ mod tests {
         };
         write("probe/nest6044/Outer");
         write("probe/nest6044/Outer$Inner");
-        let libraries = JvmLibraries::new(std::rc::Rc::new(crate::jvm::classpath::Classpath::new(
-            vec![directory.clone()],
-        )))
+        let libraries = JvmLibraries::new(std::sync::Arc::new(
+            crate::jvm::classpath::Classpath::new(vec![directory.clone()]),
+        ))
         .expect("JVM provider initialization");
         let owner = type_name("probe/nest6044/Outer");
         let found = libraries.symbols(SymbolNamespace::Classifier(owner), "Inner");
@@ -67,5 +67,68 @@ mod tests {
 
         drop(libraries);
         std::fs::remove_dir_all(directory).expect("remove nested probe directory");
+    }
+
+    #[test]
+    fn classifier_query_answers_without_building_the_callable_half() {
+        use crate::symbol_source::SymbolSource;
+        let directory = std::env::temp_dir().join(format!(
+            "krusty-classifier-half-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(directory.join("probe/half")).expect("create package");
+        let bytes =
+            crate::jvm::classfile::ClassWriter::new("probe/half/Widget", "java/lang/Object")
+                .finish();
+        std::fs::write(directory.join("probe/half/Widget.class"), bytes).expect("write class");
+        let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(vec![
+            directory.clone()
+        ]));
+        let libraries = JvmLibraries::new(classpath.clone()).expect("JVM provider initialization");
+        let package = SymbolNamespace::Package(type_name("probe/half"));
+        let widget = type_name("probe/half/Widget");
+
+        let facet = libraries.classifier_symbols(package, "Widget");
+        assert_eq!(facet.classifier_name, Some(widget));
+        assert!(
+            classpath
+                .cached_symbols(libraries.class_view(), package, "Widget")
+                .is_none(),
+            "a classifier-only query must not compose the namespace record"
+        );
+        let declared = libraries
+            .declared_classifier(widget)
+            .expect("declared classifier");
+        assert!(std::sync::Arc::ptr_eq(
+            &declared,
+            facet.classifier.as_ref().expect("facet classifier")
+        ));
+        assert!(
+            classpath
+                .cached_declared_classifier(libraries.class_view(), widget)
+                .is_some(),
+            "an identity query is memoized by identity"
+        );
+
+        let record = libraries.symbols(package, "Widget");
+        assert_eq!(record.classifier_name, facet.classifier_name);
+        assert!(std::sync::Arc::ptr_eq(
+            record.classifier.as_ref().expect("record classifier"),
+            facet.classifier.as_ref().expect("facet classifier")
+        ));
+        assert!(libraries
+            .classifier_symbols(package, "Missing")
+            .classifier_name
+            .is_none());
+        assert!(libraries
+            .declared_classifier(type_name("probe/half/Missing"))
+            .is_none());
+
+        drop(libraries);
+        std::fs::remove_dir_all(directory).expect("remove probe directory");
     }
 }

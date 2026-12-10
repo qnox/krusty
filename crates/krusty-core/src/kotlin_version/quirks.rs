@@ -215,6 +215,13 @@ quirks! {
         kind: Output,
         platforms: [Jvm],
     }
+    /// A bound property delegate reevaluates a cast of a stable receiver in each accessor.
+    StableDelegateCastReceiversAreInlined {
+        since: Some(KotlinVersion::V2_5_0),
+        fixed_in: None,
+        kind: Output,
+        platforms: [Jvm],
+    }
     /// A deprecation warning ends with `See https://youtrack.jetbrains.com/issue/KT-1.`; from 2.5
     /// the link is labelled and ends the message: `See: https://youtrack.jetbrains.com/issue/KT-1`.
     DeprecationWarningLinkEndsTheSentence {
@@ -393,6 +400,17 @@ quirks! {
         kind: Output,
         platforms: [Jvm],
     }
+    /// The JVM backend of kotlinc 2.4 cannot lower a callable reference that binds more than one
+    /// value into its carrier: two or more context arguments, or a bound receiver together with a
+    /// context argument. `FunctionReferenceLowering` and `PropertyReferenceLowering` fail with an
+    /// internal error, and a single context compiles. From 2.5 the carrier records bound contexts
+    /// in an array.
+    JvmContextualReferenceBindingSeveralValuesCrashes {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Defect,
+        platforms: [Jvm],
+    }
     /// A JVM function reference constructor calls its bound receiver `receiver0` through 2.4.
     /// From 2.5 kotlinc names that parameter `receiver`.
     BoundFunctionReferenceNumbersReceiver {
@@ -536,6 +554,14 @@ quirks! {
     InlineObjectDeclaredFieldsLeadConstructor {
         since: None,
         fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [],
+    }
+    /// The body constant evaluator recognizes numeric `inc` and `dec` by builtin callable
+    /// identity, independently of the language feature for constant initializers.
+    NumericStepCallsAreFolded {
+        since: Some(KotlinVersion::V2_5_0),
+        fixed_in: None,
         kind: Output,
         platforms: [],
     }
@@ -780,6 +806,16 @@ quirks! {
         kind: Defect,
         platforms: [Native, WasmJs, WasmWasi],
     }
+    /// kotlinc-wasm compares a callable reference converted in place to a Kotlin fun interface
+    /// without the context arguments the reference binds, so two such conversions of one
+    /// declaration over different contexts are equal. The same reference held in a value first
+    /// keeps its contexts in its identity, and the JVM compares them either way.
+    WasmFusedFunInterfaceReferenceIgnoresContexts {
+        since: None,
+        fixed_in: None,
+        kind: Defect,
+        platforms: [WasmJs, WasmWasi],
+    }
     /// Kotlin/Wasm 2.4 can construct the same singleton twice when its superclass initializer
     /// reads the singleton before publication. From 2.5 the recursive read sees null.
     WasmReentersSingletonConstruction {
@@ -901,6 +937,27 @@ quirks! {
         kind: Defect,
         platforms: [Native],
     }
+    /// kotlinc-native builds a `fun interface` conversion written directly over a bound callable
+    /// reference (`num(u::hashCode)`) as a different kind of object than a conversion of a
+    /// function value read from a variable (`val stored = u::hashCode; num(stored)`), and the two
+    /// are never equal. Two fused conversions are equal, as are two of stored values; the JVM
+    /// treats all of them as wrapping the same reference, so they are equal there.
+    NativeFusedFunInterfaceReferenceDiffersFromWrappedValue {
+        since: None,
+        fixed_in: None,
+        kind: Defect,
+        platforms: [Native],
+    }
+    /// kotlinc-wasm runs no atomicfu transform, so an atomic array stays the runtime's class and
+    /// its `size` answers the array's length. kotlinc's JVM and Native atomicfu transforms lower
+    /// no read of an atomic array but its elements', and reject `size` ("Function invocation is
+    /// expected on the atomic property").
+    WasmAtomicArrayAnswersItsSize {
+        since: None,
+        fixed_in: None,
+        kind: PlatformBehavior,
+        platforms: [WasmJs, WasmWasi],
+    }
     /// Kotlin/Native and Kotlin/Wasm fill an array literal with its spreads after its last operand,
     /// so a later operand that writes to an earlier spread array changes the literal:
     /// `arrayOf(*a, change(a))` holds what `change` wrote. The JVM takes a spread's elements when
@@ -930,6 +987,15 @@ quirks! {
         fixed_in: None,
         kind: PlatformBehavior,
         platforms: [Native, WasmJs, WasmWasi],
+    }
+    /// Kotlin/Native answers `(x as? String)` after `while (x !is String) break` with the value
+    /// (`"1"` for an `Int`) and does not check it. `x.length` stays unresolved. kotlinc on the JVM
+    /// and Kotlin/Wasm leave the value as `Any` and answer `"kept"`.
+    WhileBreakPublishesFalseEdge {
+        since: None,
+        fixed_in: None,
+        kind: Defect,
+        platforms: [Native],
     }
     /// On Kotlin/Native and Kotlin/Wasm an explicit `as` to a suspend function type asks for the
     /// `SuspendFunctionN` interface, so an ordinary function value fails it with
