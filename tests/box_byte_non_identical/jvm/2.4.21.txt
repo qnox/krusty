@@ -774,8 +774,6 @@ extensionProperties/genericContextOverride.kt
 extensionProperties/kt9897.kt
 extensionProperties/kt9897_topLevel.kt
 fakeOverride/kt40180_3.kt
-fakeOverride/privateFakeOverrides0.kt
-fakeOverride/privateFakeOverrides1.kt
 finally/kt3867.kt
 finally/loopAndFinally.kt
 finally/notChainCatch.kt
@@ -1214,7 +1212,6 @@ localClasses/localDataClass.kt
 localClasses/localExtendsInnerAndReferencesOuterMember.kt
 localClasses/nameWithWhitespace.kt
 localClasses/subclassingExtensionReceiverClass.kt
-lower/forLoopsLowering/nested.kt
 lower/forLoopsLowering/progressions.kt
 lower/forLoopsLowering/withIndex.kt
 multiDecl/forRange/explicitRangeTo/int/MultiDeclForComponentExtensions.kt
@@ -1811,7 +1808,6 @@ typeMapping/nothing.kt
 typeMapping/nullNothing.kt
 typeMapping/nullableNothing.kt
 typealias/localTypeAliases.kt
-typealias/nestedTypeAliasesAndStaticScope.kt
 typealias/nestedTypeAliasesAndTypeArguments.kt
 typealias/typeAliasInAnonymousObjectType.kt
 unit/kt3634.kt

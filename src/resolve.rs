@@ -19044,8 +19044,8 @@ fun box(): String {
                 .map(|diagnostic| diagnostic.msg.as_str())
                 .collect::<Vec<_>>(),
             [
-                "none of the following candidates is applicable:\n\nfun conflictingNames(a: Int, c: Int): Int\nfun conflictingNames(b: String, d: String): Int",
-                "none of the following candidates is applicable:\n\nfun String.conflictingNamesExt(a: Int, c: Int): Int\nfun String.conflictingNamesExt(b: String, d: String): Int",
+                "None of the following candidates is applicable:\n\nfun conflictingNames(a: Int, c: Int): Int:\n  Argument already passed for this parameter.\n  No value passed for parameter 'c'.\n\nfun conflictingNames(b: String, d: String): Int:\n  No parameter with name 'a' found.\n  No parameter with name 'a' found.\n  No value passed for parameter 'b'.\n  No value passed for parameter 'd'.",
+                "None of the following candidates is applicable:\n\nfun String.conflictingNamesExt(a: Int, c: Int): Int:\n  Argument already passed for this parameter.\n  No value passed for parameter 'c'.\n\nfun String.conflictingNamesExt(b: String, d: String): Int:\n  No parameter with name 'a' found.\n  No parameter with name 'a' found.\n  No value passed for parameter 'b'.\n  No value passed for parameter 'd'.",
             ],
         );
         assert_eq!(
@@ -26629,15 +26629,26 @@ impl<'a> Checker<'a> {
         name: &str,
         candidates: &[crate::libraries::FunctionInfo],
     ) -> crate::diag::NamedMessage {
-        let mut displays = Vec::<String>::new();
-        for candidate in candidates {
-            let display = self.member_candidate_display(name, candidate);
+        crate::diagnostic_wording::overload_resolution_ambiguity(
+            Self::ordered_distinct_candidate_displays(
+                candidates
+                    .iter()
+                    .map(|candidate| self.member_candidate_display(name, candidate)),
+            ),
+        )
+    }
+
+    fn ordered_distinct_candidate_displays(
+        rendered: impl IntoIterator<Item = String>,
+    ) -> Vec<String> {
+        let mut displays = Vec::new();
+        for display in rendered {
             if !displays.contains(&display) {
                 displays.push(display);
             }
         }
         displays.truncate(MAX_OVERLOAD_DIAGNOSTIC_CANDIDATES);
-        crate::diagnostic_wording::overload_resolution_ambiguity(displays)
+        displays
     }
 
     fn member_candidates_message(
@@ -26653,7 +26664,10 @@ impl<'a> Checker<'a> {
         displays.sort_unstable();
         displays.dedup();
         displays.truncate(MAX_OVERLOAD_DIAGNOSTIC_CANDIDATES);
+        Self::render_member_candidates(prefix, displays)
+    }
 
+    fn render_member_candidates(prefix: &str, displays: Vec<String>) -> String {
         let mut message = String::from(prefix);
         for display in displays {
             let separator = if message.len() == prefix.len() {
@@ -26668,78 +26682,6 @@ impl<'a> Checker<'a> {
             message.push_str(&display);
         }
         message
-    }
-
-    /// Report an argument-MAPPING failure shared by every declaration named at a member call.
-    ///
-    /// Name lookup has already succeeded when this runs. Keeping this pass separate from overload
-    /// selection prevents a wrong call shape from degrading into "Unresolved reference": if every
-    /// candidate rejects the same mapping, report that precise kotlinc diagnostic; otherwise the
-    /// ordinary inapplicable-overload family remains the honest result.
-    fn report_inapplicable_member_mapping_error(
-        &mut self,
-        call: ExprId,
-        name: &str,
-        args: &[ExprId],
-        candidates: &[crate::libraries::FunctionInfo],
-    ) -> bool {
-        if candidates.is_empty() {
-            return false;
-        }
-        let argument_names = self.file.call_arg_names.get(&call.0).map(Vec::as_slice);
-        let trailing_lambda = self.file.call_has_trailing_lambda.contains(&call.0);
-        let mut failures = Vec::new();
-        for (index, candidate) in candidates.iter().enumerate() {
-            let context_count = candidate
-                .context_count
-                .min(candidate.semantic_params().len());
-            let value_signature = candidate.call_sig.suffix(context_count);
-            if let Err(failure) = map_call_sig_args_with_trailing(
-                args,
-                argument_names,
-                candidate.value_params().len(),
-                &value_signature,
-                trailing_lambda,
-            ) {
-                failures.push((failure, index));
-            }
-        }
-        if failures.len() != candidates.len() {
-            return false;
-        }
-        let Some((failure, index)) = take_unanimous_mapping_error(&mut failures) else {
-            return false;
-        };
-        let candidate = &candidates[index];
-        // A missing-argument diagnostic names the missing declaration parameter. Java bytecode may
-        // expose the arity without exposing source parameter names; in that case kotlinc reports the
-        // candidate as inapplicable instead of inventing a name. Other mapping failures remain exact
-        // because their diagnostics refer to source arguments, not unavailable declaration text.
-        if failure
-            .errors
-            .iter()
-            .any(|error| matches!(error, CallArgMappingError::MissingRequired { .. }))
-            && candidate.call_sig.param_names.len() != candidate.semantic_params().len()
-        {
-            return false;
-        }
-        self.report_callable_arg_mapping_error(
-            call,
-            args,
-            DiagnosticFunction {
-                name,
-                params: &candidate.semantic_params(),
-                param_names: &candidate.call_sig.param_names,
-                param_defaults: &candidate.call_sig.param_defaults,
-                required: candidate.call_sig.required,
-                vararg_index: candidate.call_sig.vararg_index,
-                context_count: candidate.context_count,
-                ret: candidate.callable.ret,
-                source_display: self.module_source_display(candidate, candidate.callable.ret),
-            },
-            failure,
-        );
-        true
     }
 
     /// Lambdas still participate in selection even when provisional checking produced `Ty::Error`.
@@ -29877,7 +29819,6 @@ impl<'a> Checker<'a> {
             .filter(|(_, _, is_class, _)| *is_class)
             .filter_map(|(_, receiver, _, _)| receiver.obj_internal())
             .chain(self.lexical_class_context.iter().copied());
-        let source = self.fed_source();
         let mut classes = Vec::new();
         for owner in roots {
             let exact_body_local = self.exact_anonymous_class_roots.contains(&owner)
@@ -29891,11 +29832,8 @@ impl<'a> Checker<'a> {
                 }
                 continue;
             }
-            for internal in
-                crate::symbol_resolver::lexical_enclosing_classifier_names(owner, |candidate| {
-                    source.classifier(candidate).is_some()
-                })
-            {
+            let enclosing = self.enclosing_source_classes(owner);
+            for &internal in enclosing.iter() {
                 if !classes.contains(&internal) {
                     classes.push(internal);
                 }
