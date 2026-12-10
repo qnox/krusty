@@ -47,7 +47,10 @@ impl Checker<'_> {
                     }
                 }
             }
-            FunBody::Block(body) => checker.check_executable_body(scope, *body),
+            FunBody::Block(body) => {
+                checker.check_executable_body(scope, *body);
+                checker.report_missing_return(result.ty, *body);
+            }
             FunBody::None => {}
         });
         self.active_lexical_policies.truncate(policy_depth);

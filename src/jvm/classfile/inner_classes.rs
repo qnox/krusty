@@ -23,7 +23,8 @@ pub struct InnerClassDetails {
     pub access: u16,
 }
 
-pub type InnerClassResolver = Rc<dyn Fn(&str) -> Option<InnerClassDetails>>;
+pub type InnerClassResolver =
+    std::sync::Arc<dyn Fn(&str) -> Option<InnerClassDetails> + Send + Sync>;
 
 /// kotlinc's `fqNameWhenAvailable` of each class declared in executable code, by internal name.
 pub type DeclarationPaths = Rc<HashMap<String, String>>;
@@ -730,9 +731,9 @@ mod tests {
 
     #[test]
     fn referenced_inner_classes_are_resolved_from_metadata() {
-        let seen = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = std::sync::Arc::new(crate::worker_cells::SharedCell::new(Vec::new()));
         let seen_by_resolver = seen.clone();
-        let resolver: InnerClassResolver = Rc::new(move |internal| {
+        let resolver: InnerClassResolver = std::sync::Arc::new(move |internal| {
             seen_by_resolver.borrow_mut().push(internal.to_string());
             (internal == "dep/Nested").then(|| InnerClassDetails {
                 outer: Some("dep/Outer".to_string()),
@@ -769,7 +770,7 @@ mod tests {
     /// names (`A$B$C` brings `A$B`).
     #[test]
     fn a_referenced_nested_class_brings_its_enclosing_nested_classes() {
-        let resolver: InnerClassResolver = Rc::new(|internal| match internal {
+        let resolver: InnerClassResolver = std::sync::Arc::new(|internal| match internal {
             "dep/A$B" => Some(InnerClassDetails {
                 outer: Some("dep/A".to_string()),
                 name: Some("B".to_string()),

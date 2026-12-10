@@ -128,7 +128,7 @@ fn registered_annotation_payload_requires_checked_retention() {
 fn checked_annotation_sources(
     sources: &[crate::frontend::SourceInput<'_>],
 ) -> crate::frontend::SourceSetAnalysis {
-    let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(
+    let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(
         crate::toolchain::jvm_classpath_jars_for("// WITH_STDLIB"),
     ));
     let mut diagnostics = crate::diag::DiagSink::new();

@@ -24,7 +24,7 @@ pub struct ResolvedTypeUseSerializerConstruction {
     pub target: ResolvedCustomSerializerConstructorTarget,
 }
 
-#[derive(Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct SerializationRecords {
     /// Return-value statuses of the exact runtime declarations overridden by serialization-plugin
     /// generated members. Pass 1 resolves this closed contract from full semantic shapes.
