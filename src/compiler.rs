@@ -211,13 +211,12 @@ fn emit_analyzed_into<B: Backend>(
         }
         return None;
     };
-    let mut symbols = symbols;
     let crate::frontend::StreamedPassState {
         module,
         diagnostic_recovery,
     } = streamed;
     if diagnostic_recovery || diags.has_errors() {
-        recover_pass_two_diagnostics(&reparse_sources, &mut symbols, module, diags);
+        recover_pass_two_diagnostics(&reparse_sources, &symbols, module, diags);
         return None;
     }
     debug_assert!(
@@ -460,7 +459,7 @@ fn emit_analyzed_into<B: Backend>(
                         streamed_cache: &streamed_cache,
                     },
                     BodyGroupConsumers {
-                        symbols: &mut symbols,
+                        symbols: &symbols,
                         index: &mut index,
                         source_map: &mut source_map,
                         inline_bodies: &mut inline_bodies,
@@ -882,7 +881,7 @@ fn active_body_check_groups(
 
 fn check_body_group(
     active_group: ActiveBodyGroup<'_>,
-    symbols: &mut crate::resolve::PassTwoSymbols,
+    symbols: &crate::resolve::PassTwoSymbols,
     index: &mut crate::fir::ResolvedModuleIndex,
     diags: &mut DiagSink,
 ) -> Option<crate::resolve::TypeInfo> {
@@ -1094,7 +1093,7 @@ struct ActiveBodyGroup<'a> {
 }
 
 struct BodyGroupConsumers<'a, 'ir> {
-    symbols: &'a mut crate::resolve::PassTwoSymbols,
+    symbols: &'a crate::resolve::PassTwoSymbols,
     index: &'a mut crate::fir::ResolvedModuleIndex,
     source_map: &'a mut crate::fir::SourceMap,
     inline_bodies: &'a mut crate::fir::InlineBodyStore,
@@ -1351,7 +1350,7 @@ pub fn check_frontend_only(
 ) -> FrontendCensus {
     let StreamingSourceSetAnalysis {
         target: _,
-        mut symbols,
+        symbols,
         reparse_sources,
         streamed,
     } = analysis.into();
@@ -1371,7 +1370,7 @@ pub fn check_frontend_only(
         // partial module exactly as emission does, and discard every reparsed unit immediately;
         // this is recovery inside Pass 2, not another source pass or a second checker.
         if let Some(streamed) = streamed {
-            recover_pass_two_diagnostics(&reparse_sources, &mut symbols, streamed.module, diags);
+            recover_pass_two_diagnostics(&reparse_sources, &symbols, streamed.module, diags);
         }
         let (source, span, message) = diags
             .diags
@@ -1406,7 +1405,6 @@ pub fn check_frontend_only(
         });
         return census;
     };
-    let mut symbols = symbols;
     let crate::frontend::StreamedPassState {
         module,
         diagnostic_recovery,
@@ -1485,7 +1483,7 @@ pub fn check_frontend_only(
                         group: &group,
                         streamed_cache: &streamed_cache,
                     },
-                    &mut symbols,
+                    &symbols,
                     &mut index,
                     diags,
                 ) else {
