@@ -79,9 +79,9 @@ pub(crate) fn for_checked_klib_bodies_reading<'a>(
                 continue;
             }
             let emitted = crate::klib_lowering::emitted_body(bodies, &identity);
-            classifier_roots.extend(bodies.type_classifiers_in_body(&identity));
-            classifier_roots.extend(emitted.hierarchy_roots);
-            for (signature, name) in emitted.sam_classifiers {
+            classifier_roots.extend(bodies.type_classifiers_in_body(&identity).iter().copied());
+            classifier_roots.extend(emitted.hierarchy_roots.iter().copied());
+            for (signature, name) in emitted.sam_classifiers.iter().cloned() {
                 let key = (identity.module.clone(), signature.clone());
                 if sam_declarations.contains_key(&key) {
                     continue;
@@ -94,10 +94,10 @@ pub(crate) fn for_checked_klib_bodies_reading<'a>(
             }
             pending.extend(bodies.direct_callees(&identity));
             pending.extend(bodies.overridden_callables(&identity));
-            pending.extend(emitted.callables);
+            pending.extend(emitted.callables.iter().cloned());
             // A local class the body materializes carries the interface defaults it inherits once a
             // walked body calls a declaration one implements, as the emission closure releases them.
-            inherited_defaults.extend(emitted.inherited_defaults.into_iter().map(
+            inherited_defaults.extend(emitted.inherited_defaults.iter().cloned().map(
                 |(body, implemented)| crate::klib_lowering::InheritedDefault { body, implemented },
             ));
 
@@ -422,9 +422,12 @@ fn read_object_callees(
         let chain = superclass_realizations(source, bodies, &constructor);
         let hierarchy = klib_type_facts::freeze(
             source,
-            [class.classifier]
-                .into_iter()
-                .chain(bodies.type_classifiers_in_body(&constructor)),
+            [class.classifier].into_iter().chain(
+                bodies
+                    .type_classifiers_in_body(&constructor)
+                    .iter()
+                    .copied(),
+            ),
             std::iter::empty(),
             [Ty::obj_name(class.classifier)],
         );
