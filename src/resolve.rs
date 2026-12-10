@@ -29819,7 +29819,6 @@ impl<'a> Checker<'a> {
             .filter(|(_, _, is_class, _)| *is_class)
             .filter_map(|(_, receiver, _, _)| receiver.obj_internal())
             .chain(self.lexical_class_context.iter().copied());
-        let source = self.fed_source();
         let mut classes = Vec::new();
         for owner in roots {
             let exact_body_local = self.exact_anonymous_class_roots.contains(&owner)
@@ -29833,11 +29832,8 @@ impl<'a> Checker<'a> {
                 }
                 continue;
             }
-            for internal in
-                crate::symbol_resolver::lexical_enclosing_classifier_names(owner, |candidate| {
-                    source.classifier(candidate).is_some()
-                })
-            {
+            let enclosing = self.enclosing_source_classes(owner);
+            for &internal in enclosing.iter() {
                 if !classes.contains(&internal) {
                     classes.push(internal);
                 }
