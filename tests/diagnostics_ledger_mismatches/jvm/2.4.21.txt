@@ -3496,7 +3496,6 @@ compiler/testData/diagnostics/tests/modifiers/const/incAndDecOperations.kt
 compiler/testData/diagnostics/tests/modifiers/const/kCallable.kt
 compiler/testData/diagnostics/tests/modifiers/const/kClassInEquals.kt
 compiler/testData/diagnostics/tests/modifiers/const/kClassInStringConcatenation.kt
-compiler/testData/diagnostics/tests/modifiers/const/kt57802.kt
 compiler/testData/diagnostics/tests/modifiers/const/noConstKt12248.kt
 compiler/testData/diagnostics/tests/modifiers/const/rangeToAndUntil.kt
 compiler/testData/diagnostics/tests/modifiers/const/stringConcatenation.kt
