@@ -104,13 +104,15 @@ impl Classpath {
             kind,
             declaration_owner,
         };
-        if let Some(identity) = self
+        // The identity table is released before the realization table is borrowed: allocation
+        // below borrows them in the other order.
+        let interned = self
             .records()
             .external_callable_ids
             .borrow()
             .get(&key)
-            .copied()
-        {
+            .copied();
+        if let Some(identity) = interned {
             // The same physical declaration can reach this boundary first through a partial
             // spelling-indexed view and later through its complete classifier declaration. Keep
             // the stable identity, but merge the later declaration facets before returning it.
