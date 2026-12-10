@@ -241,40 +241,26 @@ impl ProductionSignatureSemantics<'_> {
         span: crate::diag::Span,
         spelling: &str,
     ) -> crate::fir::DiagnosticId {
-        match self
+        let miss = self
             .qualified_type_classifier_binding(lookup_scope, spelling)
-            .1
-        {
-            Some(crate::symbol_resolver::ClassifierMiss::Ambiguous(candidates)) => {
-                let message = match self.with_resolver(lookup_scope, |resolver| {
-                    Some(super::super::ambiguous_classifier_message(
-                        &candidates,
-                        |candidate| resolver.classifier(candidate),
-                    ))
-                }) {
-                    Ok(message) => message,
-                    Err(diagnostic) => return diagnostic,
-                };
-                self.record_source_diagnostic_at(
-                    diagnostic_scope.owner,
-                    diagnostic_scope.source,
-                    span,
-                    message,
-                )
-            }
-            Some(crate::symbol_resolver::ClassifierMiss::Unresolved(segment)) => self
-                .record_unresolved_reference_at(
-                    diagnostic_scope.owner,
-                    diagnostic_scope.source,
-                    span,
-                    &segment,
-                ),
-            None => self.record_unresolved_reference_at(
-                diagnostic_scope.owner,
-                diagnostic_scope.source,
-                span,
-                spelling,
-            ),
+            .1;
+        let owner = (diagnostic_scope.owner, diagnostic_scope.source);
+        if let Some(crate::symbol_resolver::ClassifierMiss::Ambiguous(candidates)) = &miss {
+            let message = match self.with_resolver(lookup_scope, |resolver| {
+                Some(super::super::ambiguous_classifier_message(
+                    candidates,
+                    |candidate| resolver.classifier(candidate),
+                ))
+            }) {
+                Ok(message) => message,
+                Err(diagnostic) => return diagnostic,
+            };
+            return self.record_source_diagnostic_at(owner.0, owner.1, span, message);
         }
+        let segment = match miss {
+            Some(crate::symbol_resolver::ClassifierMiss::Unresolved(segment)) => segment,
+            _ => spelling.to_string(),
+        };
+        self.record_unresolved_reference_at(owner.0, owner.1, span, &segment)
     }
 }
