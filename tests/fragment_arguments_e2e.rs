@@ -250,50 +250,41 @@ fn common_and_jvm(first: &str, second: &str) -> Vec<String> {
 }
 
 #[test]
-fn a_common_subclass_of_a_typealias_actualized_sealed_class_is_a_sealed_subclass_of_the_actual() {
-    let common_source = r#"expect sealed class Base()
+fn demanded_results_capture_projected_operands_in_the_callers_fragment() {
+    let common = r#"package sample
 
-class CommonDerived : Base()
-
-fun commonTest(x: Base) = when (x) {
-    is CommonDerived -> 1
+open class Base<T : CharSequence>(val stored: T)
+class Wrap<T>(val value: T)
+fun <T : CharSequence> wrap(value: Base<T>) = Wrap(value.stored)
+class Factory {
+    fun <T : CharSequence> wrap(value: Base<T>) = Wrap(value.stored)
 }
 "#;
-    let platform_source = r#"actual typealias Base = PlatformBase
+    let platform = r#"package sample
 
-sealed class PlatformBase
-
-class PlatformDerived : PlatformBase()
-
-fun exhaustive(x: Base) = when (x) {
-    is CommonDerived -> 1
-    is PlatformDerived -> 2
-}
-
-fun missingCommonSubclass(x: Base) = when (x) {
-    is PlatformDerived -> 2
-}
+class Leaf<T : CharSequence>(value: T) : Base<T>(value)
+fun fromLeaf(value: Leaf<*>) = wrap(value)
+fun fromBase(value: Base<*>) = wrap(value)
+fun fromMember(factory: Factory, value: Leaf<*>) = factory.wrap(value)
 "#;
-    let compiled = compile_sources(common_source, platform_source, |common, platform| {
-        let mut arguments = common_and_jvm(common, platform);
-        arguments.extend([
-            "-Xrender-internal-diagnostic-names".into(),
-            "-no-reflect".into(),
-            "-no-stdlib".into(),
-            "-classpath".into(),
-            common::stdlib_jar()
-                .into_os_string()
-                .into_string()
-                .expect("UTF-8 stdlib path"),
-        ]);
-        arguments
-    });
-    let (code, stderr, output) = &compiled.kotlinc;
-    assert_eq!(*code, 1, "kotlinc: {stderr}");
-    assert!(output.is_empty(), "kotlinc emitted {output:?}");
-    let errors = common::compiler_errors(stderr);
-    assert_eq!(errors.len(), 2, "kotlinc: {stderr}");
-    assert_eq!(compiled.krusty, compiled.kotlinc);
+    let compiled = compile_sources(common, platform, common_and_jvm);
+    assert_eq!(compiled.kotlinc.0, 0, "{}", compiled.kotlinc.1);
+    assert_eq!(compiled.krusty.0, 0, "{}", compiled.krusty.1);
+    let signatures = |outputs: &[(String, Vec<u8>)]| {
+        let (_, bytes) = outputs
+            .iter()
+            .find(|(name, _)| name == "sample/SecondKt.class")
+            .expect("platform facade");
+        let class = krusty::jvm::class_node::ClassNode::read(bytes).expect("platform facade");
+        class
+            .methods
+            .into_iter()
+            .map(|method| (method.name, method.signature))
+            .collect::<Vec<_>>()
+    };
+    let expected = signatures(&compiled.kotlinc.2);
+    assert_eq!(expected.len(), 3);
+    assert_eq!(signatures(&compiled.krusty.2), expected);
 }
 
 #[test]
@@ -337,44 +328,6 @@ actual typealias InvariantAlias<T> = Invariant<T>
         "kotlinc: {stderr}"
     );
     assert_eq!(compiled.krusty, compiled.kotlinc);
-}
-
-#[test]
-fn demanded_results_capture_projected_operands_in_the_callers_fragment() {
-    let common = r#"package sample
-
-open class Base<T : CharSequence>(val stored: T)
-class Wrap<T>(val value: T)
-fun <T : CharSequence> wrap(value: Base<T>) = Wrap(value.stored)
-class Factory {
-    fun <T : CharSequence> wrap(value: Base<T>) = Wrap(value.stored)
-}
-"#;
-    let platform = r#"package sample
-
-class Leaf<T : CharSequence>(value: T) : Base<T>(value)
-fun fromLeaf(value: Leaf<*>) = wrap(value)
-fun fromBase(value: Base<*>) = wrap(value)
-fun fromMember(factory: Factory, value: Leaf<*>) = factory.wrap(value)
-"#;
-    let compiled = compile_sources(common, platform, common_and_jvm);
-    assert_eq!(compiled.kotlinc.0, 0, "{}", compiled.kotlinc.1);
-    assert_eq!(compiled.krusty.0, 0, "{}", compiled.krusty.1);
-    let signatures = |outputs: &[(String, Vec<u8>)]| {
-        let (_, bytes) = outputs
-            .iter()
-            .find(|(name, _)| name == "sample/SecondKt.class")
-            .expect("platform facade");
-        let class = krusty::jvm::class_node::ClassNode::read(bytes).expect("platform facade");
-        class
-            .methods
-            .into_iter()
-            .map(|method| (method.name, method.signature))
-            .collect::<Vec<_>>()
-    };
-    let expected = signatures(&compiled.kotlinc.2);
-    assert_eq!(expected.len(), 3);
-    assert_eq!(signatures(&compiled.krusty.2), expected);
 }
 
 #[test]
@@ -1757,4 +1710,14 @@ actual typealias WrongArray = Library.ArrayValue
     });
     assert_classifier_diagnostics(compile_sources(&common, &platform, arguments), &expected);
     assert_classifier_diagnostics(compile_sources(matching, actual_matching, arguments), &[]);
+}
+
+#[test]
+fn a_common_subclass_of_a_typealias_actualized_sealed_class_is_a_sealed_subclass_of_the_actual() {
+    let common_source = r#"expect sealed class Base()
+
+class CommonDerived : Base()
+
+fun commonTest(x: Base) = when (x) {
+    is CommonDerived -> 1
 }

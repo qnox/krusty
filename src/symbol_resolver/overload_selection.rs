@@ -1599,6 +1599,7 @@ pub(crate) fn parameter_at_least_as_specific(
         || (left == arg.ty() && arg.adapts_integer_literal_to(right))
         || semantic_arg_assignable(src, &right, &left)
         || numeric_parameter_at_least_as_specific(left, right)
+        || crate::numeric_class::is_more_specific(src, left, right)
 }
 
 /// kotlinc's non-subtype numeric specificity. `specific` and `general` are parameter types.
