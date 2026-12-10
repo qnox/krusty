@@ -251,6 +251,15 @@ pub fn no_value_for_parameter(parameter: &str) -> NamedMessage {
     }
 }
 
+/// `NO_RETURN_IN_FUNCTION_WITH_BLOCK_BODY`: a block-body function with a result type whose body
+/// can reach its end.
+pub(crate) fn no_return_in_function_with_block_body() -> NamedMessage {
+    NamedMessage {
+        name: names::NO_RETURN_IN_FUNCTION_WITH_BLOCK_BODY,
+        message: "Missing return statement.".to_string(),
+    }
+}
+
 /// `NO_ELSE_IN_WHEN`: a `when` used as a value that no branch set covers. `missing` lists the
 /// branches the subject's type still needs, or is empty or absent where only `else` can cover it.
 pub(crate) fn no_else_in_when(missing: Option<Vec<String>>) -> NamedMessage {
