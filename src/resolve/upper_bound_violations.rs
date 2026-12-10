@@ -790,18 +790,52 @@ impl<'a> Checker<'a> {
         else {
             return false;
         };
-        if parents.supertypes.len() != class.supertypes.len()
-            || class.base_class.is_some() != class.base_class_span.is_some()
-        {
+        if class.base_class.is_some() != class.base_class_span.is_some() {
+            return false;
+        }
+        // Pass 1 sees the whole file and promotes a parenless superclass written without a
+        // primary constructor out of the supertype list; a bounded Pass-2 declaration unit cannot
+        // see a base declared in another unit and keeps it among the supertypes. The semantic
+        // header already decided which written entry is the superclass.
+        let promoted = if class.base_class.is_none() && parents.explicit_superclass.is_some() {
+            crate::ast::parenless_base_supertype(class, |name| {
+                self.select_classifier(scope, name)
+                    .found()
+                    .and_then(|owner| self.resolver().classifier(owner))
+                    .is_some_and(|classifier| !classifier.is_interface())
+            })
+            .and_then(|name| {
+                class
+                    .supertypes
+                    .iter()
+                    .position(|reference| reference.name == name)
+            })
+        } else {
+            None
+        };
+        if parents.supertypes.len() + usize::from(promoted.is_some()) != class.supertypes.len() {
             return false;
         }
         let spellings = self.finalized_declaration_spellings(Some(declaration));
         for (index, reference) in class.supertypes.iter().enumerate() {
-            if let Some(resolved) = parents.supertypes[index] {
+            if promoted == Some(index) {
+                if let Some(superclass) = parents.explicit_superclass {
+                    let policy_depth = self.push_type_use_policies(scope, reference.span.lo);
+                    self.record_finalized_declaration_type(
+                        reference,
+                        superclass.get(),
+                        &spellings.superclass,
+                    );
+                    self.active_lexical_policies.truncate(policy_depth);
+                }
+                continue;
+            }
+            let slot = index - usize::from(promoted.is_some_and(|promoted| promoted < index));
+            if let Some(resolved) = parents.supertypes[slot] {
                 let spelling = match parents.listed_superclass {
-                    Some(superclass) if index == superclass => &spellings.superclass,
-                    Some(superclass) if index > superclass => spellings.supertype(index - 1),
-                    _ => spellings.supertype(index),
+                    Some(superclass) if slot == superclass => &spellings.superclass,
+                    Some(superclass) if slot > superclass => spellings.supertype(slot - 1),
+                    _ => spellings.supertype(slot),
                 };
                 let policy_depth = self.push_type_use_policies(scope, reference.span.lo);
                 self.record_finalized_declaration_type(reference, resolved.get(), spelling);
