@@ -200,18 +200,7 @@ impl ProductionSignatureSemantics<'_> {
         // written arguments (a required parameter the call omits) must not join the family, or an
         // omitted slot makes it look as applicable as the overload that defaults it.
         let callables = {
-            let names = arguments
-                .iter()
-                .map(|argument| match argument {
-                    crate::fir::SigCallArgumentProbe::Typed(argument) => {
-                        argument.name.map(str::to_owned)
-                    }
-                    crate::fir::SigCallArgumentProbe::PostponedLambda { name, .. }
-                    | crate::fir::SigCallArgumentProbe::PostponedCallableReference {
-                        name, ..
-                    } => name.map(str::to_owned),
-                })
-                .collect::<Vec<_>>();
+            let names = Self::probe_argument_names(arguments);
             let (mut functions, properties) = callables.into_parts();
             functions.overloads = Self::structurally_applicable_call_candidates(
                 std::mem::take(&mut functions.overloads),
@@ -300,18 +289,7 @@ impl ProductionSignatureSemantics<'_> {
         }) {
             return None;
         }
-        let names = arguments
-            .iter()
-            .map(|argument| match argument {
-                crate::fir::SigCallArgumentProbe::Typed(argument) => {
-                    argument.name.map(str::to_owned)
-                }
-                crate::fir::SigCallArgumentProbe::PostponedLambda { name, .. }
-                | crate::fir::SigCallArgumentProbe::PostponedCallableReference { name, .. } => {
-                    name.map(str::to_owned)
-                }
-            })
-            .collect::<Vec<_>>();
+        let names = Self::probe_argument_names(arguments);
         let extra_admitted = |first: usize, extra: usize| {
             Self::same_vararg_element_probe(&arguments[first], &arguments[extra])
         };
