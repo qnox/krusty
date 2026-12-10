@@ -9,6 +9,24 @@ use crate::symbol_source::SymbolSource;
 use crate::types::TyKind;
 
 impl SymbolResolver<'_> {
+    /// Whether a read of `property` through `recv` is stable for smart casts: a `val` with a
+    /// default getter that nothing can override (an open one only through a final receiver
+    /// classifier), by the same declaration facts the body check consults.
+    pub(crate) fn read_permits_smart_cast(
+        &self,
+        recv: Ty,
+        property: &PropertyInfo,
+        value_class_components: bool,
+    ) -> bool {
+        let receiver_is_final = recv
+            .obj_internal()
+            .and_then(|owner| self.classifier(owner))
+            .is_some_and(|class| class.is_final());
+        self.lib
+            .member_read_stability(self.access_file.unwrap_or_default(), property)
+            .permits(receiver_is_final, value_class_components)
+    }
+
     /// The declared type of the member property `name` on `recv` — the property itself, with no
     /// accessor in the answer. Provider-normalized declarations precede synthetic Java bean
     /// properties; applicability stays at the use site because protected access depends on the
