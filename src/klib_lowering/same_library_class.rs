@@ -112,6 +112,8 @@ pub(super) struct LocalMemberFields<'a> {
     /// The class's properties with a backing field: the property, then that field.
     pub(super) properties: Vec<(&'a KlibIrSymbol, &'a KlibIrSymbol)>,
     pub(super) outer: Option<OuterInstance<'a>>,
+    /// The storage of the class holding an inner class's instance, once it is materialized.
+    pub(super) enclosing: Option<super::body_lowering::EnclosingStorage<'a>>,
 }
 
 /// Work a file-local class adds to the body queue.
@@ -162,6 +164,8 @@ pub(super) struct PreparedMember<'a> {
     pub(super) visibility: Visibility,
     /// The function's own type parameters and their declared bounds, which a call binds.
     pub(super) formals: Vec<(crate::types::TyParamName, Vec<Ty>)>,
+    /// The runtime symbol the library binds this member to, when it declares one.
+    pub(super) runtime_binding: Option<crate::ir::RuntimeBinding>,
 }
 
 /// An overridden member, joined by its checked dependency identity.
@@ -447,6 +451,9 @@ pub(super) struct PreparedLocalClass<'a> {
     pub(super) members: Vec<PreparedMember<'a>>,
     /// An inner class's outer instance.
     pub(super) outer: Option<OuterInstance<'a>>,
+    /// The class holding an inner class's instance: its classifier, serialized declaration and
+    /// instance type.
+    pub(super) enclosing: Option<(TypeName, &'a KlibIrClass, Ty)>,
     /// The same-library superclass the constructor delegates to; `Any` otherwise.
     pub(super) superclass: Option<LocalSuperclass<'a>>,
     pub(super) open: bool,
@@ -545,11 +552,15 @@ pub(super) struct MaterializedClassModel<'a> {
 }
 
 impl MaterializedClassModel<'_> {
-    /// Whether `sub` is a subtype of `sup`. Without the calling compilation's model, only a
-    /// relation rooted at a materialized class is proven, from the supertypes written on it.
+    /// Whether `sub` is a subtype of `sup`. Without the calling compilation's model, the unit
+    /// proves relations from its materialized classes and the upper bounds recorded in its frame.
     pub(super) fn is_subtype(&self, parameters: &KlibTypeParameters, sub: Ty, sup: Ty) -> bool {
         let model: &dyn crate::assignable::TypeOracle = self;
-        let known = self.public.is_some() || self.names_materialized(sub);
+        let has_bound_evidence = matches!(
+            sub.non_null().kind(),
+            TyKind::TyParam(name, _) if parameters.declared_bounds(name.as_str()).is_some()
+        );
+        let known = self.public.is_some() || self.names_materialized(sub) || has_bound_evidence;
         super::type_evidence::ordinary_subtype(known.then_some(model), parameters, sub, sup)
     }
 
@@ -618,6 +629,103 @@ impl crate::assignable::TypeOracle for MaterializedClassModel<'_> {
     }
 }
 
+/// The class model `materialized`, with the hierarchy of each class `module` keeps private read
+/// from its serialized header. A private class's place in the producer's hierarchy does not
+/// depend on the order in which the consumer links executable bodies: a constructor bound, or a
+/// lambda's value of a private class an inline function constructs, is checked before any
+/// instance of the class is needed.
+pub(super) struct DeclaredClassModel<'a> {
+    pub(super) bodies: &'a KlibDeclarationBodies,
+    pub(super) module: &'a str,
+    pub(super) materialized: MaterializedClassModel<'a>,
+}
+
+impl DeclaredClassModel<'_> {
+    /// Whether `sub` is a subtype of `sup`, as [`MaterializedClassModel::is_subtype`] decides it,
+    /// with the header of a private class `sub` names as evidence of its hierarchy.
+    pub(super) fn is_subtype(&self, parameters: &KlibTypeParameters, sub: Ty, sup: Ty) -> bool {
+        let declared = matches!(
+            sub.non_null().kind(),
+            TyKind::Obj(name, _) if self.local_header(name).is_some()
+        );
+        if !declared {
+            return self.materialized.is_subtype(parameters, sub, sup);
+        }
+        super::type_evidence::ordinary_subtype(Some(self), parameters, sub, sup)
+    }
+
+    fn local_header(&self, name: TypeName) -> Option<(&KlibIrArena, &KlibIrClass)> {
+        self.bodies
+            .module_local_classes(self.module)
+            .find(|(_, class)| {
+                classifier_name(self.module, &class.base.symbol.signature) == Some(name)
+            })
+    }
+
+    fn local_formals(&self, arena: &KlibIrArena, class: &KlibIrClass) -> Option<ClassFormals> {
+        let outer = if crate::metadata::semantic::class_is_inner(class.base.flags) {
+            Some(arena.enclosing_class(class)?)
+        } else {
+            None
+        };
+        let resolve = |signature: &KlibIrSignature| classifier(self.bodies, self.module, signature);
+        class_formals(arena, class, outer, &resolve).ok()
+    }
+}
+
+impl crate::assignable::TypeOracle for DeclaredClassModel<'_> {
+    fn direct_supertypes(&self, ty: Ty) -> Vec<Ty> {
+        let TyKind::Obj(name, arguments) = ty.kind() else {
+            return self.materialized.direct_supertypes(ty);
+        };
+        let Some((arena, class)) = self.local_header(name) else {
+            return self.materialized.direct_supertypes(ty);
+        };
+        let Some(formals) = self.local_formals(arena, class) else {
+            return Vec::new();
+        };
+        let resolve = |signature: &KlibIrSignature| classifier(self.bodies, self.module, signature);
+        let Ok(headers) = authenticate_supertypes(
+            self.bodies,
+            self.module,
+            arena,
+            class,
+            &formals.types,
+            &resolve,
+        ) else {
+            return Vec::new();
+        };
+        substitute_local_supertypes(&formals.formals, &arguments, &headers.supertypes)
+            .unwrap_or_default()
+    }
+
+    fn same_class_name(&self, left: TypeName, right: TypeName) -> bool {
+        self.materialized.same_class_name(left, right)
+    }
+
+    fn type_param_variance(&self, owner: TypeName, index: usize) -> TypeVariance {
+        let Some((arena, class)) = self.local_header(owner) else {
+            return self.materialized.type_param_variance(owner, index);
+        };
+        self.local_formals(arena, class)
+            .and_then(|formals| formals.variances.get(index).copied())
+            .unwrap_or(TypeVariance::Invariant)
+    }
+
+    fn type_param_upper_bounds(&self, owner: TypeName, index: usize) -> Vec<Ty> {
+        let Some((arena, class)) = self.local_header(owner) else {
+            return self.materialized.type_param_upper_bounds(owner, index);
+        };
+        self.local_formals(arena, class)
+            .and_then(|formals| formals.bounds.get(index).cloned())
+            .unwrap_or_default()
+    }
+
+    fn platform_flexible_upper_bound(&self, lower: Ty) -> Ty {
+        self.materialized.platform_flexible_upper_bound(lower)
+    }
+}
+
 /// The supertypes the materialized class `sub` names declares, at the type arguments `sub`
 /// applies to the class. `None` when `sub` is not a materialized local class.
 fn applied_local_supertypes(
@@ -628,19 +736,26 @@ fn applied_local_supertypes(
         return None;
     };
     let local = classes.values().find(|class| class.classifier == name)?;
-    if arguments.len() != local.formals.len() {
+    substitute_local_supertypes(&local.formals, &arguments, &local.supertypes)
+}
+
+fn substitute_local_supertypes(
+    formals: &[Ty],
+    arguments: &[Ty],
+    supertypes: &[Ty],
+) -> Option<Vec<Ty>> {
+    if arguments.len() != formals.len() {
         return None;
     }
     let mut bindings = HashMap::default();
-    for (formal, argument) in local.formals.iter().zip(arguments.iter()) {
+    for (formal, argument) in formals.iter().zip(arguments) {
         let TyKind::TyParam(identity, _) = formal.kind() else {
             return None;
         };
         bindings.insert(identity.as_str().to_owned(), *argument);
     }
     Some(
-        local
-            .supertypes
+        supertypes
             .iter()
             .map(|declared| crate::types::ty_subst_applied_arguments(*declared, &bindings))
             .collect(),
@@ -785,6 +900,7 @@ pub(super) struct PreparedLocalInterface<'a> {
     pub(super) supertypes: Vec<Ty>,
     pub(super) interfaces: Vec<TypeName>,
     pub(super) formals: Vec<Ty>,
+    pub(super) types: KlibTypeParameters,
     pub(super) class_type_parameters: Vec<String>,
     /// The declared bounds of each interface type parameter, in its order.
     pub(super) class_type_parameter_bounds: Vec<Vec<Ty>>,
@@ -894,6 +1010,7 @@ fn prepare_interface<'a>(
         supertypes,
         interfaces: interfaces.iter().map(|interface| interface.name).collect(),
         formals,
+        types,
         class_type_parameters,
         class_type_parameter_bounds: bounds,
         members,
@@ -963,6 +1080,7 @@ fn prepare_abstract_member<'a>(
         overrides,
         installed_overrides,
         visibility: declaration_visibility(function.base.flags),
+        runtime_binding: None,
     })
 }
 
@@ -1173,6 +1291,7 @@ fn prepare_class<'a>(
     // An inner class stores the outer instance its constructor receives first in a field after
     // its own, before the superclass constructor runs, and its members read the outer class's
     // `this` from there.
+    let mut enclosing = None;
     let outer_instance = match (outer, &function.dispatch_receiver) {
         (Some(outer), Some(receiver)) => {
             let ty = semantic_type_in(arena, &types, receiver.ty, &resolve)?;
@@ -1186,6 +1305,9 @@ fn prepare_class<'a>(
                 ));
             }
             let field = u32::try_from(fields.len()).expect("a field list fits u32");
+            if let Some(owner) = classifier_name(source.module, &outer.base.symbol.signature) {
+                enclosing = Some((owner, outer, ty));
+            }
             fields.push(IrField::new("this$0".to_owned(), ty).with_is_final(true));
             params.insert(0, ty);
             defaults.insert(0, false);
@@ -1286,6 +1408,7 @@ fn prepare_class<'a>(
         steps,
         members,
         outer: outer_instance,
+        enclosing,
         superclass,
         open: declaration_modality(class.base.flags) != KotlinModality::Final,
         naming,
@@ -1581,12 +1704,22 @@ fn prepare_member<'a>(
     function: &'a KlibIrFunction,
     scope: &MemberScope<'_>,
 ) -> Result<PreparedMember<'a>, KlibBodyDeclineReason> {
-    let statements = match &function.body {
-        Some(KlibIrBody::Block(statements)) => statements.as_slice(),
+    let (statements, runtime_binding) = match &function.body {
+        Some(KlibIrBody::Block(statements)) => (
+            statements.as_slice(),
+            crate::klib_libraries::runtime_export_symbol(arena, function)
+                .map(|symbol| crate::ir::RuntimeBinding::Export(symbol.to_owned())),
+        ),
         Some(KlibIrBody::Synthetic(_)) => {
             return Err(unsupported("a synthetic member of a non-public class"))
         }
-        None => return Err(unsupported("a member of a non-public class without a body")),
+        None => match crate::klib_libraries::runtime_entry_symbol(arena, function) {
+            Some(symbol) => (
+                &[][..],
+                Some(crate::ir::RuntimeBinding::Entry(symbol.to_owned())),
+            ),
+            None => return Err(unsupported("a member of a non-public class without a body")),
+        },
     };
     let header = local_member_header(function, arena, scope.types, scope.self_type, scope.resolve)?;
     let MemberOverrides {
@@ -1602,6 +1735,7 @@ fn prepare_member<'a>(
         overrides,
         installed_overrides,
         visibility: declaration_visibility(function.base.flags),
+        runtime_binding,
     })
 }
 
@@ -1781,7 +1915,12 @@ fn member_overrides(
         }
         let declared_signature =
             interface_signature(owner_arena, declared, &declared_types, scope.resolve)?;
-        if declared_signature.parameters.len() != function.regular_parameters.len() {
+        // The serialized signature keeps dispatch separate. Context and extension receivers
+        // occupy value slots before regular parameters on both sides of the override edge.
+        if declared.context_parameters.len() != function.context_parameters.len()
+            || declared.extension_receiver.is_some() != function.extension_receiver.is_some()
+            || declared.regular_parameters.len() != function.regular_parameters.len()
+        {
             return Err(unsupported(
                 "an override whose parameters differ from the interface member",
             ));
@@ -1854,8 +1993,10 @@ fn interface_signature(
     resolve: &dyn Fn(&KlibIrSignature) -> Result<Option<TypeName>, KlibBodyDeclineReason>,
 ) -> Result<InterfaceSignature, KlibBodyDeclineReason> {
     let parameters = function
-        .regular_parameters
+        .context_parameters
         .iter()
+        .chain(function.extension_receiver.iter())
+        .chain(&function.regular_parameters)
         .map(|parameter| semantic_type_in(arena, types, parameter.ty, resolve))
         .collect::<Result<Vec<_>, _>>()?;
     let result = semantic_type_in(arena, types, function.return_type, resolve)?;
@@ -1924,7 +2065,12 @@ fn class_formals(
             return Err(mismatch("a non-public class repeats a type parameter"));
         }
     }
-    for ((&formal, &variance), declared) in formals.iter().zip(&variances).zip(&bounds) {
+    for (((&formal, &variance), declared), parameter) in
+        formals.iter().zip(&variances).zip(&bounds).zip(parameters)
+    {
+        for (&id, &bound) in parameter.supertypes.iter().zip(declared) {
+            types.record_bound_classifier(arena, id, bound);
+        }
         if !types.record_bounds(formal, declared.clone())
             || !types.record_variance(formal, variance)
         {

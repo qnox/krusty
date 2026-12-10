@@ -26,11 +26,13 @@ mod arrays;
 mod closures;
 mod inline_calls;
 mod loops;
+mod value_class_members;
 
 use arrays::array_member;
 pub(in crate::klib) use closures::function_type_class;
 pub(in crate::klib) use inline_calls::InlinedCall;
 use loops::{EnclosingLoop, RangeLoop};
+pub(super) use value_class_members::{generated_members, ClassPath, GeneratedMembers, ValueClass};
 
 /// What a body's nodes are translated against: the file, the identities its calls name, and the
 /// declaring function's own parameters.
@@ -625,6 +627,21 @@ impl Translation<'_> {
         Some(BodyStatement::Expression(value))
     }
 
+    /// The implicit members of the enum class `classifier` this module declares.
+    fn enum_members(
+        &self,
+        classifier: crate::types::TypeName,
+    ) -> Option<&crate::metadata::id_signature::EnumClassMemberSignatures> {
+        let class = self.scope.ir.class_id_by_name(classifier)?;
+        self.scope.exports.enum_members(class)
+    }
+
+    /// The type of an implicit enum member's expression, when it is the one the member answers.
+    fn enum_member_type(&self, expression: crate::ir::ExprId, answer: Ty) -> Option<Ty> {
+        let logical = self.scope.ir.logical_type(expression)?;
+        (logical == answer).then_some(logical)
+    }
+
     fn push(&mut self, ty: Ty, kind: BodyKind) -> Option<BodyExprId> {
         Some(self.body.push(ty, kind))
     }
@@ -858,6 +875,42 @@ impl Translation<'_> {
                         classifier: *classifier,
                         name: name.clone(),
                     },
+                )
+            }
+            // An enum class's implicit members are calls of the declarations its KLIB carries:
+            // `values()`, `valueOf(name)` and the getter of `entries`.
+            IrExpr::EnumValues { classifier } => {
+                let members = self.enum_members(*classifier)?;
+                let ty = self.enum_member_type(expression, Ty::array(Ty::obj_name(*classifier)))?;
+                self.push(
+                    ty,
+                    call(CallTarget::Public(members.values.clone()), Vec::new(), None),
+                )
+            }
+            IrExpr::EnumValueOf {
+                classifier,
+                arg,
+                declaration: crate::ir::EnumValueOfDeclaration::Member,
+            } => {
+                let value_of = self.enum_members(*classifier)?.value_of.clone();
+                let ty = self.enum_member_type(expression, Ty::obj_name(*classifier))?;
+                let name = self.expr(*arg)?;
+                self.push(ty, call(CallTarget::Public(value_of), vec![name], None))
+            }
+            IrExpr::EnumEntries { classifier } => {
+                let members = self.enum_members(*classifier)?;
+                let ty = self.enum_member_type(
+                    expression,
+                    Ty::obj_args("kotlin/enums/EnumEntries", &[Ty::obj_name(*classifier)]),
+                )?;
+                let getter = members.entries_getter.clone()?;
+                self.push(
+                    ty,
+                    call(
+                        CallTarget::Accessor(getter),
+                        Vec::new(),
+                        Some("GET_PROPERTY"),
+                    ),
                 )
             }
             IrExpr::While {
@@ -1407,6 +1460,7 @@ impl Translation<'_> {
         let mut local = false;
         // The parameter types of the callee, which an omitted argument's place takes.
         let mut omitted: (&[u32], Vec<Ty>) = (&[], Vec::new());
+        let mut type_arguments = Vec::new();
         let (target, ty) = match callee {
             Callee::Local(function) | Callee::LocalWithDefaults { function, .. } => {
                 local = true;
@@ -1447,11 +1501,12 @@ impl Translation<'_> {
                 defaults,
                 extension_receiver_parameter,
                 ..
-            } if substitutions.is_empty() => {
+            } => {
                 let fact = self.scope.callables.callable(*target)?;
-                if params.len() != args.len() + defaults.len() || generic(fact) {
+                if params.len() != args.len() + defaults.len() {
                     return None;
                 }
+                type_arguments = self.external_type_arguments(*target, fact, substitutions)?;
                 // The ordinals of a call leaving arguments out do not count a receiver or a
                 // context parameter; such a call is not written yet.
                 if !defaults.is_empty() {
@@ -1604,7 +1659,8 @@ impl Translation<'_> {
             ..
         } = callee
         {
-            if defaults.is_empty() {
+            // A generic call passes type arguments the inline expansion does not carry.
+            if defaults.is_empty() && type_arguments.is_empty() {
                 // Template collection has checked the provider's receiver kind. Both source
                 // extension calls and serialized extension calls now have the receiver in
                 // their evaluated argument list.
@@ -1615,7 +1671,55 @@ impl Translation<'_> {
                 }
             }
         }
-        self.push(ty, call(target, arguments, None))
+        self.push(
+            ty,
+            BodyKind::Call {
+                target,
+                type_arguments,
+                arguments,
+                origin: None,
+            },
+        )
+    }
+
+    /// The type arguments a call of the library function `callable` passes, in the order of the
+    /// function's own type parameters. `None` unless the call's substitutions bind exactly those
+    /// parameters, each to a type this writer can name: a call that leaves a parameter unbound, or
+    /// binds one of an enclosing class or a reified parameter, is not written.
+    fn external_type_arguments(
+        &self,
+        callable: crate::fir::ExternalCallableId,
+        fact: &crate::backend::BackendCallableFact,
+        substitutions: &[crate::ir::IrCheckedSubstitution],
+    ) -> Option<Vec<Ty>> {
+        let formals = fact
+            .generic_sig
+            .as_ref()
+            .map_or(0, |signature| signature.formals.len());
+        if substitutions.len() != formals {
+            return None;
+        }
+        let mut arguments = vec![None; formals];
+        for substitution in substitutions {
+            let crate::fir::FirTypeParameterRef::External {
+                callable: owner,
+                ordinal,
+            } = substitution.parameter
+            else {
+                return None;
+            };
+            let slot = arguments.get_mut(ordinal as usize)?;
+            if owner != callable
+                || substitution.reified
+                || !substitution.additional_bounds.is_empty()
+                || slot.is_some()
+                || !self.supported(substitution.value)
+            {
+                return None;
+            }
+            *slot = Some(substitution.value);
+        }
+        arguments.into_iter().collect()
     }
 
     /// The member `target` of this file's classes as `receiver`'s class names it. A member a
@@ -1892,6 +1996,10 @@ pub(super) fn property_accessor(
         _ => return None,
     };
     let identity = match written {
+        // An abstract getter has no body to export: the property's published identity is its own.
+        Some(function) if !setter && ir.functions[function as usize].body.is_none() => {
+            exports.property_declaration(property)?
+        }
         Some(function) => exports.callable(function)?,
         None => {
             let operation = if setter {
@@ -2061,6 +2169,43 @@ fn kotlin_callable(
             name,
             contexts: Vec::new(),
             receiver,
+            params,
+            vararg: None,
+            type_parameters: Vec::new(),
+            expect: false,
+            placement: Placement::Ordinary,
+        },
+    )
+    .ok()?;
+    Some(CallTarget::Public(signature))
+}
+
+/// The public member `name` of the class declared at `classes` in `package`, over `params`: the
+/// identity of a call dispatched on that class, whose own or inherited declaration it is.
+fn member_callable(
+    package: &[String],
+    classes: &[String],
+    name: &str,
+    params: Vec<&KotlinType>,
+) -> Option<CallTarget> {
+    let classes = classes
+        .iter()
+        .map(|class| ClassScope {
+            name: class.as_str(),
+            type_parameters: Vec::new(),
+            expect: false,
+        })
+        .collect::<Vec<_>>();
+    let signature = callable_signature(
+        DeclarationContainer::<KotlinType> {
+            package,
+            classes: &classes,
+            native_interop_library: false,
+        },
+        &CallableShape {
+            name,
+            contexts: Vec::new(),
+            receiver: None,
             params,
             vararg: None,
             type_parameters: Vec::new(),

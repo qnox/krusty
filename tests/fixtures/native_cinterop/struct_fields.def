@@ -1,0 +1,12 @@
+package = fixture.structs
+---
+struct krusty_record {
+    signed char tag;
+    short small;
+    int count;
+    long long wide;
+    double ratio;
+    struct krusty_record *next;
+};
+
+struct krusty_record *krusty_fixture_record(void);

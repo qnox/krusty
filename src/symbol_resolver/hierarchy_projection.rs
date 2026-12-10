@@ -164,7 +164,7 @@ pub(crate) fn direct_supertypes(source: &dyn SymbolSource, ty: Ty) -> Vec<Ty> {
     let Some(internal) = ty.kotlin_class_internal() else {
         return Vec::new();
     };
-    let Some(classifier) = source.classifier(internal) else {
+    let Some(classifier) = source.classifier_for_hierarchy(internal) else {
         return Vec::new();
     };
     let applied = projected_supertypes(source, &classifier, ty);
@@ -408,7 +408,6 @@ mod tests {
     use crate::symbol_source::{SymbolNamespace, SymbolSource};
     use crate::types::{type_name, TypeParameters};
     use std::cell::Cell;
-    use std::rc::Rc;
     use std::sync::Arc;
 
     #[test]
@@ -471,12 +470,16 @@ mod tests {
     }
 
     impl SymbolSource for OneClassifier {
-        fn symbols(&self, _namespace: SymbolNamespace, name: &str) -> Rc<ResolvedSymbols> {
+        fn symbols(
+            &self,
+            _namespace: SymbolNamespace,
+            name: &str,
+        ) -> std::sync::Arc<ResolvedSymbols> {
             self.queries.set(self.queries.get() + 1);
             if name != "CacheProbe" {
-                return Rc::new(ResolvedSymbols::default());
+                return std::sync::Arc::new(ResolvedSymbols::default());
             }
-            Rc::new(ResolvedSymbols {
+            std::sync::Arc::new(ResolvedSymbols {
                 classifier_name: Some(crate::types::type_name("sample/CacheProbe")),
                 classifier: Some(Arc::clone(&self.classifier)),
                 ..ResolvedSymbols::default()
@@ -554,7 +557,11 @@ mod tests {
     struct FunctionClassifiers;
 
     impl SymbolSource for FunctionClassifiers {
-        fn symbols(&self, namespace: SymbolNamespace, name: &str) -> std::rc::Rc<ResolvedSymbols> {
+        fn symbols(
+            &self,
+            namespace: SymbolNamespace,
+            name: &str,
+        ) -> std::sync::Arc<ResolvedSymbols> {
             let identity = namespace.existing_classifier(name);
             let classifier = identity.and_then(|identity| {
                 if identity == type_name("sample/IndirectCallable") {
@@ -576,7 +583,7 @@ mod tests {
                 }
                 function_classifiers::classifier(identity).map(function_classifiers::synthetic)
             });
-            std::rc::Rc::new(ResolvedSymbols {
+            std::sync::Arc::new(ResolvedSymbols {
                 companion_extensions: crate::libraries::Callables::None,
                 builtin_classifier: false,
                 classifier_name: classifier.as_ref().and(identity),

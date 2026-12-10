@@ -124,9 +124,8 @@ impl JvmLibraries {
     /// Kotlin property metadata names the accessor's exact physical method, but its type-name
     /// annotation inventory lives on that method header. Publish it before interning the accessor
     /// so property-first and method-first discovery carry the same declaration evidence. A field
-    /// or property annotation marker is never an accessor method. Ordinary Kotlin accessor
-    /// factories require this exact header before publishing a callable; compiler intrinsic
-    /// declarations without a physical method keep their existing semantic evidence.
+    /// or property annotation marker is never an accessor method. Keep semantic annotations
+    /// the property provider has already projected onto this accessor.
     fn publish_accessor_method_annotations(&self, callable: &mut LibraryCallable) {
         if !matches!(callable.origin, crate::libraries::Origin::Library) {
             return;
@@ -137,7 +136,11 @@ impl JvmLibraries {
         let Some(method) = class.method(callable.physical_name(), &callable.descriptor) else {
             return;
         };
-        callable.annotations = method.annotations.to_vec();
+        for &annotation in method.annotations.iter() {
+            if !callable.annotations.contains(&annotation) {
+                callable.annotations.push(annotation);
+            }
+        }
     }
 
     pub(super) fn register_external_property(
@@ -241,6 +244,41 @@ impl JvmLibraries {
         }
     }
 
+    /// The applier scheme a Compose compiler recorded on the compiled declaration of `callable`:
+    /// the `scheme` of its `@ComposableInferredTarget`, which a function whose composable lambdas
+    /// it bound to an applier carries, or else `@ComposableTarget`'s `applier` as the one-applier
+    /// scheme `[applier]`.
+    fn compiled_target_scheme(&self, callable: &LibraryCallable) -> Option<Box<str>> {
+        const INFERRED_TARGET: &str = "androidx/compose/runtime/ComposableInferredTarget";
+        const TARGET: &str = "androidx/compose/runtime/ComposableTarget";
+        let annotations = self.cp.method_annotations(
+            callable.owner,
+            callable.physical_name(),
+            &callable.descriptor,
+        )?;
+        let string_argument = |annotation: &str, argument: &str| {
+            annotations
+                .iter()
+                .filter(|applied| applied.annotation == crate::types::type_name(annotation))
+                .find_map(|applied| {
+                    applied
+                        .arguments
+                        .iter()
+                        .find_map(|(name, value)| match value {
+                            crate::types::AnnotationValue::String(text) if name == argument => {
+                                text.as_str()
+                            }
+                            _ => None,
+                        })
+                })
+        };
+        string_argument(INFERRED_TARGET, "scheme")
+            .map(Box::from)
+            .or_else(|| {
+                string_argument(TARGET, "applier").map(|applier| format!("[{applier}]").into())
+            })
+    }
+
     pub(super) fn register_external_callables(
         &self,
         callables: crate::libraries::Callables,
@@ -292,6 +330,12 @@ impl JvmLibraries {
                         identity,
                         function.call_sig.composable_params,
                     );
+                }
+            }
+            if let Some(identity) = function.callable.external_identity {
+                if let Some(scheme) = self.compiled_target_scheme(&function.callable) {
+                    self.cp
+                        .publish_external_callable_target_scheme(identity, scheme);
                 }
             }
             if let (Some(identity), Some(parameter_identities)) =

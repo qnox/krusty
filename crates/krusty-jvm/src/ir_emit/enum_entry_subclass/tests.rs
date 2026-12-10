@@ -29,7 +29,7 @@ fn entry_fields_and_accessors_use_their_declared_types_and_source_positions() {
             dispatch_receiver: Some(entry),
             param_checks: Vec::new(),
         });
-        ir.fn_source_order.insert(function, order);
+        ir.facts_mut(function).source_order = Some(order);
         function
     };
     let getter = method("getFirst", 10);
@@ -44,7 +44,7 @@ fn entry_fields_and_accessors_use_their_declared_types_and_source_positions() {
         dispatch_receiver: Some(entry),
         param_checks: Vec::new(),
     });
-    ir.fn_source_order.insert(setter, 10);
+    ir.facts_mut(setter).source_order = Some(10);
     let optional_ty = Ty::nullable(Ty::fun(Vec::new(), Ty::String));
     let mut subclass = IrClass::synthetic(entry);
     subclass.is_enum_entry = true;

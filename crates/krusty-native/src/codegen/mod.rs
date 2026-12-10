@@ -287,6 +287,15 @@ impl Backend for CraneliftBackend {
         dependency_intrinsics::operation_plan(operation).is_some()
     }
 
+    fn realizes_dependency_callable(
+        &self,
+        declaration: krusty::backend::DependencyCallableSignature<'_>,
+    ) -> bool {
+        krusty::backend::throwable_storage::SuppressionAccessor::from_declaration(declaration)
+            .is_some()
+            || declaration.native_c_integer_conversion().is_some()
+    }
+
     fn realizes_dependency_getter(
         &self,
         signature: krusty::backend::DependencyGetterSignature<'_>,
@@ -303,8 +312,8 @@ impl Backend for CraneliftBackend {
 
     fn dependency_classifier_representation(
         &self,
-    ) -> std::rc::Rc<dyn Fn(krusty::backend::DependencyClassifier) -> bool> {
-        std::rc::Rc::new(lower::represents_dependency_classifier)
+    ) -> std::sync::Arc<dyn Fn(krusty::backend::DependencyClassifier) -> bool + Send + Sync> {
+        std::sync::Arc::new(lower::represents_dependency_classifier)
     }
 
     fn lower_ir_file(
@@ -386,25 +395,36 @@ impl Backend for CraneliftBackend {
         let runtime_symbols = state.runtime_symbols.as_ref().expect("read just above");
         // Which classifiers are value classes, read from the checked declarations: a file's own
         // and its dependencies' alike. See `krusty::backend::value_classes`.
-        let value_classes = match krusty::backend::value_classes::ValueClassInventory::inventory(
-            &file.ir,
-            &file.classifiers,
-        ) {
-            Ok(inventory) => inventory.declared_in_module(
-                file.classifiers
-                    .module()
-                    .source_value_classes()
-                    .keys()
-                    .copied(),
-            ),
-            Err(unsupported) => {
-                diags.error(
-                    krusty::diag::Span::new(0, 0),
-                    format!("krusty: the native backend does not support {unsupported} yet"),
-                );
-                return Vec::new();
-            }
-        };
+        let value_classes =
+            match krusty::backend::value_classes::ValueClassInventory::inventory_carrying(
+                &file.ir,
+                &file.classifiers,
+                &|classifier| {
+                    krusty::backend::address_carriers::native_pointed_carrier(
+                        &file.classifiers,
+                        classifier,
+                    )
+                },
+            ) {
+                Ok(inventory) => inventory
+                    .carrying(krusty::backend::address_carriers::declarations(
+                        &file.classifiers,
+                    ))
+                    .declared_in_module(
+                        file.classifiers
+                            .module()
+                            .source_value_classes()
+                            .keys()
+                            .copied(),
+                    ),
+                Err(unsupported) => {
+                    diags.error(
+                        krusty::diag::Span::new(0, 0),
+                        format!("krusty: the native backend does not support {unsupported} yet"),
+                    );
+                    return Vec::new();
+                }
+            };
         if state
             .slot_plan
             .as_ref()
@@ -415,10 +435,18 @@ impl Backend for CraneliftBackend {
                 classes.iter().map(|(name, _)| name),
                 classes.carried_types(),
                 &file.classifiers,
+                &|classifier| {
+                    krusty::backend::address_carriers::native_pointed_carrier(
+                        &file.classifiers,
+                        classifier,
+                    )
+                },
             ) {
                 Ok(values) => super::classes::module_plan(
                     classes,
-                    &values,
+                    &values.carrying(krusty::backend::address_carriers::declarations(
+                        &file.classifiers,
+                    )),
                     &file.callables,
                     &file.classifiers,
                     &state.laid_out,

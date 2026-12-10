@@ -61,20 +61,15 @@ fn attach_inline_nested_bodies(
     true
 }
 
-struct DefaultArgumentSink<'a> {
-    index: &'a crate::fir::ResolvedModuleIndex,
-    store: &'a mut crate::fir::DefaultArgumentStore,
-    missing_owner: bool,
-}
+#[derive(Default)]
+struct DefaultArgumentSink(Option<crate::fir::FirBody>);
 
-impl crate::fir::CheckedBodySink for DefaultArgumentSink<'_> {
-    fn accept_finalized(&mut self, owner: crate::fir::BodyOwnerId, body: crate::fir::FirBody) {
-        let declaration = crate::fir::DeclarationId::from_raw(owner.raw());
-        let Some(callable) = self.index.callable_for_declaration(declaration) else {
-            self.missing_owner = true;
-            return;
-        };
-        self.store.insert(callable, body);
+impl crate::fir::CheckedBodySink for DefaultArgumentSink {
+    fn accept_finalized(&mut self, _owner: crate::fir::BodyOwnerId, body: crate::fir::FirBody) {
+        assert!(
+            self.0.replace(body).is_none(),
+            "one body per default provider"
+        );
     }
 }
 
@@ -380,11 +375,7 @@ fn check_default_source(input: DefaultSourceInput<'_>, state: DefaultSourceState
         return false;
     }
     for item in items {
-        let mut sink = DefaultArgumentSink {
-            index: &*index,
-            store,
-            missing_owner: false,
-        };
+        let mut sink = DefaultArgumentSink::default();
         if let Err(error) = crate::fir::check_and_dispatch_signature_defaults_in_session(
             crate::fir::BodyCheckUnit {
                 file,
@@ -410,14 +401,25 @@ fn check_default_source(input: DefaultSourceInput<'_>, state: DefaultSourceState
             );
             return false;
         }
-        if sink.missing_owner {
+        let (Some(mut body), Some(callable), Some(target)) = (
+            sink.0,
+            index.callable_for_declaration(item.target),
+            index.declaration_anchor(item.target),
+        ) else {
             crate::trace_compiler!(
                 "fir",
-                "Pass 1 signature-default target has no surviving callable: {:?}",
+                "Pass 1 signature-default dispatch did not publish a body with a surviving target: provider={:?} target={:?}",
+                item.provider,
                 item.target,
             );
             return false;
+        };
+        if item.relation == crate::fir::DefaultArgumentRelation::ActualizedDeclaration
+            && source != target.source
+        {
+            body.record_copied_debug_offsets(file, source, target.source, sources.origins());
         }
+        store.insert(callable, body);
     }
     true
 }

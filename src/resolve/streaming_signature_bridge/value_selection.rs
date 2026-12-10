@@ -374,7 +374,7 @@ impl ProductionSignatureSemantics<'_> {
                         let result_alias =
                             signature.result_alias().filter(|alias| alias.is_closed());
                         return self
-                            .apply_demanded_member(receiver, member, &signature, &[], &[])
+                            .apply_demanded_member(scope, receiver, member, &signature, &[], &[])
                             .map(|result| SelectedValue {
                                 result_alias,
                                 ..SelectedValue::plain(result)

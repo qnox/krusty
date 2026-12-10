@@ -37,6 +37,7 @@
 //!   and sets, and the companions and `Unit` the runtime keeps as static objects.
 //! * `krusty_classes.c` is identity, equality and hashing of any value, what `is` and a cast ask,
 //!   and the stdlib functions that throw.
+//! * `krusty_type_reflection.c` reads the compiler’s static `KType` objects.
 //! * `krusty_lang.c` is `kotlin.*`'s arithmetic and unsigned integers, `Throwable` and the
 //!   exception in flight, `kotlin.test`'s assertions, callable references, string literals and
 //!   the console.
@@ -52,6 +53,9 @@
 //!   it calls into Kotlin.
 //!   A thread holds the lock while it runs Kotlin and releases it in foreign code, recording its
 //!   registers and stack pointer, which is what the collector scans it by.
+//! * `krusty_workers.c` is the part of `kotlin.native.concurrent.Worker` that parks and wakes a
+//!   thread (`current`, `park`, `executeAfter`, `processQueue`) and the `ExternalRCRef` handles its
+//!   jobs travel in, which is what kotlinx.coroutines' `runBlocking` waits on.
 //! * `krusty_start.c` is the process boundary: `_start`, which with no C library the runtime must
 //!   supply itself, the arguments and environment the kernel leaves on the initial stack, and
 //!   standard input's lines. Text from outside is decoded from UTF-8 here, ill-formed bytes and all,

@@ -290,6 +290,15 @@ impl Spelled {
     /// callable reference come from the checked inferred value. Joining the sidecars preserves both
     /// owners; replacing the declaration spelling wholesale would erase an explicit typealias.
     pub fn merge_inferred_publication(&mut self, inferred: &Spelled) {
+        if self.alias.is_none() && inferred.alias.is_some() {
+            self.alias = inferred.alias;
+            self.alias_args.clone_from(&inferred.alias_args);
+            self.alias_absorbs_nullability = inferred.alias_absorbs_nullability;
+            if self.expansion_annotations.is_empty() {
+                self.expansion_annotations
+                    .clone_from(&inferred.expansion_annotations);
+            }
+        }
         if let Some(upper) = inferred.flexible_upper_bound {
             self.flexible_upper_bound = Some(upper);
         }
@@ -306,6 +315,35 @@ impl Spelled {
         for (declared, inferred) in self.args.iter_mut().zip(&inferred.args) {
             declared.merge_inferred_publication(inferred);
         }
+    }
+
+    /// The abbreviations a checked value can publish without inheriting type-use attributes
+    /// that belong to its producer's declaration.
+    pub fn inferred_abbreviations(&self) -> Option<Spelled> {
+        let arguments = self
+            .args
+            .iter()
+            .map(Self::inferred_abbreviations)
+            .collect::<Vec<_>>();
+        let has_argument = arguments.iter().any(Option::is_some);
+        if self.alias.is_none() && !has_argument {
+            return None;
+        }
+        Some(Spelled {
+            alias: self.alias,
+            alias_args: self.alias_args.clone(),
+            alias_absorbs_nullability: self.alias_absorbs_nullability,
+            args: if has_argument {
+                arguments
+                    .into_iter()
+                    .map(Option::unwrap_or_default)
+                    .collect()
+            } else {
+                Vec::new()
+            },
+            expansion_annotations: self.expansion_annotations.clone(),
+            ..Spelled::default()
+        })
     }
 
     /// This node's spelling for the type argument at `index`, or the empty spelling when the
@@ -453,6 +491,17 @@ impl Spelled {
 }
 
 impl DeclaredSpellings {
+    /// Keep the expect identity in a common signature whose alias was already expanded.
+    pub fn record_actualized_aliases(&mut self, expects: &crate::fx_hash::HashSet<TypeName>) {
+        for spelled in std::iter::once(&mut self.receiver)
+            .chain(&mut self.params)
+            .chain(std::iter::once(&mut self.ret))
+        {
+            spelled.actualized_expect |=
+                spelled.alias.is_some_and(|alias| expects.contains(&alias));
+        }
+    }
+
     /// Whether the receiver, a value parameter or the result is an actualized expect class: a
     /// reader derives its descriptor from the expect class, so kotlinc records the physical one.
     pub fn names_actualized_expect(&self) -> bool {

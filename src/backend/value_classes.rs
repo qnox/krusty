@@ -64,6 +64,17 @@ impl ValueClassInventory {
     /// with no checked declaration behind it, and a declaration graph that reaches itself are each
     /// refused rather than resolved by picking one answer.
     pub fn inventory(ir: &IrFile, facts: &dyn ClassifierFactSource) -> Result<Self, String> {
+        Self::inventory_carrying(ir, facts, &|_| None)
+    }
+
+    /// The inventory of `ir`, also holding as a value each classifier `carried` gives an
+    /// underlying type: classes the target carries as a value although their declaration is not a
+    /// `value class` ([`super::address_carriers`]).
+    pub fn inventory_carrying(
+        ir: &IrFile,
+        facts: &dyn ClassifierFactSource,
+        carried: &dyn Fn(TypeName) -> Option<Ty>,
+    ) -> Result<Self, String> {
         let mut pending = crate::ir::referenced_classifiers::referenced_classifier_names(ir);
         // A dependency member is named by its checked signature, and the IR walk above covers
         // the call shapes a JVM needs; a KLIB program also realizes the dependency members its
@@ -120,6 +131,7 @@ impl ValueClassInventory {
                 })
             },
             facts,
+            carried,
         )
     }
 
@@ -130,12 +142,13 @@ impl ValueClassInventory {
         classes: impl IntoIterator<Item = TypeName>,
         carried: impl IntoIterator<Item = Ty>,
         facts: &dyn ClassifierFactSource,
+        address_carried: &dyn Fn(TypeName) -> Option<Ty>,
     ) -> Result<Self, String> {
         let mut pending: Vec<TypeName> = classes.into_iter().collect();
         for ty in carried {
             crate::ir::referenced_classifiers::collect_classifier_names(ty, &mut pending);
         }
-        Self::probe(pending, |_| None, |_| false, facts)
+        Self::probe(pending, |_| None, |_| false, facts, address_carried)
     }
 
     /// The inventory of `pending` and every value class their declarations reach. `external` is a
@@ -146,6 +159,7 @@ impl ValueClassInventory {
         external: impl Fn(TypeName) -> Option<Ty>,
         declared_here: impl Fn(TypeName) -> bool,
         facts: &dyn ClassifierFactSource,
+        carried: &dyn Fn(TypeName) -> Option<Ty>,
     ) -> Result<Self, String> {
         let mut inventory = Self::default();
         let mut probed = HashSet::default();
@@ -157,6 +171,7 @@ impl ValueClassInventory {
             for candidate in [
                 external(classifier),
                 facts.classifier_value_underlying(classifier),
+                carried(classifier),
             ]
             .into_iter()
             .flatten()
@@ -188,6 +203,17 @@ impl ValueClassInventory {
             return Err("a value class whose underlying type reaches itself".to_string());
         }
         Ok(inventory)
+    }
+
+    /// This inventory, also carrying each of `classes` as a value class of the type given: classes
+    /// the target holds as a value although their declaration is not a `value class`
+    /// ([`super::address_carriers`]). Nothing declares a class twice, so a class the inventory
+    /// already knows keeps its own declaration.
+    pub fn carrying(mut self, classes: impl IntoIterator<Item = (TypeName, Ty)>) -> Self {
+        for (classifier, underlying) in classes {
+            self.declarations.entry(classifier).or_insert(underlying);
+        }
+        self
     }
 
     /// `ty` as a KLIB backend carries it: a value class projected to its underlying value wherever

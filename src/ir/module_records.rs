@@ -13,12 +13,14 @@ pub struct IrModuleSource {
     pub package: TypeName,
 }
 
-/// One declaration type parameter copied with a referenced module callable. Only the semantic
-/// name and bounds participate in JVM class-bound erasure.
+/// One declaration type parameter copied with a referenced module callable.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct IrCallableTypeParameter {
+    pub name: String,
     pub semantic_name: String,
     pub bounds: Box<[(Ty, bool)]>,
+    pub variance: crate::types::TypeVariance,
+    pub reified: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

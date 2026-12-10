@@ -127,15 +127,28 @@ pub(crate) enum DependencyImplementation {
     /// A function this file declares that no table of the class holds: a default the class's
     /// interface publishes and the class does not override.
     Declared(cranelift_module::FuncId),
-    /// The member at this vtable slot, carried differently from how the interface declares it
-    /// (`next(): Int` implementing `Iterator<T>.next(): T`): a bridge converting between the
-    /// member's parameter and result types, `declared`, and the override's, `implemented`, and
-    /// dispatching through the slot, which a subclass overriding it fills in turn.
+    /// The member, carried or typed differently from how the interface declares it
+    /// (`next(): Int` implementing `Iterator<T>.next(): T`, or `compareTo(E)` implementing
+    /// `Comparable<T>.compareTo(T)`): a bridge converting between the member's parameter and
+    /// result types, `declared`, and the override's, `implemented`, and dispatching through the
+    /// slot, which a subclass overriding it fills in turn.
     Bridge {
-        slot: u32,
+        target: BridgeEntry,
         declared: (Vec<Ty>, Ty),
         implemented: (Vec<Ty>, Ty),
+        /// Per operand after the receiver, the type the bridge checks the erased argument
+        /// against before it reaches the override, as kotlinc's bridge casts it.
+        checks: Vec<Option<Ty>>,
     },
+}
+
+/// What a dependency member's bridge calls.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum BridgeEntry {
+    /// The receiver's own table, at this slot.
+    Slot(u32),
+    /// A final method of the class that holds no slot.
+    Function(krusty::ir::FunId),
 }
 
 /// The symbols of the entry point boxing a value class's value and of the one reading it back,
@@ -205,6 +218,14 @@ impl LaidOutClasses {
         let mut names = HashMap::default();
         let mut ambiguous = krusty::fx_hash::HashSet::default();
         let mut pending = classifier_names.into_iter().collect::<Vec<_>>();
+        // The classes this file extends, as lowering realized them. An `expect` class's own
+        // supertypes are not the realized ones once it is actualized (a typealias to a subclass of
+        // what the `expect` declaration names), so the classifier graph alone can miss a base the
+        // file's classes are laid out from.
+        for class in &ir.classes {
+            pending.push(class.superclass);
+            pending.extend(class.interfaces.iter());
+        }
         let mut seen = krusty::fx_hash::HashSet::default();
         while let Some(name) = pending.pop() {
             if !seen.insert(name) {

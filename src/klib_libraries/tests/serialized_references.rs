@@ -113,7 +113,7 @@ fn fixture_with_edge(
         KlibIrModuleTrees::default(),
     ));
     let libraries = KlibLibraries::over_with_bodies(
-        Rc::new(inventory(vec![(
+        std::sync::Arc::new(inventory(vec![(
             segments(&["fixture"]),
             package,
             "declarations".to_owned(),
@@ -342,9 +342,9 @@ fn freezing_keeps_constructor_and_accessor_references_as_exact_declarations() {
     )])
     .unwrap();
     let libraries = KlibLibraries::over_with_bodies_and_snapshot(
-        Rc::new(inventory),
+        std::sync::Arc::new(inventory),
         bodies,
-        Rc::new(prepared),
+        std::sync::Arc::new(prepared),
         None,
     );
     for declaration in [&constructor, &getter] {
@@ -373,7 +373,7 @@ fn freezing_keeps_constructor_and_accessor_references_as_exact_declarations() {
     );
     let fresh = libraries.for_compilation();
     assert!(
-        Rc::ptr_eq(&libraries.references, &fresh.references),
+        std::sync::Arc::ptr_eq(&libraries.references, &fresh.references),
         "normalization is not repeated per compilation"
     );
     assert_eq!(

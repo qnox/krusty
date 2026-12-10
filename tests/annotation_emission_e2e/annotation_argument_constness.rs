@@ -281,6 +281,32 @@ fun locals(q: String, c: C) {
     common::assert_errors_match_kotlinc(&[("main.kt", src)], &[]);
 }
 
+#[test]
+fn a_java_field_requires_a_constant_value_in_an_annotation_argument() {
+    let (dependency, _) = common::javac_compile(
+        &[(
+            "Fields.java".into(),
+            r#"public class Fields {
+    public static final int CONSTANT = 1;
+    public static final int COMPUTED = Math.abs(-2);
+    public final int instance = 3;
+}"#
+            .into(),
+        )],
+        &[],
+    )
+    .expect("compile the Java constant declarations");
+    let kotlin = r#"annotation class A(vararg val values: Int)
+@A(Fields.CONSTANT, Fields.COMPUTED, Fields().instance)
+class Example
+"#;
+    let result = common::compiler_diagnostics(
+        &[("Checking.kt", kotlin)],
+        &[common::stdlib_jar(), dependency],
+    );
+    common::expect_identical_rejection(&result, "Java field annotation constants");
+}
+
 /// An operator is as constant as its first non-constant operand, and the argument carries that
 /// operand's diagnostic.
 #[test]
@@ -634,4 +660,66 @@ fn the_arguments_of_an_unresolved_annotation_are_still_resolved() {
 @Unknown(value = Missing::class) fun f() {}
 ";
     common::assert_errors_match_kotlinc(&[("main.kt", src)], &[]);
+}
+
+#[test]
+fn compiler_required_string_parameters_follow_the_language_migration() {
+    use krusty::kotlin_version::{environment_release, KotlinVersion};
+
+    let source = r#"package kotlin.probe
+import kotlin.jvm.JvmName as Renamed
+
+const val NAME = "named"
+const val RELEASE = "2.0"
+
+@Renamed(name = NAME) fun constantName() {}
+@Renamed("a" + "b") fun concatenatedName() {}
+@Renamed("${NAME}_different") fun interpolatedName() {}
+@Renamed(("allowed")) fun literalName() {}
+@SinceKotlin(RELEASE) fun available() {}
+@Deprecated("deprecated")
+@DeprecatedSinceKotlin(errorSince = RELEASE)
+fun scheduled() {}
+
+annotation class Ordinary(val name: String)
+@Ordinary(NAME) fun unaffected() {}
+"#;
+    let sources = [("RequiredLiterals.kt", source)];
+    let stable = environment_release() >= KotlinVersion::V2_5_0;
+    let languages: &[&str] = if stable { &["2.4", "2.5"] } else { &["2.4"] };
+    for &language in languages {
+        let arguments = [
+            "-Xallow-kotlin-package",
+            "-Xrender-internal-diagnostic-names",
+            "-language-version",
+            language,
+        ]
+        .map(str::to_owned);
+        let result = common::compiler_diagnostics_with_shared_args(
+            &sources,
+            &[common::stdlib_jar()],
+            &arguments,
+        );
+        let krusty_output = format!("{}{}", result.krusty_stderr, result.krusty_stdout);
+        let reference_errors = common::compiler_errors(&result.reference_stderr);
+        let reference_warnings = common::compiler_warnings(&result.reference_stderr);
+        assert_eq!(
+            common::compiler_errors(&krusty_output),
+            reference_errors,
+            "{language} errors",
+        );
+        assert_eq!(
+            common::compiler_warnings(&krusty_output),
+            reference_warnings,
+            "{language} warnings",
+        );
+        assert_eq!(
+            reference_errors.len(),
+            if language == "2.5" { 5 } else { 0 }
+        );
+        assert_eq!(
+            reference_warnings.len(),
+            if stable && language == "2.4" { 5 } else { 0 }
+        );
+    }
 }

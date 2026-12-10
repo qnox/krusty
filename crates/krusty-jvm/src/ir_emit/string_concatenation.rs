@@ -303,7 +303,7 @@ impl Emitter<'_> {
         const CHUNK_FLUSH_SLOTS: i32 = 199;
         // JVM 9 = major 53; kotlinc's `-Xstring-concat` default flips to `indy-with-constants` there,
         // unless the invocation selects `inline`.
-        let mode = self.string_concat;
+        let mode = self.expression_modes.string_concat;
         if self.cw.major() < 53 || mode == StringConcatMode::Inline {
             return false;
         }

@@ -90,6 +90,7 @@ fn a_dependency_super_call_uses_its_frozen_nonvirtual_target() {
         declaration_signature: None,
         dependency_callable: None,
         direct_c_function: None,
+        struct_member: None,
         klib_body_companion_receiver: None,
         klib_body_type_parameters: Box::new([]),
         klib_body_declaration_modifiers: None,
@@ -100,6 +101,7 @@ fn a_dependency_super_call_uses_its_frozen_nonvirtual_target() {
         declares_parameter_defaults: false,
         default_parameters: Default::default(),
         composable_parameters: Default::default(),
+        target_scheme: None,
     };
     let mut facts = CheckedBackendCallables::default();
     facts

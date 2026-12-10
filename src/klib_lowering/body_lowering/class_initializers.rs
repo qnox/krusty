@@ -262,6 +262,7 @@ impl<'a> BodyLowering<'a> {
             member.properties.clone(),
         ));
         self.reading_outer_instance(member.class, member.outer)
+            .designating_within(member.enclosing.clone())
     }
 
     /// An inner class's bodies read the outer class's `this` from the field its constructor
@@ -279,6 +280,8 @@ impl<'a> BodyLowering<'a> {
                     class,
                     index: outer.field,
                     class_name,
+                    outer_instance: true,
+                    cell: None,
                 },
             );
         }

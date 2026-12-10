@@ -2,7 +2,8 @@
 
 use super::{Checker, CheckerScope, DeclaredParameter, ParameterDefaultFlow, VersionedParameter};
 use crate::diag::{names, DiagnosticName, Span};
-use crate::fir::{DeclarationFlags, DeclarationId};
+use crate::fir::{DeclarationFlags, DeclarationId, DeclarationKind};
+use crate::kotlin_version::KotlinVersion;
 use crate::types::{Ty, TyKind};
 use std::cmp::Ordering;
 
@@ -13,8 +14,8 @@ impl Checker<'_> {
         flow: ParameterDefaultFlow<'_>,
     ) -> bool {
         let diagnostic = match flow {
-            ParameterDefaultFlow::LocalFunction(span) => Some((
-                span,
+            ParameterDefaultFlow::LocalFunction(function) => Some((
+                function.name_span,
                 names::INVALID_VERSIONING_ON_LOCAL_FUNCTION,
                 "'@IntroducedAt' annotation cannot be used in local functions.",
             )),
@@ -28,7 +29,7 @@ impl Checker<'_> {
             ParameterDefaultFlow::Member(function) => {
                 self.introduced_parameter_member_error(declaration, function)
             }
-            ParameterDefaultFlow::Function => None,
+            ParameterDefaultFlow::Function(_) => None,
         };
         let Some((span, name, message)) = diagnostic else {
             return false;
@@ -67,11 +68,96 @@ impl Checker<'_> {
                 "'@IntroducedAt' annotation cannot be used in non-final methods.",
             ));
         }
-        (owner.kind == crate::fir::DeclarationKind::Classifier && !owner_is_final).then_some((
+        (owner.kind == DeclarationKind::Classifier && !owner_is_final).then_some((
             function.name_span,
             names::INVALID_VERSIONING_ON_NONFINAL_CLASS,
             "'@IntroducedAt' annotation cannot be used in non-final classes.",
         ))
+    }
+
+    /// Kotlin 2.5 allows versioned boxed value constructors and inline secondary constructors.
+    /// The rule uses the resolved representation and constructor identity.
+    pub(super) fn check_introduced_value_class_constructor(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        declaration: Option<DeclarationId>,
+        flow: ParameterDefaultFlow<'_>,
+        parameters: &[DeclaredParameter<'_>],
+        versions: &[Option<VersionedParameter>],
+    ) -> bool {
+        if !matches!(flow, ParameterDefaultFlow::Constructor { .. }) {
+            return false;
+        }
+        let Some((index, constructor)) = self.resolved_index.zip(declaration) else {
+            return false;
+        };
+        let Some(owner) = index
+            .declaration_header(constructor)
+            .and_then(|header| header.owner)
+        else {
+            return false;
+        };
+        let Some(class) = index.declaration_header(owner) else {
+            return false;
+        };
+        let inline = class.flags.has(DeclarationFlags::VALUE);
+        let reference = self.file.language.reference;
+        let message = if reference.at_least(KotlinVersion::V2_5_0) {
+            if !inline
+                || self.default_constructor_declaration(Some(owner), None) != Some(constructor)
+            {
+                return false;
+            }
+            "'@IntroducedAt' annotation cannot be used in the (single) parameter of an inline value class constructor."
+        } else {
+            if !inline && !class.flags.has(DeclarationFlags::FULL_VALUE) {
+                return false;
+            }
+            "'@IntroducedAt' annotation cannot be used in the (single) parameter of a value class constructor."
+        };
+        for (&parameter, version) in parameters.iter().zip(versions) {
+            if let Some(version) = version {
+                self.report_versioned_parameter(
+                    scope,
+                    parameter,
+                    version.annotation,
+                    names::INVALID_VERSIONING_ON_VALUE_CLASS_PARAMETER,
+                    message,
+                );
+            }
+        }
+        true
+    }
+
+    /// Context parameters have no versioned defaults. A local function can independently
+    /// disallow the annotation on its declaration, even when only a context parameter uses it.
+    pub(super) fn exclude_versioned_context_parameters(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        flow: ParameterDefaultFlow<'_>,
+        parameters: &[DeclaredParameter<'_>],
+        versions: &mut [Option<VersionedParameter>],
+    ) {
+        let context_count = match flow {
+            ParameterDefaultFlow::Function(function)
+            | ParameterDefaultFlow::Member(function)
+            | ParameterDefaultFlow::LocalFunction(function) => function.context_count,
+            ParameterDefaultFlow::Constructor { .. } => 0,
+        };
+        for (&parameter, version) in parameters.iter().zip(versions).take(context_count) {
+            let Some(version) = version.take() else {
+                continue;
+            };
+            if !self.signature_defaults_only {
+                self.report_versioned_parameter(
+                    scope,
+                    parameter,
+                    version.annotation,
+                    names::INVALID_VERSIONING_ON_RECEIVER_OR_CONTEXT_PARAMETER_POSITION,
+                    "'@IntroducedAt' annotation cannot be used in receiver or context parameter position.",
+                );
+            }
+        }
     }
 
     pub(super) fn check_introduced_parameter_layout(
@@ -115,14 +201,10 @@ impl Checker<'_> {
                     names::INVALID_VERSIONING_ON_VARARG,
                     "'@IntroducedAt' annotation cannot be used in a function with 'vararg'.",
                 );
-            } else if !optional {
-                self.report_versioned_parameter(
-                    scope,
-                    parameter,
-                    version.annotation,
-                    names::INVALID_VERSIONING_ON_NON_OPTIONAL,
-                    "'@IntroducedAt' annotation can only be added to parameters with default values.",
-                );
+            } else {
+                self.with_parameter_policies(scope, parameter, |checker| {
+                    checker.check_introduced_parameter_requiredness(version.annotation, optional);
+                });
             }
             if let Some((prior, latest)) = previous.filter(|(_, latest)| {
                 latest.version.cmp_as_kotlinc(&version.version) == Ordering::Greater
@@ -147,6 +229,21 @@ impl Checker<'_> {
             } else {
                 previous = Some((ordinal, version));
             }
+        }
+    }
+
+    pub(in crate::resolve) fn check_introduced_parameter_requiredness(
+        &mut self,
+        annotation: Span,
+        optional: bool,
+    ) {
+        let diagnostic = names::INVALID_VERSIONING_ON_NON_OPTIONAL;
+        if !optional && !self.suppresses_diagnostic(diagnostic.as_str()) {
+            self.diags.error_named(
+                annotation,
+                diagnostic,
+                "'@IntroducedAt' annotation can only be added to parameters with default values.",
+            );
         }
     }
 

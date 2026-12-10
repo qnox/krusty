@@ -605,7 +605,11 @@ fn stored_captures(
             let constructor_value = is_value_capture(capture)
                 || (matches!(
                     capture.receiver,
-                    Some(crate::fir::FirCapturedReceiver::Context { .. })
+                    Some(
+                        crate::fir::FirCapturedReceiver::Context { .. }
+                            | crate::fir::FirCapturedReceiver::Callable { .. }
+                            | crate::fir::FirCapturedReceiver::Lambda(_)
+                    )
                 ) && used.contains(&field));
             class.is_data
                 || !constructor_value

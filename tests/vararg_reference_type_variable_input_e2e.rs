@@ -61,6 +61,49 @@ fn expected(element: bool, nullable: bool) -> String {
 }
 
 #[test]
+fn constructor_and_classpath_references_keep_the_selected_whole_vararg_array() {
+    use krusty::conformance::{prepare_test_source, split_modules, TestTarget};
+
+    // PLATFORM-SPECIFIC: compare the JVM callable-reference carrier names and descriptors.
+    let modules = split_modules(include_str!(
+        "box_regressions/multimodule/wholeVarargTargets.kt"
+    ))
+    .expect("parse the shared box fixture");
+    let [library, main] = modules.as_slice() else {
+        panic!("one library and one executable module");
+    };
+    let body = |module: &krusty::conformance::ModuleBlock, file: &str| {
+        let [(_, source)] = module.files.as_slice() else {
+            panic!("one Kotlin file in {}", module.name);
+        };
+        let header = format!("// FILE: {file}\n");
+        let (_, source) = source
+            .split_once(&header)
+            .expect("find the named fixture file");
+        prepare_test_source(source, TestTarget::Jvm)
+    };
+    let library_source = body(library, "Library.kt");
+    let source = body(main, "WholeVarargTargets.kt");
+    let library = common::kotlinc_lib_out(&[("Library.kt", &library_source)])
+        .expect("compile the classpath fixture");
+    for name in [
+        "WholeVarargTargetsKt$box$external$1",
+        "WholeVarargTargetsKt$box$constructor$1",
+    ] {
+        let classes = common::ModuleClassPair::compile_with_classpath(
+            &[("WholeVarargTargets.kt", &source)],
+            std::slice::from_ref(&library),
+            name,
+        );
+        assert!(
+            classes.kotlinc == classes.krusty,
+            "{}",
+            common::exact_class_difference(name, &classes.kotlinc, &classes.krusty)
+        );
+    }
+}
+
+#[test]
 fn a_type_variable_input_binds_the_vararg_as_the_reference_release_does() {
     assert_reference_binding(PORTABLE, false);
 }
@@ -109,4 +152,40 @@ fn assert_reference_binding(program: &str, nullable: bool) {
         Some(jdk.as_path()),
     );
     assert_eq!(krusty.as_deref(), Some(reference.as_str()), "krusty");
+}
+
+#[test]
+fn the_whole_vararg_reference_invokes_with_its_selected_declaration_array() {
+    // PLATFORM-SPECIFIC: compare the generated JVM wrapper bytecode for the shared program.
+    let source = include_str!("box_regressions/wholeVarargReference.kt");
+    for name in [
+        "WholeVarargReferenceKt$box$concrete$1",
+        "WholeVarargReferenceKt$box$generic$1",
+    ] {
+        let classes =
+            common::ModuleClassPair::compile(&[("WholeVarargReference.kt", source)], name);
+        assert!(
+            classes.kotlinc == classes.krusty,
+            "{}",
+            common::exact_class_difference(name, &classes.kotlinc, &classes.krusty)
+        );
+    }
+}
+
+#[test]
+fn nested_whole_vararg_reference_arrays_are_cast_at_the_copy_boundary() {
+    // PLATFORM-SPECIFIC: compare the JVM array-copy checkcast in each generated carrier.
+    let source = include_str!("box_regressions/nestedWholeVarargReference.kt");
+    for class in [
+        "NestedVarargReferenceKt$box$nested$1",
+        "NestedVarargReferenceKt$box$flat$1",
+    ] {
+        let classes =
+            common::ModuleClassPair::compile(&[("NestedVarargReference.kt", source)], class);
+        assert!(
+            classes.kotlinc == classes.krusty,
+            "{}",
+            common::exact_class_difference(class, &classes.kotlinc, &classes.krusty)
+        );
+    }
 }
