@@ -31,6 +31,9 @@ pub(super) struct PendingBody<'a> {
     /// The class's `this` symbol, when the body is a constructor of a class the target lays out
     /// itself, run as a function that builds and returns the instance.
     pub(super) constructor_instance: Option<&'a KlibIrSymbol>,
+    /// An abstract member: a dispatch slot without a body, of which only the parameter defaults
+    /// lower, for the default-argument entry that fills them and dispatches through the slot.
+    pub(super) abstract_slot: bool,
 }
 
 /// What a materialized constructor's private initialization function runs.
@@ -81,6 +84,18 @@ pub(super) fn lower_pending_body<'a>(
         .constructors
         .get(&body.identity)
         .and_then(|constructor| constructor.secondary);
+    if body.abstract_slot {
+        return publish_parameter_defaults(
+            body.arena,
+            function,
+            &body.header,
+            builtins,
+            ir,
+            linker,
+            None,
+        )
+        .map_err(declined);
+    }
     let lowering = BodyLowering::new(body.arena, function, &body.header, builtins, ir, linker);
     let lowered = if let Some((field, initializer)) = body.static_initialization {
         lowering.initialize_static(field, initializer)
@@ -177,6 +192,7 @@ pub(super) fn lower_pending_body<'a>(
                         member.contract.is_value,
                     )
                     .reading_outer_instance(member.class, member.outer)
+                    .designating_within(member.enclosing.clone())
                     .body(body.statements),
                 None => lowering.body(body.statements),
             }

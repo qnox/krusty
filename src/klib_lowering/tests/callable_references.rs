@@ -116,7 +116,10 @@ fn reference_declarations(
             continue;
         }
         pending.extend(
-            crate::klib_lowering::emitted_body(libraries.declaration_bodies(), &identity).callables,
+            crate::klib_lowering::emitted_body(libraries.declaration_bodies(), &identity)
+                .callables
+                .iter()
+                .cloned(),
         );
         if let Some(declaration) = libraries.external_callable_by_dependency(&identity) {
             declarations.push(declaration);

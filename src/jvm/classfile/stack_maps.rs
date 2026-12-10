@@ -501,12 +501,7 @@ fn encode(
             body.push((251 + grown) as u8);
             u2(&mut body, delta);
         } else if stack.len() == 1 && same_locals {
-            if delta < 64 {
-                body.push(64 + delta as u8);
-            } else {
-                body.push(247);
-                u2(&mut body, delta);
-            }
+            write_single_stack_frame_header(&mut body, delta);
             write(&mut body, stack);
         } else {
             body.push(255);
@@ -526,6 +521,17 @@ fn words(value: &VerificationType) -> usize {
     match value {
         VerificationType::Long | VerificationType::Double => 2,
         _ => 1,
+    }
+}
+
+/// ASM's computed-frame writer uses the extended encoding at offset delta 63 even though
+/// the compact encoding can represent it.
+pub(super) fn write_single_stack_frame_header(body: &mut Vec<u8>, delta: u16) {
+    if delta < 63 {
+        body.push(64 + delta as u8);
+    } else {
+        body.push(247);
+        u2(body, delta);
     }
 }
 
@@ -552,6 +558,24 @@ fn write_type(value: &VerificationType, offsets: &[usize], out: &mut Vec<u8>, cp
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_stack_item_switches_to_the_extended_form_at_63() {
+        for (delta, expected) in [(62, &[126][..]), (63, &[247, 0, 63]), (64, &[247, 0, 64])] {
+            let frame = ComputedFrame {
+                index: 0,
+                locals: Vec::new(),
+                stack: vec![VerificationType::Integer],
+            };
+            let mut writer = ClassWriter::new("C", "java/lang/Object");
+            let body = encode(&[frame], &[], &[delta], &mut writer.cp);
+            assert_eq!(
+                body,
+                [&[0, 1][..], expected, &[1]].concat(),
+                "delta {delta}"
+            );
+        }
+    }
 
     #[test]
     fn a_debug_label_between_instructions_is_rejected() {

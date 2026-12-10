@@ -1603,10 +1603,15 @@ impl BodyFirChecker<'_> {
                             erased,
                             trusts_smart_cast,
                             same_erased_upper_bound,
+                            parameter_names,
                         }) => FirCastPlan {
                             erased: *erased,
                             trusts_smart_cast: *trusts_smart_cast,
                             same_erased_upper_bound: *same_erased_upper_bound,
+                            parameter_names: parameter_names
+                                .as_deref()
+                                .cloned()
+                                .map(|names| self.body.add_cast_parameter_names(names)),
                         },
                         _ => FirCastPlan::default(),
                     };

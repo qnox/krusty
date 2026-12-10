@@ -16,6 +16,14 @@ impl Checker<'_> {
         let Some(root) = ty.non_null().kotlin_class_internal() else {
             return Vec::new();
         };
+        self.tower_facts
+            .get_or_compute(super::tower_facts::TowerFact::DslMarkers, root, || {
+                self.classifier_dsl_markers(root)
+            })
+            .to_vec()
+    }
+
+    fn classifier_dsl_markers(&self, root: TypeName) -> Vec<TypeName> {
         let source = self.fed_source();
         let dsl_marker = crate::types::wk::dsl_marker();
         let mut markers = Vec::new();

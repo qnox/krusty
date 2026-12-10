@@ -2417,6 +2417,9 @@ fn platform_argument_shape(source: &dyn SymbolSource, shape: Ty, actual: Ty) -> 
 /// The provider-declared upper face, preserving the type's original nullability and flexibility.
 fn platform_flexible_upper_bound(source: Option<&dyn SymbolSource>, ty: Ty) -> Option<Ty> {
     let (lower, wrap): (Ty, fn(Ty) -> Ty) = match ty.kind() {
+        TyKind::Nullable(inner) => {
+            return platform_flexible_upper_bound(source, inner).map(Ty::nullable);
+        }
         TyKind::PlatformNullable(lower) => (lower, Ty::platform_nullable),
         TyKind::MutabilityFlexible(lower) => (lower, Ty::mutability_flexible),
         _ => return None,

@@ -17,7 +17,7 @@ fn reflective_function_join_uses_the_declared_kfunction_supertype() {
     let symbols = collect_signatures_with_cp(
         &files,
         Box::new(
-            crate::jvm::jvm_libraries::JvmLibraries::new(std::rc::Rc::new(
+            crate::jvm::jvm_libraries::JvmLibraries::new(std::sync::Arc::new(
                 crate::jvm::classpath::Classpath::new(vec![stdlib]),
             ))
             .expect("JVM provider initialization"),

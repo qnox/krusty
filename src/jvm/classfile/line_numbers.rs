@@ -403,6 +403,21 @@ impl CodeBuilder {
         })
     }
 
+    /// Whether the code ends on a `Unit` load that is popped again right behind a line's `nop`
+    /// anchor: an inlined expansion's closing `nop` and its discarded result. The pair is dropped
+    /// when the method is finished, which leaves the `nop` as the line's only instruction.
+    pub fn ends_on_discarded_unit_after_anchor_nop(&self) -> bool {
+        const GETSTATIC: u8 = 0xb2;
+        const POP: u8 = 0x57;
+        let len = self.bytes.len();
+        len >= 5
+            && self.bytes[len - 1] == POP
+            && self.bytes[len - 4] == GETSTATIC
+            && self.line_marks.last().is_some_and(|&(pc, _)| {
+                usize::from(pc) + 5 == len && self.bytes[usize::from(pc)] == 0x00
+            })
+    }
+
     /// Place the inlined call's resumption line on the next instruction, leaving its preceding
     /// `nop` anchored. Move the repeated caller entry when both entries sit on the anchor.
     pub fn resume_inlined_line_after_trailing_nop(&mut self, line: u16) {

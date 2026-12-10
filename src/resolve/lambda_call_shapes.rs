@@ -1326,11 +1326,10 @@ impl Checker<'_> {
             argument_map
                 .iter()
                 .map(|&parameter| {
-                    overload
-                        .call_sig
-                        .inline_modifiers
-                        .get(parameter)
-                        .map(|inlining| inlining.boxes_captures())
+                    crate::types::InlineParameterModifier::parameter_boxes_captures(
+                        &overload.call_sig.inline_modifiers,
+                        parameter,
+                    )
                 })
                 .collect(),
         );

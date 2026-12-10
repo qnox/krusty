@@ -402,6 +402,7 @@ impl Fixture {
                 declaring: &self.declaring,
                 receiver: Some(self.receiver_ty),
                 access,
+                enclosing: None,
                 properties: Vec::new(),
                 fields: self
                     .fields

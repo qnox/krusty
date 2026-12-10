@@ -4,6 +4,19 @@ use super::{jvm_declared_ty, jvm_function_params, method_descriptor, slot_words}
 use krusty::ir::IrFile;
 use krusty::jvm::classfile::ClassWriter;
 
+/// One synthesized value-class member's JVM name, descriptor, and local-variable table entries.
+pub(super) fn attach_declared_method_debug(
+    ir: &IrFile,
+    override_results: &crate::override_results::OverrideResults,
+    c: &krusty::ir::IrClass,
+    cw: &mut ClassWriter,
+) {
+    let owner = c.fq_name();
+    for &fid in &c.methods {
+        attach_declared_function_debug(ir, override_results, fid, &owner, cw);
+    }
+}
+
 /// Attach kotlinc's `LineNumberTable` + `LocalVariableTable` to a declared method. Source methods
 /// take their line/name identities from lowering; generated methods use their producer-owned
 /// publication contract. A property-annotation marker has no source line but still publishes its
