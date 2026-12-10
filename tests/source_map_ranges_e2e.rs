@@ -468,3 +468,61 @@ suspend fun single(value: String): String {
         );
     }
 }
+
+#[test]
+fn a_lambda_inlined_into_a_regenerated_object_keeps_kotlincs_source_map() {
+    const LIBRARY: &str = r#"package library
+
+inline fun <T> supplier(crossinline produce: () -> T): () -> T = object : () -> T {
+    override fun invoke(): T {
+        return produce()
+    }
+}
+
+inline fun <T> twice(block: () -> T): List<T> {
+    val first = block()
+    val second = block()
+    return listOf(first, second)
+}
+"#;
+    const CLIENT: &str = r#"import library.supplier
+import library.twice
+
+fun pairs(value: Int): List<Int> {
+    val make = supplier {
+        twice {
+            value + 1
+        }.size
+    }
+    return twice { make() }
+}
+"#;
+    let classes = common::classes_against_kotlinc_lib("Client", &[("Library.kt", LIBRARY)], CLIENT)
+        .expect("reference kotlinc is provisioned");
+    // The `Kotlin` stratum holds the lines the copy maps, which this test pins. The `KotlinDebug`
+    // stratum that follows it names the inlined declarations' own debug source and is written by
+    // another path, so it is left out of this comparison.
+    let source_map = |bytes: &[u8]| {
+        let map = krusty::jvm::classreader::source_debug_extension(bytes)
+            .expect("read source map attribute")
+            .expect("source map attribute");
+        map.split("*S KotlinDebug").next().map(str::to_owned)
+    };
+    let mut names: Vec<_> = classes.reference.keys().cloned().collect();
+    names.sort();
+    assert!(
+        names.iter().any(|name| name.contains('$')),
+        "the reference compiles a regenerated object: {names:?}",
+    );
+    for name in names {
+        let krusty = classes
+            .krusty
+            .get(&name)
+            .unwrap_or_else(|| panic!("krusty emits {name}"));
+        assert_eq!(
+            source_map(krusty),
+            source_map(&classes.reference[&name]),
+            "{name}",
+        );
+    }
+}
