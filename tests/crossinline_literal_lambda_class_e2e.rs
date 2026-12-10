@@ -4,7 +4,6 @@
 
 use super::common;
 
-
 const SOURCE: &str = include_str!("box_regressions/crossinlineLiteralLambdaIsClass.kt");
 
 #[test]
