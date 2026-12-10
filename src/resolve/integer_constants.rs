@@ -6,6 +6,7 @@ use crate::libraries::{CompilerIntrinsic, LibConst, PrimitiveBinaryIntrinsic};
 use crate::symbol_source::SymbolSource;
 use crate::types::Ty;
 
+use super::builtin_scalar_member::selected_scalar_arithmetic;
 use super::{
     checked_constant_expression, BuiltinUnaryOperation, CallArgKind, CheckedConstantExpression,
     ResolvedCall, SyntheticOperatorCall,
@@ -131,7 +132,7 @@ pub(super) fn checked_integer_constant(
     if ty.non_null() == Ty::Int && contains_explicit_member_arithmetic(context, expression) {
         // Kotlin widens such a value to `Long` but never narrows it to `Byte` or `Short`: only
         // the operator spelling keeps the literal's magnitude.
-        return Some(IntegerConstant::DivisionByZero);
+        return Some(IntegerConstant::ExplicitCall);
     }
     if let Some(constant) = checked_constant_expression(context, expression, ty) {
         return match (ty.non_null(), constant.value) {
@@ -160,13 +161,11 @@ fn contains_explicit_member_arithmetic(
     expression: ExprId,
 ) -> bool {
     match context.file.expr(expression) {
-        Expr::Call { .. } => matches!(
-            context
-                .resolved_calls
-                .get(&expression)
-                .and_then(ResolvedCall::compiler_intrinsic),
-            Some(CompilerIntrinsic::PrimitiveBinary(..))
-        ),
+        Expr::Call { .. } => context
+            .resolved_calls
+            .get(&expression)
+            .and_then(selected_scalar_arithmetic)
+            .is_some(),
         Expr::Unary { operand, .. } => contains_explicit_member_arithmetic(context, *operand),
         Expr::Binary { lhs, rhs, .. } => {
             contains_explicit_member_arithmetic(context, *lhs)
@@ -282,6 +281,7 @@ fn integer_constant(file: &File, expression: ExprId) -> Option<IntegerConstant> 
         } => match integer_constant(file, *operand)? {
             IntegerConstant::Signed(value) => value.checked_neg().map(IntegerConstant::Signed),
             IntegerConstant::DivisionByZero => Some(IntegerConstant::DivisionByZero),
+            IntegerConstant::ExplicitCall => Some(IntegerConstant::ExplicitCall),
             IntegerConstant::Unsigned(_) => None,
         },
         Expr::Binary { op, lhs, rhs, .. }
@@ -343,6 +343,9 @@ pub(super) fn selected_builtin_unary_integer_constant(
         }
         (BuiltinUnaryOperation::Negate, IntegerConstant::DivisionByZero) => {
             Some(IntegerConstant::DivisionByZero)
+        }
+        (BuiltinUnaryOperation::Negate, IntegerConstant::ExplicitCall) => {
+            Some(IntegerConstant::ExplicitCall)
         }
         (BuiltinUnaryOperation::Negate, IntegerConstant::Unsigned(_)) => None,
     }
