@@ -8,9 +8,47 @@
 use super::preprocessor::{IncludeDir, PreprocessError, Preprocessor};
 use crate::{Arch, NativeTarget, Os};
 
-/// The freestanding headers, written against the predefined macros rather than any one target.
+/// The freestanding headers. `stddef.h`, `stdarg.h`, `limits.h`, `stdint.h`, `inttypes.h`, `stdatomic.h`
+/// and the `__stddef_*`/`__stdarg_*` pieces are LLVM 21's clang resource headers, byte for byte
+/// (Apache-2.0 with LLVM exception, notices kept in each file): a header Kotlin/Native's cinterop
+/// records by content hash must hash the same here. The rest are krusty's own, written against the
+/// predefined macros rather than any one target.
 const HEADERS: &[(&str, &str)] = &[
+    (
+        "__stdarg___gnuc_va_list.h",
+        include_str!("include/__stdarg___gnuc_va_list.h"),
+    ),
+    (
+        "__stddef_header_macro.h",
+        include_str!("include/__stddef_header_macro.h"),
+    ),
+    (
+        "__stddef_max_align_t.h",
+        include_str!("include/__stddef_max_align_t.h"),
+    ),
+    ("__stddef_null.h", include_str!("include/__stddef_null.h")),
+    (
+        "__stddef_offsetof.h",
+        include_str!("include/__stddef_offsetof.h"),
+    ),
+    (
+        "__stddef_ptrdiff_t.h",
+        include_str!("include/__stddef_ptrdiff_t.h"),
+    ),
+    (
+        "__stddef_size_t.h",
+        include_str!("include/__stddef_size_t.h"),
+    ),
+    (
+        "__stddef_wchar_t.h",
+        include_str!("include/__stddef_wchar_t.h"),
+    ),
+    (
+        "__stddef_wint_t.h",
+        include_str!("include/__stddef_wint_t.h"),
+    ),
     ("float.h", include_str!("include/float.h")),
+    ("inttypes.h", include_str!("include/inttypes.h")),
     ("iso646.h", include_str!("include/iso646.h")),
     ("limits.h", include_str!("include/limits.h")),
     ("stdalign.h", include_str!("include/stdalign.h")),
@@ -87,7 +125,7 @@ mod tests {
                       size_t; INT_MAX CHAR_MIN bool";
         assert_eq!(
             expand(NativeTarget::new(Arch::Aarch64, Os::Linux), source),
-            "typedef long unsigned int size_t ; typedef long int ptrdiff_t ; typedef unsigned int wchar_t ; \
+            "typedef long int ptrdiff_t ; typedef long unsigned int size_t ; typedef unsigned int wchar_t ; \
              typedef struct { long long __clang_max_align_nonce1 __attribute__ ( ( __aligned__ ( \
              __alignof__ ( long long ) ) ) ) ; long double __clang_max_align_nonce2 __attribute__ \
              ( ( __aligned__ ( __alignof__ ( long double ) ) ) ) ; } max_align_t ; size_t ; \

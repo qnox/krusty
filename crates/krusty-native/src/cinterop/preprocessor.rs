@@ -1031,6 +1031,7 @@ impl Preprocessor {
             }
             // Attributes, builtins and language features: cinterop reads declarations, never
             // code that would use them, so every header's fallback spelling is the one to take.
+            // No module is being built either, so `__building_module(M)` is 0.
             "__has_attribute"
             | "__has_c_attribute"
             | "__has_cpp_attribute"
@@ -1039,6 +1040,7 @@ impl Preprocessor {
             | "__has_feature"
             | "__has_extension"
             | "__has_warning"
+            | "__building_module"
             | "__is_identifier" => {
                 let operand = self.builtin_operand(token)?;
                 let answer = &*token.text == "__is_identifier"
@@ -1175,6 +1177,7 @@ fn builtin_macro(name: &str) -> bool {
             | "__has_feature"
             | "__has_extension"
             | "__has_warning"
+            | "__building_module"
             | "__is_identifier"
     )
 }
@@ -1649,6 +1652,17 @@ mod tests {
         let mut preprocessor = Preprocessor::new(Vec::new());
         let tokens = preprocessor.run("t.h", source).expect("preprocesses");
         spelling(&tokens)
+    }
+
+    #[test]
+    fn no_module_is_being_built() {
+        assert_eq!(
+            preprocess(
+                "#if __has_feature(modules) && !__building_module(_Builtin_stddef)\nmodular\n#else\ntextual\n#endif\n\
+                 #ifdef __building_module\ndefined\n#endif"
+            ),
+            "textual defined"
+        );
     }
 
     #[test]

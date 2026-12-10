@@ -339,7 +339,10 @@ unchanged.
   `src/native_sysroots.tsv`, downloaded into krusty's dependency cache on first use
   (`KRUSTY_NATIVE_SYSROOT_MIRROR` names another base URL for the same file). krusty reads no
   Kotlin/Native distribution or `~/.konan` to find it. The manifest's `includedHeaders` name
-  sysroot headers relative to it (`usr/include/…`), as Kotlin/Native's do.
+  sysroot headers relative to it (`usr/include/…`), as Kotlin/Native's do, and the compiler's own
+  headers (`stddef.h`, `stdarg.h`, `limits.h`, `stdint.h`, `inttypes.h`, `stdatomic.h`) by SHA-256.
+  Those are LLVM 21's clang resource headers, carried byte for byte (Apache-2.0 with LLVM
+  exception, notices kept in each file) so the hashes equal Kotlin/Native's.
 - **Link facts travel with the library.** The `-l`/`-L` options of `linkerOpts` (and of
   `-linker-option`) are resolved when the library is made: each `lib<name>.so` is found in the
   `-L` directories, then the target's multiarch and common library directories, and read into an
