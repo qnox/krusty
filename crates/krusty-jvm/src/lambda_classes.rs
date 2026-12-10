@@ -791,6 +791,7 @@ pub(super) fn realize(
     lambdas.dedup();
     let inline_default_classes = inline_default_class_contexts(ir, &lambdas);
     let inline_scopes = inline_scope::InlineScopes::new(ir);
+    let in_crossinline_literals = crate::inline_parameters::lambdas_in_crossinline_literals(ir);
     let compiled_callees = ir
         .compiled_inline_calls()
         .map(|(_, function)| function)
@@ -928,10 +929,16 @@ pub(super) fn realize(
             continue;
         };
         let high_arity = krusty::jvm::names::uses_function_n(signature.params.len());
+        // A lambda written in a `crossinline` literal's body is a class: the literal is moved into
+        // an object the callee regenerates, which reaches the class and not a caller's method.
+        let in_crossinline_literal = in_crossinline_literals.contains(&fid)
+            && ir.functions[fid as usize].body.is_some()
+            && values.iter().all(|&node| !inline_call_argument(ir, node));
         if signature.suspend
             || (delegate_source.is_none()
                 && inline_default.is_none()
                 && !inline_scoped
+                && !in_crossinline_literal
                 && !class_lambdas
                 && !high_arity
                 && (!adapt_factory
@@ -1057,7 +1064,11 @@ pub(super) fn realize(
             fid,
             every_emitted_root,
             inline_scope.map(|scope| scope.node),
-            runtime_reified || inline_default.is_some() || inline_scoped || source_class_lambda,
+            runtime_reified
+                || inline_default.is_some()
+                || inline_scoped
+                || source_class_lambda
+                || in_crossinline_literal,
             class_name,
         ) {
             Ok((site, body, captures)) => {
