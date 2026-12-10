@@ -14,7 +14,7 @@ class Http {
 
 suspend inline fun Http.get(url: String): Reply = request(url)
 
-suspend inline fun Reply.body(): String = unwrap() as String
+suspend inline fun Reply.body(): Any? = unwrap()
 
 // MODULE: main(lib)
 // FILE: main.kt
@@ -24,18 +24,18 @@ import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.coroutines.startCoroutine
 
 class Client(private val http: Http, private val base: String) {
-    suspend fun chained(): String {
+    suspend fun chained(): Any? {
         val url = "$base/app"
         return http.get(url).body()
     }
 
-    suspend fun named(): String {
+    suspend fun named(): Any? {
         val url = "$base/app"
         val response = http.get(url)
         return response.body()
     }
 
-    suspend fun input(response: Reply): String = response.body()
+    suspend fun input(response: Reply): Any? = response.body()
 }
 
 fun <T> await(block: suspend () -> T): T {
