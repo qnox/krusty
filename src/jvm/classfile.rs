@@ -1309,8 +1309,9 @@ impl ClassWriter {
         // functions it was asked for, the operand stack is saved around the other methods' inline
         // calls, then kotlinc's bytecode rewrites run over the rest.
         let written = self.written_method_lines();
-        let coroutines = self.transform_coroutines();
-        let failures = self.fix_inline_call_stacks();
+        let mut failures = Vec::new();
+        let coroutines = self.transform_coroutines(&mut failures);
+        failures.extend(self.fix_inline_call_stacks());
         let bytes = if failures.is_empty() {
             self.write(&written)
         } else {
@@ -2725,7 +2726,7 @@ mod tests {
 
     #[test]
     fn inner_class_name_seeding_sorts_late_resolver_rows_with_source_rows() {
-        let resolver: InnerClassResolver = Rc::new(|internal| {
+        let resolver: InnerClassResolver = std::sync::Arc::new(|internal| {
             (internal == "aa/Outer$Alpha").then(|| InnerClassDetails {
                 outer: Some("aa/Outer".to_owned()),
                 name: Some("Alpha".to_owned()),

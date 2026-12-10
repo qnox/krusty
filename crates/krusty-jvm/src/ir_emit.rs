@@ -211,7 +211,7 @@ use class_metadata::build_class_metadata;
 #[cfg(test)]
 use class_metadata::build_class_metadata_with_facts;
 mod constructor_delegation_arguments;
-pub(super) mod jvm_overloads;
+pub(crate) mod jvm_overloads;
 pub(super) mod jvm_static_members;
 mod method_copies;
 mod method_placement;
@@ -3219,6 +3219,7 @@ fn emit_enum_class(
         &gent,
         Some(&format!("()Lkotlin/enums/EnumEntries<L{fq};>;")),
     );
+    emit_members(&mut cw, &schedule.frontend_generated);
     // `@JvmOverloads` follows the synthesized members: kotlinc's enum lowering runs before it.
     jvm_overloads::emit_class_overloads(ir, c, 0x0002, &overload_sites, facade, &mut cw, env);
     emit_members(&mut cw, &schedule.local_functions);
@@ -3250,8 +3251,7 @@ fn emit_enum_class(
         &vbuild,
     );
 
-    emit_members(&mut cw, &schedule.lambdas);
-    emit_members(&mut cw, &schedule.plugin_generated);
+    emit_members(&mut cw, &schedule.trailing_members());
     // The erased bridge for an explicitly overridden generic interface method is emitted after
     // the array builder, before the enum's static initializer.
     jvm_static_members::emit_companion_bridges(ir, c, &mut cw, env);

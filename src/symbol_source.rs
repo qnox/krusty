@@ -119,7 +119,7 @@ pub enum CompanionMemberDeclaration<'a> {
 /// and a checked unit only looks it up. The member's owner and name are determined by its identity.
 #[derive(Default)]
 pub struct BuiltinImplementationMemo {
-    facts: std::cell::RefCell<
+    facts: crate::worker_cells::SharedCell<
         crate::fx_hash::HashMap<
             crate::fir::ExternalCallableId,
             Box<[crate::fir::BuiltinImplementation]>,
@@ -166,13 +166,16 @@ struct FamilyKey {
 ///
 /// A family is a function of the source's declarations alone, so a caller that owns a source which
 /// cannot change for the memo's lifetime can read it once and share the answer. Callers hold the
-/// family behind an [`std::rc::Rc`] and clone only the declarations they keep. The memo never outlives the
+/// family behind an [`std::sync::Arc`] and clone only the declarations they keep. The memo never outlives the
 /// frozen source that owns it, and no borrow is held while a family is computed, because computing
 /// one reads the families of the classifiers it overrides.
 #[derive(Default)]
 pub struct HierarchyMemberMemo {
-    families: std::cell::RefCell<
-        crate::fx_hash::HashMap<FamilyKey, crate::fx_hash::HashMap<String, std::rc::Rc<Callables>>>,
+    families: crate::worker_cells::SharedCell<
+        crate::fx_hash::HashMap<
+            FamilyKey,
+            crate::fx_hash::HashMap<String, std::sync::Arc<Callables>>,
+        >,
     >,
 }
 
@@ -184,7 +187,7 @@ impl HierarchyMemberMemo {
         precise_flexible_lower: bool,
         name: &str,
         compute: impl FnOnce() -> Callables,
-    ) -> std::rc::Rc<Callables> {
+    ) -> std::sync::Arc<Callables> {
         let key = FamilyKey {
             receiver,
             view,
@@ -198,7 +201,7 @@ impl HierarchyMemberMemo {
         {
             return family.clone();
         }
-        let family = std::rc::Rc::new(compute());
+        let family = std::sync::Arc::new(compute());
         self.families
             .borrow_mut()
             .entry(key)
@@ -208,12 +211,87 @@ impl HierarchyMemberMemo {
     }
 }
 
+/// The state one compilation's consumers share through its symbol source, which the resolver owns
+/// and the source only keeps alive: the slot holds a value of one type the first caller chose.
+#[derive(Default)]
+pub struct SharedCompilationState(std::sync::Mutex<Option<Box<dyn std::any::Any + Send>>>);
+
+impl SharedCompilationState {
+    /// Run `with` on the state, `T::default()` before the first use. A failed use discards the state,
+    /// so the next use starts again from a default, and a use that re-enters starts from a default
+    /// of its own.
+    pub(crate) fn read<T: Default + Send + 'static, E, R>(
+        &self,
+        with: impl FnOnce(&mut T) -> Result<R, E>,
+    ) -> Result<R, E> {
+        let mut state = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+            .and_then(|state| state.downcast::<T>().ok())
+            .unwrap_or_default();
+        let result = with(&mut state);
+        if result.is_ok() {
+            *self
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(state);
+        }
+        result
+    }
+}
+
+/// Subtype answers between ground types over one stable source unit.
+///
+/// Whether one type is a subtype of another is a function of the source's declarations when
+/// neither type mentions a type parameter, an inference variable or a capture: those read bounds
+/// the asking resolver holds, so their answers are never kept. Override matching compares every
+/// pair of a member family's inputs this way, and the same pairs return for each normalization.
+#[derive(Default)]
+pub struct GroundSubtypeMemo {
+    answers: std::cell::RefCell<crate::fx_hash::HashMap<(Ty, Ty, bool), bool>>,
+}
+
+impl GroundSubtypeMemo {
+    /// Whether `sub` is a subtype of `sup` under the source's flexible-lower setting, from
+    /// `compute` on the first request. No borrow is held while it runs.
+    pub(crate) fn get_or_compute(
+        &self,
+        sub: Ty,
+        sup: Ty,
+        precise_flexible_lower: bool,
+        compute: impl FnOnce() -> bool,
+    ) -> bool {
+        let key = (sub, sup, precise_flexible_lower);
+        if let Some(answer) = self.answers.borrow().get(&key) {
+            return *answer;
+        }
+        let answer = compute();
+        self.answers.borrow_mut().insert(key, answer);
+        answer
+    }
+
+    /// Whether both sides are ground, so the answer depends on the source alone.
+    pub(crate) fn admits(sub: Ty, sup: Ty) -> bool {
+        let ground = |ty: Ty| !ty.mentions_ty_param() && !ty.mentions_capture();
+        ground(sub) && ground(sup)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn recorded(&self, sub: Ty, sup: Ty) -> Option<bool> {
+        self.answers.borrow().get(&(sub, sup, false)).copied()
+    }
+}
+
 /// The memos a provider keeps for its lifetime. They are functions of its declarations and
 /// settings alone, so every setting change resets them together through one path.
 #[derive(Default)]
 pub struct ProviderMemos {
     pub(crate) builtin_implementations: BuiltinImplementationMemo,
     pub(crate) hierarchy_members: HierarchyMemberMemo,
+    /// The checked KLIB body graph this compilation's consumers extend.
+    pub(crate) body_graph: SharedCompilationState,
 }
 
 /// A provider of declarations — a module's AST or a compiled library. The arg-independent metadata
@@ -222,6 +300,12 @@ pub trait SymbolSource {
     /// The provider's memo of builtin implementation facts, for a provider whose declarations are
     /// fixed for its lifetime. A source that combines others, or whose declarations change, has none.
     fn builtin_implementation_memo(&self) -> Option<&BuiltinImplementationMemo> {
+        None
+    }
+
+    /// The checked KLIB body graph of this compilation, extended by each consumer that needs the
+    /// facts of the bodies its roots reach. A source with none checks a graph for each request.
+    fn checked_klib_body_graph(&self) -> Option<&SharedCompilationState> {
         None
     }
 
@@ -275,8 +359,8 @@ pub trait SymbolSource {
         &self,
         namespace: SymbolNamespace,
         name: &str,
-    ) -> std::rc::Rc<crate::libraries::ClassifierFacet> {
-        std::rc::Rc::new(self.symbols(namespace, name).classifier_facet())
+    ) -> std::sync::Arc<crate::libraries::ClassifierFacet> {
+        std::sync::Arc::new(self.symbols(namespace, name).classifier_facet())
     }
 
     /// The declaration at an already-resolved hierarchy identity. A platform superclass
@@ -340,8 +424,8 @@ pub trait SymbolSource {
     /// an already-interned classifier, but must not intern it merely because it was probed. Parallel
     /// classifier/member/visibility queries whose answers can disagree with this record must not be
     /// exposed.
-    fn symbols(&self, _namespace: SymbolNamespace, _name: &str) -> std::rc::Rc<ResolvedSymbols> {
-        std::rc::Rc::new(ResolvedSymbols::default())
+    fn symbols(&self, _namespace: SymbolNamespace, _name: &str) -> std::sync::Arc<ResolvedSymbols> {
+        std::sync::Arc::new(ResolvedSymbols::default())
     }
 
     /// What this provider realizes an already-selected dependency callable as.
@@ -445,6 +529,12 @@ pub trait SymbolSource {
     /// change while the memo lives (a stable source unit). A source that can change has none, and
     /// every family is computed afresh.
     fn hierarchy_member_memo(&self) -> Option<&HierarchyMemberMemo> {
+        None
+    }
+
+    /// The memo of this source's ground subtype answers, for a source whose declarations cannot
+    /// change while the memo lives (a stable source unit). A source that can change has none.
+    fn ground_subtype_memo(&self) -> Option<&GroundSubtypeMemo> {
         None
     }
 
@@ -635,7 +725,7 @@ impl SymbolSource for CompositeSource<'_> {
         &self,
         namespace: SymbolNamespace,
         name: &str,
-    ) -> std::rc::Rc<crate::libraries::ClassifierFacet> {
+    ) -> std::sync::Arc<crate::libraries::ClassifierFacet> {
         // First source wins (user shadows library), as in `symbols`.
         self.children
             .iter()
@@ -644,12 +734,12 @@ impl SymbolSource for CompositeSource<'_> {
             .unwrap_or_default()
     }
 
-    fn symbols(&self, namespace: SymbolNamespace, name: &str) -> std::rc::Rc<ResolvedSymbols> {
+    fn symbols(&self, namespace: SymbolNamespace, name: &str) -> std::sync::Arc<ResolvedSymbols> {
         use crate::libraries::Callables;
         // Classifier: first source wins (user shadows library). Callables: concatenate in precedence
         // order (each overload keeps its origin) — functions XOR a property, so take whichever appears.
         // A single contributing source (the common case) passes its record through unmerged.
-        let mut records: Vec<std::rc::Rc<ResolvedSymbols>> = Vec::new();
+        let mut records: Vec<std::sync::Arc<ResolvedSymbols>> = Vec::new();
         for c in &self.children {
             let r = c.symbols(namespace, name);
             if !r.is_empty() {
@@ -657,7 +747,7 @@ impl SymbolSource for CompositeSource<'_> {
             }
         }
         match records.len() {
-            0 => std::rc::Rc::new(ResolvedSymbols::default()),
+            0 => std::sync::Arc::new(ResolvedSymbols::default()),
             1 => records.pop().expect("one record"),
             _ => {
                 let mut classifier = None;
@@ -699,7 +789,7 @@ impl SymbolSource for CompositeSource<'_> {
                     (true, false) => Callables::Properties(PropertySet { overloads: props }),
                     (true, true) => Callables::None,
                 };
-                std::rc::Rc::new(ResolvedSymbols {
+                std::sync::Arc::new(ResolvedSymbols {
                     classifier_name,
                     classifier_declaration,
                     classifier,
@@ -749,14 +839,14 @@ pub(crate) struct SymbolQueryCache {
     records: std::cell::RefCell<
         crate::fx_hash::HashMap<
             SymbolNamespace,
-            crate::fx_hash::HashMap<String, std::rc::Rc<ResolvedSymbols>>,
+            crate::fx_hash::HashMap<String, std::sync::Arc<ResolvedSymbols>>,
         >,
     >,
     /// The classifier half alone, for queries that never read callables.
     facets: std::cell::RefCell<
         crate::fx_hash::HashMap<
             SymbolNamespace,
-            crate::fx_hash::HashMap<String, std::rc::Rc<crate::libraries::ClassifierFacet>>,
+            crate::fx_hash::HashMap<String, std::sync::Arc<crate::libraries::ClassifierFacet>>,
         >,
     >,
     /// The classifier declared at an identity: no namespace decomposition or string key on a hit.
@@ -765,6 +855,15 @@ pub(crate) struct SymbolQueryCache {
     /// Normalized member families of the same immutable federation, read once per receiver, view
     /// and name; see [`HierarchyMemberMemo`].
     hierarchy_members: HierarchyMemberMemo,
+    /// Subtype answers between ground types of the same immutable federation.
+    ground_subtypes: GroundSubtypeMemo,
+}
+
+impl SymbolQueryCache {
+    #[cfg(test)]
+    pub(crate) fn ground_subtypes(&self) -> &GroundSubtypeMemo {
+        &self.ground_subtypes
+    }
 }
 
 /// Immutable composite view backed by a caller-owned [`SymbolQueryCache`].
@@ -791,16 +890,19 @@ impl<'a> CachedCompositeSource<'a> {
         self.precise_flexible_lower = enabled;
         self
     }
-
-    /// The member families of this view's stable source unit, shared with every view of the cache.
-    pub(crate) fn hierarchy_member_memo(&self) -> &HierarchyMemberMemo {
-        &self.cache.hierarchy_members
-    }
 }
 
 impl SymbolSource for CachedCompositeSource<'_> {
     fn precise_flexible_lower_constraint(&self) -> bool {
         self.precise_flexible_lower
+    }
+
+    fn hierarchy_member_memo(&self) -> Option<&HierarchyMemberMemo> {
+        Some(&self.cache.hierarchy_members)
+    }
+
+    fn ground_subtype_memo(&self) -> Option<&GroundSubtypeMemo> {
+        Some(&self.cache.ground_subtypes)
     }
 
     fn classifier_declaration_name(
@@ -885,7 +987,7 @@ impl SymbolSource for CachedCompositeSource<'_> {
         &self,
         namespace: SymbolNamespace,
         name: &str,
-    ) -> std::rc::Rc<crate::libraries::ClassifierFacet> {
+    ) -> std::sync::Arc<crate::libraries::ClassifierFacet> {
         if let Some(facet) = self
             .cache
             .facets
@@ -903,7 +1005,7 @@ impl SymbolSource for CachedCompositeSource<'_> {
             .get(&namespace)
             .and_then(|records| records.get(name))
         {
-            return std::rc::Rc::new(symbols.classifier_facet());
+            return std::sync::Arc::new(symbols.classifier_facet());
         }
         let facet = self.source.classifier_symbols(namespace, name);
         self.cache
@@ -915,7 +1017,7 @@ impl SymbolSource for CachedCompositeSource<'_> {
         facet
     }
 
-    fn symbols(&self, namespace: SymbolNamespace, name: &str) -> std::rc::Rc<ResolvedSymbols> {
+    fn symbols(&self, namespace: SymbolNamespace, name: &str) -> std::sync::Arc<ResolvedSymbols> {
         if let Some(symbols) = self
             .cache
             .records
@@ -982,9 +1084,9 @@ mod tests {
             &self,
             _namespace: SymbolNamespace,
             _name: &str,
-        ) -> std::rc::Rc<ResolvedSymbols> {
+        ) -> std::sync::Arc<ResolvedSymbols> {
             self.queries.set(self.queries.get() + 1);
-            std::rc::Rc::new(ResolvedSymbols::default())
+            std::sync::Arc::new(ResolvedSymbols::default())
         }
     }
 
@@ -1000,7 +1102,7 @@ mod tests {
         let first = composite.symbols(namespace, "missing");
         let second = composite.symbols(namespace, "missing");
 
-        assert!(std::rc::Rc::ptr_eq(&first, &second));
+        assert!(std::sync::Arc::ptr_eq(&first, &second));
         assert_eq!(source.queries.get(), 1);
     }
 
@@ -1181,7 +1283,11 @@ mod tests {
     }
 
     impl SymbolSource for FakeSource {
-        fn symbols(&self, namespace: SymbolNamespace, name: &str) -> std::rc::Rc<ResolvedSymbols> {
+        fn symbols(
+            &self,
+            namespace: SymbolNamespace,
+            name: &str,
+        ) -> std::sync::Arc<ResolvedSymbols> {
             // The record at `(namespace, name)`: this fake's type (when `typed` matches) and its one top-level
             // overload (when `fn_name` matches).
             let classifier_name = namespace.existing_classifier(name);
@@ -1199,7 +1305,7 @@ mod tests {
             } else {
                 crate::libraries::Callables::None
             };
-            std::rc::Rc::new(ResolvedSymbols {
+            std::sync::Arc::new(ResolvedSymbols {
                 companion_extensions: crate::libraries::Callables::None,
                 classifier_declaration: classifier
                     .as_ref()
@@ -1418,12 +1524,16 @@ mod tests {
     }
 
     impl SymbolSource for ProbedClassifierSource {
-        fn symbols(&self, namespace: SymbolNamespace, name: &str) -> std::rc::Rc<ResolvedSymbols> {
+        fn symbols(
+            &self,
+            namespace: SymbolNamespace,
+            name: &str,
+        ) -> std::sync::Arc<ResolvedSymbols> {
             self.queries.set(self.queries.get() + 1);
             if SymbolNamespace::classifier_key(self.widget) != (namespace, name) {
-                return std::rc::Rc::new(ResolvedSymbols::default());
+                return std::sync::Arc::new(ResolvedSymbols::default());
             }
-            std::rc::Rc::new(ResolvedSymbols {
+            std::sync::Arc::new(ResolvedSymbols {
                 classifier_name: Some(self.widget),
                 classifier_declaration: Some(ClassifierDeclaration::Ordinary(self.widget)),
                 classifier: Some(std::sync::Arc::new(LibraryType::declaration_header())),
@@ -1544,12 +1654,17 @@ mod tests {
     }
 
     struct DeclaredClassifierSource {
-        records: crate::fx_hash::HashMap<(SymbolNamespace, String), std::rc::Rc<ResolvedSymbols>>,
+        records:
+            crate::fx_hash::HashMap<(SymbolNamespace, String), std::sync::Arc<ResolvedSymbols>>,
         queries: RefCell<Vec<(SymbolNamespace, String)>>,
     }
 
     impl SymbolSource for DeclaredClassifierSource {
-        fn symbols(&self, namespace: SymbolNamespace, name: &str) -> std::rc::Rc<ResolvedSymbols> {
+        fn symbols(
+            &self,
+            namespace: SymbolNamespace,
+            name: &str,
+        ) -> std::sync::Arc<ResolvedSymbols> {
             let key = (namespace, name.to_owned());
             self.queries.borrow_mut().push(key.clone());
             self.records.get(&key).cloned().unwrap_or_default()
@@ -1563,7 +1678,7 @@ mod tests {
         let other = owner.nested_child("N");
         let namespace = SymbolNamespace::Classifier(owner);
         let record = |identity| {
-            std::rc::Rc::new(ResolvedSymbols {
+            std::sync::Arc::new(ResolvedSymbols {
                 classifier_name: Some(identity),
                 classifier_declaration: Some(ClassifierDeclaration::Ordinary(identity)),
                 classifier: Some(std::sync::Arc::new(LibraryType::declaration_header())),
@@ -1582,7 +1697,7 @@ mod tests {
         };
         let selected = source.symbols(namespace, "M$N");
         let projected = source.classifier(nested).expect("the selected declaration");
-        assert!(std::rc::Rc::ptr_eq(&selected, &expected));
+        assert!(std::sync::Arc::ptr_eq(&selected, &expected));
         assert!(std::sync::Arc::ptr_eq(
             selected.classifier.as_ref().expect("a declared classifier"),
             &projected
@@ -1599,7 +1714,7 @@ mod tests {
             expected.classifier.as_ref().expect("a declared classifier"),
             &projected
         ));
-        assert!(std::rc::Rc::ptr_eq(
+        assert!(std::sync::Arc::ptr_eq(
             &selected,
             &cached.symbols(namespace, "M$N")
         ));
@@ -1645,14 +1760,18 @@ mod tests {
     }
 
     impl SymbolSource for ProvenanceSource {
-        fn symbols(&self, namespace: SymbolNamespace, name: &str) -> std::rc::Rc<ResolvedSymbols> {
+        fn symbols(
+            &self,
+            namespace: SymbolNamespace,
+            name: &str,
+        ) -> std::sync::Arc<ResolvedSymbols> {
             let Some(identity) = namespace
                 .existing_classifier(name)
                 .filter(|identity| *identity == self.identity)
             else {
-                return std::rc::Rc::new(ResolvedSymbols::default());
+                return std::sync::Arc::new(ResolvedSymbols::default());
             };
-            std::rc::Rc::new(ResolvedSymbols {
+            std::sync::Arc::new(ResolvedSymbols {
                 classifier_name: Some(identity),
                 classifier_declaration: Some(ClassifierDeclaration::Ordinary(identity)),
                 classifier: Some(std::sync::Arc::new(LibraryType::declaration_header())),
@@ -1718,11 +1837,15 @@ mod tests {
     }
 
     impl SymbolSource for IdentityOnlySource {
-        fn symbols(&self, namespace: SymbolNamespace, name: &str) -> std::rc::Rc<ResolvedSymbols> {
+        fn symbols(
+            &self,
+            namespace: SymbolNamespace,
+            name: &str,
+        ) -> std::sync::Arc<ResolvedSymbols> {
             if namespace.existing_classifier(name) != Some(self.declaration) {
-                return std::rc::Rc::new(ResolvedSymbols::default());
+                return std::sync::Arc::new(ResolvedSymbols::default());
             }
-            std::rc::Rc::new(ResolvedSymbols {
+            std::sync::Arc::new(ResolvedSymbols {
                 classifier_name: Some(self.target),
                 classifier_declaration: Some(crate::libraries::ClassifierDeclaration::Ordinary(
                     self.declaration,

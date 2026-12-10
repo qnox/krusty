@@ -576,9 +576,6 @@ impl BodyLowering<'_> {
             (BuiltinOperator::Identical, _) => {
                 Ok(self.ir.add_expr(IrExpr::primitive_bin_op(op, lhs, rhs)))
             }
-            (BuiltinOperator::Equals, EqualityMode::Ieee754) => Err(mismatch(
-                "`EQEQ` compares two operands of one floating-point type",
-            )),
             (
                 BuiltinOperator::Ieee754Equals { .. },
                 EqualityMode::Primitive | EqualityMode::Structural,
@@ -589,6 +586,18 @@ impl BodyLowering<'_> {
                 Err(mismatch(
                     "`ieee754equals` compares operands of another type than its own",
                 ))
+            }
+            // A serialized `EQEQ` over two floating-point operands is kotlinc's total-order
+            // equality (`Double.equals`), which a source `==` on such operands never serializes
+            // as: that is `ieee754equals`. It is the generated value-class `equals`, so it keeps
+            // structural semantics instead of the IEEE mode the operand types would suggest.
+            (BuiltinOperator::Equals, EqualityMode::Ieee754) => {
+                Ok(self.ir.add_expr(IrExpr::Equality {
+                    op,
+                    mode: EqualityMode::Structural,
+                    lhs,
+                    rhs,
+                }))
             }
             (BuiltinOperator::Equals | BuiltinOperator::Ieee754Equals { .. }, mode) => {
                 Ok(self.ir.add_expr(IrExpr::Equality { op, mode, lhs, rhs }))
@@ -1691,7 +1700,7 @@ impl BodyLowering<'_> {
     /// The arguments a call through `applied` binds its class's formals to: a star reads as the
     /// star of its declared bound, specialized by the whole application, through the one operation
     /// source calls use.
-    fn star_captures(&self, applied: Ty, formals: &[String]) -> Vec<Ty> {
+    pub(super) fn star_captures(&self, applied: Ty, formals: &[String]) -> Vec<Ty> {
         let Some(owner) = applied.kotlin_class_internal() else {
             return applied.type_args().to_vec();
         };

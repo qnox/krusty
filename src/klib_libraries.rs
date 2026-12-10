@@ -25,7 +25,9 @@ mod platform;
 mod runtime_exception_layouts;
 mod serialized_references;
 mod shared_libraries;
+mod shared_signed;
 mod shared_trees;
+mod struct_members;
 mod target_intrinsics;
 #[cfg(test)]
 mod tests;
@@ -348,6 +350,10 @@ impl SymbolSource for KlibLibraries {
         Some(&self.memos.hierarchy_members)
     }
 
+    fn checked_klib_body_graph(&self) -> Option<&crate::symbol_source::SharedCompilationState> {
+        Some(&self.memos.body_graph)
+    }
+
     fn classifier_declaration_name(
         &self,
         declaration: crate::libraries::ClassifierDeclarationKey,
@@ -381,7 +387,7 @@ impl SymbolSource for KlibLibraries {
         &self,
         namespace: SymbolNamespace,
         name: &str,
-    ) -> std::rc::Rc<crate::libraries::ResolvedSymbols> {
+    ) -> std::sync::Arc<crate::libraries::ResolvedSymbols> {
         self.lookups.symbols(namespace, name, || {
             lookup::declared_symbols(&self.inventory, &self.identities, namespace, name)
         })

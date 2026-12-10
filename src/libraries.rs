@@ -70,7 +70,7 @@ pub use call_arg_mapping_failure::{CallArgMappingError, CallArgMappingFailure};
 pub(crate) use call_realization::KlibBodyCallableShape;
 pub use call_realization::KlibBodyCompanionReceiver;
 pub use call_realization::{
-    CFunctionAbi, DefaultCallRealization, DirectCFunction, ExternalCallableKind,
+    CFunctionAbi, CStructMember, DefaultCallRealization, DirectCFunction, ExternalCallableKind,
     ExternalCallableRealization, ExternalPropertyRealization, KlibBodyCallable,
     KlibDeclarationSignature, KlibDependencyCallable, NonvirtualCallRealization,
     OverriddenCallKind, OverriddenCallRealization,
@@ -479,7 +479,8 @@ pub struct PluginExpressionDeclaration {
     pub operation: &'static str,
 }
 
-pub trait SemanticPlatform: crate::symbol_source::SymbolSource {
+/// The worker threads of one compilation query one platform, so a platform is shareable.
+pub trait SemanticPlatform: crate::symbol_source::SymbolSource + Send + Sync {
     fn klib_dependency_body_facts(&self) -> Option<DependencyBodyFacts<'_>> {
         None
     }

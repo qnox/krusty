@@ -185,6 +185,29 @@ fn version_wrappers_match_kotlinc() {
 }
 
 #[test]
+fn suspend_version_wrappers_preserve_the_tail_call_frame() {
+    let source = r#"@file:OptIn(ExperimentalVersionOverloading::class)
+package traces
+
+suspend fun versioned(value: Int, @IntroducedAt("1") suffix: String = "K"): String = "$value$suffix"
+
+class Holder {
+    suspend fun member(value: Long, @IntroducedAt("1") suffix: String = "K"): String = "$value$suffix"
+
+    @JvmOverloads
+    suspend fun ordinary(value: Int, suffix: String = "K"): String = "$value$suffix"
+}
+
+suspend fun String.extension(@IntroducedAt("1") suffix: Long = 2L): String = this + suffix
+"#;
+    common::assert_classes_identical_to_kotlinc(
+        "SuspendOverloadTraces",
+        source,
+        &["traces/SuspendOverloadTracesKt", "traces/Holder"],
+    );
+}
+
+#[test]
 fn versioned_primary_constructors_match_kotlinc() {
     let source = r#"@file:OptIn(ExperimentalVersionOverloading::class)
 package p
@@ -209,6 +232,98 @@ class AllVersioned(@IntroducedAt("1") val value: String = "OK")
             "p/AllVersioned",
         ],
     );
+}
+
+#[test]
+fn a_short_inline_version_wrapper_copies_the_checked_body() {
+    let source = r#"@file:OptIn(ExperimentalVersionOverloading::class)
+
+private fun identity(x: Int): Int = x
+internal inline fun versioned(@IntroducedAt("1") x: Int = 0): Int = identity(x)
+
+fun box(): String {
+    if (versioned() != 0) return "fail"
+    return "OK"
+}
+
+fun splitComparison(amount: Int): Int {
+    if (amount !=
+        versioned()) return 1
+    return 0
+}
+"#;
+    assert_classes_identical_on_2_5("InlineVersionWrapper", source, &["InlineVersionWrapperKt"]);
+}
+
+#[test]
+fn inline_version_wrappers_outside_the_short_shape_match_kotlinc() {
+    let source = r#"@file:OptIn(ExperimentalVersionOverloading::class)
+@file:Suppress("NOTHING_TO_INLINE")
+
+fun seed(): Int = 3
+inline fun computedDefault(@IntroducedAt("1") x: Int = seed()): Int = x + 1
+inline fun textual(@IntroducedAt("1") s: String = "a"): String = s + "b"
+inline fun <T> generic(@IntroducedAt("1") value: T? = null): String = value.toString()
+inline fun keptParameter(first: Int, @IntroducedAt("1") second: Int = 2): Int = first + second
+inline fun earlyReturn(@IntroducedAt("1") x: Int = 1): Int {
+    if (x > 5) return 5
+    return x
+}
+inline fun String.extension(@IntroducedAt("1") suffix: String = "!"): String = this + suffix
+inline fun noResult(@IntroducedAt("1") x: Int = 1) {
+    seed() + x
+}
+inline fun declaresLocal(@IntroducedAt("1") x: Int = 2): Int {
+    val doubled = x * 2
+    return doubled + seed()
+}
+
+class Holder {
+    inline fun member(@IntroducedAt("1") x: Int = 5): Int = x
+    inline fun String.memberExtension(@IntroducedAt("1") suffix: String = "?"): String = this + suffix
+}
+
+object Singleton {
+    @JvmStatic
+    inline fun render(@IntroducedAt("1") x: Int = 4): Int = x
+}
+"#;
+    assert_classes_identical_on_2_5(
+        "InlineWrapperShapes",
+        source,
+        &["InlineWrapperShapesKt", "Holder", "Singleton"],
+    );
+}
+
+#[test]
+fn a_call_omitting_a_member_default_names_its_receivers_after_the_default_stub() {
+    let source = r#"class Holder {
+    inline fun member(x: Int = 5): Int = x
+    inline fun String.memberExtension(suffix: String = "?"): String = this + suffix
+
+    fun useMemberExtension(): String = "a".memberExtension()
+}
+
+fun useMember(holder: Holder): Int = holder.member()
+"#;
+    assert_classes_identical_on_2_5(
+        "MemberDefaultCalls",
+        source,
+        &["MemberDefaultCallsKt", "Holder"],
+    );
+}
+
+#[test]
+fn short_inline_wrapper_markers_use_their_own_jvm_names() {
+    let source = r#"@file:OptIn(ExperimentalVersionOverloading::class)
+@file:Suppress("NOTHING_TO_INLINE")
+
+@JvmName("renamed")
+inline fun originalName(@IntroducedAt("1") x: Int = 7): Int = x
+
+inline fun uintReturn(@IntroducedAt("1") x: UInt = 71u): UInt = x
+"#;
+    assert_classes_identical_on_2_5("MarkerNames", source, &["MarkerNamesKt"]);
 }
 
 #[test]
@@ -311,6 +426,26 @@ class ValueChild : ValueBase() {
             ("VersionedChildren.kt", children),
         ],
         &["p/PrimitiveChild", "p/InternalChild", "p/ValueChild"],
+    );
+}
+
+#[test]
+fn suspend_version_wrappers_keep_annotations_on_erased_bridges() {
+    let parents = r#"package p
+open class Base<T> {
+    open suspend fun render(value: T, suffix: String = "K"): String = error("wrong owner")
+}
+"#;
+    let children = r#"@file:OptIn(ExperimentalVersionOverloading::class)
+package p
+@JvmInline value class Count(val value: Int)
+class Child : Base<Count>() {
+    override suspend fun render(value: Count, @IntroducedAt("1") suffix: String): String = "${value.value}$suffix"
+}
+"#;
+    assert_source_set_classes_identical_on_2_5(
+        &[("GenericDefaults.kt", parents), ("Child.kt", children)],
+        &["p/Child"],
     );
 }
 

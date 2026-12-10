@@ -12,7 +12,7 @@ use super::{ExternalCallableRealization, ExternalPropertyRealization};
 use crate::fx_hash::HashMap;
 use crate::worker_cells::SharedCell;
 use std::cell::RefCell;
-use std::rc::Rc;
+use std::sync::Arc;
 
 #[derive(Default)]
 pub(super) struct LibraryRecords {
@@ -41,16 +41,17 @@ const SHARED_COMPOSITIONS_CAP: usize = 16;
 /// What a record can depend on besides the compilation view: the archives with their stamps and
 /// which of them are friends. A record embeds friend-dependent facts, such as the read stability
 /// `cp.grants_internal_access` selects, so a main and a test compile over the same jars differ.
-type Registry = Vec<(Vec<EntryKey>, Vec<bool>, Rc<LibraryRecords>)>;
+type Registry = Vec<(Vec<EntryKey>, Vec<bool>, Arc<LibraryRecords>)>;
 
 thread_local! {
     static SHARED: RefCell<Registry> = const { RefCell::new(Vec::new()) };
 }
 
 /// The records of an archive-only composition, built once per thread and reused by every
-/// `Classpath` over the same entries, stamps and friend entries. The records are `Rc`-based, so
-/// the registry is per thread, like the classpath it serves.
-pub(super) fn shared(key: &[EntryKey], friends: &[bool]) -> Rc<LibraryRecords> {
+/// `Classpath` over the same entries, stamps and friend entries. The worker threads of one
+/// compilation share their classpath's set; the registry only decides which classpaths built on
+/// this thread reuse one.
+pub(super) fn shared(key: &[EntryKey], friends: &[bool]) -> Arc<LibraryRecords> {
     SHARED.with(|registry| {
         let mut registry = registry.borrow_mut();
         if let Some(position) = registry
@@ -65,14 +66,14 @@ pub(super) fn shared(key: &[EntryKey], friends: &[bool]) -> Rc<LibraryRecords> {
         if registry.len() >= SHARED_COMPOSITIONS_CAP {
             registry.remove(0);
         }
-        let records = Rc::new(LibraryRecords::default());
+        let records = Arc::new(LibraryRecords::default());
         registry.push((key.to_vec(), friends.to_vec(), records.clone()));
         records
     })
 }
 
 impl super::Classpath {
-    pub(super) fn records(&self) -> Rc<LibraryRecords> {
+    pub(super) fn records(&self) -> Arc<LibraryRecords> {
         self.records.borrow().clone()
     }
 
@@ -81,8 +82,8 @@ impl super::Classpath {
     /// instance holds keep their warm entries; the overlay invalidates what it shadows.
     pub(in crate::jvm::classpath) fn detach_records(&self) {
         let mut records = self.records.borrow_mut();
-        if Rc::strong_count(&records) > 1 {
-            *records = Rc::default();
+        if Arc::strong_count(&records) > 1 {
+            *records = Arc::default();
         }
     }
 }
@@ -90,7 +91,7 @@ impl super::Classpath {
 #[cfg(test)]
 mod tests {
     use super::super::Classpath;
-    use std::rc::Rc;
+    use std::sync::Arc;
 
     const EMPTY_ZIP: &[u8] = b"PK\x05\x06\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0";
 
@@ -107,19 +108,19 @@ mod tests {
         std::fs::write(&jar, EMPTY_ZIP).unwrap();
         let first = Classpath::new(vec![jar.clone()]);
         let second = Classpath::new(vec![jar.clone()]);
-        assert!(Rc::ptr_eq(&first.records(), &second.records()));
+        assert!(Arc::ptr_eq(&first.records(), &second.records()));
         let with_directory = Classpath::new(vec![jar.clone(), dir.clone()]);
         let other_directory = Classpath::new(vec![jar.clone(), dir.clone()]);
-        assert!(!Rc::ptr_eq(
+        assert!(!Arc::ptr_eq(
             &with_directory.records(),
             &other_directory.records()
         ));
-        assert!(!Rc::ptr_eq(&first.records(), &with_directory.records()));
+        assert!(!Arc::ptr_eq(&first.records(), &with_directory.records()));
         first.set_stub_overlay(Vec::new());
-        assert!(!Rc::ptr_eq(&first.records(), &second.records()));
+        assert!(!Arc::ptr_eq(&first.records(), &second.records()));
         std::fs::write(&jar, [EMPTY_ZIP, b"\0"].concat()).unwrap();
         let edited = Classpath::new(vec![jar]);
-        assert!(!Rc::ptr_eq(&second.records(), &edited.records()));
+        assert!(!Arc::ptr_eq(&second.records(), &edited.records()));
         std::fs::remove_dir_all(dir).ok();
     }
 
@@ -131,12 +132,12 @@ mod tests {
         let main = Classpath::new(vec![jar.clone()]);
         let tests = Classpath::new_with_friend_paths(vec![jar.clone()], vec![jar.clone()]);
         let tests_again = Classpath::new_with_friend_paths(vec![jar.clone()], vec![jar.clone()]);
-        assert!(!Rc::ptr_eq(&main.records(), &tests.records()));
-        assert!(Rc::ptr_eq(&tests.records(), &tests_again.records()));
+        assert!(!Arc::ptr_eq(&main.records(), &tests.records()));
+        assert!(Arc::ptr_eq(&tests.records(), &tests_again.records()));
         let scoped =
             Classpath::new(vec![jar.clone()]).with_source_friend_paths([(0, vec![jar.clone()])]);
-        assert!(!Rc::ptr_eq(&main.records(), &scoped.records()));
-        assert!(!Rc::ptr_eq(&tests.records(), &scoped.records()));
+        assert!(!Arc::ptr_eq(&main.records(), &scoped.records()));
+        assert!(!Arc::ptr_eq(&tests.records(), &scoped.records()));
         std::fs::remove_dir_all(dir).ok();
     }
 }

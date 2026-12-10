@@ -394,6 +394,28 @@ pub(crate) fn is_function_classifier_member(member: &KlibPublicIdSignature) -> b
         .is_ok_and(|owner| function_classifiers::classifier(owner).is_some())
 }
 
+/// The declared supertypes of the builtin function classifier that owns `member`, as the class
+/// identities a member of that classifier is inherited through. Empty when `member` belongs to no
+/// builtin function classifier.
+pub(crate) fn function_classifier_supertypes(
+    member: &KlibPublicIdSignature,
+) -> Vec<KlibPublicIdSignature> {
+    let Some((_, class)) = member.declaration().segments().split_last() else {
+        return Vec::new();
+    };
+    let Some(function) = declaration_name(member.package().segments(), class)
+        .ok()
+        .and_then(function_classifiers::classifier)
+    else {
+        return Vec::new();
+    };
+    function_classifiers::synthetic(function)
+        .supertypes
+        .iter()
+        .map(KlibPublicIdSignature::classifier)
+        .collect()
+}
+
 fn invocation_arity(
     member: &KlibPublicIdSignature,
     reflective: bool,
