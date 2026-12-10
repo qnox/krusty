@@ -191,6 +191,7 @@ mod checker_symbol_environment;
 mod scope_type_parameter_bounds;
 use checker_module_symbols::CheckerModuleSymbols;
 use checker_symbol_environment::CheckerSymbolEnvironment;
+mod builtin_scalar_member;
 mod checker_symbol_queries;
 mod class_body_bindings;
 mod classifier_associated;
@@ -37269,10 +37270,11 @@ impl<'a> Checker<'a> {
                     };
                     self.contextual_unsigned_integer_literal_type(value, Some(expected))
                 }
-                IntegerConstant::DivisionByZero => self.contextual_integer_literal_type(
-                    Some(expected),
-                    IntegerConstant::division_by_zero_type,
-                ),
+                IntegerConstant::DivisionByZero | IntegerConstant::ExplicitCall => self
+                    .contextual_integer_literal_type(
+                        Some(expected),
+                        IntegerConstant::division_by_zero_type,
+                    ),
             }
         } else if expected.non_null().is_fun() {
             self.expression_function_types(scope, expression, nominal)

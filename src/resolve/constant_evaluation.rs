@@ -9,6 +9,7 @@ use std::cell::Cell;
 
 use crate::fx_hash::HashMap;
 
+use super::builtin_scalar_member::selected_scalar_arithmetic;
 use crate::ast::{BinOp, Expr, ExprId, File, TemplatePart, UnOp};
 use crate::kt_string::{self, KtString, KtStringBuf};
 use crate::libraries::builtin_declaration::{
@@ -564,6 +565,12 @@ impl<'a> Evaluator<'a> {
                         operation, receiver, argument, ty,
                     );
                 }
+                // `a.plus(b)` is the operator `a + b`: one arithmetic rule serves both spellings.
+                if let Some(operation) = selected_scalar_arithmetic(selected) {
+                    let receiver = self.evaluate(*receiver, None)?;
+                    let argument = self.evaluate(args[0], None)?;
+                    return arithmetic_numeric(operation, receiver, argument, ty);
+                }
                 let intrinsic = if is_string_get(selected) {
                     None
                 } else {
@@ -980,10 +987,6 @@ fn evaluate_primitive_intrinsic(
         (Ty::Long, CompilerIntrinsic::PrimitiveUnsignedShiftRight) => LibConst::Long(
             (constant_i64(&receiver)? as u64).wrapping_shr(constant_i32(&argument)? as u32) as i64,
         ),
-        // `a.plus(b)` is the operator `a + b`: one arithmetic rule serves both spellings.
-        (_, CompilerIntrinsic::PrimitiveBinary(operation, _)) => {
-            return arithmetic_numeric(operation, receiver, argument, ty);
-        }
         _ => return None,
     };
     Some(LibraryConst { ty, value })

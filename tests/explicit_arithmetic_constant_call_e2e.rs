@@ -4,20 +4,7 @@
 
 use super::common;
 
-const SOURCE: &str = r#"
-annotation class Ann(val value: Int, val wide: Long, val real: Double)
-
-const val SUM = 5.plus(3)
-const val CHAIN = SUM
-
-@Ann(5.plus(3), 7L.minus(3).times(2L).div(2L), 7.5.rem(2.0))
-class Direct
-
-@Ann(CHAIN, SUM.rem(3).toLong(), 1.0)
-class ThroughConst
-
-fun box(): String = if (CHAIN == 8) "OK" else "fail"
-"#;
+const SOURCE: &str = include_str!("box_regressions/ExplicitArithmeticConstantCalls.kt");
 
 #[test]
 fn explicit_arithmetic_calls_are_checker_constants() {
@@ -30,4 +17,23 @@ fn explicit_arithmetic_calls_are_checker_constants() {
         SOURCE,
         &["Ann", "Direct", "ThroughConst", "ExplicitArithmeticKt"],
     );
+}
+
+/// An explicit arithmetic call is an `Int` value, not an integer literal: it widens to `Long` but
+/// does not narrow to `Byte` or `Short`, unlike the operator `1 + 1`.
+#[test]
+fn explicit_arithmetic_calls_do_not_narrow_like_literals() {
+    const REJECTED: &str = r#"
+fun fooByte(p: Byte) = p
+fun fooLong(p: Long) = p
+fun test() {
+    fooByte(1.plus(1))
+    fooLong(1.plus(1))
+}
+"#;
+    let result = common::compiler_diagnostics(
+        &[("ExplicitCallLiteral.kt", REJECTED)],
+        &[common::stdlib_jar()],
+    );
+    common::expect_identical_rejection(&result, "explicit_arithmetic_calls_do_not_narrow");
 }
