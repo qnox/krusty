@@ -1174,6 +1174,33 @@ fn written_class_ir(source: &str) -> Option<Vec<String>> {
 }
 
 #[test]
+fn constructor_parameters_that_are_not_properties_are_written_with_their_class() {
+    let Some(lines) = written_class_ir(
+        r#"package plain
+class Counter(start: Int, label: String, val step: Int) {
+    private var count = start
+    val shown: String = label + step
+    init { count += step }
+    fun next(): Int { count += step; return count }
+}
+"#,
+    ) else {
+        return;
+    };
+    assert_eq!(
+        lines,
+        [
+            "Counter: constructor <init>(start, label, step)",
+            "Counter: property step",
+            "Counter: property count",
+            "Counter: property shown",
+            "Counter: init",
+            "Counter: fun next()",
+        ]
+    );
+}
+
+#[test]
 fn a_value_class_is_written_with_the_members_kotlinc_generates() {
     let Some(written) = written_class_ir(
         "package p\nvalue class Meters(val amount: Int) {\n    fun doubled(): Meters = Meters(amount * 2)\n}\n",

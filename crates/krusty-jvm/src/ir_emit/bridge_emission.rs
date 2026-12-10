@@ -575,8 +575,18 @@ fn emit_bridge(
         && static_target.is_none()
     {
         b.target_function
-            .map(|function| ir.declared_parameters(function).annotations.as_slice())
-            .filter(|annotations| annotations.len() == ep.len())
+            .and_then(|function| {
+                let annotations = ir.declared_parameters(function).annotations.as_slice();
+                let continuation = ir.suspend_funs.contains(&function)
+                    && ep.last().is_some_and(|ty| {
+                        ty.kotlin_class_internal() == Some(krusty::types::wk::continuation())
+                    });
+                // The continuation has no source annotation. The class writer pads the
+                // attribute to the JVM descriptor's parameter count.
+                (annotations.len() == ep.len()
+                    || (continuation && annotations.len() + 1 == ep.len()))
+                .then_some(annotations)
+            })
             .unwrap_or_default()
     } else {
         &[]

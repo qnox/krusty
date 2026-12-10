@@ -949,8 +949,8 @@ mod tests {
         }
     }
 
-    fn classpath(fixture: &SerializerFixture) -> std::rc::Rc<crate::jvm::classpath::Classpath> {
-        std::rc::Rc::new(crate::jvm::classpath::Classpath::new(vec![fixture
+    fn classpath(fixture: &SerializerFixture) -> std::sync::Arc<crate::jvm::classpath::Classpath> {
+        std::sync::Arc::new(crate::jvm::classpath::Classpath::new(vec![fixture
             .directory
             .clone()]))
     }
@@ -1026,9 +1026,9 @@ mod tests {
     #[test]
     fn classifier_roles_come_from_the_provider_records() {
         let stdlib = crate::toolchain::stdlib_jar().expect("Kotlin stdlib is provisioned");
-        let libraries = JvmLibraries::new(std::rc::Rc::new(crate::jvm::classpath::Classpath::new(
-            vec![stdlib],
-        )))
+        let libraries = JvmLibraries::new(std::sync::Arc::new(
+            crate::jvm::classpath::Classpath::new(vec![stdlib]),
+        ))
         .expect("initialize JVM libraries");
         let collection = |kind, mutable| {
             Some(crate::types::ClassifierRole::MappedCollection(

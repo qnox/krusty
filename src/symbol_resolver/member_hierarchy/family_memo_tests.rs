@@ -12,7 +12,7 @@ fn box_source() -> CountingSource {
             info: member_nullable_string_info(),
         },
         counted_name: "demo/Box",
-        queries: std::cell::Cell::new(0),
+        queries: 0.into(),
     }
 }
 
@@ -29,9 +29,9 @@ fn views_of_one_stable_source_unit_share_each_member_family() {
     let declarations = member_declarations_in_hierarchy_shared(&first, receiver, "maybe");
 
     assert_eq!(read.functions().len(), 1);
-    assert!(std::rc::Rc::ptr_eq(&read, &reread));
-    assert!(!std::rc::Rc::ptr_eq(&read, &declarations));
-    assert!(!std::rc::Rc::ptr_eq(
+    assert!(std::sync::Arc::ptr_eq(&read, &reread));
+    assert!(!std::sync::Arc::ptr_eq(&read, &declarations));
+    assert!(!std::sync::Arc::ptr_eq(
         &read,
         &members_in_hierarchy_shared(&first, receiver, "other")
     ));
@@ -46,9 +46,9 @@ fn a_source_without_a_memo_collects_its_member_family_each_time() {
     let first = members_in_hierarchy_shared(&direct, receiver, "maybe");
     let second = members_in_hierarchy_shared(&direct, receiver, "maybe");
 
-    assert!(!std::rc::Rc::ptr_eq(&first, &second));
+    assert!(!std::sync::Arc::ptr_eq(&first, &second));
     assert_eq!(first.functions().len(), second.functions().len());
-    assert_eq!(source.queries.get(), 2);
+    assert_eq!(*source.queries.lock().unwrap(), 2);
 }
 
 #[test]
@@ -56,7 +56,7 @@ fn a_jvm_provider_reads_each_member_family_once_until_its_settings_change() {
     let Some(stdlib) = crate::toolchain::stdlib_jar() else {
         return;
     };
-    let provider = crate::jvm::jvm_libraries::JvmLibraries::new(std::rc::Rc::new(
+    let provider = crate::jvm::jvm_libraries::JvmLibraries::new(std::sync::Arc::new(
         crate::jvm::classpath::Classpath::new(vec![stdlib]),
     ))
     .expect("provider");
@@ -65,9 +65,9 @@ fn a_jvm_provider_reads_each_member_family_once_until_its_settings_change() {
     let first = members_in_hierarchy_shared(&provider, receiver, "iterator");
     let second = members_in_hierarchy_shared(&provider, receiver, "iterator");
     assert!(!first.functions().is_empty());
-    assert!(std::rc::Rc::ptr_eq(&first, &second));
+    assert!(std::sync::Arc::ptr_eq(&first, &second));
 
     let provider = provider.with_concurrent_map_purely_implemented(true);
     let after = members_in_hierarchy_shared(&provider, receiver, "iterator");
-    assert!(!std::rc::Rc::ptr_eq(&first, &after));
+    assert!(!std::sync::Arc::ptr_eq(&first, &after));
 }

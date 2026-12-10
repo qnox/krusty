@@ -1522,7 +1522,7 @@ mod tests {
 
         struct Library(TypeName);
         impl SymbolSource for Library {
-            fn symbols(&self, _: SymbolNamespace, name: &str) -> std::rc::Rc<ResolvedSymbols> {
+            fn symbols(&self, _: SymbolNamespace, name: &str) -> std::sync::Arc<ResolvedSymbols> {
                 let mut record = ResolvedSymbols::default();
                 if name == self.0.nested_segment_ref() {
                     let mut class = LibraryType::declaration_header();
@@ -1535,7 +1535,7 @@ mod tests {
                     record.classifier_name = Some(self.0);
                     record.classifier = Some(Arc::new(class));
                 }
-                std::rc::Rc::new(record)
+                std::sync::Arc::new(record)
             }
         }
 

@@ -25,6 +25,7 @@ mod platform;
 mod runtime_exception_layouts;
 mod serialized_references;
 mod shared_libraries;
+mod shared_signed;
 mod shared_trees;
 mod target_intrinsics;
 #[cfg(test)]
@@ -381,7 +382,7 @@ impl SymbolSource for KlibLibraries {
         &self,
         namespace: SymbolNamespace,
         name: &str,
-    ) -> std::rc::Rc<crate::libraries::ResolvedSymbols> {
+    ) -> std::sync::Arc<crate::libraries::ResolvedSymbols> {
         self.lookups.symbols(namespace, name, || {
             lookup::declared_symbols(&self.inventory, &self.identities, namespace, name)
         })

@@ -172,7 +172,7 @@ impl SymbolSource for ResolverSource<'_> {
         &self,
         namespace: crate::symbol_source::SymbolNamespace,
         name: &str,
-    ) -> std::rc::Rc<crate::libraries::ClassifierFacet> {
+    ) -> std::sync::Arc<crate::libraries::ClassifierFacet> {
         match self {
             Self::Direct(source) => source.classifier_symbols(namespace, name),
             Self::Memoized(source) => source.classifier_symbols(namespace, name),
@@ -217,7 +217,7 @@ impl SymbolSource for ResolverSource<'_> {
         }
     }
 
-    fn symbols(&self, namespace: SymbolNamespace, name: &str) -> std::rc::Rc<ResolvedSymbols> {
+    fn symbols(&self, namespace: SymbolNamespace, name: &str) -> std::sync::Arc<ResolvedSymbols> {
         match self {
             Self::Direct(source) => source.symbols(namespace, name),
             Self::Memoized(source) => source.symbols(namespace, name),
@@ -291,9 +291,9 @@ mod tests {
             &self,
             _namespace: SymbolNamespace,
             _name: &str,
-        ) -> std::rc::Rc<ResolvedSymbols> {
+        ) -> std::sync::Arc<ResolvedSymbols> {
             self.queries.set(self.queries.get() + 1);
-            std::rc::Rc::new(ResolvedSymbols::default())
+            std::sync::Arc::new(ResolvedSymbols::default())
         }
     }
 
@@ -310,7 +310,7 @@ mod tests {
         let first_record = first.symbols(namespace, "missing");
         let second_record = second.symbols(namespace, "missing");
 
-        assert!(std::rc::Rc::ptr_eq(&first_record, &second_record));
+        assert!(std::sync::Arc::ptr_eq(&first_record, &second_record));
         assert_eq!(source.queries.get(), 1);
     }
 }

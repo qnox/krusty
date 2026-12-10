@@ -26,7 +26,7 @@ use super::{
 use crate::libraries::{Callables, FnKind, FunctionInfo, FunctionSet, PropKind, PropertySet};
 use crate::symbol_source::{HierarchyMemberView, SymbolNamespace, SymbolSource};
 use crate::types::{Ty, TyKind, TypeName};
-use std::rc::Rc;
+use std::sync::Arc;
 
 /// Whether a declaration participates in a subtype's member family. Accessibility is checked at
 /// the use site; private declarations are different because they are not inherited at all.
@@ -734,7 +734,7 @@ pub(crate) fn members_in_hierarchy_shared(
     source: &dyn SymbolSource,
     receiver: Ty,
     name: &str,
-) -> Rc<Callables> {
+) -> Arc<Callables> {
     hierarchy_family(source, receiver, name, HierarchyMemberView::CallCandidates)
 }
 
@@ -755,12 +755,12 @@ pub(crate) fn member_declarations_in_hierarchy_shared(
     source: &dyn SymbolSource,
     receiver: Ty,
     name: &str,
-) -> Rc<Callables> {
+) -> Arc<Callables> {
     hierarchy_family(source, receiver, name, HierarchyMemberView::Declarations)
 }
 
-fn owned_family(family: Rc<Callables>) -> Callables {
-    Rc::try_unwrap(family).unwrap_or_else(|shared| (*shared).clone())
+fn owned_family(family: Arc<Callables>) -> Callables {
+    Arc::try_unwrap(family).unwrap_or_else(|shared| (*shared).clone())
 }
 
 /// The family of `name` in `receiver`'s hierarchy: read once from a source that publishes a memo
@@ -770,7 +770,7 @@ fn hierarchy_family(
     receiver: Ty,
     name: &str,
     view: HierarchyMemberView,
-) -> Rc<Callables> {
+) -> Arc<Callables> {
     let compute = || members_in_hierarchy_for(source, receiver, name, view);
     match source.hierarchy_member_memo() {
         Some(memo) => memo.get_or_compute(
@@ -780,7 +780,7 @@ fn hierarchy_family(
             name,
             compute,
         ),
-        None => Rc::new(compute()),
+        None => Arc::new(compute()),
     }
 }
 
@@ -1577,7 +1577,7 @@ pub(crate) fn imported_object_member_symbols(
     source: &dyn SymbolSource,
     owner: TypeName,
     name: &str,
-) -> Option<std::rc::Rc<crate::libraries::ResolvedSymbols>> {
+) -> Option<std::sync::Arc<crate::libraries::ResolvedSymbols>> {
     let classifier = source.classifier(owner)?;
     if !classifier.is_object() {
         return None;
@@ -1745,7 +1745,7 @@ pub(crate) fn imported_object_member_symbols(
 
     let callables = Callables::from_parts(functions, properties);
     (!matches!(callables, Callables::None)).then(|| {
-        std::rc::Rc::new(crate::libraries::ResolvedSymbols {
+        std::sync::Arc::new(crate::libraries::ResolvedSymbols {
             callables,
             ..(*declared).clone()
         })
