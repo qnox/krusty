@@ -738,7 +738,6 @@ evaluate/floatOperations.kt
 evaluate/intOperations.kt
 evaluate/intrinsicConst/bitwiseOperations.kt
 evaluate/intrinsicConst/equals_after.kt
-evaluate/intrinsicConst/incDec.kt
 evaluate/intrinsicConst/kCallableNameWithSideEffect.kt
 evaluate/longOperations.kt
 evaluate/serialization/annotationOnFakeOverride.kt
@@ -768,17 +767,13 @@ extensionFunctions/kt23675.kt
 extensionFunctions/kt3298.kt
 extensionFunctions/kt4228.kt
 extensionProperties/extensionPropertyWithAnonymoesExtensionWithALabel.kt
-extensionProperties/extensionPropertyWithExtensionNestedType.kt
 extensionProperties/extensionPropertyWithInline.kt
 extensionProperties/genericContextOverride.kt
 extensionProperties/kt9897.kt
 extensionProperties/kt9897_topLevel.kt
 fakeOverride/kt40180_3.kt
-fakeOverride/privateFakeOverrides0.kt
-fakeOverride/privateFakeOverrides1.kt
 finally/kt3867.kt
 finally/loopAndFinally.kt
-finally/nestedFinallyAndNonFinallyTry3.kt
 finally/notChainCatch.kt
 finally/returnNullFromInlined.kt
 finally/someStuff.kt
@@ -828,7 +823,6 @@ functions/delegatedPropertyWithMultipleOverriddens_generics.kt
 functions/functionExpression/functionExpression.kt
 functions/functionExpression/functionLiteralExpression.kt
 functions/functionNtoString.kt
-functions/invoke/castFunctionToExtension.kt
 functions/invoke/implicitInvokeInCompanionObjectWithFunctionalArgument.kt
 functions/invoke/implicitInvokeWithFunctionLiteralArgument.kt
 functions/invoke/invoke.kt
@@ -862,7 +856,6 @@ increment/classVarargGetSetEvaluationOrder.kt
 increment/classWithGetSet.kt
 increment/genericClassWithGetSet.kt
 increment/mutableListElement.kt
-increment/postfixIncrementOnClass.kt
 inference/capturedSelfInsideIntersection.kt
 inference/capturedSelfInsideIntersection2.kt
 inference/capturedSelfInsideIntersection3.kt
@@ -1116,7 +1109,6 @@ inlineClasses/result/returnGenericSingleModule.kt
 inlineClasses/resultRunCatchingOrElse.kt
 inlineClasses/safeAsOfTypeParameterWithInlineClassBound.kt
 inlineClasses/safeAsOfTypeParameterWithInlineClassBoundGeneric.kt
-inlineClasses/smartCastOnThisOfInlineClassTypeGeneric.kt
 inlineClasses/toStringCallingPrivateFunGeneric.kt
 inlineClasses/toStringOfUnboxedNullable.kt
 inlineClasses/toStringOfUnboxedNullableGeneric.kt
@@ -1216,7 +1208,6 @@ localClasses/localDataClass.kt
 localClasses/localExtendsInnerAndReferencesOuterMember.kt
 localClasses/nameWithWhitespace.kt
 localClasses/subclassingExtensionReceiverClass.kt
-lower/forLoopsLowering/nested.kt
 lower/forLoopsLowering/progressions.kt
 lower/forLoopsLowering/withIndex.kt
 multiDecl/forRange/explicitRangeTo/int/MultiDeclForComponentExtensions.kt
@@ -1812,9 +1803,7 @@ typeErasure/outerClassWithTypeParameterAndInnerClassWithTypeParameter.kt
 typeMapping/nothing.kt
 typeMapping/nullNothing.kt
 typeMapping/nullableNothing.kt
-typealias/abbreviationWithCapturedType.kt
 typealias/localTypeAliases.kt
-typealias/nestedTypeAliasesAndStaticScope.kt
 typealias/nestedTypeAliasesAndTypeArguments.kt
 typealias/typeAliasInAnonymousObjectType.kt
 unit/kt3634.kt

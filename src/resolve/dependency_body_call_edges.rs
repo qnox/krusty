@@ -293,18 +293,13 @@ pub(crate) fn for_checked_klib_bodies_reading<'a>(
             // A plan that does not admit the class contributes nothing. Emission declines that
             // constructor on its own; this walk must not turn that decline into a missing
             // member-edge failure.
-            pending.extend(
-                facts
-                    .constructor_initialization_callees(&identity, bodies)
-                    .ok()
-                    .flatten()
-                    .unwrap_or_default(),
-            );
+            let Ok(initialization) = facts.constructor_initialization(&identity, bodies) else {
+                continue;
+            };
+            pending.extend(initialization.callees().ok().flatten().unwrap_or_default());
             // A declared object or enum read by a constructor initializer is materialized even
             // when no ordinary function body contains that read.
-            let objects = facts
-                .constructor_initialization_objects(&identity, bodies)
-                .unwrap_or_default();
+            let objects = initialization.objects().unwrap_or_default();
             pending.extend(read_object_callees(
                 source,
                 bodies,
@@ -317,11 +312,7 @@ pub(crate) fn for_checked_klib_bodies_reading<'a>(
             )?);
             // Emission emits each member dispatch reaches with the class, though no walked body
             // calls it.
-            pending.extend(
-                facts
-                    .constructor_dispatched_members(&identity, bodies)
-                    .unwrap_or_default(),
-            );
+            pending.extend(initialization.dispatched_members().unwrap_or_default());
         }
         if expansions == 0 {
             break;

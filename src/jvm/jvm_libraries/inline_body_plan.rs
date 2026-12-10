@@ -606,9 +606,9 @@ mod tests {
         let Some(stdlib) = crate::toolchain::stdlib_jar() else {
             return;
         };
-        let libraries = JvmLibraries::new(std::rc::Rc::new(crate::jvm::classpath::Classpath::new(
-            vec![stdlib],
-        )))
+        let libraries = JvmLibraries::new(std::sync::Arc::new(
+            crate::jvm::classpath::Classpath::new(vec![stdlib]),
+        ))
         .expect("JVM provider initialization");
         let symbols = libraries.symbols(SymbolNamespace::Package(type_name("kotlin/io")), "use");
         let [function] = symbols.callables.functions() else {
@@ -725,9 +725,9 @@ mod tests {
     }
 
     fn only_callable(jars: Vec<std::path::PathBuf>, package: &str, name: &str) -> LibraryCallable {
-        let libraries = JvmLibraries::new(std::rc::Rc::new(crate::jvm::classpath::Classpath::new(
-            jars,
-        )))
+        let libraries = JvmLibraries::new(std::sync::Arc::new(
+            crate::jvm::classpath::Classpath::new(jars),
+        ))
         .expect("JVM provider initialization");
         let symbols = libraries.symbols(SymbolNamespace::Package(type_name(package)), name);
         let [function] = symbols.callables.functions() else {
@@ -793,7 +793,7 @@ mod tests {
         let Some(stdlib) = crate::toolchain::stdlib_jar() else {
             return;
         };
-        let warm = JvmLibraries::new(std::rc::Rc::new(crate::jvm::classpath::Classpath::new(
+        let warm = JvmLibraries::new(std::sync::Arc::new(crate::jvm::classpath::Classpath::new(
             vec![stdlib.clone()],
         )))
         .expect("JVM provider initialization");
@@ -803,9 +803,9 @@ mod tests {
         };
         assert!(warm_function.callable.inline_body_plan.is_some());
 
-        let current = JvmLibraries::new(std::rc::Rc::new(crate::jvm::classpath::Classpath::new(
-            vec![stdlib],
-        )))
+        let current = JvmLibraries::new(std::sync::Arc::new(
+            crate::jvm::classpath::Classpath::new(vec![stdlib]),
+        ))
         .expect("JVM provider initialization");
         let symbols = current.symbols(SymbolNamespace::Package(type_name("kotlin/io")), "use");
         let [function] = symbols.callables.functions() else {

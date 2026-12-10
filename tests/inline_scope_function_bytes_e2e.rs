@@ -30,6 +30,15 @@ fun shifted(value: Int, offset: Int): Int = value.let { it + offset }
     assert!(differences.is_empty(), "{}", differences.join("\n\n"));
 }
 
+#[test]
+fn chained_apply_anchors_the_call_line_before_the_lambda_frame() {
+    let source = include_str!("box_regressions/chainedApplyReceiverLine.kt");
+    let classes =
+        common::classes_against_kotlinc_module(&[("ChainedApplyReceiverLine.kt", source)]);
+    let differences = classes.differences();
+    assert!(differences.is_empty(), "{}", differences.join("\n\n"));
+}
+
 const LIB: &str = r#"
 inline fun <T, R> T.convert(block: (T) -> R): R = block(this)
 

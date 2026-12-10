@@ -15,6 +15,7 @@ use std::sync::{Arc, RwLock};
 pub(super) struct TowerFacts {
     dsl_markers: RwLock<HashMap<TypeName, Arc<[TypeName]>>>,
     companions: RwLock<HashMap<TypeName, Arc<[TypeName]>>>,
+    enclosing: RwLock<HashMap<TypeName, Arc<[TypeName]>>>,
     /// Names this table in a test, which moves checkers around and cannot use an address.
     #[cfg(test)]
     table: tests::TableId,
@@ -25,6 +26,8 @@ pub(super) struct TowerFacts {
 pub(super) enum TowerFact {
     DslMarkers,
     Companions,
+    /// The classifiers lexically enclosing a source class, itself first.
+    Enclosing,
 }
 
 impl TowerFacts {
@@ -38,6 +41,7 @@ impl TowerFacts {
         let table = match kind {
             TowerFact::DslMarkers => &self.dsl_markers,
             TowerFact::Companions => &self.companions,
+            TowerFact::Enclosing => &self.enclosing,
         };
         if let Some(hit) = table.read().expect("tower facts lock").get(&classifier) {
             #[cfg(test)]
@@ -65,6 +69,7 @@ fn tower_fact_id(kind: TowerFact) -> u8 {
     match kind {
         TowerFact::DslMarkers => 0,
         TowerFact::Companions => 1,
+        TowerFact::Enclosing => 2,
     }
 }
 
@@ -94,7 +99,7 @@ mod tests {
         COMPUTED.with(|computed| computed.borrow_mut().clear());
         HITS.with(|hits| hits.set(0));
         let inputs = [SourceInput::kotlin(source).with_file_stem("TowerFacts")];
-        let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(
+        let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(
             crate::toolchain::jvm_classpath_jars_for(source),
         ));
         let mut diagnostics = crate::diag::DiagSink::new();
@@ -124,6 +129,10 @@ open class Base {
 }
 
 class Derived : Base() {
+    class Nested {
+        fun inside() = Derived().first()
+    }
+
     fun first() = shared() + shared()
     fun second() = shared()
     fun third(block: Derived.() -> Int) = block()
@@ -132,6 +141,10 @@ class Derived : Base() {
 "#;
         let computed = checked_computations(source);
         assert!(!computed.is_empty(), "the tower asked for no fact");
+        assert!(
+            computed.iter().any(|(kind, _, _)| *kind == 2),
+            "the lexical enclosing classifiers of an owner are not memoized"
+        );
         let distinct = computed
             .iter()
             .copied()

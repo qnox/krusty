@@ -576,9 +576,6 @@ impl BodyLowering<'_> {
             (BuiltinOperator::Identical, _) => {
                 Ok(self.ir.add_expr(IrExpr::primitive_bin_op(op, lhs, rhs)))
             }
-            (BuiltinOperator::Equals, EqualityMode::Ieee754) => Err(mismatch(
-                "`EQEQ` compares two operands of one floating-point type",
-            )),
             (
                 BuiltinOperator::Ieee754Equals { .. },
                 EqualityMode::Primitive | EqualityMode::Structural,
@@ -589,6 +586,18 @@ impl BodyLowering<'_> {
                 Err(mismatch(
                     "`ieee754equals` compares operands of another type than its own",
                 ))
+            }
+            // A serialized `EQEQ` over two floating-point operands is kotlinc's total-order
+            // equality (`Double.equals`), which a source `==` on such operands never serializes
+            // as: that is `ieee754equals`. It is the generated value-class `equals`, so it keeps
+            // structural semantics instead of the IEEE mode the operand types would suggest.
+            (BuiltinOperator::Equals, EqualityMode::Ieee754) => {
+                Ok(self.ir.add_expr(IrExpr::Equality {
+                    op,
+                    mode: EqualityMode::Structural,
+                    lhs,
+                    rhs,
+                }))
             }
             (BuiltinOperator::Equals | BuiltinOperator::Ieee754Equals { .. }, mode) => {
                 Ok(self.ir.add_expr(IrExpr::Equality { op, mode, lhs, rhs }))
@@ -1647,7 +1656,9 @@ impl BodyLowering<'_> {
         {
             match argument {
                 Some(argument) => {
-                    let accepted = argument_expectation(declared, parameter, &bindings);
+                    let accepted = super::super::constructor_calls::argument_expectation(
+                        declared, parameter, &bindings,
+                    );
                     let site = callee.declaration.and_then(|(parameters, formals)| {
                         Some(super::CaptureSite {
                             declared: *parameters.get(index)?,
@@ -1689,7 +1700,7 @@ impl BodyLowering<'_> {
     /// The arguments a call through `applied` binds its class's formals to: a star reads as the
     /// star of its declared bound, specialized by the whole application, through the one operation
     /// source calls use.
-    fn star_captures(&self, applied: Ty, formals: &[String]) -> Vec<Ty> {
+    pub(super) fn star_captures(&self, applied: Ty, formals: &[String]) -> Vec<Ty> {
         let Some(owner) = applied.kotlin_class_internal() else {
             return applied.type_args().to_vec();
         };
@@ -2160,37 +2171,4 @@ fn binary_operands(access: &KlibIrMemberAccess, ty: Ty) -> Lowered<(KlibIrExprId
             "a built-in operator is called with another shape than its declaration's",
         )),
     }
-}
-
-/// The type an argument for the parameter `declared` is checked against, where `parameter` is
-/// `declared` at the call's receiver, which binds the class's type parameters to `bindings`. A
-/// class type parameter the receiver reads through an `in` or a star projection (`E` on a
-/// `MutableCollection<in T>`, `T` on a `Comparable<*>`) has a captured type. kotlinc approximates
-/// every occurrence of that captured type in the parameter to the type parameter's bound when it
-/// places the argument's implicit casts: at the top (`add(element: E)` takes an `Any?`) and
-/// inside the parameter type (`addAll(elements: Collection<E>)` takes a `Collection<Any?>`).
-fn argument_expectation(
-    declared: Ty,
-    parameter: Ty,
-    bindings: &crate::fx_hash::HashMap<String, Ty>,
-) -> Ty {
-    let approximations = bindings
-        .iter()
-        .filter(|(_, binding)| {
-            matches!(
-                binding.kind(),
-                crate::types::TyKind::InProjection(_) | crate::types::TyKind::StarProjection(_)
-            )
-        })
-        .filter_map(|(name, _)| {
-            let bound = declared.type_parameter_occurrence_bound(name)?;
-            Some((name.clone(), bound.substitute_erased(bindings)))
-        })
-        .collect::<Vec<_>>();
-    if approximations.is_empty() {
-        return parameter;
-    }
-    let mut approximated = bindings.clone();
-    approximated.extend(approximations);
-    declared.substitute_erased(&approximated)
 }

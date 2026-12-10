@@ -44,7 +44,7 @@ pub enum SemanticCallRole {
     /// equivalent stable declaration flag; dependency providers derive this role from Kotlin
     /// metadata's synthesized-member kind while that metadata is still authoritative.
     DataClassCopy,
-    /// A stdlib numeric declaration marked `@IntrinsicConstEvaluation` whose operation no other
+    /// A stdlib numeric declaration eligible for constant evaluation whose operation no other
     /// role or compiler intrinsic names: an unsigned operation or conversion, or `floorDiv`/`mod`.
     /// kotlinc evaluates a call to it whose operands are constants.
     IntrinsicConstNumeric(ConstNumericOperation),
@@ -75,7 +75,15 @@ pub enum ConstNumericOperation {
     Modulo,
     /// `compareTo` between two unsigned values of different widths.
     CompareTo,
-    /// A conversion to the declared result type (`toUInt()`, `UInt.toLong()`).
+}
+
+/// A numeric builtin evaluated from the exact selected declaration's signature: a step (`inc()`,
+/// `dec()`) or a conversion to the declared result type (`toUInt()`, `UInt.toLong()`). The checked
+/// call carries the fact, not the declaration's role; it is recognized where the call is selected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConstUnaryNumeric {
+    Increment,
+    Decrement,
     Conversion,
 }
 
