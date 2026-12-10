@@ -70,11 +70,7 @@ impl Checker<'_> {
                 // SAFE-CALL left sides (`u?.f ?: return` proves the root `u` non-null).
                 // Unsigned stays unnarrowed because its value-box unbox to `kotlin.UInt` is
                 // not modeled.
-                let mut proven = Vec::new();
-                let mut declined = Vec::new();
-                self.null_check_narrowings(scope, lhs, &mut proven, &mut declined);
-                proven.retain(|(_, ty)| !ty.is_unsigned());
-                self.apply_narrowings(scope, &proven, &declined, false);
+                self.apply_non_null_left_operand(scope, scope, lhs);
                 // A nullable type parameter's value is `T & Any`, not the parameter whose bound
                 // admits null, so a generic call needing a non-null argument accepts it.
                 let result = match lt0.kind() {
@@ -96,11 +92,7 @@ impl Checker<'_> {
                 // the elvis (`x ?: x!!` leaves `x` non-null on either edge).
                 let lhs_flow = {
                     let lhs_scope = scope.child(ScopeKind::Block);
-                    let mut proven = Vec::new();
-                    let mut declined = Vec::new();
-                    self.null_check_narrowings(scope, lhs, &mut proven, &mut declined);
-                    proven.retain(|(_, ty)| !ty.is_unsigned());
-                    self.apply_narrowings(&lhs_scope, &proven, &declined, false);
+                    self.apply_non_null_left_operand(scope, &lhs_scope, lhs);
                     CompletedFlow::capture(self, &lhs_scope)
                 };
                 let mut flows = vec![lhs_flow];
@@ -124,5 +116,21 @@ impl Checker<'_> {
             result
         };
         self.set(e, t)
+    }
+
+    /// What a non-null value of the left operand proves, recorded on `target`: a stable `x` is
+    /// non-null for the code that runs with the left operand's value. Unsigned stays unnarrowed
+    /// because its value-box unbox to `kotlin.UInt` is not modeled.
+    fn apply_non_null_left_operand(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        target: &CheckerScope<'_>,
+        lhs: ExprId,
+    ) {
+        let mut proven = Vec::new();
+        let mut declined = Vec::new();
+        self.null_check_narrowings(scope, lhs, &mut proven, &mut declined);
+        proven.retain(|(_, ty)| !ty.is_unsigned());
+        self.apply_narrowings(target, &proven, &declined, false);
     }
 }
