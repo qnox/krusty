@@ -108,7 +108,14 @@ pub(super) fn emit(
         && overloads.ir.suspend_funs.contains(&overloads.fid);
     for VersionOverload { version, kept } in plan(&spelled) {
         let annotations = wrapper_annotations(overloads.annotations, version.as_deref());
-        overloads.emit(&kept, &annotations, inherited, wrap_continuation, cw);
+        overloads.emit(
+            &kept,
+            &annotations,
+            inherited,
+            wrap_continuation,
+            inherited.is_none().then_some(defaults),
+            cw,
+        );
         if kept
             .iter()
             .any(|&parameter| defaults.get(parameter).is_some_and(Option::is_some))
@@ -116,6 +123,169 @@ pub(super) fn emit(
             emit_default_stub(overloads, &kept, defaults, cw);
         }
     }
+}
+
+/// An inline version wrapper carries the function's checked body, as kotlinc's inliner leaves it
+/// where the wrapper calls the function: an outer inline-depth marker, one local for each of the
+/// function's receiver and parameters (a kept parameter copies the wrapper's own argument, an
+/// omitted one evaluates its declared default), then the inner marker and the body.
+pub(super) fn emit_inline_body(
+    overloads: &FunctionOverloads<'_>,
+    wrapper_name: &str,
+    kept: &[usize],
+    defaults: &[Option<ExprId>],
+    ret: Ty,
+    cw: &mut ClassWriter,
+    code: &mut CodeBuilder,
+) -> bool {
+    let FunctionOverloads {
+        ir,
+        fid,
+        owner,
+        facade,
+        static_owner,
+        instance,
+        params,
+        env,
+        ..
+    } = *overloads;
+    if !ir.inline_fns.contains(&fid) || ir.suspend_funs.contains(&fid) {
+        return false;
+    }
+    let Some(body) = ir.functions[fid as usize].body else {
+        return false;
+    };
+    // The inliner describes the copied body with the names the callee's `$default` stub gives its
+    // parameters.
+    let Some(names) = crate::parameter_names::default_stub_locals(ir, fid, params, instance) else {
+        return false;
+    };
+    let singleton = jvm_static_members::singleton_static_owner(ir, fid);
+    let omitted_defaults = (0..params.len())
+        .filter(|parameter| !kept.contains(parameter))
+        .map(|parameter| defaults.get(parameter).copied().flatten())
+        .collect::<Option<Vec<_>>>();
+    let Some(omitted_defaults) = omitted_defaults else {
+        return false;
+    };
+
+    let mut emitter = Emitter::new(
+        ir,
+        cw,
+        env,
+        EmitterOwner {
+            static_owner: Some(static_owner),
+            owner,
+            facade,
+        },
+        ret,
+        omitted_defaults
+            .iter()
+            .copied()
+            .chain(std::iter::once(body)),
+    );
+    super::super::method_defaults::publish_exported_private_access(&mut emitter, fid);
+    emitter.function = Some(fid);
+    emitter.finally_markers = true;
+    emitter.record_locals = super::super::function_debug::body_records_locals(ir, fid, false);
+    emitter.singleton_receiver = singleton;
+    // The wrapper's own parameters hold their slots; the inlined locals follow them.
+    let owner_ty = Ty::obj(owner);
+    let receiver_slot = instance.then(|| emitter.frame.enter(FrameKey::Receiver, owner_ty));
+    let kept_slots = kept
+        .iter()
+        .enumerate()
+        .map(|(position, &parameter)| {
+            emitter
+                .frame
+                .enter(FrameKey::Parameter(position as u16), params[parameter])
+        })
+        .collect::<Vec<_>>();
+    let declaration_name = ir.name_before_part_suffix(fid);
+    let inner_marker_name = format!("$i$f${declaration_name}");
+    let outer = emit_inline_depth(&mut emitter, code);
+    let mut inlined_locals = Vec::with_capacity(params.len() + 1);
+    let value_base = u32::from(instance || singleton.is_some());
+    if let Some(wrapper_receiver) = receiver_slot {
+        let slot = emitter.frame.enter(FrameKey::Value(0), owner_ty);
+        code.aload(wrapper_receiver);
+        store(owner_ty, slot, code);
+        emitter.slots.insert(0, (slot, owner_ty));
+        inlined_locals.push((
+            slot,
+            owner_ty,
+            code.bytes.len() as u16,
+            "$this$iv".to_string(),
+        ));
+    }
+    let mut omitted = omitted_defaults.iter();
+    for (index, (&ty, name)) in params.iter().zip(&names).enumerate() {
+        let value = index as u32 + value_base;
+        let slot = emitter.frame.enter(FrameKey::Value(value), ty);
+        match kept.iter().position(|&parameter| parameter == index) {
+            Some(position) => load(ty, kept_slots[position], code),
+            None => emitter.emit_value(
+                *omitted
+                    .next()
+                    .expect("every omitted parameter has a declared default"),
+                code,
+            ),
+        }
+        store(ty, slot, code);
+        emitter.slots.insert(value, (slot, ty));
+        if let Some(name) = name {
+            inlined_locals.push((slot, ty, code.bytes.len() as u16, format!("{name}$iv")));
+        }
+    }
+    // kotlinc opens a dispatch receiver's range with the extension receiver's, the first operand
+    // it binds as a value.
+    if instance && ir.extension_receiver_fns.contains(&fid) {
+        if let Some(extension_start) = inlined_locals.get(1).map(|local| local.2) {
+            inlined_locals[0].2 = extension_start;
+        }
+    }
+    let inner = emit_inline_depth(&mut emitter, code);
+    emitter.emit(body, code);
+    if jvm_declared_ty(&ir.functions[fid as usize].ret) == Ty::Unit
+        && !emitter.discarding_diverges(body)
+    {
+        if let Some(close) = ir.function_position(fid).close_line {
+            code.mark_line(close);
+        }
+        code.ret_void();
+    }
+    let end = code.bytes.len() as u16 - 1;
+    code.add_local_entry(
+        inner.1,
+        Some(end - inner.1),
+        inner.0,
+        &inner_marker_name,
+        "I",
+    );
+    for (slot, ty, start, name) in inlined_locals {
+        code.add_local_entry(start, Some(end - start), slot, &name, &type_descriptor(ty));
+    }
+    // The wrapper has its own value-class mangle, while a private multifile part's JVM suffix
+    // stays out of inline marker names.
+    let outer_name = if ir.value_class_renamed_functions.contains(&fid) {
+        wrapper_name
+    } else {
+        declaration_name
+    };
+    let outer_marker_name = format!("$i$f${outer_name}");
+    code.add_local_entry(outer.1, None, outer.0, &outer_marker_name, "I");
+    code.ensure_locals(emitter.frame.max());
+    true
+}
+
+fn emit_inline_depth(emitter: &mut Emitter<'_>, code: &mut CodeBuilder) -> (u16, u16) {
+    let slot = emitter
+        .frame
+        .enter_temp(TempRole::InlineDepthMarker, Ty::Int)
+        .slot();
+    code.push_int(0, emitter.cw);
+    store(Ty::Int, slot, code);
+    (slot, code.bytes.len() as u16)
 }
 
 /// The `$default` stub of the wrapper keeping `kept`: for each masked parameter it evaluates the
