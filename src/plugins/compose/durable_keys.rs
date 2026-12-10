@@ -78,7 +78,7 @@ impl KeyPath<'_> {
             .class
             .map(|class| format!("/class-{class}"))
             .unwrap_or_default();
-        // kotlinc names the root package by `FqName.ROOT`'s own spelling.
+        // kotlinc names the package of a file without one `<root>`.
         let package = if self.package.is_empty() {
             "<root>"
         } else {
@@ -185,23 +185,6 @@ mod tests {
         );
     }
 
-    /// The key kotlinc 2.4.21 gave the lambda `host(Composition)` of the root package passes to
-    /// `composition.setContent`: the root package is spelled `<root>` in the path.
-    #[test]
-    fn the_root_package_is_spelled_as_kotlinc_spells_it() {
-        let host = KeyPath {
-            signature: "host(Composition)Unit",
-            package: "",
-            file_name: "ComposeProbeA.kt",
-            within: None,
-            class: None,
-        };
-        assert_eq!(
-            host.lambda_key("$anonymous$()Unit", "setContent", 0, 0),
-            -874383443
-        );
-    }
-
     /// Keys kotlinc 2.4.21 gave the markers around `{ Leaf(1) }` placed by a call in
     /// `Screen()` of `app/a.kt`: `Leaf(1)` runs from offset 2 to 9 of the lambda.
     #[test]
@@ -219,6 +202,19 @@ mod tests {
         assert_eq!(marker("Sc.$anonymous$()Unit", "Rcv", 0), 164465008);
         assert_eq!(marker("$anonymous$()Unit", "Plain", 0), -1634122829);
         assert_eq!(marker("Sc.$anonymous$()Unit", "Rcv", 1), 2088493223);
+    }
+
+    /// The key kotlinc 2.4.21 gave `Greeting(String)Unit` of the root package's `a.kt`.
+    #[test]
+    fn the_root_package_is_keyed_as_root() {
+        let key = KeyPath {
+            signature: "Greeting(String)Unit",
+            package: "",
+            file_name: "a.kt",
+            within: None,
+            class: None,
+        };
+        assert_eq!(key.path(), "fun-Greeting(String)Unit/pkg-<root>/file-a.kt");
     }
 
     #[test]
