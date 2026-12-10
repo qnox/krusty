@@ -193,6 +193,8 @@ fn is_runtime_import(symbol: &str) -> bool {
         symbol,
         "___error"
             | "__exit"
+            | "___ulock_wait"
+            | "___ulock_wake"
             | "_clock_gettime_nsec_np"
             | "_mmap"
             | "_munmap"

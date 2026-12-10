@@ -108,6 +108,12 @@ impl NativeTarget {
                 "thread_db",
                 "util",
             ],
+            // libSystem is the one library behind the C library, math, threads, `dl` and
+            // `resolv` names: Kotlin/Native's macOS `posix.def` asks for `-ldl -lresolv`.
+            Os::MacOs => &["System", "c", "dl", "m", "pthread", "resolv"],
+            // The runtime stands in for no Windows library: `ws2_32`, which Kotlin/Native's
+            // `posix.def` names, is a separate DLL.
+            Os::Windows => &[],
         }
     }
 
