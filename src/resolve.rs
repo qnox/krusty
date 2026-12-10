@@ -2690,8 +2690,11 @@ pub enum ExprLowering {
     },
     /// The accessor soft-keyword `field`, selected only when no lexical value named `field` shadows
     /// it. Lowering consumes the selection in the current accessor or fails cleanly when the access
-    /// crosses a closure/class boundary it cannot materialize.
-    BackingFieldRead,
+    /// crosses a closure/class boundary it cannot materialize. `storage` is the field's declared
+    /// type: the read's own type is narrower when a stable field was proved by a null check.
+    BackingFieldRead {
+        storage: Ty,
+    },
     /// An increment/decrement of a property selected through the implicit-receiver tower. The
     /// complete read/write target crosses the phase boundary; lowering must not repeat scope or
     /// member lookup to decide whether the bare name denotes a member, extension, or top level.
@@ -5812,7 +5815,7 @@ impl<'a> Checker<'a> {
         let explicit_type_args = self.resolved_explicit_type_args(scope, call);
         let trailing_lambda = self.file.call_has_trailing_lambda.contains(&call.0);
         let module_members = |receiver| {
-            crate::symbol_resolver::members_in_hierarchy(&self.module, receiver, name)
+            self.module_members_in_hierarchy(receiver, name)
                 .functions()
                 .iter()
                 .filter(|candidate| candidate.kind == crate::libraries::FnKind::Member)
@@ -5921,14 +5924,14 @@ impl<'a> Checker<'a> {
         // The `name =` argument labels, in source order.
         let arg_names = self.file.call_arg_names.get(&call.0).cloned();
         let arg_names = arg_names.as_deref();
-        // The user member resolved through the current module as a `SymbolSource` (`ModuleSymbols`); its
-        // DFS member walk matches `lookup_method`, so the first Member overload is the same one hand-rolled
-        // lookup would pick. Collected owned so the borrow of `syms` ends before the mutating type-checks
-        // below. MODULE (user) class members only: a classpath receiver already resolved through
-        // `select_instance_member` at the call site (by argument fit); querying the federated members here
-        // would arity-bind a Java member (`Iterable.forEach(Consumer)`) and reject the Kotlin lambda,
-        // shadowing the extension the classpath selectors pick.
-        let all_members = crate::symbol_resolver::members_in_hierarchy(&self.module, rt, name)
+        // The user member resolved through the current module alone; its DFS member walk matches
+        // `lookup_method`, so the first Member overload is the same one hand-rolled lookup would pick.
+        // Collected owned so the borrow of `syms` ends before the mutating type-checks below. MODULE (user)
+        // class members only: a classpath receiver already resolved through `select_instance_member` at
+        // the call site (by argument fit); querying the federated members here would arity-bind a Java
+        // member (`Iterable.forEach(Consumer)`) and reject the Kotlin lambda, shadowing the extension.
+        let all_members = self
+            .module_members_in_hierarchy(rt, name)
             .functions()
             .iter()
             .filter(|candidate| candidate.kind == crate::libraries::FnKind::Member)
@@ -14833,7 +14836,7 @@ impl<'a> Checker<'a> {
                     c.expect_assignable(semantic_ret_ty, actual, c.span(*e), "local function body");
                 }
                 FunBody::Block(b) => {
-                    let _ = c.expr_statement(scope, *b);
+                    c.check_block_body(scope, *b, semantic_ret_ty);
                 }
                 FunBody::None => {}
             }
@@ -23019,7 +23022,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         member_bound_retries: crate::fx_hash::HashSet::default(),
         stable_receiver_callable_cache: Default::default(),
         stable_callable_shape_cache: Default::default(),
-        stable_federated_symbol_cache: Default::default(),
+        stable_symbol_caches: Default::default(),
         tower_facts: Default::default(),
         module: resolved_index.map_or_else(
             || {
@@ -23111,6 +23114,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         extension_receiver_labels: Vec::new(),
         local_function_receivers: crate::fx_hash::HashSet::default(),
         field_ty: None,
+        field_root: None,
         field_receiver_identity: None,
         expr_lowers: selected_external_members::SelectionTable::new(&selected_external_members),
         selected_callable_reference_diagnostics: HashMap::default(),
@@ -24963,7 +24967,7 @@ struct Checker<'a> {
     /// Complete normalized records read through the immutable current-module/classpath federation.
     /// Generic inference repeatedly asks for the same classifier while walking one large body; the
     /// bounded checker owns this cache so no syntax, body, or mutable Pass-1 state can enter it.
-    stable_federated_symbol_cache: SymbolQueryCache,
+    stable_symbol_caches: checker_symbol_queries::StableSymbolCaches,
     /// Receiver-tower facts derived from one classifier of the stable source, keyed by it.
     tower_facts: tower_facts::TowerFacts,
     /// Whether the declaration being typed may not read this name AT ALL. An eager initializer runs
@@ -25109,6 +25113,8 @@ struct Checker<'a> {
     /// The backing-field type while checking a property accessor body — makes the `field`
     /// soft-keyword resolve to the property's backing field. `None` outside an accessor.
     field_ty: Option<Ty>,
+    /// The path root `field` names in the accessor being checked.
+    field_root: Option<scope::PathRoot>,
     /// Exact receiver-scope identity that owns `field`. Nested lambdas and local classifiers add
     /// nearer receiver rungs, so neither a saved depth nor a type search can identify the
     /// accessor's dispatch instance reliably.
@@ -26183,30 +26189,6 @@ impl<'a> Checker<'a> {
                 "'break' and 'continue' are only allowed inside loops.",
             );
         }
-    }
-
-    fn with_ret_field<R>(
-        &mut self,
-        ret_ty: Ty,
-        field_ty: Option<Ty>,
-        field_scope: &CheckerScope<'_>,
-        f: impl FnOnce(&mut Self) -> R,
-    ) -> R {
-        let field_receiver_identity = field_ty.and_then(|_| {
-            self.implicit_receivers(field_scope)
-                .into_iter()
-                .find(|receiver| receiver.class_receiver)
-                .map(|receiver| receiver.identity)
-        });
-        let prev_ret = std::mem::replace(&mut self.ret_ty, ret_ty);
-        let prev_field = std::mem::replace(&mut self.field_ty, field_ty);
-        let previous_receiver =
-            std::mem::replace(&mut self.field_receiver_identity, field_receiver_identity);
-        let r = f(self);
-        self.ret_ty = prev_ret;
-        self.field_ty = prev_field;
-        self.field_receiver_identity = previous_receiver;
-        r
     }
 
     fn field_receiver(&self, scope: &CheckerScope<'_>) -> Option<ImplicitReceiver> {
@@ -33673,9 +33655,7 @@ impl<'a> Checker<'a> {
                     // There is therefore no source constructor call to select or record here.
                     CtorDelegation::None if cl.is_enum() => {}
                     CtorDelegation::None if cl.primary_ctor_annotations.is_none() => {
-                        let arguments = CtorDelegationCall::new(Vec::new(), Vec::new(), false);
-                        let candidates = c.super_ctor_delegation_candidates(current_owner);
-                        c.select_ctor_delegation(
+                        c.delegate_omitted_superclass(
                             delegation_scope,
                             CtorDelegationSite {
                                 class: d,
@@ -33687,8 +33667,7 @@ impl<'a> Checker<'a> {
                                 class_name: &cl.name,
                                 label: "super",
                             },
-                            &arguments,
-                            candidates,
+                            current_owner,
                         );
                     }
                     CtorDelegation::None => {}
@@ -34676,10 +34655,7 @@ impl<'a> Checker<'a> {
                 // source-constructor call does. Lambdas and callable references remain postponed
                 // until the selected parameter supplies their expected shape.
                 for &argument in &entry.args {
-                    if !matches!(
-                        self.file.expr(argument),
-                        Expr::Lambda { .. } | Expr::CallableRef { .. }
-                    ) {
+                    if !self.file.is_callable_syntax(argument) {
                         self.expr(scope, argument);
                     }
                 }
@@ -39309,7 +39285,7 @@ impl<'a> Checker<'a> {
                     .map(|local| (local.write_ty.unwrap_or(local.ty), local.write_ty.is_some()));
                 let backing_field = matches!(
                     self.expr_lowers.get(&target),
-                    Some(ExprLowering::BackingFieldRead)
+                    Some(ExprLowering::BackingFieldRead { .. })
                 )
                 .then_some((read_ty, true));
                 let property = if local_binding.is_none() && backing_field.is_none() {
@@ -40376,8 +40352,7 @@ impl<'a> Checker<'a> {
                 if let Some(receiver) = self.field_receiver(scope) {
                     self.mark_implicit_receiver_selection(e, receiver);
                 }
-                self.expr_lowers.insert(e, ExprLowering::BackingFieldRead);
-                self.field_ty.unwrap()
+                self.backing_field_read_ty(scope, e)
             }
             None => {
                 // A genuinely narrowed `this` needs the dedicated cast handoff below. The ordinary

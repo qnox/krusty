@@ -9,7 +9,9 @@ use super::declaration_specificity::{
     discriminate_generics, retain_fixed_arity_among_equally_specific,
 };
 use super::overload_selection::low_priority_in_overload_resolution;
-use super::separately_mapped_selection::{select_separately_mapped, SeparatelyMapped};
+use super::separately_mapped_selection::{
+    select_separately_mapped, MappedDeclaration, SeparatelyMapped,
+};
 use super::*;
 
 /// One declaration instantiated for the call under its own arguments.
@@ -28,6 +30,16 @@ pub(crate) enum TopLevelSelection<T> {
     None,
     Selected(T),
     Ambiguous(Vec<FunctionInfo>),
+}
+
+impl<T> TopLevelSelection<T> {
+    /// The selected declaration; a call no declaration accepts, or an ambiguous one, has none.
+    pub(crate) fn selected(self) -> Option<T> {
+        match self {
+            Self::Selected(selected) => Some(selected),
+            Self::None | Self::Ambiguous(_) => None,
+        }
+    }
 }
 
 impl SymbolResolver<'_> {
@@ -350,6 +362,38 @@ impl SymbolResolver<'_> {
         retain_fixed_arity_among_equally_specific(&self.src, candidates, shape);
     }
 
+    /// The declaration final selection takes among `mappings`, each a declaration with its own
+    /// arguments and the source argument each parameter takes.
+    pub(crate) fn choose_among_mappings(
+        &self,
+        name: &str,
+        mappings: &[MappedDeclaration<'_>],
+        source: &[CallArgKind],
+        type_args: &[Ty],
+    ) -> Option<FunctionInfo> {
+        let calls = mappings
+            .iter()
+            .map(|mapped| CandidateCall::from_slots(mapped.args, mapped.slots, source.len()))
+            .collect::<Vec<_>>();
+        let (selected, _) = self
+            .select_top_level_candidates(
+                name,
+                mappings
+                    .iter()
+                    .map(|mapped| mapped.function.clone())
+                    .collect(),
+                FamilyArguments::PerCandidate {
+                    calls: &calls,
+                    source,
+                },
+                type_args,
+                None,
+                false,
+            )
+            .selected()?;
+        Some(selected)
+    }
+
     /// Infer one declaration's type arguments from its own arguments and instantiate its value
     /// parameters. `None` when the inferred bindings break a bound.
     fn instantiate<'a>(
@@ -375,22 +419,14 @@ impl SymbolResolver<'_> {
                     if argument.is_omitted_default() {
                         return None;
                     }
-                    // Arguments after the vararg's elements fill the parameters declared after
-                    // it (`vararg keys, calculation`), counted from the end.
-                    let trailing = |vararg: usize| value_count.saturating_sub(vararg + 1);
-                    let value_parameter = match o.call_sig.vararg_index {
-                        Some(vararg)
-                            if argument_index >= vararg.saturating_sub(o.context_count) =>
-                        {
-                            let vararg = vararg.saturating_sub(o.context_count);
-                            match args.len().saturating_sub(argument_index) {
-                                from_end if from_end <= trailing(vararg) => value_count - from_end,
-                                _ => vararg,
-                            }
-                        }
-                        _ if argument_index < value_count => argument_index,
-                        _ => return None,
-                    };
+                    let value_parameter = value_parameter_of_argument(
+                        o.call_sig
+                            .vararg_index
+                            .map(|vararg| vararg.saturating_sub(o.context_count)),
+                        value_count,
+                        args.len(),
+                        argument_index,
+                    )?;
                     let parameter = o.context_count + value_parameter;
                     let declared = *semantic.params.get(parameter)?;
                     let whole_array = argument.is_spread();
