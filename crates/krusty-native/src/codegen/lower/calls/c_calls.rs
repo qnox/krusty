@@ -36,7 +36,7 @@ impl BodyLowering<'_, '_, '_> {
                 "a C function `{symbol}` called with omitted arguments"
             ));
         }
-        if params.len() != args.len() {
+        if function.is_variadic() || params.len() != args.len() {
             return Err(declined!("a call of the variadic C function `{symbol}`"));
         }
         match function.abi() {

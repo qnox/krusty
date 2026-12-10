@@ -293,7 +293,6 @@ compileKotlinAgainstKotlin/jvm8/defaults/interop/newAndOldSchemes2Compatibility.
 compileKotlinAgainstKotlin/jvm8/defaults/interop/noCompatibilityAgainstEnable.kt
 compileKotlinAgainstKotlin/unsignedTypesInAnnotations.kt
 constants/divisionByZero.kt
-contextParameters/arrayAccessCompositveOperators.kt
 contextParameters/classCastException.kt
 contextParameters/contextualAnonymousFunAsAnExpression.kt
 contextParameters/explicitPassing.kt
@@ -311,7 +310,6 @@ contextParameters/kt66368.kt
 contextParameters/propertyCompoundAssignment.kt
 contextParameters/suspendContextParemetersWithExtension.kt
 contextParameters/suspendContextualWithExtension.kt
-contextParameters/unaryOperators.kt
 contracts/contractOnContextParameter.kt
 contracts/kt45236.kt
 contracts/listAppend.kt
@@ -1638,7 +1636,6 @@ regressions/listIteratorPastItsEnds.kt
 regressions/localInnerSuperclassProjection.kt
 regressions/localObjectExtensionReceiver.kt
 regressions/loneCarriageReturnLineBreaks.kt
-regressions/longConstStringConcat.kt
 regressions/memberExtensionContextPropertyAcrossModules.kt
 regressions/memberLocalFunctions.kt
 regressions/multimodule/dependencyArrayView.kt
@@ -1677,7 +1674,6 @@ regressions/primitiveArrayStorage.kt
 regressions/propertyReferenceIdentityAcrossModules.kt
 regressions/rangeEqualityThroughProgression.kt
 regressions/referenceArrayStoreEvaluatesValueBeforeBoundsCheck.kt
-regressions/safeCallLambdaImplicitLabel.kt
 regressions/sizedArrayAllocation.kt
 regressions/sourceKCallableNameAcrossFiles.kt
 regressions/sourceKPropertyName.kt
@@ -1741,7 +1737,6 @@ sealed/sealedInSameFile.kt
 secondaryConstructors/callFromLocalSubClass.kt
 secondaryConstructors/enums.kt
 secondaryConstructors/localClasses.kt
-serialization/serializedDefaultArgs.kt
 smartCasts/genericSet.kt
 smartCasts/implicitMemberReceiver.kt
 smartCasts/invokeRecieverSmartcastK2.kt

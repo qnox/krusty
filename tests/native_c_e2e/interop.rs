@@ -40,6 +40,10 @@ fun box(): String {
 }
 ";
 
+/// The C implementation of `krusty_fixture_sum`.
+pub(super) const SUM_IMPLEMENTATION: &str =
+    "int krusty_fixture_sum(int left, int right) { return left + right; }\n";
+
 /// The C implementation of `krusty_fixture_pointer`: a null argument answers address 4096 and any
 /// other pointer the address one past it, so the result shows which address crossed.
 const POINTER_IMPLEMENTATION: &str = "\
@@ -48,10 +52,10 @@ void *krusty_fixture_pointer(void *value) {
 }
 ";
 
-struct Scratch(PathBuf);
+pub(super) struct Scratch(pub(super) PathBuf);
 
 impl Scratch {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let path = std::env::temp_dir().join(format!(
             "krusty-native-cinterop-{}-{:?}",
             std::process::id(),
@@ -69,7 +73,7 @@ impl Drop for Scratch {
     }
 }
 
-fn fixture() -> PathBuf {
+pub(super) fn fixture() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/native_cinterop/direct_call.klib")
 }
 
@@ -93,7 +97,7 @@ fn libraries(target: NativeTarget) -> Option<krusty_native::NativeKlibInputs> {
     )
 }
 
-fn c_compiler() -> Option<String> {
+pub(super) fn c_compiler() -> Option<String> {
     if let Ok(compiler) = std::env::var("KRUSTY_RUNTIME_CC") {
         if !compiler.trim().is_empty() {
             return Some(compiler);
@@ -109,7 +113,7 @@ fn c_compiler() -> Option<String> {
     })
 }
 
-fn c_object(compiler: &str, scratch: &Path, implementation: &str) -> Vec<u8> {
+pub(super) fn c_object(compiler: &str, scratch: &Path, implementation: &str) -> Vec<u8> {
     let source = scratch.join("direct_call.c");
     std::fs::write(&source, implementation).expect("write the C implementation");
     let object = scratch.join("direct_call.o");
@@ -215,7 +219,7 @@ fn a_real_interop_klib_publishes_and_calls_its_exact_direct_c_target() {
     let c = c_object(
         &c_compiler().expect("a host C compiler"),
         &scratch.0,
-        "int krusty_fixture_sum(int left, int right) { return left + right; }\n",
+        SUM_IMPLEMENTATION,
     );
     let mut objects = artifacts
         .iter()
@@ -381,8 +385,17 @@ fun box(): String {
 ";
 
 const SHARED_IMPLEMENTATION: &str = "\
+#include <stdarg.h>
 #include \"shared_call.h\"
 
+int krusty_shared_total(int count, ...) {
+    va_list values;
+    va_start(values, count);
+    int total = 0;
+    for (int index = 0; index < count; index++) total += va_arg(values, int);
+    va_end(values);
+    return total;
+}
 int krusty_shared_sum(int left, int right) { return left + right; }
 long long krusty_shared_scale(long long value, int factor) { return value * factor; }
 ";
@@ -554,7 +567,11 @@ fn a_program_against_a_krusty_built_interop_klib_links_and_calls_its_shared_libr
             .collect::<Vec<_>>(),
         vec![(
             SHARED_LIBRARY,
-            vec!["krusty_shared_scale", "krusty_shared_sum"]
+            vec![
+                "krusty_shared_scale",
+                "krusty_shared_sum",
+                "krusty_shared_total"
+            ]
         )]
     );
     let image = krusty_native::link_program_with_libraries(&objects, &imports, target)
@@ -585,5 +602,91 @@ fn a_program_against_a_krusty_built_interop_klib_links_and_calls_its_shared_libr
             String::new()
         ),
         "the program calls both C functions through the imported shared library"
+    );
+}
+
+const VARIADIC_SOURCE: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+import fixture.sharedc.krusty_shared_total
+
+fun box(): String = if (krusty_shared_total(2, 20, 22) == 42) \"OK\" else \"wrong\"
+";
+
+#[test]
+fn a_call_of_a_variadic_c_function_declines_exactly_while_its_library_stays_usable() {
+    let Some(target) = NativeTarget::host()
+        .filter(|target| target.arch == Arch::X86_64 && krusty_native::can_link(*target))
+    else {
+        return;
+    };
+    let Some(stdlib) = krusty::toolchain::kotlin_stdlib_klib(
+        krusty::compilation_target::CompilationTarget::Native,
+    ) else {
+        assert!(
+            std::env::var_os("KRUSTY_REQUIRE_KLIB").is_none(),
+            "required Native stdlib KLIB is unavailable"
+        );
+        return;
+    };
+    let scratch = Scratch::new();
+    shared_library(&c_compiler().expect("a host C compiler"), &scratch.0);
+    let klib = scratch.0.join("shared_call.klib");
+    let built = Command::new(common::krusty_binary())
+        .arg("cinterop")
+        .arg("-def")
+        .arg(shared_fixtures().join("shared_call.def"))
+        .arg("-compiler-option")
+        .arg(format!("-I{}", shared_fixtures().display()))
+        .arg("-linker-option")
+        .arg(format!("-L{}", scratch.0.display()))
+        .arg("-o")
+        .arg(&klib)
+        .output()
+        .expect("run krusty cinterop");
+    assert_eq!(
+        (
+            built.status.code(),
+            String::from_utf8_lossy(&built.stderr).into_owned()
+        ),
+        (Some(0), String::new())
+    );
+    let (libraries, _imports) = krusty_native::NativeKlibInputs::open(
+        &[
+            krusty::klib_libraries::KlibLibraryInput::dependency(klib),
+            krusty::klib_libraries::KlibLibraryInput::platform_stdlib(
+                stdlib,
+                krusty::klib_libraries::KlibStdlibSemantics::Native,
+            ),
+        ],
+        target,
+        krusty::klib_libraries::KlibSignatureLink::default(),
+    )
+    .expect("a library declaring a variadic C function opens")
+    .into_parts();
+
+    let inputs = [SourceInput::kotlin(VARIADIC_SOURCE).with_file_stem("variadicCall")];
+    let stems = ["variadicCall".to_owned()];
+    let mut diags = DiagSink::new();
+    let backend = CraneliftBackend::new(target)
+        .with_entry(Entry::Box)
+        .verified();
+    let analysis = krusty::frontend::analyze_source_set_streaming(
+        &inputs,
+        krusty::frontend::PlatformProvider::new(backend.compilation_target(), Box::new(libraries)),
+        &Session::new(
+            krusty::features::LangFeatures::from_environment(),
+            "variadic",
+        ),
+        &mut diags,
+    );
+    let artifacts = krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diags);
+    assert!(artifacts.is_empty(), "a declined file must emit no object");
+    assert_eq!(diags.diags.len(), 1, "one selected call declines once");
+    assert_eq!(
+        diags.render_all(
+            &[("variadicCall.kt", VARIADIC_SOURCE)],
+            krusty::diag::DiagnosticNames::Hidden
+        ),
+        "variadicCall.kt:4:25: error: krusty: the native backend does not support a call of the variadic C function `krusty_shared_total` yet\nfun box(): String = if (krusty_shared_total(2, 20, 22) == 42) \"OK\" else \"wrong\"\n                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n"
     );
 }
