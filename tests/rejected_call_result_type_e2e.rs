@@ -2,6 +2,8 @@
 //! expected type of the call's context is checked against it as well: kotlinc reports the
 //! return, initializer or argument mismatch of the context along with the argument mismatch.
 
+use krusty::kotlin_version::{Quirk, ReferenceProfile, environment_release};
+
 use super::common;
 
 fn render(diagnostics: &[common::CompilerError]) -> Vec<String> {
@@ -54,10 +56,22 @@ fn a_rejected_call_in_a_return_position_meets_the_return_type() {
 
 #[test]
 fn a_rejected_call_in_an_initializer_meets_the_declared_type() {
+    // Before 2.5 the mismatch is anchored at the `=`; from 2.5 it points at the called name
+    // ([`Quirk::ValueMismatchUsesOuterExpressionSpan`]).
+    let column = if ReferenceProfile::of_release(environment_release())
+        .has(Quirk::ValueMismatchUsesOuterExpressionSpan)
+    {
+        24
+    } else {
+        26
+    };
+    let initializer = format!(
+        "Main.kt:3:{column}: initializer type mismatch: expected 'Int', actual 'String'."
+    );
     assert_errors_match_kotlinc(
         &format!("{DECLARATIONS}fun use() {{ val x: Int = f(N()) }}\n"),
         &[
-            "Main.kt:3:24: initializer type mismatch: expected 'Int', actual 'String'.",
+            &initializer,
             "Main.kt:3:28: argument type mismatch: actual type is 'N', but 'Int' was expected.",
         ],
     );

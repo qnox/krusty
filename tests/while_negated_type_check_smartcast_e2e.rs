@@ -6,6 +6,7 @@
 //! is only the unchecked `as?` cast, pinned by `tests/kotlinc_defects_e2e.rs`.
 
 use krusty::compilation_target::CompilationTarget;
+use krusty::kotlin_version::{Quirk, ReferenceProfile};
 use krusty::klib_libraries::{KlibLibraries, KlibLibraryInput, KlibStdlibSemantics};
 
 use super::common::{self, CompilerOutcome};
@@ -98,10 +99,17 @@ fun lengthAfterContinue(x: Any): Int {\n\
         rejected,
     );
     common::expect_box_ok_with_stdlib(source, "whileBreakSkipsNegatedTypeCheck");
-    // kotlinc-native answers `"kept"` for the reassignment, the join, the nested function, and
-    // the closure write, then `"1"` for `afterBreak(1)`, so `box()` is `"break-other"`.
+    // kotlinc-native before 2.5 answers `"kept"` for the reassignment, the join, the nested
+    // function, and the closure write, then `"1"` for `afterBreak(1)`, so `box()` is
+    // `"break-other"` ([`Quirk::WhileBreakPublishesFalseEdge`]). From 2.5 it checks the cast too.
     if let Some(answer) = common::kotlin_native_box(source) {
-        assert_eq!(answer, "break-other");
+        let publishes_false_edge =
+            ReferenceProfile::of_release(krusty::kotlin_version::environment_release())
+                .has(Quirk::WhileBreakPublishesFalseEdge);
+        assert_eq!(
+            answer,
+            if publishes_false_edge { "break-other" } else { "OK" }
+        );
     }
 }
 
