@@ -10,6 +10,7 @@
 use crate::fx_hash::{HashMap, HashSet};
 use crate::types::TyKind;
 use std::fmt::Write;
+use std::sync::Arc;
 
 use crate::ast::*;
 use crate::diag::{DiagSink, DiagnosticIdentity, Span};
@@ -1423,7 +1424,7 @@ pub struct TypeInfo {
     /// Stable declaration identities mapped back to retained parser top-level declarations for
     /// inspection consumers. Emission analysis leaves this shared map empty because parser
     /// coordinates must not survive Pass 2.
-    inspection_source_declarations: std::sync::Arc<HashMap<crate::fir::DeclarationId, (u32, u32)>>,
+    inspection_source_declarations: Arc<HashMap<crate::fir::DeclarationId, (u32, u32)>>,
     used_extension_receivers: crate::fx_hash::HashSet<(u32, u32)>,
     /// Synthetic operator calls selected while checking a source expression that does not itself contain
     /// a call node for every desugared operation. Example: reference `x in a..b` resolves both
@@ -1678,7 +1679,7 @@ pub enum ResolvedCall {
         physical_ret: Ty,
         /// Selected callable capabilities, on the semantic target so later consumers ask whether this
         /// exact call suspends or splices without a lookup or an origin branch.
-        deprecation: Option<std::sync::Arc<crate::types::DeprecatedDeclaration>>,
+        deprecation: Option<Arc<crate::types::DeprecatedDeclaration>>,
         inline: InlineKind,
         inline_body_plan: Option<Box<crate::libraries::InlineBodyPlan>>,
         /// Exact declaration type-parameter ordinals carrying `reified`, retained independently of
@@ -2130,7 +2131,7 @@ pub struct ResolvedTopLevelCall {
     pub projected_return_hazard: bool,
     /// The callee's declared contract (from same-module source or classpath `@Metadata`) — the
     /// effects the checker applies at this call site.
-    pub contract: Option<std::sync::Arc<crate::contracts::Contract>>,
+    pub contract: Option<Arc<crate::contracts::Contract>>,
 }
 
 impl TypeInfo {
@@ -3667,7 +3668,7 @@ impl CheckerScope<'_> {
         &self,
         name: &str,
         source: &dyn SymbolSource,
-    ) -> std::rc::Rc<crate::libraries::ResolvedSymbols> {
+    ) -> Arc<crate::libraries::ResolvedSymbols> {
         for rung in self.ancestors() {
             match rung.own_binding(name, Ns::Classifier) {
                 Some(ScopeBinding::LocalClass(internal)) => {
@@ -3683,7 +3684,7 @@ impl CheckerScope<'_> {
                 None => {}
             }
         }
-        std::rc::Rc::new(crate::libraries::ResolvedSymbols::default())
+        Arc::new(crate::libraries::ResolvedSymbols::default())
     }
 
     /// The innermost lexical typealias named `name`. A classifier or type parameter on a nearer
@@ -17471,7 +17472,7 @@ fun box(): String {
     struct FakeMemberPlatform;
 
     impl FakeMemberPlatform {
-        fn callable_symbols(&self, name: &str) -> std::rc::Rc<crate::libraries::ResolvedSymbols> {
+        fn callable_symbols(&self, name: &str) -> Arc<crate::libraries::ResolvedSymbols> {
             if matches!(
                 name,
                 "BoxedComparable"
@@ -17482,7 +17483,7 @@ fun box(): String {
                     | "Factory"
                     | "JavaState"
             ) {
-                return std::rc::Rc::new(crate::libraries::ResolvedSymbols::default());
+                return Arc::new(crate::libraries::ResolvedSymbols::default());
             }
             if matches!(name, "conflictingNames" | "conflictingNamesExt") {
                 let extension = name.ends_with("Ext");
@@ -17518,7 +17519,7 @@ fun box(): String {
                     };
                     info
                 };
-                return std::rc::Rc::new(crate::libraries::ResolvedSymbols {
+                return Arc::new(crate::libraries::ResolvedSymbols {
                     callables: crate::libraries::Callables::Functions(
                         crate::libraries::FunctionSet {
                             overloads: vec![
@@ -17641,7 +17642,7 @@ fun box(): String {
                     Ty::String,
                     "(LContainer;)Ljava/lang/String;",
                 ),
-                _ => return std::rc::Rc::new(crate::libraries::ResolvedSymbols::default()),
+                _ => return Arc::new(crate::libraries::ResolvedSymbols::default()),
             };
             let mut callable = crate::libraries::LibraryCallable::library(
                 owner, name, params, ret, ret, descriptor,
@@ -17685,7 +17686,7 @@ fun box(): String {
                 },
                 ..Default::default()
             };
-            std::rc::Rc::new(crate::libraries::ResolvedSymbols {
+            Arc::new(crate::libraries::ResolvedSymbols {
                 callables: crate::libraries::Callables::Functions(crate::libraries::FunctionSet {
                     overloads: vec![info],
                 }),
@@ -17696,7 +17697,7 @@ fun box(): String {
         fn classifier_record(
             &self,
             internal: TypeName,
-        ) -> Option<std::sync::Arc<crate::libraries::LibraryType>> {
+        ) -> Option<Arc<crate::libraries::LibraryType>> {
             if internal.matches("test/Foo") || internal.matches("test/FooDerived") {
                 let foo = crate::types::type_name("test/Foo");
                 let parameter = Ty::ty_param("T", Ty::nullable(Ty::obj("kotlin/Any")));
@@ -17776,7 +17777,7 @@ fun box(): String {
                             crate::types::TypeParameters::default(),
                         )
                     };
-                return Some(std::sync::Arc::new(crate::libraries::LibraryType {
+                return Some(Arc::new(crate::libraries::LibraryType {
                     klib_identity: None,
                     runtime_exception: None,
                     declaration_name: None,
@@ -17919,7 +17920,7 @@ fun box(): String {
                             .then(|| ((*name).to_string(), declarations))
                     })
                     .collect();
-                std::sync::Arc::new(crate::libraries::LibraryType {
+                Arc::new(crate::libraries::LibraryType {
                     klib_identity: None,
                     runtime_exception: None,
                     declaration_name: None,
@@ -17987,7 +17988,7 @@ fun box(): String {
             &self,
             namespace: crate::symbol_source::SymbolNamespace,
             name: &str,
-        ) -> std::rc::Rc<crate::libraries::ResolvedSymbols> {
+        ) -> Arc<crate::libraries::ResolvedSymbols> {
             let mut record = (*self.callable_symbols(name)).clone();
             let core = crate::libraries::EmptySymbolSource.symbols(namespace, name);
             let internal = match namespace {
@@ -18030,7 +18031,7 @@ fun box(): String {
                     .or_else(|| core.classifier_declaration.clone())
             });
             record.builtin_classifier = internal.is_none() && core.builtin_classifier;
-            std::rc::Rc::new(record)
+            Arc::new(record)
         }
     }
 
@@ -19020,8 +19021,8 @@ fun box(): String {
                 .map(|diagnostic| diagnostic.msg.as_str())
                 .collect::<Vec<_>>(),
             [
-                "none of the following candidates is applicable:\n\nfun conflictingNames(a: Int, c: Int): Int\nfun conflictingNames(b: String, d: String): Int",
-                "none of the following candidates is applicable:\n\nfun String.conflictingNamesExt(a: Int, c: Int): Int\nfun String.conflictingNamesExt(b: String, d: String): Int",
+                "None of the following candidates is applicable:\n\nfun conflictingNames(a: Int, c: Int): Int:\n  Argument already passed for this parameter.\n  No value passed for parameter 'c'.\n\nfun conflictingNames(b: String, d: String): Int:\n  No parameter with name 'a' found.\n  No parameter with name 'a' found.\n  No value passed for parameter 'b'.\n  No value passed for parameter 'd'.",
+                "None of the following candidates is applicable:\n\nfun String.conflictingNamesExt(a: Int, c: Int): Int:\n  Argument already passed for this parameter.\n  No value passed for parameter 'c'.\n\nfun String.conflictingNamesExt(b: String, d: String): Int:\n  No parameter with name 'a' found.\n  No parameter with name 'a' found.\n  No value passed for parameter 'b'.\n  No value passed for parameter 'd'.",
             ],
         );
         assert_eq!(
@@ -24471,7 +24472,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         builtin_implementations,
         implicit_receiver_selections,
         resolved_source_calls,
-        inspection_source_declarations: std::sync::Arc::default(),
+        inspection_source_declarations: Arc::default(),
         used_extension_receivers,
         resolved_operator_calls,
         resolved_stmt_operator_calls,
@@ -24754,7 +24755,7 @@ pub(crate) struct MemberExtensionFunctionCandidate {
     argument_parameters: Vec<(usize, usize)>,
     visibility: Visibility,
     is_operator: bool,
-    deprecation: Option<std::sync::Arc<crate::types::DeprecatedDeclaration>>,
+    deprecation: Option<Arc<crate::types::DeprecatedDeclaration>>,
     inline: InlineKind,
     inline_body_plan: Option<Box<crate::libraries::InlineBodyPlan>>,
     suspend: bool,
@@ -26038,10 +26039,7 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn resolved_type_name(
-        &self,
-        internal: TypeName,
-    ) -> Option<std::sync::Arc<crate::libraries::LibraryType>> {
+    fn resolved_type_name(&self, internal: TypeName) -> Option<Arc<crate::libraries::LibraryType>> {
         let source = self.fed_source();
         source.classifier(internal).or_else(|| {
             let simple = internal.nested_segment_ref();
@@ -26605,15 +26603,26 @@ impl<'a> Checker<'a> {
         name: &str,
         candidates: &[crate::libraries::FunctionInfo],
     ) -> crate::diag::NamedMessage {
-        let mut displays = Vec::<String>::new();
-        for candidate in candidates {
-            let display = self.member_candidate_display(name, candidate);
+        crate::diagnostic_wording::overload_resolution_ambiguity(
+            Self::ordered_distinct_candidate_displays(
+                candidates
+                    .iter()
+                    .map(|candidate| self.member_candidate_display(name, candidate)),
+            ),
+        )
+    }
+
+    fn ordered_distinct_candidate_displays(
+        rendered: impl IntoIterator<Item = String>,
+    ) -> Vec<String> {
+        let mut displays = Vec::new();
+        for display in rendered {
             if !displays.contains(&display) {
                 displays.push(display);
             }
         }
         displays.truncate(MAX_OVERLOAD_DIAGNOSTIC_CANDIDATES);
-        crate::diagnostic_wording::overload_resolution_ambiguity(displays)
+        displays
     }
 
     fn member_candidates_message(
@@ -26629,7 +26638,10 @@ impl<'a> Checker<'a> {
         displays.sort_unstable();
         displays.dedup();
         displays.truncate(MAX_OVERLOAD_DIAGNOSTIC_CANDIDATES);
+        Self::render_member_candidates(prefix, displays)
+    }
 
+    fn render_member_candidates(prefix: &str, displays: Vec<String>) -> String {
         let mut message = String::from(prefix);
         for display in displays {
             let separator = if message.len() == prefix.len() {
@@ -26644,78 +26656,6 @@ impl<'a> Checker<'a> {
             message.push_str(&display);
         }
         message
-    }
-
-    /// Report an argument-MAPPING failure shared by every declaration named at a member call.
-    ///
-    /// Name lookup has already succeeded when this runs. Keeping this pass separate from overload
-    /// selection prevents a wrong call shape from degrading into "Unresolved reference": if every
-    /// candidate rejects the same mapping, report that precise kotlinc diagnostic; otherwise the
-    /// ordinary inapplicable-overload family remains the honest result.
-    fn report_inapplicable_member_mapping_error(
-        &mut self,
-        call: ExprId,
-        name: &str,
-        args: &[ExprId],
-        candidates: &[crate::libraries::FunctionInfo],
-    ) -> bool {
-        if candidates.is_empty() {
-            return false;
-        }
-        let argument_names = self.file.call_arg_names.get(&call.0).map(Vec::as_slice);
-        let trailing_lambda = self.file.call_has_trailing_lambda.contains(&call.0);
-        let mut failures = Vec::new();
-        for (index, candidate) in candidates.iter().enumerate() {
-            let context_count = candidate
-                .context_count
-                .min(candidate.semantic_params().len());
-            let value_signature = candidate.call_sig.suffix(context_count);
-            if let Err(failure) = map_call_sig_args_with_trailing(
-                args,
-                argument_names,
-                candidate.value_params().len(),
-                &value_signature,
-                trailing_lambda,
-            ) {
-                failures.push((failure, index));
-            }
-        }
-        if failures.len() != candidates.len() {
-            return false;
-        }
-        let Some((failure, index)) = take_unanimous_mapping_error(&mut failures) else {
-            return false;
-        };
-        let candidate = &candidates[index];
-        // A missing-argument diagnostic names the missing declaration parameter. Java bytecode may
-        // expose the arity without exposing source parameter names; in that case kotlinc reports the
-        // candidate as inapplicable instead of inventing a name. Other mapping failures remain exact
-        // because their diagnostics refer to source arguments, not unavailable declaration text.
-        if failure
-            .errors
-            .iter()
-            .any(|error| matches!(error, CallArgMappingError::MissingRequired { .. }))
-            && candidate.call_sig.param_names.len() != candidate.semantic_params().len()
-        {
-            return false;
-        }
-        self.report_callable_arg_mapping_error(
-            call,
-            args,
-            DiagnosticFunction {
-                name,
-                params: &candidate.semantic_params(),
-                param_names: &candidate.call_sig.param_names,
-                param_defaults: &candidate.call_sig.param_defaults,
-                required: candidate.call_sig.required,
-                vararg_index: candidate.call_sig.vararg_index,
-                context_count: candidate.context_count,
-                ret: candidate.callable.ret,
-                source_display: self.module_source_display(candidate, candidate.callable.ret),
-            },
-            failure,
-        );
-        true
     }
 
     /// Lambdas still participate in selection even when provisional checking produced `Ty::Error`.
@@ -29842,7 +29782,6 @@ impl<'a> Checker<'a> {
             .filter(|(_, _, is_class, _)| *is_class)
             .filter_map(|(_, receiver, _, _)| receiver.obj_internal())
             .chain(self.lexical_class_context.iter().copied());
-        let source = self.fed_source();
         let mut classes = Vec::new();
         for owner in roots {
             let exact_body_local = self.exact_anonymous_class_roots.contains(&owner)
@@ -29856,11 +29795,8 @@ impl<'a> Checker<'a> {
                 }
                 continue;
             }
-            for internal in
-                crate::symbol_resolver::lexical_enclosing_classifier_names(owner, |candidate| {
-                    source.classifier(candidate).is_some()
-                })
-            {
+            let enclosing = self.enclosing_source_classes(owner);
+            for &internal in enclosing.iter() {
                 if !classes.contains(&internal) {
                     classes.push(internal);
                 }
@@ -39087,9 +39023,9 @@ impl<'a> Checker<'a> {
                 && ty.targs[0].name == "Nothing"
                 && !ty.targs[0].nullable()
             {
-                self.diags.error(
-                    ty.span,
-                    "cannot check for instance of erased type 'Array<Nothing>'.".to_string(),
+                self.diags.report_error(
+                    self.file.written_type_span(ty.span),
+                    crate::diagnostic_wording::cannot_check_for_erased("Array<Nothing>"),
                 );
                 return self.set(e, Ty::Error);
             }
@@ -39118,9 +39054,9 @@ impl<'a> Checker<'a> {
                         Some(shape) => self.erased_function_shape_display(scope, shape),
                         None => self.diagnostic_type_name(tt, &[tt]),
                     };
-                    self.diags.error(
-                        ty.span,
-                        format!("cannot check for instance of erased type '{rendered}'."),
+                    self.diags.report_error(
+                        self.file.written_type_span(ty.span),
+                        crate::diagnostic_wording::cannot_check_for_erased(&rendered),
                     );
                     return Ty::Error;
                 }

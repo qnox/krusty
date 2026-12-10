@@ -490,7 +490,7 @@ impl krusty::symbol_source::SymbolSource for StandaloneKotlinSymbols {
         &self,
         namespace: krusty::symbol_source::SymbolNamespace,
         name: &str,
-    ) -> std::rc::Rc<krusty::libraries::ResolvedSymbols> {
+    ) -> std::sync::Arc<krusty::libraries::ResolvedSymbols> {
         if namespace
             != krusty::symbol_source::SymbolNamespace::Package(krusty::types::type_name("kotlin"))
             || name != "Deprecated"
@@ -500,7 +500,7 @@ impl krusty::symbol_source::SymbolSource for StandaloneKotlinSymbols {
         let mut classifier = krusty::libraries::LibraryType::declaration_header();
         classifier.kind = krusty::libraries::TypeKind::Annotation;
         let identity = krusty::types::type_name("kotlin/Deprecated");
-        std::rc::Rc::new(krusty::libraries::ResolvedSymbols {
+        std::sync::Arc::new(krusty::libraries::ResolvedSymbols {
             companion_extensions: krusty::libraries::Callables::None,
             classifier_name: Some(identity),
             classifier_declaration: Some(krusty::libraries::ClassifierDeclaration::Ordinary(
