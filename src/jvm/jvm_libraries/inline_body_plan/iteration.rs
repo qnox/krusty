@@ -32,6 +32,10 @@ pub(super) enum RecognizedTraversal<'a> {
         prepare: Vec<MethodTarget<'a>>,
         has_next: MethodTarget<'a>,
         next: MethodTarget<'a>,
+        /// Index of the instruction that stores the prepared iterator.
+        iterator_store: usize,
+        /// The class the body casts each `next()` to before storing it, as the body writes it.
+        element_cast: Option<&'a str>,
     },
     Array,
     Counted {
@@ -63,6 +67,18 @@ impl JvmLibraries {
             parameter_slots,
             &body.handlers,
         )?;
+        let recognized_facts = match &recognized {
+            RecognizedIteration::Plain { traversal, .. }
+            | RecognizedIteration::UncheckedIndex { traversal, .. }
+            | RecognizedIteration::CheckedIndex { traversal, .. } => match traversal {
+                RecognizedTraversal::Iterator {
+                    iterator_store,
+                    element_cast,
+                    ..
+                } => Some((*iterator_store, *element_cast)),
+                RecognizedTraversal::Array | RecognizedTraversal::Counted { .. } => None,
+            },
+        };
         let (lambda_parameter, index, traversal) = match recognized {
             RecognizedIteration::Plain {
                 lambda_parameter,
@@ -123,30 +139,10 @@ impl JvmLibraries {
             .iter()
             .find(|local| local.slot == element_slot)
             .map(|local| local.name.as_str().into());
-        // An iterator's `next()` is erased. The element local keeps its declared type, erased as
-        // kotlinc erases type parameters: `Map.forEach` stores a `Map.Entry`, `Iterable.forEach`
-        // a `T` that is the same `Any?` the traversal returns.
-        let (iterator_store, ty) = match &traversal {
-            InlineIterationTraversal::Iterator { next, .. } => {
-                let store = instructions
-                    .iter()
-                    .enumerate()
-                    .skip(9)
-                    .find(|(_, instruction)| stored_reference_local(instruction).is_some())
-                    .map(|(index, _)| index);
-                let declared = match callable.params.get(1).map(|action| action.kind()) {
-                    Some(TyKind::Fun(action)) => action.params.last().copied(),
-                    _ => None,
-                };
-                let erased = declared
-                    .and_then(crate::ir::erased_occurrence)
-                    .filter(|&erased| erased != next.physical_ret);
-                (store, erased)
-            }
-            InlineIterationTraversal::Array | InlineIterationTraversal::Counted { .. } => {
-                (None, None)
-            }
-        };
+        // The body proves both facts itself: where it stores the iterator, and the class it casts
+        // each erased `next()` to (`Map.forEach` stores a `Map.Entry`; `Iterable.forEach` has no
+        // cast).
+        let (iterator_store, ty) = iteration_element_facts(&recognized_facts);
         let frame = crate::libraries::InlineBodyFrame {
             callee: callable.name.as_str().into(),
             inline_only: false,
@@ -177,6 +173,7 @@ impl JvmLibraries {
                 prepare,
                 has_next,
                 next,
+                ..
             } => {
                 let prepare = prepare
                     .into_iter()
@@ -288,6 +285,8 @@ pub(super) fn recognize_collection_transform_traversal<'a>(
         prepare: prepare.iter().map(|(_, target, _)| *target).collect(),
         has_next: *has_next,
         next: *next,
+        iterator_store: prepare_index + 1,
+        element_cast: class_name(instructions.get(*next_index + 1)?, source_cp, 0xc0),
     })
 }
 
@@ -456,6 +455,8 @@ fn iterator_traversal<'a>(
             .collect::<Option<Vec<_>>>()?,
         has_next: inline::invoked_method(instructions.get(has_next)?, source_cp)?,
         next: inline::invoked_method(instructions.get(next)?, source_cp)?,
+        iterator_store: prepare.last()? + 1,
+        element_cast: class_name(instructions.get(next + 1)?, source_cp, 0xc0),
     })
 }
 
@@ -1039,6 +1040,23 @@ fn zero_argument_instance_call<'a>(
     parameters.is_empty().then_some((target, result))
 }
 
+/// The recorded iterator store and the element type the body's own cast narrows to.
+fn iteration_element_facts(facts: &Option<(usize, Option<&str>)>) -> (Option<usize>, Option<Ty>) {
+    match facts {
+        Some((store, cast)) => (
+            Some(*store),
+            cast.map(|cast| {
+                let physical = type_name(cast);
+                Ty::obj_name(
+                    crate::jvm::jvm_class_map::jvm_to_kotlin_builtin_metadata_name(physical)
+                        .unwrap_or(physical),
+                )
+            }),
+        ),
+        None => (None, None),
+    }
+}
+
 fn erased_cast_matches_element(cast: Option<&str>, element: Ty) -> bool {
     cast.is_none_or(|cast| {
         let physical = type_name(cast);
@@ -1091,6 +1109,7 @@ fn recognize_plain_iterator<'a>(
     {
         return None;
     }
+    let iterator_store = cursor;
     cursor += 1;
 
     let loop_head = cursor;
@@ -1153,6 +1172,8 @@ fn recognize_plain_iterator<'a>(
         prepare,
         has_next,
         next,
+        iterator_store,
+        element_cast: erased_cast,
     })
 }
 

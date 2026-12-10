@@ -203,7 +203,10 @@ impl From<&crate::libraries::InlineBodyFrame> for FirInlineBodyFrame {
                 invoke_line: source.invoke_line,
                 close_line: source.close_line,
                 element: source.element.clone(),
-                element_ty: source.element_ty.and_then(|ty| ResolvedTy::new(ty).ok()),
+                element_ty: source.element_ty.map(|ty| {
+                    ResolvedTy::new(ty)
+                        .expect("an element narrowing read from a body is publishable")
+                }),
                 iterator_store_line: source.iterator_store_line,
             }),
         }
