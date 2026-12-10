@@ -54,6 +54,28 @@ pub(super) fn prepare_property(
     }
 }
 
+/// The applications a property's accessors state, getter then setter. A setter parameter's own
+/// annotations are not written yet, nor is a setter's on a property that has none: either leaves
+/// the property unwritten.
+pub(super) fn prepare_accessors(
+    accessors: Option<&crate::ir::AccessorAnnotations>,
+    has_setter: bool,
+    facts: &BodyFacts<'_>,
+) -> Option<(Vec<PreparedAnnotation>, Vec<PreparedAnnotation>)> {
+    let Some(accessors) = accessors else {
+        return Some((Vec::new(), Vec::new()));
+    };
+    if accessors.setter_parameter.declares_annotations()
+        || (!has_setter && accessors.setter.declares_annotations())
+    {
+        return None;
+    }
+    Some((
+        prepare(&accessors.getter, facts)?,
+        prepare(&accessors.setter, facts)?,
+    ))
+}
+
 fn prepare_application(
     application: &AppliedAnnotation,
     classifiers: &dyn BackendClassifierSource,

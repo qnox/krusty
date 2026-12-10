@@ -375,6 +375,11 @@ fn package_property(
             .map(|annotations| &annotations.field)],
         facts,
     )?;
+    let (getter_annotations, setter_annotations) = super::annotation_ir::prepare_accessors(
+        ir.accessor_annotations.get(&property.property),
+        property.mutable,
+        facts,
+    )?;
     let mut prepared = default_property(
         DefaultAccessors {
             file_name,
@@ -392,6 +397,10 @@ fn package_property(
         property.source_order,
     );
     prepared.annotations = annotations;
+    prepared.getter.annotations = getter_annotations;
+    if let Some(setter) = &mut prepared.setter {
+        setter.annotations = setter_annotations;
+    }
     Some(prepared)
 }
 

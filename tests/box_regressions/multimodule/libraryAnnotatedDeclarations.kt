@@ -8,6 +8,12 @@ package fixture
 @Suppress("UNUSED_VARIABLE")
 val answer: Int = 42
 
+@get:Suppress("UNUSED_PARAMETER")
+val viaGetter: Int = 7
+
+@set:Suppress("UNUSED_PARAMETER")
+var viaSetter: Int = 3
+
 @Suppress("A", "B")
 fun twice(value: Int): Int = value * 2
 
@@ -52,6 +58,9 @@ fun box(): String {
     @Suppress("DEPRECATION")
     if (relocated() != "relocated") return "relocated"
     if (checked() != "checked") return "checked"
+    if (viaGetter != 7) return "viaGetter"
+    viaSetter = 4
+    if (viaSetter != 4) return "viaSetter"
     val holder = Holder(2)
     if (holder.size != 3) return "size: ${holder.size}"
     if (holder.describe() != "holder3") return "describe: ${holder.describe()}"
