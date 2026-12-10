@@ -1292,6 +1292,11 @@ impl<'s> CallLinker for Linker<'_, 's> {
             .bodies
             .module_local_function(&self.active_module, callee)
             .is_some()
+            || self
+                .sources
+                .bodies
+                .module_inherited_file_private_function(&self.active_module, callee)
+                .is_some()
             || self.unpublished_internal_function(callee).is_some())
     }
 
