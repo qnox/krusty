@@ -250,6 +250,53 @@ fn common_and_jvm(first: &str, second: &str) -> Vec<String> {
 }
 
 #[test]
+fn a_common_subclass_of_a_typealias_actualized_sealed_class_is_a_sealed_subclass_of_the_actual() {
+    let common_source = r#"expect sealed class Base()
+
+class CommonDerived : Base()
+
+fun commonTest(x: Base) = when (x) {
+    is CommonDerived -> 1
+}
+"#;
+    let platform_source = r#"actual typealias Base = PlatformBase
+
+sealed class PlatformBase
+
+class PlatformDerived : PlatformBase()
+
+fun exhaustive(x: Base) = when (x) {
+    is CommonDerived -> 1
+    is PlatformDerived -> 2
+}
+
+fun missingCommonSubclass(x: Base) = when (x) {
+    is PlatformDerived -> 2
+}
+"#;
+    let compiled = compile_sources(common_source, platform_source, |common, platform| {
+        let mut arguments = common_and_jvm(common, platform);
+        arguments.extend([
+            "-Xrender-internal-diagnostic-names".into(),
+            "-no-reflect".into(),
+            "-no-stdlib".into(),
+            "-classpath".into(),
+            common::stdlib_jar()
+                .into_os_string()
+                .into_string()
+                .expect("UTF-8 stdlib path"),
+        ]);
+        arguments
+    });
+    let (code, stderr, output) = &compiled.kotlinc;
+    assert_eq!(*code, 1, "kotlinc: {stderr}");
+    assert!(output.is_empty(), "kotlinc emitted {output:?}");
+    let errors = common::compiler_errors(stderr);
+    assert_eq!(errors.len(), 2, "kotlinc: {stderr}");
+    assert_eq!(compiled.krusty, compiled.kotlinc);
+}
+
+#[test]
 fn actual_typealias_rejects_declaration_site_variance() {
     let common_source = r#"expect interface CovariantAlias<out T>
 expect interface RegularCall<out T> { fun invoke(): T }
