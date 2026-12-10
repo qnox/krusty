@@ -2611,6 +2611,14 @@ fn the_kotlinc_wasm_js_program_drives_a_compose_composition() {
     super::box_klib_bytes::assert_reference_composes(TestTarget::WasmJs);
 }
 
+/// kotlinc-wasm-js runs the shared Compose `else if` chain regression. krusty's own Compose pass does
+/// not run on KLIB targets yet (#5528, #5591, #5480 and #5494 carry it), so the program's box lane
+/// is JVM until they land.
+#[test]
+fn the_kotlinc_wasm_js_program_runs_the_compose_else_if_chain_regression() {
+    super::box_klib_bytes::assert_reference_composes_else_if_chain(TestTarget::WasmJs);
+}
+
 #[test]
 fn wasm_links_a_library_function_that_reads_an_object_from_its_klib() {
     expect_wasm_klib_route(

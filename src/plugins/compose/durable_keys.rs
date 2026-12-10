@@ -78,9 +78,15 @@ impl KeyPath<'_> {
             .class
             .map(|class| format!("/class-{class}"))
             .unwrap_or_default();
+        // kotlinc names the root package by `FqName.ROOT`'s own spelling.
+        let package = if self.package.is_empty() {
+            "<root>"
+        } else {
+            self.package
+        };
         format!(
-            "fun-{}{class}/pkg-{}/file-{}",
-            self.signature, self.package, self.file_name
+            "fun-{}{class}/pkg-{package}/file-{}",
+            self.signature, self.file_name
         )
     }
 
@@ -176,6 +182,23 @@ mod tests {
         assert_eq!(
             screen.lambda_key("String.$anonymous$()Unit", "Box", 0, 0),
             -1501324879
+        );
+    }
+
+    /// The key kotlinc 2.4.21 gave the lambda `host(Composition)` of the root package passes to
+    /// `composition.setContent`: the root package is spelled `<root>` in the path.
+    #[test]
+    fn the_root_package_is_spelled_as_kotlinc_spells_it() {
+        let host = KeyPath {
+            signature: "host(Composition)Unit",
+            package: "",
+            file_name: "ComposeProbeA.kt",
+            within: None,
+            class: None,
+        };
+        assert_eq!(
+            host.lambda_key("$anonymous$()Unit", "setContent", 0, 0),
+            -874383443
         );
     }
 
