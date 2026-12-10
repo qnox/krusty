@@ -19,6 +19,7 @@ use super::runtime::ComposeRuntime;
 use super::singleton_lambdas::SingletonCreation;
 use super::{ComposeOptions, COMPOSABLE};
 
+mod bodiless;
 mod branches;
 mod call_values;
 mod declarations;
@@ -28,8 +29,8 @@ pub(super) use branches::{BranchGroup, BranchGroups};
 use branches::{Branched, GroupPlacement};
 use call_values::{argument_state, capture_kind, CallValues, CaptureKind};
 use declarations::{
-    composable_declarations, signature_string, simple_type_name, unsupported_group_annotation,
-    Declaration, FunctionNames, GROUP_ANNOTATIONS,
+    composable_declarations, signature_string, simple_type_name, unsupported_defaults,
+    unsupported_group_annotation, Declaration, FunctionNames, GROUP_ANNOTATIONS,
 };
 use inline_library_calls::{
     file_reference, has_result, unexpanded_marker_refusals, InlineCallMarker, LambdaPlacement,
@@ -117,60 +118,6 @@ pub(super) struct RestartableFunction {
 }
 
 impl RestartableFunction {
-    /// A composable function without a body, an interface member or an `abstract fun`: the
-    /// transform gives it the composer parameters and nothing else, since it has no group to
-    /// place and nothing to skip.
-    fn bodiless(
-        declaration: &Declaration,
-        stabilities: &[Result<ParameterStability, &'static str>],
-        lambdas: &[Option<u32>],
-    ) -> Self {
-        let receiver = usize::from(declaration.receiver.is_some());
-        let parameters = declaration
-            .params
-            .iter()
-            .enumerate()
-            .map(|(index, (name, ty))| TrackedParameter {
-                name: name.clone(),
-                ty: *ty,
-                used: false,
-                default: None,
-                lambda: lambdas[index + receiver],
-                stability: stabilities[index + receiver].unwrap_or(ParameterStability::Undecided),
-            })
-            .chain(declaration.member.as_ref().map(|member| TrackedParameter {
-                name: "tmp0_rcvr".to_string(),
-                ty: member.receiver,
-                used: false,
-                default: None,
-                lambda: None,
-                stability: ParameterStability::Undecided,
-            }))
-            .collect();
-        Self {
-            function: declaration.function,
-            restartable: false,
-            replace_group: false,
-            bodiless: true,
-            key: 0,
-            offsets: (0, 0),
-            source_information: None,
-            trace: None,
-            key_meta: false,
-            inferred_target: None,
-            applier_target: None,
-            opening_line: 0,
-            declaration_line: 0,
-            closing_line: 0,
-            parameters,
-            receiver: declaration.receiver.is_some(),
-            dispatch: declaration.member.is_some(),
-            calls: Vec::new(),
-            branches: Vec::new(),
-            lifting: None,
-        }
-    }
-
     /// The tracked parameters the function declares: all but a member's dispatch receiver.
     pub(super) fn declared_parameters(&self) -> &[TrackedParameter] {
         &self.parameters[..self.parameters.len() - usize::from(self.dispatch)]
@@ -429,31 +376,18 @@ pub(super) fn record(
         stabilities.extend(declaration.member.as_ref().map(|member| {
             super::class_stability::parameter_stability(ir, &*runtime, member.receiver)
         }));
-        // A bodiless declaration is never compared or skipped, so what its types' stability is
-        // does not matter to it.
-        let compared = if declaration.bodiless {
-            &[][..]
-        } else {
-            &stabilities[..]
-        };
         if let Some(what) = unsupported_group_annotation(ir, declaration.function)
-            .or_else(|| declaration.unsupported_shape(compared))
+            .or_else(|| declaration.unsupported_shape(&stabilities))
             .or_else(|| {
                 (declaration.member.is_some() && lambdas.iter().any(Option::is_some))
                     .then_some("a composable member function with a composable lambda parameter")
             })
             .or_else(|| {
-                if declaration.bodiless {
-                    ir.param_defaults(declaration.function)
-                        .is_some_and(|defaults| defaults.iter().any(Option::is_some))
-                        .then_some("a composable function without a body with a default argument")
-                } else {
-                    unsupported_defaults(
-                        ir,
-                        declaration.function,
-                        declaration.params.len() as u32 + u32::from(declaration.receiver.is_some()),
-                    )
-                }
+                unsupported_defaults(
+                    ir,
+                    declaration.function,
+                    declaration.params.len() as u32 + u32::from(declaration.receiver.is_some()),
+                )
             })
             .or_else(|| {
                 (options.source_information
@@ -475,28 +409,17 @@ pub(super) fn record(
             continue;
         }
         if declaration.bodiless {
-            let names = FunctionNames::of(ir, declaration, &package, &lambdas);
-            let key = KeyPath {
-                signature: &names.signature,
-                package: &package,
-                file_name: source.file_name,
-                within: None,
-                class: declaration
-                    .member
-                    .as_ref()
-                    .map(|member| member.simple.as_str()),
-            }
-            .key();
-            // The declaration's own span is all kotlinc's `@FunctionKeyMeta` records of it.
-            let offsets = (
-                positions.unit(span.lo) as i32,
-                positions.unit(span.hi) as i32,
-            );
-            let mut bodiless = RestartableFunction::bodiless(declaration, &stabilities, &lambdas);
-            bodiless.key = key;
-            bodiless.offsets = offsets;
-            bodiless.key_meta = options.function_key_meta;
-            functions.push(bodiless);
+            functions.push(bodiless::function(
+                ir,
+                declaration,
+                &bodiless::Context {
+                    source,
+                    positions: &positions,
+                    package: &package,
+                    options,
+                },
+                (&stabilities, &lambdas),
+            ));
             continue;
         }
         let plain = !matches!(declaration.ret.kind(), TyKind::Unit);
@@ -2736,25 +2659,6 @@ pub(super) fn default_kind(ir: &IrFile, expression: ExprId, frame: u32) -> Optio
     } else {
         call_values::reads_parameter(ir, expression, frame).then_some(DefaultKind::Computed)
     }
-}
-
-/// A default argument the pass does not apply yet: one that is neither static nor computed from a
-/// parameter, which kotlinc evaluates in a defaults group of its own when it is not static.
-fn unsupported_defaults(ir: &IrFile, function: FunId, frame: u32) -> Option<&'static str> {
-    let defaults = ir.param_defaults(function)?;
-    // One `$default` int holds a bit per parameter.
-    if defaults.len() > 31 {
-        return Some("a composable function with default arguments and more than 31 parameters");
-    }
-    (ir.param_defaults_stub_only(function)
-        || defaults
-            .iter()
-            .flatten()
-            .any(|&default| default_kind(ir, default, frame).is_none()))
-    .then_some(
-        "a composable function with a default argument that is neither a constant, an object, nor \
-         computed from a parameter",
-    )
 }
 
 /// Which of the `count` values from `first` — a function's parameters, or the values its lambda is
