@@ -10,8 +10,7 @@ pub(super) struct AccessorOwner<'a> {
     pub(super) fq_name: &'a str,
     pub(super) formatter: &'a JvmSignatureFormatter<'a>,
     pub(super) param_assertions: bool,
-    pub(super) override_results: &'a crate::override_results::OverrideResults,
-    pub(super) run: &'a EmitRun,
+    pub(super) env: &'a EmitEnv<'a>,
 }
 
 pub(crate) struct EmittedAccessorSignature {
@@ -109,10 +108,9 @@ pub(super) fn emit(
         fq_name,
         formatter,
         param_assertions,
-        override_results,
-        run,
+        env,
     } = *owner;
-    let Some(planned) = emitted_signature(ir, c, property, side, override_results) else {
+    let Some(planned) = emitted_signature(ir, c, property, side, env.override_results) else {
         return;
     };
     let field_index = property
@@ -136,7 +134,9 @@ pub(super) fn emit(
     let accessor_jt = declared_property_accessor_jvm(ir, c, property_index, field);
     // A scalar getter result over a reference-returning overridden getter is the wrapper; the
     // setter keeps taking the scalar (see `jvm::override_results`).
-    let boxed_getter = override_results.boxes_member_property(c.fq_name, property_index);
+    let boxed_getter = env
+        .override_results
+        .boxes_member_property(c.fq_name, property_index);
     let getter_jt = if boxed_getter {
         jvm_declared_ty(&Ty::nullable(property.ty))
     } else {
@@ -182,7 +182,7 @@ pub(super) fn emit(
         if let Some((_, start)) = lateinit_end {
             g.mark_line(own_accessor_line(property.accessor_lines.getter, start));
         }
-        let physical_name = instance_field_jvm_name(ir, run, c, field_index as usize);
+        let physical_name = instance_field_jvm_name(ir, env.run, c, field_index as usize);
         let fref = cw.fieldref(fq_name, &physical_name, &field_desc);
         if static_storage(ir, c) {
             g.getstatic(fref, slot_words(field_jt) as i32);
@@ -256,13 +256,21 @@ pub(super) fn emit(
                 .map(String::as_str)
                 .chain(setter_ann)
                 .collect::<Vec<_>>();
+            let access = default_accessor_access(property.setter_visibility, overridable)
+                | static_flag
+                | super::method_access::annotated_method_modifiers(Some(annotations));
+            let reflected = crate::method_parameters::default_property_setter(
+                setter,
+                access,
+                env.java_parameters,
+            );
             cw.reserve_method_pool_with_annotations(
                 setter,
                 setter_desc,
                 sig.as_deref(),
                 &pool_types,
                 annotations,
-                &[],
+                reflected.as_slice(),
             );
             // `<set-?>` is the setter value parameter's JVM debug name even when no non-null guard
             // uses it as a String constant. Its UTF8 belongs to this method's header/debug window,
@@ -304,7 +312,7 @@ pub(super) fn emit(
             }
             load(accessor_jt, receiver_slots, &mut st);
             emit_backing_field_write_adaptation(ir, cw, &mut st, property, accessor_jt, field_jt);
-            let physical_name = instance_field_jvm_name(ir, run, c, field_index as usize);
+            let physical_name = instance_field_jvm_name(ir, env.run, c, field_index as usize);
             let fref = cw.fieldref(fq_name, &physical_name, &field_desc);
             if statics_storage {
                 st.putstatic(fref, slot_words(field_jt) as i32);
@@ -322,10 +330,8 @@ pub(super) fn emit(
             st.ret_void();
             st.ensure_locals(receiver_slots + words);
             st.link();
-            let access = default_accessor_access(property.setter_visibility, overridable)
-                | static_flag
-                | super::method_access::annotated_method_modifiers(Some(annotations));
             cw.add_method_sig(access, setter, setter_desc, &st, sig.as_deref());
+            cw.set_method_parameters(setter, setter_desc, reflected.as_slice());
             cw.set_method_nullability(setter, setter_desc, None, &[setter_ann]);
             cw.set_method_param_annotations(setter, setter_desc, parameter_annotations);
             super::function_annotations::emit_declared(cw, annotations, setter, setter_desc);

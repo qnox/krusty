@@ -1483,8 +1483,7 @@ fn emit_scheduled_member(
                 fq_name,
                 formatter: signature_formatter,
                 param_assertions,
-                override_results: env.override_results,
-                run: env.run,
+                env,
             };
             declared_property_accessor::emit(
                 &accessor_owner,
