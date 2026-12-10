@@ -94,8 +94,21 @@ pub(super) fn transform(ir: &mut IrFile) {
             JvmHandler::Array => super::atomic_arrays::lower_declaration(ir, atomic),
         })
         .collect::<Vec<_>>();
+    // A class nested in an atomic's class reaches its updater through a public static accessor
+    // the atomic's class declares, one per updater, as kotlinc's accessor lowering makes it.
+    let mut accessors = crate::fx_hash::HashMap::default();
     for operation in &operations {
-        lower_operation(ir, &lowered[operation.updater], operation);
+        let updater = &lowered[operation.updater];
+        if operation.caller != updater.class && !accessors.contains_key(&operation.updater) {
+            accessors.insert(operation.updater, updater_accessor(ir, updater));
+        }
+    }
+    for operation in &operations {
+        let accessor = accessors
+            .get(&operation.updater)
+            .copied()
+            .filter(|_| operation.caller != lowered[operation.updater].class);
+        lower_operation(ir, &lowered[operation.updater], operation, accessor);
     }
     super::updater_extensions::lower(ir, &extensions, &extension_calls, &lowered);
     super::update_functions::lower(ir, &update_calls, &lowered);
@@ -266,12 +279,69 @@ fn lower_declaration(
     }
 }
 
+/// `public static final synthetic access$getN$volatile$FU()`, which returns the updater a nested
+/// class's operation reads through the private getter.
+fn updater_accessor(ir: &mut IrFile, updater: &LoweredUpdater) -> u32 {
+    let owner = ir.classes[updater.class as usize].fq_name;
+    let ret = ir.functions[updater.getter as usize].ret;
+    let name = format!("access${}", ir.functions[updater.getter as usize].name);
+    let read = ir.add_expr(IrExpr::Call {
+        callee: Box::new(Callee::ClassStatic {
+            owner,
+            function: updater.getter,
+        }),
+        dispatch_receiver: None,
+        args: vec![],
+    });
+    let body = returned(ir, Some(read));
+    let accessor = ir.add_fun(IrFunction {
+        name,
+        params: vec![],
+        ret,
+        body: Some(body),
+        is_static: true,
+        dispatch_receiver: None,
+        param_checks: Vec::new(),
+    });
+    ir.synthetic_methods.insert(accessor);
+    ir.set_method_visibility(accessor, Visibility::Public);
+    ir.classes[updater.class as usize].methods.push(accessor);
+    // kotlinc maps a generated accessor to where its class's declaration begins.
+    let class = &ir.classes[updater.class as usize];
+    let line = if class.decl_start_line != 0 {
+        class.decl_start_line
+    } else {
+        class.decl_line
+    };
+    publish_with(
+        ir,
+        owner,
+        accessor,
+        vec![],
+        IrGeneratedDeclarationDebug::declaration_line(line),
+    );
+    accessor
+}
+
 /// `n.op(args)` → `getN$volatile$FU().op(instance, args)`: the read of the atomic becomes the read
 /// of its updater, and the instance moves to the arguments. `a[i].op(args)` →
 /// `getA().op(i, args)`: the read of the element becomes the read of the array, and the index moves
-/// to the arguments.
-fn lower_operation(ir: &mut IrFile, updater: &LoweredUpdater, operation: &UpdaterOperation) {
-    let selector = updater.read_handler(ir, operation.read, operation.instance, operation.index);
+/// to the arguments. A class nested in the atomic's class reads the updater through `accessor`.
+fn lower_operation(
+    ir: &mut IrFile,
+    updater: &LoweredUpdater,
+    operation: &UpdaterOperation,
+    accessor: Option<u32>,
+) {
+    let selector = match accessor {
+        Some(getter) => LoweredUpdater { getter, ..*updater }.read_handler(
+            ir,
+            operation.read,
+            operation.instance,
+            operation.index,
+        ),
+        None => updater.read_handler(ir, operation.read, operation.instance, operation.index),
+    };
     let args = std::iter::once(selector)
         .chain(
             operation
@@ -382,11 +452,27 @@ pub(super) fn publish(
     function: u32,
     parameter_identities: Vec<IrParameterIdentity>,
 ) {
+    publish_with(
+        ir,
+        owner,
+        function,
+        parameter_identities,
+        IrGeneratedDeclarationDebug::LocalsOnly,
+    );
+}
+
+fn publish_with(
+    ir: &mut IrFile,
+    owner: crate::types::TypeName,
+    function: u32,
+    parameter_identities: Vec<IrParameterIdentity>,
+    debug: IrGeneratedDeclarationDebug,
+) {
     let member = IrGeneratedFunctionPublication {
         function,
         parameter_identities,
         metadata: None,
-        debug: IrGeneratedDeclarationDebug::LocalsOnly,
+        debug,
     };
     if ir.generated_member_publication(owner).is_some() {
         ir.publish_generated_debug_function(owner, member);
