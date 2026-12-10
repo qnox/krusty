@@ -168,7 +168,11 @@ impl Checker<'_> {
     /// The classifier kotlinc names as the owner of `declaring`'s member seen from `class`: the
     /// nearest class on an inheritance path whose direct supertype on that path carries type
     /// arguments, else `declaring` itself.
-    fn substituted_member_owner(&self, class: (DeclId, TypeName), declaring: TypeName) -> String {
+    pub(super) fn substituted_member_owner(
+        &self,
+        class: (DeclId, TypeName),
+        declaring: TypeName,
+    ) -> String {
         let (declaration, internal) = class;
         let mut queue = std::collections::VecDeque::from([(Ty::obj_name(internal), None)]);
         let mut seen = crate::fx_hash::HashSet::default();

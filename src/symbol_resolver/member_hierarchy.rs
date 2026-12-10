@@ -218,6 +218,23 @@ pub(crate) fn function_override_input_slots_match(
             )
 }
 
+/// [`function_override_input_slots_match`] with both declarations' suspension left out of the
+/// comparison. kotlinc's override-equivalence ignores `suspend`, so a regular and a suspending
+/// function of one signature occupy one inherited slot; the mismatch is a separate diagnostic.
+pub(crate) fn function_override_slots_match_regardless_of_suspension(
+    source: &dyn SymbolSource,
+    inherited: &FunctionInfo,
+    implementation: &FunctionInfo,
+) -> bool {
+    if inherited.flags.suspend == implementation.flags.suspend {
+        return function_override_input_slots_match(source, inherited, implementation);
+    }
+    let mut inherited = inherited.clone();
+    inherited.flags.suspend = implementation.flags.suspend;
+    inherited.callable.suspend = implementation.callable.suspend;
+    function_override_input_slots_match(source, &inherited, implementation)
+}
+
 /// Whether `implementation` overrides `inherited` through its own override inputs
 /// ([`FunctionInfo::override_inputs`]). Only the overriding side's language decides how it
 /// matches, so the inherited declaration is compared by its ordinary inputs: a classifier slot
