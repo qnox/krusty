@@ -28,6 +28,5 @@ fun box(): String {
     pending = null
     next.resume(Unit)
     if (pending != null) return "suspended twice"
-    val completed = answer ?: return "missing result"
-    return completed.getOrThrow()
+    return answer?.getOrThrow() ?: "missing result"
 }
