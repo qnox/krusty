@@ -17,6 +17,11 @@ kt_int kt_any_hash_code(KRef self) {
     return (kt_int)(uint32_t)((address >> 4) ^ (address >> 36));
 }
 
+/* `kotlin.native.identityHashCode`, which the standard library declares `external` with
+   `@GCUnsafeCall("Kotlin_Any_hashCode")`. The receiver is the first argument. It is the identity
+   hash itself, never a virtual `hashCode`, so it is the address-derived default above. */
+kt_int Kotlin_Any_hashCode(KRef self) { return kt_any_hash_code(self); }
+
 /* `<qualified name>@<hex hashCode>`, Kotlin's default shape. The hash is asked through the
    object's own `hashCode`, as `Any.toString` asks it, so a class that overrides only `hashCode`
    reaches its override here -- and one that throws ends the rendering with NULL and the exception
