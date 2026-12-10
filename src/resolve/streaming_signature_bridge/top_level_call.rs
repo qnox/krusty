@@ -128,11 +128,10 @@ impl super::ProductionSignatureSemantics<'_> {
     /// parameter order, when the family has no single mapping: its declarations name or omit
     /// different parameters. `None` when every declaration maps the arguments alike, or one cannot
     /// map them at all.
-    pub(super) fn separately_mapped_candidates_with_kinds(
+    pub(super) fn separately_mapped_candidates(
         candidates: &[crate::libraries::FunctionInfo],
         arguments: &[crate::fir::ResolvedSigCallArgument<'_>],
         trailing_lambda: bool,
-        captured_kinds: Option<&[crate::symbol_resolver::CallArgKind]>,
     ) -> Option<Vec<(crate::symbol_resolver::CandidateCall, Vec<crate::types::Ty>)>> {
         let names = arguments
             .iter()
@@ -156,11 +155,10 @@ impl super::ProductionSignatureSemantics<'_> {
         candidates
             .iter()
             .map(|candidate| {
-                let (args, types) = Self::mapped_call_arguments_with_kinds(
+                let (args, types) = Self::mapped_call_arguments(
                     std::slice::from_ref(candidate),
                     arguments,
                     trailing_lambda,
-                    captured_kinds,
                 )?;
                 Self::candidate_call_slots(
                     candidate,
@@ -243,12 +241,9 @@ impl super::ProductionSignatureSemantics<'_> {
         trailing_lambda: bool,
     ) -> Option<MappedFamilyArguments> {
         let candidates = callables.functions();
-        if let Some(separate) = Self::separately_mapped_candidates_with_kinds(
-            candidates,
-            arguments,
-            trailing_lambda,
-            None,
-        ) {
+        if let Some(separate) =
+            Self::separately_mapped_candidates(candidates, arguments, trailing_lambda)
+        {
             let (calls, types) = separate.into_iter().unzip();
             return Some(MappedFamilyArguments {
                 kinds: arguments.iter().map(Self::call_argument_kind).collect(),

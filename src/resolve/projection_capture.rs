@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use crate::libraries::LibraryType;
+use crate::symbol_resolver::{CallArgKind, CandidateCall};
 use crate::types::{CaptureId, CaptureOrigin, Ty, TyKind, TypeName, TypeVariance};
 
 /// Captures used while applying one selected compact call. They have no lifetime beyond that
@@ -13,6 +14,12 @@ pub(super) struct CallCaptures<'a> {
 }
 
 impl<'a> CallCaptures<'a> {
+    pub(super) fn over(
+        source: Option<&'a impl crate::symbol_source::SymbolSource>,
+    ) -> Option<Self> {
+        source.map(|source| Self::new(source))
+    }
+
     pub(super) fn new(source: &'a dyn crate::symbol_source::SymbolSource) -> Self {
         Self {
             source,
@@ -28,17 +35,6 @@ impl<'a> CallCaptures<'a> {
         ty.approximate_published_captures(&|classifier, index| {
             crate::assignable::TypeOracle::type_param_variance(&oracle, classifier, index)
         })
-    }
-
-    /// Capture the projected arguments of every kind of a call's operands.
-    pub(super) fn kinds(
-        &self,
-        kinds: impl IntoIterator<Item = crate::symbol_resolver::CallArgKind>,
-    ) -> Vec<crate::symbol_resolver::CallArgKind> {
-        kinds
-            .into_iter()
-            .map(|kind| kind.map_types(|ty| self.operand(ty)))
-            .collect()
     }
 
     pub(super) fn operand(&self, ty: Ty) -> Ty {
@@ -75,7 +71,7 @@ pub(super) fn publish_captured_callable(
     callable
 }
 
-pub(super) fn has_projected_arguments(ty: Ty) -> bool {
+pub(super) fn is_projected(ty: Ty) -> bool {
     matches!(ty.non_null().kind(), TyKind::Obj(_, arguments) if arguments.iter().any(|&argument| is_use_site(argument)))
 }
 
@@ -266,4 +262,74 @@ fn self_bound(classifier: &LibraryType, position: usize, names_itself: bool) -> 
             _ => None,
         })
         .unwrap_or(top)
+}
+
+/// The call's operand kinds with their projected arguments captured, when the call captures.
+pub(super) fn captured_kinds(
+    captures: Option<&CallCaptures<'_>>,
+    kinds: Vec<CallArgKind>,
+) -> Vec<CallArgKind> {
+    match captures {
+        Some(captures) => kinds
+            .into_iter()
+            .map(|kind| kind.map_types(|ty| captures.operand(ty)))
+            .collect(),
+        None => kinds,
+    }
+}
+
+/// Each declaration's own mapping of a call, captured the same way.
+pub(super) fn captured_candidate_calls(
+    captures: Option<&CallCaptures<'_>>,
+    calls: Vec<(CandidateCall, Vec<Ty>)>,
+) -> Vec<(CandidateCall, Vec<Ty>)> {
+    calls
+        .into_iter()
+        .map(|(mut call, types)| {
+            call.args = captured_kinds(captures, call.args);
+            (call, types)
+        })
+        .collect()
+}
+
+/// A call operand with its projected arguments captured, when the call captures.
+pub(super) fn captured_operand(captures: Option<&CallCaptures<'_>>, ty: Ty) -> Ty {
+    captures.map_or(ty, |captures| captures.operand(ty))
+}
+
+/// A selected result approximated for publication, when the call captures.
+pub(super) fn published_result(captures: Option<&CallCaptures<'_>>, ty: Ty) -> Ty {
+    captures.map_or(ty, |captures| captures.published_result(ty))
+}
+
+/// Selected parameters that left the call's operand solver, when the call captures.
+pub(super) fn published_parameters(
+    captures: Option<&CallCaptures<'_>>,
+    parameters: Vec<Ty>,
+) -> Vec<Ty> {
+    match captures {
+        Some(_) => parameters
+            .into_iter()
+            .map(Ty::approximate_captures)
+            .collect(),
+        None => parameters,
+    }
+}
+
+/// A selected publication moved out of the call's operand solver, when the call captures.
+pub(super) fn settled(
+    captures: Option<&CallCaptures<'_>>,
+    mut publication: super::selected_result_publication::CompactSelectedResultPublication,
+) -> super::selected_result_publication::CompactSelectedResultPublication {
+    if captures.is_some() {
+        publication.remove_solver_local_captures();
+    }
+    publication
+}
+
+/// Whether any call argument's type has a projected classifier argument to capture.
+pub(super) fn any_projected(arguments: &[crate::fir::ResolvedSigCallArgument<'_>]) -> bool {
+    arguments
+        .iter()
+        .any(|argument| is_projected(argument.ty.get()))
 }
