@@ -153,6 +153,15 @@ fn source_block(ir: &IrFile, result: ExprId) -> (ExprId, bool) {
             );
         }
     }
+    // A braced branch whose last statement has a value is coerced to `Any` instead of wrapped.
+    if let IrExpr::TypeOp {
+        op: crate::ir::IrTypeOp::ImplicitCoercion,
+        arg,
+        ..
+    } = &ir.exprs[result as usize]
+    {
+        return (*arg, matches!(ir.exprs[*arg as usize], IrExpr::Block { .. }));
+    }
     (result, false)
 }
 
