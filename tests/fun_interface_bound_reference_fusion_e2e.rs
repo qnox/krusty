@@ -50,17 +50,20 @@ fn a_reference_with_a_context_argument_is_one_class() {
     );
 }
 
-/// kotlinc calls and reflects an unsigned value class's `hashCode()` as its static `hashCode-impl`
-/// over the carrier, for a direct call and a bound reference alike.
+/// kotlinc calls and reflects a value class's `hashCode()` as its static `hashCode-impl` over the
+/// carrier, for a direct call and a bound reference alike: the unsigned classes, `Duration` and
+/// `Result` follow the one rule.
 #[test]
-fn an_unsigned_hash_code_is_the_value_class_static() {
+fn a_value_class_hash_code_is_its_static() {
     common::assert_classes_identical_to_kotlinc(
-        "UnsignedHashCodeImpl",
-        include_str!("box_regressions/unsignedHashCodeImpl.kt"),
+        "ValueClassHashCodeImpl",
+        include_str!("box_regressions/valueClassHashCodeImpl.kt"),
         &[
-            "UnsignedHashCodeImplKt",
-            "UnsignedHashCodeImplKt$box$f$1",
-            "UnsignedHashCodeImplKt$box$g$1",
+            "ValueClassHashCodeImplKt",
+            "ValueClassHashCodeImplKt$box$f$1",
+            "ValueClassHashCodeImplKt$box$g$1",
+            "ValueClassHashCodeImplKt$box$h$1",
+            "ValueClassHashCodeImplKt$box$i$1",
         ],
     );
 }

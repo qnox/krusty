@@ -24,23 +24,6 @@ pub(super) fn realize_unsigned_member(
     realize_jdk_unsigned_member(element, operation, member);
 }
 
-/// Realizes an unsigned value class's `hashCode()` as its static `hashCode-impl` over the carrier,
-/// the member kotlinc calls (and reflects) in place of the boxed instance method.
-pub(super) fn realize_unsigned_hash_code(
-    owner: crate::types::TypeName,
-    carrier: crate::types::Ty,
-    member: &mut LibraryMember,
-) {
-    member.owner = Some(owner);
-    member.physical_name = Some("hashCode-impl".to_string());
-    member.descriptor = crate::jvm::names::method_descriptor(&[carrier], crate::types::Ty::Int);
-    member.realization = MemberRealization::Direct {
-        pass_receiver: true,
-    };
-    member.inline = InlineKind::None;
-    member.inline_body_plan = None;
-}
-
 /// Attach an already classified primitive operation directly to its exact declaration. The source
 /// signature selected the intrinsic; the JVM value-class boundary owns its physical result shape.
 pub(super) fn realize_unsigned_bitwise_member(
