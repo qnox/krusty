@@ -562,7 +562,7 @@ impl ProductionSignatureSemantics<'_> {
         self.record_source_finding_at(owner, (file, span), report.into(), None)
     }
 
-    fn record_unresolved_reference_at(
+    pub(in crate::resolve) fn record_unresolved_reference_at(
         &self,
         declaration: crate::fir::DeclarationId,
         source: crate::fir::SourceFileId,
@@ -759,7 +759,7 @@ impl ProductionSignatureSemantics<'_> {
             .then(|| self.record_unresolved_reference(scope.owner, origin, spelling))
     }
 
-    fn record_source_diagnostic_at(
+    pub(in crate::resolve) fn record_source_diagnostic_at(
         &self,
         declaration: crate::fir::DeclarationId,
         source: crate::fir::SourceFileId,

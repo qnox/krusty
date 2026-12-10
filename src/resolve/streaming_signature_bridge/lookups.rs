@@ -795,7 +795,7 @@ impl ProductionSignatureSemantics<'_> {
     /// is candidate applicability before selection, not a retry after a root was selected: type
     /// syntax can therefore choose an explicit import when a nearer same-named classifier does not
     /// contain the written suffix.
-    pub(super) fn qualified_type_scoped_classifier_binding(
+    pub(in crate::resolve) fn qualified_type_scoped_classifier_binding(
         &self,
         scope: crate::fir::SignatureScope,
         spelling: &str,
@@ -947,7 +947,7 @@ impl ProductionSignatureSemantics<'_> {
         })
     }
 
-    pub(super) fn qualified_type_classifier_binding(
+    pub(in crate::resolve) fn qualified_type_classifier_binding(
         &self,
         scope: crate::fir::SignatureScope,
         spelling: &str,

@@ -6,7 +6,7 @@
 use super::ProductionSignatureSemantics;
 
 impl ProductionSignatureSemantics<'_> {
-    pub(super) fn with_resolver<T>(
+    pub(in crate::resolve) fn with_resolver<T>(
         &self,
         scope: crate::fir::SignatureScope,
         select: impl FnOnce(&crate::symbol_resolver::SymbolResolver<'_>) -> Option<T>,
