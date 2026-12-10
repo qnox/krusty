@@ -135,7 +135,7 @@ fn platform_inferred_result_is_potentially_nullable() {
 }
 
 #[test]
-fn overloads_with_their_own_type_parameters_are_not_compared_by_identity() {
+fn matching_generic_overloads_agree_under_substitution() {
     assert_same(
         "of_generic",
         &[(
@@ -245,5 +245,53 @@ public class Intermediate {
             ),
         ],
         0,
+    );
+}
+
+#[test]
+fn parameter_types_must_match_the_vararg_element() {
+    assert_same(
+        "of_parameter_types",
+        &[(
+            "inconsistentParameterTypes.kt",
+            include_str!("fixtures/inconsistentParameterTypes.kt"),
+        )],
+        14,
+    );
+}
+
+#[test]
+fn type_parameters_must_match_the_vararg_overload() {
+    assert_same(
+        "of_type_parameters",
+        &[(
+            "typeParameterMismatches.kt",
+            include_str!("fixtures/typeParameterMismatches.kt"),
+        )],
+        6,
+    );
+}
+
+#[test]
+fn reified_type_parameters_must_match_the_vararg_overload() {
+    assert_same(
+        "of_reified",
+        &[(
+            "reifiednessMismatches.kt",
+            include_str!("fixtures/reifiednessMismatches.kt"),
+        )],
+        2,
+    );
+}
+
+#[test]
+fn a_typealias_must_not_expose_a_less_visible_expansion() {
+    assert_same(
+        "exposed_typealias",
+        &[(
+            "exposedExpandedType.kt",
+            include_str!("fixtures/exposedExpandedType.kt"),
+        )],
+        20,
     );
 }

@@ -128,7 +128,7 @@ impl<'a> IdentityRemap<'a> {
         }
     }
 
-    fn is_identity(&self) -> bool {
+    pub(crate) fn is_identity(&self) -> bool {
         self.classifiers.is_empty() && self.carriers.is_empty()
     }
 }
@@ -166,7 +166,7 @@ fn captured_receiver(receiver: &mut super::IrCapturedReceiver, names: &IdentityR
     }
 }
 
-fn ty(value: Ty, names: &IdentityRemap<'_>) -> Ty {
+pub(crate) fn ty(value: Ty, names: &IdentityRemap<'_>) -> Ty {
     match value.kind() {
         TyKind::Obj(classifier, arguments) => Ty::obj_args_name(
             remapped_name(classifier, names),
@@ -1220,6 +1220,9 @@ fn remap_class(class: &mut super::IrClass, names: &IdentityRemap<'_>) {
         .for_each(|value| name(value, names));
     for constructor in &mut class.secondary_ctors {
         annotations(&mut constructor.annotations, names);
+        for parameter in &mut constructor.parameter_annotations {
+            annotations(parameter, names);
+        }
         tys(&mut constructor.prefix_params, names);
         tys(&mut constructor.params, names);
         for (_, parameter) in &mut constructor.named_params {
@@ -1484,6 +1487,9 @@ impl super::IrFile {
         }
         for constructor in self.checked_constructor_bodies.values_mut() {
             annotations(&mut constructor.annotations, names);
+            for parameter in &mut constructor.parameter_annotations {
+                annotations(parameter, names);
+            }
             for (_, parameter) in &mut constructor.parameters {
                 *parameter = ty(*parameter, names);
             }

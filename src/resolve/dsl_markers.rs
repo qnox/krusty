@@ -16,6 +16,14 @@ impl Checker<'_> {
         let Some(root) = ty.non_null().kotlin_class_internal() else {
             return Vec::new();
         };
+        self.tower_facts
+            .get_or_compute(super::tower_facts::TowerFact::DslMarkers, root, || {
+                self.classifier_dsl_markers(root)
+            })
+            .to_vec()
+    }
+
+    fn classifier_dsl_markers(&self, root: TypeName) -> Vec<TypeName> {
         let source = self.fed_source();
         let dsl_marker = crate::types::wk::dsl_marker();
         let mut markers = Vec::new();
@@ -200,4 +208,74 @@ pub(super) fn lambda_receiver_annotations(
         .parameter_annotations(signature.context_count)
         .chain(signature.type_annotations())
         .collect()
+}
+
+/// An alias's checked declaration annotations apply through each named expansion. Traversal
+/// follows qualified alias identities, leaving direct uses of the expanded class unaffected.
+fn source_alias_markers(
+    table: &SymbolTable,
+    alias: TypeName,
+    is_marker: &impl Fn(TypeName) -> bool,
+) -> Vec<TypeName> {
+    let mut pending = Some(alias);
+    let mut visited = HashSet::default();
+    let mut markers = Vec::new();
+    while let Some(alias) = pending {
+        if !visited.insert(alias) {
+            break;
+        }
+        if let Some(annotations) = table.source_alias_annotations.get(&alias) {
+            markers.extend(
+                annotations
+                    .iter()
+                    .copied()
+                    .filter(|&value| is_marker(value)),
+            );
+        }
+        pending = table
+            .alias_expansion_spellings
+            .get(&alias)
+            .and_then(|(spelling, _, _)| spelling.alias);
+    }
+    markers
+}
+
+/// Apply declaration-owned DSL markers to the receiver position of its semantic function type.
+pub(super) fn with_alias_receiver_markers(
+    function: Ty,
+    table: &SymbolTable,
+    alias: TypeName,
+    resolver: &crate::symbol_resolver::SymbolResolver<'_>,
+) -> Ty {
+    let TyKind::Fun(signature) = function.kind() else {
+        return function;
+    };
+    let mut annotations = signature.annotations.clone();
+    let before = annotations.len();
+    let site = crate::types::FnAnnotationSite::Parameter(signature.context_count as u32);
+    let markers = source_alias_markers(table, alias, &|annotation| {
+        resolver.classifier(annotation).is_some_and(|class| {
+            class
+                .annotations
+                .iter()
+                .any(|meta| meta.annotation == crate::types::wk::dsl_marker())
+        })
+    });
+    for annotation in markers {
+        let marker = crate::types::FnAnnotation { site, annotation };
+        if !annotations.contains(&marker) {
+            annotations.push(marker);
+        }
+    }
+    if annotations.len() == before {
+        return function;
+    }
+    Ty::fun_annotated(
+        signature.params.clone(),
+        signature.ret,
+        signature.context_count,
+        signature.has_receiver,
+        signature.suspend,
+        annotations,
+    )
 }

@@ -182,6 +182,7 @@ pub struct CtorMeta<'a> {
     pub param_spellings: &'a [crate::spelling::Spelled],
     /// Per-parameter `DECLARES_DEFAULT_VALUE` flags in the same source order as `params`.
     pub param_defaults: &'a [bool],
+    pub parameter_annotations: &'a [crate::metadata::MetadataAnnotations],
     /// Index into `params` of a `vararg` parameter — emits `ValueParameter.vararg_element_type`
     /// (f4), the record a consumer needs to admit `C(a, b, c)` against `vararg` (without it the
     /// parameter reads as a plain array and the call resolves to nothing).
@@ -240,8 +241,8 @@ pub struct ClassTail<'a> {
     pub companion: Option<&'a str>,
     pub nested: &'a [&'a str],
     pub member_order: &'a [ClassMemberOrder],
-    /// Type aliases declared directly in this classifier. They share source-order string interning
-    /// with functions and properties, then serialize as `Class.type_alias` (field 11).
+    /// Type aliases declared directly in this classifier. Their records are visited after every
+    /// other member, then serialize as `Class.type_alias` (field 11).
     pub type_aliases: &'a [crate::metadata::builder::TypeAliasMeta],
     /// Secondary constructors (after the primary), each `Class.constructor` (f8). They intern their
     /// strings right after the primary ctor, before properties/functions.
@@ -317,6 +318,9 @@ pub struct ClassTail<'a> {
     /// `Constructor.annotation`, `Property.annotation`, `Function.annotation`, the value-parameter
     /// and enum-entry records). Selected from the finalized source-language feature set.
     pub annotations_in_metadata: bool,
+    /// Declaration names used to encode a nested type alias as `LOwner$Alias;` rather than the
+    /// slash identity metadata would otherwise render.
+    pub declaration_names: Option<crate::metadata::type_encoder::DeclarationNameLookup<'a>>,
 }
 
 static NO_LOCAL_CLASSIFIERS: std::sync::LazyLock<crate::fx_hash::HashSet<TypeName>> =
@@ -360,6 +364,7 @@ impl Default for ClassTail<'_> {
             is_enum: false,
             is_script: false,
             annotations_in_metadata: true,
+            declaration_names: None,
         }
     }
 }

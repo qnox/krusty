@@ -98,6 +98,7 @@ static void kt_thread_remove(KThread *thread) {
         link = &(*link)->next;
     }
     *link = thread->next;
+    kt_workers_thread_ended(thread);
     KThreadObjectSlot *slot = thread->object_slots;
     while (slot != NULL) {
         KThreadObjectSlot *next = slot->next;
@@ -134,6 +135,8 @@ static void kt_end_on_uncaught(const KThread *thread) {
     }
     kt_report_uncaught(name, length);
 }
+
+void kt_end_on_uncaught_current(void) { kt_end_on_uncaught(kt_running); }
 
 static KThread *kt_thread_of(long tid) {
     for (KThread *thread = kt_threads; thread != NULL; thread = thread->next) {

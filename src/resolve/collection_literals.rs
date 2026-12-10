@@ -11,7 +11,7 @@ use crate::libraries::FunctionInfo;
 use crate::symbol_resolver::CallArgKind;
 use crate::types::{type_name, Ty, TypeName};
 
-use super::Checker;
+use super::{Checker, CheckerScope};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct StandardCollectionFactory {
@@ -52,6 +52,26 @@ pub(super) fn default_factory() -> StandardCollectionFactory {
 }
 
 impl Checker<'_> {
+    /// An expectation-free argument probe checks elements against the fallback collection.
+    /// The selected parameter owns the check when the call can supply an expectation.
+    pub(super) fn check_collection_literal_argument(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        call: ExprId,
+        args: &[ExprId],
+        span: Span,
+        expected: Option<Ty>,
+    ) -> Ty {
+        let probe_mark = (expected.is_none() && self.is_call_value_argument(call))
+            .then_some(self.diags.diags.len());
+        let result = self.check_collection_literal(scope, call, args, span, expected);
+        if let Some(mark) = probe_mark {
+            self.postponed_diagnostics
+                .capture_since(call, self.diags, mark);
+        }
+        result
+    }
+
     /// Whether a selected parameter can supply a language-defined construction strategy for a
     /// collection literal. This is intentionally a target-availability query, not a second call
     /// resolver: overload applicability for the factory itself is checked exactly once when the

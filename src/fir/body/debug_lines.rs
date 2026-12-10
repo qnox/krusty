@@ -77,6 +77,16 @@ pub struct FirStatementDebugLines {
     pub target: u32,
 }
 
+/// Byte offsets retained only for an actualized default copied between files. Backends can
+/// choose how to interpret them without changing the preserved source origins.
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct CopiedDefaultDebugOffsets {
+    source: SourceFileId,
+    target: SourceFileId,
+    expressions: Vec<(usize, [Option<u32>; 3])>,
+    statements: Vec<(usize, [Option<u32>; 2])>,
+}
+
 /// A body's line-only source metadata: one entry per expression and statement, the file's line
 /// count, and a local callable's closing line.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -85,6 +95,7 @@ pub(super) struct FirBodyDebugLines {
     source_line_count: u32,
     expressions: Vec<FirExpressionDebugLines>,
     statements: Vec<FirStatementDebugLines>,
+    copied_default: Option<Box<CopiedDefaultDebugOffsets>>,
     /// 1-based line of a block body's closing `}` (0 = unknown).
     close_line: u32,
     /// 1-based line of the declaration's header, where kotlinc maps code it generates for the
@@ -104,6 +115,11 @@ impl FirBodyDebugLines {
     pub(super) fn payload_bytes(&self) -> usize {
         self.expressions.len() * std::mem::size_of::<FirExpressionDebugLines>()
             + self.statements.len() * std::mem::size_of::<FirStatementDebugLines>()
+            + self.copied_default.as_ref().map_or(0, |copied| {
+                std::mem::size_of::<CopiedDefaultDebugOffsets>()
+                    + copied.expressions.len() * std::mem::size_of::<(usize, [Option<u32>; 3])>()
+                    + copied.statements.len() * std::mem::size_of::<(usize, [Option<u32>; 2])>()
+            })
     }
 }
 
@@ -156,6 +172,117 @@ impl FirBody {
 
     pub(crate) fn set_close_line(&mut self, line: u32) {
         self.debug_lines.close_line = line;
+    }
+
+    pub(crate) fn record_copied_debug_offsets(
+        &mut self,
+        file: &crate::ast::File,
+        source: SourceFileId,
+        target: SourceFileId,
+        origins: &OriginStore,
+    ) {
+        let written_span = |origin| {
+            origins
+                .source_span(origin)
+                .and_then(|(owner, span)| (owner == source).then_some(span))
+        };
+        let mut copied = CopiedDefaultDebugOffsets {
+            source,
+            target,
+            expressions: Vec::new(),
+            statements: Vec::new(),
+        };
+        for (index, (expression, lines)) in self
+            .expressions
+            .iter()
+            .zip(&self.debug_lines.expressions)
+            .enumerate()
+        {
+            if let Some(span) = written_span(expression.origin) {
+                let offsets = [
+                    (lines.start != 0).then_some(span.lo),
+                    (lines.source != 0).then(|| {
+                        file.expression_at_span(span).map_or(span.lo, |raw| {
+                            file.expression_source_span(crate::ast::ExprId(raw)).lo
+                        })
+                    }),
+                    (lines.end != 0).then_some(span.hi),
+                ];
+                if offsets.iter().any(Option::is_some) {
+                    copied.expressions.push((index, offsets));
+                }
+            }
+        }
+        for (index, (statement, lines)) in self
+            .statements
+            .iter()
+            .zip(&self.debug_lines.statements)
+            .enumerate()
+        {
+            if let Some(span) = written_span(statement.origin) {
+                let source = (lines.source != 0).then_some(span.lo);
+                let target = (lines.target != 0)
+                    .then(|| file.statement_at_span(span))
+                    .flatten()
+                    .and_then(|id| file.assignment_target_spans.get(&id))
+                    .map(|span| span.lo);
+                if source.is_some() || target.is_some() {
+                    copied.statements.push((index, [source, target]));
+                }
+            }
+        }
+        self.debug_lines.copied_default = Some(Box::new(copied));
+        self.for_each_nested_debug_body(|body| {
+            body.record_copied_debug_offsets(file, source, target, origins);
+        });
+    }
+
+    pub(crate) fn place_copied_debug_lines(
+        &mut self,
+        line_at: &mut impl FnMut(SourceFileId, SourceFileId, u32) -> u32,
+    ) {
+        let Some(copied) = self.debug_lines.copied_default.take() else {
+            return;
+        };
+        let CopiedDefaultDebugOffsets {
+            source,
+            target,
+            expressions,
+            statements,
+        } = *copied;
+        let mut place = |line: &mut u32, offset| {
+            if let Some(offset) = offset {
+                *line = line_at(source, target, offset);
+            }
+        };
+        for (id, [start, source, end]) in expressions {
+            let lines = &mut self.debug_lines.expressions[id];
+            place(&mut lines.start, start);
+            place(&mut lines.source, source);
+            place(&mut lines.end, end);
+        }
+        for (id, [source, target]) in statements {
+            let lines = &mut self.debug_lines.statements[id];
+            place(&mut lines.source, source);
+            place(&mut lines.target, target);
+        }
+        self.for_each_nested_debug_body(|body| body.place_copied_debug_lines(line_at));
+    }
+
+    fn for_each_nested_debug_body(&mut self, mut visit: impl FnMut(&mut FirBody)) {
+        for expression in &mut self.expressions {
+            if let FirExprKind::Lambda { body, .. } = &mut expression.kind {
+                visit(body);
+            }
+        }
+        for statement in &mut self.statements {
+            if let FirStatementKind::LocalFunction { body, .. } = &mut statement.kind {
+                visit(body);
+            }
+        }
+        for body in &mut self.inline_nested_declaration_bodies {
+            visit(body);
+        }
     }
 
     pub(crate) fn attach_debug_lines(

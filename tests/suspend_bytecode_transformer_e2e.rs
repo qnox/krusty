@@ -9,6 +9,9 @@
 
 use super::common;
 
+const CHAINED_RECEIVER_PROGRAM: &str =
+    include_str!("box_regressions/multimodule/ChainedSuspendInlineReceiver.kt");
+
 const WORK: &str = "suspend fun leaf() {}\n\
 suspend fun value(): Int = 1\n\
 suspend fun work(count: Int, ref: String): Int {\n\
@@ -405,42 +408,38 @@ fun box(): String {\n\
 }
 
 #[test]
+fn a_generic_suspend_call_in_tail_position_can_forward_unit() {
+    let source = r#"private suspend fun <T> around(block: suspend () -> T): T = block()
+
+suspend fun forwarded() = around { Unit }
+
+suspend fun consumed() {
+    around { "discard" }
+}
+"#;
+    let classes = common::classes_against_kotlinc_module_without_script_runtime(&[(
+        "GenericUnitTail.kt",
+        source,
+    )]);
+    let differences = classes.differences();
+    assert!(differences.is_empty(), "{}", differences.join("\n"));
+}
+
+#[test]
 fn a_chained_suspend_extension_reuses_its_unnamed_receiver_slot() {
-    let library = r#"package fixtures
-
-import kotlin.coroutines.intrinsics.suspendCoroutineUninterceptedOrReturn
-
-class Reply(val value: String) {
-    suspend fun unwrap(): Any? = suspendCoroutineUninterceptedOrReturn { value }
-}
-
-class Http {
-    suspend fun request(url: String): Reply = suspendCoroutineUninterceptedOrReturn { Reply(url) }
-}
-
-suspend inline fun Http.get(url: String): Reply = request(url)
-
-suspend inline fun <reified T> Reply.body(): T = unwrap() as T
-"#;
-    let consumer = r#"import fixtures.*
-
-class Client(private val http: Http, private val base: String) {
-    suspend fun chained(): String {
-        val url = "$base/app"
-        return http.get(url).body()
-    }
-
-    suspend fun named(): String {
-        val url = "$base/app"
-        val response = http.get(url)
-        return response.body()
-    }
-
-    suspend fun input(response: Reply): String = response.body()
-}
-"#;
+    let modules = krusty::conformance::split_modules(CHAINED_RECEIVER_PROGRAM)
+        .expect("a two-module program");
+    let source = |name: &str| {
+        let module = modules
+            .iter()
+            .find(|module| module.name == name)
+            .unwrap_or_else(|| panic!("module {name}"));
+        assert_eq!(module.files.len(), 1);
+        module.files[0].1.clone()
+    };
+    let (library, consumer) = (source("lib"), source("main"));
     let classes =
-        common::classes_against_kotlinc_lib("Client", &[("Library.kt", library)], consumer)
+        common::classes_against_kotlinc_lib("Client", &[("Library.kt", &library)], &consumer)
             .expect("reference compiler available");
     let differences = classes.differences();
     assert!(differences.is_empty(), "{}", differences.join("\n"));
