@@ -14957,7 +14957,7 @@ mod tests {
     mod unknown_named_argument;
 
     fn initialized_jvm_libraries(
-        classpath: std::rc::Rc<crate::jvm::classpath::Classpath>,
+        classpath: std::sync::Arc<crate::jvm::classpath::Classpath>,
     ) -> crate::jvm::jvm_libraries::JvmLibraries {
         crate::jvm::jvm_libraries::JvmLibraries::new(classpath)
             .expect("JVM provider initialization")
@@ -15960,7 +15960,7 @@ fun rejected(owner: Owner) { owner.hidden() }
         // Lowering must receive that semantic identity directly instead of an `Obj("T")` marker it
         // would have to reinterpret by spelling.
         let source = "class T\ninline fun <reified T : Any> literal() = T::class";
-        let platform = initialized_jvm_libraries(std::rc::Rc::new(
+        let platform = initialized_jvm_libraries(std::sync::Arc::new(
             crate::jvm::classpath::Classpath::new(Vec::new()),
         ));
         let (file, info, diagnostics) = retained_platform_analysis(source, Box::new(platform));
@@ -16013,7 +16013,7 @@ fun rejected(owner: Owner) { owner.hidden() }
             interface Core { fun <T : Any> getFor(id: String, type: KClass<T>): T }\n\
             inline fun <reified T : Any> Core.getFor(id: String): T = getFor(id, T::class)";
         let platform =
-            initialized_jvm_libraries(std::rc::Rc::new(crate::toolchain::stdlib_classpath()));
+            initialized_jvm_libraries(std::sync::Arc::new(crate::toolchain::stdlib_classpath()));
         let (file, info, diagnostics) = retained_platform_analysis(source, Box::new(platform));
         let call = file
             .expr_arena
@@ -18418,7 +18418,7 @@ fun box(): String {
         if let Some(jdk) = crate::toolchain::jdk_modules() {
             classpath.push(jdk);
         }
-        let platform = initialized_jvm_libraries(std::rc::Rc::new(
+        let platform = initialized_jvm_libraries(std::sync::Arc::new(
             crate::jvm::classpath::Classpath::new(classpath),
         ));
         let (_, _, diagnostics) = retained_platform_analysis(source, Box::new(platform));
@@ -18443,7 +18443,7 @@ fun box(): String {
         if let Some(jdk) = crate::toolchain::jdk_modules() {
             classpath.push(jdk);
         }
-        let platform = initialized_jvm_libraries(std::rc::Rc::new(
+        let platform = initialized_jvm_libraries(std::sync::Arc::new(
             crate::jvm::classpath::Classpath::new(classpath),
         ));
         let (_, _, diagnostics) = retained_platform_analysis(source, Box::new(platform));
@@ -18683,7 +18683,7 @@ fun box(): String {
         let source = "val String.length: String get() = \"bad\"\n\
              fun len(s: String, n: String?): Int = s.length + (n?.length ?: 0)";
         let mut diagnostics = DiagSink::new();
-        let cp = std::rc::Rc::new(crate::toolchain::stdlib_and_jdk_classpath());
+        let cp = std::sync::Arc::new(crate::toolchain::stdlib_and_jdk_classpath());
         let (file, symbols, info) = crate::frontend::analyze_source(
             source,
             jvm_platform(Box::new(initialized_jvm_libraries(cp))),
@@ -18762,7 +18762,7 @@ fun box(): String {
         let source = "enum class Direct { VALUE }\n\
              class Owner { enum class Nested { VALUE } }\n\
              fun inspect() { Direct.entries; Owner.Nested.entries }";
-        let platform = initialized_jvm_libraries(std::rc::Rc::new(
+        let platform = initialized_jvm_libraries(std::sync::Arc::new(
             crate::toolchain::stdlib_and_jdk_classpath(),
         ));
         let (file, info, diagnostics) = retained_platform_analysis(source, Box::new(platform));
@@ -18833,7 +18833,7 @@ fun box(): String {
     fn enum_name_and_ordinal_are_ordinary_inherited_properties() {
         let source = "enum class State { READY }\n\
              fun inspect(state: State): String = state.name + state.ordinal";
-        let platform = initialized_jvm_libraries(std::rc::Rc::new(
+        let platform = initialized_jvm_libraries(std::sync::Arc::new(
             crate::toolchain::stdlib_and_jdk_classpath(),
         ));
         let (file, info, diagnostics) = retained_platform_analysis(source, Box::new(platform));
@@ -20065,7 +20065,7 @@ fun box(): String {
         if let Some(jdk) = crate::toolchain::jdk_modules() {
             classpath.push(jdk);
         }
-        let platform = initialized_jvm_libraries(std::rc::Rc::new(
+        let platform = initialized_jvm_libraries(std::sync::Arc::new(
             crate::jvm::classpath::Classpath::new(classpath),
         ));
         let inputs = [crate::frontend::SourceInput::kotlin(source)];
@@ -21033,7 +21033,7 @@ fun use() {
         let _ = crate::frontend::analyze_source(
             source,
             jvm_platform(Box::new(
-                crate::jvm::jvm_libraries::JvmLibraries::new(std::rc::Rc::new(
+                crate::jvm::jvm_libraries::JvmLibraries::new(std::sync::Arc::new(
                     crate::jvm::classpath::Classpath::new(
                         crate::toolchain::jvm_classpath_jars_for("// WITH_STDLIB"),
                     ),
@@ -22346,7 +22346,7 @@ fun use(counter: Counter) {
              }";
         let mut classpath_entries = crate::toolchain::classpath_jars_for("");
         classpath_entries.push(jdk_modules);
-        let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(classpath_entries));
+        let classpath = Arc::new(crate::jvm::classpath::Classpath::new(classpath_entries));
         let platform = initialized_jvm_libraries(classpath);
         let (file, info, diagnostics) = retained_platform_analysis(source, Box::new(platform));
         assert_no_diags(&diagnostics);
@@ -22389,7 +22389,7 @@ fun use(counter: Counter) {
                  return if (property.get() == 1) \"OK\" else \"fail\"\n\
              }";
         let mut diagnostics = DiagSink::new();
-        let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(vec![stdlib]));
+        let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(vec![stdlib]));
         let platform = initialized_jvm_libraries(classpath);
         let (_, symbols, info) = crate::frontend::analyze_source(
             source,

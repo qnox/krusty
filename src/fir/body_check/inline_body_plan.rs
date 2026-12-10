@@ -985,7 +985,7 @@ mod tests {
             "kotlinx-coroutines-core was not provisioned: {classpath:?}"
         );
         let platform = Box::new(
-            crate::jvm::jvm_libraries::JvmLibraries::new(std::rc::Rc::new(
+            crate::jvm::jvm_libraries::JvmLibraries::new(std::sync::Arc::new(
                 crate::jvm::classpath::Classpath::new(classpath),
             ))
             .expect("JVM provider initialization"),

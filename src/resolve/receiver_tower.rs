@@ -773,7 +773,7 @@ mod tests {
         use crate::source::SourceInput;
         MAX_BUILDS_PER_QUERY.with(|max| max.set(0));
         let inputs = [SourceInput::kotlin(source).with_file_stem("ReceiverTowerBuilds")];
-        let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(
+        let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(
             crate::toolchain::jvm_classpath_jars_for(source),
         ));
         let mut diagnostics = crate::diag::DiagSink::new();

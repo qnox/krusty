@@ -6,7 +6,9 @@ use crate::jvm::classreader::{ClassInfo, MethodSig};
 use crate::types::{type_name, TypeName};
 
 #[derive(Default)]
-pub(super) struct JavaPackageNullness(std::cell::RefCell<HashMap<TypeName, JavaNullnessScope>>);
+pub(super) struct JavaPackageNullness(
+    crate::worker_cells::SharedCell<HashMap<TypeName, JavaNullnessScope>>,
+);
 
 impl JavaPackageNullness {
     fn get(

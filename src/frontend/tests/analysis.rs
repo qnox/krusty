@@ -2059,7 +2059,7 @@ fn invalid_dependency_metadata_is_one_terminal_frontend_diagnostic() {
     )
     .expect("write shadowed valid class");
 
-    let classpath = std::rc::Rc::new(Classpath::new(vec![
+    let classpath = std::sync::Arc::new(Classpath::new(vec![
         root.join("earlier"),
         root.join("later"),
     ]));
