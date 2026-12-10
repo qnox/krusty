@@ -26,9 +26,19 @@ object ItemMaker : Maker<Item> {
     override fun take(values: Array<Item?>) {}
 }
 
+object NullableItemMaker : Maker<Item?> {
+    override fun make(size: Int): Array<Item?> = arrayOfNulls(size)
+
+    override fun makeAll(size: Int): Array<Item?> = arrayOfNulls(size)
+
+    override fun take(values: Array<Item?>) {}
+}
+
 fun box(): String {
     val maker: Maker<Item> = ItemMaker
     if (maker.make(2).size != 2 || maker.makeAll(3).size != 3) return "sizes"
+    val nullable: Maker<Item?> = NullableItemMaker
+    if (nullable.make(2).size != 2 || nullable.makeAll(3).size != 3) return "nullable sizes"
     return "OK"
 }
 "#;
