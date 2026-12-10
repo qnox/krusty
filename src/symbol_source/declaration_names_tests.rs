@@ -19,7 +19,7 @@ impl SymbolSource for NameRecord {
         (declaration == Key::Ordinary(self.identity)).then(|| self.name.clone())
     }
 
-    fn symbols(&self, _: SymbolNamespace, _: &str) -> std::rc::Rc<ResolvedSymbols> {
+    fn symbols(&self, _: SymbolNamespace, _: &str) -> std::sync::Arc<ResolvedSymbols> {
         panic!("a bound declaration-name query must not reopen source-name lookup")
     }
 }

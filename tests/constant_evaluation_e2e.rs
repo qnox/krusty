@@ -73,6 +73,46 @@ const val stringLength = "abc".length
 }
 
 #[test]
+fn reading_a_constant_through_a_value_receiver_requires_runtime_evaluation() {
+    let source = r#"object Owner { const val value = "OK" }
+val alias = Owner
+fun receiver() = Owner
+
+const val qualified = Owner.value
+const val fromAlias = alias.value
+const val fromCall = receiver().value
+annotation class Mark(val text: String = Owner.value)
+@Mark(Owner.value) fun accepted() {}
+@Mark("text: ${alias.value}") fun rejected() {}
+annotation class Default(val text: String = alias.value + "!")
+"#;
+    let result = common::compiler_diagnostics_with_shared_args(
+        &[("ValueQualifiedConstant.kt", source)],
+        &[common::stdlib_jar()],
+        &["-Xrender-internal-diagnostic-names".into()],
+    );
+    assert_eq!(common::compiler_errors(&result.reference_stderr).len(), 4);
+    common::expect_identical_rejection(&result, "value-qualified constant reads");
+}
+
+#[test]
+fn a_suppressed_value_receiver_annotation_default_is_accepted() {
+    let source = r#"object Owner { const val value = "OK" }
+val alias = Owner
+@Suppress("ANNOTATION_PARAMETER_DEFAULT_VALUE_MUST_BE_CONSTANT")
+annotation class Suppressed(val text: String = alias.value + "!")
+annotation class Reported(val text: String = alias.value + "!")
+"#;
+    let result = common::compiler_diagnostics_with_shared_args(
+        &[("SuppressedValueReceiverDefault.kt", source)],
+        &[common::stdlib_jar()],
+        &["-Xrender-internal-diagnostic-names".into()],
+    );
+    assert_eq!(common::compiler_errors(&result.reference_stderr).len(), 1);
+    common::expect_identical_rejection(&result, "suppressed value-receiver annotation default");
+}
+
+#[test]
 fn nonconstant_property_reads_in_constant_initializers() {
     let source = r#"
 val code = 65

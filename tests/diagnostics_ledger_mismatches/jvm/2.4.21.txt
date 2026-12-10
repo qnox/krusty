@@ -153,7 +153,6 @@ compiler/testData/diagnostics/tests/annotations/annotationArgumentScopeForNested
 compiler/testData/diagnostics/tests/annotations/annotationInheritance.kt
 compiler/testData/diagnostics/tests/annotations/annotationModifier.kt
 compiler/testData/diagnostics/tests/annotations/annotationOnParameterInFunctionType.kt
-compiler/testData/diagnostics/tests/annotations/annotationParameterMustBeConstant/annotationConstructorDefaultParameter.kt
 compiler/testData/diagnostics/tests/annotations/annotationParameterMustBeConstant/standaloneInExpression.kt
 compiler/testData/diagnostics/tests/annotations/annotationRenderingInTypes.kt
 compiler/testData/diagnostics/tests/annotations/annotationsOnLambdaAsCallArgument.kt
@@ -210,7 +209,6 @@ compiler/testData/diagnostics/tests/annotations/nestedClassAsIsAsAnnotationParam
 compiler/testData/diagnostics/tests/annotations/nestedClassesInAnnotations.kt
 compiler/testData/diagnostics/tests/annotations/noNameProperty.kt
 compiler/testData/diagnostics/tests/annotations/nonConstArrayAsSpreadArgument.kt
-compiler/testData/diagnostics/tests/annotations/nonConstArrayAsSpreadArgumentInDefaults.kt
 compiler/testData/diagnostics/tests/annotations/onFunctionParameter.kt
 compiler/testData/diagnostics/tests/annotations/onInitializer.kt
 compiler/testData/diagnostics/tests/annotations/onLoops.kt
@@ -559,15 +557,6 @@ compiler/testData/diagnostics/tests/cast/IsErasedAllowForTypeWithIrrelevantMixin
 compiler/testData/diagnostics/tests/cast/IsErasedAllowFromOut.kt
 compiler/testData/diagnostics/tests/cast/IsErasedAllowFromOut2.kt
 compiler/testData/diagnostics/tests/cast/IsErasedAllowFromOutAtClass.kt
-compiler/testData/diagnostics/tests/cast/IsErasedDisallowDifferentArgInvariantPosition.kt
-compiler/testData/diagnostics/tests/cast/IsErasedDisallowForOverridenVariance.kt
-compiler/testData/diagnostics/tests/cast/IsErasedDisallowForTypeWithConstraints.kt
-compiler/testData/diagnostics/tests/cast/IsErasedDisallowFromAny.kt
-compiler/testData/diagnostics/tests/cast/IsErasedDisallowFromIn.kt
-compiler/testData/diagnostics/tests/cast/IsErasedDisallowFromOut.kt
-compiler/testData/diagnostics/tests/cast/IsErasedDisallowFromOutAtClass.kt
-compiler/testData/diagnostics/tests/cast/IsErasedDissallowForSubtypeMappedToTwoParamsWithFirstInvalid.kt
-compiler/testData/diagnostics/tests/cast/IsErasedDissallowForSubtypeMappedToTwoParamsWithSecondInvalid.kt
 compiler/testData/diagnostics/tests/cast/IsErasedTasT.kt
 compiler/testData/diagnostics/tests/cast/IsErasedUpcastToNonReified.kt
 compiler/testData/diagnostics/tests/cast/IsRecursionSustainable.kt
@@ -932,7 +921,6 @@ compiler/testData/diagnostics/tests/constantEvaluator/constant/duplicateLabelWit
 compiler/testData/diagnostics/tests/constantEvaluator/constant/identityCompare.kt
 compiler/testData/diagnostics/tests/constantEvaluator/constant/integer.kt
 compiler/testData/diagnostics/tests/constantEvaluator/constant/intrinsicConstOnIncorrectProperty.kt
-compiler/testData/diagnostics/tests/constantEvaluator/constant/nonConstAnnotationConstructorParam.kt
 compiler/testData/diagnostics/tests/constantEvaluator/constant/nonConstValuesInConstContext.kt
 compiler/testData/diagnostics/tests/constantEvaluator/constant/trim.kt
 compiler/testData/diagnostics/tests/constantEvaluator/constant/typeAliasToUnsigned.kt
@@ -4499,8 +4487,6 @@ compiler/testData/diagnostics/tests/regressions/kt31975.kt
 compiler/testData/diagnostics/tests/regressions/kt328.kt
 compiler/testData/diagnostics/tests/regressions/kt334.kt
 compiler/testData/diagnostics/tests/regressions/kt3810.kt
-compiler/testData/diagnostics/tests/regressions/kt398.kt
-compiler/testData/diagnostics/tests/regressions/kt399.kt
 compiler/testData/diagnostics/tests/regressions/kt402.kt
 compiler/testData/diagnostics/tests/regressions/kt411.kt
 compiler/testData/diagnostics/tests/regressions/kt442.kt
@@ -5624,15 +5610,12 @@ compiler/testData/diagnostics/testsWithStdLib/annotations/annotationDefaultTarge
 compiler/testData/diagnostics/testsWithStdLib/annotations/annotationParameterMustBeConstant/array.kt
 compiler/testData/diagnostics/testsWithStdLib/annotations/annotationParameterMustBeConstant/simple.kt
 compiler/testData/diagnostics/testsWithStdLib/annotations/annotationParameterMustBeConstant/useOfNonConstVal.kt
-compiler/testData/diagnostics/testsWithStdLib/annotations/annotationParameters/kt10136.kt
-compiler/testData/diagnostics/testsWithStdLib/annotations/annotationParameters/nonConstValAsArgument.kt
 compiler/testData/diagnostics/testsWithStdLib/annotations/annotationParameters/orderWithValue.kt
 compiler/testData/diagnostics/testsWithStdLib/annotations/annotationParameters/orderWithoutValue.kt
 compiler/testData/diagnostics/testsWithStdLib/annotations/annotationParameters/valueArrayAndOtherDefault.kt
 compiler/testData/diagnostics/testsWithStdLib/annotations/annotationTargetResolvedAmbiguously.kt
 compiler/testData/diagnostics/testsWithStdLib/annotations/annotationUseSites.kt
 compiler/testData/diagnostics/testsWithStdLib/annotations/annotationsTargetingNonExistentAccessor.kt
-compiler/testData/diagnostics/testsWithStdLib/annotations/defaultValueMustBeConstant.kt
 compiler/testData/diagnostics/testsWithStdLib/annotations/deprecatedAll.kt
 compiler/testData/diagnostics/testsWithStdLib/annotations/jvmDefault/jvmDefaultWithCompatibility/disable.kt
 compiler/testData/diagnostics/testsWithStdLib/annotations/jvmDefault/jvmDefaultWithCompatibility/enable.kt
@@ -5826,7 +5809,6 @@ compiler/testData/diagnostics/testsWithStdLib/contracts/genericsInContractTypeAs
 compiler/testData/diagnostics/testsWithStdLib/contracts/genericsInContractTypeAssertions/withGenericListTypeArg.kt
 compiler/testData/diagnostics/testsWithStdLib/contracts/genericsInContractTypeAssertions/withReturnsNotNull.kt
 compiler/testData/diagnostics/testsWithStdLib/contracts/genericsInContractTypeAssertions/withTypealias.kt
-compiler/testData/diagnostics/testsWithStdLib/contracts/genericsInContractTypeAssertions/withСallsinplace.kt
 compiler/testData/diagnostics/testsWithStdLib/contracts/newSyntax/complexContractDescription.kt
 compiler/testData/diagnostics/testsWithStdLib/contracts/newSyntax/onelineFunctionsContractDescription.kt
 compiler/testData/diagnostics/testsWithStdLib/contracts/newSyntax/propertyAccessorsContractDescription.kt

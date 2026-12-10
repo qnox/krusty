@@ -136,8 +136,8 @@ pub struct JvmLibraries {
     /// `ConcurrentMapPurelyImplemented` for this compilation: whether `ConcurrentHashMap` and
     /// `ConcurrentSkipListMap` purely implement `ConcurrentMap`.
     concurrent_map_purely_implemented: bool,
-    /// Builtin implementation facts, which depend only on this compilation's declarations.
-    builtin_implementations: crate::symbol_source::BuiltinImplementationMemo,
+    /// Memos of this compilation's declarations; its settings reset them.
+    memos: crate::symbol_source::ProviderMemos,
     /// Classifiers whose `@SinceKotlin` callable of a given name this compilation withheld.
     /// Keyed by the declaration's receiver or owner, not by the shared classpath cache.
     api_withheld:
@@ -984,7 +984,7 @@ impl JvmLibraries {
             builtins_customizer: JvmBuiltInsCustomizer,
             api_version: LanguageVersion::default(),
             concurrent_map_purely_implemented: false,
-            builtin_implementations: Default::default(),
+            memos: Default::default(),
             api_withheld: Default::default(),
             building_types: Default::default(),
             scoped_property_stability: Default::default(),
@@ -3302,7 +3302,7 @@ impl JvmLibraries {
         &self,
         namespace: SymbolNamespace,
         name: &str,
-    ) -> std::rc::Rc<crate::libraries::ResolvedSymbols> {
+    ) -> std::sync::Arc<crate::libraries::ResolvedSymbols> {
         use crate::libraries::{Callables, ResolvedSymbols};
         if let Some(cached) = self.cp.cached_symbols(self.class_view(), namespace, name) {
             return cached;

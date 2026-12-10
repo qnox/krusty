@@ -196,6 +196,39 @@ impl KlibPublicIdSignature {
         }
     }
 
+    /// The signature Kotlin/Native's `klib dump-metadata-signatures` renders as `line`:
+    /// `<package>/<declaration path>|<mangled name>[<mask in binary>]`, with `null` for a
+    /// declaration that has no member id. `None` when `line` is not in that form.
+    pub fn from_rendered(line: &str) -> Option<Self> {
+        let (package, rest) = line.split_once('/')?;
+        let (declaration, rest) = rest.split_once('|')?;
+        let (mangled, mask) = rest.strip_suffix(']')?.rsplit_once('[')?;
+        let path = |text: &str| {
+            let segments = text.split('.').map(str::to_owned).collect::<Vec<_>>();
+            segments
+                .iter()
+                .all(|segment| !segment.is_empty())
+                .then(|| KlibNamePath {
+                    segments: segments.into_boxed_slice(),
+                })
+        };
+        Some(Self {
+            package: if package.is_empty() {
+                KlibNamePath {
+                    segments: Box::default(),
+                }
+            } else {
+                path(package)?
+            },
+            declaration: path(declaration)?,
+            member_id: match mangled {
+                "null" => None,
+                mangled => Some(city_hash::city_hash64(mangled.as_bytes())),
+            },
+            mask: u64::from_str_radix(mask, 2).ok()?,
+        })
+    }
+
     /// Whether this is one exact externally serialized declaration identity.
     ///
     /// This is intentionally stricter than matching a declaration spelling: both qualified paths,
@@ -539,6 +572,61 @@ mod tests {
     use crate::fx_hash::HashSet;
 
     use super::*;
+
+    #[test]
+    fn a_rendered_signature_is_the_signature_mangling_computes() {
+        let package = ["platform".to_owned(), "posix".to_owned()];
+        let computed = callable_signature(
+            DeclarationContainer::<crate::metadata::semantic::KotlinType> {
+                package: &package,
+                classes: &[],
+                native_interop_library: true,
+            },
+            &CallableShape {
+                name: "pthread_self",
+                contexts: Vec::new(),
+                receiver: None,
+                params: Vec::new(),
+                vararg: None,
+                type_parameters: Vec::new(),
+                expect: false,
+                placement: Placement::Ordinary,
+            },
+        )
+        .expect("a parameterless function is signable");
+        assert_eq!(
+            KlibPublicIdSignature::from_rendered(
+                "platform.posix/pthread_self|pthread_self(){}[100]"
+            ),
+            Some(computed)
+        );
+        assert_eq!(
+            KlibPublicIdSignature::from_rendered("platform.posix/timespec.Companion|null[100]"),
+            Some(KlibPublicIdSignature {
+                package: KlibNamePath {
+                    segments: Box::new(package.clone()),
+                },
+                declaration: KlibNamePath {
+                    segments: vec!["timespec".to_owned(), "Companion".to_owned()]
+                        .into_boxed_slice(),
+                },
+                member_id: None,
+                mask: 4,
+            })
+        );
+        for malformed in [
+            "platform.posix/pthread_self(){}[100]",
+            "platform.posix/pthread_self|pthread_self(){}[12]",
+            "platform.posix/pthread_self|pthread_self(){}",
+            "platform..posix/pthread_self|pthread_self(){}[100]",
+        ] {
+            assert_eq!(
+                KlibPublicIdSignature::from_rendered(malformed),
+                None,
+                "{malformed}"
+            );
+        }
+    }
 
     fn varint(mut value: u64) -> Vec<u8> {
         let mut bytes = Vec::new();

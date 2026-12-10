@@ -148,7 +148,6 @@ function/eqeq.kt
 functions/bigArity/subclass.kt
 functions/kt1199.kt
 ieee754/equalsNaN_properIeeeComparisons.kt
-ieee754/inline.kt
 inference/builderInferenceLeakingVariable.kt
 inference/overrideDefaultProperty.kt
 inference/pcla/memberScope.kt

@@ -1276,6 +1276,44 @@ fn an_independent_file_lowers_against_its_own_state_joined_in_source_order() {
 }
 
 #[test]
+fn checked_defaults_divide_among_the_sources_that_declare_them() {
+    let inputs = [
+        SourceInput::kotlin("fun first(a: Int = 1, b: Int = 2): Int = a + b")
+            .with_file_stem("First"),
+        SourceInput::kotlin("fun plain(): Int = first()").with_file_stem("Plain"),
+        SourceInput::kotlin("fun third(c: Int = 3): Int = c").with_file_stem("Third"),
+    ];
+    let mut diagnostics = DiagSink::new();
+    let analysis = analyze_source_set_in(
+        &inputs,
+        crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
+        &Session::default(),
+        &mut diagnostics,
+    );
+    assert!(!diagnostics.has_errors(), "{:?}", diagnostics.diags);
+    let (index, _, defaults, _) = analysis.streamed.unwrap().module.into_parts();
+    let total = defaults.len();
+
+    let parts = defaults.split_by_source(&index, inputs.len());
+
+    let sizes = parts
+        .iter()
+        .map(crate::fir::DefaultArgumentStore::len)
+        .collect::<Vec<_>>();
+    assert_eq!(sizes.iter().sum::<usize>(), total);
+    assert!(sizes[0] > 0 && sizes[2] > 0, "{sizes:?}");
+    assert_eq!(sizes[1], 0);
+    for (source, part) in parts.iter().enumerate() {
+        let source = crate::fir::SourceFileId::from_raw(source as u32);
+        assert_eq!(
+            part.retained_bodies_for_source(&index, source).count(),
+            part.len(),
+            "a part holds only the defaults of its own source"
+        );
+    }
+}
+
+#[test]
 fn pass_one_publishes_cross_file_primary_constructor_identity() {
     let inputs = [
         SourceInput::kotlin("fun use(): Holder = Holder(7)").with_file_stem("Use"),
