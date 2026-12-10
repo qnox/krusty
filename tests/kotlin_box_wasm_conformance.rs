@@ -2638,3 +2638,11 @@ fn shared_strict_equality_library_bound_runs_with_both_pinned_wasm_stdlibs() {
         );
     }
 }
+
+#[test]
+fn wasm_links_a_library_s_value_classes_from_its_klib() {
+    expect_wasm_klib_route(
+        include_str!("box_regressions/multimodule/libraryValueClasses.kt"),
+        "wasmLibraryValueClasses",
+    );
+}

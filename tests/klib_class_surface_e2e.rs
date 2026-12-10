@@ -1199,3 +1199,23 @@ class Counter(start: Int, label: String, val step: Int) {
         ]
     );
 }
+
+#[test]
+fn a_value_class_is_written_with_the_members_kotlinc_generates() {
+    let Some(written) = written_class_ir(
+        "package p\nvalue class Meters(val amount: Int) {\n    fun doubled(): Meters = Meters(amount * 2)\n}\n",
+    ) else {
+        return;
+    };
+    assert_eq!(
+        written,
+        [
+            "Meters: constructor <init>(amount)",
+            "Meters: property amount",
+            "Meters: fun doubled()",
+            "Meters: fun toString()",
+            "Meters: fun hashCode()",
+            "Meters: fun equals(other)",
+        ]
+    );
+}

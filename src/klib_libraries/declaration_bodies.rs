@@ -26,8 +26,10 @@ use crate::types::{type_name_child, TypeName};
 mod body_facts;
 mod inheritance;
 mod signature_links;
+mod stock_only;
 pub(crate) use inheritance::member_signature;
 pub use signature_links::KlibSignatureLink;
+pub(super) use stock_only::parse as parse_stock_only;
 
 /// The decoded function declarations of a set of KLIB libraries, joined by exact signature.
 #[derive(Default)]
@@ -49,6 +51,9 @@ pub struct KlibDeclarationBodies {
     signature_links: HashMap<KlibIrSignature, String>,
     /// The program's rule for selecting linked declarations and retaining inline bodies.
     link: KlibSignatureLink,
+    /// The declarations a platform library Kotlin/Native ships declares and krusty's replacement
+    /// of it does not, by the replacement's module.
+    stock_only: stock_only::StockOnlyDeclarations,
     /// What common lowering's emitted body of each declaration reaches.
     lowered_bodies: body_facts::BodyFacts<EmittedBody>,
     /// The public classifiers each body's type table names.
@@ -548,6 +553,7 @@ impl KlibDeclarationBodies {
             library_order,
             signature_links: HashMap::default(),
             link: KlibSignatureLink::DeclaringModule,
+            stock_only: stock_only::StockOnlyDeclarations::default(),
             owners,
             lowered_bodies: Default::default(),
             body_type_classifiers: Default::default(),

@@ -980,6 +980,19 @@ fn an_eager_initialization_property_initializes_its_file_at_start() {
     assert_eq!(outcome, Outcome::Pass, "{stem}");
 }
 
+// PLATFORM-SPECIFIC: official Kotlin/Native KLIB production and linking, as above. The complete
+// portable Kotlin input is the shared multi-module regression.
+//
+/// A library function passes `select as Sel<*>` to a generic constructor: the official producer
+/// types the call `WithOwner<out Any?>` and the parameter takes the projected value.
+#[test]
+fn native_official_dependency_star_projected_cast_fits_a_generic_constructor_parameter() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/starProjectedCastConstructorArgument.kt"),
+        "starProjectedCastConstructorArgument",
+    );
+}
+
 // PLATFORM-SPECIFIC: official Kotlin/Native KLIB production and linking exercise the import of a
 // library body. The complete portable Kotlin input is the shared multi-module regression.
 //
@@ -2067,5 +2080,13 @@ fn shared_strict_equality_library_bound_runs_with_the_pinned_native_stdlib() {
     assert_eq!(
         lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
         Outcome::Pass,
+    );
+}
+
+#[test]
+fn native_links_a_library_s_value_classes_from_its_klib() {
+    expect_native_klib_route(
+        include_str!("box_regressions/multimodule/libraryValueClasses.kt"),
+        "nativeLibraryValueClasses",
     );
 }
