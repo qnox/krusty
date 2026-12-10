@@ -128,6 +128,11 @@ pub(super) fn checked_integer_constant(
     }
 
     let ty = *context.expression_types.get(expression.0 as usize)?;
+    if ty.non_null() == Ty::Int && contains_explicit_member_arithmetic(context, expression) {
+        // Kotlin widens such a value to `Long` but never narrows it to `Byte` or `Short`: only
+        // the operator spelling keeps the literal's magnitude.
+        return Some(IntegerConstant::DivisionByZero);
+    }
     if let Some(constant) = checked_constant_expression(context, expression, ty) {
         return match (ty.non_null(), constant.value) {
             (Ty::Int, LibConst::Int(value)) => Some(IntegerConstant::Signed(value)),
@@ -145,6 +150,30 @@ pub(super) fn checked_integer_constant(
     (ty.non_null() == Ty::Int)
         .then(|| signed_division_by_zero(context, expression))
         .flatten()
+}
+
+/// Whether the operator tree under `expression` contains an explicit call of a builtin arithmetic
+/// member (`1.plus(1)`). Such a call is an ordinary `Int` value, unlike the operator `1 + 1`: it
+/// does not carry integer-literal provenance, so `fooByte(1.plus(1))` is a type mismatch.
+fn contains_explicit_member_arithmetic(
+    context: CheckedConstantExpression<'_>,
+    expression: ExprId,
+) -> bool {
+    match context.file.expr(expression) {
+        Expr::Call { .. } => matches!(
+            context
+                .resolved_calls
+                .get(&expression)
+                .and_then(ResolvedCall::compiler_intrinsic),
+            Some(CompilerIntrinsic::PrimitiveBinary(..))
+        ),
+        Expr::Unary { operand, .. } => contains_explicit_member_arithmetic(context, *operand),
+        Expr::Binary { lhs, rhs, .. } => {
+            contains_explicit_member_arithmetic(context, *lhs)
+                || contains_explicit_member_arithmetic(context, *rhs)
+        }
+        _ => false,
+    }
 }
 
 /// Signed `Int` arithmetic whose selected operator is primitive and whose value is unavailable
