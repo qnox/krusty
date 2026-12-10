@@ -523,7 +523,6 @@ compiler/testData/diagnostics/tests/callableReference/resolve/withPlaceholderTyp
 compiler/testData/diagnostics/tests/callableReference/subtypeArgumentFromRHSForReference.kt
 compiler/testData/diagnostics/tests/callableReference/suspendCallableReference.kt
 compiler/testData/diagnostics/tests/callableReference/typealiases.kt
-compiler/testData/diagnostics/tests/callableReference/unitAdaptationForReferenceCompatibility.kt
 compiler/testData/diagnostics/tests/callableReference/unsupported/callableReferenceToLocalVariable.kt
 compiler/testData/diagnostics/tests/callableReference/unsupported/classLiteralsWithEmptyLHS.kt
 compiler/testData/diagnostics/tests/callableReference/unsupported/localVariable.kt
