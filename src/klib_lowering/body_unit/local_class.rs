@@ -93,6 +93,7 @@ impl<'s> Linker<'_, 's> {
                 ));
             }
         }
+        let class_id = ir.add_class(class);
         if prepared
             .members
             .iter()
@@ -101,11 +102,10 @@ impl<'s> Linker<'_, 's> {
             self.publish_continuation_owner(
                 ir,
                 &prepared.key.module,
-                &class,
+                prepared.classifier,
                 prepared.init_header.type_parameters(),
             )?;
         }
-        let class_id = ir.add_class(class);
         if let Some(naming) = prepared.naming.clone() {
             ir.local_class_name_provenance.insert(class_id, naming);
         }
@@ -167,6 +167,7 @@ impl<'s> Linker<'_, 's> {
             )),
             static_initialization: None,
             constructor_instance: None,
+            abstract_slot: false,
         });
         if let Some(constructor) = constructor {
             self.classes.insert(constructor.clone(), class_id);
@@ -258,10 +259,21 @@ impl<'s> Linker<'_, 's> {
                             fields: prepared.stored.clone(),
                             properties: prepared.properties.clone(),
                             outer: prepared.outer,
+                            enclosing: prepared.enclosing.and_then(
+                                |(classifier, declaration, receiver)| {
+                                    super::super::body_lowering::EnclosingStorage::of(
+                                        ir,
+                                        classifier,
+                                        declaration,
+                                        receiver,
+                                    )
+                                },
+                            ),
                         },
                     )),
                     static_initialization: None,
                     constructor_instance: None,
+                    abstract_slot: false,
                 });
             }
             publish_overrides(
@@ -462,14 +474,19 @@ impl<'s> Linker<'_, 's> {
             ));
         }
         let class = super::super::same_library_class::installed_interface(&prepared);
+        let class_id = ir.add_class(class);
         if prepared
             .members
             .iter()
             .any(|member| member.header.suspends())
         {
-            self.publish_continuation_owner(ir, &prepared.key.module, &class, &prepared.types)?;
+            self.publish_continuation_owner(
+                ir,
+                &prepared.key.module,
+                prepared.classifier,
+                &prepared.types,
+            )?;
         }
-        let class_id = ir.add_class(class);
         ir.record_declared_class_self_type(prepared.classifier, prepared.self_type);
         for member in prepared.members {
             let function = declare_function(ir, &member.header);
@@ -511,35 +528,41 @@ impl<'s> Linker<'_, 's> {
         Ok(())
     }
 
-    fn publish_continuation_owner(
+    /// Publish the generic signature a generated continuation of a member of `class` declares its
+    /// frame's formals from. A class that declares no formal has none to publish.
+    pub(super) fn publish_continuation_owner(
         &self,
         ir: &mut IrFile,
         module: &str,
-        class: &crate::ir::IrClass,
+        class: crate::types::TypeName,
         types: &super::super::klib_types::KlibTypeParameters,
     ) -> Result<(), KlibBodyDeclineReason> {
-        if !class.type_params.is_empty() {
-            let type_params = class
-                .type_params
-                .iter()
-                .map(|name| {
-                    super::super::function_lowering::continuation_type_parameter(
-                        types,
-                        name,
-                        |bound| self.continuation_bound_is_interface(module, types, bound),
-                    )
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            ir.insert_class_signature_name(
-                class.fq_name_id(),
-                crate::ir::IrGenericSig {
-                    type_params,
-                    params: Vec::new(),
-                    ret: None,
-                    supers: class.supertypes.clone(),
-                },
-            );
+        let Some(declared) = ir.class_id_by_name(class) else {
+            return Ok(());
+        };
+        let declared = &ir.classes[declared as usize];
+        if declared.type_params.is_empty() {
+            return Ok(());
         }
+        let type_params = declared
+            .type_params
+            .iter()
+            .map(|name| {
+                super::super::function_lowering::continuation_type_parameter(types, name, |bound| {
+                    self.continuation_bound_is_interface(module, types, bound)
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let supers = declared.supertypes.clone();
+        ir.insert_class_signature_name(
+            class,
+            crate::ir::IrGenericSig {
+                type_params,
+                params: Vec::new(),
+                ret: None,
+                supers,
+            },
+        );
         Ok(())
     }
 

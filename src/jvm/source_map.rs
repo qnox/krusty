@@ -95,17 +95,16 @@ pub struct SourceMap {
     keep_trivial: bool,
 }
 
-/// The state of one method's [`SourceMap::copy_method_lines`]: the lines it has mapped and the
-/// range it read last.
+/// Copies the ordered line visits of one method or inline lambda into another source map.
 #[derive(Default)]
-struct LineCopier {
+pub struct LineCopier {
     visited: crate::fx_hash::HashMap<u16, u32>,
     last: Option<(usize, usize)>,
 }
 
 impl LineCopier {
     /// The class-map line of method-map line `line`, or `None` when `method` does not cover it.
-    fn map(&mut self, class: &mut SourceMap, method: &SourceMap, line: u16) -> Option<u32> {
+    pub fn map(&mut self, class: &mut SourceMap, method: &SourceMap, line: u16) -> Option<u32> {
         if let Some(&mapped) = self.visited.get(&line) {
             return Some(mapped);
         }
@@ -861,6 +860,20 @@ mod tests {
              *L\n1#1,2:1\n1#2:3\n20#2:4\n40#2:5\n20#2:6\n\
              *S KotlinDebug\n*F\n+ 1 Main.kt\nMainKt\n*L\n1#1:3\n1#1:4\n1#1:5\n1#1:6\n*E\n"
         );
+    }
+
+    #[test]
+    fn class_map_keeps_full_destinations_and_wraps_only_the_line_table() {
+        let mut class = SourceMap::new("Main.kt", "MainKt", u16::MAX - 1);
+        let mut method = SourceMap::new("Main.kt", "MainKt", 1);
+        assert_eq!(method.map_line("Lib.kt", "LibKt", 1, 1), Some(2));
+        assert_eq!(method.map_line("Lib.kt", "LibKt", 2, 1), Some(3));
+
+        let mut lines = [(0, 2), (1, 3)];
+        class.copy_method_lines(&method, &[2, 3], &mut lines);
+        assert_eq!(lines, [(0, u16::MAX), (1, 0)]);
+        let rendered = class.render().expect("the dependency adds a mapping");
+        assert!(rendered.lines().any(|row| row == "1#2,2:65535"));
     }
 
     #[test]

@@ -203,6 +203,22 @@ impl<'a> Checker<'a> {
         }
     }
 
+    pub(super) fn check_annotation_parameter_default_constness(&mut self, default: ExprId) {
+        use crate::diag::names::ANNOTATION_PARAMETER_DEFAULT_VALUE_MUST_BE_CONSTANT;
+
+        if !self.suppresses_diagnostic(ANNOTATION_PARAMETER_DEFAULT_VALUE_MUST_BE_CONSTANT.as_str())
+            && self
+                .first_non_constant_annotation_argument(default)
+                .is_some_and(|(_, kind)| !matches!(kind, NonConstantArgument::ResolutionError))
+        {
+            self.diags.error_named(
+                self.span(default),
+                ANNOTATION_PARAMETER_DEFAULT_VALUE_MUST_BE_CONSTANT,
+                "Default value of annotation parameter must be a compile-time constant.",
+            );
+        }
+    }
+
     /// A nested annotation selects a constructor or an annotation application. A function
     /// returning an annotation is still an ordinary call, including through a function value.
     pub(super) fn constructs_nested_annotation(&self, call: ExprId) -> bool {
@@ -357,6 +373,9 @@ impl<'a> Checker<'a> {
         expression: ExprId,
         constant_use: ConstantUse,
     ) -> Option<Located> {
+        if let Some(&receiver) = self.resolved_constant_receivers.get(&expression) {
+            return Some((receiver, NonConstantArgument::NotConst));
+        }
         if self.resolved_constants.contains_key(&expression) {
             return None;
         }
@@ -412,6 +431,23 @@ impl<'a> Checker<'a> {
             Expr::Call { args, .. } if self.constructs_nested_annotation(expression) => args
                 .iter()
                 .find_map(|&argument| self.first_non_constant_annotation_argument(argument)),
+            Expr::Call { callee, .. }
+                if super::constant_evaluation::selected_unary_numeric_operation(
+                    self.checked_constant_context(),
+                    expression,
+                )
+                .is_some() =>
+            {
+                match (
+                    self.file.language.intrinsic_const_evaluation,
+                    self.file.expr(*callee),
+                ) {
+                    (true, Expr::Member { receiver, .. }) => {
+                        self.non_constant_argument_for(*receiver, ConstantUse::EmbeddedExpression)
+                    }
+                    _ => Some((expression, NonConstantArgument::NotConst)),
+                }
+            }
             Expr::Call { .. } => (self.resolved_constructors.contains_key(&expression)
                 || matches!(
                     self.expr_lowers.get(&expression),

@@ -44,7 +44,7 @@ fn a_literal_use_lambda_reloads_its_result_after_finally() {
 /// it must not manufacture a source-absent loop to prescribe that bytecode shape.
 #[test]
 fn an_inline_cleanup_result_stays_a_semantic_try_in_common_ir() {
-    let classpath = std::rc::Rc::new(krusty::jvm::classpath::Classpath::new(vec![
+    let classpath = std::sync::Arc::new(krusty::jvm::classpath::Classpath::new(vec![
         common::stdlib_jar(),
         common::jdk_modules(),
     ]));

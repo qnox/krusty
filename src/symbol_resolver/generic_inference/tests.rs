@@ -1337,7 +1337,7 @@ impl crate::symbol_source::SymbolSource for ExpandingNest {
         &self,
         namespace: crate::symbol_source::SymbolNamespace,
         name: &str,
-    ) -> std::rc::Rc<crate::libraries::ResolvedSymbols> {
+    ) -> std::sync::Arc<crate::libraries::ResolvedSymbols> {
         let identity = namespace.existing_classifier(name);
         let classifier = identity
             .filter(|identity| identity.matches("test/Nest"))
@@ -1354,7 +1354,7 @@ impl crate::symbol_source::SymbolSource for ExpandingNest {
                 )];
                 std::sync::Arc::new(classifier)
             });
-        std::rc::Rc::new(crate::libraries::ResolvedSymbols {
+        std::sync::Arc::new(crate::libraries::ResolvedSymbols {
             classifier_name: classifier.as_ref().and(identity),
             classifier,
             ..crate::libraries::ResolvedSymbols::default()

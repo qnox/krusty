@@ -3,7 +3,7 @@
 //! and `names.expected`).
 
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::sync::Arc;
 
 use krusty::diag::DiagSink;
 use krusty::features::{LangFeatures, Session};
@@ -22,7 +22,7 @@ fn fixtures() -> PathBuf {
 }
 
 fn platform(paths: Vec<PathBuf>) -> PlatformProvider {
-    let classpath = Rc::new(Classpath::new(paths));
+    let classpath = Arc::new(Classpath::new(paths));
     let libraries = JvmLibraries::new(classpath).expect("the JVM provider");
     PlatformProvider::jvm(Box::new(libraries))
 }
@@ -39,7 +39,7 @@ fn dependency(paths: &[PathBuf]) -> PathBuf {
         &Session::from(LangFeatures::from_source_in_environment(&text)),
         &mut diagnostics,
     );
-    let backend = krusty_jvm::JvmBackend::new(Rc::new(Classpath::new(paths.to_vec())));
+    let backend = krusty_jvm::JvmBackend::new(Arc::new(Classpath::new(paths.to_vec())));
     let artifacts = krusty::compiler::emit_analyzed(
         analysis,
         &["Dependency".to_string()],
