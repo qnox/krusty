@@ -74,7 +74,7 @@ use implicit_context_candidates::SignatureImplicitReceiver;
 use value_selection::{SelectedEnumEntry, SelectedValue};
 
 use super::declined_header_receiver::decline_header;
-pub(super) use declaration_aliases::publish_compact_nested_aliases;
+pub(super) use declaration_aliases::{publish_compact_nested_aliases, CompactAliasFile};
 pub(crate) use declaration_conflicts::finalize_streamed_top_level_conflicts;
 use declaration_spellings::finalized_compact_declared_spellings;
 pub(super) use header_projection::*;
@@ -1679,6 +1679,7 @@ impl ProductionSignatureSemantics<'_> {
         source: (u32, u32),
         receiver: Ty,
         signature: &crate::fir::ResolvedSignature,
+        captures: &super::receiver_capture::projection_capture::CallCaptures<'_>,
     ) -> Result<crate::fir::ResolvedTy, crate::fir::DiagnosticId> {
         let Some(property) = self
             .table
@@ -1695,11 +1696,9 @@ impl ProductionSignatureSemantics<'_> {
         };
         let mut bindings = crate::symbol_resolver::GSigBinds::default();
         crate::symbol_resolver::unify_inferred_ty(property.receiver, receiver, &mut bindings);
-        crate::fir::ResolvedTy::new(crate::symbol_resolver::ty_subst_keep_unbound(
-            signature.result.get(),
-            &bindings,
-        ))
-        .map_err(|_| Self::failure())
+        let result =
+            crate::symbol_resolver::ty_subst_keep_unbound(signature.result.get(), &bindings);
+        crate::fir::ResolvedTy::new(captures.published_result(result)).map_err(|_| Self::failure())
     }
 
     fn direct_super_receivers(
@@ -1887,26 +1886,11 @@ impl ProductionSignatureSemantics<'_> {
             selected.next().is_none().then_some(candidate)
         });
         let (receiver, member, argument_types) = selected.ok_or_else(Self::failure)?;
-        if let Some(declaration) = member.stable_declaration {
-            if self
-                .headers
-                .stub(declaration)
-                .is_some_and(|stub| stub.signature_inference.is_some())
-            {
-                let signature = demand(declaration)?;
-                return self.apply_demanded_member(
-                    receiver,
-                    &member,
-                    &signature,
-                    &argument_types,
-                    type_arguments,
-                );
-            }
-        }
         if let Some(signature) =
             self.demanded_member_signature(member.stable_declaration, demand)?
         {
             return self.apply_demanded_member(
+                scope,
                 receiver,
                 &member,
                 &signature,

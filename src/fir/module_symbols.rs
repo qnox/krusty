@@ -2011,7 +2011,7 @@ impl SymbolSource for StreamedModuleSymbols<'_> {
         self.index.source_package_child_exists(parent, name)
     }
 
-    fn symbols(&self, namespace: SymbolNamespace, name: &str) -> std::rc::Rc<ResolvedSymbols> {
+    fn symbols(&self, namespace: SymbolNamespace, name: &str) -> std::sync::Arc<ResolvedSymbols> {
         let ordinary_classifier = namespace.existing_classifier(name).filter(|internal| {
             self.index
                 .classifier_in_source(*internal, self.source_file)
@@ -2078,7 +2078,7 @@ impl SymbolSource for StreamedModuleSymbols<'_> {
                 overloads: properties.overloads,
             },
         );
-        std::rc::Rc::new(ResolvedSymbols {
+        std::sync::Arc::new(ResolvedSymbols {
             builtin_classifier: false,
             classifier_name: stable_classifier_name,
             classifier_declaration: type_alias

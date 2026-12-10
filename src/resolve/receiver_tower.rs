@@ -224,6 +224,53 @@ fn complete_class_receivers(
 }
 
 impl Checker<'_> {
+    /// The receiver tower with each receiver's declared type.
+    pub(super) fn declared_implicit_receivers(
+        &self,
+        scope: &CheckerScope<'_>,
+    ) -> Vec<ImplicitReceiver> {
+        declared_receivers(self, scope)
+    }
+
+    pub(super) fn implicit_receiver_types(&self, scope: &CheckerScope<'_>) -> Vec<Ty> {
+        self.implicit_receivers(scope)
+            .into_iter()
+            .map(|receiver| receiver.ty)
+            .collect()
+    }
+
+    /// The source classifiers lexically enclosing `owner`, itself first. `owner` is not
+    /// body-local, so every classifier asked about comes from the stable source and the chain is
+    /// a fact of `owner` alone.
+    pub(super) fn enclosing_source_classes(&self, owner: TypeName) -> std::sync::Arc<[TypeName]> {
+        self.tower_facts
+            .get_or_compute(super::tower_facts::TowerFact::Enclosing, owner, || {
+                let source = self.fed_source();
+                crate::symbol_resolver::lexical_enclosing_classifier_names(owner, |candidate| {
+                    source.classifier(candidate).is_some()
+                })
+            })
+    }
+
+    /// The companions of `owner` and of everything it inherits, nearest first.
+    fn companions_of(&self, owner: TypeName) -> std::sync::Arc<[TypeName]> {
+        self.tower_facts
+            .get_or_compute(super::tower_facts::TowerFact::Companions, owner, || {
+                let source = self.fed_source();
+                crate::symbol_resolver::applied_hierarchy(&source, Ty::obj_name(owner))
+                    .into_iter()
+                    .filter_map(|(inherited, _, _)| {
+                        source.classifier(inherited).and_then(|class| {
+                            class
+                                .companion_object
+                                .as_ref()
+                                .map(|(_, companion)| *companion)
+                        })
+                    })
+                    .collect()
+            })
+    }
+
     /// The receiver tower as a query sees it: each rung's declared type, narrowed by the flow
     /// facts proved for it, with its captures. The declared tower is built once and handed to the
     /// narrowing step.
@@ -396,23 +443,10 @@ pub(super) fn declared_receivers(
     // { fun getO() } }; class C : A() { fun t() = getO() }`). Nearest first — the own companion
     // outranks an inherited one — and every rung is kept, not just the first class that has one,
     // because two levels of the chain may each declare different members.
-    let source = checker.fed_source();
     let companions = checker
         .lexical_source_class_names()
         .into_iter()
-        .flat_map(|owner| {
-            crate::symbol_resolver::applied_hierarchy(&source, Ty::obj_name(owner))
-                .into_iter()
-                .map(|(inherited, _, _)| inherited)
-        })
-        .filter_map(|owner| {
-            source.classifier(owner).and_then(|class| {
-                class
-                    .companion_object
-                    .as_ref()
-                    .map(|(_, companion)| *companion)
-            })
-        })
+        .flat_map(|owner| checker.companions_of(owner).to_vec())
         .collect::<Vec<_>>();
     for companion in companions {
         if checker.annotated_classifier == Some(companion) {
