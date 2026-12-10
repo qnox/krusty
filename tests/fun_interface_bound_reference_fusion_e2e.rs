@@ -26,6 +26,8 @@ fn a_bound_reference_converted_to_a_fun_interface_is_one_class() {
             "FunInterfaceBoundReferenceFusionKt$box$o1$1",
             "FunInterfaceBoundReferenceFusionKt$box$6",
             "O",
+            "FunInterfaceBoundReferenceFusionKt$box$fused$1",
+            "FunInterfaceBoundReferenceFusionKt$box$stored$1",
         ],
     );
 }

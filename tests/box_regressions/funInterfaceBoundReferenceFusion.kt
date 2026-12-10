@@ -17,6 +17,8 @@ fun interface Num {
 
 fun num(f: Num): Num = f
 
+fun UInt.twice(): Int = (this + this).toInt()
+
 object O {
     fun m(): String = "o"
 }
@@ -41,9 +43,9 @@ fun box(): String {
     if (o1.name() != "o") return "FAIL object receiver ${o1.name()}"
     if (o1 != named(O::m)) return "FAIL same object receiver compares unequal"
     val u = 7u
-    val fused = num(u::hashCode)
-    if (fused.num() != 7) return "FAIL unsigned receiver ${fused.num()}"
-    val stored = u::hashCode
+    val fused = num(u::twice)
+    if (fused.num() != 14) return "FAIL unsigned receiver ${fused.num()}"
+    val stored = u::twice
     val converted: Num = num(stored)
     if (fused != converted) return "FAIL fused unsigned receiver differs from a stored reference"
     if (fused.hashCode() != converted.hashCode()) return "FAIL fused unsigned receiver hashes differ"
