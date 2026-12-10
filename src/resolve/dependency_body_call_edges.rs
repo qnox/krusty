@@ -330,6 +330,14 @@ pub(crate) fn for_checked_klib_bodies_reading<'a>(
             implementations,
         )?;
     }
+    for widening in super::range_runtime::unsigned_widenings(source) {
+        let identity = widening.function.function;
+        let implementations = super::RepresentedOverrides::new(source, represented).complete(
+            identity,
+            &super::builtin_implementation::for_external_member(source, identity)?,
+        )?;
+        record_implementations(&mut builtin_implementations, identity, implementations)?;
+    }
     let type_hierarchy =
         klib_type_facts::freeze(source, classifier_roots, std::iter::empty(), semantic_types);
     let facts = CheckedKlibDependencyFacts::new(

@@ -435,7 +435,10 @@ impl Realizer<'_> {
         {
             return operand;
         }
-        if let Some(constant) = constant_bound(self.ir, operand) {
+        // An unsigned constant is not folded: kotlinc converts it with the inline member like any
+        // other unsigned operand.
+        let widening = unsigned_widening(self.ir, operand, target).cloned();
+        if let Some(constant) = constant_bound(self.ir, operand).filter(|_| widening.is_none()) {
             if let Some(converted) = converted_constant(&constant, target) {
                 let converted = self.add_checked(IrExpr::Const(converted), target);
                 return self.derived_constant(operand, converted);
@@ -443,6 +446,9 @@ impl Realizer<'_> {
         }
         if ty == Some(target) {
             return operand;
+        }
+        if let Some(widening) = widening {
+            return self.runtime_member_call(&widening, operand);
         }
         self.add_checked(
             IrExpr::type_op(IrTypeOp::ImplicitCoercion, operand, target),
@@ -540,4 +546,29 @@ fn converted_constant(constant: &IrConst, target: Ty) -> Option<IrConst> {
         Ty::Double => IrConst::Double(floating.or_else(|| integral.map(|v| v as f64))?),
         _ => return None,
     })
+}
+
+/// The member conversion `operand` takes to the wider unsigned `target`, as kotlinc's
+/// `castIfNecessary` converts it (`UByte.toUInt()`, `UInt.toULong()`), a constant included.
+fn unsigned_widening(
+    ir: &crate::ir::IrFile,
+    operand: ExprId,
+    target: Ty,
+) -> Option<&super::IrRuntimeFunction> {
+    let ty = ir.checked_type(operand)?.range_operand_bound();
+    if ty == target || !ty.is_unsigned() || !target.is_unsigned() {
+        return None;
+    }
+    ir.range_runtime.unsigned_widening(ty, target)
+}
+
+/// The conversions a scalar membership's operands take, in the order they are cast.
+pub(super) fn unsigned_conversions(
+    ir: &crate::ir::IrFile,
+    membership: &Membership,
+) -> Vec<super::IrRuntimeFunction> {
+    [membership.value, membership.start, membership.end]
+        .into_iter()
+        .filter_map(|operand| unsigned_widening(ir, operand, membership.comparison).cloned())
+        .collect()
 }

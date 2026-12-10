@@ -1356,7 +1356,6 @@ ranges/contains/evaluationOrderForComparableRange.kt
 ranges/contains/evaluationOrderForNullableArgument.kt
 ranges/contains/inCustomObjectRange.kt
 ranges/contains/inPrimitiveRange.kt
-ranges/contains/smartCastOnBothEnds.kt
 ranges/contains/smartCastOnBothEndsGeneric.kt
 ranges/contains/uintInUByteRangeWithPossibleOverflow.kt
 ranges/contains/uintInUShortRangeWithPossibleOverflow.kt
@@ -1492,7 +1491,6 @@ ranges/stepped/unsigned/literal/rangeTo/stepNonConst.kt
 ranges/stepped/unsigned/literal/rangeUntil/legalStepThenIllegalStep.kt
 ranges/stepped/unsigned/literal/until/legalStepThenIllegalStep.kt
 ranges/stepped/unsigned/literal/until/mixedTypeStep.kt
-ranges/unsigned/inMixedUnsignedRange.kt
 ranges/unsigned/kt35004.kt
 ranges/unsigned/kt67383.kt
 ranges/unsigned/literal/emptyDownto.kt
@@ -1525,7 +1523,6 @@ ranges/unsigned/literal/simpleSteppedRange.kt
 ranges/unsigned/nullableLoopParameter/progressionExpression.kt
 ranges/unsigned/nullableLoopParameter/rangeExpression.kt
 ranges/unsigned/nullableLoopParameter/rangeLiteral.kt
-ranges/unsigned/outOfBoundsInMixedContains.kt
 reflection/functions/genericOverriddenFunction.kt
 reflection/kClassCompanion.kt
 reflection/noReflectAtRuntime/methodsFromAny/delegatedProperty.kt
