@@ -137,7 +137,24 @@ impl ProductionSignatureSemantics<'_> {
                     .collect(),
             )
         });
-        (selections.len() == 1).then(|| selections.pop()).flatten()
+        if selections.len() > 1 {
+            let source = arguments
+                .iter()
+                .map(Self::probe_argument_kind)
+                .collect::<Vec<_>>();
+            let mappings = selections
+                .iter()
+                .map(|s| {
+                    crate::symbol_resolver::MappedDeclaration::new(&s.selected, &s.kinds, &s.slots)
+                })
+                .collect::<Vec<_>>();
+            let chosen =
+                resolver.choose_among_mappings(spelling, &mappings, &source, type_arguments)?;
+            return selections.into_iter().find(|s| {
+                super::super::declaration_rendering::same_function_declaration(&s.selected, &chosen)
+            });
+        }
+        selections.pop()
     }
 
     /// Candidates grouped by the parameter each source argument maps to. A call whose
