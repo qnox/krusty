@@ -684,7 +684,7 @@ fn emit_analyzed_into<B: Backend>(
         crate::worker_pool::run_in_order(
             crate::worker_pool::PoolSize::new(threads),
             jobs,
-            crate::resolve::SupertypeProjectionCache::enter,
+            || (),
             |_, (raw_source, default_arguments, mut report, mut state)| {
                 let mut outputs = None;
                 lower_source(SourceJob {
