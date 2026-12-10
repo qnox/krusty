@@ -307,17 +307,6 @@ fn retarget_caller_property_use(
     Ok(())
 }
 
-/// Concrete arguments may replace a copied member's declared type parameters. An argument that is
-/// still a type parameter is the enclosing inline function's, and the copy's metadata cannot name
-/// a type parameter its declaration table does not contain.
-fn signature_bindings(bindings: &HashMap<String, Ty>) -> HashMap<String, Ty> {
-    bindings
-        .iter()
-        .filter(|(_, replacement)| !replacement.mentions_ty_param())
-        .map(|(name, replacement)| (name.clone(), *replacement))
-        .collect()
-}
-
 fn specialized_class(
     ir: &mut crate::ir::IrFile,
     internal: TypeName,
@@ -391,7 +380,7 @@ fn specialized_class(
             method,
             shape,
             placeholder,
-            &signature_bindings(expansion.bindings),
+            expansion.bindings,
         ));
     }
     let cloned = source_methods
