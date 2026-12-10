@@ -678,6 +678,11 @@ impl BodyLowering<'_> {
                     .ok_or(FirLoweringFailure::MissingProperty(*property))?;
             }
             FirPropertyReferenceTarget::Classifier { .. } => {}
+            // Only a KLIB body lowering records an emitted property, and it builds the checked
+            // reference itself.
+            FirPropertyReferenceTarget::Emitted { .. } => {
+                return Err(FirLoweringFailure::UnsupportedPropertyReferenceTarget);
+            }
             FirPropertyReferenceTarget::External { getter, setter, .. } => {
                 if !matches!(getter.as_ref(), FirPropertyTarget::External { .. })
                     || setter

@@ -2,6 +2,7 @@
 
 mod annotation_application;
 mod annotation_argument_provenance;
+pub mod applier_target;
 mod array_factories;
 pub(crate) mod builtin_declaration;
 pub mod builtin_member_realization;
@@ -70,7 +71,7 @@ pub use call_arg_mapping_failure::{CallArgMappingError, CallArgMappingFailure};
 pub(crate) use call_realization::KlibBodyCallableShape;
 pub use call_realization::KlibBodyCompanionReceiver;
 pub use call_realization::{
-    CFunctionAbi, DefaultCallRealization, DirectCFunction, ExternalCallableKind,
+    CFunctionAbi, CStructMember, DefaultCallRealization, DirectCFunction, ExternalCallableKind,
     ExternalCallableRealization, ExternalPropertyRealization, KlibBodyCallable,
     KlibDeclarationSignature, KlibDependencyCallable, NonvirtualCallRealization,
     OverriddenCallKind, OverriddenCallRealization,

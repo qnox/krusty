@@ -77,6 +77,9 @@ impl Realized {
                 Callee::External { target, .. } => Some(target),
                 _ => None,
             },
+            IrExpr::New {
+                external_target, ..
+            } => *external_target,
             _ => None,
         };
         let appended =

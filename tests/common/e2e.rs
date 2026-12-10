@@ -109,7 +109,7 @@ pub fn capture_common_ir(
     platform: Box<dyn krusty::libraries::SemanticPlatform>,
 ) -> (Vec<krusty::ir::IrFile>, Vec<String>) {
     #[derive(Clone)]
-    struct CaptureBackend(std::rc::Rc<std::cell::RefCell<Vec<krusty::ir::IrFile>>>);
+    struct CaptureBackend(std::sync::Arc<std::sync::Mutex<Vec<krusty::ir::IrFile>>>);
 
     impl krusty::compiler::Backend for CaptureBackend {
         type State = ();
@@ -124,7 +124,7 @@ pub fn capture_common_ir(
             _state: &mut Self::State,
             _diags: &mut krusty::diag::DiagSink,
         ) -> Vec<krusty::compiler::Artifact> {
-            self.0.borrow_mut().push(file.ir);
+            self.0.lock().unwrap().push(file.ir);
             Vec::new()
         }
 
@@ -137,10 +137,10 @@ pub fn capture_common_ir(
         }
     }
 
-    let captured = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let backend = CaptureBackend(captured.clone());
     let report = common::emit_in_process(src, stem, platform, &backend);
-    let files = std::mem::take(&mut *captured.borrow_mut());
+    let files = std::mem::take(&mut *captured.lock().unwrap());
     (files, report.diagnostics)
 }
 

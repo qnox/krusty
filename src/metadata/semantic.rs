@@ -50,6 +50,8 @@ pub struct KotlinFunctionTypeShape {
     pub receiver: bool,
     pub context_count: usize,
     pub suspend: bool,
+    /// The type is annotated `@Composable`.
+    pub composable: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -243,7 +245,7 @@ pub struct KotlinTypeAlias {
 }
 
 /// One property's independently declared getter or setter, before target realization.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct KotlinAccessorModifiers {
     pub visibility: Visibility,
     pub modality: KotlinModality,
@@ -252,6 +254,8 @@ pub struct KotlinAccessorModifiers {
     pub is_external: bool,
     /// This accessor's own annotation identities, not the property's annotations.
     pub annotations: Vec<crate::types::TypeName>,
+    /// The same annotations with their declaration arguments, for provider normalization.
+    pub annotation_applications: Vec<AnnotationApplication>,
 }
 
 impl KotlinAccessorModifiers {
@@ -264,6 +268,7 @@ impl KotlinAccessorModifiers {
             is_inline: false,
             is_external: false,
             annotations: Vec::new(),
+            annotation_applications: Vec::new(),
         }
     }
 }
@@ -891,6 +896,7 @@ mod tests {
                 receiver: true,
                 context_count: 0,
                 suspend: false,
+                composable: false,
             },
         };
         let TyKind::Fun(signature) = semantic_ty(&extension, &HashMap::default()).kind() else {

@@ -2,8 +2,8 @@
 
 use super::element_serializer::unsupported_element_serializer;
 use super::{
-    build_field_serializer_instance, class_ty, contextual_serializer_for, declare_runtime_call,
-    decode_element_method, is_nullable, value_class_underlying, virtual_iface,
+    build_field_serializer_instance, class_ty, contextual_serializer_for, decode_element_method,
+    is_nullable, value_class_underlying, virtual_iface,
 };
 use crate::ir::{ClassId, ExprId, IrConst, IrExpr, IrFile, IrTypeOp};
 use crate::kt_string::KtString;
@@ -174,25 +174,14 @@ impl ElementDecode<'_> {
                 .unwrap_or_else(|| unsupported_element_serializer(ir, ty));
             self.decode_serializable(ir, k, [dk, idxc, cdk], inst)
         } else {
-            let (mname, mdesc) = decode_element_method(&ty).unwrap();
-            let call = ir.add_expr(IrExpr::Call {
-                callee: Box::new(virtual_iface(
-                    "kotlinx/serialization/encoding/CompositeDecoder",
-                    mname,
-                    mdesc,
-                )),
-                dispatch_receiver: Some(cdk),
-                args: vec![dk, idxc],
-            });
-            declare_runtime_call(
+            let (mname, _) = decode_element_method(&ty).unwrap();
+            super::runtime_bindings::SerializationRuntime::of(ir).codec_call(
                 ir,
-                call,
-                &[
-                    class_ty("kotlinx/serialization/descriptors/SerialDescriptor"),
-                    Ty::Int,
-                ],
-            );
-            call
+                "kotlinx/serialization/encoding/CompositeDecoder",
+                mname,
+                cdk,
+                vec![dk, idxc],
+            )
         };
         let setk = ir.add_expr(IrExpr::SetValue {
             var: self.field_locals[k],
@@ -259,10 +248,8 @@ impl DeserializeBody<'_> {
         // while obtaining its descriptor, before deserialization is requested.
         let ser_cid = ser_idx as u32;
         if ir.classes[foo_id as usize].is_object {
-            let singleton = ir.add_expr(IrExpr::StaticInstance {
-                owner: foo_id,
-                ty: foo_id,
-                field: "INSTANCE",
+            let singleton = ir.add_expr(IrExpr::SingletonValue {
+                classifier: ir.classes[foo_id as usize].fq_name_id(),
             });
             let ret = ir.add_expr(IrExpr::Return(Some(singleton)));
             let body = ir.add_expr(IrExpr::Block {
@@ -299,9 +286,12 @@ impl DeserializeBody<'_> {
             let message = ir.add_expr(IrExpr::Const(IrConst::String(KtString::from(
                 "no serializer is available for a deserialized field type",
             ))));
-            let exception = ir.new_external(
-                "kotlinx/serialization/SerializationException",
-                "(Ljava/lang/String;)V",
+            let serialization_exception =
+                super::runtime_bindings::SerializationRuntime::of(ir).serialization_exception;
+            let exception = super::runtime_bindings::SerializationRuntime::construct(
+                ir,
+                crate::types::type_name(super::runtime_bindings::SERIALIZATION_EXCEPTION),
+                &serialization_exception,
                 vec![message],
             );
             let throw = ir.add_expr(IrExpr::Throw { operand: exception });
@@ -420,21 +410,12 @@ impl DeserializeBody<'_> {
             }
             let d0 = this_desc(ir);
             let dec = ir.add_expr(IrExpr::GetValue(1));
-            let begin = ir.add_expr(IrExpr::Call {
-                callee: Box::new(virtual_iface(
-                    "kotlinx/serialization/encoding/Decoder",
-                    "beginStructure",
-                    "(Lkotlinx/serialization/descriptors/SerialDescriptor;)Lkotlinx/serialization/encoding/CompositeDecoder;",
-                )),
-                dispatch_receiver: Some(dec),
-                args: vec![d0],
-            });
-            declare_runtime_call(
+            let begin = super::runtime_bindings::SerializationRuntime::of(ir).codec_call(
                 ir,
-                begin,
-                &[class_ty(
-                    "kotlinx/serialization/descriptors/SerialDescriptor",
-                )],
+                "kotlinx/serialization/encoding/Decoder",
+                "beginStructure",
+                dec,
+                vec![d0],
             );
             stmts.push(ir.add_expr(IrExpr::Variable {
                 index: composite_local,
@@ -466,21 +447,12 @@ impl DeserializeBody<'_> {
             // loop body: index = composite.decodeElementIndex(serialDesc); when (index) { … }
             let didx = this_desc(ir);
             let cdi = composite(ir);
-            let dei = ir.add_expr(IrExpr::Call {
-                callee: Box::new(virtual_iface(
-                    "kotlinx/serialization/encoding/CompositeDecoder",
-                    "decodeElementIndex",
-                    "(Lkotlinx/serialization/descriptors/SerialDescriptor;)I",
-                )),
-                dispatch_receiver: Some(cdi),
-                args: vec![didx],
-            });
-            declare_runtime_call(
+            let dei = super::runtime_bindings::SerializationRuntime::of(ir).codec_call(
                 ir,
-                dei,
-                &[class_ty(
-                    "kotlinx/serialization/descriptors/SerialDescriptor",
-                )],
+                "kotlinx/serialization/encoding/CompositeDecoder",
+                "decodeElementIndex",
+                cdi,
+                vec![didx],
             );
             let set_i = ir.add_expr(IrExpr::SetValue {
                 var: index_local,
@@ -513,9 +485,11 @@ impl DeserializeBody<'_> {
             }
             // The `else` of that `when`: an index naming no element of this descriptor.
             let unknown_index = ir.add_expr(IrExpr::GetValue(index_local));
-            let unknown = ir.new_external(
-                "kotlinx/serialization/UnknownFieldException",
-                "(I)V",
+            let unknown_field = super::runtime_bindings::SerializationRuntime::of(ir).unknown_field;
+            let unknown = super::runtime_bindings::SerializationRuntime::construct(
+                ir,
+                crate::types::type_name(super::runtime_bindings::UNKNOWN_FIELD_EXCEPTION),
+                &unknown_field,
                 vec![unknown_index],
             );
             let raise = ir.add_expr(IrExpr::Throw { operand: unknown });
@@ -543,15 +517,13 @@ impl DeserializeBody<'_> {
             // turn and mark it seen. The blocks are the same ones the loop dispatches to — a
             // format that cannot promise it still takes the loop.
             let sequential_composite = ir.add_expr(IrExpr::GetValue(composite_local));
-            let sequential = ir.add_expr(IrExpr::Call {
-                callee: Box::new(virtual_iface(
-                    "kotlinx/serialization/encoding/CompositeDecoder",
-                    "decodeSequentially",
-                    "()Z",
-                )),
-                dispatch_receiver: Some(sequential_composite),
-                args: vec![],
-            });
+            let sequential = super::runtime_bindings::SerializationRuntime::of(ir).codec_call(
+                ir,
+                "kotlinx/serialization/encoding/CompositeDecoder",
+                "decodeSequentially",
+                sequential_composite,
+                vec![],
+            );
             let in_order = (0..fields.len())
                 .map(|k| elements.block(ir, ctx, k))
                 .collect::<Vec<_>>();
@@ -567,21 +539,12 @@ impl DeserializeBody<'_> {
             // endStructure
             let dend = this_desc(ir);
             let cend = composite(ir);
-            let end = ir.add_expr(IrExpr::Call {
-                callee: Box::new(virtual_iface(
-                    "kotlinx/serialization/encoding/CompositeDecoder",
-                    "endStructure",
-                    "(Lkotlinx/serialization/descriptors/SerialDescriptor;)V",
-                )),
-                dispatch_receiver: Some(cend),
-                args: vec![dend],
-            });
-            declare_runtime_call(
+            let end = super::runtime_bindings::SerializationRuntime::of(ir).codec_call(
                 ir,
-                end,
-                &[class_ty(
-                    "kotlinx/serialization/descriptors/SerialDescriptor",
-                )],
+                "kotlinx/serialization/encoding/CompositeDecoder",
+                "endStructure",
+                cend,
+                vec![dend],
             );
             stmts.push(end);
             // return Foo(seen..., f0, f1, …, null...) through the exact synthetic

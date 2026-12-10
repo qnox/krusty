@@ -1,6 +1,7 @@
 //! The merged declaration inventory of a set of KLIB libraries.
 
 use crate::fx_hash::{HashMap, HashSet};
+use crate::metadata::id_signature::KlibAccessorIdSignature;
 
 mod dependency_identities;
 mod signed_packages;
@@ -68,6 +69,9 @@ pub(super) struct ArchivePackageInput {
     pub(super) module: Option<String>,
     pub(super) intrinsic_platform: Option<TargetIntrinsicPlatform>,
     pub(super) native_interop_library: bool,
+    /// The serialized IR functions of the fragment's library, which pair a function with its
+    /// compiled entry.
+    pub(super) compiled: super::compiled_entries::CompiledEntries,
 }
 
 impl<T> CompanionExtension<T> {
@@ -176,6 +180,7 @@ impl PackageInventory {
                         module,
                         intrinsic_platform: None,
                         native_interop_library: false,
+                        compiled: Default::default(),
                     },
                 )
                 .collect(),
@@ -529,6 +534,25 @@ impl PackageInventory {
                 function.direct_c_function.is_some() && function.module.as_deref() == Some(module)
             })
             .map(|function| &function.signature)
+    }
+
+    /// The accessors of `module`'s C struct classes that read or write a member in place. An
+    /// interop library declares them in its metadata alone: it serializes no IR for them.
+    pub(super) fn struct_member_accessor_signatures<'a>(
+        &'a self,
+        module: &'a str,
+    ) -> impl Iterator<Item = KlibAccessorIdSignature> + 'a {
+        self.classifiers
+            .values()
+            .flat_map(|classifier| classifier.properties.iter())
+            .filter(move |property| property.module.as_deref() == Some(module))
+            .flat_map(|property| {
+                [
+                    property.getter_member.map(|_| property.getter.clone()),
+                    property.setter_member.and_then(|_| property.setter.clone()),
+                ]
+            })
+            .flatten()
     }
 
     /// The published function with this exact module-qualified serialized identity and its

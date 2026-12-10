@@ -587,7 +587,7 @@ fn jvm_plugin_type_descriptor(ty: Ty) -> Option<String> {
     Some(type_descriptor(ty))
 }
 
-/// The JVM backend holds the shared classpath (`Rc`, same instance as `JvmLibraries`) so the emitter
+/// The JVM backend holds the shared classpath (`Arc`, same instance as `JvmLibraries`) so the emitter
 /// can read inline-function bodies for the bytecode inliner.
 pub struct JvmBackend {
     cp: std::sync::Arc<krusty::jvm::classpath::Classpath>,
@@ -2442,7 +2442,13 @@ mod tests {
             ),
             (
                 "complete_enabled(",
-                &["src/plugins/mod.rs", "crates/krusty-jvm/src/backend.rs"],
+                &[
+                    "src/plugins/mod.rs",
+                    // A KLIB target has no JVM pass pipeline: its common preparation realizes the
+                    // plugins at the handoff.
+                    "src/compiler/backend_handoff.rs",
+                    "crates/krusty-jvm/src/backend.rs",
+                ],
             ),
             (
                 "derive_bridges(",

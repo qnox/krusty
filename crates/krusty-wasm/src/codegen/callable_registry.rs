@@ -1115,6 +1115,7 @@ mod tests {
             declaration_signature: None,
             dependency_callable: None,
             direct_c_function: None,
+            struct_member: None,
             klib_body_companion_receiver: Some(KlibBodyCompanionReceiver::new(type_name(
                 "kotlin/Float",
             ))),
@@ -1127,6 +1128,7 @@ mod tests {
             declares_parameter_defaults: false,
             default_parameters: Default::default(),
             composable_parameters: Default::default(),
+            synthetic_parameters: Default::default(),
             target_scheme: None,
             annotations: Box::new([]),
             signature_polymorphic: false,

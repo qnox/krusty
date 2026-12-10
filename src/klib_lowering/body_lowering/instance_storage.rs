@@ -611,9 +611,16 @@ impl<'a> BodyLowering<'a> {
         let property = match &reference.kind {
             KlibIrExprKind::RichPropertyReference {
                 reflection_target: Some(property),
+                setter: Some(_),
                 ..
             } => property,
-            KlibIrExprKind::PropertyReference { access, .. } => &access.symbol,
+            // An atomic access writes its designated field, so only a reference with a setter
+            // designates one; a getter-only reference is the `KProperty` a delegate receives.
+            KlibIrExprKind::PropertyReference {
+                access,
+                setter: Some(_),
+                ..
+            } => &access.symbol,
             _ => return false,
         };
         self.instance_storage.as_ref().is_some_and(|frame| {

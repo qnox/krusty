@@ -496,13 +496,19 @@ fn new_updater_function(value: AtomicValue) -> RuntimeFunction {
     let updater = value.updater();
     let class = Ty::platform_nullable(Ty::obj("java/lang/Class"));
     let classes = if value.is_reference() { 2 } else { 1 };
+    // `static <U> newUpdater(Class<U>, String)` declares its result over its own type variables,
+    // `<U, W>` for a reference updater, each bounded by the platform `Any`.
+    let variables: Vec<Ty> = ["U", "W"][..classes]
+        .iter()
+        .map(|name| Ty::ty_param(name, Ty::platform_nullable(Ty::obj("kotlin/Any"))))
+        .collect();
     RuntimeFunction {
         declaration: RuntimeDeclaration::Static(updater),
         name: "newUpdater",
         params: std::iter::repeat_n(class, classes)
             .chain([Ty::platform_nullable(Ty::String)])
             .collect(),
-        ret: Ty::platform_nullable(Ty::obj_name(updater)),
+        ret: Ty::platform_nullable(Ty::obj_args_name(updater, &variables)),
         appended: Vec::new(),
     }
 }
@@ -518,7 +524,19 @@ fn handler_function(
     if !value.is_numeric() && !REFERENCE_OPERATIONS.contains(&(name, arguments)) {
         return None;
     }
-    let (function, params, ret) = updater_function(name, arguments, value.updater_operand())?;
+    let operand = value.updater_operand();
+    let (function, params, mut ret) = updater_function(name, arguments, operand)?;
+    if value.is_reference() && ret == operand {
+        // A reference handler's class declares the value it returns as its own type variable
+        // (`AtomicReferenceFieldUpdater<T, V>` and `AtomicReference<V>` return `V`,
+        // `AtomicReferenceArray<E>` returns `E`); its parameters are the erased `Any!`.
+        let variable = if handler == ExtensionHandler::Array {
+            "E"
+        } else {
+            "V"
+        };
+        ret = Ty::platform_nullable(Ty::ty_param(variable, Ty::nullable(Ty::obj("kotlin/Any"))));
+    }
     let selector = handler.selector().map(|(_, ty)| ty);
     Some(RuntimeFunction {
         declaration: RuntimeDeclaration::Member(handler.class(value)),
