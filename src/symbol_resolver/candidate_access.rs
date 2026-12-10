@@ -1,10 +1,11 @@
 //! Accessibility filtering before argument mapping and overload selection.
 
+use super::member_hierarchy::members_in_hierarchy_shared;
 use super::{
-    level_functions, level_properties, member_scope_receiver, members_in_hierarchy,
-    ranked_extension_candidates, same_callable_declaration, supports_member_lookup, Callables,
-    CandidateSelection, FnKind, FunctionInfo, FunctionSet, InheritedNestedClassifier, PropKind,
-    PropertySet, SymbolResolver, Ty,
+    level_functions, level_properties, member_scope_receiver, ranked_extension_candidates,
+    same_callable_declaration, supports_member_lookup, Callables, CandidateSelection, FnKind,
+    FunctionInfo, FunctionSet, InheritedNestedClassifier, PropKind, PropertySet, SymbolResolver,
+    Ty,
 };
 
 /// Keep an extension at the nearest scope level that offers its declaration.
@@ -48,9 +49,9 @@ impl SymbolResolver<'_> {
         let member_scope_receiver = member_scope_receiver(receiver.definitely_non_null());
         let members =
             if !self.can_be_null(receiver) && supports_member_lookup(member_scope_receiver) {
-                members_in_hierarchy(&self.src, member_scope_receiver, name)
+                members_in_hierarchy_shared(&self.src, member_scope_receiver, name)
             } else {
-                Callables::default()
+                Default::default()
             };
         let mut functions = members
             .functions()
