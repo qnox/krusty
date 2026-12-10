@@ -478,52 +478,6 @@ impl ProductionSignatureSemantics<'_> {
         ))
     }
 
-    /// Report a type reference that bound to no single classifier: kotlinc lists the equally
-    /// visible classifiers of an ambiguous name, and names the unbound segment otherwise.
-    pub(super) fn record_failed_type_reference(
-        &self,
-        diagnostic_scope: crate::fir::SignatureScope,
-        lookup_scope: crate::fir::SignatureScope,
-        span: crate::diag::Span,
-        spelling: &str,
-    ) -> crate::fir::DiagnosticId {
-        match self
-            .qualified_type_classifier_binding(lookup_scope, spelling)
-            .1
-        {
-            Some(crate::symbol_resolver::ClassifierMiss::Ambiguous(candidates)) => {
-                let message = match self.with_resolver(lookup_scope, |resolver| {
-                    Some(super::super::ambiguous_classifier_message(
-                        &candidates,
-                        |candidate| resolver.classifier(candidate),
-                    ))
-                }) {
-                    Ok(message) => message,
-                    Err(diagnostic) => return diagnostic,
-                };
-                self.record_source_diagnostic_at(
-                    diagnostic_scope.owner,
-                    diagnostic_scope.source,
-                    span,
-                    message,
-                )
-            }
-            Some(crate::symbol_resolver::ClassifierMiss::Unresolved(segment)) => self
-                .record_unresolved_reference_at(
-                    diagnostic_scope.owner,
-                    diagnostic_scope.source,
-                    span,
-                    &segment,
-                ),
-            None => self.record_unresolved_reference_at(
-                diagnostic_scope.owner,
-                diagnostic_scope.source,
-                span,
-                spelling,
-            ),
-        }
-    }
-
     pub(super) fn merge_scoped_constraints(
         target: &mut crate::symbol_resolver::GSigBinds,
         source: crate::symbol_resolver::GSigBinds,
