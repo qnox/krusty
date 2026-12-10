@@ -10,7 +10,7 @@
 //! `GlobOracle.java` and the JDK's `release` record) and every input.
 //!
 //! stdout and stderr are kept as written. Nothing is removed from them but the line a JVM prints on
-//! stderr for `JAVA_TOOL_OPTIONS`, which is the environment's, not the reference's.
+//! stderr to announce a JVM options variable, which is the environment's, not the reference's.
 //!
 //! A cached entry is replayed. A miss fails, naming the case, unless the reference may run:
 //! `KRUSTY_TOOLCHAIN_RUN_MISSING=1` (CI) runs it for a missing entry, and `KRUSTY_RECORD=1` runs it
@@ -33,8 +33,6 @@ pub struct Output {
 /// The entry format, part of every entry's directory, so an entry of another format is a miss.
 const FORMAT: &str = "3";
 const MAGIC: &[u8] = b"krusty-toolchain oracle 3\n";
-/// What a JVM prints on its own when `JAVA_TOOL_OPTIONS` is set.
-const JAVA_TOOL_OPTIONS_LINE: &[u8] = b"Picked up JAVA_TOOL_OPTIONS: ";
 
 fn workspace() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -140,14 +138,18 @@ pub fn run_captured(mut command: Command, directory: &Path) -> Output {
         root: directory.display().to_string(),
         code: ran.status.code().expect("the reference exits with a code"),
         stdout: ran.stdout,
-        stderr: without_java_tool_options(&ran.stderr),
+        stderr: without_launcher_banners(&ran.stderr),
     }
 }
 
-fn without_java_tool_options(output: &[u8]) -> Vec<u8> {
+fn without_launcher_banners(output: &[u8]) -> Vec<u8> {
     output
         .split_inclusive(|&byte| byte == b'\n')
-        .filter(|line| !line.starts_with(JAVA_TOOL_OPTIONS_LINE))
+        .filter(|line| {
+            !krusty_test_support::jvm_launcher_banner::is_launcher_banner(&String::from_utf8_lossy(
+                line,
+            ))
+        })
         .flatten()
         .copied()
         .collect()

@@ -75,6 +75,8 @@ krusty-cli = { path = "crates/krusty-cli" }
 krusty-jvm = { path = "crates/krusty-jvm" }
 krusty-native = { path = "crates/krusty-native", features = ["test-support"] }
 krusty-wasm = { path = "crates/krusty-wasm" }
+# The JVM launcher banner lines a test must not compare.
+krusty-test-support = { path = "crates/krusty-test-support" }
 rayon = "1"
 libc = "0.2"
 syn = { version = "3", features = ["full", "visit"] }
