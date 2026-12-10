@@ -31,6 +31,13 @@ impl Checker<'_> {
             // The right operand runs only when the left is null, so a cast or assignment it proves
             // must not become a fact of the value that took the left operand.
             let rhs_scope = scope.child(ScopeKind::Block);
+            // The right operand runs only when the left one produced null, so a stable left
+            // operand is known to hold null there (`x ?: x!!` asserts a value that is null).
+            if let Some(path) = self.expr_access_path(lhs) {
+                if self.stable_path_ty(scope, &path, self.span(lhs)).is_some() {
+                    self.apply_narrowing_unchecked(&rhs_scope, &path, Ty::nullable(Ty::Nothing));
+                }
+            }
             let rt = match conditional_expected {
                 Some(ty) => self.expr_expected(&rhs_scope, rhs, ty),
                 // The bottom type contributes no constraint to the other branch. In particular,
