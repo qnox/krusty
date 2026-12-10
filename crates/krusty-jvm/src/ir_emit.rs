@@ -3564,6 +3564,7 @@ fn emit_placed_method(
     // A body kept for inlining stays as codegen wrote it, its suspension markers included.
     let marked = placement.is_for_inline_copy()
         || crate::suspend_inline_functions::keeps_marked_body(ir, fid);
+    e.keeps_marked_body = marked;
     e.record_locals = function_debug::body_records_locals(ir, fid, transformed.is_some());
     if instance {
         let receiver = e.frame.enter(FrameKey::Receiver, Ty::obj(owner));
@@ -4161,6 +4162,9 @@ struct Emitter<'a> {
     /// This method is `inline`, so each copy of a `finally` is bracketed by
     /// `InlineMarker.finallyStart`/`finallyEnd`.
     finally_markers: bool,
+    /// The body is kept for inlining with its suspension markers, so kotlinc's optimizer never
+    /// folds its temporaries and each one stays a written `store`/`load` pair.
+    keeps_marked_body: bool,
     /// How many `finally` bodies are currently being emitted. The marker argument is one more
     /// than the bodies already open, so the outermost copy is `1`.
     finally_marker_depth: u32,
@@ -4392,6 +4396,7 @@ impl<'a> Emitter<'a> {
             export_private_calls: false,
             method_exports_private_access: false,
             finally_markers: false,
+            keeps_marked_body: false,
             finally_marker_depth: 0,
             classifiers: env.signature_symbols,
             dispatch_classifiers: env.dispatch_classifiers.clone(),
