@@ -616,11 +616,8 @@ fn attach_declared_method_debug(
     }
 }
 
-/// Attach kotlinc's `@org.jetbrains.annotations.NotNull` / `@Nullable` to a plain property class's
-/// synthesized members: each non-null reference-typed return/parameter gets `@NotNull`, each nullable
-/// reference gets `@Nullable` (primitives get nothing). Covers the ctor's reference params, each
-/// getter's reference return, and each `var` setter's reference param — the shape kotlinc emits for a
-/// class with reference-typed properties. Call after `attach_synth_debug_tables`.
+/// Attach declaration nullability to the primary constructor, hoisted companion accessors, and
+/// generated data-class methods. Ordinary member accessors attach their own annotations as they emit.
 fn attach_synth_nullability(
     ir: &IrFile,
     c: &krusty::ir::IrClass,
@@ -709,32 +706,6 @@ fn attach_synth_nullability(
             })
             .collect();
         cw.set_method_param_annotations("<init>", &ctor_desc, &user);
-    }
-    // Accessors: a reference getter annotates its return; a `var` reference setter its parameter.
-    for (index, f) in c
-        .fields
-        .iter()
-        .enumerate()
-        .filter(|(_, f)| !f.is_compiler_generated())
-    {
-        let Some(a) = declared_property_annotation(c, index) else {
-            continue;
-        };
-        let (getter, setter) = accessor_jvm_names(ir, c, &f.name);
-        // The accessor's own descriptor: an explicit backing field (`val x: Any? field: String`)
-        // stores a narrower type than the getter returns.
-        let accessor_desc = c
-            .properties
-            .iter()
-            .position(|property| property.backing_field == Some(index as u32))
-            .map_or_else(
-                || desc(f.ty),
-                |property| desc(declared_property_accessor_jvm(ir, c, property as u32, f)),
-            );
-        cw.set_method_nullability(&getter, &format!("(){accessor_desc}"), Some(a), &[]);
-        if !f.is_final() {
-            cw.set_method_nullability(&setter, &format!("({accessor_desc})V"), None, &[Some(a)]);
-        }
     }
     // Data-class synthesized methods: `copy` returns the class (`@NotNull`), `toString` returns
     // `String` (`@NotNull`), `equals`' `other` param is `@Nullable`, and a reference-typed `componentN`
