@@ -23,6 +23,7 @@ use crate::metadata::klib_ir::{
 };
 use crate::types::{type_name_child, TypeName};
 
+mod body_facts;
 mod inheritance;
 mod signature_links;
 mod stock_only;
@@ -53,6 +54,10 @@ pub struct KlibDeclarationBodies {
     /// The declarations a platform library Kotlin/Native ships declares and krusty's replacement
     /// of it does not, by the replacement's module.
     stock_only: stock_only::StockOnlyDeclarations,
+    /// What common lowering's emitted body of each declaration reaches.
+    lowered_bodies: body_facts::BodyFacts<EmittedBody>,
+    /// The public classifiers each body's type table names.
+    body_type_classifiers: body_facts::BodyFacts<Vec<TypeName>>,
 }
 
 /// A public classifier search over one producer dependency closure.
@@ -550,6 +555,8 @@ impl KlibDeclarationBodies {
             link: KlibSignatureLink::DeclaringModule,
             stock_only: stock_only::StockOnlyDeclarations::default(),
             owners,
+            lowered_bodies: Default::default(),
+            body_type_classifiers: Default::default(),
             dependencies: dependencies
                 .into_iter()
                 .map(|(module, dependencies)| (module, dependencies.into_iter().collect()))
@@ -560,6 +567,9 @@ impl KlibDeclarationBodies {
     /// These bodies as a program linking them under `link` reaches them.
     pub(crate) fn linked_by(mut self, link: KlibSignatureLink) -> Self {
         self.link = link;
+        // A body fact names the declarations its references link to, so none outlives the link.
+        self.lowered_bodies = Default::default();
+        self.body_type_classifiers = Default::default();
         let Some((order, winner)) = self.signature_link_order() else {
             self.signature_links.clear();
             return self;
@@ -1539,16 +1549,29 @@ impl KlibDeclarationBodies {
     pub(crate) fn type_classifiers_in_body(
         &self,
         identity: &KlibDependencyCallable,
-    ) -> Vec<TypeName> {
-        let Some((arena, _)) = self.function(identity) else {
-            return Vec::new();
-        };
-        let mut names = HashSet::default();
-        arena
-            .classifier_signatures_in_types()
-            .filter_map(class_identity)
-            .filter(|name| names.insert(*name))
-            .collect()
+    ) -> std::sync::Arc<Vec<TypeName>> {
+        self.body_type_classifiers.get_or_derive(identity, || {
+            let Some((arena, _)) = self.function(identity) else {
+                return Vec::new();
+            };
+            let mut names = HashSet::default();
+            arena
+                .classifier_signatures_in_types()
+                .filter_map(class_identity)
+                .filter(|name| names.insert(*name))
+                .collect()
+        })
+    }
+
+    /// What common lowering's emitted body of `identity` reaches, derived by `derive` on the first
+    /// request for these libraries. Lowering emits every body under one set of call forms and one
+    /// reading of a local class's fake overrides, so the answer is the declaration's own.
+    pub(crate) fn lowered_body(
+        &self,
+        identity: &KlibDependencyCallable,
+        derive: impl FnOnce() -> EmittedBody,
+    ) -> std::sync::Arc<EmittedBody> {
+        self.lowered_bodies.get_or_derive(identity, derive)
     }
 
     /// Exact producer-resolved callees named directly by this function body. Missing and

@@ -559,15 +559,6 @@ compiler/testData/diagnostics/tests/cast/IsErasedAllowForTypeWithIrrelevantMixin
 compiler/testData/diagnostics/tests/cast/IsErasedAllowFromOut.kt
 compiler/testData/diagnostics/tests/cast/IsErasedAllowFromOut2.kt
 compiler/testData/diagnostics/tests/cast/IsErasedAllowFromOutAtClass.kt
-compiler/testData/diagnostics/tests/cast/IsErasedDisallowDifferentArgInvariantPosition.kt
-compiler/testData/diagnostics/tests/cast/IsErasedDisallowForOverridenVariance.kt
-compiler/testData/diagnostics/tests/cast/IsErasedDisallowForTypeWithConstraints.kt
-compiler/testData/diagnostics/tests/cast/IsErasedDisallowFromAny.kt
-compiler/testData/diagnostics/tests/cast/IsErasedDisallowFromIn.kt
-compiler/testData/diagnostics/tests/cast/IsErasedDisallowFromOut.kt
-compiler/testData/diagnostics/tests/cast/IsErasedDisallowFromOutAtClass.kt
-compiler/testData/diagnostics/tests/cast/IsErasedDissallowForSubtypeMappedToTwoParamsWithFirstInvalid.kt
-compiler/testData/diagnostics/tests/cast/IsErasedDissallowForSubtypeMappedToTwoParamsWithSecondInvalid.kt
 compiler/testData/diagnostics/tests/cast/IsErasedTasT.kt
 compiler/testData/diagnostics/tests/cast/IsErasedUpcastToNonReified.kt
 compiler/testData/diagnostics/tests/cast/IsRecursionSustainable.kt
@@ -4499,8 +4490,6 @@ compiler/testData/diagnostics/tests/regressions/kt31975.kt
 compiler/testData/diagnostics/tests/regressions/kt328.kt
 compiler/testData/diagnostics/tests/regressions/kt334.kt
 compiler/testData/diagnostics/tests/regressions/kt3810.kt
-compiler/testData/diagnostics/tests/regressions/kt398.kt
-compiler/testData/diagnostics/tests/regressions/kt399.kt
 compiler/testData/diagnostics/tests/regressions/kt402.kt
 compiler/testData/diagnostics/tests/regressions/kt411.kt
 compiler/testData/diagnostics/tests/regressions/kt442.kt
@@ -5826,7 +5815,6 @@ compiler/testData/diagnostics/testsWithStdLib/contracts/genericsInContractTypeAs
 compiler/testData/diagnostics/testsWithStdLib/contracts/genericsInContractTypeAssertions/withGenericListTypeArg.kt
 compiler/testData/diagnostics/testsWithStdLib/contracts/genericsInContractTypeAssertions/withReturnsNotNull.kt
 compiler/testData/diagnostics/testsWithStdLib/contracts/genericsInContractTypeAssertions/withTypealias.kt
-compiler/testData/diagnostics/testsWithStdLib/contracts/genericsInContractTypeAssertions/withСallsinplace.kt
 compiler/testData/diagnostics/testsWithStdLib/contracts/newSyntax/complexContractDescription.kt
 compiler/testData/diagnostics/testsWithStdLib/contracts/newSyntax/onelineFunctionsContractDescription.kt
 compiler/testData/diagnostics/testsWithStdLib/contracts/newSyntax/propertyAccessorsContractDescription.kt
