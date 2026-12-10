@@ -133,6 +133,7 @@ impl BodyFirChecker<'_> {
                     ReferenceReceivers::static_binding(),
                     None,
                     None,
+                    None,
                 )
             } else {
                 self.reference_to_external(
@@ -213,6 +214,7 @@ impl BodyFirChecker<'_> {
                     declaration,
                     ReferenceReceivers::static_binding(),
                     Some(adaptation),
+                    None,
                     None,
                 )
             } else {
@@ -655,6 +657,11 @@ impl BodyFirChecker<'_> {
                     None
                 };
                 if let Some(declaration) = member.stable_declaration {
+                    let bound_member_vararg = if binding == FirCallableReferenceBinding::Bound {
+                        self.selected_bound_member_vararg(declaration, &member)
+                    } else {
+                        None
+                    };
                     self.reference_to_declaration(
                         expression,
                         declaration,
@@ -665,6 +672,7 @@ impl BodyFirChecker<'_> {
                         },
                         adaptation,
                         reflection_owner,
+                        bound_member_vararg,
                     )
                 } else {
                     self.reference_to_external(
@@ -705,6 +713,7 @@ impl BodyFirChecker<'_> {
                             extension_receiver,
                         },
                         adaptation,
+                        None,
                         None,
                     )
                 } else {
@@ -782,6 +791,7 @@ impl BodyFirChecker<'_> {
                         declaration,
                         ReferenceReceivers::static_binding(),
                         adaptation,
+                        None,
                         None,
                     )
                 } else {
@@ -1081,6 +1091,29 @@ impl BodyFirChecker<'_> {
         })
     }
 
+    fn selected_bound_member_vararg(
+        &self,
+        declaration: DeclarationId,
+        member: &crate::libraries::LibraryMember,
+    ) -> Option<Ty> {
+        let parameter = member.call_sig.vararg_index?;
+        let owner = self.index.enclosing_classifier(declaration)?.declaration;
+        let signature = self.index.signature(declaration)?;
+        let element = signature
+            .parameters
+            .get(parameter)?
+            .get()
+            .array_read_elem()?;
+        let formal = self
+            .index
+            .type_parameter_by_semantic_name(element.ty_param_name()?)?;
+        let selected = *member.params.get(parameter)?;
+        self.index
+            .classifier_type_arguments(owner)?
+            .contains(&formal)
+            .then_some(selected)
+    }
+
     fn reference_to_declaration(
         &self,
         expression: ExprId,
@@ -1088,6 +1121,7 @@ impl BodyFirChecker<'_> {
         receivers: ReferenceReceivers,
         adaptation: Option<FirReferenceAdaptation>,
         reflection_owner: Option<crate::types::TypeName>,
+        bound_member_vararg: Option<Ty>,
     ) -> Result<FirExprKind, BodyCheckFailure> {
         let ReferenceReceivers {
             binding,
@@ -1099,8 +1133,18 @@ impl BodyFirChecker<'_> {
             .index
             .callable_for_declaration(declaration)
             .ok_or_else(|| self.failure(span, BodyCheckFailureKind::MissingStableCallTarget))?;
+        let bound_member_vararg = bound_member_vararg
+            .map(|ty| {
+                ResolvedTy::new(ty).map_err(|error| {
+                    self.failure(span, BodyCheckFailureKind::UnpublishableType(error))
+                })
+            })
+            .transpose()?;
         Ok(FirExprKind::CallableReference {
-            target: callable.id.into(),
+            target: FirCallableReferenceTarget::Module {
+                callable: callable.id,
+                bound_member_vararg,
+            },
             function_type: self.reference_function_type(expression)?,
             reflective: self.reference_is_reflective(expression),
             binding,
