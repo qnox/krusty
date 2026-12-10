@@ -6,10 +6,8 @@ use super::common;
 #[test]
 fn a_function_value_argument_of_an_inlined_call_has_the_reference_line_table() {
     let classes = common::classes_against_kotlinc_module(&[(
-        "FunctionValue.kt",
-        r#"
-fun <T> collect(emit: MutableList<T>.() -> Unit): List<T> = mutableListOf<T>().apply(emit)
-"#,
+        "InlineFunctionValueReceiverLine.kt",
+        include_str!("box_regressions/InlineFunctionValueReceiverLine.kt"),
     )]);
     let differences = classes.differences();
     assert!(differences.is_empty(), "{}", differences.join("\n\n"));

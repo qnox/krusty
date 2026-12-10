@@ -261,6 +261,13 @@ impl SymbolSource for ResolverSource<'_> {
             Self::Memoized(source) => source.annotation_conventions(),
         }
     }
+
+    fn hierarchy_member_memo(&self) -> Option<&crate::symbol_source::HierarchyMemberMemo> {
+        match self {
+            Self::Direct(_) => None,
+            Self::Memoized(source) => Some(source.hierarchy_member_memo()),
+        }
+    }
 }
 
 #[cfg(test)]

@@ -370,6 +370,8 @@ pub(super) struct MemberClass<'a> {
     pub(super) contract: &'a crate::libraries::KlibBodyClassContract,
     /// An inner class's outer instance, which its bodies read from the field after `fields`.
     pub(super) outer: Option<super::same_library_class::OuterInstance<'a>>,
+    /// The storage of the class holding an inner class's instance, when that class is materialized.
+    pub(super) enclosing: Option<super::body_lowering::EnclosingStorage<'a>>,
 }
 
 impl DependencyBodyUnit {
@@ -2320,9 +2322,19 @@ impl<'s> Linker<'_, 's> {
                     "a call of a member no library serializes, such as a fake override",
                 ))
             }
-            KlibCalleeOrigin::Missing => Err(KlibBodyDeclineReason::UndeclaredCallee(Box::new(
-                callee.clone(),
-            ))),
+            KlibCalleeOrigin::Missing => Err(
+                match self
+                    .sources
+                    .bodies
+                    .stock_only_declarer(&self.active_module, &signature)
+                {
+                    Some(module) => KlibBodyDeclineReason::StockOnlyCallee(Box::new((
+                        callee.clone(),
+                        module.to_owned(),
+                    ))),
+                    None => KlibBodyDeclineReason::UndeclaredCallee(Box::new(callee.clone())),
+                },
+            ),
         }
     }
 
