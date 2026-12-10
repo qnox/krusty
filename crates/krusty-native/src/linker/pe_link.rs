@@ -231,6 +231,9 @@ fn runtime_import(symbol: &str) -> Option<ImportName<'_>> {
     let name = symbol.strip_prefix("__imp_")?;
     let dll = match name {
         "CommandLineToArgvW" => "SHELL32.dll",
+        "WaitOnAddress" | "WakeByAddressAll" | "WakeByAddressSingle" => {
+            "API-MS-WIN-CORE-SYNCH-L1-2-0.dll"
+        }
         "AcquireSRWLockExclusive"
         | "CloseHandle"
         | "CreateThread"
