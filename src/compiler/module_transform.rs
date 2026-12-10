@@ -37,12 +37,12 @@ mod tests {
     use crate::features::Session;
     use crate::libraries::EmptySymbolSource;
     use crate::source::SourceInput;
-    use std::cell::RefCell;
+    use std::sync::Mutex;
 
     /// Records, in order, the events of a compilation: the transform's view of the module and each
     /// file lowered for the target.
     struct RecordingTarget<'e> {
-        events: &'e RefCell<Vec<String>>,
+        events: &'e Mutex<Vec<String>>,
     }
 
     impl Backend for RecordingTarget<'_> {
@@ -59,7 +59,7 @@ mod tests {
             _diags: &mut DiagSink,
         ) -> Vec<Artifact> {
             let stem = file.stems[file.source.raw() as usize].clone();
-            self.events.borrow_mut().push(format!("lowered {stem}"));
+            self.events.lock().unwrap().push(format!("lowered {stem}"));
             Vec::new()
         }
 
@@ -69,7 +69,7 @@ mod tests {
     }
 
     struct Recording<'e> {
-        events: &'e RefCell<Vec<String>>,
+        events: &'e Mutex<Vec<String>>,
         stems: Vec<String>,
     }
 
@@ -87,7 +87,8 @@ mod tests {
                 })
                 .collect::<Vec<_>>();
             self.events
-                .borrow_mut()
+                .lock()
+                .unwrap()
                 .push(format!("transformed {}", seen.join(",")));
         }
     }
@@ -121,7 +122,7 @@ mod tests {
     ];
 
     fn run(transform: bool) -> Vec<String> {
-        let events = RefCell::new(Vec::new());
+        let events = Mutex::new(Vec::new());
         let backend = RecordingTarget { events: &events };
         let mut diags = DiagSink::new();
         let analysis = analysis(&SOURCES, &mut diags);
@@ -139,7 +140,7 @@ mod tests {
             &mut |_, _| {},
         );
         assert!(diags.diags.is_empty(), "{:#?}", diags.diags);
-        events.into_inner()
+        events.into_inner().unwrap()
     }
 
     #[test]

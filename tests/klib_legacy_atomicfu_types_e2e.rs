@@ -206,7 +206,7 @@ impl Compilation {
     fn atomic_fields(&self) -> Vec<(String, String, String)> {
         let probe = AtomicFieldProbe::new(self.target);
         self.emit(&probe);
-        probe.seen.into_inner()
+        probe.seen.into_inner().unwrap()
     }
 
     /// Build and run the program with krusty, requiring it to print OK as kotlinc-native's does.

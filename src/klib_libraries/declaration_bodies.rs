@@ -142,10 +142,9 @@ impl KlibBodyLibrary {
     /// one links to it by its exact signature, as to any declaration the library serializes.
     pub(crate) fn declaring_metadata_functions(
         mut self,
-        signatures: impl IntoIterator<Item = KlibPublicIdSignature>,
+        signatures: impl IntoIterator<Item = KlibIrSignature>,
     ) -> Self {
-        self.metadata_functions
-            .extend(signatures.into_iter().map(KlibIrSignature::Public));
+        self.metadata_functions.extend(signatures);
         self
     }
 
@@ -1264,8 +1263,10 @@ impl KlibDeclarationBodies {
     /// Only bodies of that library can call one, so a declaration of it that the library's
     /// metadata does not publish, one a compiler plugin generated into the IR, has no provider.
     pub(crate) fn is_internal_top_level_function(&self, identity: &KlibDependencyCallable) -> bool {
-        matches!(identity.declaration, KlibDeclarationSignature::Public(_))
-            && self.top_level_file(identity).is_some()
+        matches!(
+            identity.declaration,
+            KlibDeclarationSignature::Public(_) | KlibDeclarationSignature::Accessor(_)
+        ) && self.top_level_file(identity).is_some()
             && self.function(identity).is_some_and(|(_, function)| {
                 function.dispatch_receiver.is_none()
                     && crate::metadata::semantic::declaration_visibility(function.base.flags)
@@ -1538,10 +1539,12 @@ impl KlibDeclarationBodies {
     /// a C function of an interop library. It has no body, and no declaration to read but the
     /// provider's.
     pub(crate) fn declares_in_metadata(&self, identity: &KlibDependencyCallable) -> bool {
-        matches!(identity.declaration, KlibDeclarationSignature::Public(_))
-            && self
-                .owners
-                .contains_key(&(identity.module.clone(), ir_signature(&identity.declaration)))
+        matches!(
+            identity.declaration,
+            KlibDeclarationSignature::Public(_) | KlibDeclarationSignature::Accessor(_)
+        ) && self
+            .owners
+            .contains_key(&(identity.module.clone(), ir_signature(&identity.declaration)))
             && self.function(identity).is_none()
     }
 
@@ -2745,7 +2748,7 @@ mod tests {
                 Vec::<String>::new(),
                 KlibIrModuleTrees::default(),
             )
-            .declaring_metadata_functions([signature.clone()]),
+            .declaring_metadata_functions([KlibIrSignature::Public(signature.clone())]),
             KlibBodyLibrary::new(
                 "unrelated".to_owned(),
                 Vec::<String>::new(),

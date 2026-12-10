@@ -69,11 +69,11 @@ fun box(): String {
 /// `(class, field, operation)` in the order the units hold them.
 pub(crate) struct AtomicFieldProbe {
     native: krusty_native::CraneliftBackend,
-    pub(crate) seen: std::cell::RefCell<Vec<(String, String, String)>>,
+    pub(crate) seen: std::sync::Mutex<Vec<(String, String, String)>>,
     /// Each unit function with a dispatch receiver, as `(class, function, a method of its class)`.
-    members: std::cell::RefCell<Vec<(String, String, bool)>>,
+    members: std::sync::Mutex<Vec<(String, String, bool)>>,
     /// Every atomic array element operation, as `(array class, operation)`.
-    elements: std::cell::RefCell<Vec<(String, String)>>,
+    elements: std::sync::Mutex<Vec<(String, String)>>,
 }
 
 impl AtomicFieldProbe {
@@ -82,9 +82,9 @@ impl AtomicFieldProbe {
         Self {
             native: krusty_native::CraneliftBackend::new(target)
                 .with_entry(krusty_native::Entry::Box),
-            seen: std::cell::RefCell::default(),
-            members: std::cell::RefCell::default(),
-            elements: std::cell::RefCell::default(),
+            seen: std::sync::Mutex::default(),
+            members: std::sync::Mutex::default(),
+            elements: std::sync::Mutex::default(),
         }
     }
 }
@@ -152,7 +152,7 @@ impl Backend for AtomicFieldProbe {
                     continue;
                 };
                 let id = krusty::ir::FunId::try_from(id).expect("a function id fits");
-                self.members.borrow_mut().push((
+                self.members.lock().unwrap().push((
                     owner.render().replace('/', "."),
                     function.name.clone(),
                     file.ir.classes[class as usize].methods.contains(&id),
@@ -176,7 +176,8 @@ impl Backend for AtomicFieldProbe {
                     .obj_internal()
                     .expect("an atomic array element access names an array class");
                 self.elements
-                    .borrow_mut()
+                    .lock()
+                    .unwrap()
                     .push((class.render().replace('/', "."), format!("{operation:?}")));
                 continue;
             }
@@ -190,7 +191,7 @@ impl Backend for AtomicFieldProbe {
             };
             assert_eq!(file.kind, CheckedIrUnitKind::DependencySupport);
             let class = &file.ir.classes[*class as usize];
-            self.seen.borrow_mut().push((
+            self.seen.lock().unwrap().push((
                 class.fq_name.render().replace('/', "."),
                 class.fields[*index as usize].name.clone(),
                 format!("{operation:?}"),
@@ -284,10 +285,10 @@ fn native_atomic_members_lower_to_one_atomic_operation_on_their_field() {
             expected.push(field(class, operation));
         }
     }
-    assert_eq!(probe.seen.into_inner(), expected);
+    assert_eq!(probe.seen.into_inner().unwrap(), expected);
     // `toString` reads the field through its private getter, which no class table numbers. It
     // is still a method of its class, which a call of it runs directly.
-    let members = probe.members.into_inner();
+    let members = probe.members.into_inner().unwrap();
     let strays = members
         .iter()
         .filter(|(_, _, belongs)| !belongs)
@@ -345,7 +346,7 @@ fn native_atomic_array_members_lower_to_one_atomic_operation_on_an_element() {
         return;
     };
     assert_eq!(
-        probe.seen.into_inner(),
+        probe.seen.into_inner().unwrap(),
         Vec::<(String, String, String)>::new()
     );
     // `toString` loads each element as `loadAt` does; `AtomicArray<T>` has no addition.
@@ -363,5 +364,5 @@ fn native_atomic_array_members_lower_to_one_atomic_operation_on_an_element() {
             expected.push((array.to_owned(), (*operation).to_owned()));
         }
     }
-    assert_eq!(probe.elements.into_inner(), expected);
+    assert_eq!(probe.elements.into_inner().unwrap(), expected);
 }
