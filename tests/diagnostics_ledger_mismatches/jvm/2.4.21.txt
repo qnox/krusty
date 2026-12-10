@@ -3570,7 +3570,6 @@ compiler/testData/diagnostics/tests/multimodule/duplicateClass/differentGenericA
 compiler/testData/diagnostics/tests/multimodule/duplicateClass/genericSuperClass.kt
 compiler/testData/diagnostics/tests/multimodule/duplicateMethod/classGenericsInParamsIndexMismatch.kt
 compiler/testData/diagnostics/tests/multimodule/duplicateMethod/classVsFunctionGenericsInParamsMismatch.kt
-compiler/testData/diagnostics/tests/multimodule/duplicateMethod/differentGenericsInParams.kt
 compiler/testData/diagnostics/tests/multimodule/duplicateMethod/differentNumberOfParams.kt
 compiler/testData/diagnostics/tests/multimodule/duplicateMethod/functionGenericsInParamsBoundsMismatch.kt
 compiler/testData/diagnostics/tests/multimodule/duplicateMethod/incompleteCodeNoNoneApplicable.kt
@@ -4038,7 +4037,6 @@ compiler/testData/diagnostics/tests/overload/TypeParameterMultipleBounds.kt
 compiler/testData/diagnostics/tests/overload/conflictingOverloadsWithContextParameters.kt
 compiler/testData/diagnostics/tests/overload/disambiguateByFailedAbstractClassCheck.kt
 compiler/testData/diagnostics/tests/overload/doubleWinsOverFloat.kt
-compiler/testData/diagnostics/tests/overload/kt10939.kt
 compiler/testData/diagnostics/tests/overload/kt22004.kt
 compiler/testData/diagnostics/tests/overload/kt61168WithFix.kt
 compiler/testData/diagnostics/tests/overload/noConflictingOverloadsWithDeprecatedHidden/ConflictingOverloadsFunsDifferentReturnInClass.kt
