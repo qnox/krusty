@@ -211,12 +211,45 @@ impl HierarchyMemberMemo {
     }
 }
 
+/// The state one compilation's consumers share through its symbol source, which the resolver owns
+/// and the source only keeps alive: the slot holds a value of one type the first caller chose.
+#[derive(Default)]
+pub struct SharedCompilationState(std::sync::Mutex<Option<Box<dyn std::any::Any + Send>>>);
+
+impl SharedCompilationState {
+    /// Run `with` on the state, `T::default()` before the first use. A failed use discards the state,
+    /// so the next use starts again from a default, and a use that re-enters starts from a default
+    /// of its own.
+    pub(crate) fn read<T: Default + Send + 'static, E, R>(
+        &self,
+        with: impl FnOnce(&mut T) -> Result<R, E>,
+    ) -> Result<R, E> {
+        let mut state = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+            .and_then(|state| state.downcast::<T>().ok())
+            .unwrap_or_default();
+        let result = with(&mut state);
+        if result.is_ok() {
+            *self
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(state);
+        }
+        result
+    }
+}
+
 /// The memos a provider keeps for its lifetime. They are functions of its declarations and
 /// settings alone, so every setting change resets them together through one path.
 #[derive(Default)]
 pub struct ProviderMemos {
     pub(crate) builtin_implementations: BuiltinImplementationMemo,
     pub(crate) hierarchy_members: HierarchyMemberMemo,
+    /// The checked KLIB body graph this compilation's consumers extend.
+    pub(crate) body_graph: SharedCompilationState,
 }
 
 /// A provider of declarations — a module's AST or a compiled library. The arg-independent metadata
@@ -225,6 +258,12 @@ pub trait SymbolSource {
     /// The provider's memo of builtin implementation facts, for a provider whose declarations are
     /// fixed for its lifetime. A source that combines others, or whose declarations change, has none.
     fn builtin_implementation_memo(&self) -> Option<&BuiltinImplementationMemo> {
+        None
+    }
+
+    /// The checked KLIB body graph of this compilation, extended by each consumer that needs the
+    /// facts of the bodies its roots reach. A source with none checks a graph for each request.
+    fn checked_klib_body_graph(&self) -> Option<&SharedCompilationState> {
         None
     }
 

@@ -349,6 +349,10 @@ impl SymbolSource for KlibLibraries {
         Some(&self.memos.hierarchy_members)
     }
 
+    fn checked_klib_body_graph(&self) -> Option<&crate::symbol_source::SharedCompilationState> {
+        Some(&self.memos.body_graph)
+    }
+
     fn classifier_declaration_name(
         &self,
         declaration: crate::libraries::ClassifierDeclarationKey,
