@@ -242,7 +242,6 @@ compiler/testData/diagnostics/tests/annotations/options/unrepeatable.kt
 compiler/testData/diagnostics/tests/annotations/parameters/byte.kt
 compiler/testData/diagnostics/tests/annotations/parameters/char.kt
 compiler/testData/diagnostics/tests/annotations/parameters/double.kt
-compiler/testData/diagnostics/tests/annotations/parameters/expressions/compositeCallBinary.kt
 compiler/testData/diagnostics/tests/annotations/parameters/expressions/divide.kt
 compiler/testData/diagnostics/tests/annotations/parameters/expressions/intrincics.kt
 compiler/testData/diagnostics/tests/annotations/parameters/expressions/labeled.kt
@@ -254,7 +253,6 @@ compiler/testData/diagnostics/tests/annotations/parameters/expressions/minus.kt
 compiler/testData/diagnostics/tests/annotations/parameters/expressions/mod.kt
 compiler/testData/diagnostics/tests/annotations/parameters/expressions/paranthesized.kt
 compiler/testData/diagnostics/tests/annotations/parameters/expressions/plus.kt
-compiler/testData/diagnostics/tests/annotations/parameters/expressions/simpleCallBinary.kt
 compiler/testData/diagnostics/tests/annotations/parameters/short.kt
 compiler/testData/diagnostics/tests/annotations/qualifiedNestedClassAsIsAsAnnotationParameter.kt
 compiler/testData/diagnostics/tests/annotations/referenceOfAnnotatedFunctionInAnnotation.kt
