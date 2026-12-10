@@ -284,6 +284,21 @@ impl<'a> Evaluator<'a> {
         (!ty.mentions_error() && !ty.mentions_pending()).then(|| ty.canonical_semantic())
     }
 
+    /// The receiver of a `Char.code` read whose selected getter is the character-code intrinsic.
+    fn selected_character_code_receiver(&self, expression: ExprId) -> Option<ExprId> {
+        let Some(ExprLowering::ExtensionPropertyGet { access }) =
+            self.context.expr_lowers.get(&expression)
+        else {
+            return None;
+        };
+        (access.property.getter.compiler_intrinsic == Some(CompilerIntrinsic::CharCode))
+            .then_some(())?;
+        let Expr::Member { receiver, .. } = self.context.file.expr(expression) else {
+            return None;
+        };
+        Some(*receiver)
+    }
+
     fn selected_role(&self, expression: ExprId) -> Option<SemanticCallRole> {
         match self.context.resolved_calls.get(&expression)? {
             ResolvedCall::Member(member) => member.member.semantic_role,
@@ -336,6 +351,10 @@ impl<'a> Evaluator<'a> {
         }
         if let Some(literal) = source_literal_constant(self.context.file, expression, ty) {
             return Some(literal);
+        }
+        if let Some(operand) = self.selected_character_code_receiver(expression) {
+            let operand = self.evaluate(operand, None)?;
+            return evaluate_numeric_conversion(operand, ty);
         }
         if self
             .context
