@@ -126,13 +126,13 @@ fn link_windows(compiler: &Path, scratch: &Path, objects: &[PathBuf], output: &P
         .filter_map(|line| line.trim().strip_prefix("U __imp_"))
         .collect();
     let mut libs = Vec::new();
-    for (dll, shell) in [("KERNEL32", false), ("SHELL32", true)] {
+    for dll in ["KERNEL32", "SHELL32", "API-MS-WIN-CORE-SYNCH-L1-2-0"] {
         let definition = scratch.join(format!("{dll}.def"));
         let lib = scratch.join(format!("{dll}.lib"));
         let mut contents = format!("LIBRARY {dll}.dll\nEXPORTS\n");
         for symbol in imports
             .iter()
-            .filter(|&&name| (name == "CommandLineToArgvW") == shell)
+            .filter(|&&name| import_library(name) == dll)
         {
             contents.push_str(symbol);
             contents.push('\n');
@@ -166,6 +166,17 @@ fn link_windows(compiler: &Path, scratch: &Path, objects: &[PathBuf], output: &P
             .args(objects)
             .args(libs),
     );
+}
+
+/// The DLL a Windows import comes from.
+fn import_library(name: &str) -> &'static str {
+    match name {
+        "CommandLineToArgvW" => "SHELL32",
+        "WaitOnAddress" | "WakeByAddressAll" | "WakeByAddressSingle" => {
+            "API-MS-WIN-CORE-SYNCH-L1-2-0"
+        }
+        _ => "KERNEL32",
+    }
 }
 
 fn llvm_tool(compiler: &Path, name: &str) -> PathBuf {
