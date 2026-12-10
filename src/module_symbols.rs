@@ -13,7 +13,6 @@ mod extension_candidates;
 use std::borrow::Cow;
 
 use crate::frontend::{FrontendClassSig, FrontendDeclaredPropertySig, FrontendSymbols, Signature};
-use crate::fx_hash::HashMap;
 use crate::libraries::{
     CallSig, FnFlags, FnKind, FunctionInfo, FunctionSet, GenericReturnPolicy, GenericSig,
     InlineKind, LibraryCallable, LibraryMember, LibraryType, Origin, ParamList, PropKind,
@@ -495,7 +494,7 @@ impl<'a> ModuleSymbols<'a> {
             constructors,
             hidden_member_properties: Default::default(),
             hidden_deprecated_callables: Default::default(),
-            declared_callables: HashMap::default(),
+            declared_callables: Default::default(),
             declared_callable_order: Vec::new(),
             members,
             methods_as_declarations: true,
@@ -1397,8 +1396,9 @@ impl SymbolSource for ModuleSymbols<'_> {
         )
     }
 
-    fn type_variable_bounds(&self, name: &str) -> Vec<Ty> {
-        self.type_parameter_bounds(name)
+    fn type_variable_bounds(&self, name: &str) -> Option<Vec<Ty>> {
+        // This table records only a parameter that declares several bounds.
+        Some(self.type_parameter_bounds(name)).filter(|bounds| !bounds.is_empty())
     }
 
     fn annotation_conventions(&self) -> &crate::symbol_source::AnnotationConventions {

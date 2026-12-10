@@ -1001,6 +1001,21 @@ impl SymbolTable {
             })
     }
 
+    /// The interface flag of the classifier selected in this source fragment.
+    pub(super) fn classifier_interface_in_source(
+        &self,
+        classifier: TypeName,
+        source: crate::fir::SourceFileId,
+    ) -> Option<bool> {
+        self.class_in_source(classifier, Some(source.raw()))
+            .map(ClassSig::is_interface)
+            .or_else(|| {
+                self.libraries
+                    .classifier(classifier)
+                    .map(|declaration| declaration.is_interface())
+            })
+    }
+
     pub(super) fn class_with_declaration(
         &self,
         internal: TypeName,

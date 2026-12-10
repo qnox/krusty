@@ -340,12 +340,7 @@ fn published_chain(libraries: &JvmLibraries, classifier: TypeName) -> Option<Pub
                 Some(method) => element_annotations(libraries, classifier, method)?,
                 None => ElementAnnotations::default(),
             };
-            let ty = shape
-                .declared_callables
-                .get(&**name)?
-                .properties()
-                .first()?
-                .ty;
+            let ty = shape.declared_callables.get(name)?.properties().first()?.ty;
             let optional = primary
                 .and_then(|constructor| {
                     let index = constructor

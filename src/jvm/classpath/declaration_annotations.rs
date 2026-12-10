@@ -6,14 +6,14 @@
 use super::Classpath;
 use crate::jvm::classreader::{self, FieldAnnotations, MethodAnnotationTable, MethodAnnotations};
 use crate::types::{ResolvedAnnotation, TypeName};
-use std::cell::RefCell;
+use crate::worker_cells::SharedCell;
 use std::rc::Rc;
 
 /// Each class's method annotation table, `None` for a class without a readable class file. Library
 /// registration asks for the annotations of every method of a class in turn, so the class file is
 /// read and its constant pool parsed once per class instead of once per method.
 pub(super) type MethodAnnotationTables =
-    RefCell<crate::lru::LruCache<TypeName, Option<Rc<MethodAnnotationTable>>>>;
+    SharedCell<crate::lru::LruCache<TypeName, Option<Rc<MethodAnnotationTable>>>>;
 
 struct DeclarationAnnotations<'a> {
     classpath: &'a Classpath,

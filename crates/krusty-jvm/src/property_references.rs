@@ -100,6 +100,9 @@ pub(super) enum PropertyReferenceRealizationTarget {
     Module(PropertyId),
     External(krusty::fir::ExternalCallableId),
     ExternalProperty(krusty::fir::ExternalPropertyId),
+    /// kotlinc's JVM lowering fails on this reference
+    /// ([`super::function_references::kotlinc_cannot_lower_bound_values`]).
+    KotlincLoweringFails,
     Invalid,
 }
 
@@ -157,6 +160,13 @@ pub(super) fn realize(
             return Err(PropertyReferenceRealizationTarget::Invalid);
         }
         let receiver = dispatch_receiver.or(extension_receiver);
+        if super::function_references::kotlinc_cannot_lower_bound_values(
+            ir,
+            context_arguments.len(),
+            receiver.is_some(),
+        ) {
+            return Err(PropertyReferenceRealizationTarget::KotlincLoweringFails);
+        }
         let reference_owner = u32::try_from(raw)
             .ok()
             .and_then(|expression| ir.expression_owners.get(&expression))

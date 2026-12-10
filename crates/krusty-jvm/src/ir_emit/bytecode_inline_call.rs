@@ -400,7 +400,7 @@ impl Emitter<'_> {
         if !body_invokes_lambda {
             return self.inline_value_used_lambda_call(inline_call, code);
         }
-        let reason = match self.lambda_call_route(inline_call) {
+        let (reason, normalized) = match self.lambda_call_route(inline_call) {
             Ok(LambdaCallRoute::MethodInliner(callee, default_lambdas)) => {
                 return match self.inline_classpath_lambda_call(
                     inline_call,
@@ -416,14 +416,50 @@ impl Emitter<'_> {
                     }
                 };
             }
-            Ok(LambdaCallRoute::Splice(reason)) => reason,
+            Ok(LambdaCallRoute::Splice(reason, normalized)) => (reason, normalized),
             Err(reason) => {
                 self.run.set_inline_bail(reason);
                 return InlineCallOutcome::HandledWithError;
             }
         };
         krusty::trace_compiler!("splice", "literal-lambda call spliced: {reason:?}");
-        self.splice_selected_literals(inline_call, &positions, base, code)
+        let Some(node) = normalized else {
+            return self.splice_selected_literals(inline_call, &positions, None, base, code);
+        };
+        let Some(parameters) = parse_descriptor_params(&node.desc) else {
+            self.run
+                .set_inline_bail("a normalized default bridge has an invalid descriptor");
+            return InlineCallOutcome::HandledWithError;
+        };
+        let Some(args) = args.get(..parameters.len()) else {
+            self.run
+                .set_inline_bail("a normalized default bridge has too few arguments");
+            return InlineCallOutcome::HandledWithError;
+        };
+        let omitted: Vec<_> = (0..args.len())
+            .filter(|&index| {
+                self.default_bridge_supply(call_expression, inline_call.args, index)
+                    == Some(Supply::Omitted)
+            })
+            .collect();
+        let mut scratch = ClassWriter::new(&body.defining_class, "java/lang/Object");
+        let Some(body) = scratch.reassemble_inline_method(&node, body, Some(&omitted)) else {
+            self.run
+                .set_inline_bail("cannot assemble a normalized default bridge");
+            return InlineCallOutcome::HandledWithError;
+        };
+        let target = InlineStaticTarget {
+            splice_desc: &node.desc,
+            ..*inline_call.target
+        };
+        let normalized_call = ClasspathInlineCall {
+            target: &target,
+            body: &body,
+            args,
+            defaults: None,
+            ..*inline_call
+        };
+        self.splice_selected_literals(&normalized_call, &positions, Some(&omitted), base, code)
     }
 
     /// A call whose literal lambdas the callee's body uses only as values: each is passed to the
@@ -460,7 +496,7 @@ impl Emitter<'_> {
             Ok(LambdaCallRoute::MethodInliner(..)) => {
                 krusty::trace_compiler!("splice", "value-used lambda bridged: no object");
             }
-            Ok(LambdaCallRoute::Splice(reason)) => {
+            Ok(LambdaCallRoute::Splice(reason, _)) => {
                 krusty::trace_compiler!("splice", "value-used lambda bridged: {reason:?}");
             }
             Err(reason) => {
@@ -623,7 +659,7 @@ impl Emitter<'_> {
             .live()
             .into_iter()
             .map(|(slot, ty)| slot + slot_words(ty))
-            .fold(frame_size, u16::max)
+            .fold(frame_size + self.folded_elvis_temporary_words, u16::max)
     }
 
     /// Inline `target`, a call without literal lambda arguments its body invokes, through the
@@ -1224,7 +1260,7 @@ impl Emitter<'_> {
         // kotlinc's `markLineNumberAfterInlineIfNeeded`: inside a condition the caller's line is
         // marked again for the jump that follows; elsewhere it is forgotten, so the next mark of
         // any line is written.
-        code.line_after_inline(self.inside_condition);
+        code.line_after_inline(self.inside_condition || self.inside_folded_elvis_safe_call);
 
         for lease in leases {
             self.release_temporary(lease);
@@ -1685,7 +1721,7 @@ impl Emitter<'_> {
         // the lambda pushes, as `stack_shapes` follows it.
         let mut brackets: Vec<bool> = Vec::new();
         // A marked return is being written: the protected regions reopen after it.
-        let mut returning = false;
+        let mut returning = None;
         // A marked return that leaves a loop was written as the jump to it: the return goes.
         let mut jumped = false;
         let under = |brackets: &[bool]| {
@@ -1743,8 +1779,7 @@ impl Emitter<'_> {
                             jumped = true;
                         }
                         None => {
-                            self.emit_finalizers_before_return(code);
-                            returning = true;
+                            returning = Some(self.emit_finalizers_before_return(code));
                         }
                     }
                     self.frame.rewind_to(mark);
@@ -1789,7 +1824,8 @@ impl Emitter<'_> {
                         continue;
                     }
                     self.write_inlined_instruction(insn, &labels, code);
-                    if std::mem::take(&mut returning) {
+                    if let Some(transfer) = returning.take() {
+                        transfer.finish(code);
                         self.reopen_finally_segments(code);
                     }
                 }

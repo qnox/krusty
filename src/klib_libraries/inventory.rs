@@ -109,7 +109,7 @@ pub(super) struct PackageInventory {
     /// `WasmPlatformAnalyzerServices` does.
     default_import_packages: &'static [&'static str],
     /// The exact-identity index of the finished inventory, built on the first dependency lookup.
-    dependency_identities: std::cell::OnceCell<DependencyIdentities>,
+    dependency_identities: std::sync::OnceLock<DependencyIdentities>,
 }
 
 /// Exact prepared-inline declarations selected by metadata, grouped by declaring module.
@@ -196,7 +196,7 @@ impl PackageInventory {
             intrinsics: KlibIntrinsicFacts::default(),
             private_externals: Vec::new(),
             default_import_packages: &[],
-            dependency_identities: std::cell::OnceCell::new(),
+            dependency_identities: std::sync::OnceLock::new(),
         };
         // A type alias's qualified identity omits its declaring archive. When an ordinary
         // dependency and an exact friend both publish the same identity, keep the friend-owned
@@ -676,6 +676,22 @@ impl PackageInventory {
             .into_iter()
             .flatten()
             .filter(move |function| function.declaration.name == name)
+    }
+
+    /// The top-level functions of `module` that call a C function directly. An interop library
+    /// declares them in its metadata alone: it serializes no IR for them, as it has no body to
+    /// give them.
+    pub(super) fn direct_c_function_signatures<'a>(
+        &'a self,
+        module: &'a str,
+    ) -> impl Iterator<Item = &'a KlibPublicIdSignature> {
+        self.functions
+            .values()
+            .flatten()
+            .filter(move |function| {
+                function.direct_c_function.is_some() && function.module.as_deref() == Some(module)
+            })
+            .map(|function| &function.signature)
     }
 
     /// The published function with this exact module-qualified serialized identity and its

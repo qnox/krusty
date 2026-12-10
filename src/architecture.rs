@@ -883,9 +883,12 @@ mod tests {
                 let mut budget = provider.to_vec();
                 budget.push("assignable");
                 assert_allowed_crate_modules_in_file(&path, &budget);
-            } else if path == source_path("src/klib_libraries/shared_trees.rs") {
-                // Decoded archive trees stay resident in the count-bounded cache the JVM classpath
-                // also uses for its per-entry facts. `lru` is a leaf container, not a layer.
+            } else if path == source_path("src/klib_libraries/shared_trees.rs")
+                || path == source_path("src/klib_libraries/shared_libraries.rs")
+            {
+                // Decoded archive trees and the builds of whole input sets stay resident in the
+                // count-bounded cache the JVM classpath also uses for its per-entry facts. `lru`
+                // is a leaf container, not a layer.
                 let mut budget = provider.to_vec();
                 budget.push("lru");
                 assert_allowed_crate_modules_in_file(&path, &budget);
@@ -1480,13 +1483,14 @@ mod tests {
         }
         let text = fs::read_to_string(path)
             .unwrap_or_else(|err| panic!("failed to read {}: {err}", path.display()));
-        // `fx_hash` is the standard hash map and set with a fixed hasher, and `archive` opens a zip
-        // file: using either is no more a dependency on another compiler layer than using
-        // `std::collections` or the `zip` crate is.
+        // `fx_hash` is the standard hash map and set with a fixed hasher, `archive` opens a zip
+        // file, and `worker_cells` is interior mutability threads can share: using any of them is
+        // no more a dependency on another compiler layer than using `std::collections`, the `zip`
+        // crate or `std::cell` is.
         let allowed: BTreeSet<_> = allowed
             .iter()
             .copied()
-            .chain(["fx_hash", "archive"])
+            .chain(["fx_hash", "archive", "worker_cells"])
             .collect();
         let actual = crate_modules(&text);
         let offenders: Vec<_> = actual
