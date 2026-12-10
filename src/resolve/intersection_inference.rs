@@ -517,6 +517,31 @@ impl Checker<'_> {
         inputs
     }
 
+    /// The intersections a top-level SAM-converted pick infers from its positional arguments:
+    /// `both(1, "s") { }` joins `Int` and `String` to `Comparable<*> & Serializable`, which the
+    /// bindings alone can only carry as their denotable supertype.
+    pub(super) fn picked_sam_intersection_bindings(
+        &self,
+        callable: &crate::libraries::FunctionInfo,
+        arg_tys: &[Ty],
+        bindings: &mut crate::symbol_resolver::GSigBinds,
+    ) -> HashMap<String, Vec<Ty>> {
+        let signature = callable.semantic_signature();
+        let lower_inputs = self.positional_lower_inputs(&signature, arg_tys);
+        let intersections = self.intersection_bindings_from_lower_inputs(&lower_inputs);
+        // The formal is normalized to the intersection's primary constituent, as in FIR.
+        for (formal, parts) in &intersections {
+            if let Some(declared) = signature
+                .formals
+                .iter()
+                .find(|declared| *declared == formal)
+            {
+                bindings.insert(*declared, parts[0]);
+            }
+        }
+        intersections
+    }
+
     pub(super) fn intersection_bindings_from_lower_inputs(
         &self,
         inputs: &HashMap<String, Vec<Ty>>,

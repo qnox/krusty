@@ -51,7 +51,7 @@ impl Checker<'_> {
                 .substitute_erased(&bindings)
                 .type_args()
                 .iter()
-                .any(|argument| argument.mentions_intersection())
+                .any(|argument| mentions_intersection(*argument))
             {
                 flagged.push(argument);
             }
@@ -79,4 +79,14 @@ pub(in crate::resolve) fn completed(
         }
     }
     conversions
+}
+
+/// Whether an intersection occurs in a type argument, including inside its own arguments.
+fn mentions_intersection(ty: Ty) -> bool {
+    let ty = ty.non_null();
+    matches!(ty.kind(), TyKind::Intersection(_))
+        || ty
+            .type_args()
+            .iter()
+            .any(|argument| mentions_intersection(*argument))
 }

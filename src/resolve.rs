@@ -12371,12 +12371,14 @@ impl<'a> Checker<'a> {
                     return Ty::Error;
                 }
                 let top_level = top_level_sam_pick
-                    .map(|(info, bindings)| {
+                    .map(|(info, mut bindings)| {
+                        let intersection_bindings =
+                            self.picked_sam_intersection_bindings(&info, &arg_tys, &mut bindings);
                         CallableCandidateSelection::Selected(Box::new(SelectedCallable {
                             call_site_params: info.callable.params.clone(),
                             info,
                             bindings,
-                            intersection_bindings: HashMap::default(),
+                            intersection_bindings,
                             candidate_index: None,
                             ambiguous_literals: Vec::new(),
                         }))
