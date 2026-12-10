@@ -159,3 +159,66 @@ fn a_read_enum_freezes_its_inherited_dispatch_member() {
     .expect("freeze the enum's initialization and inherited dispatch");
     assert!(facts.member_edges().contains_key(compare));
 }
+
+/// A member's checked edge is a fact of the libraries: a second compilation over the same
+/// libraries reads the edge the first one checked, and one at another API level checks its own.
+#[test]
+fn another_compilation_over_the_same_libraries_reads_the_checked_edge() {
+    let Some(root) = distribution_root() else {
+        return;
+    };
+    let libraries = stdlib(&root);
+    let any_to_string = |libraries: &crate::klib_libraries::KlibLibraries| {
+        let any = libraries.classifier(type_name("kotlin/Any")).expect("Any");
+        let identity = any.declared_callables["toString"].functions()[0]
+            .callable
+            .external_identity
+            .unwrap();
+        let realization = libraries
+            .external_callable(identity)
+            .expect("Any.toString realization");
+        let member = realization
+            .klib_body_callable()
+            .expect("Any.toString body")
+            .identity()
+            .clone();
+        (identity, member)
+    };
+    let (identity, member) = any_to_string(&libraries);
+    let realization = libraries
+        .external_callable(identity)
+        .expect("Any.toString realization");
+    let facts = crate::resolve::for_checked_klib_bodies(
+        &libraries,
+        libraries.declaration_bodies(),
+        realization.klib_body_callable(),
+        &[],
+    )
+    .expect("Any.toString has checked member edges");
+    let checked = facts
+        .member_edges()
+        .get(&member)
+        .expect("the walk checks its root member")
+        .clone();
+
+    let next = libraries.for_compilation();
+    let (next_identity, next_member) = any_to_string(&next);
+    assert_eq!(next_member, member);
+    let mut checks = 0;
+    let read = next.checked_member_call_edge(&next_member, &mut || {
+        checks += 1;
+        Err(next_identity)
+    });
+    assert_eq!((read, checks), (Ok(checked), 0));
+
+    let older = libraries
+        .for_compilation()
+        .with_api_version(crate::language_version::LanguageVersion::new(1, 9));
+    let (older_identity, older_member) = any_to_string(&older);
+    let mut checks = 0;
+    let read = older.checked_member_call_edge(&older_member, &mut || {
+        checks += 1;
+        Err(older_identity)
+    });
+    assert_eq!((read, checks), (Err(older_identity), 1));
+}

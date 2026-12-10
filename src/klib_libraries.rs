@@ -68,6 +68,7 @@ pub(crate) struct SharedKlibParts {
     inline_bodies: std::sync::Arc<KlibDeclarationBodies>,
     references: std::sync::Arc<KlibReferenceBindings>,
     body_snapshot: Option<crate::libraries::DependencyBodySnapshot>,
+    member_call_edges: std::sync::Arc<crate::symbol_source::MemberCallEdges>,
 }
 
 pub struct KlibLibraries {
@@ -77,6 +78,8 @@ pub struct KlibLibraries {
     inline_bodies: std::sync::Arc<KlibDeclarationBodies>,
     references: std::sync::Arc<KlibReferenceBindings>,
     body_snapshot: Option<crate::libraries::DependencyBodySnapshot>,
+    /// The checked member call edges of these declarations, shared like the declarations.
+    member_call_edges: std::sync::Arc<crate::symbol_source::MemberCallEdges>,
     identities: external_identities::ExternalIdentities,
     lookups: lookup::SymbolLookups,
     /// `-api-version` for this compilation. It withholds `@SinceKotlin` properties newer than
@@ -230,6 +233,7 @@ impl KlibLibraries {
             inline_bodies: self.inline_bodies,
             references: self.references,
             body_snapshot: self.body_snapshot,
+            member_call_edges: self.member_call_edges,
         }
     }
 
@@ -241,6 +245,7 @@ impl KlibLibraries {
             inline_bodies: std::sync::Arc::clone(&parts.inline_bodies),
             references: std::sync::Arc::clone(&parts.references),
             body_snapshot: parts.body_snapshot.clone(),
+            member_call_edges: std::sync::Arc::clone(&parts.member_call_edges),
             identities: external_identities::ExternalIdentities::default(),
             lookups: lookup::SymbolLookups::default(),
             api_version: LanguageVersion::default(),
@@ -256,6 +261,7 @@ impl KlibLibraries {
             inline_bodies: std::sync::Arc::clone(&self.inline_bodies),
             references: std::sync::Arc::clone(&self.references),
             body_snapshot: self.body_snapshot.clone(),
+            member_call_edges: std::sync::Arc::clone(&self.member_call_edges),
             identities: {
                 let mut identities = external_identities::ExternalIdentities::default();
                 identities.set_api_version(self.api_version);
@@ -304,6 +310,7 @@ impl KlibLibraries {
             inline_bodies,
             references: std::sync::Arc::default(),
             body_snapshot,
+            member_call_edges: std::sync::Arc::default(),
             identities: external_identities::ExternalIdentities::default(),
             lookups: lookup::SymbolLookups::default(),
             api_version: LanguageVersion::default(),
@@ -347,6 +354,15 @@ impl SymbolSource for KlibLibraries {
 
     fn hierarchy_member_memo(&self) -> Option<&crate::symbol_source::HierarchyMemberMemo> {
         Some(&self.memos.hierarchy_members)
+    }
+
+    fn checked_member_call_edge(
+        &self,
+        member: &crate::libraries::KlibDependencyCallable,
+        check: &mut dyn FnMut() -> crate::symbol_source::CheckedMemberCallEdgeResult,
+    ) -> crate::symbol_source::CheckedMemberCallEdgeResult {
+        self.member_call_edges
+            .get_or_check(self.api_version, member, check)
     }
 
     fn classifier_declaration_name(
