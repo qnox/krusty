@@ -74,6 +74,11 @@ pub struct DeclarationAnnotations {
     /// although their payload is absent from class files and Kotlin metadata; a backend may map one
     /// to a physical modifier (`@Synchronized`). Erased optional expectations have no carrier.
     source_applications: Vec<TypeName>,
+    /// Every checked application of any retention, in the order the declaration states them,
+    /// with its payload: what a KLIB records, since kotlinc's IR keeps SOURCE applications.
+    /// Applications of an erased optional expectation and ones a compiler plugin attached after
+    /// checking are not among them.
+    declared_in_order: Vec<AppliedAnnotation>,
     /// The declaration also carried non-SOURCE `@OptionalExpectation` applications with no actual
     /// on this platform. kotlinc removes them from IR with their `expect` classes, so no class
     /// file or metadata record names them, yet the declaration's metadata flags still report
@@ -113,6 +118,7 @@ impl DeclarationAnnotations {
         Self {
             retained: annotations,
             source_applications: Vec::new(),
+            declared_in_order: Vec::new(),
             erased_optional_expectations: false,
             suppressed_source_application: false,
             lowered: 0,
@@ -153,6 +159,9 @@ impl DeclarationAnnotations {
         annotation: AppliedAnnotation,
         facts: crate::types::AnnotationSemanticFacts,
     ) {
+        if !facts.optional_expectation {
+            self.declared_in_order.push(annotation.clone());
+        }
         if retention == AnnoRetention::Source {
             if !facts.optional_expectation {
                 self.source_applications.push(annotation.internal);
@@ -228,6 +237,11 @@ impl DeclarationAnnotations {
 
     pub(super) fn iter_mut(&mut self) -> std::slice::IterMut<'_, RetainedAnnotation> {
         self.retained.iter_mut()
+    }
+
+    /// The checked applications of every retention in declaration order, as a KLIB records them.
+    pub fn declared_applications(&self) -> &[AppliedAnnotation] {
+        &self.declared_in_order
     }
 
     /// Applied annotation payloads in declaration order, independent of the physical retention

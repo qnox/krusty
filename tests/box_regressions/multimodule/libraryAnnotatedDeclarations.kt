@@ -1,0 +1,47 @@
+// A library whose top-level and member properties and functions carry annotations with string and
+// vararg-string arguments, some omitting defaulted elements, read by a program linked against its
+// KLIB.
+// MODULE: lib
+// FILE: Annotated.kt
+package fixture
+
+@Suppress("UNUSED_VARIABLE")
+val answer: Int = 42
+
+@Suppress("A", "B")
+fun twice(value: Int): Int = value * 2
+
+@Suppress
+fun plain(): String = "plain"
+
+@Deprecated("kept for the program")
+fun retired(): String = "retired"
+
+class Holder(base: Int) {
+    @Suppress("UNUSED")
+    val size: Int = base + 1
+
+    @Suppress("X", "Y", "Z")
+    fun describe(): String = "holder" + size
+
+    @Deprecated("old member")
+    fun former(): String = "former"
+}
+
+// MODULE: main(lib)
+// FILE: Main.kt
+import fixture.*
+
+fun box(): String {
+    if (answer != 42) return "answer: $answer"
+    if (twice(4) != 8) return "twice: ${twice(4)}"
+    if (plain() != "plain") return "plain: ${plain()}"
+    @Suppress("DEPRECATION")
+    if (retired() != "retired") return "retired: ${retired()}"
+    val holder = Holder(2)
+    if (holder.size != 3) return "size: ${holder.size}"
+    if (holder.describe() != "holder3") return "describe: ${holder.describe()}"
+    @Suppress("DEPRECATION")
+    if (holder.former() != "former") return "former: ${holder.former()}"
+    return "OK"
+}

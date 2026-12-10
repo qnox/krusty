@@ -319,6 +319,7 @@ fn member(
         type_parameters: Vec::new(),
         overridden: vec![overridden],
         source_order: None,
+        annotations: Vec::new(),
         body: Some(body),
     })
 }

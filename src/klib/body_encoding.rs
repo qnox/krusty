@@ -65,6 +65,15 @@ impl<'t> BodyEncoder<'t> {
         }
     }
 
+    /// The constructor call `call` of `body`, written as the annotation application a declaration
+    /// records: the call itself, with no expression around it.
+    pub(super) fn annotation(&mut self, body: &FunctionBody, call: BodyExprId) -> Pb {
+        let call = body.expr(call);
+        debug_assert!(matches!(call.kind, BodyKind::ConstructorCall { .. }));
+        let ty = self.ty(call.ty);
+        self.operation(body, &call.kind, ty).1
+    }
+
     /// The block body `body`, as an entry of the body table.
     pub(super) fn block_body(&mut self, body: &FunctionBody) -> u32 {
         self.statements_body(body, &body.statements)

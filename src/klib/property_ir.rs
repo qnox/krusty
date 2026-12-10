@@ -35,6 +35,8 @@ pub(super) struct PreparedProperty {
     getter: PreparedFunction,
     setter: Option<PreparedFunction>,
     source_order: u32,
+    /// The applications of annotations the property's own declaration states.
+    pub(super) annotations: Vec<super::annotation_ir::PreparedAnnotation>,
 }
 
 struct PreparedField {
@@ -115,6 +117,7 @@ pub(super) fn default_property(
         type_parameters: Vec::new(),
         overridden,
         source_order: None,
+        annotations: Vec::new(),
         body: Some(body),
     };
     let mut getter_body = FunctionBody::default();
@@ -183,6 +186,7 @@ pub(super) fn default_property(
         getter,
         setter,
         source_order,
+        annotations: Vec::new(),
     }
 }
 
@@ -210,6 +214,7 @@ pub(super) fn getter_only_property(
         getter,
         setter: None,
         source_order,
+        annotations: Vec::new(),
     }
 }
 
@@ -298,7 +303,6 @@ pub(super) fn package_property_storage<'a>(
         || property.receiver.is_some()
         || !property.type_params.is_empty()
         || !property.context_parameters.is_empty()
-        || !property.annotations.is_empty()
         || property.is_const
         || !property.has_backing_field
         || !matches!(
@@ -361,7 +365,17 @@ fn package_property(
     } else {
         None
     };
-    Some(default_property(
+    let annotations = super::annotation_ir::prepare_property(
+        &property.annotations,
+        ir.package_property_annotations
+            .get(&property.property)
+            .map(|annotations| &annotations.property),
+        &[ir.package_property_annotations
+            .get(&property.property)
+            .map(|annotations| &annotations.field)],
+        facts,
+    )?;
+    let mut prepared = default_property(
         DefaultAccessors {
             file_name,
             owner: None,
@@ -376,7 +390,9 @@ fn package_property(
         },
         FieldInitializer::Expression(body, expression),
         property.source_order,
-    ))
+    );
+    prepared.annotations = annotations;
+    Some(prepared)
 }
 
 /// The values a member property's field initializer reads: the class's `this` receiver, and
@@ -409,6 +425,11 @@ pub(super) fn write_property(
     base.field_varint(1, symbol(signature, PROPERTY_SYMBOL));
     base.field_varint(2, u64::from(tables.string("DEFINED")));
     base.field_varint(4, property.flags);
+    for annotation in &property.annotations {
+        let encoded =
+            BodyEncoder::new(tables, 0, &[], &[]).annotation(&annotation.body, annotation.call);
+        base.repeated_message(5, &encoded);
+    }
     let name = tables.string(&property.name);
     let mut encoded = Pb::new();
     encoded.field_message(1, &base);
