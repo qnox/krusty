@@ -62,6 +62,7 @@ mod representation;
 mod scope;
 mod statics;
 mod strings;
+mod struct_members;
 mod type_checks;
 use type_checks::CastFacts;
 mod type_of;
@@ -2266,6 +2267,29 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     && self.is_array_size(*target) =>
             {
                 self.intrinsic(IrIntrinsic::ArraySize, *result, Some(*receiver), &[])
+            }
+            IrExpr::Checked(ref checked_op)
+                if let IrCheckedOperation::ExternalPropertyRead {
+                    target,
+                    receiver: Some(receiver),
+                    result,
+                    ..
+                } = &**checked_op
+                    && let Some(member) = self.struct_member_getter(*target) =>
+            {
+                self.struct_member_read(member, *receiver, *result)
+            }
+            IrExpr::Checked(ref checked_op)
+                if let IrCheckedOperation::ExternalPropertyWrite {
+                    target,
+                    receiver: Some(receiver),
+                    arguments,
+                    ..
+                } = &**checked_op
+                    && let [value] = arguments.as_slice()
+                    && let Some((member, declared)) = self.struct_member_setter(*target) =>
+            {
+                self.struct_member_write(member, declared, *receiver, *value)
             }
             IrExpr::Checked(ref checked_op)
                 if let IrCheckedOperation::ExternalPropertyRead {

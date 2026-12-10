@@ -395,29 +395,36 @@ impl Backend for CraneliftBackend {
         let runtime_symbols = state.runtime_symbols.as_ref().expect("read just above");
         // Which classifiers are value classes, read from the checked declarations: a file's own
         // and its dependencies' alike. See `krusty::backend::value_classes`.
-        let value_classes = match krusty::backend::value_classes::ValueClassInventory::inventory(
-            &file.ir,
-            &file.classifiers,
-        ) {
-            Ok(inventory) => inventory
-                .carrying(krusty::backend::address_carriers::declarations(
-                    &file.classifiers,
-                ))
-                .declared_in_module(
-                    file.classifiers
-                        .module()
-                        .source_value_classes()
-                        .keys()
-                        .copied(),
-                ),
-            Err(unsupported) => {
-                diags.error(
-                    krusty::diag::Span::new(0, 0),
-                    format!("krusty: the native backend does not support {unsupported} yet"),
-                );
-                return Vec::new();
-            }
-        };
+        let value_classes =
+            match krusty::backend::value_classes::ValueClassInventory::inventory_carrying(
+                &file.ir,
+                &file.classifiers,
+                &|classifier| {
+                    krusty::backend::address_carriers::native_pointed_carrier(
+                        &file.classifiers,
+                        classifier,
+                    )
+                },
+            ) {
+                Ok(inventory) => inventory
+                    .carrying(krusty::backend::address_carriers::declarations(
+                        &file.classifiers,
+                    ))
+                    .declared_in_module(
+                        file.classifiers
+                            .module()
+                            .source_value_classes()
+                            .keys()
+                            .copied(),
+                    ),
+                Err(unsupported) => {
+                    diags.error(
+                        krusty::diag::Span::new(0, 0),
+                        format!("krusty: the native backend does not support {unsupported} yet"),
+                    );
+                    return Vec::new();
+                }
+            };
         if state
             .slot_plan
             .as_ref()
@@ -428,6 +435,12 @@ impl Backend for CraneliftBackend {
                 classes.iter().map(|(name, _)| name),
                 classes.carried_types(),
                 &file.classifiers,
+                &|classifier| {
+                    krusty::backend::address_carriers::native_pointed_carrier(
+                        &file.classifiers,
+                        classifier,
+                    )
+                },
             ) {
                 Ok(values) => super::classes::module_plan(
                     classes,
