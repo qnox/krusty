@@ -21,6 +21,7 @@ const HEADERS: &[(&str, &str)] = &[
     ("basics.h", include_str!("testdata/basics.h")),
     ("defcode.h", include_str!("testdata/defcode.h")),
     ("floatmacros.h", include_str!("testdata/floatmacros.h")),
+    ("exclusions.h", include_str!("testdata/exclusions.h")),
     ("layouts.h", include_str!("testdata/layouts.h")),
     ("types.h", include_str!("testdata/types.h")),
 ];
@@ -162,5 +163,14 @@ fn builtin_floating_macros_are_expression_properties() {
         "floatmacros",
         include_str!("testdata/floatmacros.def"),
         include_str!("testdata/floatmacros.expected"),
+    );
+}
+
+#[test]
+fn exclusions_and_properties_that_share_a_class_name() {
+    assert_matches_reference(
+        "exclusions",
+        include_str!("testdata/exclusions.def"),
+        include_str!("testdata/exclusions.expected"),
     );
 }

@@ -26,7 +26,6 @@ mod typedefs;
 
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::rc::Rc;
 
 use super::compiler_headers::preprocessor_for;
 use super::declarations::parse_with_macros;
@@ -94,7 +93,10 @@ pub(crate) fn interop_library(request: InteropRequest<'_>) -> Result<KlibWriter,
     let mut header_list = list("headers")?;
     header_list.extend(request.extra_headers.iter().cloned());
     let filter = HeaderFilter::new(list("headerFilter")?);
+    // `excludedFunctions` drops global variables of that name as well as functions, and
+    // `excludedMacros` drops macros, as Kotlin/Native's cinterop does.
     let excluded: HashSet<String> = list("excludedFunctions")?.into_iter().collect();
+    let excluded_macros: HashSet<String> = list("excludedMacros")?.into_iter().collect();
     let strict = list("strictEnums")?;
     let non_strict = list("nonStrictEnums")?;
     let package = def
@@ -131,6 +133,9 @@ pub(crate) fn interop_library(request: InteropRequest<'_>) -> Result<KlibWriter,
     let mut macros = Vec::new();
     for (name, file) in preprocessor.definitions.clone() {
         if !file.as_deref().is_some_and(own_file) || !seen.insert(name.clone()) {
+            continue;
+        }
+        if excluded_macros.contains(&*name) {
             continue;
         }
         if preprocessor
@@ -209,15 +214,31 @@ pub(crate) fn interop_library(request: InteropRequest<'_>) -> Result<KlibWriter,
         .map(|&index| &declarations.variables[index])
         .collect();
     globals.sort_by(|left, right| left.name.cmp(&right.name));
-    let mut property_names: HashSet<Rc<str>> = HashSet::new();
+    // A property takes a trailing `_` while its name is a top-level class's: a global variable
+    // beside a struct or enum of that name, and a macro beside either.
+    let class_names: HashSet<&'static str> = contents
+        .classes
+        .iter()
+        .filter_map(|classes| classes.first())
+        .map(|class| class.name.segment_ref())
+        .collect();
+    let mut property_names: HashSet<String> = HashSet::new();
     for variable in globals {
-        if let Ok(property) = global_property(&mapper, variable) {
-            property_names.insert(variable.name.clone());
+        if excluded.contains(&*variable.name) {
+            continue;
+        }
+        if let Ok(mut property) = global_property(&mapper, variable) {
+            while class_names.contains(property.name.as_str()) {
+                property.name.push('_');
+            }
+            property_names.insert(property.name.clone());
             contents.properties.push(property);
         }
     }
     for mut property in macros::macro_properties(&mapper, &constants) {
-        while property_names.contains(property.name.as_str()) {
+        while property_names.contains(property.name.as_str())
+            || class_names.contains(property.name.as_str())
+        {
             property.name.push('_');
         }
         contents.properties.push(property);
