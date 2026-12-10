@@ -1917,7 +1917,6 @@ compiler/testData/diagnostics/tests/evaluate/divisionByZero.kt
 compiler/testData/diagnostics/tests/evaluate/infixFunOverBuiltinMemberInConst.kt
 compiler/testData/diagnostics/tests/evaluate/inlineClasses/constructorOfUnsignedType.kt
 compiler/testData/diagnostics/tests/evaluate/numberBinaryOperations.kt
-compiler/testData/diagnostics/tests/evaluate/numberBinaryOperationsCall.kt
 compiler/testData/diagnostics/tests/evaluate/numberBinaryOperationsInfixCall.kt
 compiler/testData/diagnostics/tests/evaluate/parentesized.kt
 compiler/testData/diagnostics/tests/evaluate/qualifiedExpressions.kt
