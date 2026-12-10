@@ -1017,6 +1017,14 @@ struct Linker<'u, 's> {
 }
 
 impl<'s> CallLinker for Linker<'_, 's> {
+    fn bind_foreign_type_parameters(
+        &self,
+        arena: &KlibIrArena,
+        types: &mut super::klib_types::KlibTypeParameters,
+    ) -> Result<(), KlibBodyDeclineReason> {
+        super::foreign_type_parameters::bind(types, arena, self.sources.bodies, &self.active_module)
+    }
+
     fn inline_completion(&self) -> &dyn super::body_lowering::termination::InlineCompletion {
         self
     }
