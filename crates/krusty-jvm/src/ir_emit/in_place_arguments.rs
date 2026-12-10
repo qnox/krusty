@@ -227,6 +227,9 @@ fn evaluates_without_local_writes(ir: &IrFile, expression: u32, shape: &dyn Emit
         // A template is `String.valueOf`, a `StringBuilder` chain or one `invokedynamic` over
         // its parts.
         IrExpr::StringConcat(parts, ..) => arguments_movable(ir, parts, shape),
+        IrExpr::KClassLiteral { value, .. } => {
+            value.is_none_or(|value| evaluates_without_local_writes(ir, value, shape))
+        }
         IrExpr::PrimitiveNeg { operand, .. } => evaluates_without_local_writes(ir, *operand, shape),
         IrExpr::When { branches, .. } => branches.iter().all(|&(condition, result)| {
             condition.is_none_or(|condition| evaluates_without_local_writes(ir, condition, shape))

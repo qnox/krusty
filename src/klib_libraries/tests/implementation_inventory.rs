@@ -5,8 +5,6 @@
 //! target's source name is not one. The inventory below keeps the provider-owned module plus
 //! serialized declaration identity throughout and uses source rendering only in assertion output.
 
-use std::rc::Rc;
-
 use super::super::declaration_signatures::SignedFunction;
 use super::super::inventory::{ArchivePackageInput, PackageInventory};
 use super::super::lookup::{published_function, published_property};
@@ -393,7 +391,7 @@ pub(super) fn libraries(
 ) -> KlibLibraries {
     let bodies = super::super::KlibDeclarationBodies::from_libraries(bodies)
         .expect("the fixture body modules have unique exact identities");
-    KlibLibraries::over_with_bodies(Rc::new(inventory), bodies)
+    KlibLibraries::over_with_bodies(std::sync::Arc::new(inventory), bodies)
 }
 
 pub(super) fn declaration_tree(
@@ -1058,6 +1056,7 @@ fn an_interop_direct_c_declaration_is_an_exact_bodyless_operation() {
         module: Some(module.to_owned()),
         intrinsic_platform: None,
         native_interop_library: true,
+        compiled: Default::default(),
     }])
     .expect("the exact interop declaration is signable");
     let libraries = libraries(inventory, Vec::new());

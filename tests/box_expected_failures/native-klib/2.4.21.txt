@@ -16,7 +16,6 @@ basics/kt7972.kt
 basics/superGetterCall.kt
 basics/superSetterCall.kt
 basics/unchecked_cast11.kt
-basics/unchecked_cast12.kt
 basics/unchecked_cast5.kt
 basics/unchecked_cast6.kt
 basics/unchecked_cast6x.kt
@@ -79,7 +78,6 @@ coroutines/controlFlow_tryCatch5.kt
 coroutines/controlFlow_while1.kt
 coroutines/defaultParameterLambdaInSuspend.kt
 coroutines/deserializedSuspendFunctionProperty.kt
-coroutines/doubleColonExpressionsGenerationInBuilderInference.kt
 coroutines/featureIntersection/breakWithNonEmptyStack.kt
 coroutines/featureIntersection/safeCallOnTwoReceivers.kt
 coroutines/featureIntersection/safeCallOnTwoReceiversLong.kt
@@ -140,9 +138,6 @@ fullValueClasses/construction.kt
 functions/bigArity/instanceOfCallableReference.kt
 functions/bigArity/subclass.kt
 inference/overrideDefaultProperty.kt
-inference/pcla/issues/kt47052.kt
-inference/pcla/issues/kt64066.kt
-inference/pcla/issues/kt66229.kt
 inline/crossModuleTypeOf.kt
 inline/crossinlineLambdaAllocation.kt
 inline/inline5.kt

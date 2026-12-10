@@ -13,7 +13,6 @@ mod extension_candidates;
 use std::borrow::Cow;
 
 use crate::frontend::{FrontendClassSig, FrontendDeclaredPropertySig, FrontendSymbols, Signature};
-use crate::fx_hash::HashMap;
 use crate::libraries::{
     CallSig, FnFlags, FnKind, FunctionInfo, FunctionSet, GenericReturnPolicy, GenericSig,
     InlineKind, LibraryCallable, LibraryMember, LibraryType, Origin, ParamList, PropKind,
@@ -495,7 +494,7 @@ impl<'a> ModuleSymbols<'a> {
             constructors,
             hidden_member_properties: Default::default(),
             hidden_deprecated_callables: Default::default(),
-            declared_callables: HashMap::default(),
+            declared_callables: Default::default(),
             declared_callable_order: Vec::new(),
             members,
             methods_as_declarations: true,
@@ -1415,7 +1414,7 @@ impl SymbolSource for ModuleSymbols<'_> {
         &self,
         namespace: SymbolNamespace,
         name: &str,
-    ) -> std::rc::Rc<crate::libraries::ResolvedSymbols> {
+    ) -> std::sync::Arc<crate::libraries::ResolvedSymbols> {
         use crate::libraries::{Callables, ResolvedSymbols};
         if self.syms.module_cache_enabled() {
             if let Some(record) = self
@@ -1639,7 +1638,7 @@ impl SymbolSource for ModuleSymbols<'_> {
                 })
             }
         };
-        let record = std::rc::Rc::new(ResolvedSymbols {
+        let record = std::sync::Arc::new(ResolvedSymbols {
             builtin_classifier: false,
             classifier_name,
             classifier_declaration,
@@ -2021,7 +2020,7 @@ mod tests {
             "the test must exercise a positive memo entry"
         );
         assert!(
-            std::rc::Rc::ptr_eq(&first, &second),
+            std::sync::Arc::ptr_eq(&first, &second),
             "repeated queries must not rebuild the namespace record"
         );
     }

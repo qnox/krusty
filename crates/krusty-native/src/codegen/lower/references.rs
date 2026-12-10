@@ -214,6 +214,19 @@ impl<'a> FileLowering<'a> {
         ReferenceIdentity::Program(declaration.marker(bound))
     }
 
+    /// Whether a `fun interface` conversion written directly over a callable reference keeps an
+    /// identity apart from the conversion of a stored function value, as kotlinc-native's does:
+    /// the two are never equal there, and equal on the JVM.
+    pub(super) fn fused_reference_conversion_is_distinct(
+        &self,
+        target: &krusty::ir::IrSamTarget,
+    ) -> bool {
+        target.function_adapter
+            && self.ir.reference.has(
+                krusty::kotlin_version::Quirk::NativeFusedFunInterfaceReferenceDiffersFromWrappedValue,
+            )
+    }
+
     pub(super) fn reference_hash_member(&mut self) -> Result<FuncId, Unsupported> {
         let hashes_bound_values = self
             .ir

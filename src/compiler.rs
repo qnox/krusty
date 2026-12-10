@@ -144,6 +144,27 @@ struct CompletedSourceIr {
     ir: crate::ir::IrFile,
 }
 
+/// What one source file reports in Pass 2.
+struct SourceReport {
+    /// From checking its bodies. kotlinc lists these by position within the file.
+    checked: DiagSink,
+    /// From lowering the checked file, in report order; `None` when its bodies were not all
+    /// checked.
+    lowered: Option<DiagSink>,
+}
+
+/// One source file's turn in Pass 2: what it consumes, and who sees its results.
+struct SourceJob<'a> {
+    raw_source: usize,
+    /// The checked defaults of this file's declarations.
+    default_arguments: &'a mut crate::fir::DefaultArgumentStore,
+    report: &'a mut SourceReport,
+    before_target: &'a mut dyn FnMut(&mut CheckedIrFile<'_>, &mut DiagSink),
+    checked_bodies: &'a mut dyn CheckedBodyObserver,
+    /// Receives the checked file, lowered and ready for its target.
+    take: &'a mut dyn FnMut(CheckedIrFile<'_>, &mut DiagSink),
+}
+
 /// What a caller of [`emit_analyzed_into`] sees of Pass 2.
 struct PassTwoHooks<'a> {
     writes_dependency_klib_ir: bool,
@@ -211,13 +232,12 @@ fn emit_analyzed_into<B: Backend>(
         }
         return None;
     };
-    let mut symbols = symbols;
     let crate::frontend::StreamedPassState {
         module,
         diagnostic_recovery,
     } = streamed;
     if diagnostic_recovery || diags.has_errors() {
-        recover_pass_two_diagnostics(&reparse_sources, &mut symbols, module, diags);
+        recover_pass_two_diagnostics(&reparse_sources, &symbols, module, diags);
         return None;
     }
     debug_assert!(
@@ -297,14 +317,32 @@ fn emit_analyzed_into<B: Backend>(
         )
     };
     let mut retained = target_emission::RetainedFiles::default();
-    for (raw_source, source) in reparse_sources.iter().enumerate() {
-        // Java declaration headers participated in Pass 1 through the platform provider. Java
-        // executable bodies belong to javac and are never reparsed or lowered as Kotlin units.
-        if source.is_java() {
-            continue;
-        }
+    // Pass 1 is complete: every source file checks its bodies against this module and publishes
+    // its body-local declarations into its own fork, never into the module another file reads.
+    source_map.freeze();
+    let module_sources = source_map;
+    let module_inline_bodies = inline_bodies;
+    // Each source file consumes the checked defaults of its own declarations and no others.
+    let mut source_defaults = default_arguments.split_by_source(&index, reparse_sources.len());
+    index.freeze();
+    let module_index = index;
+    // One source file, checked and lowered into the file `take` receives. It reads the module and
+    // writes only what it is handed, so no file sees what another one did.
+    let lower_source = |job: SourceJob<'_>| {
+        let SourceJob {
+            raw_source,
+            default_arguments,
+            report,
+            before_target,
+            checked_bodies,
+            take,
+        } = job;
+        let source = &reparse_sources[raw_source];
         let source_id = crate::fir::SourceFileId::from_raw(raw_source as u32);
-        diags.set_file(raw_source as u32);
+        let diags = &mut report.checked;
+        let mut index = module_index.fork();
+        let mut source_map = module_sources.fork();
+        let mut inline_bodies = module_inline_bodies.fork_for_source(source_id);
         let streamed_cache = crate::fir::StreamedModuleProjectionCache::default();
         let mut declaration_cursor = crate::fir::ActiveSourceCursor::new(source_id, &index);
         let mut body_session = crate::fir::BodyCheckSession::default();
@@ -345,7 +383,7 @@ fn emit_analyzed_into<B: Backend>(
                 );
                 // A failed source lowers nothing, so its checked defaults are dropped with it.
                 default_arguments.take_for_source(&index, source_id);
-                continue;
+                return None;
             }
         };
         metadata_handoff::attach_stable_function_inference_metadata(
@@ -373,13 +411,12 @@ fn emit_analyzed_into<B: Backend>(
                 ),
             );
             default_arguments.take_for_source(&index, source_id);
-            continue;
+            return None;
         }
         // Stable callable defaults must precede ordinary body lowering: the tailrec transform
         // expands an omitted self-call argument from the already-attached default. Defaults whose
         // exact body-local owner is not complete remain retained for the final sweep below.
-        if let Err(error) =
-            sink.accept_default_arguments(&index, &inline_bodies, &mut default_arguments)
+        if let Err(error) = sink.accept_default_arguments(&index, &inline_bodies, default_arguments)
         {
             crate::trace_compiler!("fir", "default FIR lowering failed: {error:?}");
             diags.error(
@@ -389,7 +426,7 @@ fn emit_analyzed_into<B: Backend>(
                     lowering_failure::describe(&error, symbols.semantic_platform())
                 ),
             );
-            continue;
+            return None;
         }
         let mut source_failed = false;
         let mut source_rejected = false;
@@ -447,7 +484,7 @@ fn emit_analyzed_into<B: Backend>(
                         streamed_cache: &streamed_cache,
                     },
                     BodyGroupConsumers {
-                        symbols: &mut symbols,
+                        symbols: &symbols,
                         index: &mut index,
                         source_map: &mut source_map,
                         inline_bodies: &mut inline_bodies,
@@ -500,8 +537,7 @@ fn emit_analyzed_into<B: Backend>(
         // Pass-2 groups above are checked. Their retained defaults must cross into common IR only
         // after that exact publication; consuming them before the groups creates a body without a
         // callable owner. Inline dependencies of a default are materialized at this same boundary.
-        if let Err(error) =
-            sink.accept_default_arguments(&index, &inline_bodies, &mut default_arguments)
+        if let Err(error) = sink.accept_default_arguments(&index, &inline_bodies, default_arguments)
         {
             crate::trace_compiler!("fir", "default FIR lowering failed: {error:?}");
             diags.error(
@@ -513,11 +549,9 @@ fn emit_analyzed_into<B: Backend>(
             );
             source_failed = true;
         }
-        // Pass 1 checked every signature-owned default and reported its diagnostics; the
-        // authoritative body check sees the same expressions again. kotlinc reports each once and
-        // lists a file's diagnostics by position, whichever member its checker visited first.
-        diags.collapse_duplicates_from(0);
-        diags.sort_source_order();
+        // Every body is checked: what follows is reported apart, after the module has ordered
+        // the checks' diagnostics.
+        let diags = report.lowered.insert(diags.for_source(raw_source as u32));
         if !source_failed && !declaration_cursor.is_finished() {
             diags.error(
                 Span::new(0, 0),
@@ -526,7 +560,7 @@ fn emit_analyzed_into<B: Backend>(
             source_failed = true;
         }
         if source_failed || source_rejected {
-            continue;
+            return None;
         }
         if let Err(error) = sink.finish(&index) {
             crate::trace_compiler!("fir", "FIR lowering failed: {error:?}");
@@ -537,13 +571,13 @@ fn emit_analyzed_into<B: Backend>(
                     lowering_failure::describe(&error, symbols.semantic_platform())
                 ),
             );
-            continue;
+            return None;
         }
         if diags.has_errors() {
-            continue;
+            return None;
         }
         let common_ir_preparation = backend.common_ir_preparation();
-        let Some(mut file) = backend_handoff::checked_ir_file(
+        let mut file = backend_handoff::checked_ir_file(
             CompletedSourceIr {
                 local_storage_owners: capture_storage::source_owners(&ir, &index, source_id),
                 ir,
@@ -566,9 +600,7 @@ fn emit_analyzed_into<B: Backend>(
                     .has("IrIntraModuleInlinerBeforeKlibSerialization"),
             },
             diags,
-        ) else {
-            continue;
-        };
+        )?;
         let writes_target_klib_ir = backend.writes_klib_ir();
         if file.klib_first_stage_inlining
             && features.has("IrCrossModuleInlinerBeforeKlibSerialization")
@@ -581,7 +613,7 @@ fn emit_analyzed_into<B: Backend>(
             file.klib_dependency_inline_bodies = None;
         }
         if diags.has_errors() {
-            continue;
+            return None;
         }
         if let Some(preparation) = common_ir_preparation {
             if let Err(error) = backend_handoff::prepare_common_ir(
@@ -593,30 +625,65 @@ fn emit_analyzed_into<B: Backend>(
                 &dispatched_classes,
             ) {
                 backend.report_common_ir_preparation_error(&error, diags);
-                continue;
+                return None;
             }
         }
+        take(file, diags);
+        Some(source_map.into_origins())
+    };
+    for ((raw_source, source), default_arguments) in
+        reparse_sources.iter().enumerate().zip(&mut source_defaults)
+    {
+        // Java declaration headers participated in Pass 1 through the platform provider. Java
+        // executable bodies belong to javac and are never reparsed or lowered as Kotlin units.
+        if source.is_java() {
+            continue;
+        }
+        diags.set_file(raw_source as u32);
+        // Each file reports into sinks of its own, which the module takes over in source order.
+        let mut report = SourceReport {
+            checked: diags.for_source(raw_source as u32),
+            lowered: None,
+        };
         // A target emitting library bodies emits each file once the whole program is checked, so
         // its dependency support closes over every file's uses.
-        if backend.emits_dependency_support() || retains_module {
-            retained.retain(raw_source, file);
-        } else {
-            target_emission::emit_file(raw_source, file, emission, diags, artifacts);
+        let retains = backend.emits_dependency_support() || retains_module;
+        let origins = lower_source(SourceJob {
+            raw_source,
+            default_arguments,
+            report: &mut report,
+            before_target: &mut *before_target,
+            checked_bodies: &mut *checked_bodies,
+            take: &mut |file, diags| {
+                if retains {
+                    retained.retain(raw_source, file);
+                } else {
+                    target_emission::emit_file(raw_source, file, emission, diags, artifacts);
+                }
+            },
+        });
+        diags.absorb(&mut report.checked);
+        if let Some(mut lowered) = report.lowered {
+            // Pass 1 checked every signature-owned default and reported its diagnostics; the
+            // authoritative body check sees the same expressions again. kotlinc reports each once
+            // and lists a file's diagnostics by position, whichever member its checker visited
+            // first.
+            diags.collapse_duplicates_from(0);
+            diags.sort_source_order();
+            diags.absorb(&mut lowered);
+        }
+        if let Some(origins) = origins.filter(|_| retains) {
+            retained.keep_origins(raw_source, origins);
         }
     }
     assert!(
-        default_arguments.is_empty(),
+        source_defaults
+            .iter()
+            .all(crate::fir::DefaultArgumentStore::is_empty),
         "Pass 2 must consume every checked signature default"
     );
-    (backend.emits_dependency_support() || retains_module).then(|| {
-        retained.into_module(
-            &module_name,
-            stems,
-            symbols,
-            backend_module_facts,
-            source_map,
-        )
-    })
+    (backend.emits_dependency_support() || retains_module)
+        .then(|| retained.into_module(&module_name, stems, symbols, backend_module_facts))
 }
 
 /// Lowers for whatever target the analysis was checked for: common IR is target-neutral.
@@ -874,7 +941,7 @@ fn active_body_check_groups(
 
 fn check_body_group(
     active_group: ActiveBodyGroup<'_>,
-    symbols: &mut crate::resolve::PassTwoSymbols,
+    symbols: &crate::resolve::PassTwoSymbols,
     index: &mut crate::fir::ResolvedModuleIndex,
     diags: &mut DiagSink,
 ) -> Option<crate::resolve::TypeInfo> {
@@ -1086,7 +1153,7 @@ struct ActiveBodyGroup<'a> {
 }
 
 struct BodyGroupConsumers<'a, 'ir> {
-    symbols: &'a mut crate::resolve::PassTwoSymbols,
+    symbols: &'a crate::resolve::PassTwoSymbols,
     index: &'a mut crate::fir::ResolvedModuleIndex,
     source_map: &'a mut crate::fir::SourceMap,
     inline_bodies: &'a mut crate::fir::InlineBodyStore,
@@ -1343,7 +1410,7 @@ pub fn check_frontend_only(
 ) -> FrontendCensus {
     let StreamingSourceSetAnalysis {
         target: _,
-        mut symbols,
+        symbols,
         reparse_sources,
         streamed,
     } = analysis.into();
@@ -1363,7 +1430,7 @@ pub fn check_frontend_only(
         // partial module exactly as emission does, and discard every reparsed unit immediately;
         // this is recovery inside Pass 2, not another source pass or a second checker.
         if let Some(streamed) = streamed {
-            recover_pass_two_diagnostics(&reparse_sources, &mut symbols, streamed.module, diags);
+            recover_pass_two_diagnostics(&reparse_sources, &symbols, streamed.module, diags);
         }
         let (source, span, message) = diags
             .diags
@@ -1398,7 +1465,6 @@ pub fn check_frontend_only(
         });
         return census;
     };
-    let mut symbols = symbols;
     let crate::frontend::StreamedPassState {
         module,
         diagnostic_recovery,
@@ -1477,7 +1543,7 @@ pub fn check_frontend_only(
                         group: &group,
                         streamed_cache: &streamed_cache,
                     },
-                    &mut symbols,
+                    &symbols,
                     &mut index,
                     diags,
                 ) else {

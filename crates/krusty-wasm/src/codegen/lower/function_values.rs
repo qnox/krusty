@@ -421,7 +421,11 @@ impl Body<'_> {
             FunctionEquality::Declaration {
                 kind,
                 receiver: reference.bound_receiver.map(|_| reference.captures.len()),
-                contexts: reference.bound_context_slots().len(),
+                contexts: if self.fused_reference == Some(id) {
+                    0
+                } else {
+                    reference.bound_context_slots().len()
+                },
             },
             None,
         )?;
@@ -1053,7 +1057,11 @@ impl Body<'_> {
 
     /// Reject mismatched erased inputs through Kotlin's exception tag before reading a
     /// narrower carrier or handing the value to the typed function body.
-    fn check_function_argument(&mut self, slot: u32, ty: Ty) -> Result<(), Unsupported> {
+    pub(in crate::codegen::lower) fn check_function_argument(
+        &mut self,
+        slot: u32,
+        ty: Ty,
+    ) -> Result<(), Unsupported> {
         let tested = ty.non_null();
         let nullable = ty.is_nullable();
         // A library value class with no nominal box layout supplies its carrier directly.

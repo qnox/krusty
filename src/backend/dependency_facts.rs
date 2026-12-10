@@ -108,6 +108,9 @@ pub struct BackendCallableFact {
     pub dependency_callable: Option<KlibDependencyCallable>,
     /// Exact Native C entry the selected interop declaration's provider authenticated.
     pub direct_c_function: Option<DirectCFunction>,
+    /// The interop struct member the selected accessor reads or writes in place, authenticated
+    /// by the provider.
+    pub struct_member: Option<crate::libraries::CStructMember>,
     /// Frozen KLIB-only receiver contract for an associated companion extension body.
     pub klib_body_companion_receiver: Option<KlibBodyCompanionReceiver>,
     pub klib_body_type_parameters: Box<[Ty]>,
@@ -122,6 +125,9 @@ pub struct BackendCallableFact {
     pub default_parameters: crate::libraries::ParamFlags,
     /// Per logical parameter, whether its declared type is a function type annotated `@Composable`.
     pub composable_parameters: crate::libraries::ParamFlags,
+    /// The parameters the compiled entry takes after its source parameters, as the provider
+    /// published them; see [`ExternalCallableRealization::synthetic_parameters`].
+    pub synthetic_parameters: Box<[Ty]>,
     /// The applier scheme the compiled declaration records; see
     /// [`ExternalCallableRealization::target_scheme`].
     pub target_scheme: Option<Box<str>>,
@@ -411,6 +417,7 @@ mod tests {
             declaration_signature: None,
             dependency_callable: None,
             direct_c_function: None,
+            struct_member: None,
             klib_body_companion_receiver: None,
             klib_body_type_parameters: Box::new([]),
             klib_body_declaration_modifiers: None,
@@ -421,6 +428,7 @@ mod tests {
             declares_parameter_defaults: false,
             default_parameters: Default::default(),
             composable_parameters: Default::default(),
+            synthetic_parameters: Default::default(),
             target_scheme: None,
             annotations: Box::new([]),
             signature_polymorphic: false,
@@ -877,6 +885,7 @@ mod tests {
             declaration_signature: None,
             dependency_callable: None,
             direct_c_function: None,
+            struct_member: None,
             klib_body_companion_receiver: None,
             klib_body_type_parameters: Box::new([]),
             klib_body_declaration_modifiers: None,
@@ -887,6 +896,7 @@ mod tests {
             declares_parameter_defaults: false,
             default_parameters: Default::default(),
             composable_parameters: Default::default(),
+            synthetic_parameters: Default::default(),
             target_scheme: None,
             annotations: Box::new([]),
             signature_polymorphic: false,
@@ -1479,6 +1489,7 @@ impl CheckedBackendCallables {
                 let declaration_signature = realization.declaration_signature;
                 let dependency_callable = realization.dependency_callable;
                 let direct_c_function = realization.direct_c_function;
+                let struct_member = realization.struct_member;
                 let klib_body_companion_receiver = realization.klib_body_companion_receiver;
                 let klib_body_type_parameters = realization.klib_body_type_parameters;
                 let klib_body_declaration_modifiers = realization.klib_body_declaration_modifiers;
@@ -1489,6 +1500,7 @@ impl CheckedBackendCallables {
                 let declares_parameter_defaults = realization.declares_parameter_defaults;
                 let default_parameters = realization.default_parameters;
                 let composable_parameters = realization.composable_parameters;
+                let synthetic_parameters = realization.synthetic_parameters;
                 let target_scheme = realization.target_scheme;
                 let callable = realization.callable;
                 let signature_polymorphic = callable.signature_polymorphic;
@@ -1530,6 +1542,7 @@ impl CheckedBackendCallables {
                     declaration_signature,
                     dependency_callable,
                     direct_c_function,
+                    struct_member,
                     klib_body_companion_receiver,
                     klib_body_type_parameters,
                     klib_body_declaration_modifiers,
@@ -1539,6 +1552,7 @@ impl CheckedBackendCallables {
                     declares_parameter_defaults,
                     default_parameters,
                     composable_parameters,
+                    synthetic_parameters,
                     target_scheme,
                     annotations,
                     signature_polymorphic,
