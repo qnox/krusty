@@ -188,7 +188,11 @@ pub(super) fn publish(
                     parameter_spans: index
                         .callable_parameter_spans(declaration)
                         .map(Box::from)
-                        .unwrap_or_default(),
+                        .ok_or(
+                            FirFileLoweringFailure::MissingPackageFunctionParameterSpans(
+                                declaration,
+                            ),
+                        )?,
                 });
             }
             DeclarationKind::Property => {
