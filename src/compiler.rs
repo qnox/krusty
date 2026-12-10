@@ -302,9 +302,13 @@ fn emit_analyzed_into<B: Backend>(
     source_map.freeze();
     let module_sources = source_map;
     let module_inline_bodies = inline_bodies;
+    // Each source file consumes the checked defaults of its own declarations and no others.
+    let mut source_defaults = default_arguments.split_by_source(&index, reparse_sources.len());
     index.freeze();
     let module_index = index;
-    for (raw_source, source) in reparse_sources.iter().enumerate() {
+    for ((raw_source, source), default_arguments) in
+        reparse_sources.iter().enumerate().zip(&mut source_defaults)
+    {
         // Java declaration headers participated in Pass 1 through the platform provider. Java
         // executable bodies belong to javac and are never reparsed or lowered as Kotlin units.
         if source.is_java() {
@@ -388,8 +392,7 @@ fn emit_analyzed_into<B: Backend>(
         // Stable callable defaults must precede ordinary body lowering: the tailrec transform
         // expands an omitted self-call argument from the already-attached default. Defaults whose
         // exact body-local owner is not complete remain retained for the final sweep below.
-        if let Err(error) =
-            sink.accept_default_arguments(&index, &inline_bodies, &mut default_arguments)
+        if let Err(error) = sink.accept_default_arguments(&index, &inline_bodies, default_arguments)
         {
             crate::trace_compiler!("fir", "default FIR lowering failed: {error:?}");
             diags.error(
@@ -510,8 +513,7 @@ fn emit_analyzed_into<B: Backend>(
         // Pass-2 groups above are checked. Their retained defaults must cross into common IR only
         // after that exact publication; consuming them before the groups creates a body without a
         // callable owner. Inline dependencies of a default are materialized at this same boundary.
-        if let Err(error) =
-            sink.accept_default_arguments(&index, &inline_bodies, &mut default_arguments)
+        if let Err(error) = sink.accept_default_arguments(&index, &inline_bodies, default_arguments)
         {
             crate::trace_compiler!("fir", "default FIR lowering failed: {error:?}");
             diags.error(
@@ -616,7 +618,9 @@ fn emit_analyzed_into<B: Backend>(
         }
     }
     assert!(
-        default_arguments.is_empty(),
+        source_defaults
+            .iter()
+            .all(crate::fir::DefaultArgumentStore::is_empty),
         "Pass 2 must consume every checked signature default"
     );
     (backend.emits_dependency_support() || retains_module)

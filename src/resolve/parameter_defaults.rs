@@ -345,6 +345,14 @@ impl Checker<'_> {
                     });
                 }
                 self.expect_default_argument(scope, default, ty);
+                if matches!(
+                    flow,
+                    ParameterDefaultFlow::Constructor {
+                        annotation: Some(_)
+                    }
+                ) {
+                    self.check_annotation_parameter_default_constness(default);
+                }
                 self.default_parameter_checks
                     .active_versions
                     .truncate(version_depth);

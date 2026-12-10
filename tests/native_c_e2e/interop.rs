@@ -376,9 +376,13 @@ const SHARED_SOURCE: &str = "\
 @file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
 import fixture.sharedc.krusty_shared_scale
 import fixture.sharedc.krusty_shared_sum
+import fixture.sharedc.krusty_shared_total
 
 fun box(): String {
     if (krusty_shared_sum(19, 23) != 42) return \"wrong sum\"
+    if (krusty_shared_total(0) != 0) return \"wrong empty total\"
+    if (krusty_shared_total(3, 20, 12.toByte(), 10.toShort()) != 42) return \"wrong total\"
+    if (krusty_shared_total(8, 1, 2, 3, 4, 5, 6, 7, 8) != 36) return \"wrong stack total\"
     if (krusty_shared_scale(-3_000_000_000L, 3) != -9_000_000_000L) return \"wrong scale\"
     return \"OK\"
 }
@@ -444,6 +448,9 @@ fn a_program_against_a_krusty_built_interop_klib_links_and_calls_its_shared_libr
         );
         return;
     };
+    if !native_sysroot_installed(target) {
+        return;
+    }
     let scratch = Scratch::new();
     shared_library(&c_compiler().expect("a host C compiler"), &scratch.0);
 
@@ -609,11 +616,11 @@ const VARIADIC_SOURCE: &str = "\
 @file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
 import fixture.sharedc.krusty_shared_total
 
-fun box(): String = if (krusty_shared_total(2, 20, 22) == 42) \"OK\" else \"wrong\"
+fun box(): String = if (krusty_shared_total(1, 1.5) == 1) \"OK\" else \"wrong\"
 ";
 
 #[test]
-fn a_call_of_a_variadic_c_function_declines_exactly_while_its_library_stays_usable() {
+fn a_call_of_a_variadic_c_function_with_a_floating_point_argument_declines_exactly() {
     let Some(target) = NativeTarget::host()
         .filter(|target| target.arch == Arch::X86_64 && krusty_native::can_link(*target))
     else {
@@ -628,6 +635,9 @@ fn a_call_of_a_variadic_c_function_declines_exactly_while_its_library_stays_usab
         );
         return;
     };
+    if !native_sysroot_installed(target) {
+        return;
+    }
     let scratch = Scratch::new();
     shared_library(&c_compiler().expect("a host C compiler"), &scratch.0);
     let klib = scratch.0.join("shared_call.klib");
@@ -687,6 +697,117 @@ fn a_call_of_a_variadic_c_function_declines_exactly_while_its_library_stays_usab
             &[("variadicCall.kt", VARIADIC_SOURCE)],
             krusty::diag::DiagnosticNames::Hidden
         ),
-        "variadicCall.kt:4:25: error: krusty: the native backend does not support a call of the variadic C function `krusty_shared_total` yet\nfun box(): String = if (krusty_shared_total(2, 20, 22) == 42) \"OK\" else \"wrong\"\n                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n"
+        "variadicCall.kt:4:25: error: krusty: the native backend does not support a floating-point variable argument of the C function `krusty_shared_total` yet\nfun box(): String = if (krusty_shared_total(1, 1.5) == 1) \"OK\" else \"wrong\"\n                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^\n"
+    );
+}
+
+/// Whether `krusty cinterop` can read `target`'s headers: its pinned sysroot is installed or can
+/// be downloaded. Without it the test is skipped, unless `KRUSTY_REQUIRE_KOTLIN_NATIVE` demands it.
+fn native_sysroot_installed(target: NativeTarget) -> bool {
+    match krusty_native::cinterop::target_sysroot(target) {
+        Ok(_) => true,
+        Err(error) => {
+            assert!(
+                std::env::var_os("KRUSTY_REQUIRE_KOTLIN_NATIVE").is_none(),
+                "the pinned Native sysroot is required: {error}"
+            );
+            false
+        }
+    }
+}
+
+/// `krusty cinterop` builds the stock `posix.def` header set from Kotlin/Native's own sysroot, so
+/// every header it records is a sysroot header the stock library records too: none comes from the
+/// build machine's own C library. The pinned sysroot is also the toolchain dependency the
+/// distribution's `konan.properties` names for the target, so a Kotlin/Native release that moves
+/// to another one fails here until the pin is reviewed.
+#[test]
+fn posix_headers_are_read_from_the_kotlin_native_sysroot() {
+    let Some(target) = NativeTarget::host().filter(|target| target.arch == Arch::X86_64) else {
+        return;
+    };
+    if !native_sysroot_installed(target) {
+        return;
+    }
+    let release = krusty::kotlin_version::environment_release();
+    let distribution = krusty::toolchain::kotlin_native_distribution_for_release(release)
+        .expect("the Kotlin/Native distribution");
+    let properties = std::fs::read_to_string(distribution.join("konan/konan.properties"))
+        .expect("the distribution's konan.properties");
+    let named = properties
+        .lines()
+        .find_map(|line| line.strip_prefix("toolchainDependency.linux_x64 = "))
+        .expect("konan.properties names the linux_x64 toolchain dependency");
+    assert_eq!(
+        krusty::toolchain::native_sysroot::pinned("linux_x64")
+            .expect("a pinned sysroot")
+            .dependency,
+        named
+    );
+    let scratch = Scratch::new();
+    // The stock definition without its `linkerOpts`, which name glibc itself.
+    let stock_def =
+        std::fs::read_to_string(distribution.join("konan/platformDef/linux_x64/posix.def"))
+            .expect("the stock posix.def");
+    let def = scratch.0.join("posix.def");
+    std::fs::write(
+        &def,
+        stock_def
+            .lines()
+            .filter(|line| !line.starts_with("linkerOpts"))
+            .map(|line| format!("{line}\n"))
+            .collect::<String>(),
+    )
+    .expect("write the definition");
+    let library = scratch.0.join("posix");
+    let built = Command::new(common::krusty_binary())
+        .args(["cinterop", "-Xccall-mode", "direct", "-nopack", "-def"])
+        .arg(&def)
+        .arg("-o")
+        .arg(&library)
+        .output()
+        .expect("run krusty cinterop");
+    assert_eq!(
+        (
+            built.status.code(),
+            String::from_utf8_lossy(&built.stdout).into_owned(),
+            String::from_utf8_lossy(&built.stderr).into_owned()
+        ),
+        (Some(0), String::new(), String::new()),
+        "krusty cinterop builds posix from the sysroot silently"
+    );
+
+    let included = |manifest: &Path| -> Vec<String> {
+        let text = std::fs::read_to_string(manifest).expect("a manifest");
+        text.lines()
+            .find_map(|line| line.strip_prefix("includedHeaders="))
+            .expect("the manifest lists its headers")
+            .split(' ')
+            .filter(|id| id.starts_with("usr/"))
+            .map(str::to_owned)
+            .collect()
+    };
+    let ours = included(&library.join("default/manifest"));
+    let stock = included(&distribution.join(
+        "klib/platform/linux_x64/org.jetbrains.kotlin.native.platform.posix/default/manifest",
+    ));
+    assert!(!ours.is_empty(), "posix reads headers from the sysroot");
+    let foreign: Vec<_> = ours.iter().filter(|id| !stock.contains(id)).collect();
+    assert_eq!(
+        foreign,
+        Vec::<&String>::new(),
+        "every sysroot header krusty records is one the stock library records"
+    );
+    assert_eq!(
+        ours[..7],
+        [
+            "usr/include/alloca.h",
+            "usr/include/features.h",
+            "usr/include/stdc-predef.h",
+            "usr/include/sys/cdefs.h",
+            "usr/include/bits/wordsize.h",
+            "usr/include/gnu/stubs.h",
+            "usr/include/gnu/stubs-64.h",
+        ]
     );
 }

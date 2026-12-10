@@ -117,8 +117,8 @@ impl crate::symbol_source::SymbolSource for EmptyFragmentLibraries {
         &self,
         _: crate::symbol_source::SymbolNamespace,
         _: &str,
-    ) -> std::rc::Rc<crate::libraries::ResolvedSymbols> {
-        std::rc::Rc::new(crate::libraries::ResolvedSymbols::default())
+    ) -> std::sync::Arc<crate::libraries::ResolvedSymbols> {
+        std::sync::Arc::new(crate::libraries::ResolvedSymbols::default())
     }
 }
 

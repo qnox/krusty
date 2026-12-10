@@ -6,7 +6,6 @@ use crate::libraries::{
 use crate::module_symbols::ModuleSymbols;
 use crate::symbol_source::{SymbolNamespace, SymbolSource};
 use crate::types::{Ty, TyKind, TypeName, Visibility};
-use std::rc::Rc;
 
 use super::SymbolTable;
 
@@ -41,8 +40,9 @@ pub(crate) struct DependencyPlatform {
     platform: Box<dyn SemanticPlatform>,
     symbols: SymbolTable,
     /// Memoized merges over the immutable platform and source symbol tables.
-    symbols_memo:
-        std::cell::RefCell<FxHashMap<SymbolNamespace, FxHashMap<String, Rc<ResolvedSymbols>>>>,
+    symbols_memo: std::cell::RefCell<
+        FxHashMap<SymbolNamespace, FxHashMap<String, std::sync::Arc<ResolvedSymbols>>>,
+    >,
 }
 
 impl DependencyPlatform {
@@ -406,7 +406,7 @@ impl SymbolSource for DependencyPlatform {
         &self.symbols.annotation_conventions
     }
 
-    fn symbols(&self, namespace: SymbolNamespace, name: &str) -> Rc<ResolvedSymbols> {
+    fn symbols(&self, namespace: SymbolNamespace, name: &str) -> std::sync::Arc<ResolvedSymbols> {
         if let Some(merged) = self
             .symbols_memo
             .borrow()
@@ -429,7 +429,7 @@ impl SymbolSource for DependencyPlatform {
                     classifier.alias_target = Some(alias.target);
                     std::sync::Arc::new(classifier)
                 });
-                Rc::new(ResolvedSymbols {
+                std::sync::Arc::new(ResolvedSymbols {
                     classifier_name: Some(alias.target),
                     classifier_declaration: Some(
                         crate::libraries::ClassifierDeclaration::TypeAlias(alias.clone()),
@@ -495,7 +495,7 @@ impl SymbolSource for DependencyPlatform {
         } else {
             source.builtin_classifier
         };
-        let merged = Rc::new(ResolvedSymbols {
+        let merged = std::sync::Arc::new(ResolvedSymbols {
             classifier_name,
             classifier_declaration,
             builtin_classifier,
@@ -703,12 +703,16 @@ mod tests {
     }
 
     impl SymbolSource for TypeVisibility {
-        fn symbols(&self, namespace: SymbolNamespace, name: &str) -> Rc<ResolvedSymbols> {
+        fn symbols(
+            &self,
+            namespace: SymbolNamespace,
+            name: &str,
+        ) -> std::sync::Arc<ResolvedSymbols> {
             let classifier_name = namespace.existing_classifier(name);
             let classifier = classifier_name
                 .and_then(|name| self.public.get(&name))
                 .map(|&is_public| std::sync::Arc::new(type_shape(is_public)));
-            Rc::new(ResolvedSymbols {
+            std::sync::Arc::new(ResolvedSymbols {
                 classifier_name: classifier.as_ref().and(classifier_name),
                 classifier_declaration: classifier
                     .as_ref()
@@ -882,7 +886,7 @@ mod tests {
             "the test must exercise a positive memo entry"
         );
         assert!(
-            Rc::ptr_eq(&first, &second),
+            std::sync::Arc::ptr_eq(&first, &second),
             "repeated queries must not re-merge the namespace record"
         );
     }

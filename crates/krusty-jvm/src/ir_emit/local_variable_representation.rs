@@ -606,6 +606,7 @@ impl Emitter<'_> {
         PendingInitializer {
             declaration,
             initializer,
+            named,
             source,
             default_value,
         }
@@ -627,6 +628,7 @@ impl Emitter<'_> {
         let PendingInitializer {
             declaration,
             initializer,
+            named,
             source,
             default_value,
         } = pending;
@@ -635,7 +637,16 @@ impl Emitter<'_> {
             && !default_value
             && !is_defaulted_parameter(self.ir, declaration);
         if marks_line {
-            self.mark_expression_start(initializer, code);
+            // A chained external inline call's receiver load starts on the call line. The
+            // declaration's initializer mark repeats that line after the inline frame closes.
+            if let Some(line) = named
+                .then(|| self.chained_inline_receiver_result_line(initializer))
+                .flatten()
+            {
+                self.mark_expression_line(initializer, line, code);
+            } else {
+                self.mark_expression_start(initializer, code);
+            }
         }
         self.adapt_physical_operand(source, semantic, Some(semantic_ty), slot_ty, code);
         self.coerce_invoke_parameter(declaration, source, semantic_ty, slot_ty, code);
@@ -816,6 +827,7 @@ impl Emitter<'_> {
 struct PendingInitializer {
     declaration: ExprId,
     initializer: ExprId,
+    named: bool,
     source: Ty,
     default_value: bool,
 }
