@@ -3,7 +3,8 @@
 //!
 //! A class is written only when every member is: its primary and secondary constructors with the
 //! delegation each makes, the properties its primary constructor declares with their backing
-//! fields and default accessors, and member functions whose bodies the body writer translates.
+//! fields and default accessors (a parameter that declares none is only a constructor parameter),
+//! and member functions whose bodies the body writer translates.
 //! Any other class keeps the file's ordinary IR unwritten, since that component lists every
 //! declaration of the file or none.
 
@@ -485,7 +486,7 @@ fn ordinary_class(class: &IrClass) -> bool {
         && class
             .ctor_args
             .iter()
-            .all(|argument| argument.is_field && !argument.is_vararg && argument.capture.is_none())
+            .all(|argument| !argument.is_vararg && argument.capture.is_none())
         // Every field backs a property: a property that stores nothing has none.
         && class.fields.len()
             == class
