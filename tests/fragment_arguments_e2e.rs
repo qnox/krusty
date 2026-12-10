@@ -311,19 +311,34 @@ fn actual_java_annotation_defaults_keep_unsigned_class_tokens_distinct() {
         let java = format!(
             "package p; public @interface JavaDefaulted {{ Class<?> type() default {java_class}.class; }}"
         );
-        let compiled = compile_classpath_annotation_default(&common, platform, &java);
-        let (reference_exit, reference_stderr, _) = &compiled.kotlinc;
-        assert_eq!(*reference_exit, 1, "{reference_stderr}");
-        assert_eq!(
-            common::compiler_errors(reference_stderr),
-            [common::CompilerError {
-                file: "Second.kt".to_string(),
-                line: 2,
-                column: 1,
-                message: "[ACTUAL_ANNOTATION_CONFLICTING_DEFAULT_ARGUMENT_VALUE] Parameter 'type' has conflicting values in 'expect' and 'actual' annotations.".to_string(),
-            }],
+        let source = compile_sources_with_java(
+            &common,
+            platform,
+            Some(("JavaDefaulted.java", &java)),
+            |first, second| {
+                let mut arguments = common_and_jvm(first, second);
+                arguments.extend([
+                    "-nowarn".to_string(),
+                    "-Xrender-internal-diagnostic-names".to_string(),
+                ]);
+                arguments
+            },
         );
-        assert_eq!(compiled.krusty, compiled.kotlinc);
+        let classpath = compile_classpath_annotation_default(&common, platform, &java);
+        for compiled in [source, classpath] {
+            let (reference_exit, reference_stderr, _) = &compiled.kotlinc;
+            assert_eq!(*reference_exit, 1, "{reference_stderr}");
+            assert_eq!(
+                common::compiler_errors(reference_stderr),
+                [common::CompilerError {
+                    file: "Second.kt".to_string(),
+                    line: 2,
+                    column: 1,
+                    message: "[ACTUAL_ANNOTATION_CONFLICTING_DEFAULT_ARGUMENT_VALUE] Parameter 'type' has conflicting values in 'expect' and 'actual' annotations.".to_string(),
+                }],
+            );
+            assert_eq!(compiled.krusty, compiled.kotlinc);
+        }
     }
 }
 
@@ -654,6 +669,39 @@ fn a_common_read_of_an_actual_only_property_is_kotlincs_unresolved_reference() {
 }
 
 #[test]
+fn a_no_arg_constructor_calls_the_actualized_superclass_default() {
+    let common = "package p\nannotation class NoArg\nexpect open class DefaultBase(value: String = \"base\") {\n    val value: String\n}\n@NoArg\nclass Child(val child: String) : DefaultBase()\n";
+    let platform = "package p\nactual open class DefaultBase actual constructor(actual val value: String)\nfun box(): String {\n    val child = Child::class.java.getDeclaredConstructor().newInstance()\n    return if (child.value == \"base\") \"OK\" else \"wrong superclass default\"\n}\n";
+    let compiled = compile_sources(common, platform, |first, second| {
+        let mut arguments = common_and_jvm(first, second);
+        arguments.push("-nowarn".to_string());
+        arguments.extend(super::compiler_plugin_fixture::plugin_switches(
+            "noarg-compiler-plugin.jar",
+            "org.jetbrains.kotlin.noarg",
+            &["annotation=p.NoArg"],
+        ));
+        arguments
+    });
+    assert_eq!(compiled.kotlinc.0, 0, "{}", compiled.kotlinc.1);
+    assert_eq!(compiled.krusty.0, 0, "{}", compiled.krusty.1);
+    assert_eq!(compiled.krusty.2, compiled.kotlinc.2);
+    let classes = compiled
+        .krusty
+        .2
+        .into_iter()
+        .filter_map(|(name, bytes)| {
+            name.strip_suffix(".class")
+                .map(|name| (name.to_owned(), bytes))
+        })
+        .collect::<Vec<_>>();
+    let box_class = common::find_box_class(&classes).expect("a class declaring box()");
+    assert_eq!(
+        common::run_box(&classes, &box_class, &[common::stdlib_jar()]).as_deref(),
+        Some("OK")
+    );
+}
+
+#[test]
 fn a_common_call_of_an_actual_only_constructor_is_kotlincs_missing_parameter() {
     rejected_in_common(
         "package p\nexpect class Box()\nfun c() = Box(x = 1)\n",
@@ -810,6 +858,22 @@ fn a_common_call_of_an_alias_actualized_expect_member_binds_the_target_as_kotlin
         (compiled.krusty.0, &compiled.krusty.2),
         (compiled.kotlinc.0, &compiled.kotlinc.2)
     );
+}
+
+#[test]
+fn a_common_constructor_call_reaches_its_source_typealias_target() {
+    let compiled = compile_sources(
+        "package p\nexpect class PublicName(value: String)\nfun create() = PublicName(\"OK\")\n",
+        "package p\nclass Impl(val value: String)\nactual typealias PublicName = Impl\n",
+        common_and_jvm,
+    );
+    assert_eq!(compiled.kotlinc.0, 0, "kotlinc: {}", compiled.kotlinc.1);
+    assert_eq!(
+        compiled.krusty.0, compiled.kotlinc.0,
+        "krusty: {}",
+        compiled.krusty.1
+    );
+    assert_eq!(compiled.krusty.2, compiled.kotlinc.2);
 }
 
 #[test]

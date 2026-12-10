@@ -4,6 +4,7 @@
 
 use super::common;
 use super::diagnostics_parity_support::errors;
+use super::diagnostics_parity_support::expected_unsafe_call;
 
 #[test]
 fn java_sam_accepts_a_non_null_explicit_parameter() {
@@ -188,7 +189,7 @@ fn nullable_java_sam_parameter_rejects_a_non_null_lambda() {
 }
 
 /// An explicit `String?` on a Java constructor's functional parameter stays `String?`. The
-/// inferred lambda parameter rejects a bare call the way kotlinc 2.4.21 does.
+/// inferred lambda parameter rejects a bare call with kotlinc's diagnostic for the selected release.
 #[test]
 fn explicit_nullable_java_type_argument_rejects_an_unsafe_call() {
     const FACE: &str = "public class J<T> {\n\
@@ -243,12 +244,7 @@ fn explicit_nullable_java_type_argument_rejects_an_unsafe_call() {
                 error.message.as_str()
             ))
             .collect::<Vec<_>>(),
-        [(
-            "main.kt",
-            3,
-            10,
-            "only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'String?'."
-        )]
+        [("main.kt", 3, 10, expected_unsafe_call("String?").as_str())]
     );
 }
 
@@ -304,12 +300,7 @@ fn explicit_nullable_java_type_argument_rejects_an_unsafe_call_on_a_member_retur
                 error.message.as_str()
             ))
             .collect::<Vec<_>>(),
-        [(
-            "Return.kt",
-            2,
-            23,
-            "only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'String?'."
-        )]
+        [("Return.kt", 2, 23, expected_unsafe_call("String?").as_str())]
     );
 }
 
@@ -372,7 +363,7 @@ fn explicit_nullable_java_type_argument_rejects_an_unsafe_call_on_a_nested_list(
             "NestedSam.kt",
             3,
             14,
-            "only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'String?'."
+            expected_unsafe_call("String?").as_str()
         )]
     );
 }
@@ -449,5 +440,57 @@ fn nullable_parameter_beside_a_type_parameter_is_not_flexible() {
             41,
             "argument type mismatch: actual type is '(String, String) -> Unit', but '(String?, String?) -> Unit' was expected."
         )]
+    );
+}
+
+#[test]
+fn java_sam_arguments_keep_rigid_and_platform_callback_inputs_distinct() {
+    let java = [
+        (
+            "NonNull.java",
+            "package org.checkerframework.checker.nullness.qual;\n\
+             import java.lang.annotation.*;\n\
+             @Target(ElementType.TYPE_USE) @Retention(RetentionPolicy.RUNTIME)\n\
+             public @interface NonNull {}\n",
+        ),
+        (
+            "Callbacks.java",
+            "package sample;\n\
+             import org.checkerframework.checker.nullness.qual.NonNull;\n\
+             public interface Callbacks {\n\
+                 void listen(java.util.function.Consumer<@NonNull String> callback);\n\
+                 void listenFlexible(java.util.function.Consumer<String> callback);\n\
+                 <T> void listenGeneric(T value, java.util.function.Consumer<T> callback);\n\
+                 static <T> void listenStatic(T value, java.util.function.Consumer<T> callback) {}\n\
+             }\n",
+        ),
+    ];
+    let sources = java.map(|(name, source)| (name.to_owned(), source.to_owned()));
+    let (library, _) = common::javac_compile(&sources, &[]).expect("compile the Java SAM fixture");
+    let source = r#"import sample.Callbacks
+
+fun attach(callbacks: Callbacks, receiver: (String) -> Unit) {
+    callbacks.listen { response -> receiver(response) }
+    callbacks.listenFlexible { response -> receiver(response) }
+    callbacks.listenGeneric("inferred") { response -> receiver(response) }
+    callbacks.listenGeneric<String>("explicit") { response -> receiver(response) }
+    Callbacks.listenStatic("static inferred") { response -> receiver(response) }
+    Callbacks.listenStatic<String>("static explicit") { response -> receiver(response) }
+}
+"#;
+    let compared = common::compare_with_kotlinc_plugin_jdk_cp(
+        "SamParameterChecks",
+        source,
+        "SamParameterChecksKt",
+        &[library],
+        "1.8",
+        &[],
+    )
+    .expect("both compilers emit the callback fixture");
+    assert!(
+        compared.krusty_bytes == compared.reference_bytes,
+        "callback checks must match kotlinc:\nKrusty:\n{}\nkotlinc:\n{}",
+        compared.krusty,
+        compared.reference,
     );
 }

@@ -1458,6 +1458,7 @@ impl Backend for JvmBackend {
             );
             return Vec::new();
         }
+        crate::constant_when_subjects::realize(&mut file.ir);
         let (spliced_getters, fun_interface_delegates) = match crate::function_references::realize(
             &mut file.ir,
             &file.callables,

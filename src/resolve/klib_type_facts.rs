@@ -62,7 +62,10 @@ pub(super) fn freeze(
     for variable in variables {
         type_variable_bounds.insert(
             variable.clone(),
-            source.type_variable_bounds(&variable).into_boxed_slice(),
+            source
+                .type_variable_bounds(&variable)
+                .unwrap_or_default()
+                .into_boxed_slice(),
         );
     }
     CheckedKlibTypeFacts::from_records(

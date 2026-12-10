@@ -14,6 +14,15 @@ pub(super) struct LambdaValueArity<'a> {
     pub(super) suspend: bool,
 }
 
+/// Java SAM constructors keep a flexible type-variable view for checking applicability. At an
+/// ordinary argument boundary the lambda body uses the rigid type argument that was selected for
+/// it. A genuinely platform type argument still binds a flexible lambda parameter.
+pub(super) fn sam_lambda_argument_parameters(
+    signature: &crate::symbol_resolver::SamSignature,
+) -> Vec<Ty> {
+    signature.argument_parameters()
+}
+
 impl Checker<'_> {
     pub(super) fn check_lambda_with_sam_signature_labeled(
         &mut self,
@@ -22,7 +31,7 @@ impl Checker<'_> {
         signature: &crate::symbol_resolver::SamSignature,
         label: Option<&str>,
     ) -> Ty {
-        let params = signature.params.clone();
+        let params = sam_lambda_argument_parameters(signature);
         let TyKind::Fun(expected_function) = Ty::fun_with_shape(
             params.clone(),
             signature.ret,

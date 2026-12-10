@@ -670,8 +670,11 @@ pub(super) fn function_method_parameters(
             .iter()
             .enumerate()
             .map(|(index, identity)| {
-                anonymous[index].clone().or_else(|| {
-                    function_local_variable(ir, function, identity, ReceiverSpelling::Declared)
+                anonymous[index].clone().or_else(|| match identity.role {
+                    IrParameterRole::UnusedValue => metadata(identity).map(str::to_owned),
+                    _ => {
+                        function_local_variable(ir, function, identity, ReceiverSpelling::Declared)
+                    }
                 })
             })
             .collect(),

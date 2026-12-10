@@ -64,6 +64,7 @@ pub(crate) struct SecondaryConstructorRecord {
     pub(crate) params: Vec<(String, Ty)>,
     pub(crate) param_spellings: Vec<crate::spelling::Spelled>,
     pub(crate) param_defaults: Vec<bool>,
+    pub(crate) parameter_annotations: Vec<MetadataAnnotations>,
     pub(crate) vararg_index: Option<usize>,
     pub(crate) flags: u64,
     pub(crate) annotations: MetadataAnnotations,
@@ -219,6 +220,10 @@ impl ClassDeclarationRecord {
                 .iter_mut()
                 .for_each(|spelled| renaming.spelled(spelled));
             annotations(&mut constructor.annotations);
+            constructor
+                .parameter_annotations
+                .iter_mut()
+                .for_each(annotations);
         }
         self.ctor_param_annotations.iter_mut().for_each(annotations);
         if let Some((_, Some((underlying, spelling)))) = &mut self.inline_underlying {
@@ -474,6 +479,7 @@ impl ClassDeclarationRecord {
                 params: &shape.params,
                 param_spellings: &shape.param_spellings,
                 param_defaults: &shape.param_defaults,
+                parameter_annotations: &shape.parameter_annotations,
                 vararg_index: shape.vararg_index,
                 flags: shape.flags,
                 annotations: &shape.annotations,
@@ -1424,7 +1430,7 @@ fn data_class_functions(
     // A `data object` is a SINGLETON: kotlinc gives it `equals`/`hashCode`/`toString` ONLY —
     // there is nothing to copy from and no primary-constructor property to destructure.
     if c.is_data && !c.is_singleton() {
-        ir.data_class_member(owner, IrDataClassMemberRole::Copy)?;
+        let copy = ir.data_class_member(owner, IrDataClassMemberRole::Copy)?;
         // The class signature declares only this classifier's own parameters. Its checked self
         // application also retains lexical captures, which the metadata encoder validates before
         // applying the carrier's declaration policy. A class built without that fact has no
@@ -1440,6 +1446,12 @@ fn data_class_functions(
         );
         record.flags = data_copy_flags(ir, c);
         record.params_have_defaults = true;
+        record.param_annotations = ir
+            .declared_parameters(copy)
+            .annotations
+            .iter()
+            .map(MetadataAnnotations::of)
+            .collect();
         record.spellings.params = components
             .iter()
             .map(|property| {
@@ -1848,6 +1860,11 @@ fn secondary_constructor(
         params: constructor.named_params.clone(),
         param_spellings: constructor.declared_spellings.params.clone(),
         param_defaults: constructor.defaults.iter().map(Option::is_some).collect(),
+        parameter_annotations: constructor
+            .parameter_annotations
+            .iter()
+            .map(MetadataAnnotations::of)
+            .collect(),
         vararg_index: constructor.vararg_index,
         flags: secondary_constructor_flags(visibility, constructor.return_value_status),
         annotations: MetadataAnnotations::of(&constructor.annotations),
@@ -1894,6 +1911,7 @@ mod tests {
     fn constructor(metadata_visibility: Option<Visibility>) -> IrSecondaryCtor {
         IrSecondaryCtor {
             annotations: DeclarationAnnotations::default(),
+            parameter_annotations: Vec::new(),
             source_order: u32::MAX,
             lines: crate::ir::IrSecondaryCtorLines::default(),
             prefix_params: vec![Ty::Boolean],
