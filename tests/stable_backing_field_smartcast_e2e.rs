@@ -64,8 +64,5 @@ fn an_accessor_nested_in_a_getter_does_not_read_the_outer_fields_proof() {
         }\n\
         return null\n\
     }\n";
-    common::assert_errors_match_kotlinc(
-        &[("Main.kt", SRC)],
-        &[common::stdlib_jar().to_string_lossy().into_owned()],
-    );
+    common::assert_errors_match_kotlinc(&[("Main.kt", SRC)], &[]);
 }
