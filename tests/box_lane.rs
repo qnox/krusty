@@ -288,7 +288,9 @@ fn directive_plugins(
     target: krusty::compilation_target::CompilationTarget,
 ) -> krusty::plugins::registry::NativePlugins {
     use krusty::compilation_target::CompilationTarget;
-    use krusty::plugins::cli::{PluginConfig, ATOMICFU_PLUGIN_ID, SERIALIZATION_PLUGIN_ID};
+    use krusty::plugins::cli::{
+        PluginConfig, ATOMICFU_PLUGIN_ID, COMPOSE_PLUGIN_ID, SERIALIZATION_PLUGIN_ID,
+    };
     use krusty::plugins::registry::{Activation, PluginRegistry};
     if matches!(target, CompilationTarget::Jvm | CompilationTarget::Js) {
         return krusty::plugins::registry::NativePlugins::none();
@@ -332,6 +334,7 @@ fn directive_plugins(
         let id = match corpus.plugin.as_str() {
             "atomicfu" => ATOMICFU_PLUGIN_ID,
             "serialization" => SERIALIZATION_PLUGIN_ID,
+            "compose" => COMPOSE_PLUGIN_ID,
             other => panic!("no plugin id is known for the {other} corpus"),
         };
         assert!(

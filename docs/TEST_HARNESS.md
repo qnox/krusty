@@ -902,6 +902,12 @@ Performance-relevant harness state:
   diagnostics; tests whose CONTRACT is consuming kotlinc-emitted metadata declare it with the
   explicit `*_ref` helpers (`compile_lib_ref`, `run_box_against_ref`, `Fixture::reference_lib`) —
   grep `_ref(` for the current emission/consumption gap inventory.
+- In-process JVM compiles run on persistent compiler threads (`tests/common/compiler_threads.rs`),
+  one per concurrent test. libtest starts a new thread for every test, so a classpath loaded on
+  the test's own thread would be decoded again by each test; a compiler thread keeps its loaded
+  classpaths (those made only of unchanged archives, the eight most recently used) for the whole
+  run. A harness helper that compiles calls `on_compiler_thread` around the compile and
+  `cached_classpath` inside it, and prints on the calling thread, where libtest captures output.
 - The dependency-lib differential is ON BY DEFAULT: every krusty-built lib is also compiled with
   the reference kotlinc and the same `box()` result is asserted against both classpaths. Disable
   explicitly with `KRUSTY_LIB_CROSSCHECK=0` for a fast local loop. The assertion is BEHAVIORAL

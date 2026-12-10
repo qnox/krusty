@@ -229,88 +229,276 @@ __attribute__((noreturn)) void pthread_exit(void *result) {
 
 /* ---- mutexes -----------------------------------------------------------------------------------
 
-   The first word of glibc's pthread_mutex_t, which PTHREAD_MUTEX_INITIALIZER zeroes, is the lock:
-   0 free, 1 held, 2 held with sleepers (Drepper's "Futexes Are Tricky", mutex2). Every mutex is
-   a normal one: neither recursive nor checked for its owner. */
+   glibc's pthread_mutex_t, field for field where the layer reads one: `__lock` at 0 (0 free, 1
+   held, 2 held with sleepers: Drepper's "Futexes Are Tricky", mutex2), `__count` at 4, `__owner` at
+   8, `__nusers` at 12 and `__kind` at 16, which is the same offset on every supported target. The
+   all-zero PTHREAD_MUTEX_INITIALIZER is a normal mutex, and the _NP initializers differ only in
+   `__kind`, so a statically initialised mutex needs no call. */
 
-int pthread_mutex_init(uint32_t *mutex, const void *attributes) {
+typedef struct {
+    uint32_t lock;
+    uint32_t count;
+    int owner;
+    uint32_t users;
+    int kind;
+} KMutex;
+
+#define KT_MUTEX_NORMAL 0
+#define KT_MUTEX_RECURSIVE 1
+#define KT_MUTEX_ERRORCHECK 2
+#define KT_MUTEX_ADAPTIVE 3
+/* The attribute's bits above the type: protocol, priority ceiling, robustness, sharing. */
+#define KT_MUTEX_ATTRIBUTE_FLAG_BITS 0xf0fff000u
+/* `__kind` carries the same flags in the mutex; only the type decides what the layer does. */
+#define KT_MUTEX_KIND_TYPE_MASK 3
+
+int pthread_mutexattr_init(int *attributes) {
+    *attributes = 0;
+    return 0;
+}
+
+int pthread_mutexattr_destroy(int *attributes) {
     (void)attributes;
-    *mutex = 0;
     return 0;
 }
 
-int pthread_mutex_destroy(uint32_t *mutex) {
-    (void)mutex;
-    return 0;
-}
-
-int pthread_mutex_lock(uint32_t *mutex) {
-    uint32_t seen = 0;
-    if (__atomic_compare_exchange_n(mutex, &seen, 1, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
-        return 0;
+int pthread_mutexattr_settype(int *attributes, int type) {
+    if (type < KT_MUTEX_NORMAL || type > KT_MUTEX_ADAPTIVE) {
+        return KT_EINVAL;
     }
-    if (seen != 2) {
-        seen = __atomic_exchange_n(mutex, 2, __ATOMIC_ACQUIRE);
+    *attributes = (int)(((unsigned)*attributes & KT_MUTEX_ATTRIBUTE_FLAG_BITS) | (unsigned)type);
+    return 0;
+}
+
+int pthread_mutexattr_gettype(const int *attributes, int *type) {
+    *type = (int)((unsigned)*attributes & ~KT_MUTEX_ATTRIBUTE_FLAG_BITS);
+    return 0;
+}
+
+int pthread_mutex_init(KMutex *mutex, const int *attributes) {
+    *mutex = (KMutex){0};
+    mutex->kind = attributes != NULL ? (int)((unsigned)*attributes & ~KT_MUTEX_ATTRIBUTE_FLAG_BITS)
+                                     : KT_MUTEX_NORMAL;
+    return 0;
+}
+
+int pthread_mutex_destroy(KMutex *mutex) {
+    if (__atomic_load_n(&mutex->users, __ATOMIC_RELAXED) != 0) {
+        return KT_EBUSY;
+    }
+    /* glibc poisons `__kind` so that a later use of a destroyed mutex fails. */
+    mutex->kind = -1;
+    return 0;
+}
+
+static int kt_mutex_type(const KMutex *mutex) { return mutex->kind & KT_MUTEX_KIND_TYPE_MASK; }
+
+/* Takes the lock word, asleep on it while another thread holds it; `contended` starts from "held
+   with sleepers", for a thread that may have woken one behind it. */
+static void kt_mutex_take_lock(uint32_t *word, bool contended) {
+    uint32_t seen = 0;
+    if (!contended &&
+        __atomic_compare_exchange_n(word, &seen, 1, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+        return;
+    }
+    if (contended || seen != 2) {
+        seen = __atomic_exchange_n(word, 2, __ATOMIC_ACQUIRE);
     }
     while (seen != 0) {
-        kt_sys_futex_wait(mutex, 2);
-        seen = __atomic_exchange_n(mutex, 2, __ATOMIC_ACQUIRE);
+        kt_sys_futex_wait(word, 2);
+        seen = __atomic_exchange_n(word, 2, __ATOMIC_ACQUIRE);
     }
+}
+
+static int kt_mutex_lock(KMutex *mutex, bool contended) {
+    int type = kt_mutex_type(mutex);
+    if (type == KT_MUTEX_NORMAL || type == KT_MUTEX_ADAPTIVE) {
+        kt_mutex_take_lock(&mutex->lock, contended);
+        __atomic_fetch_add(&mutex->users, 1, __ATOMIC_RELAXED);
+        return 0;
+    }
+    int self = (int)kt_sys_gettid();
+    if (__atomic_load_n(&mutex->owner, __ATOMIC_RELAXED) == self) {
+        if (type == KT_MUTEX_ERRORCHECK) {
+            return KT_EDEADLK;
+        }
+        if (mutex->count + 1 == 0) {
+            return KT_EAGAIN;
+        }
+        mutex->count++;
+        return 0;
+    }
+    kt_mutex_take_lock(&mutex->lock, contended);
+    __atomic_store_n(&mutex->owner, self, __ATOMIC_RELAXED);
+    mutex->count = 1;
+    __atomic_fetch_add(&mutex->users, 1, __ATOMIC_RELAXED);
     return 0;
 }
 
-int pthread_mutex_trylock(uint32_t *mutex) {
+int pthread_mutex_lock(KMutex *mutex) { return kt_mutex_lock(mutex, false); }
+
+int pthread_mutex_trylock(KMutex *mutex) {
+    int type = kt_mutex_type(mutex);
     uint32_t seen = 0;
-    return __atomic_compare_exchange_n(mutex, &seen, 1, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)
-               ? 0
-               : KT_EBUSY;
+    if (type == KT_MUTEX_NORMAL || type == KT_MUTEX_ADAPTIVE) {
+        if (!__atomic_compare_exchange_n(&mutex->lock, &seen, 1, false, __ATOMIC_ACQUIRE,
+                                         __ATOMIC_RELAXED)) {
+            return KT_EBUSY;
+        }
+        __atomic_fetch_add(&mutex->users, 1, __ATOMIC_RELAXED);
+        return 0;
+    }
+    int self = (int)kt_sys_gettid();
+    if (__atomic_load_n(&mutex->owner, __ATOMIC_RELAXED) == self && type == KT_MUTEX_RECURSIVE) {
+        if (mutex->count + 1 == 0) {
+            return KT_EAGAIN;
+        }
+        mutex->count++;
+        return 0;
+    }
+    if (!__atomic_compare_exchange_n(&mutex->lock, &seen, 1, false, __ATOMIC_ACQUIRE,
+                                     __ATOMIC_RELAXED)) {
+        return KT_EBUSY;
+    }
+    __atomic_store_n(&mutex->owner, self, __ATOMIC_RELAXED);
+    mutex->count = 1;
+    __atomic_fetch_add(&mutex->users, 1, __ATOMIC_RELAXED);
+    return 0;
 }
 
-int pthread_mutex_unlock(uint32_t *mutex) {
-    if (__atomic_exchange_n(mutex, 0, __ATOMIC_RELEASE) == 2) {
-        kt_sys_futex_wake(mutex, 1);
+int pthread_mutex_unlock(KMutex *mutex) {
+    int type = kt_mutex_type(mutex);
+    if (type == KT_MUTEX_RECURSIVE || type == KT_MUTEX_ERRORCHECK) {
+        if (__atomic_load_n(&mutex->owner, __ATOMIC_RELAXED) != (int)kt_sys_gettid() ||
+            mutex->lock == 0) {
+            return KT_EPERM;
+        }
+        if (type == KT_MUTEX_RECURSIVE && --mutex->count != 0) {
+            return 0;
+        }
+        __atomic_store_n(&mutex->owner, 0, __ATOMIC_RELAXED);
+    }
+    __atomic_fetch_sub(&mutex->users, 1, __ATOMIC_RELAXED);
+    if (__atomic_exchange_n(&mutex->lock, 0, __ATOMIC_RELEASE) == 2) {
+        kt_sys_futex_wake(&mutex->lock, 1);
     }
     return 0;
 }
 
 /* ---- condition variables -----------------------------------------------------------------------
 
-   The first word of glibc's pthread_cond_t, zeroed by PTHREAD_COND_INITIALIZER, is a sequence
-   number every signal advances. A waiter reads it before it releases the mutex and sleeps only
-   while it is unchanged, so a signal between the two is never lost. Waking can be spurious, which
-   POSIX allows: the caller re-checks its predicate. */
+   glibc's pthread_cond_t (48 bytes), of which the layer reads two words. The first, zeroed by
+   PTHREAD_COND_INITIALIZER, is a sequence number every signal advances: a waiter reads it before it
+   releases the mutex and sleeps only while it is unchanged, so a signal between the two is never
+   lost. Waking can be spurious, which POSIX allows: the caller re-checks its predicate.
 
-int pthread_cond_init(uint32_t *condition, const void *attributes) {
+   The other word holds the clock `pthread_condattr_setclock` chose (0 REALTIME, 1 MONOTONIC), the
+   clock `pthread_cond_timedwait`'s deadline is on. glibc has moved it between releases, so the
+   layer pins the layout of the Kotlin/Native sysroot of each target instead of the build host's:
+
+   - x86_64, glibc 2.19: `__nwaiters`, byte 40, the clock in bit 0 and the waiter count above it.
+   - aarch64 (glibc 2.25) and riscv64 (a later glibc, the same layout until 2.42): `__wrefs`, byte
+     36, the clock in bit 1.
+
+   Only this layer reads it back, and the zero initialiser is REALTIME in every layout. */
+
+/* The attribute (`pthread_condattr_t`) keeps the clock in bit 1 in every glibc. */
+#define KT_COND_ATTRIBUTE_CLOCK_SHIFT 1
+#define KT_COND_CLOCK_MASK 1
+
+typedef struct {
+    uint32_t sequence;
+    uint32_t words[11];
+} KCondition;
+
+_Static_assert(sizeof(KCondition) == 48, "glibc's pthread_cond_t");
+
+static uint32_t *kt_condition_clock_word(KCondition *condition) {
+    return (uint32_t *)((char *)condition + KT_COND_CLOCK_WORD_BYTE);
+}
+
+int pthread_condattr_init(int *attributes) {
+    *attributes = 0;
+    return 0;
+}
+
+int pthread_condattr_destroy(int *attributes) {
     (void)attributes;
-    *condition = 0;
     return 0;
 }
 
-int pthread_cond_destroy(uint32_t *condition) {
-    (void)condition;
+int pthread_condattr_setclock(int *attributes, int clock) {
+    if (clock != KT_CLOCK_REALTIME_ID && clock != KT_CLOCK_MONOTONIC_ID) {
+        return KT_EINVAL;
+    }
+    *attributes = (*attributes & ~(KT_COND_CLOCK_MASK << KT_COND_ATTRIBUTE_CLOCK_SHIFT)) |
+                  (clock << KT_COND_ATTRIBUTE_CLOCK_SHIFT);
     return 0;
 }
 
-int pthread_cond_wait(uint32_t *condition, uint32_t *mutex) {
-    uint32_t sequence = __atomic_load_n(condition, __ATOMIC_RELAXED);
-    pthread_mutex_unlock(mutex);
-    kt_sys_futex_wait(condition, sequence);
-    /* Taken back as contended: another waiter may be asleep on the mutex behind this one. */
-    while (__atomic_exchange_n(mutex, 2, __ATOMIC_ACQUIRE) != 0) {
-        kt_sys_futex_wait(mutex, 2);
+int pthread_condattr_getclock(const int *attributes, int *clock) {
+    *clock = (*attributes >> KT_COND_ATTRIBUTE_CLOCK_SHIFT) & KT_COND_CLOCK_MASK;
+    return 0;
+}
+
+int pthread_cond_init(KCondition *condition, const int *attributes) {
+    *condition = (KCondition){0};
+    if (attributes != NULL) {
+        uint32_t clock = (uint32_t)((*attributes >> KT_COND_ATTRIBUTE_CLOCK_SHIFT) & KT_COND_CLOCK_MASK);
+        *kt_condition_clock_word(condition) = clock << KT_COND_CLOCK_SHIFT;
     }
     return 0;
 }
 
-int pthread_cond_signal(uint32_t *condition) {
-    __atomic_fetch_add(condition, 1, __ATOMIC_RELEASE);
-    kt_sys_futex_wake(condition, 1);
+int pthread_cond_destroy(KCondition *condition) {
+    (void)condition;
     return 0;
 }
 
-int pthread_cond_broadcast(uint32_t *condition) {
-    __atomic_fetch_add(condition, 1, __ATOMIC_RELEASE);
-    kt_sys_futex_wake(condition, 0x7fffffff);
+static int kt_condition_clock(KCondition *condition) {
+    return (int)(*kt_condition_clock_word(condition) >> KT_COND_CLOCK_SHIFT) & KT_COND_CLOCK_MASK;
+}
+
+/* The wait both entry points share. `deadline` is absolute on the condition's clock, or NULL for
+   none; the mutex is held again when it returns, whatever the answer. */
+static int kt_condition_wait(KCondition *condition, KMutex *mutex, const KTimespec *deadline) {
+    uint32_t sequence = __atomic_load_n(&condition->sequence, __ATOMIC_RELAXED);
+    pthread_mutex_unlock(mutex);
+    long answer = 0;
+    if (deadline == NULL) {
+        kt_sys_futex_wait(&condition->sequence, sequence);
+    } else {
+        long operation = KT_FUTEX_WAIT_BITSET | KT_FUTEX_PRIVATE_FLAG |
+                         (kt_condition_clock(condition) == KT_CLOCK_REALTIME_ID ? KT_FUTEX_CLOCK_REALTIME
+                                                                             : 0);
+        answer = kt_syscall(KT_SYS_FUTEX, (long)&condition->sequence, operation, (long)sequence,
+                            (long)deadline, 0, KT_FUTEX_BITSET_MATCH_ANY);
+    }
+    /* Taken back as contended: another waiter may be asleep on the mutex behind this one. */
+    kt_mutex_lock(mutex, true);
+    return answer == -KT_ETIMEDOUT ? KT_ETIMEDOUT : 0;
+}
+
+int pthread_cond_wait(KCondition *condition, KMutex *mutex) {
+    return kt_condition_wait(condition, mutex, NULL);
+}
+
+int pthread_cond_timedwait(KCondition *condition, KMutex *mutex, const KTimespec *deadline) {
+    if (deadline->tv_nsec < 0 || deadline->tv_nsec >= 1000000000L) {
+        return KT_EINVAL;
+    }
+    return kt_condition_wait(condition, mutex, deadline);
+}
+
+int pthread_cond_signal(KCondition *condition) {
+    __atomic_fetch_add(&condition->sequence, 1, __ATOMIC_RELEASE);
+    kt_sys_futex_wake(&condition->sequence, 1);
+    return 0;
+}
+
+int pthread_cond_broadcast(KCondition *condition) {
+    __atomic_fetch_add(&condition->sequence, 1, __ATOMIC_RELEASE);
+    kt_sys_futex_wake(&condition->sequence, 0x7fffffff);
     return 0;
 }
 

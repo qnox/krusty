@@ -5,13 +5,15 @@
 
 use crate::fx_hash::{HashMap, HashSet};
 
-use crate::fir::DeclarationId;
+use crate::fir::{DeclarationId, ResolvedModuleIndex};
 use crate::ir::{
-    ExprId, IrCheckedOperation, IrExpr, IrInlinePropertySplice, IrInlineTypeSubstitution,
+    ExprId, IrCheckedOperation, IrDebugLocalProvenance, IrExpr, IrInlinePropertySplice,
+    IrInlineTypeSubstitution,
 };
 use crate::types::{ty_subst_keep_unbound, Ty};
 
 use super::super::{FirFileLoweringFailure, InlineAccessorFailure as InlineFail};
+use super::inline_marker;
 use crate::inline_expansion::{
     fresh_value_base, splice_inline_body, InlineBodySplice, InlineBodySpliceFailure, InlineOperand,
     SplicedResult,
@@ -23,6 +25,7 @@ use crate::inline_expansion::{
 /// carries that use's type arguments, so a reified `T::class` is the call site's class. The
 /// accessor declaration itself stays, erased, for a caller that does not inline it.
 pub(super) fn splice_inline_property_accessors(
+    index: &ResolvedModuleIndex,
     ir: &mut crate::ir::IrFile,
 ) -> Result<(), FirFileLoweringFailure> {
     let mut next_temporary = fresh_value_base(ir);
@@ -37,7 +40,7 @@ pub(super) fn splice_inline_property_accessors(
     sites.sort_unstable();
     let mut stack = HashSet::default();
     for site in sites {
-        splice_property_access(ir, site, &mut next_temporary, &mut stack)?;
+        splice_property_access(index, ir, site, &mut next_temporary, &mut stack)?;
     }
     Ok(())
 }
@@ -88,6 +91,7 @@ fn property_access(ir: &crate::ir::IrFile, site: ExprId) -> Option<PropertyAcces
 }
 
 fn splice_property_access(
+    index: &ResolvedModuleIndex,
     ir: &mut crate::ir::IrFile,
     site: ExprId,
     next_temporary: &mut u32,
@@ -103,12 +107,13 @@ fn splice_property_access(
     if !stack.insert(splice.accessor) {
         return Err(failure(splice.accessor, InlineFail::Recursive));
     }
-    let nested = expand_inline_accessor(ir, site, &access, &splice, function, next_temporary)?;
+    let nested =
+        expand_inline_accessor(index, ir, site, &access, &splice, function, next_temporary)?;
     // The site is now the expanded block. Drop the record so a later clone of this accessor does
     // not try to splice that block again.
     ir.inline_property_access.splices.remove(&site);
     for nested in nested {
-        splice_property_access(ir, nested, next_temporary, stack)?;
+        splice_property_access(index, ir, nested, next_temporary, stack)?;
     }
     stack.remove(&splice.accessor);
     Ok(())
@@ -134,6 +139,7 @@ fn failure(accessor: DeclarationId, reason: InlineFail) -> FirFileLoweringFailur
 /// Returns property accesses that the clone introduced, so a nested inline accessor is expanded
 /// with this use’s substitutions already applied.
 fn expand_inline_accessor(
+    index: &ResolvedModuleIndex,
     ir: &mut crate::ir::IrFile,
     site: ExprId,
     access: &PropertyAccess,
@@ -170,15 +176,41 @@ fn expand_inline_accessor(
             FirFileLoweringFailure::ValueIdentityOverflow
         }
     })?;
+    let anchor = index.declaration_anchor(accessor);
+    let owner = index
+        .enclosing_classifier(accessor)
+        .map(|classifier| classifier.classifier);
+    let call_line = ir.source_line(site);
+    let record_copy = |ir: &mut crate::ir::IrFile, copy| {
+        if let Some(anchor) = anchor {
+            ir.record_inline_copy_owner(copy, function, owner, anchor.source);
+            if let Some(line) = call_line {
+                ir.record_inline_copy_call_line(copy, line);
+            }
+        }
+    };
     for (&source, &copy) in &spliced.copies {
+        record_copy(ir, copy);
         carry_nested_splice(ir, source, copy, &bindings);
     }
     let mut statements = spliced.statements;
+    statements.push(inline_marker(
+        ir,
+        ir.functions[function as usize].name.clone(),
+        IrDebugLocalProvenance::AccessorFrameMarker { accessor: function },
+    ));
     let value = match spliced.produced {
         SplicedResult::Value(value) => value,
         SplicedResult::Statement(statement) => {
             statements.push(statement);
-            ir.add_expr(IrExpr::UnitInstance)
+            let unit = ir.add_expr(IrExpr::UnitInstance);
+            record_copy(ir, unit);
+            if let Some(crate::ir::UnitBodyExit::ClosingBrace(line)) = ir.accessor_body_exit(inner)
+            {
+                ir.set_source_line(unit, line);
+                ir.retain_inline_unit_line(unit);
+            }
+            unit
         }
     };
     ir.exprs[site as usize] = IrExpr::Block {
@@ -186,6 +218,7 @@ fn expand_inline_accessor(
         value: Some(value),
     };
     ir.inline_regions.insert(site);
+    ir.mark_inline_result_boundary(site);
     crate::trace_compiler!(
         "lower",
         "spliced inline property accessor function={function} at {site} bindings={bindings:?}"
@@ -295,7 +328,7 @@ fn access_operands(
 #[cfg(test)]
 mod tests {
     use super::splice_inline_property_accessors;
-    use crate::fir::{DeclarationId, PropertyId};
+    use crate::fir::{DeclarationId, PropertyId, ResolvedModuleIndex};
     use crate::fir_lower::{FirFileLoweringFailure, InlineAccessorFailure};
     use crate::ir::{
         ExprId, IrCheckedOperation, IrExpr, IrFile, IrFunction, IrInlinePropertySplice,
@@ -331,7 +364,8 @@ mod tests {
         let accessor = DeclarationId::from_raw(1);
         record_splice(&mut ir, site, accessor);
 
-        let error = splice_inline_property_accessors(&mut ir).unwrap_err();
+        let error =
+            splice_inline_property_accessors(&ResolvedModuleIndex::default(), &mut ir).unwrap_err();
 
         assert_eq!(
             error,
@@ -349,7 +383,8 @@ mod tests {
         let accessor = DeclarationId::from_raw(1);
         record_splice(&mut ir, site, accessor);
 
-        let error = splice_inline_property_accessors(&mut ir).unwrap_err();
+        let error =
+            splice_inline_property_accessors(&ResolvedModuleIndex::default(), &mut ir).unwrap_err();
 
         assert_eq!(
             error,
@@ -376,7 +411,8 @@ mod tests {
             .accessor_functions
             .insert(accessor, function);
 
-        let error = splice_inline_property_accessors(&mut ir).unwrap_err();
+        let error =
+            splice_inline_property_accessors(&ResolvedModuleIndex::default(), &mut ir).unwrap_err();
 
         assert_eq!(
             error,

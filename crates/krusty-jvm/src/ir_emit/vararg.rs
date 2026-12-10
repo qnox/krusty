@@ -206,7 +206,7 @@ fn emit_reference_copy(
     temps: Option<&[(u16, Ty, super::backend_temporaries::TemporaryLease)]>,
     code: &mut CodeBuilder,
 ) {
-    place_array_and_length(emitter, element, temps, code);
+    place_array_and_length(emitter, element, temps, false, code);
     let copy = emitter.cw.methodref(
         "java/util/Arrays",
         "copyOf",
@@ -246,7 +246,7 @@ pub(super) fn emit_consumed_reference_copy(
     let temps = emitter
         .spills_operand_prefix(*element)
         .then(|| emitter.spill_to_temps(elements, code));
-    place_array_and_length(emitter, *element, temps.as_deref(), code);
+    place_array_and_length(emitter, *element, temps.as_deref(), true, code);
     let copy = emitter.cw.methodref(
         "java/util/Arrays",
         "copyOf",
@@ -330,7 +330,7 @@ fn emit_primitive_copy(
             .set_emit_error("primitive vararg spread has no platform copy".to_string());
         return;
     };
-    place_array_and_length(emitter, element, temps, code);
+    place_array_and_length(emitter, element, temps, false, code);
     let copy = emitter.cw.methodref(
         "java/util/Arrays",
         "copyOf",
@@ -339,10 +339,44 @@ fn emit_primitive_copy(
     code.invokestatic(copy, 2, 1);
 }
 
+fn is_nested_array_invoke_parameter(emitter: &Emitter<'_>, local: ExprId) -> bool {
+    use krusty::ir::{IrGeneratedParameterRole, IrParameterRole};
+
+    if !type_descriptor(emitter.value_ty(local)).starts_with("[[") {
+        return false;
+    }
+    let (Some(function), IrExpr::GetValue(value)) = (emitter.function, emitter.ir.expr(local))
+    else {
+        return false;
+    };
+    let Some(ordinal) = value.checked_sub(1) else {
+        return false;
+    };
+    let Some(carrier) = emitter.ir.functions[function as usize]
+        .dispatch_receiver
+        .and_then(|owner| emitter.ir.class_id_by_name(owner))
+        .and_then(|class| emitter.ir.classes[class as usize].func_ref.as_ref())
+    else {
+        return false;
+    };
+    carrier.invoke == Some(function)
+        && emitter
+            .ir
+            .function_parameter_identities(function)
+            .and_then(|parameters| parameters.get(ordinal as usize))
+            .is_some_and(|parameter| {
+                parameter.role
+                    == IrParameterRole::Generated(IrGeneratedParameterRole::ReferenceInvokeValue {
+                        ordinal,
+                    })
+            })
+}
+
 fn place_array_and_length(
     emitter: &mut Emitter<'_>,
     element: u32,
     temps: Option<&[(u16, Ty, super::backend_temporaries::TemporaryLease)]>,
+    consumed_reference_copy: bool,
     code: &mut CodeBuilder,
 ) {
     if let Some(temps) = temps {
@@ -367,8 +401,16 @@ fn place_array_and_length(
         _ => None,
     };
     if let Some(local) = local {
-        emitter.emit_value(element, code);
-        emitter.emit_value(local, code);
+        // A callable reference's nested array keeps its checked invoke parameter type. The
+        // generated spread reads that parameter as Object[] for both copyOf operands.
+        let cast = (consumed_reference_copy && is_nested_array_invoke_parameter(emitter, local))
+            .then(|| emitter.cw.class_ref("[Ljava/lang/Object;"));
+        for operand in [element, local] {
+            emitter.emit_value(operand, code);
+            if let Some(class) = cast {
+                code.checkcast(class);
+            }
+        }
         code.arraylength();
         return;
     }

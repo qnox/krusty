@@ -10,6 +10,7 @@
 
 use crate::ast::{ClassDecl, DeclId, FunDecl};
 use crate::libraries::{FunctionInfo, SourceMember};
+use crate::types::any_member::AnyMember;
 use crate::types::{Ty, TyKind, TypeName, Visibility};
 
 use super::{declaration_rendering, selected_result_publication, Checker, CheckerScope};
@@ -296,7 +297,22 @@ impl Checker<'_> {
                 declarations
                     .iter()
                     .copied()
-                    .filter(|candidate| !candidate.flags.is_final),
+                    .filter(|candidate| !candidate.flags.is_final)
+                    .filter(|candidate| {
+                        // A data declaration supplies its own Any slots. Other inherited
+                        // overloads of those names are still potential override candidates.
+                        !(class.is_data
+                            && !candidate.is_extension()
+                            && !candidate.flags.suspend
+                            && candidate.context_count == 0
+                            && candidate.semantic_signature().formals.is_empty()
+                            && AnyMember::from_input_signature(
+                                &candidate.callable.name,
+                                None,
+                                &candidate.semantic_params(),
+                            )
+                            .is_some())
+                    }),
             );
             (
                 Some(crate::diag::names::NOTHING_TO_OVERRIDE),

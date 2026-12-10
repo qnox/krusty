@@ -19,6 +19,7 @@
 
 use std::fmt;
 use std::path::PathBuf;
+use std::sync::OnceLock;
 
 mod quirk_directives;
 mod quirks;
@@ -110,12 +111,7 @@ impl KotlinVersion {
     /// through a flag, the environment or [`Self::supported`], so no compilation selects it by
     /// accident. Only the manifest says which releases these are.
     pub fn modeled() -> Vec<Self> {
-        let manifest = include_str!("../../../kotlin-versions");
-        let mut versions = manifest_versions(manifest);
-        versions.extend(manifest_modeled_versions(manifest));
-        versions.sort();
-        versions.dedup();
-        versions
+        modeled_releases().to_vec()
     }
 
     /// The newest stable reference version the manifest lists: krusty's headline version, and the
@@ -168,6 +164,20 @@ fn parse_pre_release_number(text: &str) -> Option<u16> {
     text.parse().ok()
 }
 
+/// [`KotlinVersion::modeled`], read from the manifest once per process. The manifest is compiled
+/// in, and a record lookup asks for these releases on every query.
+fn modeled_releases() -> &'static [KotlinVersion] {
+    static RELEASES: OnceLock<Vec<KotlinVersion>> = OnceLock::new();
+    RELEASES.get_or_init(|| {
+        let manifest = include_str!("../../../kotlin-versions");
+        let mut versions = manifest_versions(manifest);
+        versions.extend(manifest_modeled_versions(manifest));
+        versions.sort();
+        versions.dedup();
+        versions
+    })
+}
+
 fn manifest_versions(manifest: &str) -> Vec<KotlinVersion> {
     manifest
         .lines()
@@ -212,7 +222,7 @@ impl<T> ReleaseRecords<T> {
     /// The record a supported release reads; `None` for a release the manifest does not list.
     pub fn get(&self, version: KotlinVersion) -> Option<&'static T> {
         let records = self.records;
-        if !KotlinVersion::modeled().contains(&version) {
+        if !modeled_releases().contains(&version) {
             return None;
         }
         records
@@ -445,6 +455,12 @@ fn target_from(env: Option<String>) -> Result<KotlinVersion, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_modeled_releases_are_read_from_the_manifest_once() {
+        assert!(std::ptr::eq(modeled_releases(), modeled_releases()));
+        assert_eq!(modeled_releases(), KotlinVersion::modeled());
+    }
 
     #[test]
     fn versions_order_numerically_not_lexically() {

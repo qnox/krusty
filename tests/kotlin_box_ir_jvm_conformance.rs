@@ -931,6 +931,17 @@ fn atomicfu_field_updaters_are_byte_identical_to_kotlinc() {
     );
 }
 
+/// The shared atomic-array regression's JVM classes are kotlinc's and its atomicfu plugin's, byte
+/// for byte: `java.util.concurrent.atomic` arrays, their getters, and the element operations, update
+/// functions and extension calls that use them.
+#[test]
+fn atomicfu_atomic_arrays_are_byte_identical_to_kotlinc() {
+    assert_plugin_case_matches_kotlinc(
+        include_str!("box_regressions/atomicfu/atomicArrays.kt"),
+        "atomicArrays",
+    );
+}
+
 /// Each Compose fixture, JVM-only and so outside the portable box regressions, compiles to exactly
 /// the classes the reference compiler and its Compose plugin emit, byte for byte, and both builds
 /// pass its `box()`, which composes and recomposes the transformed functions through a recording
@@ -1153,6 +1164,11 @@ fn compose_call_initializers_are_byte_identical_to_kotlinc() {
 #[test]
 fn compose_call_arguments_are_byte_identical_to_kotlinc() {
     assert_compose_fixture_matches_kotlinc("callArguments");
+}
+
+#[test]
+fn compose_root_package_keys_are_byte_identical_to_kotlinc() {
+    assert_compose_fixture_matches_kotlinc("rootPackageKeys");
 }
 
 #[test]
