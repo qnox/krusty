@@ -1158,6 +1158,19 @@ impl Translation<'_> {
         }
         let argument = self.expr(argument)?;
         let argument_ty = self.ty(argument);
+        // A generic class applied to its arguments, viewed as the same class with none: the erased
+        // receiver view of a member call on a star-projected value. It is no Kotlin conversion, so
+        // kotlinc's IR has no operation for it.
+        if matches!(op, IrTypeOp::Cast | IrTypeOp::ImplicitCoercion)
+            && operand.type_args().is_empty()
+            && !argument_ty.type_args().is_empty()
+            && !argument_ty.is_nullable()
+            && !operand.is_nullable()
+            && operand.kotlin_class_internal().is_some()
+            && operand.kotlin_class_internal() == argument_ty.kotlin_class_internal()
+        {
+            return Some(argument);
+        }
         let (operator, ty) = match op {
             IrTypeOp::InstanceOf => (TypeOperator::InstanceOf, Ty::Boolean),
             IrTypeOp::NotInstanceOf => (TypeOperator::NotInstanceOf, Ty::Boolean),
