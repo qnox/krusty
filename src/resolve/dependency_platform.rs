@@ -43,6 +43,8 @@ pub(crate) struct DependencyPlatform {
     symbols_memo: crate::worker_cells::SharedCell<
         FxHashMap<SymbolNamespace, FxHashMap<String, std::sync::Arc<ResolvedSymbols>>>,
     >,
+    /// The checked body graph of the combined declarations, which the platform alone cannot share.
+    body_graph: crate::symbol_source::SharedCompilationState,
 }
 
 impl DependencyPlatform {
@@ -51,6 +53,7 @@ impl DependencyPlatform {
             platform,
             symbols,
             symbols_memo: Default::default(),
+            body_graph: Default::default(),
         }
     }
 
@@ -316,6 +319,10 @@ fn merge_type(
 }
 
 impl SymbolSource for DependencyPlatform {
+    fn checked_klib_body_graph(&self) -> Option<&crate::symbol_source::SharedCompilationState> {
+        Some(&self.body_graph)
+    }
+
     fn classifier_declaration_name(
         &self,
         declaration: crate::libraries::ClassifierDeclarationKey,
