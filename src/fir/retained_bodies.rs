@@ -31,6 +31,11 @@ impl RetainedCheckedParameters {
         self.0.remove(&source).unwrap_or_default()
     }
 
+    /// Remove the facts of `source` into a record of their own.
+    fn split_off(&mut self, source: SourceFileId) -> Self {
+        Self(self.0.remove_entry(&source).into_iter().collect())
+    }
+
     /// The facts of `source` alone, for the fork that source is checked with.
     fn of_source(&self, source: SourceFileId) -> Self {
         Self(
@@ -90,9 +95,11 @@ type InlineBodies = std::collections::BTreeMap<CallableId, FirBody>;
 pub struct DefaultArgumentStore {
     pub(crate) checked_parameters: RetainedCheckedParameters,
     bodies: std::collections::BTreeMap<CallableId, Vec<FirBody>>,
-    builtin_implementations: crate::fx_hash::HashMap<
-        crate::fir::ExternalCallableId,
-        Box<[crate::fir::BuiltinImplementation]>,
+    builtin_implementations: Shared<
+        crate::fx_hash::HashMap<
+            crate::fir::ExternalCallableId,
+            Box<[crate::fir::BuiltinImplementation]>,
+        >,
     >,
 }
 
@@ -301,6 +308,39 @@ impl InlineBodyStore {
 }
 
 impl DefaultArgumentStore {
+    /// Divide the store among the module's `sources`: each source file gets the checked defaults
+    /// its own declarations own, which is all its lowering consumes. The builtin facts Pass 1
+    /// recorded are shared by every part.
+    pub(crate) fn split_by_source(
+        mut self,
+        index: &ResolvedModuleIndex,
+        sources: usize,
+    ) -> Vec<DefaultArgumentStore> {
+        let mut parts = (0..sources)
+            .map(|source| DefaultArgumentStore {
+                checked_parameters: self
+                    .checked_parameters
+                    .split_off(SourceFileId::from_raw(source as u32)),
+                bodies: std::collections::BTreeMap::new(),
+                builtin_implementations: self.builtin_implementations.fork(),
+            })
+            .collect::<Vec<_>>();
+        for (callable, fragments) in self.bodies {
+            let owner = fragments
+                .first()
+                .expect("a callable's checked defaults are nonempty")
+                .owner();
+            let source = index
+                .declaration_anchor(DeclarationId::from_raw(owner.raw()))
+                .expect("a checked default belongs to a source declaration")
+                .source;
+            parts[source.raw() as usize]
+                .bodies
+                .insert(callable, fragments);
+        }
+        parts
+    }
+
     pub(crate) fn record_builtin_implementations(
         &mut self,
         facts: &crate::fx_hash::HashMap<
