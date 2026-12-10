@@ -376,9 +376,13 @@ const SHARED_SOURCE: &str = "\
 @file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
 import fixture.sharedc.krusty_shared_scale
 import fixture.sharedc.krusty_shared_sum
+import fixture.sharedc.krusty_shared_total
 
 fun box(): String {
     if (krusty_shared_sum(19, 23) != 42) return \"wrong sum\"
+    if (krusty_shared_total(0) != 0) return \"wrong empty total\"
+    if (krusty_shared_total(3, 20, 12.toByte(), 10.toShort()) != 42) return \"wrong total\"
+    if (krusty_shared_total(8, 1, 2, 3, 4, 5, 6, 7, 8) != 36) return \"wrong stack total\"
     if (krusty_shared_scale(-3_000_000_000L, 3) != -9_000_000_000L) return \"wrong scale\"
     return \"OK\"
 }
@@ -612,11 +616,11 @@ const VARIADIC_SOURCE: &str = "\
 @file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
 import fixture.sharedc.krusty_shared_total
 
-fun box(): String = if (krusty_shared_total(2, 20, 22) == 42) \"OK\" else \"wrong\"
+fun box(): String = if (krusty_shared_total(1, 1.5) == 1) \"OK\" else \"wrong\"
 ";
 
 #[test]
-fn a_call_of_a_variadic_c_function_declines_exactly_while_its_library_stays_usable() {
+fn a_call_of_a_variadic_c_function_with_a_floating_point_argument_declines_exactly() {
     let Some(target) = NativeTarget::host()
         .filter(|target| target.arch == Arch::X86_64 && krusty_native::can_link(*target))
     else {
@@ -693,7 +697,7 @@ fn a_call_of_a_variadic_c_function_declines_exactly_while_its_library_stays_usab
             &[("variadicCall.kt", VARIADIC_SOURCE)],
             krusty::diag::DiagnosticNames::Hidden
         ),
-        "variadicCall.kt:4:25: error: krusty: the native backend does not support a call of the variadic C function `krusty_shared_total` yet\nfun box(): String = if (krusty_shared_total(2, 20, 22) == 42) \"OK\" else \"wrong\"\n                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n"
+        "variadicCall.kt:4:25: error: krusty: the native backend does not support a floating-point variable argument of the C function `krusty_shared_total` yet\nfun box(): String = if (krusty_shared_total(1, 1.5) == 1) \"OK\" else \"wrong\"\n                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^\n"
     );
 }
 
