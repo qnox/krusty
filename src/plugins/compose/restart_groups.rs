@@ -280,7 +280,11 @@ pub(super) fn transform(ir: &mut IrFile) {
             instantiate(ir, &facts.runtime, lambda);
         }
     }
-    for function in &facts.functions {
+    // A function without a body has no group, only the annotation that names its key.
+    for function in facts.functions.iter().filter(|function| function.bodiless) {
+        annotate_key(ir, function);
+    }
+    for function in facts.functions.iter().filter(|function| !function.bodiless) {
         let slots = Slots::of(function);
         for lambda in &facts.lambdas {
             if lambda.memoization
@@ -347,8 +351,9 @@ fn add_composer_parameters(ir: &mut IrFile, facts: &RestartableFunction) {
             declaration.param_checks[index] = None;
         }
     }
-    let body = declaration.body.expect("a restartable function has a body");
-    crate::ir::shift_value_indices(ir, body, slots.composer, slots.generated());
+    if let Some(body) = declaration.body {
+        crate::ir::shift_value_indices(ir, body, slots.composer, slots.generated());
+    }
     let parameters = ir
         .facts_mut(function)
         .params
@@ -1971,7 +1976,24 @@ fn traced_result(ir: &mut IrFile, runtime: &ComposeRuntime, facts: &RestartableF
         unreachable!("a result function ends in a return");
     };
     let mut statements = Vec::new();
-    if let Some(information) = &facts.source_information {
+    if facts.replace_group {
+        let composer = ir.add_expr(IrExpr::GetValue(slots.composer));
+        let key = ir.add_expr(IrExpr::Const(IrConst::Int(facts.key)));
+        let start = runtime::call(ir, &runtime.start_replace_group, Some(composer), vec![key]);
+        mark_line(ir, start, facts.opening_line);
+        ir.set_source_line(start, facts.opening_line);
+        statements.push(start);
+        if let Some(information) = &facts.source_information {
+            let composer = ir.add_expr(IrExpr::GetValue(slots.composer));
+            let text = ir.add_expr(IrExpr::Const(IrConst::String(information.as_str().into())));
+            statements.push(runtime::call(
+                ir,
+                &runtime.source_information,
+                None,
+                vec![composer, text],
+            ));
+        }
+    } else if let Some(information) = &facts.source_information {
         let composer = ir.add_expr(IrExpr::GetValue(slots.composer));
         let key = ir.add_expr(IrExpr::Const(IrConst::Int(facts.key)));
         let text = ir.add_expr(IrExpr::Const(IrConst::String(information.as_str().into())));
@@ -2023,7 +2045,13 @@ fn traced_result(ir: &mut IrFile, runtime: &ComposeRuntime, facts: &RestartableF
         let event = runtime::call(ir, &runtime.trace_event_end, None, Vec::new());
         statements.push(if_trace_in_progress(ir, runtime, event));
     }
-    if facts.source_information.is_some() {
+    if facts.replace_group {
+        let composer = ir.add_expr(IrExpr::GetValue(slots.composer));
+        let end = runtime::call(ir, &runtime.end_replace_group, Some(composer), Vec::new());
+        mark_line(ir, end, facts.opening_line);
+        ir.set_source_line(end, facts.opening_line);
+        statements.push(end);
+    } else if facts.source_information.is_some() {
         let composer = ir.add_expr(IrExpr::GetValue(slots.composer));
         ir.mark_positionless(composer);
         let end = runtime::call(
@@ -2230,7 +2258,10 @@ fn recompose_lambda(
         inline_body: None,
     });
     ir.note_synthesized_lambda(lambda);
-    let (sequence, source_order) = facts.lifting.clone();
+    let (sequence, source_order) = facts
+        .lifting
+        .clone()
+        .expect("a restartable function is numbered in a lifting sequence");
     ir.place_generated_lambda(
         sequence,
         source_order,
