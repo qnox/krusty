@@ -193,6 +193,15 @@ impl BodyLowering<'_, '_, '_> {
 }
 
 impl BodyLowering<'_, '_, '_> {
+    /// Whether this target's C convention for a variadic call passes the number of vector
+    /// registers in use in `%al` (System V on x86-64), which [`FileLowering::vector_count_stub`]
+    /// sets. Floating-point variable arguments need it; no other target's convention does.
+    fn sets_vector_register_count(&self) -> bool {
+        self.file.module.isa().triple().architecture == target_lexicon::Architecture::X86_64
+            && self.file.module.isa().default_call_conv()
+                == cranelift_codegen::isa::CallConv::SystemV
+    }
+
     /// A call of a C function declared `...`: the fixed arguments, then the variable ones the call
     /// lists, each passed as its C default promotion (`Byte`, `Short` and `Boolean` as `int`).
     ///
@@ -265,9 +274,10 @@ impl BodyLowering<'_, '_, '_> {
             let ty = self.file.ir.checked_type(*element);
             match ty.map(|ty| self.carrier(ty)) {
                 Some(Carrier::Scalar(clif, _)) if clif.is_int() => {}
+                Some(Carrier::Scalar(..)) if self.sets_vector_register_count() => {}
                 Some(Carrier::Scalar(..)) => {
                     return Err(declined!(
-                        "a floating-point variable argument of the C function `{symbol}`"
+                        "a floating-point variable argument of the C function `{symbol}` on this target"
                     ))
                 }
                 _ => {
@@ -298,6 +308,15 @@ impl BodyLowering<'_, '_, '_> {
                 unreachable!("classified above");
             };
             let actual = self.builder.func.dfg.value_type(value);
+            if actual.is_float() {
+                // A float crosses a variable argument list as a double.
+                if actual == types::F32 {
+                    value = self.builder.ins().fpromote(types::F64, value);
+                }
+                carried.push(Ty::Double);
+                arguments.push(value);
+                continue;
+            }
             if actual.bits() < 32 {
                 value = if signed {
                     self.builder.ins().sextend(types::I32, value)
@@ -315,14 +334,28 @@ impl BodyLowering<'_, '_, '_> {
         // The declaration's fixed part names the one imported symbol; each call site's signature
         // lists the variable arguments it passes.
         let id = self.file.import(symbol, fixed, ret)?;
-        let func_ref = self.func_ref(id);
-        let address = self.builder.ins().func_addr(types::I64, func_ref);
         let signature = self.file.signature_of(&carried, ret)?;
-        let signature = self.builder.import_signature(signature);
-        let call = self
-            .builder
-            .ins()
-            .call_indirect(signature, address, &arguments);
+        let vector_registers = carried
+            .iter()
+            .filter(|ty| matches!(self.carrier(**ty), Carrier::Scalar(clif, _) if clif.is_float()))
+            .count()
+            .min(8);
+        let call = if vector_registers == 0 {
+            let func_ref = self.func_ref(id);
+            let address = self.builder.ins().func_addr(types::I64, func_ref);
+            let signature = self.builder.import_signature(signature);
+            self.builder
+                .ins()
+                .call_indirect(signature, address, &arguments)
+        } else {
+            // The callee reads, from `%al`, how many vector registers hold arguments. The stub
+            // sets it and jumps to the symbol, leaving every argument register as the call set it.
+            let stub =
+                self.file
+                    .vector_count_stub(symbol, id, vector_registers, &carried, signature)?;
+            let func_ref = self.func_ref(stub);
+            self.builder.ins().call(func_ref, &arguments)
+        };
         self.check_pending()?;
         Ok(self.builder.inst_results(call).first().copied())
     }
