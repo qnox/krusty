@@ -673,6 +673,7 @@ impl SemanticTables<'_> {
             };
             match semantic_qname(self.strings, self.qnames, id, context)?.as_str() {
                 "kotlin/ExtensionFunctionType" => shape.receiver = true,
+                "androidx/compose/runtime/Composable" => shape.composable = true,
                 "kotlin/ContextFunctionTypeParams" => {
                     let count = annotation
                         .int_arguments()
@@ -1488,7 +1489,7 @@ fn semantic_function(
 fn semantic_accessor_modifiers(
     flags: Option<u64>,
     property_flags: u64,
-    annotations: Vec<crate::types::TypeName>,
+    annotation_applications: Vec<metadata::AnnotationApplication>,
     context: &str,
 ) -> Result<metadata::KotlinAccessorModifiers, PackageFragmentDecodeError> {
     use crate::metadata::property_flags;
@@ -1499,7 +1500,11 @@ fn semantic_accessor_modifiers(
         is_default: flags & property_flags::ACCESSOR_IS_NOT_DEFAULT == 0,
         is_inline: flags & property_flags::ACCESSOR_IS_INLINE != 0,
         is_external: flags & property_flags::ACCESSOR_IS_EXTERNAL != 0,
-        annotations,
+        annotations: annotation_applications
+            .iter()
+            .map(|annotation| annotation.identity)
+            .collect(),
+        annotation_applications,
     };
     if modifiers.is_default && (modifiers.is_inline || modifiers.is_external) {
         return Err(semantic_error(format!(
@@ -1776,12 +1781,6 @@ fn semantic_property(
             tables.qnames,
             "property accessor",
         )
-        .map(|annotations| {
-            annotations
-                .into_iter()
-                .map(|annotation| annotation.identity)
-                .collect()
-        })
     };
     let getter_modifiers = semantic_accessor_modifiers(
         getter_flags,

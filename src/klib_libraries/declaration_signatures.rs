@@ -1,5 +1,6 @@
 //! Exact public `IdSignature`s of the declarations a KLIB provider publishes.
 
+use super::compiled_entries::{CompiledEntries, CompiledEntry};
 use crate::fx_hash::HashMap;
 use crate::libraries::{
     associated_function_parameter_identities, associated_property_parameter_identities,
@@ -48,6 +49,7 @@ pub(super) fn type_parameter_identity(
 
 /// A function joined with the identity its library serialized it under and its validated
 /// parameter identities.
+#[derive(Clone)]
 pub(super) struct SignedFunction {
     pub(super) declaration: KotlinFunction,
     pub(super) signature: KlibPublicIdSignature,
@@ -75,10 +77,17 @@ pub(super) struct SignedFunction {
     /// The constant default of each value parameter, read from the library's IR; empty when the
     /// IR was not read or no default is a constant.
     pub(super) defaults: Vec<Option<crate::libraries::DefaultValue>>,
+    /// The parameters the function's compiled entry takes after its source parameters, which a
+    /// compiler plugin appended before the library serialized it. `signature` is the identity of
+    /// that compiled entry; empty for a function the plugin left as the source wrote it.
+    pub(super) synthetic_parameters: Box<[crate::types::Ty]>,
+    /// The applier scheme the plugin recorded on the compiled function.
+    pub(super) target_scheme: Option<Box<str>>,
 }
 
 /// A property joined with the identities its library serialized it and its accessors under, and
 /// its validated parameter identities.
+#[derive(Clone)]
 pub(super) struct SignedProperty {
     /// Archive authority retained before an accessor's exact external identity is published.
     pub(super) compiler_builtin_owner: bool,
@@ -93,6 +102,10 @@ pub(super) struct SignedProperty {
     pub(super) internal_friend: bool,
     /// Exact declaring KLIB module identity, when this declaration came from an archive.
     pub(super) module: Option<String>,
+    /// The struct member the getter reads in place, authenticated from an interop archive.
+    pub(super) getter_member: Option<crate::libraries::CStructMember>,
+    /// The struct member the setter writes in place.
+    pub(super) setter_member: Option<crate::libraries::CStructMember>,
 }
 
 /// A declaration the provider cannot publish, because its identity or its parameter identities
@@ -133,6 +146,36 @@ impl std::fmt::Display for KlibLibraryError {
 
 impl std::error::Error for KlibLibraryError {}
 
+/// The compiled entry of each of `declarations`, which sit together in `container`: `None` for
+/// one its library declares under the identity its metadata mangles to.
+pub(super) fn pair_functions(
+    container: MetadataContainer<'_>,
+    declarations: &[KotlinFunction],
+    compiled: &CompiledEntries,
+) -> Result<Vec<Option<CompiledEntry>>, KlibLibraryError> {
+    compiled.pair(container, declarations).map_err(|error| {
+        unsignable(
+            container.package,
+            &declarations[error.index].name,
+            error.detail,
+        )
+    })
+}
+
+/// [`pair_functions`] for top-level functions of the package with exactly these segments.
+pub(super) fn pair_package_functions(
+    package: &[String],
+    native_interop_library: bool,
+    declarations: &[KotlinFunction],
+    compiled: &CompiledEntries,
+) -> Result<Vec<Option<CompiledEntry>>, KlibLibraryError> {
+    pair_functions(
+        top_level(package, native_interop_library),
+        declarations,
+        compiled,
+    )
+}
+
 /// Sign one top-level function of the package with exactly these segments and validate its
 /// parameter identities.
 pub(super) fn sign_package_function(
@@ -141,6 +184,7 @@ pub(super) fn sign_package_function(
     internal_friend: bool,
     module: Option<&str>,
     native_interop_library: bool,
+    compiled: Option<CompiledEntry>,
 ) -> Result<SignedFunction, KlibLibraryError> {
     let path = declaration.name.clone();
     let mut signed = sign_function(
@@ -149,6 +193,7 @@ pub(super) fn sign_package_function(
         declaration,
         None,
         internal_friend,
+        compiled,
     )?;
     signed.module = module.map(str::to_owned);
     Ok(signed)
@@ -194,10 +239,21 @@ pub(super) fn sign_function(
     declaration: KotlinFunction,
     enclosing: Option<&TypeParameterIdentities>,
     internal_friend: bool,
+    compiled: Option<CompiledEntry>,
 ) -> Result<SignedFunction, KlibLibraryError> {
     let package = container.package;
     let signature = package_function_signature(container, &declaration)
         .map_err(|error| unsignable(package, path, error))?;
+    // The identity a call links to is the compiled entry's, which a plugin's appended parameters
+    // change; the metadata's own signature stays what the source wrote.
+    let (signature, synthetic_parameters, target_scheme) = match compiled {
+        Some(CompiledEntry {
+            signature,
+            synthetic_parameters,
+            target_scheme,
+        }) => (signature, synthetic_parameters, target_scheme),
+        None => (signature, Box::default(), None),
+    };
     let parameters = if declaration.is_static {
         associated_function_parameter_identities(&declaration)
     } else {
@@ -217,6 +273,8 @@ pub(super) fn sign_function(
         module: None,
         file_local: None,
         defaults: Vec::new(),
+        synthetic_parameters,
+        target_scheme,
     })
 }
 
@@ -258,8 +316,23 @@ pub(super) fn sign_property(
             declaration.name
         )));
     }
+    let getter_member = super::struct_members::authenticate(
+        container.native_interop_library,
+        &declaration.getter_modifiers,
+    );
+    let setter_member = declaration
+        .is_var
+        .then(|| {
+            super::struct_members::authenticate(
+                container.native_interop_library,
+                &declaration.setter_modifiers,
+            )
+        })
+        .flatten();
     Ok(SignedProperty {
         compiler_builtin_owner: false,
+        getter_member,
+        setter_member,
         declaration,
         signature,
         getter,

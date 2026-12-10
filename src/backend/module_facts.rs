@@ -989,6 +989,9 @@ fn source_companion(
 pub struct CheckedBackendClassifiers<'a> {
     module: &'a BackendModuleFacts,
     dependencies: &'a dyn SymbolSource,
+    /// Dependency facts already validated and built by this view, so each classifier crosses the
+    /// boundary once however often the backend asks for it.
+    dependency_facts: std::sync::Mutex<HashMap<TypeName, Arc<BackendClassifierFact>>>,
 }
 
 impl<'a> CheckedBackendClassifiers<'a> {
@@ -996,6 +999,7 @@ impl<'a> CheckedBackendClassifiers<'a> {
         Self {
             module,
             dependencies,
+            dependency_facts: Default::default(),
         }
     }
 
@@ -1041,15 +1045,19 @@ impl BackendClassifierSource for CheckedBackendClassifiers<'_> {
         if self.module.is_body_local(classifier) {
             return None;
         }
+        let mut cache = self.dependency_facts.lock().unwrap();
+        if let Some(fact) = cache.get(&classifier) {
+            return Some(fact.clone());
+        }
         let shape = self.dependencies.classifier(classifier)?;
         validate_classifier(classifier, &shape).unwrap_or_else(|error| {
             panic!(
                 "dependency classifier crossed the backend boundary with invalid types: {error:?}"
             )
         });
-        Some(Arc::new(BackendClassifierFact::from_library(
-            classifier, &shape,
-        )))
+        let fact = Arc::new(BackendClassifierFact::from_library(classifier, &shape));
+        cache.insert(classifier, fact.clone());
+        Some(fact)
     }
 }
 
@@ -1526,7 +1534,7 @@ mod tests {
 
         struct Library(TypeName);
         impl SymbolSource for Library {
-            fn symbols(&self, _: SymbolNamespace, name: &str) -> std::rc::Rc<ResolvedSymbols> {
+            fn symbols(&self, _: SymbolNamespace, name: &str) -> std::sync::Arc<ResolvedSymbols> {
                 let mut record = ResolvedSymbols::default();
                 if name == self.0.nested_segment_ref() {
                     let mut class = LibraryType::declaration_header();
@@ -1539,7 +1547,7 @@ mod tests {
                     record.classifier_name = Some(self.0);
                     record.classifier = Some(Arc::new(class));
                 }
-                std::rc::Rc::new(record)
+                std::sync::Arc::new(record)
             }
         }
 
@@ -1864,5 +1872,29 @@ mod tests {
                 crate::types::type_name("demo/Outer.Named")
             ))
         );
+    }
+
+    #[test]
+    fn dependency_classifier_fact_is_built_once_per_view() {
+        let mut diagnostics = crate::diag::DiagSink::new();
+        let analysis = crate::frontend::analyze_source_set_in(
+            &[crate::frontend::SourceInput::kotlin(
+                "package dep\nclass A\n",
+            )],
+            crate::frontend::PlatformProvider::jvm(Box::new(crate::libraries::EmptySymbolSource)),
+            &crate::features::Session::default(),
+            &mut diagnostics,
+        );
+        assert!(!diagnostics.has_errors(), "{:?}", diagnostics.diags);
+        let index = analysis.streamed.as_ref().unwrap().module.index();
+        let dependency = crate::fir::StreamedModuleSymbols::for_file(index, 0);
+        let module = BackendModuleFacts::from_classifiers([], []).unwrap();
+        let checked = CheckedBackendClassifiers::new(&module, &dependency);
+        let first = BackendClassifierSource::classifier(&checked, crate::types::type_name("dep/A"))
+            .unwrap();
+        let second =
+            BackendClassifierSource::classifier(&checked, crate::types::type_name("dep/A"))
+                .unwrap();
+        assert!(Arc::ptr_eq(&first, &second));
     }
 }

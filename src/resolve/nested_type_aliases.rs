@@ -64,12 +64,12 @@ impl SymbolSource for BodyLocalTypeAliases {
             .map(|alias| alias.declaration_name.as_deref().cloned())
     }
 
-    fn symbols(&self, namespace: SymbolNamespace, name: &str) -> std::rc::Rc<ResolvedSymbols> {
+    fn symbols(&self, namespace: SymbolNamespace, name: &str) -> std::sync::Arc<ResolvedSymbols> {
         let alias = match namespace {
             SymbolNamespace::Classifier(owner) => self.0.get(&(owner, name.into())),
             SymbolNamespace::Package(_) => None,
         };
-        std::rc::Rc::new(
+        std::sync::Arc::new(
             alias.map_or_else(ResolvedSymbols::default, |alias| ResolvedSymbols {
                 classifier_name: Some(alias.target),
                 classifier_declaration: Some(ClassifierDeclaration::TypeAlias(alias.clone())),
@@ -153,7 +153,7 @@ impl Checker<'_> {
         &self,
         namespace: SymbolNamespace,
         name: &str,
-    ) -> std::rc::Rc<ResolvedSymbols> {
+    ) -> std::sync::Arc<ResolvedSymbols> {
         let providers = self.fed_source();
         CompositeSource::new(vec![&self.body_local_type_aliases, &providers])
             .symbols(namespace, name)

@@ -1,5 +1,6 @@
 //! Exact public `IdSignature`s of the classes a KLIB provider publishes, and of their members.
 
+use super::compiled_entries::CompiledEntries;
 use crate::fx_hash::{HashMap, HashSet};
 
 use super::declaration_signatures::{
@@ -20,6 +21,7 @@ use crate::types::{type_name, TypeName, Visibility};
 
 /// A constructor joined with the identity its library serialized it under and its validated
 /// parameter identities.
+#[derive(Clone)]
 pub(super) struct SignedConstructor {
     pub(super) declaration: KotlinConstructor,
     pub(super) signature: KlibPublicIdSignature,
@@ -29,6 +31,7 @@ pub(super) struct SignedConstructor {
 }
 
 /// A class joined with its identity, its validated shape, and its signed members.
+#[derive(Clone)]
 pub(super) struct SignedClassifier {
     /// Authenticated serialization container facts, retained for inherited reference signing.
     pub(super) signature: KlibPublicIdSignature,
@@ -74,6 +77,17 @@ impl SignedClassifier {
     }
 }
 
+/// The library a package fragment's classes are signed for.
+#[derive(Clone, Copy)]
+pub(super) struct ClassOrigin<'a> {
+    /// The declaring KLIB module, when the fragment came from an archive.
+    pub(super) module: Option<&'a str>,
+    /// The KLIB is a C-interop library.
+    pub(super) native_interop_library: bool,
+    /// The library's serialized functions, which pair a member with its compiled entry.
+    pub(super) compiled: &'a CompiledEntries,
+}
+
 /// Sign every class of one package fragment whose package has exactly these segments.
 ///
 /// A private class is visible only inside its own file, and so is everything nested in it. A
@@ -87,9 +101,13 @@ pub(super) fn sign_package_classes(
     declared: &mut HashSet<(Option<String>, KlibPublicIdSignature)>,
     internal_friend: bool,
     compiler_builtin_owner: bool,
-    module: Option<&str>,
-    native_interop_library: bool,
+    origin: ClassOrigin<'_>,
 ) -> Result<Vec<(TypeName, SignedClassifier)>, KlibLibraryError> {
+    let ClassOrigin {
+        module,
+        native_interop_library,
+        compiled,
+    } = origin;
     let prefix = if package.is_empty() {
         String::new()
     } else {
@@ -253,10 +271,13 @@ pub(super) fn sign_package_classes(
         }
         let mut functions = Vec::new();
         let mut associated_functions = Vec::new();
-        for declaration in std::mem::take(&mut class.functions) {
-            if declaration.visibility == Visibility::Private {
-                continue;
-            }
+        let public_functions: Vec<_> = std::mem::take(&mut class.functions)
+            .into_iter()
+            .filter(|declaration| declaration.visibility != Visibility::Private)
+            .collect();
+        let entries =
+            super::declaration_signatures::pair_functions(inside, &public_functions, compiled)?;
+        for (declaration, entry) in public_functions.into_iter().zip(entries) {
             let path = format!("{local}.{}", declaration.name);
             let mut signed = sign_function(
                 inside,
@@ -264,6 +285,7 @@ pub(super) fn sign_package_classes(
                 declaration,
                 Some(type_parameters.identities()),
                 internal_friend,
+                entry,
             )?;
             signed.compiler_builtin_owner = compiler_builtin_owner;
             signed.module = module.map(str::to_owned);

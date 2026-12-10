@@ -47,7 +47,8 @@ impl Classpath {
         descriptor: &str,
         names: &[String],
     ) {
-        let mut declarations = self.declared_java_member_names.borrow_mut();
+        let records = self.records();
+        let mut declarations = records.declared_java_member_names.borrow_mut();
         let members = declarations.entry(owner).or_default();
         if let Some(previous) = members
             .iter()
@@ -75,7 +76,8 @@ impl Classpath {
         method: &str,
         descriptor: &str,
     ) -> Option<Vec<String>> {
-        self.declared_java_member_names
+        self.records()
+            .declared_java_member_names
             .borrow()
             .get(&owner)?
             .iter()
@@ -102,14 +104,28 @@ impl Classpath {
             kind,
             declaration_owner,
         };
-        if let Some(identity) = self.external_callable_ids.borrow().get(&key).copied() {
+        if let Some(identity) = self
+            .records()
+            .external_callable_ids
+            .borrow()
+            .get(&key)
+            .copied()
+        {
             // The same physical declaration can reach this boundary first through a partial
             // spelling-indexed view and later through its complete classifier declaration. Keep
             // the stable identity, but merge the later declaration facets before returning it.
             self.enrich_external_callable(identity, callable);
             return identity;
         }
-        let mut callables = self.external_callables.borrow_mut();
+        let records = self.records();
+        // The realization table is the allocation lock: another thread may have interned this
+        // declaration since the lookup above, and one declaration has one identity.
+        let mut callables = records.external_callables.borrow_mut();
+        if let Some(identity) = records.external_callable_ids.borrow().get(&key).copied() {
+            drop(callables);
+            self.enrich_external_callable(identity, callable);
+            return identity;
+        }
         let identity = crate::fir::ExternalCallableId::from_raw(
             u32::try_from(callables.len())
                 .expect("too many external callable declarations for packed FIR identity"),
@@ -124,6 +140,7 @@ impl Classpath {
             declaration_signature: None,
             dependency_callable: None,
             direct_c_function: None,
+            struct_member: None,
             klib_body_companion_receiver: None,
             klib_body_type_parameters: Box::new([]),
             klib_body_declaration_modifiers: None,
@@ -134,9 +151,11 @@ impl Classpath {
             declares_parameter_defaults: false,
             default_parameters: Default::default(),
             composable_parameters: Default::default(),
+            synthetic_parameters: Default::default(),
             target_scheme: None,
         });
-        self.external_callable_ids
+        self.records()
+            .external_callable_ids
             .borrow_mut()
             .insert(key, identity);
         identity
@@ -146,10 +165,17 @@ impl Classpath {
         &self,
         identity: crate::fir::ExternalCallableId,
     ) -> Option<ExternalCallableRealization> {
-        self.external_callables
+        let mut realization = self
+            .records()
+            .external_callables
             .borrow()
             .get(identity.raw() as usize)
-            .cloned()
+            .cloned()?;
+        realization.synthetic_parameters = compiled_synthetic_parameters(
+            &realization.callable.descriptor,
+            realization.callable.params.len(),
+        );
+        Some(realization)
     }
 
     /// Intern the semantic property declaration represented by a provider's accessor pair. The
@@ -162,11 +188,21 @@ impl Classpath {
         compile_time_constant: Option<crate::libraries::LibraryConst>,
     ) -> crate::fir::ExternalPropertyId {
         let key = ExternalPropertyKey { getter, setter };
-        if let Some(identity) = self.external_property_ids.borrow().get(&key).copied() {
+        if let Some(identity) = self
+            .records()
+            .external_property_ids
+            .borrow()
+            .get(&key)
+            .copied()
+        {
             return identity;
         }
         let declares_value_class_storage = self.getter_declares_value_class_storage(getter);
-        let mut properties = self.external_properties.borrow_mut();
+        let records = self.records();
+        let mut properties = records.external_properties.borrow_mut();
+        if let Some(identity) = records.external_property_ids.borrow().get(&key).copied() {
+            return identity;
+        }
         let identity = crate::fir::ExternalPropertyId::from_raw(
             u32::try_from(properties.len())
                 .expect("too many external property declarations for packed FIR identity"),
@@ -178,7 +214,8 @@ impl Classpath {
             declares_value_class_storage,
             compile_time_constant,
         });
-        self.external_property_ids
+        self.records()
+            .external_property_ids
             .borrow_mut()
             .insert(key, identity);
         identity
@@ -190,20 +227,24 @@ impl Classpath {
     /// physical key. Retired realizations stay addressable by the ids already handed out.
     pub(super) fn forget_external_identities(&self, owners: &crate::fx_hash::HashSet<TypeName>) {
         {
-            let callables = self.external_callables.borrow();
+            let records = self.records();
+            let callables = records.external_callables.borrow();
             let retired = |identity: crate::fir::ExternalCallableId| {
                 callables
                     .get(identity.raw() as usize)
                     .is_some_and(|realization| owners.contains(&realization.callable.owner))
             };
-            self.external_property_ids
+            self.records()
+                .external_property_ids
                 .borrow_mut()
                 .retain(|key, _| !retired(key.getter) && !key.setter.is_some_and(retired));
         }
-        self.external_callable_ids
+        self.records()
+            .external_callable_ids
             .borrow_mut()
             .retain(|key, _| !owners.contains(&key.owner));
-        self.declared_java_member_names
+        self.records()
+            .declared_java_member_names
             .borrow_mut()
             .retain(|owner, _| !owners.contains(owner));
     }
@@ -212,7 +253,8 @@ impl Classpath {
         &self,
         identity: crate::fir::ExternalPropertyId,
     ) -> Option<ExternalPropertyRealization> {
-        self.external_properties
+        self.records()
+            .external_properties
             .borrow()
             .get(identity.raw() as usize)
             .cloned()
@@ -227,7 +269,8 @@ impl Classpath {
         identity: crate::fir::ExternalCallableId,
         callable: &LibraryCallable,
     ) {
-        let mut callables = self.external_callables.borrow_mut();
+        let records = self.records();
+        let mut callables = records.external_callables.borrow_mut();
         let Some(stored) = callables.get_mut(identity.raw() as usize) else {
             return;
         };
@@ -308,7 +351,8 @@ impl Classpath {
         identity: crate::fir::ExternalCallableId,
         defaults: crate::libraries::ParamFlags,
     ) {
-        let mut callables = self.external_callables.borrow_mut();
+        let records = self.records();
+        let mut callables = records.external_callables.borrow_mut();
         let callable = callables
             .get_mut(identity.raw() as usize)
             .expect("parameter defaults name an interned external callable");
@@ -323,7 +367,8 @@ impl Classpath {
         identity: crate::fir::ExternalCallableId,
         composable: crate::libraries::ParamFlags,
     ) {
-        self.external_callables
+        self.records()
+            .external_callables
             .borrow_mut()
             .get_mut(identity.raw() as usize)
             .expect("composable parameters name an interned external callable")
@@ -337,7 +382,8 @@ impl Classpath {
         identity: crate::fir::ExternalCallableId,
         scheme: Box<str>,
     ) {
-        self.external_callables
+        self.records()
+            .external_callables
             .borrow_mut()
             .get_mut(identity.raw() as usize)
             .expect("a target scheme names an interned external callable")
@@ -349,7 +395,8 @@ impl Classpath {
         identity: crate::fir::ExternalCallableId,
         identities: Box<[crate::fir::ResolvedParameterIdentity]>,
     ) {
-        let mut callables = self.external_callables.borrow_mut();
+        let records = self.records();
+        let mut callables = records.external_callables.borrow_mut();
         let stored = callables
             .get_mut(identity.raw() as usize)
             .expect("parameter identities name an interned external callable");
@@ -525,5 +572,45 @@ mod tests {
             cp.external_callable(identity).unwrap().declaration_owner,
             Some(owner)
         );
+    }
+}
+
+/// The parameters a compiled entry with `descriptor` takes after the `source` parameters the
+/// declaration states. The entry is the one the provider aligned with that declaration, so its first
+/// `source` parameters are the declaration's own, and what follows is the tail a compiler plugin
+/// appended. Empty when the entry has none, or does not begin with the source parameters.
+fn compiled_synthetic_parameters(descriptor: &str, source: usize) -> Box<[crate::types::Ty]> {
+    crate::jvm::jvm_libraries::parse_method_desc(descriptor)
+        .map(|(entry, _)| entry.into_iter().skip(source).collect())
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod compiled_synthetic_parameter_tests {
+    use super::compiled_synthetic_parameters;
+    use crate::types::Ty;
+
+    #[test]
+    fn the_parameters_after_the_source_ones_are_synthetic() {
+        let tail = compiled_synthetic_parameters("(Ljava/lang/String;JII)V", 1);
+        assert_eq!(&*tail, &[Ty::Long, Ty::Int, Ty::Int]);
+    }
+
+    #[test]
+    fn a_member_without_source_parameters_takes_its_whole_entry_as_synthetic() {
+        let tail = compiled_synthetic_parameters("(Landroidx/compose/runtime/Composer;I)V", 0);
+        assert_eq!(tail.len(), 2);
+        assert_eq!(tail[1], Ty::Int);
+    }
+
+    #[test]
+    fn an_entry_with_fewer_parameters_than_the_source_ones_has_none() {
+        assert!(compiled_synthetic_parameters("(J)V", 2).is_empty());
+        assert!(compiled_synthetic_parameters("not a descriptor", 1).is_empty());
+    }
+
+    #[test]
+    fn an_entry_of_only_the_source_parameters_has_none() {
+        assert!(compiled_synthetic_parameters("(Ljava/lang/String;)V", 1).is_empty());
     }
 }

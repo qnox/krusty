@@ -462,9 +462,10 @@ impl BodyLowering<'_> {
                             return Ok(None);
                         };
                         let ty = signature_parameters[parameter as usize];
-                        crate::ir::IrCallableReference::apply_adapter_target_type(
+                        crate::ir::IrCallableReference::apply_vararg_adapter_target_type(
                             &mut adapter_input_types[*source as usize],
                             ty,
+                            vararg_parameter == Some(parameter),
                         );
                         let value = self.adapted_reference_argument_read(
                             own_start + *source,
@@ -510,9 +511,10 @@ impl BodyLowering<'_> {
                             let Some(&source_type) = reference.params.get(source as usize) else {
                                 return Ok(None);
                             };
-                            crate::ir::IrCallableReference::apply_adapter_target_type(
+                            crate::ir::IrCallableReference::apply_vararg_adapter_target_type(
                                 &mut adapter_input_types[source as usize],
                                 element_type,
+                                *whole_array,
                             );
                             elements.push((
                                 self.adapted_reference_argument_read(
@@ -541,9 +543,10 @@ impl BodyLowering<'_> {
                 .enumerate()
                 .map(|(parameter, (&source_type, source))| {
                     let ty = signature_parameters[parameter];
-                    crate::ir::IrCallableReference::apply_adapter_target_type(
+                    crate::ir::IrCallableReference::apply_vararg_adapter_target_type(
                         &mut adapter_input_types[source as usize],
                         ty,
+                        vararg_parameter == Some(parameter as u32),
                     );
                     let value =
                         self.adapted_reference_argument_read(own_start + source, source_type, ty);
@@ -787,6 +790,7 @@ impl BodyLowering<'_> {
                 overridden_results,
                 semantic_role,
                 intrinsic_const: _,
+                numeric_unary: _,
                 overridden_declarations,
                 suspend,
                 inline,

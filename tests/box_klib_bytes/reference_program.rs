@@ -439,6 +439,26 @@ pub(crate) fn assert_reference_program_answers(target: TestTarget) {
     );
 }
 
+/// The platform kotlinc compiles and runs a real Compose composition against the runtime KLIBs
+/// the compose corpus provisions: `Recomposer` and `Composition` drive a composable with an
+/// `if`/`else`, and a state write recomposes it. Compose publishes no `wasm-wasi` runtime.
+pub(crate) fn assert_reference_composes(target: TestTarget) {
+    assert_ne!(
+        target,
+        TestTarget::WasmWasi,
+        "the Compose runtime has no wasm-wasi KLIB"
+    );
+    assert_eq!(
+        answer(
+            target,
+            Path::new("compositionRecomposes.kt"),
+            include_str!("../fixtures/compose_runtime_klib/compositionRecomposes.kt"),
+        ),
+        Ok(ReferenceAnswer::Returned("OK".to_owned())),
+        "{target:?}"
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

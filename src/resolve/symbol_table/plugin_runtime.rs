@@ -269,7 +269,6 @@ mod tests {
     use crate::libraries::{FunctionInfo, FunctionSet, LibraryCallable, ResolvedSymbols};
     use crate::types::{type_name, TypeName};
     use std::cell::Cell;
-    use std::rc::Rc;
 
     /// Declarations that count every query the provider answers.
     struct Declarations {
@@ -278,9 +277,13 @@ mod tests {
     }
 
     impl SymbolSource for Declarations {
-        fn symbols(&self, _namespace: SymbolNamespace, _name: &str) -> Rc<ResolvedSymbols> {
+        fn symbols(
+            &self,
+            _namespace: SymbolNamespace,
+            _name: &str,
+        ) -> std::sync::Arc<ResolvedSymbols> {
             self.queries.set(self.queries.get() + 1);
-            Rc::new(self.symbols.clone())
+            std::sync::Arc::new(self.symbols.clone())
         }
     }
 

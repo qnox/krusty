@@ -37,7 +37,7 @@ pub(crate) use wasm_imports::wasm_import;
 use wasm_operations::authenticate_ir;
 pub(super) use wasm_operations::is_wasm_operation;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(super) enum TargetIntrinsicPlatform {
     Native,
     Wasm,
@@ -733,6 +733,7 @@ fn native_continuation(
                             receiver: false,
                             context_count: 0,
                             suspend: false,
+                            composable: false,
                         },
                     } if internal == "kotlin/coroutines/Continuation"
                         && matches!(args.as_slice(), [argument] if names_formal(argument))
@@ -781,6 +782,7 @@ fn is_nullable_any(ty: &KotlinType) -> bool {
                 receiver: false,
                 context_count: 0,
                 suspend: false,
+                composable: false,
             },
         } if internal == "kotlin/Any" && args.is_empty()
     )
@@ -859,6 +861,7 @@ fn wasm_intercepted_continuation(
                     receiver: false,
                     context_count: 0,
                     suspend: false,
+                    composable: false,
                 },
             } if internal == "kotlin/coroutines/Continuation"
                 && matches!(
@@ -1554,6 +1557,7 @@ fn exact_type(ty: &KotlinType, classifier: &str) -> bool {
                 receiver: false,
                 context_count: 0,
                 suspend: false,
+                composable: false,
             },
         } if internal == classifier && args.is_empty()
     )
@@ -2683,6 +2687,7 @@ mod tests {
                 receiver: false,
                 context_count: 0,
                 suspend: false,
+                composable: false,
             },
         };
         let formal = KotlinType::Param {
@@ -2743,6 +2748,7 @@ mod tests {
                 receiver: false,
                 context_count: 0,
                 suspend: false,
+                composable: false,
             },
         };
         assert!(authenticate(wasm, internal, &nullable).is_none());
