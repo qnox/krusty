@@ -119,7 +119,7 @@ pub enum CompanionMemberDeclaration<'a> {
 /// and a checked unit only looks it up. The member's owner and name are determined by its identity.
 #[derive(Default)]
 pub struct BuiltinImplementationMemo {
-    facts: std::cell::RefCell<
+    facts: crate::worker_cells::SharedCell<
         crate::fx_hash::HashMap<
             crate::fir::ExternalCallableId,
             Box<[crate::fir::BuiltinImplementation]>,
@@ -166,13 +166,16 @@ struct FamilyKey {
 ///
 /// A family is a function of the source's declarations alone, so a caller that owns a source which
 /// cannot change for the memo's lifetime can read it once and share the answer. Callers hold the
-/// family behind an [`std::rc::Rc`] and clone only the declarations they keep. The memo never outlives the
+/// family behind an [`std::sync::Arc`] and clone only the declarations they keep. The memo never outlives the
 /// frozen source that owns it, and no borrow is held while a family is computed, because computing
 /// one reads the families of the classifiers it overrides.
 #[derive(Default)]
 pub struct HierarchyMemberMemo {
-    families: std::cell::RefCell<
-        crate::fx_hash::HashMap<FamilyKey, crate::fx_hash::HashMap<String, std::rc::Rc<Callables>>>,
+    families: crate::worker_cells::SharedCell<
+        crate::fx_hash::HashMap<
+            FamilyKey,
+            crate::fx_hash::HashMap<String, std::sync::Arc<Callables>>,
+        >,
     >,
 }
 
@@ -184,7 +187,7 @@ impl HierarchyMemberMemo {
         precise_flexible_lower: bool,
         name: &str,
         compute: impl FnOnce() -> Callables,
-    ) -> std::rc::Rc<Callables> {
+    ) -> std::sync::Arc<Callables> {
         let key = FamilyKey {
             receiver,
             view,
@@ -198,13 +201,55 @@ impl HierarchyMemberMemo {
         {
             return family.clone();
         }
-        let family = std::rc::Rc::new(compute());
+        let family = std::sync::Arc::new(compute());
         self.families
             .borrow_mut()
             .entry(key)
             .or_default()
             .insert(name.to_owned(), family.clone());
         family
+    }
+}
+
+/// Subtype answers between ground types over one stable source unit.
+///
+/// Whether one type is a subtype of another is a function of the source's declarations when
+/// neither type mentions a type parameter, an inference variable or a capture: those read bounds
+/// the asking resolver holds, so their answers are never kept. Override matching compares every
+/// pair of a member family's inputs this way, and the same pairs return for each normalization.
+#[derive(Default)]
+pub struct GroundSubtypeMemo {
+    answers: std::cell::RefCell<crate::fx_hash::HashMap<(Ty, Ty, bool), bool>>,
+}
+
+impl GroundSubtypeMemo {
+    /// Whether `sub` is a subtype of `sup` under the source's flexible-lower setting, from
+    /// `compute` on the first request. No borrow is held while it runs.
+    pub(crate) fn get_or_compute(
+        &self,
+        sub: Ty,
+        sup: Ty,
+        precise_flexible_lower: bool,
+        compute: impl FnOnce() -> bool,
+    ) -> bool {
+        let key = (sub, sup, precise_flexible_lower);
+        if let Some(answer) = self.answers.borrow().get(&key) {
+            return *answer;
+        }
+        let answer = compute();
+        self.answers.borrow_mut().insert(key, answer);
+        answer
+    }
+
+    /// Whether both sides are ground, so the answer depends on the source alone.
+    pub(crate) fn admits(sub: Ty, sup: Ty) -> bool {
+        let ground = |ty: Ty| !ty.mentions_ty_param() && !ty.mentions_capture();
+        ground(sub) && ground(sup)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn recorded(&self, sub: Ty, sup: Ty) -> Option<bool> {
+        self.answers.borrow().get(&(sub, sup, false)).copied()
     }
 }
 
@@ -445,6 +490,12 @@ pub trait SymbolSource {
     /// change while the memo lives (a stable source unit). A source that can change has none, and
     /// every family is computed afresh.
     fn hierarchy_member_memo(&self) -> Option<&HierarchyMemberMemo> {
+        None
+    }
+
+    /// The memo of this source's ground subtype answers, for a source whose declarations cannot
+    /// change while the memo lives (a stable source unit). A source that can change has none.
+    fn ground_subtype_memo(&self) -> Option<&GroundSubtypeMemo> {
         None
     }
 
@@ -765,6 +816,15 @@ pub(crate) struct SymbolQueryCache {
     /// Normalized member families of the same immutable federation, read once per receiver, view
     /// and name; see [`HierarchyMemberMemo`].
     hierarchy_members: HierarchyMemberMemo,
+    /// Subtype answers between ground types of the same immutable federation.
+    ground_subtypes: GroundSubtypeMemo,
+}
+
+impl SymbolQueryCache {
+    #[cfg(test)]
+    pub(crate) fn ground_subtypes(&self) -> &GroundSubtypeMemo {
+        &self.ground_subtypes
+    }
 }
 
 /// Immutable composite view backed by a caller-owned [`SymbolQueryCache`].
@@ -791,16 +851,19 @@ impl<'a> CachedCompositeSource<'a> {
         self.precise_flexible_lower = enabled;
         self
     }
-
-    /// The member families of this view's stable source unit, shared with every view of the cache.
-    pub(crate) fn hierarchy_member_memo(&self) -> &HierarchyMemberMemo {
-        &self.cache.hierarchy_members
-    }
 }
 
 impl SymbolSource for CachedCompositeSource<'_> {
     fn precise_flexible_lower_constraint(&self) -> bool {
         self.precise_flexible_lower
+    }
+
+    fn hierarchy_member_memo(&self) -> Option<&HierarchyMemberMemo> {
+        Some(&self.cache.hierarchy_members)
+    }
+
+    fn ground_subtype_memo(&self) -> Option<&GroundSubtypeMemo> {
+        Some(&self.cache.ground_subtypes)
     }
 
     fn classifier_declaration_name(

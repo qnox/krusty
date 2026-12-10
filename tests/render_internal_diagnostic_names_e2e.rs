@@ -703,6 +703,34 @@ fun use() { two(1); P(y = 2); listOf(1).subList(0) }
                 "Missing.kt:5:41: error: [NO_VALUE_FOR_PARAMETER] No value passed for parameter 'toIndex'.",
             ],
         },
+        // A block body that can reach its end where a value is required: kotlinc reports it at the
+        // body's closing brace, for functions, accessors and local functions alike.
+        Case {
+            file: "NoReturn.kt",
+            source: "\
+fun plain(): Int {
+}
+class C {
+    val p: Int
+        get() {
+        }
+    fun m(b: Boolean): String {
+        if (b) return \"\"
+    }
+}
+fun local() {
+    fun inner(): Int {
+    }
+}
+",
+            arguments: &[],
+            diagnostics: &[
+                "NoReturn.kt:2:1: error: [NO_RETURN_IN_FUNCTION_WITH_BLOCK_BODY] Missing return statement.",
+                "NoReturn.kt:6:9: error: [NO_RETURN_IN_FUNCTION_WITH_BLOCK_BODY] Missing return statement.",
+                "NoReturn.kt:9:5: error: [NO_RETURN_IN_FUNCTION_WITH_BLOCK_BODY] Missing return statement.",
+                "NoReturn.kt:13:5: error: [NO_RETURN_IN_FUNCTION_WITH_BLOCK_BODY] Missing return statement.",
+            ],
+        },
         // A `when` used as a value that its branches do not cover: the diagnostic names the
         // branches the subject still needs, or only `else` where none can be named.
         Case {

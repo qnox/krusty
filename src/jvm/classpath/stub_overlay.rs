@@ -11,7 +11,7 @@ use crate::types::TypeName;
 /// the source-module provider is dropped. This keeps a reused classpath from leaking declarations
 /// between compilation requests.
 pub(in crate::jvm) struct StubOverlayGuard {
-    classpath: std::rc::Rc<Classpath>,
+    classpath: std::sync::Arc<Classpath>,
     previous: Vec<(TypeName, Option<std::sync::Arc<ClassInfo>>)>,
 }
 
@@ -65,7 +65,7 @@ impl Classpath {
     /// Push source-module declaration classes without destroying an existing request-local
     /// overlay. The returned guard restores exactly the shadowed entries on drop.
     pub(in crate::jvm) fn push_stub_overlay(
-        self: &std::rc::Rc<Self>,
+        self: &std::sync::Arc<Self>,
         classes: Vec<(String, Vec<u8>)>,
     ) -> StubOverlayGuard {
         self.detach_records();

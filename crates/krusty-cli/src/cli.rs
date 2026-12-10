@@ -5,7 +5,7 @@
 //! compile successfully into something other than what it asks kotlinc for.
 
 use std::path::PathBuf;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use krusty::features::CompilationTarget;
 use krusty::jvm::classpath::Classpath;
@@ -732,7 +732,7 @@ impl Options {
     /// The JVM backend this command line selects, emitting against `classpath`. The `krusty`
     /// executable and every in-process compile that runs under a parsed command line build their
     /// backend here, so the two cannot select different output shapes from the same arguments.
-    pub fn jvm_backend(&self, classpath: Rc<Classpath>) -> JvmBackend {
+    pub fn jvm_backend(&self, classpath: Arc<Classpath>) -> JvmBackend {
         // The selected source-language level stamps `@kotlin.Metadata` and `.kotlin_module`, as
         // kotlinc does; the internal metadata override is kept separate for controlled emission
         // comparisons.

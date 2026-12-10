@@ -452,7 +452,7 @@ pub(crate) fn compile_in_process_report(
 pub(crate) fn compile_in_process_report_with_classpath(
     src: &str,
     stem: &str,
-    cp: std::rc::Rc<Classpath>,
+    cp: std::sync::Arc<Classpath>,
 ) -> InProcessCompileReport {
     let platform = Box::new(
         krusty::jvm::jvm_libraries::JvmLibraries::new(cp.clone())
@@ -701,7 +701,7 @@ pub fn front_end_diagnostics_with_friend_paths(
     if let Some(path) = jdk_modules {
         paths.push(path.to_path_buf());
     }
-    let cp = std::rc::Rc::new(Classpath::new_with_friend_paths(
+    let cp = std::sync::Arc::new(Classpath::new_with_friend_paths(
         paths,
         friend_paths.to_vec(),
     ));
@@ -740,7 +740,7 @@ where
 
 fn front_end_diagnostics_files_with_classpath<F>(
     sources: &[&str],
-    cp: std::rc::Rc<Classpath>,
+    cp: std::sync::Arc<Classpath>,
     prepare: F,
 ) -> Vec<String>
 where
