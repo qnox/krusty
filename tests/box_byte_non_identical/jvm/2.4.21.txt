@@ -1213,7 +1213,6 @@ localClasses/localDataClass.kt
 localClasses/localExtendsInnerAndReferencesOuterMember.kt
 localClasses/nameWithWhitespace.kt
 localClasses/subclassingExtensionReceiverClass.kt
-lower/forLoopsLowering/nested.kt
 lower/forLoopsLowering/progressions.kt
 lower/forLoopsLowering/withIndex.kt
 multiDecl/forRange/explicitRangeTo/int/MultiDeclForComponentExtensions.kt
