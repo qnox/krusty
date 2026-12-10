@@ -166,7 +166,6 @@ mod class_names_aliases;
 mod explicit_import_selection;
 mod explicit_receiver_postponed;
 mod postponed_lambda_argument;
-mod signature_type_references;
 pub(crate) use explicit_import_selection::explicit_classifier_selection;
 pub use explicit_import_selection::import_map;
 use explicit_import_selection::{classifier_from_imports, imported_classifier_selection};

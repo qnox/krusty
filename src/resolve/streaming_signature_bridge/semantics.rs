@@ -4008,7 +4008,10 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
         expression: crate::fir::SigExprId,
         resolved: Ty,
     ) -> Option<crate::ir::CastParameterNames> {
-        self.written_type_parameter_names(graph, expression, resolved)
+        graph.written_parameter_names(self.headers, expression, resolved, &|scope, spelling| {
+            let binding = self.qualified_type_scoped_classifier_binding(scope, spelling, true);
+            binding.0?.selected.alias.map(Into::into)
+        })
     }
 
     fn substitute(

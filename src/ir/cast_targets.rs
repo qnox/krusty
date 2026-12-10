@@ -189,6 +189,16 @@ pub struct SelectedAliasShape {
     pub spelling: Spelled,
 }
 
+impl From<crate::libraries::AliasExpansion> for SelectedAliasShape {
+    fn from(alias: crate::libraries::AliasExpansion) -> Self {
+        Self {
+            formals: alias.formals,
+            expansion: alias.expansion,
+            spelling: alias.expansion_spelling,
+        }
+    }
+}
+
 /// `ty` without the wrappers that never change which type's arguments a cast names.
 fn stripped_cast_target(ty: Ty) -> Ty {
     let mut stripped = ty;

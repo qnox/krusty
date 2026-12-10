@@ -137,6 +137,30 @@ impl SignatureGraph {
         }
     }
 
+    /// The parameter names the written type expression `expression`, resolved to `resolved`,
+    /// spells for its function types. `alias_at` answers the alias a written reference selects in
+    /// the given scope.
+    pub(crate) fn written_parameter_names(
+        &self,
+        headers: &crate::fir::StreamedHeaderModule,
+        expression: SigExprId,
+        resolved: crate::types::Ty,
+        alias_at: &dyn Fn(SignatureScope, &str) -> Option<crate::ir::SelectedAliasShape>,
+    ) -> Option<crate::ir::CastParameterNames> {
+        let (written, scope) = self.written_type_site(expression)?;
+        let named: crate::fx_hash::HashMap<u32, Box<str>> = headers
+            .function_type_parameter_names(scope.source)
+            .map(|(at, name)| (at, name.into()))
+            .collect();
+        let source = crate::ir::WrittenNameSource {
+            name_at: &|at| named.get(&at).cloned(),
+            alias_at: &|reference| alias_at(scope, &reference.name),
+        };
+        Some(crate::ir::CastParameterNames::of_written(
+            &written, resolved, &source,
+        ))
+    }
+
     pub(super) fn add_type_syntax_with_source_spelling(
         &mut self,
         ty: &crate::ast::TypeRef,
