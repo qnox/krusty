@@ -123,6 +123,23 @@ pub(crate) struct CheckedConstantExpression<'a> {
     pub expr_lowers: &'a HashMap<ExprId, ExprLowering>,
 }
 
+/// The receiver of a `Char.code` read whose selected getter is the character-code intrinsic.
+pub(super) fn selected_character_code_receiver(
+    context: CheckedConstantExpression<'_>,
+    expression: ExprId,
+) -> Option<ExprId> {
+    let Some(ExprLowering::ExtensionPropertyGet { access }) = context.expr_lowers.get(&expression)
+    else {
+        return None;
+    };
+    (access.property.getter.compiler_intrinsic == Some(CompilerIntrinsic::CharCode))
+        .then_some(())?;
+    let Expr::Member { receiver, .. } = context.file.expr(expression) else {
+        return None;
+    };
+    Some(*receiver)
+}
+
 impl super::Checker<'_> {
     pub(super) fn evaluate_property_constant(
         &mut self,
@@ -284,19 +301,8 @@ impl<'a> Evaluator<'a> {
         (!ty.mentions_error() && !ty.mentions_pending()).then(|| ty.canonical_semantic())
     }
 
-    /// The receiver of a `Char.code` read whose selected getter is the character-code intrinsic.
     fn selected_character_code_receiver(&self, expression: ExprId) -> Option<ExprId> {
-        let Some(ExprLowering::ExtensionPropertyGet { access }) =
-            self.context.expr_lowers.get(&expression)
-        else {
-            return None;
-        };
-        (access.property.getter.compiler_intrinsic == Some(CompilerIntrinsic::CharCode))
-            .then_some(())?;
-        let Expr::Member { receiver, .. } = self.context.file.expr(expression) else {
-            return None;
-        };
-        Some(*receiver)
+        selected_character_code_receiver(self.context, expression)
     }
 
     fn selected_role(&self, expression: ExprId) -> Option<SemanticCallRole> {
@@ -353,6 +359,10 @@ impl<'a> Evaluator<'a> {
             return Some(literal);
         }
         if let Some(operand) = self.selected_character_code_receiver(expression) {
+            // `Char.code` is an `Int` that no literal adaptation can narrow or widen.
+            if ty.non_null() != Ty::Int {
+                return None;
+            }
             let operand = self.evaluate(operand, None)?;
             return evaluate_numeric_conversion(operand, ty);
         }

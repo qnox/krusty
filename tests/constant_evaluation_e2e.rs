@@ -148,6 +148,23 @@ annotation class Reported(val text: String = alias.value + "!")
 }
 
 #[test]
+fn a_character_code_constant_is_an_int_that_never_adapts_to_a_narrower_or_wider_type() {
+    let source = r#"const val p1: Int = '\n'.code
+const val p2: Long = '\n'.code.toLong()
+const val e2: Long = '\n'.code
+const val e3: Byte = '\n'.code
+const val e4: Short = '\n'.code
+"#;
+    let result = common::compiler_diagnostics_with_shared_args(
+        &[("CharacterCodeConstantTypes.kt", source)],
+        &[common::stdlib_jar()],
+        &["-Xrender-internal-diagnostic-names".into()],
+    );
+    assert_eq!(common::compiler_errors(&result.reference_stderr).len(), 3);
+    common::expect_identical_rejection(&result, "character code constant initializer types");
+}
+
+#[test]
 fn nonconstant_property_reads_in_constant_initializers() {
     let source = r#"
 val code = 65

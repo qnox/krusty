@@ -130,8 +130,12 @@ pub(super) fn checked_integer_constant(
     }
 
     let ty = *context.expression_types.get(expression.0 as usize)?;
-    if contains_compare_member(context, expression) {
-        // The `Int` result of `compareTo` is an ordinary value, not an integer literal.
+    if contains_compare_member(context, expression)
+        || super::constant_evaluation::selected_character_code_receiver(context, expression)
+            .is_some()
+    {
+        // The `Int` result of `compareTo` or of `Char.code` is an ordinary value, not an integer
+        // literal.
         return None;
     }
     if let Some(constant) = checked_constant_expression(context, expression, ty) {
