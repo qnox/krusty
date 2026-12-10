@@ -6,10 +6,25 @@ use super::{Checker, CheckerScope, Ty};
 use crate::ast::{AnnotationRef, Expr, ExprId, Param};
 use crate::diag::{names, Span};
 use crate::fir::{
-    CallableId, DeclarationId, ResolvedFunctionOverrideTarget, ResolvedModuleIndex,
-    ResolvedParameterIdentity, ResolvedTy,
+    CallableId, DeclarationId, ResolvedDelegatedMember, ResolvedFunctionOverrideTarget,
+    ResolvedModuleIndex, ResolvedParameterIdentity, ResolvedTy,
 };
 use crate::symbol_source::SymbolSource;
+
+fn declared_equality_bound(
+    index: &ResolvedModuleIndex,
+    source: &dyn SymbolSource,
+    target: ResolvedFunctionOverrideTarget,
+) -> Option<Ty> {
+    match target {
+        ResolvedFunctionOverrideTarget::Module(callable) => index
+            .callable_equality_bound(callable)
+            .map(|bound| bound.get()),
+        ResolvedFunctionOverrideTarget::External(callable) => source
+            .external_callable(callable)
+            .and_then(|declaration| declaration.callable.equality_bound),
+    }
+}
 
 fn inherited_bounds(
     index: &ResolvedModuleIndex,
@@ -213,49 +228,214 @@ impl Checker<'_> {
             if edge.implementation != ResolvedFunctionOverrideTarget::Module(callable.id) {
                 return false;
             }
-            let overridden = match edge.overridden {
-                ResolvedFunctionOverrideTarget::Module(callable) => index
-                    .callable_equality_bound(callable)
-                    .map(|bound| bound.get()),
-                ResolvedFunctionOverrideTarget::External(callable) => source
-                    .external_callable(callable)
-                    .and_then(|declaration| declaration.callable.equality_bound),
-            };
-            overridden.is_some_and(|overridden| {
+            declared_equality_bound(index, &source, edge.overridden).is_some_and(|overridden| {
                 !self.receiver_is_assignable(bound, self.equality_bound_type(overridden))
             })
         });
         if let Some(edge) = mismatched {
-            let declaration_text = |owner, parameters: &[ResolvedParameterIdentity], ty, result| {
-                let owner = self.diagnostic_type_name(Ty::obj_name(owner), &[]);
-                let parameter = match parameters.first() {
-                    Some(ResolvedParameterIdentity::Source(name)) => name.as_ref(),
-                    _ => "other",
-                };
-                let parameter_ty = self.diagnostic_type_name(ty, &[ty]);
-                let result = self.diagnostic_type_name(result, &[result]);
-                format!("'fun equals({parameter}: {parameter_ty}): {result}' defined in '{owner}'")
-            };
-            let implementation = declaration_text(
-                edge.implementation_owner,
-                &edge.implementation_parameter_identities,
-                edge.implementation_parameters[0].get(),
-                edge.implementation_result.get(),
-            );
-            let overridden = declaration_text(
-                edge.overridden_owner,
-                &edge.overridden_parameter_identities,
-                edge.declared_parameters[0].get(),
-                edge.declared_result.get(),
-            );
-            self.diags.error_named(
-                function.declaration_span,
-                diagnostic,
-                format!(
-                    "{implementation} clashes with {overridden}: equality bounds are incompatible."
-                ),
-            );
+            let message = self.equality_bound_mismatch_message(edge, edge.implementation_owner);
+            self.diags
+                .error_named(function.declaration_span, diagnostic, message);
         }
+    }
+
+    /// Check the exact implementation selected for an inherited interface slot. An inherited
+    /// implementation without a published bound still accepts `Any?` as its equality contract.
+    pub(super) fn check_inherited_equality_implementation(
+        &mut self,
+        class: &crate::ast::ClassDecl,
+        owner: Option<crate::types::TypeName>,
+    ) {
+        let diagnostic = names::EQUALITY_BOUND_MISMATCH_ON_INHERITANCE;
+        if !self.file.language.strict_equality
+            || self.signature_defaults_only
+            || diagnostic
+                .severity(self.file.language.reference.release())
+                .is_none()
+        {
+            return;
+        }
+        let Some((index, owner)) = self.resolved_index.zip(owner) else {
+            return;
+        };
+        let Some(classifier) = index.classifier_declaration(owner) else {
+            return;
+        };
+        if let Some(message) = self.delegated_equality_mismatch(index, classifier, owner) {
+            self.diags.error_named(
+                class.span,
+                names::EQUALITY_BOUND_MISMATCH_BY_DELEGATION,
+                message,
+            );
+            return;
+        }
+        if self.suppresses_diagnostic(diagnostic.as_str()) {
+            return;
+        }
+        let source = self.fed_source();
+        let mismatched = index.function_overrides(classifier).iter().find(|edge| {
+            // The root Any implementation does not satisfy an abstract interface declaration.
+            if edge.implementation_owner == owner
+                || edge.implementation_owner == crate::types::wk::any()
+            {
+                return false;
+            }
+            declared_equality_bound(index, &source, edge.overridden).is_some_and(|contract| {
+                let implementation = declared_equality_bound(index, &source, edge.implementation)
+                    .unwrap_or_else(|| Ty::nullable(Ty::obj("kotlin/Any")));
+                !self.receiver_is_assignable(
+                    self.equality_bound_type(implementation),
+                    self.equality_bound_type(contract),
+                )
+            })
+        });
+        if let Some(edge) = mismatched {
+            let bounds = declared_equality_bound(index, &source, edge.implementation)
+                .into_iter()
+                .chain(
+                    index
+                        .function_overrides(classifier)
+                        .iter()
+                        .filter_map(|other| {
+                            (other.implementation == edge.implementation)
+                                .then(|| declared_equality_bound(index, &source, other.overridden))
+                                .flatten()
+                        }),
+                )
+                .collect::<Vec<_>>();
+            if self.report_inherited_equality_intersection(class.span, "other", bounds) {
+                return;
+            }
+            let implementation_owner = if class.is_enum() {
+                owner
+            } else {
+                edge.implementation_owner
+            };
+            let message = self.equality_bound_mismatch_message(edge, implementation_owner);
+            self.diags.error_named(class.span, diagnostic, message);
+        }
+    }
+
+    /// A forwarding declaration gets its contract from the delegated interface,
+    /// even when the receiver's implementation narrows that contract further.
+    fn delegated_equality_mismatch(
+        &self,
+        index: &ResolvedModuleIndex,
+        classifier: DeclarationId,
+        owner: crate::types::TypeName,
+    ) -> Option<String> {
+        let diagnostic = names::EQUALITY_BOUND_MISMATCH_BY_DELEGATION;
+        if diagnostic
+            .severity(self.file.language.reference.release())
+            .is_none()
+            || self.suppresses_diagnostic(diagnostic.as_str())
+        {
+            return None;
+        }
+        let source = self.fed_source();
+        let header = index.classifier_header(classifier)?;
+        header.interface_delegations.iter().find_map(|delegation| {
+            let delegated_owners =
+                crate::symbol_resolver::applied_hierarchy(&source, delegation.interface.get())
+                    .into_iter()
+                    .map(|(owner, _, _)| owner)
+                    .collect::<crate::fx_hash::HashSet<_>>();
+            delegation.members.iter().find_map(|member| {
+                let ResolvedDelegatedMember::Function(function) = member else {
+                    return None;
+                };
+                let (forwarded, overridden) = function.overridden.split_first()?;
+                // A fake override in the delegated interface can stand for several inherited
+                // declarations. The generated body carries the intersection of those bounds.
+                let inherited = function
+                    .overridden
+                    .iter()
+                    .filter(|declaration| delegated_owners.contains(&declaration.owner))
+                    .filter_map(|declaration| declared_equality_bound(index, &source, declaration.target))
+                    .map(|bound| self.equality_bound_type(bound))
+                    .collect::<Vec<_>>();
+                let bound = if inherited.is_empty() {
+                    Ty::nullable(Ty::obj("kotlin/Any"))
+                } else {
+                    Ty::intersection(&inherited)
+                };
+                let conflicting = overridden
+                    .iter()
+                    .filter(|obligation| !delegated_owners.contains(&obligation.owner))
+                    .find(|obligation| {
+                        declared_equality_bound(index, &source, obligation.target).is_some_and(
+                            |required| {
+                                !self.receiver_is_assignable(
+                                    bound,
+                                    self.equality_bound_type(required),
+                                )
+                            },
+                        )
+                    })?;
+                let forwarder = self.equality_declaration_text(
+                    owner,
+                    &function.parameter_identities,
+                    forwarded.parameters.first()?.get(),
+                    forwarded.result.get(),
+                );
+                let conflicting = self.equality_declaration_text(
+                    conflicting.owner,
+                    &conflicting.parameter_identities,
+                    conflicting.parameters.first()?.get(),
+                    conflicting.result.get(),
+                );
+                Some(format!(
+                    "{forwarder} clashes with {conflicting} from delegation: equality bounds are incompatible."
+                ))
+            })
+        })
+    }
+
+    fn equality_declaration_text(
+        &self,
+        owner: crate::types::TypeName,
+        parameters: &[ResolvedParameterIdentity],
+        ty: Ty,
+        result: Ty,
+    ) -> String {
+        let declaration = self
+            .resolved_index
+            .and_then(|index| Some((index, index.classifier_declaration(owner)?)));
+        let parameter = match parameters.first() {
+            Some(ResolvedParameterIdentity::Source(name)) => name.as_ref(),
+            _ => "other",
+        };
+        let parameter_ty = self.diagnostic_type_name(ty, &[ty]);
+        let result = self.diagnostic_type_name(result, &[result]);
+        let function = format!("'fun equals({parameter}: {parameter_ty}): {result}'");
+        if declaration.is_some_and(|(index, id)| index.local_class_name_provenance(id).is_some()) {
+            return function;
+        }
+        let owner = declaration
+            .and_then(|(index, id)| index.source_qualified_classifier_name(id))
+            .map(String::from)
+            .unwrap_or_else(|| owner.render().replace('/', "."));
+        format!("{function} defined in '{owner}'")
+    }
+
+    fn equality_bound_mismatch_message(
+        &self,
+        edge: &crate::fir::ResolvedFunctionOverride,
+        implementation_owner: crate::types::TypeName,
+    ) -> String {
+        let implementation = self.equality_declaration_text(
+            implementation_owner,
+            &edge.implementation_parameter_identities,
+            edge.implementation_parameters[0].get(),
+            edge.implementation_result.get(),
+        );
+        let overridden = self.equality_declaration_text(
+            edge.overridden_owner,
+            &edge.overridden_parameter_identities,
+            edge.declared_parameters[0].get(),
+            edge.declared_result.get(),
+        );
+        format!("{implementation} clashes with {overridden}: equality bounds are incompatible.")
     }
 
     /// An implicit bound is the conjunction of the exact overridden declarations' bounds.
@@ -265,31 +445,42 @@ impl Checker<'_> {
         callable: crate::fir::CallableId,
         function: &crate::ast::FunDecl,
     ) {
-        let diagnostic = names::INHERITED_INTERSECTION_EQUALITY_BOUND;
-        if diagnostic
-            .severity(self.file.language.reference.release())
-            .is_none()
-            || self.suppresses_diagnostic(diagnostic.as_str())
-        {
-            return;
-        }
-        let source = self.fed_source();
-        let minimal = minimal_equality_bounds(&source, inherited_bounds(index, &source, callable));
-        if minimal.len() < 2 {
-            return;
-        }
-        let bound = self.diagnostic_type_name(Ty::intersection(&minimal), &minimal);
         let parameter = function
             .params
             .first()
             .map_or("other", |param| param.name.as_str());
-        self.diags.error_named(
-            function.declaration_span,
-            diagnostic,
-            format!(
-                "Equality bound of 'fun equals({parameter}: Any?): Boolean' is inferred to intersection type '{bound}'. Specify explicit equality bound."
-            ),
-        );
+        let bounds = inherited_bounds(index, &self.fed_source(), callable);
+        self.report_inherited_equality_intersection(function.declaration_span, parameter, bounds);
+    }
+
+    fn report_inherited_equality_intersection(
+        &mut self,
+        span: Span,
+        parameter: &str,
+        incoming: Vec<Ty>,
+    ) -> bool {
+        let diagnostic = names::INHERITED_INTERSECTION_EQUALITY_BOUND;
+        if diagnostic
+            .severity(self.file.language.reference.release())
+            .is_none()
+        {
+            return false;
+        }
+        let minimal = minimal_equality_bounds(&self.fed_source(), incoming);
+        if minimal.len() < 2 {
+            return false;
+        }
+        if !self.suppresses_diagnostic(diagnostic.as_str()) {
+            let bound = self.diagnostic_type_name(Ty::intersection(&minimal), &minimal);
+            self.diags.error_named(
+                span,
+                diagnostic,
+                format!(
+                    "Equality bound of 'fun equals({parameter}: Any?): Boolean' is inferred to intersection type '{bound}'. Specify explicit equality bound."
+                ),
+            );
+        }
+        true
     }
 
     pub(super) fn equality_bound_type(&self, bound: Ty) -> Ty {

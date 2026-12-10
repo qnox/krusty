@@ -10,7 +10,7 @@ use krusty::jvm::names::type_descriptor;
 use krusty::metadata::local_properties::LocalPropertyMeta;
 use krusty::types::{type_name, Ty};
 
-use crate::ir_emit::StringConcatMode;
+use crate::ir_emit::{StringConcatMode, WhenExpressionMode};
 
 /// Why [`run_backend_passes`] declined a file: the named pass met a shape it can't lower yet, so the
 /// caller must skip (or diagnose) the file rather than miscompile it.
@@ -503,6 +503,8 @@ fn run_backend_passes_after_plugins(
     // Source lambda names are inputs to lifting. Fix them before reparenting so the lifted-name
     // pass can retain the final caller-qualified path and ordinal.
     crate::debug_local_names::realize_source_lambda_implementation_names(ir);
+    crate::debug_local_names::realize_version_wrapper_frame_names(ir);
+    crate::ir_emit::jvm_overloads::read_singleton_receivers_directly(ir);
     crate::ir_emit::mark_must_inline_lambdas(ir).map_err(|missing| {
         krusty::trace_compiler!(
             "splice",
@@ -588,7 +590,7 @@ fn jvm_plugin_type_descriptor(ty: Ty) -> Option<String> {
 /// The JVM backend holds the shared classpath (`Rc`, same instance as `JvmLibraries`) so the emitter
 /// can read inline-function bodies for the bytecode inliner.
 pub struct JvmBackend {
-    cp: std::rc::Rc<krusty::jvm::classpath::Classpath>,
+    cp: std::sync::Arc<krusty::jvm::classpath::Classpath>,
     /// Class-file major version to emit (`-jvm-target`), or `None` for krusty's default (v52).
     class_major: Option<u16>,
     /// `-Xjvm-enable-preview`.
@@ -598,6 +600,7 @@ pub struct JvmBackend {
     lambda_modes: crate::ir_emit::LambdaModes,
     /// `-Xstring-concat=inline`: build string concatenations with `StringBuilder` at every target.
     string_concat: StringConcatMode,
+    when_expressions: WhenExpressionMode,
     /// `-Xuse-inline-scopes-numbers`: name inlined locals by their inline scope's number.
     inline_scopes_numbers: bool,
     /// Whether to emit the `Intrinsics.checkNotNullParameter` guards (`-Xno-param-assertions`
@@ -622,7 +625,7 @@ pub struct JvmBackend {
 }
 
 impl JvmBackend {
-    pub fn new(cp: std::rc::Rc<krusty::jvm::classpath::Classpath>) -> JvmBackend {
+    pub fn new(cp: std::sync::Arc<krusty::jvm::classpath::Classpath>) -> JvmBackend {
         JvmBackend {
             cp,
             class_major: None,
@@ -631,6 +634,7 @@ impl JvmBackend {
             java_parameters: false,
             lambda_modes: crate::ir_emit::LambdaModes::default(),
             string_concat: StringConcatMode::default(),
+            when_expressions: WhenExpressionMode::default(),
             inline_scopes_numbers: false,
             param_assertions: true,
             call_assertions: true,
@@ -717,6 +721,11 @@ impl JvmBackend {
         self
     }
 
+    pub fn with_when_expressions(mut self, mode: WhenExpressionMode) -> JvmBackend {
+        self.when_expressions = mode;
+        self
+    }
+
     /// `-Xuse-inline-scopes-numbers`: name inlined locals by their inline scope's number.
     pub fn with_inline_scopes_numbers(mut self, enabled: bool) -> JvmBackend {
         self.inline_scopes_numbers = enabled;
@@ -754,7 +763,7 @@ pub fn shipping_emit_options(
     source_kind: krusty::frontend::SourceKind,
     module_name: &str,
     class_major: Option<u16>,
-    cp: std::rc::Rc<krusty::jvm::classpath::Classpath>,
+    cp: std::sync::Arc<krusty::jvm::classpath::Classpath>,
 ) -> crate::ir_emit::EmitOptions {
     // Module/conformance inputs may retain a source-relative prefix (`helpers/Foo`) even though the
     // CLI has already reduced its input to `Foo`. `SourceFile` is a simple filename on every JVM
@@ -778,6 +787,7 @@ pub fn shipping_emit_options(
         lambda_modes: crate::ir_emit::LambdaModes::default(),
         java_parameters: false,
         string_concat: StringConcatMode::default(),
+        when_expressions: WhenExpressionMode::default(),
         inline_scopes_numbers: false,
         // Compute + emit each class's own `@Metadata`. Without it a krusty-compiled CLASS is
         // unreadable BY KRUSTY: the facade metadata describes top-level declarations only, so a
@@ -810,7 +820,7 @@ pub fn shipping_emit_options(
 
 fn checked_module_inner_class_resolver(
     module: &BackendModuleFacts,
-    cp: std::rc::Rc<krusty::jvm::classpath::Classpath>,
+    cp: std::sync::Arc<krusty::jvm::classpath::Classpath>,
 ) -> krusty::jvm::classfile::InnerClassResolver {
     module_inner_class_resolver_from_shapes(
         module
@@ -939,7 +949,7 @@ fn module_inner_class_resolver_from_shapes<'a>(
 }
 
 pub fn classpath_inner_class_resolver(
-    cp: std::rc::Rc<krusty::jvm::classpath::Classpath>,
+    cp: std::sync::Arc<krusty::jvm::classpath::Classpath>,
 ) -> krusty::jvm::classfile::InnerClassResolver {
     std::rc::Rc::new(move |internal: &str| {
         // The class file first — it is authoritative whenever the nested class has one. A mapped
@@ -972,31 +982,60 @@ pub fn classpath_inner_class_resolver(
     })
 }
 
-/// package → file-facade class names, accumulated across files for the `.kotlin_module` mapping.
+/// What lowering a module's files accumulates for the artifacts written once per module.
 #[derive(Default)]
 pub struct JvmState {
+    /// What depends on the frozen module alone, shared by every file's state.
+    module: std::rc::Rc<ModuleMemo>,
+    /// package → file-facade class names, for the `.kotlin_module` mapping.
     module_packages: std::collections::BTreeMap<String, Vec<krusty::metadata::module::PackagePart>>,
     /// Metadata version derived from the module that supplied the current checked source.
     source_metadata_version: Option<[i32; 3]>,
-    /// One compilation emits many files against one frozen module. The inner-class attribute map
-    /// depends only on that module, so building it again on every file is quadratic.
-    inner_class_resolver: Option<krusty::jvm::classfile::InnerClassResolver>,
-    /// Each source's top-level class. Every file of the module reads every source's, so they are
-    /// derived once.
-    file_classes: Option<crate::file_facades::FileClasses>,
     /// The emitted multifile parts, by the package-qualified public facade they forward through.
     multifile_parts: crate::multifile_facades::MultifileParts,
 }
 
+/// Facts every file of one compilation reads and none writes: each is derived from the frozen
+/// module by the first file that asks, so deriving it again per file would be quadratic.
+#[derive(Default)]
+struct ModuleMemo {
+    inner_class_resolver: std::cell::OnceCell<krusty::jvm::classfile::InnerClassResolver>,
+    /// Each source's top-level class.
+    file_classes: std::cell::OnceCell<crate::file_facades::FileClasses>,
+}
+
 impl JvmState {
     fn file_classes(
-        &mut self,
+        &self,
         stems: &[String],
         module: &krusty::backend::BackendModuleFacts,
     ) -> crate::file_facades::FileClasses {
-        self.file_classes
-            .get_or_insert_with(|| crate::file_facades::FileClasses::of(stems, module))
+        self.module
+            .file_classes
+            .get_or_init(|| crate::file_facades::FileClasses::of(stems, module))
             .clone()
+    }
+
+    /// A state for one file: the module's shared facts and nothing any file recorded.
+    fn for_file(&self) -> JvmState {
+        JvmState {
+            module: self.module.clone(),
+            ..JvmState::default()
+        }
+    }
+
+    /// Add what a later file recorded.
+    fn join(&mut self, file: JvmState) {
+        for (package, parts) in file.module_packages {
+            self.module_packages
+                .entry(package)
+                .or_default()
+                .extend(parts);
+        }
+        if file.source_metadata_version.is_some() {
+            self.source_metadata_version = file.source_metadata_version;
+        }
+        self.multifile_parts.append(file.multifile_parts);
     }
 }
 
@@ -1113,15 +1152,13 @@ impl JvmBackend {
             metadata
         });
         let has_facade_members = metadata.is_some();
-        let inner_class_resolver = match state.inner_class_resolver.clone() {
-            Some(resolver) => resolver,
-            None => {
-                let resolver =
-                    checked_module_inner_class_resolver(classifiers.module(), self.cp.clone());
-                state.inner_class_resolver = Some(resolver.clone());
-                resolver
-            }
-        };
+        let inner_class_resolver = state
+            .module
+            .inner_class_resolver
+            .get_or_init(|| {
+                checked_module_inner_class_resolver(classifiers.module(), self.cp.clone())
+            })
+            .clone();
         self.emit_backend_ready_ir(
             BackendReadyIr {
                 ir,
@@ -1201,6 +1238,7 @@ impl JvmBackend {
         .with_jvm_default(self.jvm_default)
         .with_lambda_modes(self.lambda_modes)
         .with_string_concat(self.string_concat)
+        .with_when_expressions(self.when_expressions)
         .with_inline_scopes_numbers(self.inline_scopes_numbers)
         .with_param_assertions(self.param_assertions)
         .with_metadata_version(Some(self.metadata_stamp(state).version))
@@ -1317,6 +1355,16 @@ impl JvmBackend {
         }
         outputs
     }
+}
+
+/// kotlinc 2.4 fails lowering a reference that binds several values
+/// ([`krusty::kotlin_version::Quirk::JvmContextualReferenceBindingSeveralValuesCrashes`]); a
+/// compilation that fixes kotlinc's defects realizes it with the array carrier instead.
+fn report_kotlinc_reference_lowering_failure(diags: &mut DiagSink) {
+    diags.error(
+        krusty::diag::Span::new(0, 0),
+        "Backend Internal error: Exception during IR lowering of a callable reference that binds several values".to_string(),
+    );
 }
 
 fn report_backend_pass_failure(reason: SkipReason, diags: &mut DiagSink) {
@@ -1458,6 +1506,7 @@ impl Backend for JvmBackend {
             );
             return Vec::new();
         }
+        crate::constant_when_subjects::realize(&mut file.ir);
         let (spliced_getters, fun_interface_delegates) = match crate::function_references::realize(
             &mut file.ir,
             &file.callables,
@@ -1467,6 +1516,10 @@ impl Backend for JvmBackend {
             },
         ) {
             Ok(realized) => realized,
+            Err(crate::function_references::FunctionReferenceRealizationTarget::KotlincLoweringFails) => {
+                report_kotlinc_reference_lowering_failure(diags);
+                return Vec::new();
+            }
             Err(target) => {
                 diags.error(
                     krusty::diag::Span::new(0, 0),
@@ -1536,6 +1589,10 @@ impl Backend for JvmBackend {
             spliced_getters,
         ) {
             Ok(realizations) => realizations,
+            Err(crate::property_references::PropertyReferenceRealizationTarget::KotlincLoweringFails) => {
+                report_kotlinc_reference_lowering_failure(diags);
+                return Vec::new();
+            }
             Err(target) => {
                 diags.error(
                     krusty::diag::Span::new(0, 0),
@@ -1610,6 +1667,14 @@ impl Backend for JvmBackend {
             state,
             diags,
         )
+    }
+
+    fn file_state(&self, module: &JvmState) -> Option<JvmState> {
+        Some(module.for_file())
+    }
+
+    fn join_file_state(&self, module: &mut JvmState, file: JvmState) {
+        module.join(file);
     }
 
     fn check_module(&self, state: &JvmState, diags: &mut DiagSink) {
@@ -2111,7 +2176,7 @@ mod tests {
     /// emitted `SourceFile` attributes contain the JVM-required simple filename on either path style.
     #[test]
     fn shipping_emit_options_normalize_logical_source_paths() {
-        let cp = std::rc::Rc::new(krusty::jvm::classpath::Classpath::new(Vec::new()));
+        let cp = std::sync::Arc::new(krusty::jvm::classpath::Classpath::new(Vec::new()));
         let unix = shipping_emit_options(
             "suite/nested/Foo",
             krusty::frontend::SourceKind::Kotlin,

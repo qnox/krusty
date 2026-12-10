@@ -31,6 +31,9 @@ pub enum KlibBodyDeclineReason {
     UnsupportedCallee(Box<KlibPublicIdSignature>),
     /// No producer-reachable library serializes the declaration the body calls.
     UndeclaredCallee(Box<KlibPublicIdSignature>),
+    /// The body calls a declaration only the Kotlin/Native platform library that krusty's
+    /// replacement, the named module, stands in for declares.
+    StockOnlyCallee(Box<(KlibPublicIdSignature, String)>),
     /// The body calls a dependency declaration that two frozen selections describe.
     AmbiguousCallee(Box<KlibPublicIdSignature>),
     /// Multiple modules reachable in the producer graph serialize the call signature.
@@ -128,6 +131,16 @@ impl std::fmt::Display for KlibBodyDecline {
                 write!(
                     formatter,
                     "`, which no reachable library serializes its declaration"
+                )
+            }
+            KlibBodyDeclineReason::StockOnlyCallee(callee) => {
+                let (callee, module) = callee.as_ref();
+                write!(formatter, "it calls `")?;
+                write_qualified(formatter, callee)?;
+                write!(
+                    formatter,
+                    "`, which Kotlin/Native's `{module}` declares and krusty's platform library \
+                     `{module}` does not"
                 )
             }
             KlibBodyDeclineReason::AmbiguousCallee(callee) => {

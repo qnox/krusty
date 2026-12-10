@@ -18,6 +18,9 @@ pub struct FileLanguagePolicy {
     /// `+CallableReferencesToContextual`: a reference to a declaration with context parameters
     /// selects those arguments from the reference site and exposes only the value parameters.
     pub callable_references_to_contextual: bool,
+    /// `+ProhibitCallableReferencesToStaticsWithTypeArgumentsOrNullMarkInLhs`: a callable
+    /// reference whose left-hand side names a classifier may not carry type arguments or a `?`.
+    pub prohibit_static_reference_lhs_qualifiers: bool,
     /// The experimental opt-in diagnostic for releases with an explicit compiler argument.
     pub contextual_reference_requires_opt_in: Option<String>,
     /// Reject callable imports whose immediate qualifier was written as a type alias.
@@ -52,6 +55,8 @@ pub struct FileLanguagePolicy {
     /// `+BareArrayClassLiteral`: permit builtin `Array` without explicit type arguments on the
     /// left of `::class`; semantic resolution supplies its star projection.
     pub bare_array_class_literal: bool,
+    /// Treat a non-local return to an inferred expression body as an error.
+    pub forbid_return_in_inferred_expression_body_edge_cases: bool,
     /// `+DnnTypeForUnboundedReifiedTypeParameters`: a class literal of a reified parameter
     /// represents its definitely non-null type.
     pub dnn_type_for_unbounded_reified_type_parameters: bool,
