@@ -383,7 +383,12 @@ impl Emitter<'_> {
                 self.in_condition(|emitter| materialize(emitter, code));
             } else if over_safe_call && self.ir.elvis_temporaries.contains_key(&declaration) {
                 let outer = std::mem::replace(&mut self.inside_folded_elvis_safe_call, true);
+                let outer_words = std::mem::replace(
+                    &mut self.folded_elvis_temporary_words,
+                    super::slot_words(slot_ty),
+                );
                 materialize(self, code);
+                self.folded_elvis_temporary_words = outer_words;
                 self.inside_folded_elvis_safe_call = outer;
             } else {
                 materialize(self, code);

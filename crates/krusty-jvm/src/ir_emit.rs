@@ -4305,6 +4305,9 @@ struct Emitter<'a> {
     /// test into the safe call's, so a bytecode-inlined selector in it restores its caller line as
     /// soon as its body ends, as inside a condition.
     inside_folded_elvis_safe_call: bool,
+    /// The words kotlinc keeps reserved for that elvis's temporary while the safe call evaluates.
+    /// The fold never stores to it, so only an inline callee frame in the call starts above it.
+    folded_elvis_temporary_words: u16,
     /// The receiver temporary of the safe call whose block is being opened. kotlinc's chain folding
     /// declares it inside the guard's null-test condition, so its initializer is emitted with
     /// `isInsideCondition` set.
@@ -4450,6 +4453,7 @@ impl<'a> Emitter<'a> {
             render_initializer_boundaries: false,
             inside_condition: false,
             inside_folded_elvis_safe_call: false,
+            folded_elvis_temporary_words: 0,
             guard_receiver_declaration: None,
             receivers_reserved_ahead: Default::default(),
             copied_operand_binding: None,
