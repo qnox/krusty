@@ -625,11 +625,17 @@ impl BodyLowering<'_> {
             Some("NOT_IN") => {
                 let expression = self.arena.expr(operand);
                 // A `!in` negates the `contains` call the membership is.
-                let negates_membership = matches!(
-                    &expression.kind,
-                    KlibIrExprKind::Call { access, .. }
-                        if access.origin.as_deref() == Some("NOT_IN")
-                );
+                // A prepared body has an inline `contains` already inlined: the membership is then
+                // the value of the inline-arguments block that holds the inlined call.
+                let negates_membership = match &expression.kind {
+                    KlibIrExprKind::Call { access, .. } => {
+                        access.origin.as_deref() == Some("NOT_IN")
+                    }
+                    KlibIrExprKind::Block { origin, .. } => {
+                        origin.as_deref() == Some("INLINE_ARGS_CONTAINER")
+                    }
+                    _ => false,
+                };
                 if !negates_membership {
                     return Err(mismatch("a `!in` negates no membership call"));
                 }
