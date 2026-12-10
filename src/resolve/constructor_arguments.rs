@@ -488,6 +488,60 @@ impl Checker<'_> {
         false
     }
 
+    /// A secondary constructor that writes neither `this` nor `super` is an empty superclass call.
+    /// One selection decides it: a constructor that can be called with no arguments is recorded,
+    /// and every other result is the single omitted-delegation diagnostic.
+    pub(super) fn delegate_omitted_superclass(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        site: CtorDelegationSite<'_>,
+        owner: Option<TypeName>,
+    ) {
+        let CtorDelegationSite {
+            class,
+            secondary,
+            span,
+            ..
+        } = site;
+        let arguments = CtorDelegationCall::new(Vec::new(), Vec::new(), false);
+        let candidates = self.super_ctor_delegation_candidates(owner);
+        let SourceConstructorSelection::Selected {
+            resolved: selected, ..
+        } = self.select_source_constructor(scope, &arguments, &candidates, true)
+        else {
+            self.report_omitted_superclass_failure(class, secondary, span);
+            return;
+        };
+        if self.omitted_superclass_selects_error_constructor(class, secondary) {
+            return;
+        }
+        let selected = *selected;
+        if let Some(receiver) = &selected.outer_receiver {
+            self.mark_selected_implicit_receiver_used(scope, receiver, class);
+        }
+        if self.report_selected_delegation_diagnostic(span, &selected) {
+            return;
+        }
+        self.record_whole_array_delegation_arguments(&arguments, &selected);
+        self.resolved_ctor_delegations
+            .insert((class, secondary), selected);
+    }
+
+    /// The one diagnostic an omitted superclass delegation gets when no constructor can be called
+    /// with no arguments, including the error constructor a header call introduces.
+    pub(super) fn report_omitted_superclass_failure(
+        &mut self,
+        class: DeclId,
+        secondary: usize,
+        span: Span,
+    ) {
+        self.report_zero_arg_error_constructor_conflict(class, secondary);
+        self.diags.error(
+            span,
+            "explicit 'this' or 'super' call is required. There is no constructor in the superclass that can be called without arguments.".to_string(),
+        );
+    }
+
     /// The delegating constructor, when `delegating` is that secondary's index.
     pub(super) fn selected_constructor_is_delegating(
         candidates: &[CtorDelegationCandidate],

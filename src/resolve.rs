@@ -5812,7 +5812,7 @@ impl<'a> Checker<'a> {
         let explicit_type_args = self.resolved_explicit_type_args(scope, call);
         let trailing_lambda = self.file.call_has_trailing_lambda.contains(&call.0);
         let module_members = |receiver| {
-            crate::symbol_resolver::members_in_hierarchy(&self.module, receiver, name)
+            self.module_members_in_hierarchy(receiver, name)
                 .functions()
                 .iter()
                 .filter(|candidate| candidate.kind == crate::libraries::FnKind::Member)
@@ -5921,14 +5921,14 @@ impl<'a> Checker<'a> {
         // The `name =` argument labels, in source order.
         let arg_names = self.file.call_arg_names.get(&call.0).cloned();
         let arg_names = arg_names.as_deref();
-        // The user member resolved through the current module as a `SymbolSource` (`ModuleSymbols`); its
-        // DFS member walk matches `lookup_method`, so the first Member overload is the same one hand-rolled
-        // lookup would pick. Collected owned so the borrow of `syms` ends before the mutating type-checks
-        // below. MODULE (user) class members only: a classpath receiver already resolved through
-        // `select_instance_member` at the call site (by argument fit); querying the federated members here
-        // would arity-bind a Java member (`Iterable.forEach(Consumer)`) and reject the Kotlin lambda,
-        // shadowing the extension the classpath selectors pick.
-        let all_members = crate::symbol_resolver::members_in_hierarchy(&self.module, rt, name)
+        // The user member resolved through the current module alone; its DFS member walk matches
+        // `lookup_method`, so the first Member overload is the same one hand-rolled lookup would pick.
+        // Collected owned so the borrow of `syms` ends before the mutating type-checks below. MODULE (user)
+        // class members only: a classpath receiver already resolved through `select_instance_member` at
+        // the call site (by argument fit); querying the federated members here would arity-bind a Java
+        // member (`Iterable.forEach(Consumer)`) and reject the Kotlin lambda, shadowing the extension.
+        let all_members = self
+            .module_members_in_hierarchy(rt, name)
             .functions()
             .iter()
             .filter(|candidate| candidate.kind == crate::libraries::FnKind::Member)
@@ -14833,7 +14833,7 @@ impl<'a> Checker<'a> {
                     c.expect_assignable(semantic_ret_ty, actual, c.span(*e), "local function body");
                 }
                 FunBody::Block(b) => {
-                    let _ = c.expr_statement(scope, *b);
+                    c.check_block_body(scope, *b, semantic_ret_ty);
                 }
                 FunBody::None => {}
             }
@@ -23019,7 +23019,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         member_bound_retries: crate::fx_hash::HashSet::default(),
         stable_receiver_callable_cache: Default::default(),
         stable_callable_shape_cache: Default::default(),
-        stable_federated_symbol_cache: Default::default(),
+        stable_symbol_caches: Default::default(),
         tower_facts: Default::default(),
         module: resolved_index.map_or_else(
             || {
@@ -24963,7 +24963,7 @@ struct Checker<'a> {
     /// Complete normalized records read through the immutable current-module/classpath federation.
     /// Generic inference repeatedly asks for the same classifier while walking one large body; the
     /// bounded checker owns this cache so no syntax, body, or mutable Pass-1 state can enter it.
-    stable_federated_symbol_cache: SymbolQueryCache,
+    stable_symbol_caches: checker_symbol_queries::StableSymbolCaches,
     /// Receiver-tower facts derived from one classifier of the stable source, keyed by it.
     tower_facts: tower_facts::TowerFacts,
     /// Whether the declaration being typed may not read this name AT ALL. An eager initializer runs
@@ -33673,9 +33673,7 @@ impl<'a> Checker<'a> {
                     // There is therefore no source constructor call to select or record here.
                     CtorDelegation::None if cl.is_enum() => {}
                     CtorDelegation::None if cl.primary_ctor_annotations.is_none() => {
-                        let arguments = CtorDelegationCall::new(Vec::new(), Vec::new(), false);
-                        let candidates = c.super_ctor_delegation_candidates(current_owner);
-                        c.select_ctor_delegation(
+                        c.delegate_omitted_superclass(
                             delegation_scope,
                             CtorDelegationSite {
                                 class: d,
@@ -33687,8 +33685,7 @@ impl<'a> Checker<'a> {
                                 class_name: &cl.name,
                                 label: "super",
                             },
-                            &arguments,
-                            candidates,
+                            current_owner,
                         );
                     }
                     CtorDelegation::None => {}
@@ -39157,9 +39154,9 @@ impl<'a> Checker<'a> {
     }
 
     /// Select one `inc`/`dec` convention across the binding's ranked data-flow receiver types.
-    /// The declared storage type has the first extension/member tower: a nullable-receiver extension
-    /// remains applicable to `var n: Int? = 1`. Only when that tower has no convention does Kotlin
-    /// use the proven narrower read type (`Int`'s builtin, or `Derived.inc()` for `var b: Base`).
+    /// The proven read type has the first extension/member tower, as a smart-cast receiver does
+    /// in kotlinc (`var n: Int?; n = 1; n++` selects `Int`'s builtin over `Int?.inc()`). The
+    /// declared type decides only when that tower has none: `var n: Int? = 1` proves nothing.
     fn select_inc_dec(
         &mut self,
         scope: &CheckerScope<'_>,
@@ -39193,9 +39190,9 @@ impl<'a> Checker<'a> {
         }
         self.resolved_inc_dec.remove(&site);
 
-        let mut receivers = vec![storage_ty];
+        let mut receivers = vec![read_ty];
         if read_ty != storage_ty {
-            receivers.push(read_ty);
+            receivers.push(storage_ty);
         }
         let operator_span = if prefix {
             Span::new(span.lo, span.lo.saturating_add(2))

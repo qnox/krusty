@@ -16,38 +16,13 @@ use super::super::*;
 use super::{inherited_version_defaults::DefaultStub, FunctionOverloads};
 use krusty::ir::version_overloads::{plan, VersionOverload};
 
-const INTRODUCED_AT: &str = "kotlin/IntroducedAt";
 const DEPRECATED: &str = "kotlin/Deprecated";
 const DEPRECATION_LEVEL: &str = "kotlin/DeprecationLevel";
 
 /// The version each physical parameter of `fid` was introduced at, `None` for one nothing
 /// introduced.
 pub(super) fn parameter_versions(ir: &IrFile, fid: u32) -> Vec<Option<String>> {
-    let declared = ir.declared_parameters(fid);
-    (0..jvm_function_params(ir, fid).len())
-        .map(|parameter| {
-            declared
-                .annotations_of(parameter)
-                .and_then(parameter_version)
-        })
-        .collect()
-}
-
-pub(super) fn parameter_version(
-    annotations: &krusty::ir::DeclarationAnnotations,
-) -> Option<String> {
-    let annotation = annotations
-        .applications()
-        .find(|annotation| annotation.internal.matches(INTRODUCED_AT))?;
-    annotation
-        .values
-        .iter()
-        .find_map(|(name, value)| match (name.as_str(), value) {
-            ("version", krusty::ir::AnnoValue::Const(krusty::ir::IrConst::String(text))) => {
-                text.as_str().map(str::to_string)
-            }
-            _ => None,
-        })
+    krusty::ir::version_overloads::parameter_versions(ir, fid)
 }
 
 /// The annotations of the wrapper for `version`: the declaration's, then the deprecation that hides
@@ -78,7 +53,7 @@ pub(super) fn wrapper_annotations(
                 ),
                 (
                     "level".to_string(),
-                    krusty::ir::AnnoValue::enum_entry(
+                    krusty::ir::AnnoValue::Enum(
                         krusty::types::type_name(DEPRECATION_LEVEL),
                         "ERROR".to_string(),
                     ),
@@ -113,7 +88,7 @@ pub(super) fn emit(
             &annotations,
             inherited,
             wrap_continuation,
-            inherited.is_none().then_some(defaults),
+            inherited.is_none(),
             cw,
         );
         if kept
@@ -125,15 +100,78 @@ pub(super) fn emit(
     }
 }
 
-/// An inline version wrapper carries the function's checked body, as kotlinc's inliner leaves it
-/// where the wrapper calls the function: an outer inline-depth marker, one local for each of the
-/// function's receiver and parameters (a kept parameter copies the wrapper's own argument, an
-/// omitted one evaluates its declared default), then the inner marker and the body.
+/// The expansion of an inline `@JvmStatic` function of an object does not bind a receiver of its
+/// own: the JVM realizes the function as a static, so the wrapper has no receiver parameter and
+/// the body reads the object's singleton wherever it reads `this`. Common lowering binds the
+/// receiver operand like any other; this drops that binding and reads value 0, which a singleton
+/// receiver realizes as the instance.
+pub(crate) fn read_singleton_receivers_directly(ir: &mut IrFile) {
+    use krusty::ir::{IrDebugLocalProvenance, IrInlineLocalRole};
+    for function in 0..ir.functions.len() as u32 {
+        if ir.facts(function).version_wrappers.is_empty()
+            || jvm_static_members::singleton_static_owner(ir, function).is_none()
+        {
+            continue;
+        }
+        let mut pending = ir
+            .facts(function)
+            .version_wrappers
+            .iter()
+            .map(|wrapper| wrapper.body)
+            .collect::<Vec<_>>();
+        let mut reached = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        while let Some(expression) = pending.pop() {
+            if seen.insert(expression) {
+                reached.push(expression);
+                krusty::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
+            }
+        }
+        let mut bindings = Vec::new();
+        for &expression in &reached {
+            let IrExpr::Variable {
+                index,
+                init: Some(init),
+                ..
+            } = ir.expr(expression)
+            else {
+                continue;
+            };
+            let binds_receiver = matches!(ir.expr(*init), IrExpr::GetValue(0))
+                && matches!(
+                    ir.debug_local_provenance(expression),
+                    Some(IrDebugLocalProvenance::InlineValue {
+                        role: IrInlineLocalRole::DispatchReceiver
+                            | IrInlineLocalRole::DefaultBodyDispatchReceiver,
+                        ..
+                    })
+                );
+            if binds_receiver {
+                bindings.push((expression, *index));
+            }
+        }
+        for (declaration, index) in bindings {
+            ir.exprs[declaration as usize] = IrExpr::Block {
+                stmts: Vec::new(),
+                value: None,
+            };
+            for &expression in &reached {
+                if matches!(ir.expr(expression), IrExpr::GetValue(read) if *read == index) {
+                    ir.exprs[expression as usize] = IrExpr::GetValue(0);
+                }
+            }
+        }
+    }
+}
+
+/// An inline version wrapper carries the expansion common lowering built for it: the function's
+/// body over the wrapper's own parameters and the declared defaults of the omitted ones. kotlinc
+/// inlines the wrapper as well, so the body opens with an inline-depth marker of the wrapper's own
+/// before the expansion's. Returns whether the wrapper has such a body.
 pub(super) fn emit_inline_body(
     overloads: &FunctionOverloads<'_>,
     wrapper_name: &str,
     kept: &[usize],
-    defaults: &[Option<ExprId>],
     ret: Ty,
     cw: &mut ClassWriter,
     code: &mut CodeBuilder,
@@ -149,26 +187,15 @@ pub(super) fn emit_inline_body(
         env,
         ..
     } = *overloads;
-    if !ir.inline_fns.contains(&fid) || ir.suspend_funs.contains(&fid) {
-        return false;
-    }
-    let Some(body) = ir.functions[fid as usize].body else {
-        return false;
-    };
-    // The inliner describes the copied body with the names the callee's `$default` stub gives its
-    // parameters.
-    let Some(names) = crate::parameter_names::default_stub_locals(ir, fid, params, instance) else {
+    let Some(wrapper) = ir
+        .facts(fid)
+        .version_wrappers
+        .iter()
+        .find(|wrapper| wrapper.kept == kept)
+    else {
         return false;
     };
     let singleton = jvm_static_members::singleton_static_owner(ir, fid);
-    let omitted_defaults = (0..params.len())
-        .filter(|parameter| !kept.contains(parameter))
-        .map(|parameter| defaults.get(parameter).copied().flatten())
-        .collect::<Option<Vec<_>>>();
-    let Some(omitted_defaults) = omitted_defaults else {
-        return false;
-    };
-
     let mut emitter = Emitter::new(
         ir,
         cw,
@@ -179,98 +206,37 @@ pub(super) fn emit_inline_body(
             facade,
         },
         ret,
-        omitted_defaults
-            .iter()
-            .copied()
-            .chain(std::iter::once(body)),
+        std::iter::once(wrapper.body),
     );
     super::super::method_defaults::publish_exported_private_access(&mut emitter, fid);
     emitter.function = Some(fid);
     emitter.finally_markers = true;
     emitter.record_locals = super::super::function_debug::body_records_locals(ir, fid, false);
     emitter.singleton_receiver = singleton;
-    // The wrapper's own parameters hold their slots; the inlined locals follow them.
+    // The expansion reads the wrapper's parameters as the values the function numbers them by.
     let owner_ty = Ty::obj(owner);
-    let receiver_slot = instance.then(|| emitter.frame.enter(FrameKey::Receiver, owner_ty));
-    let kept_slots = kept
-        .iter()
-        .enumerate()
-        .map(|(position, &parameter)| {
-            emitter
-                .frame
-                .enter(FrameKey::Parameter(position as u16), params[parameter])
-        })
-        .collect::<Vec<_>>();
-    let declaration_name = ir.name_before_part_suffix(fid);
-    let inner_marker_name = format!("$i$f${declaration_name}");
-    let outer = emit_inline_depth(&mut emitter, code);
-    let mut inlined_locals = Vec::with_capacity(params.len() + 1);
     let value_base = u32::from(instance || singleton.is_some());
-    if let Some(wrapper_receiver) = receiver_slot {
-        let slot = emitter.frame.enter(FrameKey::Value(0), owner_ty);
-        code.aload(wrapper_receiver);
-        store(owner_ty, slot, code);
-        emitter.slots.insert(0, (slot, owner_ty));
-        inlined_locals.push((
-            slot,
-            owner_ty,
-            code.bytes.len() as u16,
-            "$this$iv".to_string(),
-        ));
+    if instance {
+        let receiver = emitter.frame.enter(FrameKey::Receiver, owner_ty);
+        emitter.slots.insert(0, (receiver, owner_ty));
     }
-    let mut omitted = omitted_defaults.iter();
-    for (index, (&ty, name)) in params.iter().zip(&names).enumerate() {
-        let value = index as u32 + value_base;
-        let slot = emitter.frame.enter(FrameKey::Value(value), ty);
-        match kept.iter().position(|&parameter| parameter == index) {
-            Some(position) => load(ty, kept_slots[position], code),
-            None => emitter.emit_value(
-                *omitted
-                    .next()
-                    .expect("every omitted parameter has a declared default"),
-                code,
-            ),
-        }
-        store(ty, slot, code);
-        emitter.slots.insert(value, (slot, ty));
-        if let Some(name) = name {
-            inlined_locals.push((slot, ty, code.bytes.len() as u16, format!("{name}$iv")));
-        }
+    for (position, &parameter) in kept.iter().enumerate() {
+        let ty = params[parameter];
+        let slot = emitter
+            .frame
+            .enter(FrameKey::Parameter(position as u16), ty);
+        emitter
+            .slots
+            .insert(parameter as u32 + value_base, (slot, ty));
     }
-    // kotlinc opens a dispatch receiver's range with the extension receiver's, the first operand
-    // it binds as a value.
-    if instance && ir.extension_receiver_fns.contains(&fid) {
-        if let Some(extension_start) = inlined_locals.get(1).map(|local| local.2) {
-            inlined_locals[0].2 = extension_start;
-        }
-    }
-    let inner = emit_inline_depth(&mut emitter, code);
-    emitter.emit(body, code);
-    if jvm_declared_ty(&ir.functions[fid as usize].ret) == Ty::Unit
-        && !emitter.discarding_diverges(body)
-    {
-        if let Some(close) = ir.function_position(fid).close_line {
-            code.mark_line(close);
-        }
-        code.ret_void();
-    }
-    let end = code.bytes.len() as u16 - 1;
-    code.add_local_entry(
-        inner.1,
-        Some(end - inner.1),
-        inner.0,
-        &inner_marker_name,
-        "I",
-    );
-    for (slot, ty, start, name) in inlined_locals {
-        code.add_local_entry(start, Some(end - start), slot, &name, &type_descriptor(ty));
-    }
+    let outer = emit_inline_depth(&mut emitter, code);
+    emitter.emit(wrapper.body, code);
     // The wrapper has its own value-class mangle, while a private multifile part's JVM suffix
     // stays out of inline marker names.
     let outer_name = if ir.value_class_renamed_functions.contains(&fid) {
         wrapper_name
     } else {
-        declaration_name
+        ir.name_before_part_suffix(fid)
     };
     let outer_marker_name = format!("$i$f${outer_name}");
     code.add_local_entry(outer.1, None, outer.0, &outer_marker_name, "I");
