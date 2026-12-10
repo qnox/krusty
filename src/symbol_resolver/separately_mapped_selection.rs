@@ -31,6 +31,20 @@ pub(crate) struct MappedDeclaration<'a> {
     pub(crate) slots: &'a [Option<usize>],
 }
 
+impl<'a> MappedDeclaration<'a> {
+    pub(crate) fn new(
+        function: &'a FunctionInfo,
+        args: &'a [CallArgKind],
+        slots: &'a [Option<usize>],
+    ) -> Self {
+        Self {
+            function,
+            args,
+            slots,
+        }
+    }
+}
+
 impl CandidateCall {
     /// A mapping given as the source argument each parameter takes (`slots`, in parameter order).
     pub(crate) fn from_slots(
