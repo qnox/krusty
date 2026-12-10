@@ -19,11 +19,11 @@ impl crate::symbol_source::SymbolSource for DependencyDefaultSource {
         &self,
         namespace: crate::symbol_source::SymbolNamespace,
         name: &str,
-    ) -> std::rc::Rc<crate::libraries::ResolvedSymbols> {
+    ) -> std::sync::Arc<crate::libraries::ResolvedSymbols> {
         let matches = namespace
             == crate::symbol_source::SymbolNamespace::Package(crate::types::TypeName::ROOT)
             && name == self.name;
-        std::rc::Rc::new(crate::libraries::ResolvedSymbols {
+        std::sync::Arc::new(crate::libraries::ResolvedSymbols {
             callables: if matches {
                 crate::libraries::Callables::Functions(crate::libraries::FunctionSet {
                     overloads: vec![self.callable.clone()],

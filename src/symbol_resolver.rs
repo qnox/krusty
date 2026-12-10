@@ -940,7 +940,7 @@ impl<'a> SymbolResolver<'a> {
     pub(crate) fn symbols_in_scope(
         &self,
         name: &str,
-    ) -> Vec<std::rc::Rc<crate::libraries::ResolvedSymbols>> {
+    ) -> Vec<std::sync::Arc<crate::libraries::ResolvedSymbols>> {
         self.fn_scope
             .map(|scope| symbols_in_function_scope(&self.src, name, scope))
             .unwrap_or_default()
@@ -3437,7 +3437,7 @@ mod tests {
             &self,
             namespace: SymbolNamespace,
             name: &str,
-        ) -> std::rc::Rc<crate::libraries::ResolvedSymbols> {
+        ) -> std::sync::Arc<crate::libraries::ResolvedSymbols> {
             let classifier_name = namespace.existing_classifier(name);
             let classifier =
                 if classifier_name.is_some_and(|name| name.matches("fixtures/KSerializer")) {
@@ -3467,7 +3467,7 @@ mod tests {
                 } else {
                     None
                 };
-            std::rc::Rc::new(crate::libraries::ResolvedSymbols {
+            std::sync::Arc::new(crate::libraries::ResolvedSymbols {
                 classifier_name: classifier.as_ref().and(classifier_name),
                 classifier_declaration: classifier
                     .as_ref()
@@ -3517,7 +3517,7 @@ mod tests {
             &self,
             namespace: SymbolNamespace,
             name: &str,
-        ) -> std::rc::Rc<crate::libraries::ResolvedSymbols> {
+        ) -> std::sync::Arc<crate::libraries::ResolvedSymbols> {
             let classifier_name = namespace.existing_classifier(name);
             let variance = if classifier_name.is_some_and(|name| name.matches("fixtures/Reply")) {
                 Some(crate::types::TypeVariance::Invariant)
@@ -3535,7 +3535,7 @@ mod tests {
                 );
                 classifier
             });
-            std::rc::Rc::new(crate::libraries::ResolvedSymbols {
+            std::sync::Arc::new(crate::libraries::ResolvedSymbols {
                 classifier_name: classifier.as_ref().and(classifier_name),
                 classifier_declaration: classifier
                     .as_ref()
@@ -3640,7 +3640,7 @@ mod tests {
             &self,
             namespace: SymbolNamespace,
             name: &str,
-        ) -> std::rc::Rc<crate::libraries::ResolvedSymbols> {
+        ) -> std::sync::Arc<crate::libraries::ResolvedSymbols> {
             let classifier_name = namespace.existing_classifier(name);
             let classifier =
                 classifier_name.and_then(|internal| fake_classifier_record(self, internal));
@@ -3652,7 +3652,7 @@ mod tests {
                 } else {
                     crate::libraries::Callables::None
                 };
-            std::rc::Rc::new(crate::libraries::ResolvedSymbols {
+            std::sync::Arc::new(crate::libraries::ResolvedSymbols {
                 classifier_declaration: classifier
                     .as_ref()
                     .and(classifier_name)
@@ -3737,7 +3737,7 @@ mod tests {
             &self,
             namespace: SymbolNamespace,
             name: &str,
-        ) -> std::rc::Rc<crate::libraries::ResolvedSymbols> {
+        ) -> std::sync::Arc<crate::libraries::ResolvedSymbols> {
             let matches = namespace
                 .existing_classifier(name)
                 .is_some_and(|name| name.matches(self.counted_name))
@@ -4703,7 +4703,7 @@ mod tests {
                 &self,
                 namespace: SymbolNamespace,
                 name: &str,
-            ) -> std::rc::Rc<crate::libraries::ResolvedSymbols> {
+            ) -> std::sync::Arc<crate::libraries::ResolvedSymbols> {
                 let overloads = match (namespace, name) {
                     (SymbolNamespace::Package(TypeName::ROOT), "make") => vec![self.base.clone()],
                     (SymbolNamespace::Package(TypeName::ROOT), "make$default") => {
@@ -4711,7 +4711,7 @@ mod tests {
                     }
                     _ => Vec::new(),
                 };
-                std::rc::Rc::new(crate::libraries::ResolvedSymbols {
+                std::sync::Arc::new(crate::libraries::ResolvedSymbols {
                     callables: crate::libraries::Callables::Functions(FunctionSet { overloads }),
                     ..Default::default()
                 })
@@ -4749,7 +4749,7 @@ mod tests {
                 &self,
                 namespace: SymbolNamespace,
                 name: &str,
-            ) -> std::rc::Rc<crate::libraries::ResolvedSymbols> {
+            ) -> std::sync::Arc<crate::libraries::ResolvedSymbols> {
                 let overloads = match (namespace, name) {
                     (SymbolNamespace::Package(TypeName::ROOT), "same") => vec![self.base.clone()],
                     (SymbolNamespace::Package(TypeName::ROOT), "same$default") => {
@@ -4757,7 +4757,7 @@ mod tests {
                     }
                     _ => Vec::new(),
                 };
-                std::rc::Rc::new(crate::libraries::ResolvedSymbols {
+                std::sync::Arc::new(crate::libraries::ResolvedSymbols {
                     callables: crate::libraries::Callables::Functions(FunctionSet { overloads }),
                     ..Default::default()
                 })

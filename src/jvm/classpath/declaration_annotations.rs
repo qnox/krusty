@@ -7,13 +7,12 @@ use super::Classpath;
 use crate::jvm::classreader::{self, FieldAnnotations, MethodAnnotationTable, MethodAnnotations};
 use crate::types::{ResolvedAnnotation, TypeName};
 use crate::worker_cells::SharedCell;
-use std::rc::Rc;
 
 /// Each class's method annotation table, `None` for a class without a readable class file. Library
 /// registration asks for the annotations of every method of a class in turn, so the class file is
 /// read and its constant pool parsed once per class instead of once per method.
 pub(super) type MethodAnnotationTables =
-    SharedCell<crate::lru::LruCache<TypeName, Option<Rc<MethodAnnotationTable>>>>;
+    SharedCell<crate::lru::LruCache<TypeName, Option<std::sync::Arc<MethodAnnotationTable>>>>;
 
 struct DeclarationAnnotations<'a> {
     classpath: &'a Classpath,
@@ -42,7 +41,7 @@ impl DeclarationAnnotations<'_> {
         )
     }
 
-    fn method_table(&self, internal: TypeName) -> Option<Rc<MethodAnnotationTable>> {
+    fn method_table(&self, internal: TypeName) -> Option<std::sync::Arc<MethodAnnotationTable>> {
         if let Some(cached) = self
             .classpath
             .method_annotation_tables
@@ -54,7 +53,7 @@ impl DeclarationAnnotations<'_> {
         let table = self
             .class_bytes(internal)
             .and_then(|bytes| MethodAnnotationTable::read(&bytes))
-            .map(Rc::new);
+            .map(std::sync::Arc::new);
         self.classpath
             .method_annotation_tables
             .borrow_mut()

@@ -301,15 +301,15 @@ impl EmptySymbolSource {
     pub(crate) fn declarations(
         namespace: crate::symbol_source::SymbolNamespace,
         name: &str,
-    ) -> std::rc::Rc<ResolvedSymbols> {
+    ) -> std::sync::Arc<ResolvedSymbols> {
         let crate::symbol_source::SymbolNamespace::Package(package) = namespace else {
-            return std::rc::Rc::new(ResolvedSymbols::default());
+            return std::sync::Arc::new(ResolvedSymbols::default());
         };
         if let Some(function) = super::function_classifiers::classifier_name_in(package, name)
             .and_then(super::function_classifiers::classifier)
         {
             let internal = function.identity();
-            return std::rc::Rc::new(ResolvedSymbols {
+            return std::sync::Arc::new(ResolvedSymbols {
                 classifier_name: Some(internal),
                 classifier_declaration: Some(ClassifierDeclaration::Ordinary(internal)),
                 classifier: Some(super::function_classifiers::synthetic(function)),
@@ -317,19 +317,19 @@ impl EmptySymbolSource {
             });
         }
         if package.matches("kotlin/text") {
-            return std::rc::Rc::new(ResolvedSymbols {
+            return std::sync::Arc::new(ResolvedSymbols {
                 callables: Self::builtin_text_callables(name),
                 ..ResolvedSymbols::default()
             });
         }
         if package.matches("kotlin/io") {
-            return std::rc::Rc::new(ResolvedSymbols {
+            return std::sync::Arc::new(ResolvedSymbols {
                 callables: Self::builtin_console_callables(name),
                 ..ResolvedSymbols::default()
             });
         }
         if package.matches("kotlin/coroutines/intrinsics") {
-            return std::rc::Rc::new(ResolvedSymbols {
+            return std::sync::Arc::new(ResolvedSymbols {
                 callables: Self::builtin_coroutine_intrinsic_callables(name),
                 ..ResolvedSymbols::default()
             });
@@ -342,7 +342,7 @@ impl EmptySymbolSource {
             let Some(internal) = matches!(name, "KProperty" | "KFunction")
                 .then(|| crate::types::type_name(&format!("kotlin/reflect/{name}")))
             else {
-                return std::rc::Rc::new(ResolvedSymbols::default());
+                return std::sync::Arc::new(ResolvedSymbols::default());
             };
             let mut classifier = LibraryType::declaration_header();
             classifier.declaration_name = Some(crate::types::ClassifierDeclarationName::TopLevel {
@@ -353,7 +353,7 @@ impl EmptySymbolSource {
             classifier.type_parameters =
                 TypeParameters::invariant(vec!["R".to_string()], vec![Vec::new()]);
             classifier.own_type_parameter_count = classifier.type_params().len();
-            return std::rc::Rc::new(ResolvedSymbols {
+            return std::sync::Arc::new(ResolvedSymbols {
                 classifier_name: Some(internal),
                 classifier_declaration: Some(ClassifierDeclaration::Ordinary(internal)),
                 classifier: Some(std::sync::Arc::new(classifier)),
@@ -361,14 +361,14 @@ impl EmptySymbolSource {
             });
         }
         if !package.matches("kotlin") {
-            return std::rc::Rc::new(ResolvedSymbols::default());
+            return std::sync::Arc::new(ResolvedSymbols::default());
         }
         let callables = Self::builtin_kotlin_callables(name);
         // The provider publishes the identity of each classifier it declares. Asking whether the
         // name was already interned would make a declaration's existence depend on what else this
         // process had seen: `IntArray.size` resolved only after another compilation named it.
         if !Self::declares_classifier(name) {
-            return std::rc::Rc::new(ResolvedSymbols {
+            return std::sync::Arc::new(ResolvedSymbols {
                 callables,
                 ..ResolvedSymbols::default()
             });
@@ -379,7 +379,7 @@ impl EmptySymbolSource {
             package,
             name: name.into(),
         });
-        std::rc::Rc::new(ResolvedSymbols {
+        std::sync::Arc::new(ResolvedSymbols {
             builtin_classifier: false,
             classifier_name: Some(internal),
             classifier_declaration: Some(ClassifierDeclaration::Ordinary(internal)),
@@ -818,7 +818,7 @@ impl crate::symbol_source::SymbolSource for EmptySymbolSource {
         &self,
         namespace: crate::symbol_source::SymbolNamespace,
         name: &str,
-    ) -> std::rc::Rc<ResolvedSymbols> {
+    ) -> std::sync::Arc<ResolvedSymbols> {
         let mut symbols = (*Self::declarations(namespace, name)).clone();
         if let Some(classifier) = &mut symbols.classifier {
             if let Some(internal) = symbols.classifier_name {
@@ -834,7 +834,7 @@ impl crate::symbol_source::SymbolSource for EmptySymbolSource {
                 std::mem::take(&mut symbols.callables),
             );
         }
-        std::rc::Rc::new(symbols)
+        std::sync::Arc::new(symbols)
     }
 }
 

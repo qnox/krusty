@@ -3302,7 +3302,7 @@ impl JvmLibraries {
         &self,
         namespace: SymbolNamespace,
         name: &str,
-    ) -> std::rc::Rc<crate::libraries::ResolvedSymbols> {
+    ) -> std::sync::Arc<crate::libraries::ResolvedSymbols> {
         use crate::libraries::{Callables, ResolvedSymbols};
         if let Some(cached) = self.cp.cached_symbols(self.class_view(), namespace, name) {
             return cached;

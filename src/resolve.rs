@@ -10,6 +10,7 @@
 use crate::fx_hash::{HashMap, HashSet};
 use crate::types::TyKind;
 use std::fmt::Write;
+use std::sync::Arc;
 
 use crate::ast::*;
 use crate::diag::{DiagSink, DiagnosticIdentity, Span};
@@ -1447,7 +1448,7 @@ pub struct TypeInfo {
     /// Stable declaration identities mapped back to retained parser top-level declarations for
     /// inspection consumers. Emission analysis leaves this shared map empty because parser
     /// coordinates must not survive Pass 2.
-    inspection_source_declarations: std::sync::Arc<HashMap<crate::fir::DeclarationId, (u32, u32)>>,
+    inspection_source_declarations: Arc<HashMap<crate::fir::DeclarationId, (u32, u32)>>,
     used_extension_receivers: crate::fx_hash::HashSet<(u32, u32)>,
     /// Synthetic operator calls selected while checking a source expression that does not itself contain
     /// a call node for every desugared operation. Example: reference `x in a..b` resolves both
@@ -1702,7 +1703,7 @@ pub enum ResolvedCall {
         physical_ret: Ty,
         /// Selected callable capabilities, on the semantic target so later consumers ask whether this
         /// exact call suspends or splices without a lookup or an origin branch.
-        deprecation: Option<std::sync::Arc<crate::types::DeprecatedDeclaration>>,
+        deprecation: Option<Arc<crate::types::DeprecatedDeclaration>>,
         inline: InlineKind,
         inline_body_plan: Option<Box<crate::libraries::InlineBodyPlan>>,
         /// Exact declaration type-parameter ordinals carrying `reified`, retained independently of
@@ -2154,7 +2155,7 @@ pub struct ResolvedTopLevelCall {
     pub projected_return_hazard: bool,
     /// The callee's declared contract (from same-module source or classpath `@Metadata`) — the
     /// effects the checker applies at this call site.
-    pub contract: Option<std::sync::Arc<crate::contracts::Contract>>,
+    pub contract: Option<Arc<crate::contracts::Contract>>,
 }
 
 impl TypeInfo {
@@ -3691,7 +3692,7 @@ impl CheckerScope<'_> {
         &self,
         name: &str,
         source: &dyn SymbolSource,
-    ) -> std::rc::Rc<crate::libraries::ResolvedSymbols> {
+    ) -> Arc<crate::libraries::ResolvedSymbols> {
         for rung in self.ancestors() {
             match rung.own_binding(name, Ns::Classifier) {
                 Some(ScopeBinding::LocalClass(internal)) => {
@@ -3707,7 +3708,7 @@ impl CheckerScope<'_> {
                 None => {}
             }
         }
-        std::rc::Rc::new(crate::libraries::ResolvedSymbols::default())
+        Arc::new(crate::libraries::ResolvedSymbols::default())
     }
 
     /// The innermost lexical typealias named `name`. A classifier or type parameter on a nearer
@@ -17495,7 +17496,7 @@ fun box(): String {
     struct FakeMemberPlatform;
 
     impl FakeMemberPlatform {
-        fn callable_symbols(&self, name: &str) -> std::rc::Rc<crate::libraries::ResolvedSymbols> {
+        fn callable_symbols(&self, name: &str) -> Arc<crate::libraries::ResolvedSymbols> {
             if matches!(
                 name,
                 "BoxedComparable"
@@ -17506,7 +17507,7 @@ fun box(): String {
                     | "Factory"
                     | "JavaState"
             ) {
-                return std::rc::Rc::new(crate::libraries::ResolvedSymbols::default());
+                return Arc::new(crate::libraries::ResolvedSymbols::default());
             }
             if matches!(name, "conflictingNames" | "conflictingNamesExt") {
                 let extension = name.ends_with("Ext");
@@ -17542,7 +17543,7 @@ fun box(): String {
                     };
                     info
                 };
-                return std::rc::Rc::new(crate::libraries::ResolvedSymbols {
+                return Arc::new(crate::libraries::ResolvedSymbols {
                     callables: crate::libraries::Callables::Functions(
                         crate::libraries::FunctionSet {
                             overloads: vec![
@@ -17665,7 +17666,7 @@ fun box(): String {
                     Ty::String,
                     "(LContainer;)Ljava/lang/String;",
                 ),
-                _ => return std::rc::Rc::new(crate::libraries::ResolvedSymbols::default()),
+                _ => return Arc::new(crate::libraries::ResolvedSymbols::default()),
             };
             let mut callable = crate::libraries::LibraryCallable::library(
                 owner, name, params, ret, ret, descriptor,
@@ -17709,7 +17710,7 @@ fun box(): String {
                 },
                 ..Default::default()
             };
-            std::rc::Rc::new(crate::libraries::ResolvedSymbols {
+            Arc::new(crate::libraries::ResolvedSymbols {
                 callables: crate::libraries::Callables::Functions(crate::libraries::FunctionSet {
                     overloads: vec![info],
                 }),
@@ -17720,7 +17721,7 @@ fun box(): String {
         fn classifier_record(
             &self,
             internal: TypeName,
-        ) -> Option<std::sync::Arc<crate::libraries::LibraryType>> {
+        ) -> Option<Arc<crate::libraries::LibraryType>> {
             if internal.matches("test/Foo") || internal.matches("test/FooDerived") {
                 let foo = crate::types::type_name("test/Foo");
                 let parameter = Ty::ty_param("T", Ty::nullable(Ty::obj("kotlin/Any")));
@@ -17800,7 +17801,7 @@ fun box(): String {
                             crate::types::TypeParameters::default(),
                         )
                     };
-                return Some(std::sync::Arc::new(crate::libraries::LibraryType {
+                return Some(Arc::new(crate::libraries::LibraryType {
                     klib_identity: None,
                     runtime_exception: None,
                     declaration_name: None,
@@ -17943,7 +17944,7 @@ fun box(): String {
                             .then(|| ((*name).to_string(), declarations))
                     })
                     .collect();
-                std::sync::Arc::new(crate::libraries::LibraryType {
+                Arc::new(crate::libraries::LibraryType {
                     klib_identity: None,
                     runtime_exception: None,
                     declaration_name: None,
@@ -18011,7 +18012,7 @@ fun box(): String {
             &self,
             namespace: crate::symbol_source::SymbolNamespace,
             name: &str,
-        ) -> std::rc::Rc<crate::libraries::ResolvedSymbols> {
+        ) -> Arc<crate::libraries::ResolvedSymbols> {
             let mut record = (*self.callable_symbols(name)).clone();
             let core = crate::libraries::EmptySymbolSource.symbols(namespace, name);
             let internal = match namespace {
@@ -18054,7 +18055,7 @@ fun box(): String {
                     .or_else(|| core.classifier_declaration.clone())
             });
             record.builtin_classifier = internal.is_none() && core.builtin_classifier;
-            std::rc::Rc::new(record)
+            Arc::new(record)
         }
     }
 
@@ -24495,7 +24496,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         builtin_implementations,
         implicit_receiver_selections,
         resolved_source_calls,
-        inspection_source_declarations: std::sync::Arc::default(),
+        inspection_source_declarations: Arc::default(),
         used_extension_receivers,
         resolved_operator_calls,
         resolved_stmt_operator_calls,
@@ -24778,7 +24779,7 @@ pub(crate) struct MemberExtensionFunctionCandidate {
     argument_parameters: Vec<(usize, usize)>,
     visibility: Visibility,
     is_operator: bool,
-    deprecation: Option<std::sync::Arc<crate::types::DeprecatedDeclaration>>,
+    deprecation: Option<Arc<crate::types::DeprecatedDeclaration>>,
     inline: InlineKind,
     inline_body_plan: Option<Box<crate::libraries::InlineBodyPlan>>,
     suspend: bool,
@@ -26062,10 +26063,7 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn resolved_type_name(
-        &self,
-        internal: TypeName,
-    ) -> Option<std::sync::Arc<crate::libraries::LibraryType>> {
+    fn resolved_type_name(&self, internal: TypeName) -> Option<Arc<crate::libraries::LibraryType>> {
         let source = self.fed_source();
         source.classifier(internal).or_else(|| {
             let simple = internal.nested_segment_ref();

@@ -1577,7 +1577,7 @@ pub(crate) fn imported_object_member_symbols(
     source: &dyn SymbolSource,
     owner: TypeName,
     name: &str,
-) -> Option<std::rc::Rc<crate::libraries::ResolvedSymbols>> {
+) -> Option<std::sync::Arc<crate::libraries::ResolvedSymbols>> {
     let classifier = source.classifier(owner)?;
     if !classifier.is_object() {
         return None;
@@ -1745,7 +1745,7 @@ pub(crate) fn imported_object_member_symbols(
 
     let callables = Callables::from_parts(functions, properties);
     (!matches!(callables, Callables::None)).then(|| {
-        std::rc::Rc::new(crate::libraries::ResolvedSymbols {
+        std::sync::Arc::new(crate::libraries::ResolvedSymbols {
             callables,
             ..(*declared).clone()
         })
