@@ -1564,6 +1564,7 @@ pub enum FirStatementKind {
         declaration: BodyLocalCallableDeclarationId,
         callable: LocalCallableId,
         suspend: bool,
+        operator: bool,
         /// The source declared this local function `tailrec`. Carried like `suspend` because it is
         /// a fact about the DECLARATION that lowering needs and cannot recover from the body: a
         /// self-call in a tail position looks the same whether or not the author asked for the
