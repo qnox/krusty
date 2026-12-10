@@ -2726,7 +2726,7 @@ mod tests {
 
     #[test]
     fn inner_class_name_seeding_sorts_late_resolver_rows_with_source_rows() {
-        let resolver: InnerClassResolver = Rc::new(|internal| {
+        let resolver: InnerClassResolver = std::sync::Arc::new(|internal| {
             (internal == "aa/Outer$Alpha").then(|| InnerClassDetails {
                 outer: Some("aa/Outer".to_owned()),
                 name: Some("Alpha".to_owned()),
