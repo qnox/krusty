@@ -134,6 +134,27 @@ impl SymbolSource for CheckerModuleSymbols<'_> {
         }
     }
 
+    fn declared_classifier(
+        &self,
+        internal: TypeName,
+    ) -> Option<std::sync::Arc<crate::libraries::LibraryType>> {
+        match self {
+            Self::Legacy(source) => source.declared_classifier(internal),
+            Self::Streamed(source) => source.declared_classifier(internal),
+        }
+    }
+
+    fn classifier_symbols(
+        &self,
+        namespace: crate::symbol_source::SymbolNamespace,
+        name: &str,
+    ) -> std::rc::Rc<crate::libraries::ClassifierFacet> {
+        match self {
+            Self::Legacy(source) => source.classifier_symbols(namespace, name),
+            Self::Streamed(source) => source.classifier_symbols(namespace, name),
+        }
+    }
+
     fn sees_function(&self, function: &crate::libraries::FunctionInfo) -> bool {
         match self {
             Self::Legacy(source) => source.sees_function(function),

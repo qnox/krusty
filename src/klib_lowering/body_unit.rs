@@ -41,11 +41,13 @@ mod enum_materialization;
 mod fake_overrides;
 mod file_private_functions;
 mod host_imports;
+mod inherited_defaults;
 pub(crate) use fake_overrides::emitted_body;
 #[cfg(test)]
 mod initializer_capability_tests;
 pub(super) mod inline_functions;
 mod local_class;
+mod metadata_functions;
 mod pending_bodies;
 use pending_bodies::{lower_pending_body, PendingBody, PendingInitialization};
 mod private_members;
@@ -203,6 +205,13 @@ impl EmittedDependencyCallable {
         matches!(
             self.realization,
             DependencyExternalRealization::TargetMember
+        )
+    }
+
+    fn is_provider_leaf(self) -> bool {
+        matches!(
+            self.realization,
+            DependencyExternalRealization::ProviderLeaf
         )
     }
 
@@ -1008,6 +1017,13 @@ impl<'s> CallLinker for Linker<'_, 's> {
         self
     }
 
+    fn defaults_supplier(
+        &mut self,
+        callee: &KlibPublicIdSignature,
+    ) -> Result<Option<KlibPublicIdSignature>, KlibBodyDeclineReason> {
+        self.inherited_defaults_supplier(callee)
+    }
+
     fn is_suspend_callable(&self, target: ExternalCallableId) -> bool {
         self.external_is_suspend(target)
     }
@@ -1741,6 +1757,11 @@ impl<'s> CallLinker for Linker<'_, 's> {
                 reason,
             )))
         };
+        if self.sources.bodies.declares_in_metadata(&identity) {
+            return self
+                .metadata_function(&identity, selected)
+                .map_err(callee_declined);
+        }
         let (arena, declaration) = self
             .sources
             .bodies
@@ -2493,6 +2514,18 @@ impl<'s> Linker<'_, 's> {
             return Ok(declared);
         }
         let statements = block_statements(function)?;
+        // A suspend member of a generic materialized class builds a continuation frame that declares
+        // the class's formals, so the class publishes its signature as an installed class does.
+        if header.suspends() {
+            if let Some(member) = &value_member {
+                self.publish_continuation_owner(
+                    ir,
+                    &identity.module,
+                    ir.classes[member.class as usize].fq_name_id(),
+                    header.type_parameters(),
+                )?;
+            }
+        }
         let declared = declare_function(ir, &header);
         let callee = inline_functions::Candidate::new(declared, function, &header, selected);
         callee.declare(ir, self.root, identity, &mut |name| self.is_interface(name))?;
@@ -2523,6 +2556,7 @@ impl<'s> Linker<'_, 's> {
             local_body: None,
             static_initialization: None,
             constructor_instance: None,
+            abstract_slot: false,
         });
         Ok(declared)
     }
