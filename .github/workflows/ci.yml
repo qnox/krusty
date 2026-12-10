@@ -923,8 +923,11 @@ jobs:
         with:
           path: target/cache/krusty-deps
           key: ${{ steps.maven-deps.outputs.cache-primary-key }}
+      # Folding the samples never costs a required lane: a slow or stuck fold loses only the profile.
       - name: stop CPU sampling
         if: always()
+        timeout-minutes: 5
+        continue-on-error: true
         run: scripts/ci-perf.sh stop "$RUNNER_TEMP/ci-perf" e2e
       - name: upload CPU samples
         if: always()
@@ -1437,8 +1440,11 @@ jobs:
         with:
           path: target/cache/box-corpus/${{ matrix.version }}
           key: ${{ steps.box-corpus.outputs.cache-primary-key }}
+      # Folding the samples never costs a required lane: a slow or stuck fold loses only the profile.
       - name: stop CPU sampling
         if: always()
+        timeout-minutes: 5
+        continue-on-error: true
         run: scripts/ci-perf.sh stop "$RUNNER_TEMP/ci-perf" conformance-${{ matrix.version }}-${{ matrix.target }}
       - name: upload CPU samples
         if: always()
