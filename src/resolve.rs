@@ -36915,37 +36915,10 @@ impl<'a> Checker<'a> {
                 }
             }
         }
-        // Function types of one arity are related by their parameters (contravariant) and result
-        // (covariant): `(Int) -> Int?` is not a `(String) -> String?`. A type that still names an
-        // unsolved variable, a type parameter, or an error is decided where it is solved.
+        // Function types of one arity are related by their parameters and result, not by arity alone.
         if let (TyKind::Fun(e), TyKind::Fun(a)) = (expected.kind(), actual.kind()) {
             if e.params.len() == a.params.len() {
-                let settled = |ty: Ty| {
-                    !ty.mentions_ty_param()
-                        && !ty.mentions_type_variable()
-                        && !ty.mentions_pending()
-                        && !ty.mentions_error()
-                };
-                // A result is coerced to `Unit` where `Unit` is expected: the operand's own result
-                // is then no part of the relation (`function_value_needs_conversion` decides
-                // where that coercion is not allowed).
-                let related = if e.ret == Ty::Unit {
-                    a.with_components(a.params.to_vec(), Ty::Unit)
-                } else {
-                    actual
-                };
-                // An argument is related where the call is resolved, against the formals it
-                // solves; only a value stored, returned or assigned meets its type here.
-                let mismatched = !matches!(ctx, "argument" | "generic argument")
-                    && settled(expected)
-                    && settled(actual)
-                    && !crate::assignable::is_assignable(
-                        &crate::assignable::TyCtx::new(),
-                        self,
-                        related,
-                        expected,
-                    );
-                if mismatched || self.function_value_needs_conversion(ctx, e, a) {
+                if self.function_value_is_rejected(ctx, expected, actual, e, a) {
                     self.report_assignability_error(declared_expected, declared_actual, span, ctx);
                 }
                 return;

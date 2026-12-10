@@ -32,19 +32,7 @@ fn a_function_value_of_other_parameter_or_result_types_is_rejected_like_kotlinc(
     common::assert_errors_match_kotlinc(&sources, &reference_args);
 }
 
-const ACCEPTED: &str = r#"
-fun widerParameter(q: (Any) -> Int): (String) -> Int = q
-fun narrowerResult(q: (Int) -> String): (Int) -> CharSequence = q
-fun nullableResult(q: (Int) -> String): (Int) -> String? = q
-fun starParameter(q: (Int) -> String): (Nothing) -> Any? = q
-
-fun box(): String {
-    if (widerParameter { it.hashCode() }("a") != "a".hashCode()) return "wider"
-    if (narrowerResult { "r" }(1) != "r") return "narrower"
-    if (nullableResult { "n" }(1) != "n") return "nullable"
-    return "OK"
-}
-"#;
+const ACCEPTED: &str = include_str!("box_regressions/functionTypeVarianceAccepted.kt");
 
 #[test]
 fn a_function_value_that_fits_by_variance_is_accepted() {
