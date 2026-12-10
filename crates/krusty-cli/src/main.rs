@@ -107,46 +107,66 @@ fn main() {
         run_persistent_worker(&argv);
         return;
     }
+    let status = run_compiler(argv, &mut |text| print!("{text}"), &mut |text| {
+        eprint!("{text}")
+    });
+    if status != 0 {
+        std::process::exit(status);
+    }
+}
+
+/// Where a compilation's standard output or standard error goes.
+pub type Printed<'a> = &'a mut dyn FnMut(std::fmt::Arguments<'_>);
+
+/// Run the compiler as its command line `argv` asks and return the exit status. Everything it
+/// has to say goes to `stdout` and `stderr`, and nothing ends the process, so one process can
+/// run many command lines.
+pub fn run_compiler(argv: Vec<String>, stdout: Printed<'_>, stderr: Printed<'_>) -> i32 {
     let opts = cli::parse(argv);
 
     // kotlinc rejects a malformed command line before anything else, in these words.
     if let Some(report) = argument_error_report(&opts) {
-        eprint!("{report}");
-        std::process::exit(1);
+        stderr(format_args!("{report}"));
+        return 1;
     }
     if opts.print_version {
-        println!("{}", cli::version_line());
-        return;
+        stdout(format_args!("{}\n", cli::version_line()));
+        return 0;
     }
     if opts.print_help {
-        println!("{}", cli::HELP);
-        return;
+        stdout(format_args!("{}\n", cli::HELP));
+        return 0;
     }
     if let Some(report) = error_report(&opts) {
-        eprint!("{report}");
-        std::process::exit(opts.error_exit_status());
+        stderr(format_args!("{report}"));
+        return opts.error_exit_status();
     }
-    eprint!("{}", parse_report(&opts));
+    stderr(format_args!("{}", parse_report(&opts)));
     if opts.sources.is_empty()
         && !opts.allow_no_source_files
         && opts.retired_version_error.is_none()
     {
-        eprintln!("krusty: no source files. Use -help for usage.");
-        std::process::exit(2);
+        stderr(format_args!(
+            "krusty: no source files. Use -help for usage.\n"
+        ));
+        return 2;
     }
 
-    match compile(&opts) {
-        Ok(emitted) => println!(
-            "ok: emitted {emitted} class file(s) to {}",
-            opts.dest.display()
-        ),
+    match compile(&opts, stderr) {
+        Ok(emitted) => {
+            stdout(format_args!(
+                "ok: emitted {emitted} class file(s) to {}\n",
+                opts.dest.display()
+            ));
+            0
+        }
         Err(error) => {
-            eprint!("{error}");
-            std::process::exit(if error.plugin_refusal {
+            stderr(format_args!("{error}"));
+            if error.plugin_refusal {
                 EXIT_PLUGIN_REFUSAL
             } else {
                 1
-            });
+            }
         }
     }
 }
@@ -327,14 +347,15 @@ fn run_verify_compile(argv: &[String]) {
                 eprint!("{}", parse_report(&opts));
                 // A panic is one more way krusty fails this compilation, not a reason to lose the
                 // record of the build's other compilations.
-                let compiled =
-                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| compile(&opts)))
-                        .unwrap_or_else(|payload| {
-                            Err(CompileError::from(format!(
-                                "error: internal compiler panic: {}\n",
-                                panic_text(&*payload)
-                            )))
-                        });
+                let compiled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    compile(&opts, &mut |text| eprint!("{text}"))
+                }))
+                .unwrap_or_else(|payload| {
+                    Err(CompileError::from(format!(
+                        "error: internal compiler panic: {}\n",
+                        panic_text(&*payload)
+                    )))
+                });
                 record.krusty_millis = Some(started.elapsed().as_millis() as u64);
                 record.krusty_peak_rss_bytes = verify::peak_rss_bytes();
                 match compiled {
@@ -553,7 +574,7 @@ fn compile_work_unit(unit: krusty_cli::worker::WorkUnit) -> Result<(), WorkFailu
                 format!("krusty: {}\n", errors.join("; ")),
             ));
         }
-        compile(&opts).map_err(|error| {
+        compile(&opts, &mut |text| eprint!("{text}")).map_err(|error| {
             let kind = if error.plugin_refusal {
                 FailureKind::Unimplemented
             } else {
@@ -718,16 +739,16 @@ fn configuration_report(opts: &cli::Options) -> Result<String, String> {
 /// Extracted from `main` so the Bazel persistent worker can run a compilation and REPORT its failure
 /// instead of terminating: a worker that exits on a broken source takes the whole build's worker
 /// process down with it.
-pub fn compile(opts: &cli::Options) -> Result<usize, CompileError> {
+pub fn compile(opts: &cli::Options, stderr: Printed<'_>) -> Result<usize, CompileError> {
     let report = configuration_report(opts)?;
-    eprint!("{report}");
-    let report_fragment_notes = || {
+    stderr(format_args!("{report}"));
+    let report_fragment_notes = |stderr: Printed<'_>| {
         for note in &opts.fragment_library_notes {
-            eprintln!("info: {note}");
+            stderr(format_args!("info: {note}\n"));
         }
     };
     if opts.report_all_warnings {
-        report_fragment_notes();
+        report_fragment_notes(stderr);
     }
 
     let version = match opts.kotlin_reference_version {
@@ -750,7 +771,7 @@ pub fn compile(opts: &cli::Options) -> Result<usize, CompileError> {
     // Say so BEFORE an entry is silently dropped by the reader: a missing or unopenable jar
     // otherwise surfaces only as unresolved references with nothing pointing at the jar.
     for problem in cli::classpath_entry_problems(&opts.classpath) {
-        eprintln!("{problem}");
+        stderr(format_args!("{problem}\n"));
     }
     opts.check_jdk_release().map_err(|errors| {
         errors
@@ -764,11 +785,11 @@ pub fn compile(opts: &cli::Options) -> Result<usize, CompileError> {
     let effective_classpath = inputs.effective_classpath().to_vec();
     let plugins = opts.resolve_plugins(&effective_classpath);
     for note in &plugins.notes {
-        eprintln!("info: {note}");
+        stderr(format_args!("info: {note}\n"));
     }
     // kotlinc announces the argument before it compiles anything.
     if opts.jvm_enable_preview {
-        eprintln!("info: using preview Java language features");
+        stderr(format_args!("info: using preview Java language features\n"));
     }
     if !plugins.errors.is_empty() {
         return Err(plugins
@@ -941,9 +962,12 @@ pub fn compile(opts: &cli::Options) -> Result<usize, CompileError> {
         return Err(report.into());
     }
     if !opts.report_all_warnings {
-        report_fragment_notes();
+        report_fragment_notes(stderr);
     }
-    eprint!("{}", diags.render_all(&rendered, opts.diagnostic_names));
+    stderr(format_args!(
+        "{}",
+        diags.render_all(&rendered, opts.diagnostic_names)
+    ));
 
     output.commit().map_err(|error| {
         format!(
@@ -1030,5 +1054,46 @@ mod tests {
         ] {
             assert_eq!(report(&arguments), expected, "{arguments:?}");
         }
+    }
+
+    /// What a command line printed on each stream, and its exit status.
+    fn ran(arguments: &[&str]) -> (String, String, i32) {
+        let (mut stdout, mut stderr) = (String::new(), String::new());
+        let status = run_compiler(
+            arguments
+                .iter()
+                .map(|&argument| argument.to_owned())
+                .collect(),
+            &mut |text| stdout.push_str(&text.to_string()),
+            &mut |text| stderr.push_str(&text.to_string()),
+        );
+        (stdout, stderr, status)
+    }
+
+    #[test]
+    fn a_command_line_reports_to_its_caller_and_returns_its_exit_status() {
+        assert_eq!(
+            ran(&["-version"]),
+            (format!("{}\n", cli::version_line()), String::new(), 0)
+        );
+        assert_eq!(
+            ran(&[]),
+            (
+                String::new(),
+                "krusty: no source files. Use -help for usage.\n".to_owned(),
+                2
+            )
+        );
+        assert_eq!(
+            ran(&["-Xbackend-threads=-1", "A.kt"]),
+            (
+                String::new(),
+                "error: -Xbackend-threads value cannot be negative\n".to_owned(),
+                1
+            )
+        );
+        let missing = "/krusty-no-such-directory/Missing.kt";
+        let (stdout, stderr, status) = ran(&[missing, "-no-stdlib", "-no-jdk"]);
+        assert_eq!((stdout.as_str(), status), ("", 1), "{stderr}");
     }
 }
