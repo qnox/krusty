@@ -2,6 +2,7 @@
 //! `var` can change between reads and proves nothing.
 
 use super::common;
+use super::diagnostics_parity_support::expected_unsafe_call;
 
 fn diags(src: &str) -> Vec<String> {
     let stdlib = common::stdlib_jar();
@@ -23,33 +24,28 @@ class Holder {\n\
     assert_eq!(diags(SRC), Vec::<String>::new());
 }
 
-/// The `file:line` of every error each compiler reports for `source`, kotlinc's first.
-/// A smart cast kotlinc names impossible is an unsafe call in krusty, so neither the wording nor
-/// the column is compared; the lines both reject are.
-fn error_positions(source: &str) -> (Vec<String>, Vec<String>) {
-    let result = common::compiler_diagnostics(&[("Main.kt", source)], &[common::stdlib_jar()]);
-    let krusty_output = format!("{}{}", result.krusty_stderr, result.krusty_stdout);
-    let positions = |output: &str| {
-        common::compiler_errors(output)
-            .iter()
-            .map(|error| format!("{}:{}", error.file, error.line))
-            .collect::<Vec<_>>()
-    };
-    (
-        positions(&result.reference_stderr),
-        positions(&krusty_output),
-    )
-}
-
+/// kotlinc rejects a read of a `var` accessor's `field` after a null check as an impossible smart
+/// cast (its field can change between the reads); krusty reports the same read at the same line as
+/// an unsafe call. The test pins both complete outputs, so a change to either one fails here.
 #[test]
 fn field_of_a_var_accessor_proves_nothing() {
     const SRC: &str = "class Holder {\n\
     var member: String? = \"\"\n\
         get() = if (field != null) field.length.toString() else null\n\
 }\n";
-    let (kotlinc, krusty) = error_positions(SRC);
-    assert_eq!(kotlinc, vec!["Main.kt:3".to_string()]);
-    assert_eq!(krusty, kotlinc);
+    let result = common::compiler_diagnostics(&[("Main.kt", SRC)], &[common::stdlib_jar()]);
+    let lines = |output: &str| {
+        common::compiler_errors(output)
+            .iter()
+            .map(|error| format!("{}:{}", error.file, error.line))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(lines(&result.reference_stderr), vec!["Main.kt:3".to_string()]);
+    assert_eq!(
+        lines(&format!("{}{}", result.krusty_stderr, result.krusty_stdout)),
+        vec!["Main.kt:3".to_string()]
+    );
+    assert_eq!(diags(SRC), vec![expected_unsafe_call("String?")]);
 }
 
 #[test]
@@ -65,7 +61,5 @@ fn an_accessor_nested_in_a_getter_does_not_read_the_outer_fields_proof() {
         }\n\
         return null\n\
     }\n";
-    let (kotlinc, krusty) = error_positions(SRC);
-    assert_eq!(kotlinc, vec!["Main.kt:6".to_string()]);
-    assert_eq!(krusty, kotlinc);
+    common::assert_errors_match_kotlinc(&[("Main.kt", SRC)], &[common::stdlib_jar().to_string_lossy().into_owned()]);
 }
