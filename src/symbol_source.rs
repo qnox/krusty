@@ -119,7 +119,7 @@ pub enum CompanionMemberDeclaration<'a> {
 /// and a checked unit only looks it up. The member's owner and name are determined by its identity.
 #[derive(Default)]
 pub struct BuiltinImplementationMemo {
-    facts: std::cell::RefCell<
+    facts: crate::worker_cells::SharedCell<
         crate::fx_hash::HashMap<
             crate::fir::ExternalCallableId,
             Box<[crate::fir::BuiltinImplementation]>,
@@ -166,13 +166,16 @@ struct FamilyKey {
 ///
 /// A family is a function of the source's declarations alone, so a caller that owns a source which
 /// cannot change for the memo's lifetime can read it once and share the answer. Callers hold the
-/// family behind an [`std::rc::Rc`] and clone only the declarations they keep. The memo never outlives the
+/// family behind an [`std::sync::Arc`] and clone only the declarations they keep. The memo never outlives the
 /// frozen source that owns it, and no borrow is held while a family is computed, because computing
 /// one reads the families of the classifiers it overrides.
 #[derive(Default)]
 pub struct HierarchyMemberMemo {
-    families: std::cell::RefCell<
-        crate::fx_hash::HashMap<FamilyKey, crate::fx_hash::HashMap<String, std::rc::Rc<Callables>>>,
+    families: crate::worker_cells::SharedCell<
+        crate::fx_hash::HashMap<
+            FamilyKey,
+            crate::fx_hash::HashMap<String, std::sync::Arc<Callables>>,
+        >,
     >,
 }
 
@@ -184,7 +187,7 @@ impl HierarchyMemberMemo {
         precise_flexible_lower: bool,
         name: &str,
         compute: impl FnOnce() -> Callables,
-    ) -> std::rc::Rc<Callables> {
+    ) -> std::sync::Arc<Callables> {
         let key = FamilyKey {
             receiver,
             view,
@@ -198,7 +201,7 @@ impl HierarchyMemberMemo {
         {
             return family.clone();
         }
-        let family = std::rc::Rc::new(compute());
+        let family = std::sync::Arc::new(compute());
         self.families
             .borrow_mut()
             .entry(key)

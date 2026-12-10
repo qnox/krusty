@@ -462,7 +462,7 @@ pub(super) fn root_expression(body: &FirBody) -> FirExprId {
 
 pub(super) fn jvm_semantics() -> Box<dyn SemanticPlatform> {
     Box::new(
-        crate::jvm::jvm_libraries::JvmLibraries::new(std::rc::Rc::new(
+        crate::jvm::jvm_libraries::JvmLibraries::new(std::sync::Arc::new(
             crate::jvm::classpath::Classpath::new(crate::toolchain::jvm_classpath_jars_for(
                 "// WITH_REFLECT",
             )),
@@ -477,7 +477,7 @@ pub(super) fn jvm_stdlib_semantics() -> Box<dyn SemanticPlatform> {
         classpath.push(jdk);
     }
     Box::new(
-        crate::jvm::jvm_libraries::JvmLibraries::new(std::rc::Rc::new(
+        crate::jvm::jvm_libraries::JvmLibraries::new(std::sync::Arc::new(
             crate::jvm::classpath::Classpath::new(classpath),
         ))
         .expect("JVM provider initialization"),

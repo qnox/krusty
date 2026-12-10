@@ -1,4 +1,4 @@
-use std::rc::Rc;
+use std::sync::Arc;
 
 use krusty::jvm::classpath::Classpath;
 use krusty::jvm::jvm_libraries::JvmLibraries;
@@ -12,7 +12,7 @@ use krusty_lsp::deps_render::{
 };
 
 fn load(internal: &str) -> Option<(LibraryType, Option<KotlinMembers>)> {
-    let cp = Rc::new(stdlib_classpath());
+    let cp = std::sync::Arc::new(stdlib_classpath());
     if cp.scan_types().is_empty() {
         return None;
     }
@@ -127,10 +127,10 @@ fn renders_enum_entries() {
     );
 }
 
-fn jdk_and_stdlib_classpath() -> Option<Rc<Classpath>> {
+fn jdk_and_stdlib_classpath() -> Option<Arc<Classpath>> {
     let modules = krusty::toolchain::jdk_modules()?;
     let stdlib = krusty::toolchain::stdlib_jar()?;
-    let cp = Rc::new(Classpath::new(vec![modules, stdlib]));
+    let cp = std::sync::Arc::new(Classpath::new(vec![modules, stdlib]));
     (!cp.scan_types().is_empty()).then_some(cp)
 }
 
@@ -362,7 +362,7 @@ fn finds_a_top_level_function_in_the_facade_source() {
             b"package com.example\n\nfun makeGadget() = Unit\n\nfun makeWidget() = Unit\n",
         )],
     );
-    let cp = Rc::new(Classpath::new(vec![classes]));
+    let cp = std::sync::Arc::new(Classpath::new(vec![classes]));
 
     let (text, span) = materialize(&cp, "com/example/UtilsKt", "makeWidget", "()V", true)
         .expect("initialize JVM provider")
@@ -401,7 +401,7 @@ fn finds_generic_extension_and_overloaded_facade_callables() {
               val String.label: String get() = this\n",
         )],
     );
-    let cp = Rc::new(Classpath::new(vec![classes]));
+    let cp = std::sync::Arc::new(Classpath::new(vec![classes]));
 
     let (text, overloaded) = materialize(
         &cp,
@@ -502,7 +502,7 @@ fn points_at_the_declaration_rather_than_an_earlier_mention() {
             b"package com.example\n\n// Widget helpers live here.\nfun makeWidget(): Widget = TODO()\n\nclass Widget\n",
         )],
     );
-    let cp = Rc::new(Classpath::new(vec![classes]));
+    let cp = std::sync::Arc::new(Classpath::new(vec![classes]));
 
     let (text, span) = materialize(&cp, "com/example/Widget", "", "", true)
         .expect("initialize JVM provider")
@@ -522,7 +522,7 @@ fn points_at_the_declaration_rather_than_an_earlier_mention() {
 
 #[test]
 fn materialize_prefers_attached_source_and_honors_the_flag() {
-    let cp = Rc::new(stdlib_classpath());
+    let cp = std::sync::Arc::new(stdlib_classpath());
     if cp.scan_types().is_empty() {
         return;
     }
@@ -548,7 +548,7 @@ fn materialize_prefers_attached_source_and_honors_the_flag() {
             b"package com.example\nclass Widget",
         )],
     );
-    let cp2 = Rc::new(Classpath::new(vec![classes]));
+    let cp2 = std::sync::Arc::new(Classpath::new(vec![classes]));
     match materialize(&cp2, "com/example/Widget", "", "", true)
         .expect("initialize JVM provider")
         .expect("materialize widget")
@@ -565,7 +565,7 @@ fn materialize_prefers_attached_source_and_honors_the_flag() {
 
 #[test]
 fn the_real_stdlib_classpath_is_searchable_by_class_name() {
-    let cp = Rc::new(stdlib_classpath());
+    let cp = Arc::new(stdlib_classpath());
     if cp.scan_types().is_empty() {
         return;
     }
@@ -607,7 +607,7 @@ fn the_real_stdlib_classpath_is_searchable_by_class_name() {
 
 #[test]
 fn a_ranked_dependency_class_becomes_a_file_with_a_range() {
-    let cp = Rc::new(stdlib_classpath());
+    let cp = Arc::new(stdlib_classpath());
     if cp.scan_types().is_empty() {
         return;
     }
@@ -663,7 +663,7 @@ fn a_cached_classpath_yields_the_same_index_and_is_reused() {
         return;
     };
     let entries = vec![stdlib];
-    let cp = Rc::new(Classpath::new(entries.clone()));
+    let cp = std::sync::Arc::new(Classpath::new(entries.clone()));
     if cp.scan_types().is_empty() {
         return;
     }

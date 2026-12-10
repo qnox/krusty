@@ -25,7 +25,7 @@ pub fn compile_in_process_with_friend_paths(
 ) -> Option<Vec<(String, Vec<u8>)>> {
     let mut paths = cp_jars.to_vec();
     paths.extend(jdk_modules.map(std::path::Path::to_path_buf));
-    let cp = std::rc::Rc::new(krusty::jvm::classpath::Classpath::new_with_friend_paths(
+    let cp = std::sync::Arc::new(krusty::jvm::classpath::Classpath::new_with_friend_paths(
         paths,
         friend_paths.to_vec(),
     ));
@@ -590,7 +590,7 @@ fn krusty_cli_diagnostics_in_process(
         } else {
             let mut paths = jars.clone();
             paths.extend(jdk_arg.map(std::path::Path::to_path_buf));
-            std::rc::Rc::new(Classpath::new_with_friend_paths(
+            std::sync::Arc::new(Classpath::new_with_friend_paths(
                 paths,
                 friend_paths.to_vec(),
             ))
