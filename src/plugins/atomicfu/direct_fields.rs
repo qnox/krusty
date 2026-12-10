@@ -1,10 +1,17 @@
-//! Wasm and Native realizations of a class's `Int`, `Long`, `Boolean` and reference atomics.
+//! Wasm and Native realizations of a class's `Int`, `Long`, `Boolean` and reference atomics, and
+//! of its atomic arrays.
 //!
 //! Wasm atomicfu stores the value in an ordinary field and updates it with a plain
 //! read-modify-write, which is what its runtime does (`AtomicInt.incrementAndGet` is `++value`).
 //! Native stores the same value and updates it with a single atomic instruction, the checked
 //! atomic field access the target realizes. The compilation target selects which of those
 //! representations runs.
+//!
+//! An atomic array's field holds an array of its elements' values (`IntArray`, `LongArray`, or
+//! `Array<Any?>`, a Boolean element stored as the `Int` 1 or 0), whose elements are updated as a
+//! field is: with plain reads and writes on Wasm, as its runtime's array of atomics does, and with
+//! the atomic element accesses on Native, which `kotlin.concurrent`'s atomic arrays, the arrays
+//! kotlinc's Native transform makes, apply to the same array.
 //!
 //! Every operation captures its receiver and its arguments, in call order, before it reads or
 //! writes the field. `compareAndSet(0, nextValue())` therefore calls `nextValue` when the
@@ -53,17 +60,36 @@ pub(super) fn rewrite(
 }
 
 fn retarget_field(ir: &mut IrFile, slot: &DirectAtomic, representation: FieldRepresentation) {
-    let storage = &mut ir.classes[slot.class as usize].fields[slot.field as usize];
-    storage.ty = slot.value.storage();
-    storage.flags = storage.flags.with_is_final(false);
-    if representation == FieldRepresentation::NativeAtomic {
-        storage.flags = storage.flags.with_is_atomic(true);
-    }
     let (store, initial) = slot.initializer;
-    let initial = slot.value.stored(ir, initial);
+    let initial = if slot.array {
+        let array_type = Ty::array(slot.value.storage());
+        ir.classes[slot.class as usize].fields[slot.field as usize].ty = array_type;
+        let array = ir.add_expr(IrExpr::NewArray {
+            array_type,
+            size: initial,
+        });
+        ir.set_logical_type(array, array_type);
+        array
+    } else {
+        let storage = &mut ir.classes[slot.class as usize].fields[slot.field as usize];
+        storage.ty = slot.value.storage();
+        storage.flags = storage.flags.with_is_final(false);
+        if representation == FieldRepresentation::NativeAtomic {
+            storage.flags = storage.flags.with_is_atomic(true);
+        }
+        slot.value.stored(ir, initial)
+    };
     if let IrExpr::SetField { value, .. } = &mut ir.exprs[store as usize] {
         *value = initial;
     }
+}
+
+/// Where an operation's value is stored: the atomic's field of an instance, or an element of the
+/// array an atomic array's field holds.
+#[derive(Clone, Copy)]
+enum Location {
+    Field { instance: u32 },
+    Element { array: u32, index: u32 },
 }
 
 /// One operation, after its receiver and arguments have been named.
@@ -76,12 +102,32 @@ struct Lowering<'a> {
 }
 
 impl Lowering<'_> {
-    /// Receiver, then each argument, then the field operation.
+    /// Receiver, then the element's index, then each argument, then the field operation.
     fn emit(mut self) -> Option<u32> {
         let class_ty = Ty::obj_name(self.ir.classes[self.operation.class as usize].fq_name);
         let storage = self.operation.value.storage();
         let receiver = self.operation.instance;
         let instance = self.capture(receiver, class_ty);
+        if self.operation.op == AtomicOp::Size {
+            let array = self.array(instance);
+            return Some(self.ir.add_expr(IrExpr::Call {
+                callee: Box::new(crate::ir::Callee::Intrinsic {
+                    operation: crate::ir::IrIntrinsic::ArraySize,
+                    ret: Ty::Int,
+                }),
+                dispatch_receiver: Some(array),
+                args: Vec::new(),
+            }));
+        }
+        let instance = match self.operation.index {
+            Some(index) => {
+                let array = self.array(instance);
+                let array = self.capture(array, Ty::array(storage));
+                let index = self.capture(index, Ty::Int);
+                Location::Element { array, index }
+            }
+            None => Location::Field { instance },
+        };
         let source_arguments = self.operation.arguments.clone();
         let arguments = source_arguments
             .iter()
@@ -117,10 +163,23 @@ impl Lowering<'_> {
             AtomicOp::IncrementAndGet => Some(self.step(instance, true, true)),
             AtomicOp::GetAndDecrement => Some(self.step(instance, false, false)),
             AtomicOp::DecrementAndGet => Some(self.step(instance, true, false)),
+            AtomicOp::Size => unreachable!("an atomic array's size is read before its elements"),
         }
     }
 
-    fn compare_and_set(&mut self, instance: u32, expected: u32, update: u32) -> u32 {
+    /// The array an atomic array's field of `instance` holds.
+    fn array(&mut self, instance: u32) -> u32 {
+        let array = self.ir.add_expr(IrExpr::GetField {
+            receiver: instance,
+            class: self.operation.class,
+            index: self.operation.field,
+        });
+        self.ir
+            .set_logical_type(array, Ty::array(self.operation.value.storage()));
+        array
+    }
+
+    fn compare_and_set(&mut self, instance: Location, expected: u32, update: u32) -> u32 {
         match self.representation {
             FieldRepresentation::WasmValue => {
                 let current = self.read(instance);
@@ -155,7 +214,7 @@ impl Lowering<'_> {
         }
     }
 
-    fn exchange(&mut self, instance: u32, update: u32) -> u32 {
+    fn exchange(&mut self, instance: Location, update: u32) -> u32 {
         match self.representation {
             FieldRepresentation::WasmValue => {
                 let loaded = self.read(instance);
@@ -186,7 +245,7 @@ impl Lowering<'_> {
 
     /// An increment adds one. A decrement subtracts one from a plain field and adds minus one
     /// atomically, as the atomic instruction only adds.
-    fn step(&mut self, instance: u32, returns_new: bool, increment: bool) -> u32 {
+    fn step(&mut self, instance: Location, returns_new: bool, increment: bool) -> u32 {
         let (delta, op) = match (increment, self.representation) {
             (true, _) => (self.unit(1), IrBinOp::Add),
             (false, FieldRepresentation::WasmValue) => (self.unit(1), IrBinOp::Sub),
@@ -197,7 +256,13 @@ impl Lowering<'_> {
 
     /// Apply `delta` to the field. The result is the previous value, or, given `result_delta`, the
     /// previous value combined with it.
-    fn update(&mut self, instance: u32, delta: u32, op: IrBinOp, result_delta: Option<u32>) -> u32 {
+    fn update(
+        &mut self,
+        instance: Location,
+        delta: u32,
+        op: IrBinOp,
+        result_delta: Option<u32>,
+    ) -> u32 {
         let value_ty = self.operation.value.ty();
         match self.representation {
             FieldRepresentation::WasmValue => {
@@ -269,37 +334,79 @@ impl Lowering<'_> {
         self.ir.add_expr(IrExpr::GetValue(index))
     }
 
-    fn read(&mut self, instance: u32) -> u32 {
-        let class = self.operation.class;
-        let index = self.operation.field;
-        self.ir.add_expr(IrExpr::GetField {
-            receiver: instance,
-            class,
-            index,
-        })
+    fn read(&mut self, location: Location) -> u32 {
+        match location {
+            Location::Field { instance } => self.ir.add_expr(IrExpr::GetField {
+                receiver: instance,
+                class: self.operation.class,
+                index: self.operation.field,
+            }),
+            Location::Element { .. }
+                if self.representation == FieldRepresentation::NativeAtomic =>
+            {
+                let storage = self.operation.value.storage();
+                self.atomic(AtomicOperation::Load, location, Vec::new(), storage)
+            }
+            Location::Element { array, index } => {
+                let storage = self.operation.value.storage();
+                let read = self.element(
+                    crate::ir::IrIntrinsic::array_get(),
+                    storage,
+                    array,
+                    vec![index],
+                );
+                self.ir.set_logical_type(read, storage);
+                read
+            }
+        }
     }
 
-    fn write(&mut self, instance: u32, value: u32) -> u32 {
-        let class = self.operation.class;
-        let index = self.operation.field;
-        self.ir.add_expr(IrExpr::SetField {
-            receiver: instance,
-            class,
-            index,
-            value,
+    fn write(&mut self, location: Location, value: u32) -> u32 {
+        match location {
+            Location::Field { instance } => self.ir.add_expr(IrExpr::SetField {
+                receiver: instance,
+                class: self.operation.class,
+                index: self.operation.field,
+                value,
+            }),
+            Location::Element { .. }
+                if self.representation == FieldRepresentation::NativeAtomic =>
+            {
+                self.atomic(AtomicOperation::Store, location, vec![value], Ty::Unit)
+            }
+            Location::Element { array, index } => self.element(
+                crate::ir::IrIntrinsic::ArraySet,
+                Ty::Unit,
+                array,
+                vec![index, value],
+            ),
+        }
+    }
+
+    /// A read or write of an atomic array's element.
+    fn element(
+        &mut self,
+        operation: crate::ir::IrIntrinsic,
+        ret: Ty,
+        array: u32,
+        args: Vec<u32>,
+    ) -> u32 {
+        self.ir.add_expr(IrExpr::Call {
+            callee: Box::new(crate::ir::Callee::Intrinsic { operation, ret }),
+            dispatch_receiver: Some(array),
+            args,
         })
     }
 
     fn atomic(
         &mut self,
         operation: AtomicOperation,
-        instance: u32,
+        location: Location,
         operands: Vec<u32>,
         result: Ty,
     ) -> u32 {
-        let access = self
-            .ir
-            .add_expr(IrExpr::Checked(Box::new(IrCheckedOperation::AtomicField {
+        let checked = match location {
+            Location::Field { instance } => IrCheckedOperation::AtomicField {
                 operation,
                 storage: crate::ir::IrAtomicFieldStorage::Instance {
                     receiver: instance,
@@ -307,7 +414,15 @@ impl Lowering<'_> {
                     index: self.operation.field,
                 },
                 operands,
-            })));
+            },
+            Location::Element { array, index } => IrCheckedOperation::AtomicArrayElement {
+                operation,
+                array,
+                index,
+                operands,
+            },
+        };
+        let access = self.ir.add_expr(IrExpr::Checked(Box::new(checked)));
         self.ir.set_logical_type(access, result);
         access
     }

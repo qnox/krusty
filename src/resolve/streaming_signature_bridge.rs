@@ -74,7 +74,7 @@ use implicit_context_candidates::SignatureImplicitReceiver;
 use value_selection::{SelectedEnumEntry, SelectedValue};
 
 use super::declined_header_receiver::decline_header;
-pub(super) use declaration_aliases::publish_compact_nested_aliases;
+pub(super) use declaration_aliases::{publish_compact_nested_aliases, CompactAliasFile};
 pub(crate) use declaration_conflicts::finalize_streamed_top_level_conflicts;
 use declaration_spellings::finalized_compact_declared_spellings;
 pub(super) use header_projection::*;
@@ -1198,11 +1198,7 @@ impl ProductionSignatureSemantics<'_> {
             let slots = crate::libraries::map_call_args(
                 &source_indices,
                 Some(&names),
-                &call_sig.param_names,
-                parameter_indices.len(),
-                call_sig.required,
-                &call_sig.param_defaults,
-                call_sig.vararg_index,
+                crate::libraries::ParameterSlots::of(&call_sig, parameter_indices.len()),
                 trailing_lambda,
             )
             .ok()?;
@@ -1277,11 +1273,10 @@ impl ProductionSignatureSemantics<'_> {
         let slots = crate::libraries::map_call_args(
             &source_indices,
             Some(names),
-            &candidate.call_sig.param_names,
-            candidate.semantic_params().len(),
-            candidate.call_sig.required,
-            &candidate.call_sig.param_defaults,
-            candidate.call_sig.vararg_index,
+            crate::libraries::ParameterSlots::of(
+                &candidate.call_sig,
+                candidate.semantic_params().len(),
+            ),
             trailing_lambda,
         )
         .ok()?;
@@ -1400,11 +1395,10 @@ impl ProductionSignatureSemantics<'_> {
                 crate::libraries::map_call_args(
                     &source_indices,
                     Some(names),
-                    &candidate.call_sig.param_names,
-                    candidate.semantic_params().len(),
-                    candidate.call_sig.required,
-                    &candidate.call_sig.param_defaults,
-                    candidate.call_sig.vararg_index,
+                    crate::libraries::ParameterSlots::of(
+                        &candidate.call_sig,
+                        candidate.semantic_params().len(),
+                    ),
                     trailing_lambda,
                 )
                 .is_ok()
@@ -1448,18 +1442,7 @@ impl ProductionSignatureSemantics<'_> {
         arguments: &[crate::fir::SigCallArgumentProbe<'_>],
         trailing_lambda: bool,
     ) -> Option<crate::libraries::FunctionInfo> {
-        let names = arguments
-            .iter()
-            .map(|argument| match argument {
-                crate::fir::SigCallArgumentProbe::Typed(argument) => {
-                    argument.name.map(str::to_owned)
-                }
-                crate::fir::SigCallArgumentProbe::PostponedLambda { name, .. }
-                | crate::fir::SigCallArgumentProbe::PostponedCallableReference { name, .. } => {
-                    name.map(str::to_owned)
-                }
-            })
-            .collect::<Vec<_>>();
+        let names = Self::probe_argument_names(arguments);
         let extra_admitted = |first: usize, extra: usize| {
             Self::same_vararg_element_probe(&arguments[first], &arguments[extra])
         };
@@ -1515,27 +1498,12 @@ impl ProductionSignatureSemantics<'_> {
         trailing_lambda: bool,
         refresh_typed_postponed: bool,
     ) -> Option<Box<[Option<crate::fir::ResolvedTy>]>> {
-        let names = arguments
-            .iter()
-            .map(|argument| match argument {
-                crate::fir::SigCallArgumentProbe::Typed(argument) => {
-                    argument.name.map(str::to_owned)
-                }
-                crate::fir::SigCallArgumentProbe::PostponedLambda { name, .. }
-                | crate::fir::SigCallArgumentProbe::PostponedCallableReference { name, .. } => {
-                    name.map(str::to_owned)
-                }
-            })
-            .collect::<Vec<_>>();
+        let names = Self::probe_argument_names(arguments);
         let sources = (0..arguments.len()).collect::<Vec<_>>();
         let slots = crate::libraries::map_call_args(
             &sources,
             Some(&names),
-            &call_sig.param_names,
-            parameters.len(),
-            call_sig.required,
-            &call_sig.param_defaults,
-            call_sig.vararg_index,
+            crate::libraries::ParameterSlots::of(call_sig, parameters.len()),
             trailing_lambda,
         )
         .ok()?;
@@ -1689,6 +1657,7 @@ impl ProductionSignatureSemantics<'_> {
         source: (u32, u32),
         receiver: Ty,
         signature: &crate::fir::ResolvedSignature,
+        captures: &super::receiver_capture::projection_capture::CallCaptures<'_>,
     ) -> Result<crate::fir::ResolvedTy, crate::fir::DiagnosticId> {
         let Some(property) = self
             .table
@@ -1705,11 +1674,9 @@ impl ProductionSignatureSemantics<'_> {
         };
         let mut bindings = crate::symbol_resolver::GSigBinds::default();
         crate::symbol_resolver::unify_inferred_ty(property.receiver, receiver, &mut bindings);
-        crate::fir::ResolvedTy::new(crate::symbol_resolver::ty_subst_keep_unbound(
-            signature.result.get(),
-            &bindings,
-        ))
-        .map_err(|_| Self::failure())
+        let result =
+            crate::symbol_resolver::ty_subst_keep_unbound(signature.result.get(), &bindings);
+        crate::fir::ResolvedTy::new(captures.published_result(result)).map_err(|_| Self::failure())
     }
 
     fn direct_super_receivers(
@@ -1897,26 +1864,11 @@ impl ProductionSignatureSemantics<'_> {
             selected.next().is_none().then_some(candidate)
         });
         let (receiver, member, argument_types) = selected.ok_or_else(Self::failure)?;
-        if let Some(declaration) = member.stable_declaration {
-            if self
-                .headers
-                .stub(declaration)
-                .is_some_and(|stub| stub.signature_inference.is_some())
-            {
-                let signature = demand(declaration)?;
-                return self.apply_demanded_member(
-                    receiver,
-                    &member,
-                    &signature,
-                    &argument_types,
-                    type_arguments,
-                );
-            }
-        }
         if let Some(signature) =
             self.demanded_member_signature(member.stable_declaration, demand)?
         {
             return self.apply_demanded_member(
+                scope,
                 receiver,
                 &member,
                 &signature,

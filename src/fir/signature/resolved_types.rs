@@ -116,32 +116,56 @@ pub struct ResolvedTypeAbbreviation {
 
 /// The typealias applications an inferred result is spelled through: kotlinc attaches an
 /// abbreviation to every node of the result that was reached through an alias, so a result can
-/// carry several, each at its own `argument_path`. Never empty.
+/// carry several, each at its own `argument_path`. It also carries the parameter names a written
+/// function type gave the result's occurrences. Never empty.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ResolvedTypeAbbreviations(Box<[ResolvedTypeAbbreviation]>);
+pub struct ResolvedTypeAbbreviations {
+    abbreviations: Box<[ResolvedTypeAbbreviation]>,
+    parameter_names: Option<Box<crate::ir::CastParameterNames>>,
+}
 
 impl ResolvedTypeAbbreviations {
     /// The abbreviations of one result, or `None` when it has none.
     pub fn new(abbreviations: impl IntoIterator<Item = ResolvedTypeAbbreviation>) -> Option<Self> {
+        Self::with_parameter_names(abbreviations, None)
+    }
+
+    /// The abbreviations and written parameter names of one result, or `None` when it has neither.
+    pub fn with_parameter_names(
+        abbreviations: impl IntoIterator<Item = ResolvedTypeAbbreviation>,
+        parameter_names: Option<crate::ir::CastParameterNames>,
+    ) -> Option<Self> {
         let abbreviations: Box<[_]> = abbreviations.into_iter().collect();
-        (!abbreviations.is_empty()).then_some(Self(abbreviations))
+        let parameter_names = parameter_names
+            .filter(|names| !names.is_empty())
+            .map(Box::new);
+        (!abbreviations.is_empty() || parameter_names.is_some()).then_some(Self {
+            abbreviations,
+            parameter_names,
+        })
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &ResolvedTypeAbbreviation> {
-        self.0.iter()
+        self.abbreviations.iter()
+    }
+
+    /// The names a written function type gave the result's occurrences, by position.
+    pub fn parameter_names(&self) -> Option<&crate::ir::CastParameterNames> {
+        self.parameter_names.as_deref()
     }
 
     /// The abbreviation of the result root itself.
     pub fn root(&self) -> Option<&ResolvedTypeAbbreviation> {
-        self.0
+        self.abbreviations
             .iter()
             .find(|abbreviation| abbreviation.argument_path.is_empty())
     }
 
     /// The same abbreviations, for the result's argument `index`: each path gains the step down.
     pub fn below(self, index: u32) -> Self {
-        Self(
-            self.0
+        Self {
+            abbreviations: self
+                .abbreviations
                 .into_vec()
                 .into_iter()
                 .map(|mut abbreviation| {
@@ -152,13 +176,19 @@ impl ResolvedTypeAbbreviations {
                     abbreviation
                 })
                 .collect(),
-        )
+            parameter_names: self
+                .parameter_names
+                .map(|names| Box::new((*names).below(index as usize))),
+        }
     }
 }
 
 impl From<ResolvedTypeAbbreviation> for ResolvedTypeAbbreviations {
     fn from(abbreviation: ResolvedTypeAbbreviation) -> Self {
-        Self(Box::new([abbreviation]))
+        Self {
+            abbreviations: Box::new([abbreviation]),
+            parameter_names: None,
+        }
     }
 }
 

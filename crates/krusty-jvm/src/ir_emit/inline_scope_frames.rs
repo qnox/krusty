@@ -54,7 +54,10 @@ impl Emitter<'_> {
         }
         let unit = self.inline_scope_units.last().map(|&(unit, _)| unit);
         let kind = match self.ir.debug_local_provenance(declaration) {
-            Some(IrDebugLocalProvenance::FunctionFrameMarker) => InlineScopeFrameKind::Function,
+            Some(
+                IrDebugLocalProvenance::FunctionFrameMarker
+                | IrDebugLocalProvenance::AccessorFrameMarker { .. },
+            ) => InlineScopeFrameKind::Function,
             Some(IrDebugLocalProvenance::LambdaFrameMarker { depth, .. }) => {
                 let unit_depth = unit
                     .and_then(|unit| {

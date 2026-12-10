@@ -296,27 +296,6 @@ pub(super) fn map_thunk_guards_bridge(
         && matches!(name, "get" | "containsKey" | "containsValue")
 }
 
-/// The one member of a functional interface the RUNTIME knows, or `None` for any other.
-///
-/// A `fun interface` declared in this file becomes an object wearing that interface's table, so a
-/// caller reaches its member through a program-wide number. One the runtime knows needs no number
-/// at all: nothing but its single member is ever asked of it, and every caller here is the runtime
-/// or a call site that can see the type — so the object is the ordinary FUNCTION VALUE the lambda
-/// already is, answering through the one invoke slot every function value declares.
-///
-/// `kotlin.Comparator` is the only one. Its `compare` is what `sortWith` calls, and a program
-/// calling it directly is the same invoke.
-pub(super) fn runtime_functional_interface(
-    classifier: krusty::types::TypeName,
-) -> Option<&'static str> {
-    classifier_matches(classifier, "kotlin/Comparator").then_some("compare")
-}
-
-/// Whether a type is the `Comparator` the runtime makes — a function value of two arguments.
-pub(super) fn is_comparator(internal: krusty::types::TypeName) -> bool {
-    runtime_functional_interface(internal).is_some()
-}
-
 /// Whether a superclass is `kotlin.Number`, the other base the runtime owns that a source class
 /// may extend.
 ///
@@ -787,12 +766,6 @@ pub(super) fn float_predicate(owner: DeclarationOwner, name: &str) -> Option<Flo
     }
 }
 
-/// Whether a declaration's owner is the file facade `lazy` and `Lazy.getValue` live in. Both are
-/// top-level declarations of `kotlin`, so they reach a backend as members of `kotlin/LazyKt`.
-pub(super) fn is_lazy_facade(owner: DeclarationOwner) -> bool {
-    owner.package_is(krusty::types::wk::kotlin_package())
-}
-
 /// Whether a declaration's owner is the file facade `to` lives in. `kotlin.to` is a top-level
 /// extension, so it reaches a backend as a member of `kotlin/TuplesKt` — the `kotlin/io/ConsoleKt`
 /// situation again, normalized in the same place.
@@ -902,8 +875,6 @@ pub(super) enum CollectionAlgorithm {
     PlusAll,
     AsSequence,
     ToTypedArray,
-    SortedWith,
-    SortWith,
     PlusAssignElement,
     PlusAssignAll,
 }
@@ -1026,16 +997,6 @@ fn iterable_argument(ty: Ty, element: Ty) -> bool {
         Some((owner, [actual]))
             if (classifier_matches(owner, "kotlin/collections/Iterable")
                 || classifier_matches(owner, "kotlin/sequences/Sequence"))
-                && actual.projection_inner().unwrap_or(*actual).canonical_semantic()
-                    == element.canonical_semantic()
-    )
-}
-
-fn comparator_of(ty: Ty, element: Ty) -> bool {
-    matches!(
-        ty.non_null().obj_parts(),
-        Some((owner, [actual]))
-            if classifier_matches(owner, "kotlin/Comparator")
                 && actual.projection_inner().unwrap_or(*actual).canonical_semantic()
                     == element.canonical_semantic()
     )
@@ -1266,16 +1227,6 @@ pub(super) fn collection_algorithm(
         }
         ("toTypedArray", []) if single_argument_result(signature.ret, "kotlin/Array", element) => {
             Some(CollectionAlgorithm::ToTypedArray)
-        }
-        ("sortedWith", [comparator])
-            if comparator_of(*comparator, element) && list_result(signature.ret, element) =>
-        {
-            Some(CollectionAlgorithm::SortedWith)
-        }
-        ("sortWith", [comparator])
-            if comparator_of(*comparator, element) && signature.ret == Ty::Unit =>
-        {
-            Some(CollectionAlgorithm::SortWith)
         }
         ("plusAssign", [operand]) if signature.ret == Ty::Unit => {
             let Some((owner, [receiver_element])) = receiver.non_null().obj_parts() else {
@@ -2105,6 +2056,27 @@ pub(super) fn runtime_member(signature: FunctionSignature<'_>) -> Option<&'stati
     {
         return match (signature.name, signature.params) {
             ("build", []) => Some("kt_mutable_list_build"),
+            _ => None,
+        };
+    }
+    // The `build()` ending a `buildSet` block, which the library declares on `HashSet` itself and
+    // which answers the builder it was called on, as `ArrayList.build()` does.
+    if signature
+        .owner
+        .classifier_matches("kotlin/collections/HashSet")
+    {
+        return match (signature.name, signature.params) {
+            ("build", []) => Some("kt_hash_set_build"),
+            _ => None,
+        };
+    }
+    // The same for `buildMap`, which ends in `HashMap.build()`.
+    if signature
+        .owner
+        .classifier_matches("kotlin/collections/HashMap")
+    {
+        return match (signature.name, signature.params) {
+            ("build", []) => Some("kt_hash_map_build"),
             _ => None,
         };
     }

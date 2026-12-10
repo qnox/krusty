@@ -25,6 +25,8 @@ const ENUM_ENTRY_READS: &str = include_str!("box_regressions/multimodule/library
 const LOOPS: &str = include_str!("box_regressions/multimodule/libraryLoopBodies.kt");
 const TRIES: &str = include_str!("box_regressions/multimodule/libraryTryBodies.kt");
 const LAMBDAS: &str = include_str!("box_regressions/multimodule/libraryLambdaBodies.kt");
+const CLASS_MEMBER_REFERENCES: &str =
+    include_str!("box_regressions/multimodule/libraryClassMemberReferences.kt");
 const VARARGS: &str = include_str!("box_regressions/multimodule/libraryVarargBodies.kt");
 const INLINE_FUNCTIONS: &str =
     include_str!("box_regressions/multimodule/libraryInlineFunctionBodies.kt");
@@ -199,6 +201,19 @@ fn kotlinc_native_runs_a_program_against_krusty_written_try_and_throw() {
 #[test]
 fn kotlinc_native_runs_a_program_against_krusty_written_lambdas() {
     kotlinc_native_runs(LAMBDAS, "lambda-bodies");
+}
+
+#[test]
+fn kotlinc_native_runs_a_program_against_krusty_written_class_member_references() {
+    kotlinc_native_runs(CLASS_MEMBER_REFERENCES, "class-member-references");
+}
+
+/// A reference is written as kotlinc's rich reference, but not yet with the `@ParameterName` its
+/// function type carries or without the cast of a star-projected receiver; only the lambda's whole
+/// dump is kotlinc's.
+#[test]
+fn kotlinc_reads_krusty_written_class_member_lambdas_as_it_writes_them() {
+    kotlinc_reads_as_it_writes(CLASS_MEMBER_REFERENCES, "class-member-lambdas", &["adder"]);
 }
 
 #[test]

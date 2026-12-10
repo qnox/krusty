@@ -29,6 +29,7 @@ pub struct KlibDependencyCallable {
 pub struct DirectCFunction {
     symbol: Box<str>,
     abi: CFunctionAbi,
+    variadic: bool,
 }
 
 /// Which side of the Native boundary defines the C function, and so what may cross it.
@@ -52,7 +53,20 @@ impl DirectCFunction {
         Self {
             symbol: symbol.into(),
             abi,
+            variadic: false,
         }
+    }
+
+    /// The C function takes a variable argument list (`...`), which the declaration spells as a
+    /// trailing `vararg` parameter. Its C calling convention differs from a fixed-arity call's, so
+    /// a backend that cannot pass the variable part must say so rather than pass an array.
+    pub(crate) fn variadic(mut self) -> Self {
+        self.variadic = true;
+        self
+    }
+
+    pub fn is_variadic(&self) -> bool {
+        self.variadic
     }
 
     pub fn symbol(&self) -> &str {

@@ -3,7 +3,8 @@
 //!
 //! A class is written only when every member is: its primary and secondary constructors with the
 //! delegation each makes, the properties its primary constructor declares with their backing
-//! fields and default accessors, and member functions whose bodies the body writer translates.
+//! fields and default accessors (a parameter that declares none is only a constructor parameter),
+//! and member functions whose bodies the body writer translates.
 //! Any other class keeps the file's ordinary IR unwritten, since that component lists every
 //! declaration of the file or none.
 
@@ -27,7 +28,10 @@ use super::property_ir::{
     DefaultAccessors, FieldInitializer, PreparedProperty,
 };
 use crate::fir::ResolvedPropertyOverrideTarget;
-use crate::ir::{CtorDelegateTarget, IrClass, IrExpr, IrFile, IrLocalPropertyLayout, IrProperty};
+use crate::ir::{
+    CtorDelegateTarget, IrClass, IrDataClassMemberRole, IrExpr, IrFile, IrLocalPropertyLayout,
+    IrProperty,
+};
 use crate::libraries::KlibDeclarationSignature;
 use crate::metadata::id_signature::{KlibAccessorIdSignature, KlibPublicIdSignature};
 use crate::metadata::protobuf::Pb;
@@ -46,6 +50,8 @@ pub(super) struct PreparedClass {
     type_parameters: Vec<PreparedTypeParameter>,
     supertypes: Vec<Ty>,
     members: Vec<PreparedMember>,
+    /// A value class's underlying property, by name and type.
+    value_representation: Option<(String, Ty)>,
 }
 
 enum PreparedMember {
@@ -247,9 +253,17 @@ fn prepared_class(
             ));
         }
     }
+    let mut underlying = None;
     for (index, property) in class.properties.iter().enumerate() {
         let prepared = prepared_property(ir, file_name, class, index, property, &scope, facts)?;
         let parameter = prepared.initializing_parameter();
+        if class.is_value {
+            underlying = Some((
+                prepared.signature().clone(),
+                prepared.name().to_owned(),
+                prepared.ty(),
+            ));
+        }
         body_members.push((
             parameter.is_none().then_some(prepared.source_order()),
             parameter,
@@ -358,6 +372,13 @@ fn prepared_class(
         .methods
         .iter()
         .filter(|function| !property_accessors.contains(function))
+        .filter(|function| !ir.is_data_class_member(class.fq_name, **function))
+        // A lambda or reference implementation is a method of the class only in common IR. A body
+        // that holds one writes it where it is used, as kotlinc does, so it is not a member.
+        .filter(|function| {
+            ir.facts(**function).source_order.is_some()
+                || !ir.lambda_own_params_from.contains_key(*function)
+        })
     {
         let prepared = prepared_function(
             ir,
@@ -383,10 +404,50 @@ fn prepared_class(
             facts.exports.enum_members(class_id)?,
         )));
     }
+    let name = class_name(class)?;
+    let value_representation = match underlying {
+        Some((property, property_name, property_type)) if class.is_value => {
+            // The one backing field is the only state: the generated members read it.
+            if class.properties.len() != 1 || primary_parameters.len() != 1 {
+                return None;
+            }
+            let generated = super::body_tree::generated_members(
+                facts.builtins,
+                &super::body_tree::ValueClass {
+                    signature: &signature,
+                    name: &name,
+                    file_name,
+                    self_type,
+                    property: &property,
+                    property_name: &property_name,
+                    property_type,
+                    underlying: property_type
+                        .non_null()
+                        .obj_internal()
+                        .and_then(|name| super::body_tree::ClassPath::of(ir, facts.exports, name)),
+                    generates: super::body_tree::GeneratedMembers {
+                        to_string: ir
+                            .data_class_member(class.fq_name, IrDataClassMemberRole::ToString)
+                            .is_some(),
+                        hash_code: ir
+                            .data_class_member(class.fq_name, IrDataClassMemberRole::HashCode)
+                            .is_some(),
+                        equals: ir
+                            .data_class_member(class.fq_name, IrDataClassMemberRole::Equals)
+                            .is_some(),
+                    },
+                },
+            )?;
+            members.extend(generated.into_iter().map(PreparedMember::Function));
+            Some((property_name, property_type))
+        }
+        _ if class.is_value => return None,
+        _ => None,
+    };
     Some(PreparedClass {
         signature,
         source_order: ir.class_source_order(class_id)?,
-        name: class_name(class)?,
+        name,
         flags: crate::metadata::declaration_flags::class_flags(ir, class),
         self_type,
         type_parameters: class_parameters
@@ -395,6 +456,7 @@ fn prepared_class(
             .collect(),
         supertypes: supertypes(ir, class)?,
         members,
+        value_representation,
     })
 }
 
@@ -456,7 +518,6 @@ fn ordinary_class(class: &IrClass) -> bool {
         )
         && !(class.is_enum_entry
             || class.is_data
-            || class.is_value
             || class.is_full_value
             || class.is_inner_class
             || class.is_local_class
@@ -479,7 +540,7 @@ fn ordinary_class(class: &IrClass) -> bool {
         && class
             .ctor_args
             .iter()
-            .all(|argument| argument.is_field && !argument.is_vararg && argument.capture.is_none())
+            .all(|argument| !argument.is_vararg && argument.capture.is_none())
         // Every field backs a property: a property that stores nothing has none.
         && class.fields.len()
             == class
@@ -1116,6 +1177,13 @@ impl<'w> ClassWriter<'w> {
             .map(|ty| u64::from(self.writer.tables.ty(*ty, &[])))
             .collect::<Vec<_>>();
         encoded.field_packed_varints(6, &supertypes);
+        if let Some((property, ty)) = &class.value_representation {
+            let tables = &mut self.writer.tables;
+            let mut representation = Pb::new();
+            representation.field_varint(1, u64::from(tables.string(property)));
+            representation.field_varint(2, u64::from(tables.ty(*ty, &[])));
+            encoded.field_message(7, &representation);
+        }
         self.writer.tables.class_parameters.clear();
         let mut declaration = Pb::new();
         declaration.field_message(2, &encoded);

@@ -49,6 +49,7 @@ pub(super) fn type_parameter_identity(
 
 /// A function joined with the identity its library serialized it under and its validated
 /// parameter identities.
+#[derive(Clone)]
 pub(super) struct SignedFunction {
     pub(super) declaration: KotlinFunction,
     pub(super) signature: KlibPublicIdSignature,
@@ -84,6 +85,7 @@ pub(super) struct SignedFunction {
 
 /// A property joined with the identities its library serialized it and its accessors under, and
 /// its validated parameter identities.
+#[derive(Clone)]
 pub(super) struct SignedProperty {
     /// Archive authority retained before an accessor's exact external identity is published.
     pub(super) compiler_builtin_owner: bool,

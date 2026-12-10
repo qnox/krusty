@@ -133,7 +133,7 @@ mod tests {
             &self,
             _: crate::symbol_source::SymbolNamespace,
             _: &str,
-        ) -> std::rc::Rc<crate::libraries::ResolvedSymbols> {
+        ) -> std::sync::Arc<crate::libraries::ResolvedSymbols> {
             panic!("failure diagnostics must not select declarations by name")
         }
 
