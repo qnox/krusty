@@ -312,8 +312,8 @@ impl Backend for CraneliftBackend {
 
     fn dependency_classifier_representation(
         &self,
-    ) -> std::rc::Rc<dyn Fn(krusty::backend::DependencyClassifier) -> bool> {
-        std::rc::Rc::new(lower::represents_dependency_classifier)
+    ) -> std::sync::Arc<dyn Fn(krusty::backend::DependencyClassifier) -> bool + Send + Sync> {
+        std::sync::Arc::new(lower::represents_dependency_classifier)
     }
 
     fn lower_ir_file(

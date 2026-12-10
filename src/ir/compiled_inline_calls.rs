@@ -36,7 +36,8 @@ pub struct CompiledInlineOperands {
 pub(super) struct CompiledInlineCalls {
     lowering: SameModuleInlining,
     /// Which dependency classifiers the backend lays out itself.
-    target_representation: Option<std::rc::Rc<dyn Fn(crate::types::TypeName) -> bool>>,
+    target_representation:
+        Option<std::sync::Arc<dyn Fn(crate::types::TypeName) -> bool + Send + Sync>>,
     /// Each call kept for the backend → the function whose compiled body it inlines.
     calls: HashMap<ExprId, FunId>,
     /// Each region expanded in IR from a same-module function's template → that function's module
@@ -69,7 +70,7 @@ impl IrFile {
     /// is lowered.
     pub fn set_target_representation(
         &mut self,
-        represents: std::rc::Rc<dyn Fn(crate::types::TypeName) -> bool>,
+        represents: std::sync::Arc<dyn Fn(crate::types::TypeName) -> bool + Send + Sync>,
     ) {
         self.compiled_inline_calls.target_representation = Some(represents);
     }

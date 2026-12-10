@@ -170,9 +170,11 @@ pub enum CommonIrPreparationError {
     Invariant(String),
 }
 
-pub trait Backend {
+/// A target's lowering of checked files. One backend lowers the files of a module from several
+/// threads, each against a state of its own, so both are shareable.
+pub trait Backend: Sync {
     /// Cross-file state accumulated while lowering.
-    type State: Default;
+    type State: Default + Send + Sync;
 
     /// The platform this backend emits for. The analysis it consumes must have been checked under
     /// the same platform's rules.
@@ -293,8 +295,8 @@ pub trait Backend {
     /// common lowering keeps for the file, which is how it decides what the target lays out.
     fn dependency_classifier_representation(
         &self,
-    ) -> std::rc::Rc<dyn Fn(DependencyClassifier) -> bool> {
-        std::rc::Rc::new(|_| false)
+    ) -> std::sync::Arc<dyn Fn(DependencyClassifier) -> bool + Send + Sync> {
+        std::sync::Arc::new(|_| false)
     }
 
     /// The dependency classes this target lays out itself (each one it
