@@ -109,8 +109,11 @@ impl IrFile {
 
     /// Whether `function` has an implementation a table slot can name: a body, or the entry a
     /// runtime-bound member (`@GCUnsafeCall`) is realized by. Any other bodyless member is abstract.
+    /// An inline-only declaration keeps its body as the template each call expands, and no target
+    /// emits a function for it, so a table has nothing to name there either.
     pub(crate) fn has_implementation(&self, function: super::FunId) -> bool {
-        self.functions[function as usize].body.is_some()
+        (self.functions[function as usize].body.is_some()
+            && !self.inline_only_fns.contains(&function))
             || matches!(
                 self.runtime_bindings.get(&function),
                 Some(super::RuntimeBinding::Entry(_))
