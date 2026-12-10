@@ -1687,9 +1687,6 @@ safeCall/primitive.kt
 safeCall/safeCallOnLong.kt
 safeCall/safeCallWithElvisFolding.kt
 sam/approximation/approxToIntermediateType.kt
-sam/approximation/approxToSingleUpperBound.kt
-sam/approximation/impossibleToApproxToRepresentable.kt
-sam/approximation/impossibleToApproxToRepresentable2.kt
 sam/constructors/sameWrapperClass2.kt
 sam/constructors/suspendSamConstructorAdaptation.kt
 sam/kt64116.kt
