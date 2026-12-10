@@ -90,10 +90,10 @@ impl SymbolSource for BootstrapSymbolSource<'_> {
         &self,
         namespace: crate::symbol_source::SymbolNamespace,
         name: &str,
-    ) -> std::rc::Rc<crate::libraries::ClassifierFacet> {
+    ) -> std::sync::Arc<crate::libraries::ClassifierFacet> {
         self.declared_facet(namespace, name).map_or_else(
             || self.libraries.classifier_symbols(namespace, name),
-            std::rc::Rc::new,
+            std::sync::Arc::new,
         )
     }
 
@@ -101,10 +101,10 @@ impl SymbolSource for BootstrapSymbolSource<'_> {
         &self,
         namespace: crate::symbol_source::SymbolNamespace,
         name: &str,
-    ) -> std::rc::Rc<crate::libraries::ResolvedSymbols> {
+    ) -> std::sync::Arc<crate::libraries::ResolvedSymbols> {
         let library = self.libraries.symbols(namespace, name);
         match self.declared_facet(namespace, name) {
-            Some(facet) => std::rc::Rc::new(crate::libraries::ResolvedSymbols {
+            Some(facet) => std::sync::Arc::new(crate::libraries::ResolvedSymbols {
                 classifier_name: facet.classifier_name,
                 classifier_declaration: facet.classifier_declaration,
                 classifier: facet.classifier,

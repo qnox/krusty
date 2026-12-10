@@ -35,9 +35,9 @@ const SYMBOLS_CAP: usize = 65536;
 pub(super) type ResolvedTypeCache =
     crate::lru::LruCache<TypeName, Option<std::sync::Arc<crate::libraries::LibraryType>>>;
 pub(super) type SymbolsMemo =
-    crate::lru::LruCache<String, std::rc::Rc<crate::libraries::ResolvedSymbols>>;
+    crate::lru::LruCache<String, std::sync::Arc<crate::libraries::ResolvedSymbols>>;
 pub(super) type ClassifierFacetsMemo =
-    crate::lru::LruCache<String, std::rc::Rc<crate::libraries::ClassifierFacet>>;
+    crate::lru::LruCache<String, std::sync::Arc<crate::libraries::ClassifierFacet>>;
 pub(super) type DeclaredClassifiersMemo =
     crate::lru::LruCache<TypeName, Option<std::sync::Arc<crate::libraries::LibraryType>>>;
 
@@ -116,7 +116,7 @@ impl super::Classpath {
         view: ClassView,
         namespace: SymbolNamespace,
         name: &str,
-    ) -> Option<std::rc::Rc<crate::libraries::ResolvedSymbols>> {
+    ) -> Option<std::sync::Arc<crate::libraries::ResolvedSymbols>> {
         if !self.catalog_complete() {
             cache_stat!(symbols_memo, false);
             return None;
@@ -140,8 +140,8 @@ impl super::Classpath {
         namespace: SymbolNamespace,
         name: &str,
         symbols: crate::libraries::ResolvedSymbols,
-    ) -> std::rc::Rc<crate::libraries::ResolvedSymbols> {
-        let symbols = std::rc::Rc::new(symbols);
+    ) -> std::sync::Arc<crate::libraries::ResolvedSymbols> {
+        let symbols = std::sync::Arc::new(symbols);
         if self.catalog_complete() {
             self.records()
                 .symbol_memos
@@ -160,7 +160,7 @@ impl super::Classpath {
         view: ClassView,
         namespace: SymbolNamespace,
         name: &str,
-    ) -> Option<std::rc::Rc<crate::libraries::ClassifierFacet>> {
+    ) -> Option<std::sync::Arc<crate::libraries::ClassifierFacet>> {
         if !self.catalog_complete() {
             return None;
         }
@@ -180,8 +180,8 @@ impl super::Classpath {
         namespace: SymbolNamespace,
         name: &str,
         facet: crate::libraries::ClassifierFacet,
-    ) -> std::rc::Rc<crate::libraries::ClassifierFacet> {
-        let facet = std::rc::Rc::new(facet);
+    ) -> std::sync::Arc<crate::libraries::ClassifierFacet> {
+        let facet = std::sync::Arc::new(facet);
         if self.catalog_complete() {
             self.records()
                 .symbol_memos

@@ -57,7 +57,7 @@ impl SymbolSource for JvmLibraries {
         &self,
         namespace: SymbolNamespace,
         name: &str,
-    ) -> std::rc::Rc<crate::libraries::ResolvedSymbols> {
+    ) -> std::sync::Arc<crate::libraries::ResolvedSymbols> {
         JvmLibraries::symbols(self, namespace, name)
     }
 
@@ -65,7 +65,7 @@ impl SymbolSource for JvmLibraries {
         &self,
         namespace: SymbolNamespace,
         name: &str,
-    ) -> std::rc::Rc<crate::libraries::ClassifierFacet> {
+    ) -> std::sync::Arc<crate::libraries::ClassifierFacet> {
         if let Some(cached) = self
             .cp
             .cached_classifier_facet(self.class_view(), namespace, name)
@@ -74,7 +74,7 @@ impl SymbolSource for JvmLibraries {
         }
         // A full record already composed for this key carries the same facet.
         if let Some(record) = self.cp.cached_symbols(self.class_view(), namespace, name) {
-            return std::rc::Rc::new(record.classifier_facet());
+            return std::sync::Arc::new(record.classifier_facet());
         }
         let facet = self.classifier_facet(namespace, name);
         self.cp
