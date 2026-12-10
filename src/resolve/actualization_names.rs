@@ -28,14 +28,14 @@ impl SymbolSource for HeaderModuleClassifiers<'_> {
         &self,
         namespace: crate::symbol_source::SymbolNamespace,
         name: &str,
-    ) -> std::rc::Rc<crate::libraries::ResolvedSymbols> {
+    ) -> std::sync::Arc<crate::libraries::ResolvedSymbols> {
         let candidate = namespace
             .existing_classifier(name)
             .filter(|candidate| self.declarations.contains(candidate));
         candidate.map_or_else(
-            || std::rc::Rc::new(crate::libraries::ResolvedSymbols::default()),
+            || std::sync::Arc::new(crate::libraries::ResolvedSymbols::default()),
             |classifier| {
-                std::rc::Rc::new(crate::libraries::ResolvedSymbols {
+                std::sync::Arc::new(crate::libraries::ResolvedSymbols {
                     builtin_classifier: false,
                     classifier_name: Some(classifier),
                     classifier_declaration: Some(
@@ -859,14 +859,14 @@ mod tests {
             &self,
             namespace: crate::symbol_source::SymbolNamespace,
             name: &str,
-        ) -> std::rc::Rc<crate::libraries::ResolvedSymbols> {
+        ) -> std::sync::Arc<crate::libraries::ResolvedSymbols> {
             let candidate = namespace
                 .existing_classifier(name)
                 .filter(|candidate| self.0.contains(candidate));
             candidate.map_or_else(
-                || std::rc::Rc::new(crate::libraries::ResolvedSymbols::default()),
+                || std::sync::Arc::new(crate::libraries::ResolvedSymbols::default()),
                 |classifier| {
-                    std::rc::Rc::new(crate::libraries::ResolvedSymbols {
+                    std::sync::Arc::new(crate::libraries::ResolvedSymbols {
                         companion_extensions: crate::libraries::Callables::None,
                         builtin_classifier: false,
                         classifier_name: Some(classifier),

@@ -613,6 +613,7 @@ mod tests {
             file: &file,
             expression_types: &info.expr_types,
             resolved_constants: &info.resolved_constants,
+            resolved_constant_receivers: &info.resolved_constant_receivers,
             resolved_calls: &info.resolved_calls,
             resolved_operator_calls: &info.resolved_operator_calls,
             resolved_enum_entries: &info.resolved_enum_entries,

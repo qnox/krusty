@@ -175,6 +175,7 @@ pub struct KotlinMember {
 }
 
 /// One Kotlin function: a top-level one, or a member of the class that lists it.
+#[derive(Clone)]
 pub struct KotlinFunction {
     pub name: String,
     pub receiver: Option<KotlinType>,
@@ -268,6 +269,7 @@ impl KotlinAccessorModifiers {
 }
 
 /// One Kotlin property: a top-level one, or a member of the class that lists it.
+#[derive(Clone)]
 pub struct KotlinProperty {
     pub name: String,
     pub receiver: Option<KotlinType>,
@@ -310,6 +312,7 @@ pub struct KotlinProperty {
     pub read_stability: crate::libraries::PropertyReadStability,
 }
 
+#[derive(Clone)]
 pub struct KotlinConstructor {
     /// The class's primary constructor rather than a secondary one.
     pub is_primary: bool,

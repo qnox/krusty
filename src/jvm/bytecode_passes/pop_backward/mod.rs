@@ -60,10 +60,6 @@ fn is_unit_instance(insn: &Insn) -> bool {
         if owner == "kotlin/Unit" && name == "INSTANCE")
 }
 
-fn is_pop(insn: &Insn) -> bool {
-    matches!(opcode(insn), POP | POP2)
-}
-
 /// `isPrimitiveTypeConversion`: `i2l`…`i2s`.
 fn is_primitive_type_conversion(insn: &Insn) -> bool {
     (I2L..=I2S).contains(&opcode(insn))
@@ -256,9 +252,10 @@ impl Run<'_> {
 /// Remove the `pop`s of `method`, a member of `owner`, whose values need not be pushed, with the
 /// pushing where it is pure; `true` when anything changed.
 pub(crate) fn propagate(method: &mut MethodNode, owner: &str) -> Result<bool, AnalyzerError> {
+    // Every rewrite starts at a one-word `pop`; a body without one keeps the analysis for nothing.
     if !method
         .instructions()
-        .any(|insn| is_pop(insn) || is_pure_push(insn))
+        .any(|insn| matches!(insn, Insn::Op(POP)))
     {
         return Ok(false);
     }

@@ -292,9 +292,9 @@ mod tests {
     fn physical_collection_member_selects_its_exact_metadata_declaration() {
         let stdlib = crate::toolchain::stdlib_jar()
             .expect("inline dependency test requires the repository Kotlin stdlib");
-        let libraries = JvmLibraries::new(std::rc::Rc::new(crate::jvm::classpath::Classpath::new(
-            vec![stdlib],
-        )))
+        let libraries = JvmLibraries::new(std::sync::Arc::new(
+            crate::jvm::classpath::Classpath::new(vec![stdlib]),
+        ))
         .expect("JVM provider initialization");
         let member = libraries
             .inline_plan_member(("java/util/Collection", "add", "(Ljava/lang/Object;)Z", true))
@@ -330,7 +330,7 @@ mod tests {
         let Some(stdlib) = crate::toolchain::stdlib_jar() else {
             return;
         };
-        let warm = JvmLibraries::new(std::rc::Rc::new(crate::jvm::classpath::Classpath::new(
+        let warm = JvmLibraries::new(std::sync::Arc::new(crate::jvm::classpath::Classpath::new(
             vec![stdlib.clone()],
         )))
         .expect("JVM provider initialization");
@@ -357,9 +357,9 @@ mod tests {
         .inline_body_plan
         .is_some());
 
-        let current = JvmLibraries::new(std::rc::Rc::new(crate::jvm::classpath::Classpath::new(
-            vec![stdlib],
-        )))
+        let current = JvmLibraries::new(std::sync::Arc::new(
+            crate::jvm::classpath::Classpath::new(vec![stdlib]),
+        ))
         .expect("JVM provider initialization");
         let function = iterable_for_each_indexed(&current);
         let Some(InlineBodyPlan::Iteration {

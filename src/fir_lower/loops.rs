@@ -730,6 +730,7 @@ impl BodyLowering<'_> {
                 overridden_results,
                 semantic_role,
                 intrinsic_const: _,
+                numeric_unary: _,
                 overridden_declarations,
                 suspend,
                 inline,

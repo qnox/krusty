@@ -163,6 +163,7 @@ impl BodyFirChecker<'_> {
                 overridden_results,
                 semantic_role: None,
                 intrinsic_const: false,
+                numeric_unary: None,
                 overridden_declarations: &[],
                 suspend: *suspend,
                 inline: *inline,

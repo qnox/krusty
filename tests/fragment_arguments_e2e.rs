@@ -250,6 +250,53 @@ fn common_and_jvm(first: &str, second: &str) -> Vec<String> {
 }
 
 #[test]
+fn a_common_subclass_of_a_typealias_actualized_sealed_class_is_a_sealed_subclass_of_the_actual() {
+    let common_source = r#"expect sealed class Base()
+
+class CommonDerived : Base()
+
+fun commonTest(x: Base) = when (x) {
+    is CommonDerived -> 1
+}
+"#;
+    let platform_source = r#"actual typealias Base = PlatformBase
+
+sealed class PlatformBase
+
+class PlatformDerived : PlatformBase()
+
+fun exhaustive(x: Base) = when (x) {
+    is CommonDerived -> 1
+    is PlatformDerived -> 2
+}
+
+fun missingCommonSubclass(x: Base) = when (x) {
+    is PlatformDerived -> 2
+}
+"#;
+    let compiled = compile_sources(common_source, platform_source, |common, platform| {
+        let mut arguments = common_and_jvm(common, platform);
+        arguments.extend([
+            "-Xrender-internal-diagnostic-names".into(),
+            "-no-reflect".into(),
+            "-no-stdlib".into(),
+            "-classpath".into(),
+            common::stdlib_jar()
+                .into_os_string()
+                .into_string()
+                .expect("UTF-8 stdlib path"),
+        ]);
+        arguments
+    });
+    let (code, stderr, output) = &compiled.kotlinc;
+    assert_eq!(*code, 1, "kotlinc: {stderr}");
+    assert!(output.is_empty(), "kotlinc emitted {output:?}");
+    let errors = common::compiler_errors(stderr);
+    assert_eq!(errors.len(), 2, "kotlinc: {stderr}");
+    assert_eq!(compiled.krusty, compiled.kotlinc);
+}
+
+#[test]
 fn actual_typealias_rejects_declaration_site_variance() {
     let common_source = r#"expect interface CovariantAlias<out T>
 expect interface RegularCall<out T> { fun invoke(): T }
@@ -290,6 +337,44 @@ actual typealias InvariantAlias<T> = Invariant<T>
         "kotlinc: {stderr}"
     );
     assert_eq!(compiled.krusty, compiled.kotlinc);
+}
+
+#[test]
+fn demanded_results_capture_projected_operands_in_the_callers_fragment() {
+    let common = r#"package sample
+
+open class Base<T : CharSequence>(val stored: T)
+class Wrap<T>(val value: T)
+fun <T : CharSequence> wrap(value: Base<T>) = Wrap(value.stored)
+class Factory {
+    fun <T : CharSequence> wrap(value: Base<T>) = Wrap(value.stored)
+}
+"#;
+    let platform = r#"package sample
+
+class Leaf<T : CharSequence>(value: T) : Base<T>(value)
+fun fromLeaf(value: Leaf<*>) = wrap(value)
+fun fromBase(value: Base<*>) = wrap(value)
+fun fromMember(factory: Factory, value: Leaf<*>) = factory.wrap(value)
+"#;
+    let compiled = compile_sources(common, platform, common_and_jvm);
+    assert_eq!(compiled.kotlinc.0, 0, "{}", compiled.kotlinc.1);
+    assert_eq!(compiled.krusty.0, 0, "{}", compiled.krusty.1);
+    let signatures = |outputs: &[(String, Vec<u8>)]| {
+        let (_, bytes) = outputs
+            .iter()
+            .find(|(name, _)| name == "sample/SecondKt.class")
+            .expect("platform facade");
+        let class = krusty::jvm::class_node::ClassNode::read(bytes).expect("platform facade");
+        class
+            .methods
+            .into_iter()
+            .map(|method| (method.name, method.signature))
+            .collect::<Vec<_>>()
+    };
+    let expected = signatures(&compiled.kotlinc.2);
+    assert_eq!(expected.len(), 3);
+    assert_eq!(signatures(&compiled.krusty.2), expected);
 }
 
 #[test]
@@ -354,19 +439,34 @@ fn actual_java_annotation_defaults_keep_unsigned_class_tokens_distinct() {
         let java = format!(
             "package p; public @interface JavaDefaulted {{ Class<?> type() default {java_class}.class; }}"
         );
-        let compiled = compile_classpath_annotation_default(&common, platform, &java);
-        let (reference_exit, reference_stderr, _) = &compiled.kotlinc;
-        assert_eq!(*reference_exit, 1, "{reference_stderr}");
-        assert_eq!(
-            common::compiler_errors(reference_stderr),
-            [common::CompilerError {
-                file: "Second.kt".to_string(),
-                line: 2,
-                column: 1,
-                message: "[ACTUAL_ANNOTATION_CONFLICTING_DEFAULT_ARGUMENT_VALUE] Parameter 'type' has conflicting values in 'expect' and 'actual' annotations.".to_string(),
-            }],
+        let source = compile_sources_with_java(
+            &common,
+            platform,
+            Some(("JavaDefaulted.java", &java)),
+            |first, second| {
+                let mut arguments = common_and_jvm(first, second);
+                arguments.extend([
+                    "-nowarn".to_string(),
+                    "-Xrender-internal-diagnostic-names".to_string(),
+                ]);
+                arguments
+            },
         );
-        assert_eq!(compiled.krusty, compiled.kotlinc);
+        let classpath = compile_classpath_annotation_default(&common, platform, &java);
+        for compiled in [source, classpath] {
+            let (reference_exit, reference_stderr, _) = &compiled.kotlinc;
+            assert_eq!(*reference_exit, 1, "{reference_stderr}");
+            assert_eq!(
+                common::compiler_errors(reference_stderr),
+                [common::CompilerError {
+                    file: "Second.kt".to_string(),
+                    line: 2,
+                    column: 1,
+                    message: "[ACTUAL_ANNOTATION_CONFLICTING_DEFAULT_ARGUMENT_VALUE] Parameter 'type' has conflicting values in 'expect' and 'actual' annotations.".to_string(),
+                }],
+            );
+            assert_eq!(compiled.krusty, compiled.kotlinc);
+        }
     }
 }
 

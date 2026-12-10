@@ -47,6 +47,7 @@ mod member_property_selection;
 pub use member_property_selection::ShadowingKotlinProperty;
 mod member_specialization;
 mod overload_selection;
+pub(super) use overload_selection::parameter_at_least_as_specific;
 mod postponed_lambda_selection;
 mod property_candidates;
 mod property_references;
@@ -82,8 +83,8 @@ mod top_level_selection;
 use argument_compatibility::arg_fits;
 use argument_compatibility::{arg_fits_platform, arg_fits_source, untyped_lambda_pertinent};
 pub(crate) use argument_compatibility::{
-    function_input_types, resolution_subtype, sam_arg_matches, sam_parameters_admit,
-    sam_return_matches,
+    function_input_types, lambda_input_types, resolution_subtype, sam_arg_matches,
+    sam_parameters_admit, sam_return_matches,
 };
 pub(crate) use call_argument::{
     expected_result_keeps_call_evidence, CallArgKind, ProvisionalResult,
@@ -93,7 +94,8 @@ pub(crate) use callable_shapes::{
 };
 pub(crate) use declaration_specificity::{
     declaration_dominance_maxima, declarations_equally_specific, declarations_incomparable,
-    declared_call_shape, retain_most_specific_declarations,
+    declared_call_shape, fixed_arity_then_fewer_omitted_defaults,
+    retain_most_specific_declarations,
 };
 use extension_specialization::{
     bind_defaulted_ext_ret, bind_defaulted_ext_ret_slots, bind_ext_ret, bind_ext_ret_tracking,
@@ -493,17 +495,6 @@ fn vararg_parameter_shape_at(
     Some(expanded)
 }
 
-pub(super) fn parameter_at_least_as_specific(
-    src: &dyn SymbolSource,
-    left: Ty,
-    right: Ty,
-    arg: CallArgKind,
-) -> bool {
-    left == right
-        || (left == arg.ty() && arg.adapts_integer_literal_to(right))
-        || semantic_arg_assignable(src, &right, &left)
-}
-
 /// Select the unique most-specific parameter shape from an already-applicable tied family. This is
 /// independent of declaration kind: functions and constructors use the same Kotlin relation, while
 /// retaining their own candidate records and call materialization.
@@ -830,23 +821,12 @@ impl<'a> SymbolResolver<'a> {
                     }
                 }
             }
-            let arguments = classifier
-                .type_parameters
-                .type_params
-                .iter()
-                .enumerate()
-                .map(|(index, formal)| {
-                    bindings.get(formal.as_str()).copied().unwrap_or_else(|| {
-                        classifier
-                            .type_parameters
-                            .type_param_bounds
-                            .get(index)
-                            .and_then(|bounds| bounds.first())
-                            .copied()
-                            .unwrap_or_else(|| Ty::nullable(Ty::obj("kotlin/Any")))
-                    })
-                })
-                .collect::<Vec<_>>();
+            let arguments = completed_constructor_result_arguments(
+                internal,
+                &classifier.type_parameters.type_params,
+                &classifier.type_parameters.type_param_bounds,
+                &bindings,
+            );
             declaration.ret = Ty::obj_args_name(internal, &arguments);
         }
         crate::trace_compiler!(
@@ -949,7 +929,7 @@ impl<'a> SymbolResolver<'a> {
     pub(crate) fn symbols_in_scope(
         &self,
         name: &str,
-    ) -> Vec<std::rc::Rc<crate::libraries::ResolvedSymbols>> {
+    ) -> Vec<std::sync::Arc<crate::libraries::ResolvedSymbols>> {
         self.fn_scope
             .map(|scope| symbols_in_function_scope(&self.src, name, scope))
             .unwrap_or_default()
@@ -3446,7 +3426,7 @@ mod tests {
             &self,
             namespace: SymbolNamespace,
             name: &str,
-        ) -> std::rc::Rc<crate::libraries::ResolvedSymbols> {
+        ) -> std::sync::Arc<crate::libraries::ResolvedSymbols> {
             let classifier_name = namespace.existing_classifier(name);
             let classifier =
                 if classifier_name.is_some_and(|name| name.matches("fixtures/KSerializer")) {
@@ -3476,7 +3456,7 @@ mod tests {
                 } else {
                     None
                 };
-            std::rc::Rc::new(crate::libraries::ResolvedSymbols {
+            std::sync::Arc::new(crate::libraries::ResolvedSymbols {
                 classifier_name: classifier.as_ref().and(classifier_name),
                 classifier_declaration: classifier
                     .as_ref()
@@ -3526,7 +3506,7 @@ mod tests {
             &self,
             namespace: SymbolNamespace,
             name: &str,
-        ) -> std::rc::Rc<crate::libraries::ResolvedSymbols> {
+        ) -> std::sync::Arc<crate::libraries::ResolvedSymbols> {
             let classifier_name = namespace.existing_classifier(name);
             let variance = if classifier_name.is_some_and(|name| name.matches("fixtures/Reply")) {
                 Some(crate::types::TypeVariance::Invariant)
@@ -3544,7 +3524,7 @@ mod tests {
                 );
                 classifier
             });
-            std::rc::Rc::new(crate::libraries::ResolvedSymbols {
+            std::sync::Arc::new(crate::libraries::ResolvedSymbols {
                 classifier_name: classifier.as_ref().and(classifier_name),
                 classifier_declaration: classifier
                     .as_ref()
@@ -3638,10 +3618,10 @@ mod tests {
         );
     }
 
-    struct FakeSource {
-        name: &'static str,
-        receiver: Option<Ty>,
-        info: FunctionInfo,
+    pub(super) struct FakeSource {
+        pub(super) name: &'static str,
+        pub(super) receiver: Option<Ty>,
+        pub(super) info: FunctionInfo,
     }
 
     impl SymbolSource for FakeSource {
@@ -3649,7 +3629,7 @@ mod tests {
             &self,
             namespace: SymbolNamespace,
             name: &str,
-        ) -> std::rc::Rc<crate::libraries::ResolvedSymbols> {
+        ) -> std::sync::Arc<crate::libraries::ResolvedSymbols> {
             let classifier_name = namespace.existing_classifier(name);
             let classifier =
                 classifier_name.and_then(|internal| fake_classifier_record(self, internal));
@@ -3661,7 +3641,7 @@ mod tests {
                 } else {
                     crate::libraries::Callables::None
                 };
-            std::rc::Rc::new(crate::libraries::ResolvedSymbols {
+            std::sync::Arc::new(crate::libraries::ResolvedSymbols {
                 classifier_declaration: classifier
                     .as_ref()
                     .and(classifier_name)
@@ -3735,10 +3715,10 @@ mod tests {
         }
     }
 
-    struct CountingSource {
-        inner: FakeSource,
-        counted_name: &'static str,
-        queries: std::cell::Cell<usize>,
+    pub(super) struct CountingSource {
+        pub(super) inner: FakeSource,
+        pub(super) counted_name: &'static str,
+        pub(super) queries: std::sync::Mutex<usize>,
     }
 
     impl SymbolSource for CountingSource {
@@ -3746,14 +3726,14 @@ mod tests {
             &self,
             namespace: SymbolNamespace,
             name: &str,
-        ) -> std::rc::Rc<crate::libraries::ResolvedSymbols> {
+        ) -> std::sync::Arc<crate::libraries::ResolvedSymbols> {
             let matches = namespace
                 .existing_classifier(name)
                 .is_some_and(|name| name.matches(self.counted_name))
                 || (namespace == SymbolNamespace::Package(TypeName::ROOT)
                     && name == self.counted_name);
             if matches {
-                self.queries.set(self.queries.get() + 1);
+                *self.queries.lock().unwrap() += 1;
             }
             self.inner.symbols(namespace, name)
         }
@@ -3778,7 +3758,7 @@ mod tests {
                 info: extension_nullable_string_info(),
             },
             counted_name: "maybeSuffix",
-            queries: std::cell::Cell::new(0),
+            queries: 0.into(),
         };
         let scope = [crate::types::type_name("")];
 
@@ -3787,7 +3767,7 @@ mod tests {
             .and_then(Symbol::extension_call);
 
         assert!(call.is_some());
-        assert_eq!(source.queries.get(), 1);
+        assert_eq!(*source.queries.lock().unwrap(), 1);
     }
 
     #[test]
@@ -3799,7 +3779,7 @@ mod tests {
                 info: member_nullable_string_info(),
             },
             counted_name: "demo/Box",
-            queries: std::cell::Cell::new(0),
+            queries: 0.into(),
         };
 
         let functions = members_in_hierarchy(&source, Ty::obj("demo/Box"), "maybe")
@@ -3807,14 +3787,14 @@ mod tests {
             .0;
 
         assert_eq!(functions.overloads.len(), 1);
-        assert_eq!(source.queries.get(), 1);
+        assert_eq!(*source.queries.lock().unwrap(), 1);
     }
     #[test]
     fn mapped_mutable_list_inherits_the_mutable_iterator_declaration() {
         let Some(stdlib) = crate::toolchain::stdlib_jar() else {
             return;
         };
-        let source = crate::jvm::jvm_libraries::JvmLibraries::new(std::rc::Rc::new(
+        let source = crate::jvm::jvm_libraries::JvmLibraries::new(std::sync::Arc::new(
             crate::jvm::classpath::Classpath::new(vec![stdlib]),
         ))
         .expect("provider");
@@ -3842,7 +3822,7 @@ mod tests {
                 info: member_nullable_string_info(),
             },
             counted_name: "demo/Box",
-            queries: std::cell::Cell::new(0),
+            queries: 0.into(),
         };
 
         let call = SymbolResolver::new(&source)
@@ -3850,7 +3830,7 @@ mod tests {
             .and_then(Symbol::call);
 
         assert!(call.is_some());
-        assert_eq!(source.queries.get(), 1);
+        assert_eq!(*source.queries.lock().unwrap(), 1);
     }
 
     #[test]
@@ -4665,7 +4645,7 @@ mod tests {
         assert_ne!(dotted, other_tail);
     }
 
-    fn member_nullable_string_info() -> FunctionInfo {
+    pub(super) fn member_nullable_string_info() -> FunctionInfo {
         let receiver = Ty::obj("demo/Box");
         let callable = LibraryCallable::library(
             "demo/Box",
@@ -4712,7 +4692,7 @@ mod tests {
                 &self,
                 namespace: SymbolNamespace,
                 name: &str,
-            ) -> std::rc::Rc<crate::libraries::ResolvedSymbols> {
+            ) -> std::sync::Arc<crate::libraries::ResolvedSymbols> {
                 let overloads = match (namespace, name) {
                     (SymbolNamespace::Package(TypeName::ROOT), "make") => vec![self.base.clone()],
                     (SymbolNamespace::Package(TypeName::ROOT), "make$default") => {
@@ -4720,7 +4700,7 @@ mod tests {
                     }
                     _ => Vec::new(),
                 };
-                std::rc::Rc::new(crate::libraries::ResolvedSymbols {
+                std::sync::Arc::new(crate::libraries::ResolvedSymbols {
                     callables: crate::libraries::Callables::Functions(FunctionSet { overloads }),
                     ..Default::default()
                 })
@@ -4758,7 +4738,7 @@ mod tests {
                 &self,
                 namespace: SymbolNamespace,
                 name: &str,
-            ) -> std::rc::Rc<crate::libraries::ResolvedSymbols> {
+            ) -> std::sync::Arc<crate::libraries::ResolvedSymbols> {
                 let overloads = match (namespace, name) {
                     (SymbolNamespace::Package(TypeName::ROOT), "same") => vec![self.base.clone()],
                     (SymbolNamespace::Package(TypeName::ROOT), "same$default") => {
@@ -4766,7 +4746,7 @@ mod tests {
                     }
                     _ => Vec::new(),
                 };
-                std::rc::Rc::new(crate::libraries::ResolvedSymbols {
+                std::sync::Arc::new(crate::libraries::ResolvedSymbols {
                     callables: crate::libraries::Callables::Functions(FunctionSet { overloads }),
                     ..Default::default()
                 })

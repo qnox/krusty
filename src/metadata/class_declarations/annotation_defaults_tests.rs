@@ -16,7 +16,8 @@ fn annotation_class() -> IrClass {
 fn missing_normalized_defaults_remain_visible_at_the_emission_boundary() {
     let class = annotation_class();
     let mut ir = IrFile::default();
-    let record = build(&ir, &class).expect("annotation declaration");
+    let record = build(&ir, &class, &super::NestedClassifierInventory::new(&ir))
+        .expect("annotation declaration");
     assert_eq!(record.missing_annotation_default(), Some("defaulted"));
     assert_eq!(record.annotation_param_defaults.as_ref().unwrap().len(), 2);
 
@@ -27,11 +28,13 @@ fn missing_normalized_defaults_remain_visible_at_the_emission_boundary() {
             AnnoValue::Const(crate::ir::IrConst::Int(3)),
         )],
     );
-    let record = build(&ir, &class).expect("annotation declaration");
+    let record = build(&ir, &class, &super::NestedClassifierInventory::new(&ir))
+        .expect("annotation declaration");
     assert_eq!(record.missing_annotation_default(), None);
     let mut ordinary = class.clone();
     ordinary.is_annotation = false;
-    let record = build(&ir, &ordinary).expect("ordinary declaration");
+    let record = build(&ir, &ordinary, &super::NestedClassifierInventory::new(&ir))
+        .expect("ordinary declaration");
     assert!(record.annotation_param_defaults.is_none());
     assert_eq!(record.missing_annotation_default(), None);
 }

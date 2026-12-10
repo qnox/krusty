@@ -476,6 +476,22 @@ impl Checker<'_> {
 }
 
 impl Checker<'_> {
+    /// The open type parameters of the generic calls passed as `arguments`, reported at their
+    /// callees. Returns whether any was reported. An ambiguous call reports these instead of the
+    /// ambiguity: candidates that differ only where a generic call argument leaves its own type
+    /// parameter open are not ambiguous, and kotlinc reports the open parameter.
+    pub(super) fn report_open_formals_of_call_arguments(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        arguments: &[ExprId],
+    ) -> bool {
+        let mut reported = false;
+        for &argument in arguments {
+            reported |= self.report_unbound_call_result_type_parameter(scope, argument);
+        }
+        reported
+    }
+
     /// A generic call passed as an argument whose own formal nothing constrains: kotlinc reports
     /// that formal at the nested callee, then the argument against its parameter with the formal
     /// rendered `uninferred T (of fun <T> name)`. Returns whether the argument is reported.

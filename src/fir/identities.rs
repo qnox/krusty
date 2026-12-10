@@ -75,6 +75,7 @@ u32_id!(LocalCallableId);
 u32_id!(ControlTargetId);
 u32_id!(FirSamConversionId);
 u32_id!(FirPlatformNarrowingId);
+u32_id!(FirCastParameterNamesId);
 u32_id!(CallableId);
 // Provider-owned identity of a callable outside the current source module. The provider and
 // backend share the corresponding realization table; FIR carries only this opaque identity.
@@ -93,17 +94,17 @@ pub(super) fn next_id(len: usize, what: &str) -> u32 {
 
 /// One value per stable declaration, stored densely by id. Declaration ids are allocated from zero
 /// without gaps, so a table indexed by them is a fraction of a hash map keyed by them: no stored
-/// key, no hash, no spare buckets.
-#[derive(Clone, Debug, Eq, PartialEq)]
+/// key, no hash, no spare buckets. A fork shares the frozen slots and keeps its own writes.
+#[derive(Clone, Debug, PartialEq)]
 pub struct DeclarationTable<T> {
-    slots: Vec<Option<T>>,
+    slots: super::layered_tables::LayeredVec<Option<T>>,
     len: usize,
 }
 
 impl<T> Default for DeclarationTable<T> {
     fn default() -> Self {
         Self {
-            slots: Vec::new(),
+            slots: Default::default(),
             len: 0,
         }
     }
@@ -114,24 +115,8 @@ impl<T> DeclarationTable<T> {
         self.slots.get(declaration.raw() as usize)?.as_ref()
     }
 
-    pub fn get_mut(&mut self, declaration: DeclarationId) -> Option<&mut T> {
-        self.slots.get_mut(declaration.raw() as usize)?.as_mut()
-    }
-
     pub fn contains_key(&self, declaration: DeclarationId) -> bool {
         self.get(declaration).is_some()
-    }
-
-    pub fn insert(&mut self, declaration: DeclarationId, value: T) -> Option<T> {
-        let index = declaration.raw() as usize;
-        if index >= self.slots.len() {
-            self.slots.resize_with(index + 1, || None);
-        }
-        let previous = self.slots[index].replace(value);
-        if previous.is_none() {
-            self.len += 1;
-        }
-        previous
     }
 
     pub fn len(&self) -> usize {
@@ -153,6 +138,41 @@ impl<T> DeclarationTable<T> {
     /// Bytes of slot storage, present or not.
     pub fn storage_payload_bytes(&self) -> usize {
         self.slots.len() * std::mem::size_of::<Option<T>>()
+    }
+
+    /// A table sharing this frozen table's slots, with no writes of its own.
+    pub(crate) fn fork(&self) -> Self {
+        Self {
+            slots: self.slots.fork(),
+            len: self.len,
+        }
+    }
+}
+
+impl<T: Clone> DeclarationTable<T> {
+    pub fn get_mut(&mut self, declaration: DeclarationId) -> Option<&mut T> {
+        self.slots.get_mut(declaration.raw() as usize)?.as_mut()
+    }
+
+    pub fn insert(&mut self, declaration: DeclarationId, value: T) -> Option<T> {
+        let index = declaration.raw() as usize;
+        while self.slots.len() <= index {
+            self.slots.push(None);
+        }
+        let previous = self
+            .slots
+            .get_mut(index)
+            .expect("the slot was just allocated")
+            .replace(value);
+        if previous.is_none() {
+            self.len += 1;
+        }
+        previous
+    }
+
+    /// Move the slots behind a shared handle, so this table can fork.
+    pub(crate) fn freeze(&mut self) {
+        self.slots.freeze();
     }
 }
 

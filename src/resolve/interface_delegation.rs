@@ -58,7 +58,7 @@ fn hierarchy_names(source: &dyn SymbolSource, root: Ty) -> Option<Vec<String>> {
         for name in declaration
             .declared_callable_order
             .iter()
-            .filter(|name| declaration.declared_callables.contains_key(*name))
+            .filter(|name| declaration.declared_callables.contains_key(name))
             .cloned()
         {
             if !names.contains(&name) {
