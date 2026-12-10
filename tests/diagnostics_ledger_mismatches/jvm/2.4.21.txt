@@ -6367,7 +6367,6 @@ compiler/testData/diagnostics/testsWithStdLib/trailingComma/valueArgumentsWithEn
 compiler/testData/diagnostics/testsWithStdLib/tryCatch/assignTry.kt
 compiler/testData/diagnostics/testsWithStdLib/tryCatch/catchRedeclaration.kt
 compiler/testData/diagnostics/testsWithStdLib/tryCatch/correctSmartcasts.kt
-compiler/testData/diagnostics/testsWithStdLib/tryCatch/falseNegativeSmartcasts.kt
 compiler/testData/diagnostics/testsWithStdLib/tryCatch/falsePositiveSmartcasts.kt
 compiler/testData/diagnostics/testsWithStdLib/tryCatch/tryExpression.kt
 compiler/testData/diagnostics/testsWithStdLib/typealias/exceptionTypeAliasesInvisibleWithApiVersion1_0.kt
