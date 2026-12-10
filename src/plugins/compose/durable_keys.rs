@@ -84,6 +84,21 @@ impl KeyPath<'_> {
         )
     }
 
+    /// kotlinc's `sourceKey` of a parameter of this function: the function's key folded with where
+    /// the parameter starts and ends, counted from the function's `fun` keyword.
+    pub(super) fn parameter_key(
+        &self,
+        signature: crate::diag::Span,
+        parameter: crate::diag::Span,
+    ) -> i32 {
+        let offset = |position: u32| (position - signature.lo) as i32;
+        self.key()
+            .wrapping_mul(31)
+            .wrapping_add(offset(parameter.lo))
+            .wrapping_mul(31)
+            .wrapping_add(offset(parameter.hi))
+    }
+
     /// The group key: the path's Java hash.
     pub(super) fn key(&self) -> i32 {
         java_string_hash(&self.path())

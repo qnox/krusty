@@ -742,7 +742,7 @@ refusal: true,
                         index + usize::from(declaration.receiver.is_some()) == frame
                     })
                     .map(|(_, parameter)| {
-                        vararg_source_key(path.key(), declaration.signature_span, parameter)
+                        path.parameter_key(declaration.signature_span, parameter)
                     }),
             })
             .collect::<Vec<_>>();
@@ -2719,21 +2719,6 @@ fn lambda_parameters(
             })
         })
         .collect()
-}
-
-/// kotlinc's `sourceKey` of a parameter: the function's key folded with where the parameter starts
-/// and ends, counted from the function's `fun` keyword.
-fn vararg_source_key(
-    function_key: i32,
-    signature: crate::diag::Span,
-    parameter: crate::diag::Span,
-) -> i32 {
-    let offset = |position: u32| (position - signature.lo) as i32;
-    function_key
-        .wrapping_mul(31)
-        .wrapping_add(offset(parameter.lo))
-        .wrapping_mul(31)
-        .wrapping_add(offset(parameter.hi))
 }
 
 /// A function's source block and its statements, the value-less last expression included.

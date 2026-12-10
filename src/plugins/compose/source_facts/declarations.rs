@@ -88,9 +88,18 @@ impl Declaration {
             signature_span: ir.facts(function).signature_span?,
             source_order: ir.facts(function).source_order?,
             context_count: parameters.context_count,
-            vararg: parameters.vararg.and_then(|vararg| {
-                let spans = ir.facts(function).parameter_spans.as_deref()?;
-                Some((vararg.index, *spans.get(vararg.index)?))
+            vararg: parameters.vararg.map(|vararg| {
+                let spans = ir
+                    .facts(function)
+                    .parameter_spans
+                    .as_deref()
+                    .expect("a member function retains its parameters' source ranges");
+                (
+                    vararg.index,
+                    *spans
+                        .get(vararg.index)
+                        .expect("a vararg parameter retains its source range"),
+                )
             }),
             inline: ir.inline_fns.contains(&function),
             suspend: false,
