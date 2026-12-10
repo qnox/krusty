@@ -503,6 +503,8 @@ fn run_backend_passes_after_plugins(
     // Source lambda names are inputs to lifting. Fix them before reparenting so the lifted-name
     // pass can retain the final caller-qualified path and ordinal.
     crate::debug_local_names::realize_source_lambda_implementation_names(ir);
+    crate::debug_local_names::realize_version_wrapper_frame_names(ir);
+    crate::ir_emit::jvm_overloads::read_singleton_receivers_directly(ir);
     crate::ir_emit::mark_must_inline_lambdas(ir).map_err(|missing| {
         krusty::trace_compiler!(
             "splice",

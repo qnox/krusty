@@ -273,6 +273,10 @@ inline fun String.extension(@IntroducedAt("1") suffix: String = "!"): String = t
 inline fun noResult(@IntroducedAt("1") x: Int = 1) {
     seed() + x
 }
+inline fun declaresLocal(@IntroducedAt("1") x: Int = 2): Int {
+    val doubled = x * 2
+    return doubled + seed()
+}
 
 class Holder {
     inline fun member(@IntroducedAt("1") x: Int = 5): Int = x
@@ -288,6 +292,24 @@ object Singleton {
         "InlineWrapperShapes",
         source,
         &["InlineWrapperShapesKt", "Holder", "Singleton"],
+    );
+}
+
+#[test]
+fn a_call_omitting_a_member_default_names_its_receivers_after_the_default_stub() {
+    let source = r#"class Holder {
+    inline fun member(x: Int = 5): Int = x
+    inline fun String.memberExtension(suffix: String = "?"): String = this + suffix
+
+    fun useMemberExtension(): String = "a".memberExtension()
+}
+
+fun useMember(holder: Holder): Int = holder.member()
+"#;
+    assert_classes_identical_on_2_5(
+        "MemberDefaultCalls",
+        source,
+        &["MemberDefaultCallsKt", "Holder"],
     );
 }
 
