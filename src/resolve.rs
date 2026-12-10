@@ -39198,10 +39198,9 @@ impl<'a> Checker<'a> {
     }
 
     /// Select one `inc`/`dec` convention across the binding's ranked data-flow receiver types.
-    /// The proven read type has the first extension/member tower, as the smart-cast receiver does
-    /// in kotlinc (`var n: Int?; n = 1; n++` selects `Int`'s builtin over an `Int?.inc()`
-    /// extension). Only when that tower has no convention does the declared storage type decide,
-    /// so a nullable-receiver extension stays applicable to `var n: Int? = 1`, which proves nothing.
+    /// The proven read type has the first extension/member tower, as a smart-cast receiver does
+    /// in kotlinc (`var n: Int?; n = 1; n++` selects `Int`'s builtin over `Int?.inc()`). The
+    /// declared type decides only when that tower has none: `var n: Int? = 1` proves nothing.
     fn select_inc_dec(
         &mut self,
         scope: &CheckerScope<'_>,
