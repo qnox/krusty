@@ -173,10 +173,9 @@ const SOURCE_BEFORE_THE_PLUGIN: &str = "fun b(a: Int): Int {\n return a\n}\n\
 
 fn function_named(ir: &crate::ir::IrFile, name: &str) -> crate::ir::FunId {
     let named = ir
-        .fn_source_names
-        .iter()
+        .source_named_functions()
         .filter(|(_, source_name)| source_name.as_str() == name)
-        .map(|(function, _)| *function)
+        .map(|(function, _)| function)
         .collect::<Vec<_>>();
     let [function] = named.as_slice() else {
         panic!("expected one `{name}`, found {}", named.len());
@@ -284,5 +283,111 @@ fn a_declined_replacement_leaves_the_source_function_as_it_was() {
     assert_eq!(
         lowered_body(&unit, a),
         source_body(IDENTITY_AND_CALLER_SOURCE, "a", 1)
+    );
+}
+
+/// The records of the module's own functions, built from the checked IR of the module and the
+/// signatures of the plugin's functions, stand for the provider the module does not have: the
+/// replacement lowers as it does with the provider's.
+#[test]
+fn the_records_of_source_functions_stand_for_a_provider_the_module_does_not_have() {
+    let provider = demo(&IDENTITY_AND_CALLER, |_, _| None);
+    let plugin = module_returned_by_the_plugin();
+    let bodies = plugin_bodies(&plugin, &provider);
+    let ir = crate::fir_lower::tests::lower_single_source_with_platform(
+        SOURCE_BEFORE_THE_PLUGIN,
+        "KlibBodyEquivalent",
+        Box::new(crate::libraries::EmptySymbolSource),
+    );
+    let facts = plugin
+        .iter()
+        .map(|function| {
+            let signature = module_function_signature("demo", function).expect("a signature");
+            crate::backend::BackendCallableFact::source_function(
+                "demo",
+                KlibDeclarationSignature::Public(signature),
+                &ir,
+                function_named(&ir, &function.name),
+                crate::types::Visibility::Public,
+            )
+            .unwrap_or_else(|refusal| panic!("{refusal}"))
+        })
+        .collect::<Vec<_>>();
+    let record = |name: &str| {
+        let position = plugin
+            .iter()
+            .position(|function| function.name == name)
+            .expect("the plugin declares it");
+        facts[position]
+            .klib_body_callable()
+            .expect("a source function is signed")
+    };
+    let (a, b) = (function_named(&ir, "a"), function_named(&ir, "b"));
+    let mut unit = DependencyBodyUnit::over(ir);
+    unit.adopt_function(record("b").identity().clone(), b);
+    let callees = KlibCalleeFacts::new([record("a"), record("b")]);
+    unit.replace_body(
+        record("a"),
+        a,
+        &bodies,
+        &callees,
+        crate::klib_libraries::KlibIntrinsicFacts::empty(),
+    )
+    .unwrap_or_else(|decline| panic!("{decline}"));
+    validated(unit.ir());
+    assert_eq!(
+        lowered_body(&unit, a),
+        source_body(IDENTITY_AND_CALLER_SOURCE, "a", 1)
+    );
+    assert_eq!(
+        record("a").identity(),
+        provider.callable("a").identity(),
+        "a source function is the declaration the plugin's serialized copy names"
+    );
+}
+
+fn source_function_refusal(function: crate::ir::IrFunction) -> String {
+    let mut ir = crate::ir::IrFile::default();
+    ir.functions.push(function);
+    let signature = KlibDeclarationSignature::Public(
+        crate::metadata::id_signature::KlibPublicIdSignature::classifier(crate::types::type_name(
+            "sample/Owner",
+        )),
+    );
+    crate::backend::BackendCallableFact::source_function(
+        "m",
+        signature,
+        &ir,
+        0,
+        crate::types::Visibility::Public,
+    )
+    .expect_err("the function has no record")
+}
+
+fn ir_function(dispatch_receiver: Option<crate::types::TypeName>) -> crate::ir::IrFunction {
+    crate::ir::IrFunction {
+        name: "f".to_string(),
+        params: vec![crate::types::Ty::Int],
+        ret: crate::types::Ty::Int,
+        body: None,
+        is_static: dispatch_receiver.is_none(),
+        dispatch_receiver,
+        param_checks: Vec::new(),
+    }
+}
+
+#[test]
+fn a_member_function_has_no_source_function_record() {
+    assert_eq!(
+        source_function_refusal(ir_function(Some(crate::types::type_name("sample/Owner")))),
+        "the member function `f`"
+    );
+}
+
+#[test]
+fn a_function_whose_parameters_are_unnamed_has_no_source_function_record() {
+    assert_eq!(
+        source_function_refusal(ir_function(None)),
+        "the function `f`, which does not name each parameter"
     );
 }

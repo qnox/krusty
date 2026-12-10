@@ -1,4 +1,5 @@
 use super::common;
+use krusty::jvm::emit_modes::{LambdaMode, LambdaModes};
 use std::collections::BTreeMap;
 
 /// Every method's `MethodParameters` rows as `name/flags`, keyed by `name+descriptor`.
@@ -95,6 +96,7 @@ fn compile_java_parameters(
     source: &str,
     cp_jars: &[std::path::PathBuf],
     jdk_modules: Option<&std::path::Path>,
+    lambda_mode: LambdaMode,
 ) -> Option<Vec<(String, Vec<u8>)>> {
     use krusty::diag::DiagSink;
     use krusty::source::SourceInput;
@@ -102,20 +104,30 @@ fn compile_java_parameters(
     let mut diagnostics = DiagSink::new();
     let stems = vec![source_name.to_string()];
     let inputs = vec![SourceInput::kotlin(source).with_file_stem(source_name)];
-    let classpath = common::cached_classpath(cp_jars, jdk_modules);
-    let platform = Box::new(
-        krusty::jvm::jvm_libraries::JvmLibraries::new(classpath.clone())
-            .expect("JVM provider initialization"),
-    );
-    let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
-        &inputs,
-        common::with_native_plugins(krusty::compilation_target::CompilationTarget::Jvm, platform),
-        &krusty::features::Session::from(krusty::features::LangFeatures::from_environment()),
-        |files, symbols| krusty::jvm::prepare_module_symbols(files, &stems, symbols),
-        &mut diagnostics,
-    );
-    let backend = krusty_jvm::JvmBackend::new(classpath).with_java_parameters(true);
-    let outputs = krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diagnostics);
+    let outputs = common::on_compiler_thread(|| {
+        let classpath = common::cached_classpath(cp_jars, jdk_modules);
+        let platform = Box::new(
+            krusty::jvm::jvm_libraries::JvmLibraries::new(classpath.clone())
+                .expect("JVM provider initialization"),
+        );
+        let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
+            &inputs,
+            common::with_native_plugins(
+                krusty::compilation_target::CompilationTarget::Jvm,
+                platform,
+            ),
+            &krusty::features::Session::from(krusty::features::LangFeatures::from_environment()),
+            |files, symbols| krusty::jvm::prepare_module_symbols(files, &stems, symbols),
+            &mut diagnostics,
+        );
+        let backend = krusty_jvm::JvmBackend::new(classpath)
+            .with_java_parameters(true)
+            .with_lambda_modes(LambdaModes {
+                lambdas: lambda_mode,
+                ..LambdaModes::default()
+            });
+        krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diagnostics)
+    });
     (!diagnostics.has_errors()).then(|| {
         outputs
             .into_iter()
@@ -183,6 +195,7 @@ fn assert_parameter_parity(source_name: &str, source: &str, expected_classes: &[
         source,
         &[stdlib, jdk.clone()],
         Some(jdk.as_path()),
+        LambdaMode::Indy,
     )
     .expect("compile with -java-parameters");
 
@@ -643,7 +656,14 @@ fn method_parameters_remain_opt_in() {
 
 /// Byte-compare `expected_classes` compiled by both compilers under `-java-parameters`.
 fn assert_byte_parity(source_name: &str, source: &str, expected_classes: &[&str]) {
-    assert_byte_parity_with(source_name, source, expected_classes, &[], &[]);
+    assert_byte_parity_with(
+        source_name,
+        source,
+        expected_classes,
+        &[],
+        &[],
+        LambdaMode::Indy,
+    );
 }
 
 /// [`assert_byte_parity`] with `libraries` beside the stdlib on both compilers' classpaths and
@@ -654,10 +674,14 @@ fn assert_byte_parity_with(
     expected_classes: &[&str],
     libraries: &[std::path::PathBuf],
     kotlinc_extra: &[String],
+    lambda_mode: LambdaMode,
 ) {
     let jdk = common::jdk_modules();
     let stdlib = common::stdlib_jar();
     let mut reference_extra = kotlinc_extra.to_vec();
+    if lambda_mode == LambdaMode::Class {
+        reference_extra.push("-Xlambdas=class".to_string());
+    }
     if !libraries.is_empty() {
         reference_extra.push("-classpath".to_string());
         reference_extra.push(
@@ -674,8 +698,14 @@ fn assert_byte_parity_with(
         .cloned()
         .chain([stdlib, jdk.clone()])
         .collect::<Vec<_>>();
-    let classes = compile_java_parameters(source_name, source, &classpath, Some(jdk.as_path()))
-        .expect("compile with -java-parameters");
+    let classes = compile_java_parameters(
+        source_name,
+        source,
+        &classpath,
+        Some(jdk.as_path()),
+        lambda_mode,
+    )
+    .expect("compile with -java-parameters");
     let mismatches: Vec<&str> = expected_classes
         .iter()
         .copied()
@@ -718,6 +748,40 @@ fn java_parameters_skips_a_serializable_classs_synthetic_write_self() {
         &["demo/Domain"],
         &[core],
         &[format!("-Xplugin={}", plugin.display())],
+        LambdaMode::Indy,
+    );
+}
+
+#[test]
+fn java_parameters_names_ignored_lambda_inputs() {
+    assert_byte_parity(
+        "IgnoredParameter",
+        r#"import java.util.function.BiFunction
+
+fun conversion(): BiFunction<String, String, String> =
+    BiFunction { _: String, command: String -> command }
+
+fun ordinary(): (String, String) -> String =
+    { _: String, command: String -> command }
+"#,
+        &["IgnoredParameterKt"],
+    );
+}
+
+#[test]
+fn java_parameters_names_ignored_class_lambda_inputs() {
+    assert_byte_parity_with(
+        "IgnoredClassParameter",
+        r#"fun ordinary(): (String, String) -> String =
+    { _: String, command: String -> command }
+"#,
+        &[
+            "IgnoredClassParameterKt",
+            "IgnoredClassParameterKt$ordinary$1",
+        ],
+        &[],
+        &[],
+        LambdaMode::Class,
     );
 }
 
@@ -806,5 +870,68 @@ fn java_parameters_names_a_companion_property_bridge_parameter() {
          interface I { companion object { @JvmStatic var b: String = \"\"; @JvmStatic fun f(x: Int) = x } }\n\
          class C { companion object { @JvmStatic var b: String = \"\"; @JvmStatic fun f(x: Int) = x } }\n",
         &["demo/I", "demo/C"],
+    );
+}
+
+#[test]
+fn sam_adapters_mark_the_captured_function_value_synthetic() {
+    assert_parameter_parity(
+        "SamAdapterParameters",
+        r#"
+import java.util.concurrent.Callable
+import java.util.function.IntUnaryOperator
+
+fun call(action: Callable<String>): String = action.call()
+fun apply(action: IntUnaryOperator): Int = action.applyAsInt(4)
+fun supply(block: () -> String): String = call(block)
+fun transform(block: (Int) -> Int): Int = apply(block)
+"#,
+        &["SamAdapterParametersKt"],
+    );
+}
+
+#[test]
+fn java_parameters_skips_a_reified_inline_declaration() {
+    assert_byte_parity(
+        "ReifiedParameter",
+        "private inline fun <reified T> keep(value: T): T = value\n",
+        &["ReifiedParameterKt"],
+    );
+}
+
+#[test]
+fn java_parameters_names_a_bound_callable_reference_receiver() {
+    assert_byte_parity(
+        "BoundParameter",
+        "class Repo {\n\
+         \x20   private fun map(s: String) = s\n\
+         \x20   fun reference(): (String) -> String = ::map\n\
+         }\n",
+        &["Repo$reference$1"],
+    );
+}
+
+#[test]
+fn java_parameters_names_compiler_default_setters() {
+    assert_byte_parity(
+        "DefaultSetterParameters",
+        r#"package demo
+
+var top: String = ""
+
+class Defaults(var text: String) {
+    internal var running = false
+    var count = 0
+}
+
+object Shared {
+    var count = 0
+}
+"#,
+        &[
+            "demo/DefaultSetterParametersKt",
+            "demo/Defaults",
+            "demo/Shared",
+        ],
     );
 }

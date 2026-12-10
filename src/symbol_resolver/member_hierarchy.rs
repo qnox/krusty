@@ -3,9 +3,12 @@
 mod applied_formal_bounds;
 mod bound_inner_aliases;
 mod bound_inner_constructors;
+#[cfg(test)]
+mod family_memo_tests;
 mod java_accessor_overrides;
 mod parameter_enhancement;
 mod receiver_parameter_overrides;
+pub(crate) use receiver_parameter_overrides::extension_overrides_receiver_parameter;
 mod result_enhancement;
 
 pub(crate) use bound_inner_aliases::{
@@ -21,8 +24,9 @@ use super::{
     TypePosition,
 };
 use crate::libraries::{Callables, FnKind, FunctionInfo, FunctionSet, PropKind, PropertySet};
-use crate::symbol_source::{SymbolNamespace, SymbolSource};
+use crate::symbol_source::{HierarchyMemberView, SymbolNamespace, SymbolSource};
 use crate::types::{Ty, TyKind, TypeName};
+use std::sync::Arc;
 
 /// Whether a declaration participates in a subtype's member family. Accessibility is checked at
 /// the use site; private declarations are different because they are not inherited at all.
@@ -58,6 +62,7 @@ pub(crate) fn override_parameter_types_match(
                 inherited == implementation
                     || resolution_subtype(source, inherited, implementation)
                         && resolution_subtype(source, implementation, inherited)
+                        && crate::assignable::parameter_faces_agree(inherited, implementation)
             })
 }
 
@@ -204,6 +209,13 @@ pub(crate) fn function_override_input_slots_match(
             inherited,
             implementation,
         )
+        || implementation.kind == FnKind::Extension
+            && receiver_parameter_overrides::extension_overrides_receiver_parameter(
+                source,
+                inherited,
+                implementation.callable.owner,
+                function_override_input_shape(implementation, &implementation.semantic_params()),
+            )
 }
 
 /// Whether `implementation` overrides `inherited` through its own override inputs
@@ -713,7 +725,17 @@ pub(crate) fn members_in_hierarchy(
     receiver: Ty,
     name: &str,
 ) -> Callables {
-    members_in_hierarchy_for(source, receiver, name, HierarchyMemberView::CallCandidates)
+    owned_family(members_in_hierarchy_shared(source, receiver, name))
+}
+
+/// [`members_in_hierarchy`] without copying a family a stable source already holds: the shared
+/// family is read in place, and a caller clones only the declarations it keeps.
+pub(crate) fn members_in_hierarchy_shared(
+    source: &dyn SymbolSource,
+    receiver: Ty,
+    name: &str,
+) -> Arc<Callables> {
+    hierarchy_family(source, receiver, name, HierarchyMemberView::CallCandidates)
 }
 
 /// All declarations in an applied receiver hierarchy, including HIDDEN-deprecated callables.
@@ -723,13 +745,43 @@ pub(crate) fn member_declarations_in_hierarchy(
     receiver: Ty,
     name: &str,
 ) -> Callables {
-    members_in_hierarchy_for(source, receiver, name, HierarchyMemberView::Declarations)
+    owned_family(member_declarations_in_hierarchy_shared(
+        source, receiver, name,
+    ))
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum HierarchyMemberView {
-    CallCandidates,
-    Declarations,
+/// [`member_declarations_in_hierarchy`] read in place; see [`members_in_hierarchy_shared`].
+pub(crate) fn member_declarations_in_hierarchy_shared(
+    source: &dyn SymbolSource,
+    receiver: Ty,
+    name: &str,
+) -> Arc<Callables> {
+    hierarchy_family(source, receiver, name, HierarchyMemberView::Declarations)
+}
+
+fn owned_family(family: Arc<Callables>) -> Callables {
+    Arc::try_unwrap(family).unwrap_or_else(|shared| (*shared).clone())
+}
+
+/// The family of `name` in `receiver`'s hierarchy: read once from a source that publishes a memo
+/// (a stable source unit), computed on every request from one that does not.
+fn hierarchy_family(
+    source: &dyn SymbolSource,
+    receiver: Ty,
+    name: &str,
+    view: HierarchyMemberView,
+) -> Arc<Callables> {
+    let compute = || members_in_hierarchy_for(source, receiver, name, view);
+    match source.hierarchy_member_memo() {
+        Some(memo) => memo.get_or_compute(
+            receiver,
+            view,
+            source.precise_flexible_lower_constraint(),
+            name,
+            compute,
+        ),
+        None => Arc::new(compute()),
+    }
 }
 
 fn members_in_hierarchy_for(
@@ -1068,7 +1120,7 @@ fn normalized_function_result(function: &FunctionInfo, result: Ty) -> Ty {
     let Some(signature) = function.generic_sig.as_ref() else {
         return result;
     };
-    let default_bound = Ty::nullable(Ty::obj("kotlin/Any"));
+    let default_bound = Ty::nullable(Ty::obj_name(crate::types::wk::any()));
     let bounds = signature
         .formals
         .iter()
@@ -1093,7 +1145,7 @@ fn normalized_function_result(function: &FunctionInfo, result: Ty) -> Ty {
     )
 }
 
-/// Freeze on each dependency declaration the exact identities of the declarations it overrides.
+/// Freeze on each declaration the exact identities of the declarations it overrides.
 ///
 /// The override edges are the ones this hierarchy proves (see [`overrides_in_family`]); providers
 /// still publish only direct declarations. A target that implements a language declaration
@@ -1109,9 +1161,6 @@ fn record_overridden_declarations(
         .iter()
         .map(|implementation| {
             let mut overridden = Vec::<crate::types::OverriddenDeclaration>::new();
-            if implementation.callable.external_identity.is_none() {
-                return overridden.into_boxed_slice();
-            }
             for inherited in declarations {
                 if !overrides_in_family(source, inherited, implementation, intersection_parts) {
                     continue;
@@ -1399,7 +1448,9 @@ fn inherited_declarations<'a>(
 /// (`Unit`, a function type) has no carrier to publish, and a nullable result is left unrecorded
 /// because the box is what crosses the continuation.
 fn expects_recorded_suspend_result(candidate: &FunctionInfo) -> bool {
-    if candidate.ret.nullable {
+    // A type parameter's nullable use (`E?`) carries its nullability in the callable's type, not in
+    // the return info, so both are read through the one operation that joins them.
+    if candidate.ret.apply(candidate.callable.ret).is_nullable() {
         return false;
     }
     matches!(
@@ -1526,7 +1577,7 @@ pub(crate) fn imported_object_member_symbols(
     source: &dyn SymbolSource,
     owner: TypeName,
     name: &str,
-) -> Option<std::rc::Rc<crate::libraries::ResolvedSymbols>> {
+) -> Option<std::sync::Arc<crate::libraries::ResolvedSymbols>> {
     let classifier = source.classifier(owner)?;
     if !classifier.is_object() {
         return None;
@@ -1694,7 +1745,7 @@ pub(crate) fn imported_object_member_symbols(
 
     let callables = Callables::from_parts(functions, properties);
     (!matches!(callables, Callables::None)).then(|| {
-        std::rc::Rc::new(crate::libraries::ResolvedSymbols {
+        std::sync::Arc::new(crate::libraries::ResolvedSymbols {
             callables,
             ..(*declared).clone()
         })

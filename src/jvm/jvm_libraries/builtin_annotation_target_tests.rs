@@ -117,7 +117,7 @@ fn a_builtin_annotation_publishes_the_targets_its_fragment_declares() {
     std::fs::create_dir_all(&root).unwrap();
     write_annotation_builtins(&root);
     let libraries =
-        JvmLibraries::new(std::rc::Rc::new(Classpath::new(vec![root.clone()]))).unwrap();
+        JvmLibraries::new(std::sync::Arc::new(Classpath::new(vec![root.clone()]))).unwrap();
     let annotation = libraries
         .builtin_library_type(type_name("p/Ann"))
         .expect("decoded builtin annotation");
@@ -138,7 +138,7 @@ fn a_builtin_publishes_the_annotations_its_fragment_declares_on_the_classifier()
     std::fs::create_dir_all(&root).unwrap();
     write_annotation_builtins(&root);
     let libraries =
-        JvmLibraries::new(std::rc::Rc::new(Classpath::new(vec![root.clone()]))).unwrap();
+        JvmLibraries::new(std::sync::Arc::new(Classpath::new(vec![root.clone()]))).unwrap();
     let annotation = libraries
         .builtin_library_type(type_name("p/Ann"))
         .expect("decoded builtin annotation");
@@ -233,7 +233,7 @@ fn a_builtin_publishes_its_enum_entries_and_its_annotation_constructor() {
     std::fs::create_dir_all(&root).unwrap();
     write_enum_and_annotation_constructor_builtins(&root);
     let libraries =
-        JvmLibraries::new(std::rc::Rc::new(Classpath::new(vec![root.clone()]))).unwrap();
+        JvmLibraries::new(std::sync::Arc::new(Classpath::new(vec![root.clone()]))).unwrap();
     let enumeration = libraries
         .builtin_library_type(type_name("p/E"))
         .expect("decoded builtin enum");

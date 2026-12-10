@@ -794,26 +794,28 @@ fn add_delegate_method(ir: &mut IrFile, method: DelegateMethod) -> u32 {
         dispatch_receiver: method.dispatch_receiver,
         param_checks: Vec::new(),
     });
-    ir.fn_params.insert(
-        function,
-        FnParamInfo::identities(
-            (0..parameter_count)
-                .map(|_| {
-                    IrParameterIdentity::generated(
-                        IrGeneratedParameterRole::DelegateMethodReceiver,
-                        None,
-                    )
-                })
-                .collect(),
-        ),
-    );
+    ir.facts_mut(function).params = Some(FnParamInfo::identities(
+        (0..parameter_count)
+            .map(|_| {
+                IrParameterIdentity::generated(
+                    IrGeneratedParameterRole::DelegateMethodReceiver,
+                    None,
+                )
+            })
+            .collect(),
+    ));
     // Its `<this>` parameter is a debug local, as in any generated accessor.
-    ir.fn_debug_locals.insert(function);
+    ir.facts_mut(function).debug_locals = true;
     ir.method_visibilities.insert(function, Visibility::Private);
     // kotlinc writes it `private static`, without `final`.
     ir.open_methods.insert(function);
-    if let Some(order) = ir.fn_source_order.get(&method.source_order_of).copied() {
-        ir.fn_source_order.insert(function, order);
+    if let Some(order) = ir
+        .facts(method.source_order_of)
+        .source_order
+        .as_ref()
+        .copied()
+    {
+        ir.facts_mut(function).source_order = Some(order);
     }
     function
 }

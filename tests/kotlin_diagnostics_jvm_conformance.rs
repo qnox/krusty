@@ -519,6 +519,25 @@ fn write_runtime_file(directory: &Path, name: &str, bytes: &[u8]) {
 /// ordinary directives to both compilers, before settings supplied by the test case itself.
 fn with_directory_defaults(key: &str, mut source: Assembled, release: KotlinVersion) -> Assembled {
     const TESTS: &str = "compiler/testData/diagnostics/tests/";
+    // A case's `// LANGUAGE_FEATURE_TOGGLED: Name` markers describe the runner's compilation with
+    // that feature enabled, so both compilers receive it as an ordinary `// LANGUAGE: +Name`.
+    let table = krusty::features::FeatureTable::for_version(release);
+    let toggled: Vec<String> = source
+        .chunks
+        .iter()
+        .filter_map(|(line, _)| line.trim().strip_prefix("// LANGUAGE_FEATURE_TOGGLED:"))
+        .map(|name| name.trim().to_string())
+        .filter(|name| {
+            table
+                .as_ref()
+                .is_some_and(|table| table.get(name).is_some())
+        })
+        .collect();
+    for name in toggled {
+        source
+            .chunks
+            .splice(0..0, Assembled::added(&format!("// LANGUAGE: +{name}\n")));
+    }
     if let Some(path) = key.strip_prefix(TESTS) {
         if path.starts_with("strictEquals/enabled/") {
             source

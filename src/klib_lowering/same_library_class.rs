@@ -112,6 +112,8 @@ pub(super) struct LocalMemberFields<'a> {
     /// The class's properties with a backing field: the property, then that field.
     pub(super) properties: Vec<(&'a KlibIrSymbol, &'a KlibIrSymbol)>,
     pub(super) outer: Option<OuterInstance<'a>>,
+    /// The storage of the class holding an inner class's instance, once it is materialized.
+    pub(super) enclosing: Option<super::body_lowering::EnclosingStorage<'a>>,
 }
 
 /// Work a file-local class adds to the body queue.
@@ -162,6 +164,8 @@ pub(super) struct PreparedMember<'a> {
     pub(super) visibility: Visibility,
     /// The function's own type parameters and their declared bounds, which a call binds.
     pub(super) formals: Vec<(crate::types::TyParamName, Vec<Ty>)>,
+    /// The runtime symbol the library binds this member to, when it declares one.
+    pub(super) runtime_binding: Option<crate::ir::RuntimeBinding>,
 }
 
 /// An overridden member, joined by its checked dependency identity.
@@ -447,6 +451,9 @@ pub(super) struct PreparedLocalClass<'a> {
     pub(super) members: Vec<PreparedMember<'a>>,
     /// An inner class's outer instance.
     pub(super) outer: Option<OuterInstance<'a>>,
+    /// The class holding an inner class's instance: its classifier, serialized declaration and
+    /// instance type.
+    pub(super) enclosing: Option<(TypeName, &'a KlibIrClass, Ty)>,
     /// The same-library superclass the constructor delegates to; `Any` otherwise.
     pub(super) superclass: Option<LocalSuperclass<'a>>,
     pub(super) open: bool,
@@ -1073,6 +1080,7 @@ fn prepare_abstract_member<'a>(
         overrides,
         installed_overrides,
         visibility: declaration_visibility(function.base.flags),
+        runtime_binding: None,
     })
 }
 
@@ -1283,6 +1291,7 @@ fn prepare_class<'a>(
     // An inner class stores the outer instance its constructor receives first in a field after
     // its own, before the superclass constructor runs, and its members read the outer class's
     // `this` from there.
+    let mut enclosing = None;
     let outer_instance = match (outer, &function.dispatch_receiver) {
         (Some(outer), Some(receiver)) => {
             let ty = semantic_type_in(arena, &types, receiver.ty, &resolve)?;
@@ -1296,6 +1305,9 @@ fn prepare_class<'a>(
                 ));
             }
             let field = u32::try_from(fields.len()).expect("a field list fits u32");
+            if let Some(owner) = classifier_name(source.module, &outer.base.symbol.signature) {
+                enclosing = Some((owner, outer, ty));
+            }
             fields.push(IrField::new("this$0".to_owned(), ty).with_is_final(true));
             params.insert(0, ty);
             defaults.insert(0, false);
@@ -1396,6 +1408,7 @@ fn prepare_class<'a>(
         steps,
         members,
         outer: outer_instance,
+        enclosing,
         superclass,
         open: declaration_modality(class.base.flags) != KotlinModality::Final,
         naming,
@@ -1691,12 +1704,22 @@ fn prepare_member<'a>(
     function: &'a KlibIrFunction,
     scope: &MemberScope<'_>,
 ) -> Result<PreparedMember<'a>, KlibBodyDeclineReason> {
-    let statements = match &function.body {
-        Some(KlibIrBody::Block(statements)) => statements.as_slice(),
+    let (statements, runtime_binding) = match &function.body {
+        Some(KlibIrBody::Block(statements)) => (
+            statements.as_slice(),
+            crate::klib_libraries::runtime_export_symbol(arena, function)
+                .map(|symbol| crate::ir::RuntimeBinding::Export(symbol.to_owned())),
+        ),
         Some(KlibIrBody::Synthetic(_)) => {
             return Err(unsupported("a synthetic member of a non-public class"))
         }
-        None => return Err(unsupported("a member of a non-public class without a body")),
+        None => match crate::klib_libraries::runtime_entry_symbol(arena, function) {
+            Some(symbol) => (
+                &[][..],
+                Some(crate::ir::RuntimeBinding::Entry(symbol.to_owned())),
+            ),
+            None => return Err(unsupported("a member of a non-public class without a body")),
+        },
     };
     let header = local_member_header(function, arena, scope.types, scope.self_type, scope.resolve)?;
     let MemberOverrides {
@@ -1712,6 +1735,7 @@ fn prepare_member<'a>(
         overrides,
         installed_overrides,
         visibility: declaration_visibility(function.base.flags),
+        runtime_binding,
     })
 }
 

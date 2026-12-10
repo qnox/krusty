@@ -12,12 +12,14 @@ use crate::fir::DeclarationKind;
 /// deprecated declaration reports its level and message.
 pub(crate) fn publish_checked_declaration_annotations(
     files: &[File],
+    target: crate::compilation_target::CompilationTarget,
     index: &mut crate::fir::ResolvedModuleIndex,
     table: &mut SymbolTable,
     diags: &mut DiagSink,
 ) {
     let mut constructor_properties = Vec::new();
     let mut application_retentions = Vec::new();
+    let mut annotation_uses = Vec::new();
     // The header default is published once, here, before a declared `@Retention` replaces it.
     // This pass runs for every header that finalized, including when signature finalization
     // returned early.
@@ -57,12 +59,12 @@ pub(crate) fn publish_checked_declaration_annotations(
         }
         diags.set_file(file_index as u32);
         let no_bodies = crate::fx_hash::HashSet::default();
-        let info = check_file_at_impl_mode_with_index(IndexedFileCheck {
+        let mut info = check_file_at_impl_mode_with_index(IndexedFileCheck {
             file,
             file_index: file_index as u32,
             source_files: Some(files),
             syms: table,
-            resolved_index: None,
+            declarations: CheckerDeclarationIndex::AnnotationPublication(index),
             diags,
             captures: CaptureDiscovery::Published,
             selected_declarations: Some(&selected),
@@ -73,6 +75,10 @@ pub(crate) fn publish_checked_declaration_annotations(
             fragment: SourceFragmentMode::DeclarationAnnotations,
             streamed_cache: None,
         });
+        let uses = std::mem::take(&mut info.applied_annotations.classifier_uses);
+        if !uses.is_empty() {
+            annotation_uses.push((file_index as u32, uses));
+        }
         for (classifier, retention) in info.applied_annotations.retention_facts() {
             application_retentions.push(if index.classifier_declaration(classifier).is_some() {
                 CheckedRetentionEvidence::Source(classifier)
@@ -227,6 +233,25 @@ pub(crate) fn publish_checked_declaration_annotations(
     }
     for property in constructor_properties {
         property.publish(index);
+    }
+    for class in table.classes.values() {
+        if let Some(declaration) = class.stable_declaration {
+            index.publish_declaration_applied_annotations(
+                declaration,
+                class.applied_annotations.iter().cloned(),
+            );
+        }
+    }
+    super::lexical_policies::publish_file_annotations(files, table, target, index, diags);
+    for (file_index, uses) in annotation_uses {
+        super::annotation_applications::emit_annotation_classifier_uses(
+            &files[file_index as usize],
+            file_index,
+            uses,
+            index,
+            table,
+            diags,
+        );
     }
 }
 
@@ -796,16 +821,22 @@ impl Checker<'_> {
             );
         }
         for parameter in &function.params {
-            for (annotation, arguments) in
-                parameter.annotations.iter().zip(&parameter.annotation_args)
-            {
-                self.check_non_property_annotation_application(
-                    scope,
-                    annotation,
-                    arguments,
-                    AnnotationHostKind::ValueParameter,
-                );
-            }
+            let include = if self.fragment.is_declaration_annotations() {
+                Some(self.bound_annotation_spans(&parameter.annotations))
+            } else {
+                None
+            };
+            self.check_selected_non_property_annotation_applications_in_declaration_scope(
+                scope,
+                &parameter.annotations,
+                &parameter.annotation_args,
+                AnnotationHostKind::ValueParameter,
+                &|annotation| {
+                    include
+                        .as_ref()
+                        .is_none_or(|bound| bound.contains(&annotation.span))
+                },
+            );
         }
         suppression_depth
     }
@@ -884,55 +915,30 @@ impl Checker<'_> {
                 },
             );
         }
-        // A constructor `val`/`var` is a property: fold exactly its Pass-1-bound applications, as
-        // a body property's, so publication never binds a name Pass 1 left unbound. A plain
-        // constructor parameter's are folded the same way.
-        for parameter in &class.props {
-            let bound = self.bound_annotation_spans(&parameter.annotations);
-            if !bound.is_empty() {
-                self.check_selected_constructor_parameter_annotations(
-                    scope,
-                    parameter,
-                    class.is_annotation(),
-                    &|annotation| bound.contains(&annotation.span),
-                );
-            }
-        }
-        let constructors = class
+        let bound = class
             .primary_ctor_annotations
             .iter()
-            .map(|annotations| (annotations, &class.primary_ctor_annotation_args))
+            .flatten()
             .chain(
                 class
-                    .secondary_ctors
+                    .props
                     .iter()
-                    .map(|constructor| (&constructor.annotations, &constructor.annotation_args)),
-            );
-        for (annotations, arguments) in constructors {
-            for (annotation, arguments) in annotations.iter().zip(arguments) {
-                if self.has_bound_annotation(annotation) {
-                    self.check_annotation_application(scope, annotation, arguments);
-                }
-            }
-        }
-        for parameter in class
-            .secondary_ctors
-            .iter()
-            .flat_map(|constructor| &constructor.params)
-        {
-            for (annotation, arguments) in
-                parameter.annotations.iter().zip(&parameter.annotation_args)
-            {
-                if self.has_bound_annotation(annotation) {
-                    self.check_non_property_annotation_application(
-                        scope,
-                        annotation,
-                        arguments,
-                        AnnotationHostKind::ValueParameter,
-                    );
-                }
-            }
-        }
+                    .flat_map(|parameter| &parameter.annotations),
+            )
+            .chain(class.secondary_ctors.iter().flat_map(|constructor| {
+                constructor.annotations.iter().chain(
+                    constructor
+                        .params
+                        .iter()
+                        .flat_map(|parameter| &parameter.annotations),
+                )
+            }))
+            .filter(|annotation| self.has_bound_annotation(annotation))
+            .map(|annotation| annotation.span)
+            .collect::<crate::fx_hash::HashSet<_>>();
+        let is_bound = |annotation: &AnnotationRef| bound.contains(&annotation.span);
+        self.check_primary_constructor_annotations(scope, class, &is_bound);
+        self.check_secondary_constructor_annotations(scope, class, &is_bound);
         self.exit_annotation_class_rung(member_rung);
         self.diags.diags.truncate(diagnostics_before_members);
     }
@@ -1014,17 +1020,28 @@ impl Checker<'_> {
             self.check_property_annotation_applications(scope, property, owner, &|annotation| {
                 bound.contains(&annotation.span)
             });
-        let accessors = property.getter_annotations.iter().chain(
-            property
-                .setter
-                .iter()
-                .flat_map(|setter| &setter.annotations),
-        );
-        for entry in accessors {
-            if self.has_bound_annotation(&entry.annotation) {
-                self.check_annotation_application(scope, &entry.annotation, &entry.arguments);
-            }
-        }
+        let bound = property
+            .annotations
+            .iter()
+            .chain(
+                property
+                    .getter_annotations
+                    .iter()
+                    .map(|entry| &entry.annotation),
+            )
+            .chain(property.setter.iter().flat_map(|setter| {
+                setter
+                    .annotations
+                    .iter()
+                    .chain(&setter.param_annotations)
+                    .map(|entry| &entry.annotation)
+            }))
+            .filter(|annotation| self.has_bound_annotation(annotation))
+            .map(|annotation| annotation.span)
+            .collect::<crate::fx_hash::HashSet<_>>();
+        self.check_selected_accessor_annotations(scope, property, &|annotation| {
+            bound.contains(&annotation.span)
+        });
         self.active_lexical_policies.truncate(policy_depth);
     }
 
@@ -1382,6 +1399,9 @@ impl Checker<'_> {
                     if let Some(value) = self.folded_library_constant(e, expected) {
                         return Some(value);
                     }
+                    if !self.constructs_nested_annotation(e) {
+                        return None;
+                    }
                     let owner = self.expr_types[e.0 as usize];
                     let internal = owner.kotlin_class_internal()?;
                     let short_name = match self.file.expr(*callee) {
@@ -1445,10 +1465,14 @@ impl Checker<'_> {
         let declared = expected.unwrap_or(self.expr_types[e.0 as usize]).non_null();
         // A constant reference was resolved by checking; any other constant expression (`-1`,
         // `LIMIT * 2`) folds through the same checked constant language as a `const val`.
-        let constant = match self.resolved_constants.get(&e) {
-            Some(constant) => constant.clone(),
-            None => self.checked_constant(e, declared)?,
-        };
+        if self.resolved_constant_receivers.contains_key(&e) {
+            return None;
+        }
+        let constant = self
+            .resolved_constants
+            .get(&e)
+            .cloned()
+            .or_else(|| self.checked_constant(e, declared))?;
         let unsigned = unsigned_constant_magnitude(&constant);
         Some(match &constant.value {
             LibConst::Int(value) => match declared {

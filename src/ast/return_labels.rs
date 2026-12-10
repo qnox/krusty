@@ -1,9 +1,8 @@
 //! Exact source spans attached to `return@label` nodes.
 //!
-//! The parser records the `@` token while it is in hand. The AST owns the resulting side tables:
-//! their keys share the AST arenas' lifetime, compaction must remap them, release must clear them,
-//! and validation checks them alongside the arenas. Later phases read the spans only to report the
-//! reference compiler's diagnostic position.
+//! The parser records each label starting at the `@` token. The side table keys share the AST
+//! arenas' lifetime, so compaction remaps them, release clears them, and validation checks them
+//! alongside the arenas. The checker uses these spans for diagnostic positions.
 
 use super::{ExprId, StmtId};
 use crate::diag::Span;

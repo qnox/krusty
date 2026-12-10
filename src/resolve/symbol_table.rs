@@ -1,4 +1,5 @@
 use super::*;
+use std::sync::atomic::Ordering::Relaxed;
 
 mod plugin_runtime;
 pub(crate) use plugin_runtime::PluginRuntimeInventory;
@@ -165,7 +166,7 @@ pub(super) enum PropertyReadSelection {
 
 type ModuleSymbolCache = HashMap<
     (Option<u32>, crate::symbol_source::SymbolNamespace),
-    HashMap<String, std::rc::Rc<crate::libraries::ResolvedSymbols>>,
+    HashMap<String, std::sync::Arc<crate::libraries::ResolvedSymbols>>,
 >;
 
 #[derive(Clone)]
@@ -198,17 +199,18 @@ pub struct SymbolTable {
     /// Opaque identity of this compilation. Declaration-owned generic variables include it so two
     /// concurrent modules with identical file offsets cannot alias in the process-wide type interner.
     pub(super) compilation_id: u64,
+    pub(super) compilation_target: crate::compilation_target::CompilationTarget,
     /// Module-owned declaration-query cache. It is never shared with another compilation session;
     /// dependency providers own their caches separately. The optional file component preserves
     /// private top-level visibility.
-    pub(crate) module_symbol_cache: std::cell::RefCell<ModuleSymbolCache>,
+    pub(crate) module_symbol_cache: crate::worker_cells::SharedCell<ModuleSymbolCache>,
     pub(crate) source_fragments: crate::source::SourceFragments,
-    pub(crate) module_shape_cache: std::cell::RefCell<
+    pub(crate) module_shape_cache: crate::worker_cells::SharedCell<
         HashMap<TypeName, Option<std::sync::Arc<crate::libraries::LibraryType>>>,
     >,
-    pub(super) module_cache_enabled: std::cell::Cell<bool>,
+    pub(super) module_cache_enabled: std::sync::atomic::AtomicBool,
     /// How many mutation brackets are open — see [`SymbolTable::begin_module_mutation`].
-    pub(super) module_mutation_depth: std::cell::Cell<usize>,
+    pub(super) module_mutation_depth: std::sync::atomic::AtomicUsize,
     pub funs: HashMap<String, Vec<Signature>>,
     pub(super) conflicting_top_level_keys: crate::fx_hash::HashSet<TopLevelFunctionConflictKey>,
     pub(super) conflicting_top_level_key_by_source:
@@ -220,6 +222,9 @@ pub struct SymbolTable {
     /// never evicts the other. This is a strict invariant: source aliases live in the separate
     /// declaration-keyed alias index below and never introduce a differently shaped key here.
     pub classes: HashMap<TypeName, ClassSig>,
+    /// Retained expect signatures keyed by nominal classifier and declaration. The leaf's actual
+    /// owns the ordinary class table; a common use selects the visible expect here.
+    pub(super) retained_expect_classes: HashMap<TypeName, Vec<ClassSig>>,
     /// Authoritative package namespace declared by the source files, including ancestor packages.
     /// Signature collection seeds the complete set before it queries provisional declarations, so
     /// package lookup stays O(1) while the class/callable tables continue to mutate.
@@ -283,6 +288,8 @@ pub struct SymbolTable {
     /// the parameter positions of the expansion (`typealias Boxed<T> = PBox<T, T>` used as
     /// `Boxed<Cargo>` abbreviates both expanded arguments as `Cargo`).
     pub alias_expansion_spellings: HashMap<TypeName, (crate::spelling::Spelled, Vec<String>, Ty)>,
+    /// Annotations bound on the alias declaration itself, distinct from its expanded type.
+    pub(super) source_alias_annotations: HashMap<TypeName, Vec<TypeName>>,
     pub(super) anonymous_object_types: HashMap<(u32, DeclId), TypeName>,
     pub(super) anonymous_object_captures: HashMap<(u32, DeclId), Vec<AnonymousObjectCapture>>,
     pub(super) anonymous_object_capture_discovered: crate::fx_hash::HashSet<(u32, DeclId)>,
@@ -331,6 +338,9 @@ pub struct SymbolTable {
     /// Annotations written on declaration type parameters, by file and declaration signature start.
     pub(super) type_parameter_annotations:
         HashMap<(u32, u32), Vec<crate::ast::AnnotatedTypeParameter>>,
+    /// The type parameters of each source callable written `@OnlyInputTypes`, by their semantic
+    /// names, published with the finalized signature index.
+    pub(super) only_input_type_formals: HashMap<crate::fir::DeclarationId, Vec<String>>,
     /// Visibility diagnostics explicitly suppressed on a stable declaration. This is compact
     /// resolved annotation state, not retained annotation syntax or a parser-id side table.
     pub(super) declaration_visibility_suppressions:
@@ -384,7 +394,8 @@ pub struct SymbolTable {
 /// reparsed.
 pub(crate) struct PassTwoSymbols {
     pub(super) compilation_id: u64,
-    pub(super) libraries: std::rc::Rc<dyn SemanticPlatform>,
+    pub(super) compilation_target: crate::compilation_target::CompilationTarget,
+    pub(super) libraries: std::sync::Arc<dyn SemanticPlatform>,
     coroutine_runtime: Option<crate::ir::IrCoroutineRuntime>,
     range_runtime: crate::ir::IrRangeRuntime,
     plugin_runtime: PluginRuntimeInventory,
@@ -401,8 +412,8 @@ impl PassTwoSymbols {
     }
 
     /// A shared handle on the platform, for a consumer that outlives one borrow of these symbols.
-    pub(crate) fn shared_semantic_platform(&self) -> std::rc::Rc<dyn SemanticPlatform> {
-        std::rc::Rc::clone(&self.libraries)
+    pub(crate) fn shared_semantic_platform(&self) -> std::sync::Arc<dyn SemanticPlatform> {
+        std::sync::Arc::clone(&self.libraries)
     }
 
     /// The runtime functions the enabled plugins declared, frozen with their provider declarations.
@@ -455,6 +466,17 @@ impl PassTwoSymbols {
 }
 
 impl SymbolTable {
+    pub(super) fn for_sources(
+        fragments: impl IntoIterator<Item = Option<crate::source::SourceFragment>>,
+        compilation_target: crate::compilation_target::CompilationTarget,
+    ) -> Self {
+        Self {
+            compilation_target,
+            source_fragments: crate::source::SourceFragments::new(fragments),
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn native_plugins(&self) -> &crate::plugins::registry::NativePlugins {
         &self.native_plugins
     }
@@ -528,7 +550,8 @@ impl SymbolTable {
         let enum_entries_factory = enum_entries_factory::selected(&*self.libraries);
         PassTwoSymbols {
             compilation_id: self.compilation_id,
-            libraries: std::rc::Rc::from(self.libraries),
+            compilation_target: target,
+            libraries: std::sync::Arc::from(self.libraries),
             coroutine_runtime,
             range_runtime,
             plugin_runtime,
@@ -546,17 +569,19 @@ impl Default for SymbolTable {
         static NEXT_COMPILATION_ID: std::sync::atomic::AtomicU64 =
             std::sync::atomic::AtomicU64::new(1);
         SymbolTable {
-            compilation_id: NEXT_COMPILATION_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            compilation_id: NEXT_COMPILATION_ID.fetch_add(1, Relaxed),
+            compilation_target: crate::compilation_target::CompilationTarget::Jvm,
             module_symbol_cache: Default::default(),
             source_fragments: Default::default(),
             module_shape_cache: Default::default(),
-            module_cache_enabled: std::cell::Cell::new(false),
-            module_mutation_depth: std::cell::Cell::new(0),
+            module_cache_enabled: false.into(),
+            module_mutation_depth: 0.into(),
             funs: HashMap::default(),
             conflicting_top_level_keys: crate::fx_hash::HashSet::default(),
             conflicting_top_level_key_by_source: HashMap::default(),
             conflicting_top_level_candidates: HashMap::default(),
             classes: HashMap::default(),
+            retained_expect_classes: HashMap::default(),
             source_packages: crate::fx_hash::HashSet::default(),
             source_class_headers: HashMap::default(),
             declared_type_parameter_bounds: type_parameter_bounds::DeclaredBoundsIndex::default(),
@@ -568,6 +593,7 @@ impl Default for SymbolTable {
             stable_declared_spellings: HashMap::default(),
             type_use_annotation_spans: HashMap::default(),
             alias_expansion_spellings: HashMap::default(),
+            source_alias_annotations: HashMap::default(),
             anonymous_object_types: HashMap::default(),
             anonymous_object_captures: HashMap::default(),
             anonymous_object_capture_discovered: crate::fx_hash::HashSet::default(),
@@ -586,6 +612,7 @@ impl Default for SymbolTable {
             class_names: ClassNames::default(),
             resolved_annotations: HashMap::default(),
             type_parameter_annotations: HashMap::default(),
+            only_input_type_formals: HashMap::default(),
             declaration_visibility_suppressions: HashMap::default(),
             annotation_retentions: HashMap::default(),
             annotation_targets: crate::types::DeclaredTargetPolicies::default(),
@@ -620,7 +647,7 @@ impl SymbolTable {
     }
 
     pub(crate) fn module_cache_enabled(&self) -> bool {
-        self.module_cache_enabled.get()
+        self.module_cache_enabled.load(Relaxed)
     }
 
     /// Signature collection mutates the module while querying provisional declarations, so caching
@@ -629,20 +656,19 @@ impl SymbolTable {
     /// its own, and the inner `finish` must not re-enable the cache while the outer pass is still
     /// writing. The depth counter is what makes the pair safe to compose; a bare flag turned the
     /// inner `finish` into an outer one and let the second half of the outer pass read a stale
-    /// module cache.
+    /// module cache. Only the one thread that collects signatures opens and closes a bracket.
     pub(super) fn begin_module_mutation(&self) {
-        self.module_mutation_depth
-            .set(self.module_mutation_depth.get() + 1);
-        self.module_cache_enabled.set(false);
+        self.module_mutation_depth.fetch_add(1, Relaxed);
+        self.module_cache_enabled.store(false, Relaxed);
         self.clear_module_symbol_cache();
     }
 
     pub(crate) fn finish_module_mutation(&self) {
-        let depth = self.module_mutation_depth.get().saturating_sub(1);
-        self.module_mutation_depth.set(depth);
+        let depth = self.module_mutation_depth.load(Relaxed).saturating_sub(1);
+        self.module_mutation_depth.store(depth, Relaxed);
         self.clear_module_symbol_cache();
         if depth == 0 {
-            self.module_cache_enabled.set(true);
+            self.module_cache_enabled.store(true, Relaxed);
         }
     }
 
@@ -849,6 +875,20 @@ impl SymbolTable {
         debug_assert_eq!(internal, sig.internal);
         self.register_source_package_for_owner(internal);
         self.declared_type_parameter_bounds.record_classifier(&sig);
+        if sig
+            .stable_declaration
+            .is_some_and(|id| self.source_fragments.is_replaced_expect(id))
+        {
+            let signatures = self.retained_expect_classes.entry(internal).or_default();
+            if let Some(previous) = signatures
+                .iter_mut()
+                .find(|class| class.stable_declaration == sig.stable_declaration)
+            {
+                return Some(std::mem::replace(previous, sig));
+            }
+            signatures.push(sig);
+            return None;
+        }
         self.classes.insert(internal, sig)
     }
 
@@ -929,12 +969,82 @@ impl SymbolTable {
         self.classes.get(&internal)
     }
 
+    pub(crate) fn class_in_source(
+        &self,
+        internal: TypeName,
+        source: Option<u32>,
+    ) -> Option<&ClassSig> {
+        self.retained_expect_classes
+            .get(&internal)
+            .and_then(|classes| {
+                self.source_fragments.visible_expect(
+                    source,
+                    classes.iter().map(|class| {
+                        (
+                            class
+                                .stable_declaration
+                                .expect("retained expect declaration"),
+                            class.source_file,
+                            class,
+                        )
+                    }),
+                )
+            })
+            .or_else(|| {
+                self.class_by_type_name(internal).filter(|class| {
+                    self.source_fragments.sees(
+                        source,
+                        Some(class.source_file),
+                        class.stable_declaration,
+                    )
+                })
+            })
+    }
+
+    /// The interface flag of the classifier selected in this source fragment.
+    pub(super) fn classifier_interface_in_source(
+        &self,
+        classifier: TypeName,
+        source: crate::fir::SourceFileId,
+    ) -> Option<bool> {
+        self.class_in_source(classifier, Some(source.raw()))
+            .map(ClassSig::is_interface)
+            .or_else(|| {
+                self.libraries
+                    .classifier(classifier)
+                    .map(|declaration| declaration.is_interface())
+            })
+    }
+
+    pub(super) fn class_with_declaration(
+        &self,
+        internal: TypeName,
+        declaration: crate::fir::DeclarationId,
+    ) -> Option<&ClassSig> {
+        self.retained_expect_classes
+            .get(&internal)
+            .into_iter()
+            .flatten()
+            .chain(self.class_by_type_name(internal))
+            .find(|class| class.stable_declaration == Some(declaration))
+    }
+
+    pub(super) fn class_declarations(&self) -> impl Iterator<Item = &ClassSig> {
+        self.classes
+            .values()
+            .chain(self.retained_expect_classes.values().flatten())
+    }
+
+    pub(crate) fn has_retained_expect(&self, internal: TypeName) -> bool {
+        self.retained_expect_classes.contains_key(&internal)
+    }
+
     /// Resolve one source file's alias spelling to its target module class. The returned class still
     /// comes from the canonical internal-name table; aliases never manufacture duplicate signatures.
     pub fn source_class_alias(&self, file: u32, alias: &str) -> Option<&ClassSig> {
         self.source_class_aliases
             .get(&(file, alias.to_string()))
-            .and_then(|internal| self.classes.get(internal))
+            .and_then(|&internal| self.class_in_source(internal, Some(file)))
     }
 
     /// Select a module class from a file's already-normalized name-resolution candidates.
@@ -954,7 +1064,7 @@ impl SymbolTable {
         I: IntoIterator<Item = TypeName>,
     {
         self.source_class_identity(file, explicit_candidates, same_package, alias)
-            .and_then(|internal| self.classes.get(&internal))
+            .and_then(|internal| self.class_in_source(internal, Some(file)))
     }
 
     /// Select the semantic classifier identity even while its complete `ClassSig` is still being
@@ -971,7 +1081,10 @@ impl SymbolTable {
         I: IntoIterator<Item = TypeName>,
     {
         let known = |internal: &TypeName| {
-            self.source_class_headers.contains_key(internal) || self.classes.contains_key(internal)
+            self.class_in_source(*internal, Some(file)).is_some()
+                || self
+                    .visible_source_class_header(*internal, Some(file))
+                    .is_some()
         };
         explicit_candidates
             .into_iter()
@@ -981,7 +1094,20 @@ impl SymbolTable {
                 self.source_class_aliases
                     .get(&(file, alias.to_string()))
                     .copied()
+                    .filter(known)
             })
+    }
+
+    /// Forward references follow the same fragment relation as completed classifier records.
+    fn visible_source_class_header(
+        &self,
+        internal: TypeName,
+        source: Option<u32>,
+    ) -> Option<&SourceClassHeader> {
+        self.source_class_headers.get(&internal).filter(|header| {
+            self.source_fragments
+                .sees(source, Some(header.source), header.declaration)
+        })
     }
 
     /// The normalized classifier record available before full member signatures are collected.
@@ -989,8 +1115,9 @@ impl SymbolTable {
     pub(crate) fn source_class_header_shape(
         &self,
         internal: TypeName,
+        source: Option<u32>,
     ) -> Option<crate::libraries::LibraryType> {
-        let header = self.source_class_headers.get(&internal)?;
+        let header = self.visible_source_class_header(internal, source)?;
         let mut shape = crate::libraries::LibraryType::declaration_header();
         shape.kind = if header.flags.has(ClassFlags::ANNOTATION) {
             crate::libraries::TypeKind::Annotation

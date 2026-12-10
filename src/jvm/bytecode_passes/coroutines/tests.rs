@@ -359,7 +359,7 @@ fn two_suspension_points() -> MethodNode {
 
 const F: NamedFunction = NamedFunction {
     owner: "AKt",
-    continuation_class: "AKt$f$1",
+    continuation_class: Some("AKt$f$1"),
     source_file: "A.kt",
     line_number: Some(3),
     completion_slot: 1,
@@ -419,7 +419,7 @@ const ONE: &str = "(ILkotlin/coroutines/Continuation;)Ljava/lang/Object;";
 
 const B: NamedFunction = NamedFunction {
     owner: "BKt",
-    continuation_class: "BKt$stack$1",
+    continuation_class: Some("BKt$stack$1"),
     source_file: "B.kt",
     line_number: Some(3),
     completion_slot: 1,
@@ -656,7 +656,7 @@ fn a_value_on_the_stack_across_a_suspension_point_is_spilled() {
 fn a_suspension_point_in_constructor_arguments_moves_the_allocation_after_it() {
     let function = NamedFunction {
         owner: "CKt",
-        continuation_class: "CKt$ctor$1",
+        continuation_class: Some("CKt$ctor$1"),
         source_file: "C.kt",
         line_number: Some(3),
         completion_slot: 1,

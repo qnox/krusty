@@ -350,7 +350,7 @@ impl Emitter<'_> {
     {
         let mut inside_run = false;
         if ops.iter().skip(1).any(|&o| self.spills_operand_prefix(o)) {
-            let temps = self.spill_sequenced_operands(ops, operand_use, code);
+            let temps = self.spill_sequenced_operands(ops, operand_use, false, code);
             for (operand_index, (&(slot, t, _), _)) in temps.iter().zip(ops).enumerate() {
                 self.mark_synthesized_operand_run(
                     default_plan,
@@ -386,22 +386,30 @@ impl Emitter<'_> {
         &mut self,
         ops: &[u32],
         slots: &[Ty],
+        in_place: bool,
         code: &mut CodeBuilder,
     ) -> Result<Vec<(u16, Ty, TemporaryLease)>, DescriptorArityMismatch> {
         DescriptorArityMismatch::check(None, ops.len(), slots.len())?;
-        Ok(self.spill_sequenced_operands(ops, OperandUse::Slots(slots), code))
+        Ok(self.spill_sequenced_operands(ops, OperandUse::Slots(slots), in_place, code))
     }
 
     fn spill_sequenced_operands(
         &mut self,
         ops: &[u32],
         operand_use: OperandUse<'_>,
+        in_place: bool,
         code: &mut CodeBuilder,
     ) -> Vec<(u16, Ty, TemporaryLease)> {
         ops.iter()
             .enumerate()
             .map(|(operand_index, &o)| {
-                let source = self.emit_sequenced_operand(o, operand_index, operand_use, code);
+                let source = if in_place {
+                    self.with_inline_operand_lines(o, |emitter| {
+                        emitter.emit_sequenced_operand(o, operand_index, operand_use, code)
+                    })
+                } else {
+                    self.emit_sequenced_operand(o, operand_index, operand_use, code)
+                };
                 self.spill_operand(o, source, code)
             })
             .collect()
@@ -422,6 +430,17 @@ impl Emitter<'_> {
                 // operand has its slot. Only an operand that is not an erased scalar result bound
                 // for a reference slot takes the ordinary materialization.
                 let slot = slots[operand_index];
+                // A reference slot takes an array element or a call that already returned its
+                // wrapper. Unboxing that value and boxing a new one is not what kotlinc emits,
+                // and the producer is not a proof the value is non-null.
+                if !ir_ty_to_jvm(&slot).is_jvm_scalar() {
+                    if let Some(wrapper) = self.emit_retained_array_element(o, code) {
+                        return wrapper;
+                    }
+                    if let Some(wrapper) = self.emit_retained_wrapper(o, code) {
+                        return wrapper;
+                    }
+                }
                 match self.emit_erased_scalar_box(o, slot, code) {
                     Some(erased) => erased,
                     None => self.emit_consumed_operand(o, code),
@@ -435,6 +454,13 @@ impl Emitter<'_> {
                 None => match *self.ir.expr(o) {
                     IrExpr::RefGet { holder, elem } if ir_ty_to_jvm(&elem).is_reference() => {
                         self.emit_shared_cell_read(holder, elem, false, code)
+                    }
+                    // A wide function's `invoke` result is compared as the wrapper it returned.
+                    IrExpr::InvokeFunction { .. } if self.wide_function_invocation_result(o) => {
+                        self.erased_results.insert(o);
+                        self.emit_value(o, code);
+                        self.erased_results.remove(&o);
+                        Ty::obj("java/lang/Object")
                     }
                     _ => self.emit_consumed_operand(o, code),
                 },

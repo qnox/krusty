@@ -51,6 +51,7 @@ pub(super) use lists::realizes_dependency_getter;
 mod local_delegates;
 mod maps;
 mod module_abi;
+mod native_pointers;
 mod nominal_descriptors;
 mod object_entries;
 mod objects;
@@ -62,6 +63,7 @@ mod scope;
 mod statics;
 mod strings;
 mod type_checks;
+use type_checks::CastFacts;
 mod type_of;
 mod unsigned;
 
@@ -71,7 +73,6 @@ use cranelift_codegen::ir::{
     types, Block, BlockArg, InstBuilder, Signature, StackSlotData, StackSlotKind, TrapCode,
 };
 use cranelift_codegen::ir::{FuncRef, Inst, Type, Value};
-use cranelift_codegen::isa::CallConv;
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_module::{DataDescription, DataId, FuncId, Linkage, Module};
@@ -335,6 +336,7 @@ pub fn lower_file(
         imports: imported_functions::ImportedFunctions::new(imported_abis),
         data_imports: HashMap::default(),
         type_of_objects: HashMap::default(),
+        type_parameter_classifiers: HashMap::default(),
         static_classes: HashMap::default(),
         comdat_objects: Vec::new(),
         nominal_descriptors: HashMap::default(),
@@ -440,8 +442,7 @@ pub fn lower_file(
     } else {
         abi
     };
-    lowering.define_c_exports(file_init, &abi)?;
-    lowering.define_dependency_exports(file_init, dependency_exports)?;
+    lowering.define_abi_exports(file_init, &abi, dependency_exports)?;
     lowering.define_interface_identities()?;
 
     let records = lowering.laid_out_records()?;
@@ -576,7 +577,8 @@ struct FileLowering<'a> {
     /// Runtime data this file imports (the built-in type descriptors), by symbol.
     data_imports: HashMap<String, DataId>,
     /// The static `KType` object of each distinct type a `typeOf` in this file names.
-    type_of_objects: HashMap<Ty, DataId>,
+    type_of_objects: HashMap<(Ty, Option<krusty::types::TyParamName>), DataId>,
+    type_parameter_classifiers: HashMap<krusty::types::TyParamName, DataId>,
     /// The static `KClass` of each descriptor a `typeOf` classifier names.
     static_classes: HashMap<DataId, DataId>,
     /// The program-wide static objects this file emits, each the COMDAT group of its own section.
@@ -682,17 +684,13 @@ struct FileLowering<'a> {
 
 impl<'a> FileLowering<'a> {
     fn signature_of(&self, params: &[Ty], ret: Ty) -> Result<Signature, Unsupported> {
-        let mut signature = Signature::new(CallConv::SystemV);
-        for param in params {
-            match self.carrier(parameter_slot(*param)).abi_param() {
-                Some(abi) => signature.params.push(abi),
-                None => return Err("a `Unit` parameter".into()),
-            }
-        }
-        if let Some(abi) = self.carrier(ret).abi_param() {
-            signature.returns.push(abi);
-        }
-        Ok(signature)
+        carrier::signature(
+            self.module.target_config(),
+            params
+                .iter()
+                .map(|&param| self.carrier(parameter_slot(param))),
+            self.carrier(ret),
+        )
     }
 
     /// The signature of an IR function: a method takes its receiver first.
@@ -750,7 +748,7 @@ impl<'a> FileLowering<'a> {
                 .ir
                 .inline_only_fns
                 .contains(&(index as krusty::ir::FunId))
-                || function.body.is_none()
+                || (function.body.is_none() && !self.is_runtime_entry(index as krusty::ir::FunId))
             {
                 // Nothing to emit, and therefore nothing to DECLARE: an exported symbol that is
                 // never defined fails the object's own consistency check, not the link. Two shapes
@@ -993,8 +991,7 @@ impl<'a> FileLowering<'a> {
             return Ok(());
         };
         let Some(body) = function.body else {
-            // Declared as nothing above, so there is nothing to define either.
-            return Ok(());
+            return self.define_bodyless_entry(index, id);
         };
         // A `tailrec` Kotlin loops and the checked lowering does not still recurses, and this
         // generator emits an ordinary call for that recursion. The source wrote `tailrec` because
@@ -1087,6 +1084,9 @@ struct LoopFrame {
     label: Option<String>,
     break_block: Block,
     continue_block: Block,
+    /// Whether the loop's post-test condition is being lowered. kotlinc-native cannot compile a
+    /// `continue` written there, so none is realized.
+    in_condition: bool,
     /// Whether a `break` inside the body took the exit. A loop whose condition is never false and
     /// whose exit nothing jumps to is not left, which is what makes `while (true) { }` a `Nothing`.
     broken: bool,
@@ -1576,6 +1576,9 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             }
             IrExpr::Continue { label } => {
                 let index = self.loop_index(label.as_deref(), "continue")?;
+                if self.loops[index].in_condition {
+                    return Err(declined!("a `continue` in a do/while condition"));
+                }
                 let target = self.loops[index].continue_block;
                 self.run_finallys_for_jump(index)?;
                 if self.terminated {
@@ -1719,6 +1722,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             label,
             break_block: exit,
             continue_block: update_block.unwrap_or(header),
+            in_condition: false,
             broken: false,
         });
         self.continue_in(body_block);
@@ -1734,13 +1738,17 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 self.builder.ins().jump(header, &[]);
             }
         }
-        // Popped BEFORE the post-test condition for the same reason the pre-test one is lowered
-        // before the push: a jump written in a condition leaves the enclosing loop, not this one.
-        let broken = self.loops.pop().is_some_and(|frame| frame.broken);
+        // A post-test condition is still inside its loop: kotlinc resolves a `break` or `continue`
+        // written there to this `do`/`while`, so the frame stays until the condition is lowered. A
+        // pre-test condition was lowered before the push, as it runs before the body does.
         if post_test {
+            if let Some(frame) = self.loops.last_mut() {
+                frame.in_condition = true;
+            }
             self.continue_in(header);
             self.loop_test(cond, always, body_block, exit)?;
         }
+        let broken = self.loops.pop().is_some_and(|frame| frame.broken);
 
         // Nothing branches to the exit of a loop that is never false and never broken, so there is
         // no position after it to continue in.
@@ -1981,6 +1989,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 arg,
                 type_operand,
                 erased,
+                same_erased_upper_bound,
                 klib,
                 ..
             } => {
@@ -2003,7 +2012,10 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                         op,
                         arg,
                         type_operand,
-                        erased,
+                        CastFacts {
+                            erased,
+                            same_erased_upper_bound,
+                        },
                         self.file.ir.declaration_result_coercions.contains(&id),
                         klib.native.function_interface,
                     )
@@ -2254,6 +2266,17 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     && self.is_array_size(*target) =>
             {
                 self.intrinsic(IrIntrinsic::ArraySize, *result, Some(*receiver), &[])
+            }
+            IrExpr::Checked(ref checked_op)
+                if let IrCheckedOperation::ExternalPropertyRead {
+                    target,
+                    receiver: Some(receiver),
+                    result,
+                    ..
+                } = &**checked_op
+                    && self.is_address_value_read(*target) =>
+            {
+                self.address_value_read(*receiver, *result)
             }
             IrExpr::Checked(ref checked_op)
                 if let IrCheckedOperation::ExternalPropertyRead {
@@ -2829,9 +2852,16 @@ mod tests {
 
     #[test]
     fn only_a_verified_build_runs_the_cranelift_verifier() {
-        let target = NativeTarget::host().expect("a supported host");
-        assert!(!isa_for(target, false).unwrap().flags().enable_verifier());
-        assert!(isa_for(target, true).unwrap().flags().enable_verifier());
+        for &target in NativeTarget::ALL {
+            assert!(
+                !isa_for(target, false).unwrap().flags().enable_verifier(),
+                "{target}"
+            );
+            assert!(
+                isa_for(target, true).unwrap().flags().enable_verifier(),
+                "{target}"
+            );
+        }
     }
 }
 

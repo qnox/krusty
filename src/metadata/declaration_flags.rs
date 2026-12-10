@@ -97,9 +97,13 @@ pub(crate) fn function_flags(ir: &IrFile, fid: u32, f: &crate::ir::IrFunction) -
     // survive class metadata so downstream frontends can select and splice member inline bodies.
     let inline = u64::from(ir.inline_fns.contains(&fid)) << 10;
     let tailrec = u64::from(ir.tailrec_fns.contains(&fid)) << 11;
-    let return_value_status = ir.fn_return_value_statuses.get(&fid).map_or(0, |status| {
-        status.metadata_value() << crate::metadata::function_flags::RETURN_VALUE_STATUS_SHIFT
-    });
+    let return_value_status = ir
+        .facts(fid)
+        .return_value_status
+        .as_ref()
+        .map_or(0, |status| {
+            status.metadata_value() << crate::metadata::function_flags::RETURN_VALUE_STATUS_SHIFT
+        });
     // A `companion { … }` member is companion-associated, as kotlinc records it.
     let companion = if ir.companion_blocks.is_function(fid) {
         crate::metadata::function_flags::IS_STATIC

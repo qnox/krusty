@@ -264,7 +264,7 @@ impl Body<'_> {
         null: NullOperand,
     ) -> Result<(), Unsupported> {
         match null {
-            NullOperand::Passes => Ok(()),
+            NullOperand::Passes | NullOperand::Traps => Ok(()),
             NullOperand::NullPointer => {
                 self.require_nonnull_as(reference, RuntimeExceptionKind::NullPointer)
             }
@@ -592,27 +592,6 @@ impl Body<'_> {
         Ok(())
     }
 
-    /// The struct a caught exception class's instances are: the runtime's own class for a
-    /// declaration the runtime lays out, otherwise the class this file or an earlier unit laid out.
-    fn exception_structure(&mut self, identity: TypeName) -> Result<u32, Unsupported> {
-        if self
-            .classifiers
-            .classifier(identity)
-            .is_some_and(|fact| fact.runtime_exception.is_some())
-        {
-            return self
-                .runtime
-                .exception_class(self.module, self.classifiers, identity);
-        }
-        self.class_structure(Ty::obj_name(identity))?
-            .ok_or_else(|| {
-                format!(
-                    "a catch of `{}`, which no unit lays out",
-                    describe(Ty::obj_name(identity))
-                )
-            })
-    }
-
     /// The failure of an exhaustive `when` no branch of which matched: a thrown
     /// `NoWhenBranchMatchedException`, or a trap when no library declares it.
     pub(super) fn no_when_branch_matched(&mut self) -> Result<(), Unsupported> {
@@ -711,17 +690,10 @@ impl Body<'_> {
         if catches.is_empty() {
             return Err("a `try` without a catch".into());
         }
-        let mut handlers = Vec::with_capacity(catches.len());
         for catch in catches {
-            let identity = catch
-                .ty
-                .obj_internal()
-                .filter(|_| !catch.ty.is_nullable())
-                .ok_or_else(|| format!("a catch of `{}`", describe(catch.ty)))?;
-            // The frozen declaration and its complete authenticated superclass chain own the
-            // physical subtype. Source spelling and handler position never infer its identity.
-            let structure = self.exception_structure(identity)?;
-            handlers.push((catch, structure));
+            if catch.ty.obj_internal().is_none() || catch.ty.is_nullable() {
+                return Err(format!("a catch of `{}`", describe(catch.ty)));
+            }
         }
         let result_block = carrier(result)?.map_or(BlockType::Empty, BlockType::Value);
         self.code.block(result_block);
@@ -743,11 +715,12 @@ impl Body<'_> {
         self.close();
         let caught = self.local(REFERENCE);
         self.code.local_set(caught);
-        for (catch, structure) in handlers {
-            self.code
-                .local_get(caught)
-                .ref_test(false, HeapType::Concrete(structure))
-                .if_(BlockType::Empty);
+        for catch in catches {
+            // The same instance test `is` makes: a catch is a type test of the thrown value, so a
+            // library class no unit lays out is tested as `is` tests it.
+            self.code.local_get(caught);
+            self.reference_type_test(catch.ty, false)?;
+            self.code.if_(BlockType::Empty);
             self.open();
             let previous = self.values.insert(catch.var, (caught, catch.ty));
             let answer = self.value(catch.body, result);
@@ -946,20 +919,30 @@ impl Body<'_> {
 }
 
 /// What a cast does with a `null` operand: its operator decides whether it rejects one, and what
-/// common lowering recorded whether that is a `ClassCastException`, as kotlinc-wasm throws, or the
-/// JVM's `NullPointerException` ([`krusty::ir::IrTypeCheck::null_is_class_cast`]).
+/// common lowering recorded whether that is a `ClassCastException`, as kotlinc-wasm throws, the
+/// JVM's `NullPointerException` ([`krusty::ir::IrTypeCheck::null_is_class_cast`]), or a read
+/// through the null ([`krusty::ir::IrTypeCheck::nullable_primitive_unbox`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum NullOperand {
     Passes,
     NullPointer,
     ClassCast,
+    /// Unbox without a null check. A null traps in the read.
+    Traps,
 }
 
 impl NullOperand {
     /// What the type operation `op`, with the check recorded for Kotlin/Wasm, does with `null`. A
     /// non-null `as` rejects it; a coercion rejects it only where kotlinc-wasm casts a generic
-    /// declaration's result to the call's non-null substitution.
+    /// declaration's result to the call's non-null substitution. An unbox of a value whose type
+    /// is already the nullable primitive traps while that defect is reproduced, and throws
+    /// `NullPointerException` once it is fixed, ahead of the class-cast check a wider `as` uses.
     pub(super) fn of(op: IrTypeOp, check: krusty::ir::IrTypeCheck) -> Self {
+        match check.nullable_primitive_unbox {
+            krusty::ir::NullablePrimitiveUnbox::Traps => return Self::Traps,
+            krusty::ir::NullablePrimitiveUnbox::NullPointer => return Self::NullPointer,
+            krusty::ir::NullablePrimitiveUnbox::Other => {}
+        }
         match op {
             IrTypeOp::CastNonNull if check.null_passes_to_type_parameter => Self::Passes,
             IrTypeOp::CastNonNull | IrTypeOp::ImplicitCoercion if check.null_is_class_cast => {

@@ -1,6 +1,9 @@
 //! Interned classifier identities. `TypeName` is a handle into one process-wide name tree; every
 //! phase and every compiler plugin shares it, so it lives below both.
 
+// A shared Cargo target must invalidate the typed core when the workspace checkout changes.
+const _: Option<&str> = option_env!("KRUSTY_BUILD_CHECKOUT");
+
 pub mod assertions;
 pub mod compilation_target;
 pub mod context_parameters;

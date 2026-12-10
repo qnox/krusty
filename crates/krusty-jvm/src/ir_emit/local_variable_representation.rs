@@ -287,6 +287,10 @@ impl Emitter<'_> {
                     .and_then(|initializer| self.safe_cast_uncast_operand(declaration, initializer))
                     .map(|uncast| self.value_ty(uncast))
             })
+            .or_else(|| {
+                initializer
+                    .and_then(|initializer| self.safe_cast_override_slot(declaration, initializer))
+            })
             .unwrap_or_else(|| slot_type(self.ir, declaration, semantic_ty));
 
         if guard.is_some_and(|guard| {
@@ -566,6 +570,11 @@ impl Emitter<'_> {
                     .or_else(|| self.safe_cast_uncast_operand(declaration, initializer))
                 {
                     self.emit_consumed_operand(uncast, code)
+                } else if let Some(slot) = self.safe_cast_override_slot(declaration, initializer) {
+                    self.erased_results.insert(initializer);
+                    self.emit_value(initializer, code);
+                    self.erased_results.remove(&initializer);
+                    slot
                 } else {
                     // An unnamed holder of a plain local argument is kotlinc's `genOrGetLocal`: the
                     // local is loaded with no line, and the call's line starts at the store of
@@ -591,7 +600,16 @@ impl Emitter<'_> {
             && !default_value
             && !is_defaulted_parameter(self.ir, declaration);
         if marks_line {
-            self.mark_expression_start(initializer, code);
+            // A chained external inline call's receiver load starts on the call line. The
+            // declaration's initializer mark repeats that line after the inline frame closes.
+            if let Some(line) = named
+                .then(|| self.chained_inline_receiver_result_line(initializer))
+                .flatten()
+            {
+                self.mark_expression_line(initializer, line, code);
+            } else {
+                self.mark_expression_start(initializer, code);
+            }
         }
         self.adapt_physical_operand(source, semantic, Some(semantic_ty), slot_ty, code);
         self.coerce_invoke_parameter(declaration, source, semantic_ty, slot_ty, code);
@@ -621,6 +639,20 @@ impl Emitter<'_> {
         (erased_parameter || self.is_invoke_parameter(declaration))
             .then(|| self.consumed_implicit_cast_operand(initializer))
             .flatten()
+    }
+
+    /// Preserve the descriptor's erased result in the synthetic operand slot up to the test.
+    fn safe_cast_override_slot(&self, declaration: ExprId, initializer: ExprId) -> Option<Ty> {
+        if !self.ir.safe_cast_temporaries.contains(&declaration) {
+            return None;
+        }
+        let slot = self.erased_override_result(initializer)?;
+        let value = self.value_ty(initializer);
+        let semantic = self.ir.logical_type(initializer).unwrap_or(value);
+        (value.is_reference()
+            && !self.is_value_class_ty(&semantic)
+            && self.transformed_result(initializer).is_none())
+        .then_some(slot)
     }
 
     /// The value beneath the smart casts of a safe cast's operand, which its temporary holds. A

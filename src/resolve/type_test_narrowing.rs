@@ -19,14 +19,14 @@ pub(super) struct TypeTest<'a> {
 
 impl Checker<'_> {
     /// Narrowings from a successful `test`: the operand's stable access path becomes the tested
-    /// type. A proof declined only because a capturing closure mutates the variable is recorded in
-    /// `declined` so the use that needed it can report kotlinc's SMARTCAST_IMPOSSIBLE.
+    /// type. A proof denied by instability can still explain a SMARTCAST_IMPOSSIBLE diagnostic
+    /// at a use that needs the tested type.
     pub(super) fn type_test_narrowings(
         &self,
         scope: &CheckerScope<'_>,
         test: TypeTest<'_>,
         out: &mut Vec<(NarrowPath, Ty)>,
-        declined: &mut Vec<(String, Ty)>,
+        declined: &mut Vec<DeclinedFlowNarrowing>,
     ) {
         let TypeTest {
             operand,
@@ -89,7 +89,10 @@ impl Checker<'_> {
                         }
                         _ => {
                             if let Some(narrowed) = narrowed {
-                                declined.push((name, narrowed));
+                                declined.push(DeclinedFlowNarrowing::CapturedLocal {
+                                    name,
+                                    target: narrowed,
+                                });
                             }
                             false
                         }
@@ -98,6 +101,16 @@ impl Checker<'_> {
                 None => false,
             };
         if stable_ty.is_none() && !closure_stable {
+            if let Some(declared) = self.unstable_property_read_ty(scope, &path, site) {
+                if let Some(target) =
+                    self.type_test_target(Some(declared), tt, nullable, ty.targs.is_empty())
+                {
+                    declined.push(DeclinedFlowNarrowing::Property {
+                        path: path.clone(),
+                        target,
+                    });
+                }
+            }
             crate::trace_compiler!(
                 "smartcast",
                 "type test operand={} path={path:?} rejected: unstable",
