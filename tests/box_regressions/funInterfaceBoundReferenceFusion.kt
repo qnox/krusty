@@ -49,5 +49,11 @@ fun box(): String {
     val converted: Num = num(stored)
     if (fused != converted) return "FAIL fused unsigned receiver differs from a stored reference"
     if (fused.hashCode() != converted.hashCode()) return "FAIL fused unsigned receiver hashes differ"
+    val fusedHash = num(u::hashCode)
+    if (fusedHash.num() != 7) return "FAIL unsigned hashCode ${fusedHash.num()}"
+    val storedHash = u::hashCode
+    val convertedHash: Num = num(storedHash)
+    if (fusedHash != convertedHash) return "FAIL fused unsigned hashCode differs from a stored reference"
+    if (fusedHash.hashCode() != convertedHash.hashCode()) return "FAIL fused unsigned hashCode hashes differ"
     return "OK"
 }

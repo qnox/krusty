@@ -28,6 +28,8 @@ fn a_bound_reference_converted_to_a_fun_interface_is_one_class() {
             "O",
             "FunInterfaceBoundReferenceFusionKt$box$fused$1",
             "FunInterfaceBoundReferenceFusionKt$box$stored$1",
+            "FunInterfaceBoundReferenceFusionKt$box$fusedHash$1",
+            "FunInterfaceBoundReferenceFusionKt$box$storedHash$1",
         ],
     );
 }
@@ -63,6 +65,18 @@ fn a_reference_with_contexts_and_a_receiver_is_one_class() {
             "FunInterfaceReferenceContextsAndReceiverKt$box$a1$1$1",
             "FunInterfaceReferenceContextsAndReceiverKt$box$a2$1$1",
             "FunInterfaceReferenceContextsAndReceiverKt$box$a3$1$1",
+
+/// kotlinc calls and reflects an unsigned value class's `hashCode()` as its static `hashCode-impl`
+/// over the carrier, for a direct call and a bound reference alike.
+#[test]
+fn an_unsigned_hash_code_is_the_value_class_static() {
+    common::assert_classes_identical_to_kotlinc(
+        "UnsignedHashCodeImpl",
+        include_str!("box_regressions/unsignedHashCodeImpl.kt"),
+        &[
+            "UnsignedHashCodeImplKt",
+            "UnsignedHashCodeImplKt$box$f$1",
+            "UnsignedHashCodeImplKt$box$g$1",
         ],
     );
 }

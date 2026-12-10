@@ -1503,6 +1503,28 @@ impl JvmLibraries {
                         annotations: &member.annotations,
                     },
                 );
+                let unsigned_hash_code =
+                    crate::libraries::builtin_member_realization::unsigned_hash_code_type(
+                        &crate::libraries::builtin_declaration::BuiltinMemberDeclaration {
+                            owner: internal_name,
+                            name: &member.name,
+                            params: &member.params,
+                            ret: member.ret,
+                            is_property: false,
+                            is_operator: false,
+                            is_infix: false,
+                            annotations: &member.annotations,
+                        },
+                    )
+                    .and_then(|unsigned| {
+                        Some((
+                            unsigned.kotlin_class_internal()?,
+                            unsigned.scalar_value_repr()?,
+                        ))
+                    });
+                if let Some((owner, carrier)) = unsigned_hash_code {
+                    unsigned_intrinsics::realize_unsigned_hash_code(owner, carrier, &mut member);
+                }
                 if ci.meta.is_data
                     && declaration.is_some_and(|declaration| {
                         declaration.is_synthesized() && declaration.kotlin_name == "copy"

@@ -376,6 +376,23 @@ pub(crate) fn unsigned_member_operation(
     Some((class, operation))
 }
 
+/// The unsigned scalar whose exact `hashCode(): Int` a declaration is. A native unsigned class
+/// declares none in its metadata, so this is read from the class's own member, whose owner the
+/// provider has already authenticated.
+pub(crate) fn unsigned_hash_code_type(facts: &BuiltinMemberDeclaration<'_>) -> Option<Ty> {
+    if facts.name != "hashCode"
+        || !facts.params.is_empty()
+        || facts.ret != Ty::Int
+        || facts.is_property
+        || facts.is_operator
+        || facts.is_infix
+    {
+        return None;
+    }
+    let ty = crate::types::builtin_semantic(facts.owner)?;
+    ty.is_unsigned().then_some(ty)
+}
+
 /// `String.compareTo(other: String): Int`, by its exact declaration. Only a provider whose
 /// strings a target lays out itself realizes it as [`CompilerIntrinsic::StringCompare`]; a JVM
 /// string is a platform class whose own `compareTo` a call reaches.
