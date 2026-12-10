@@ -15,10 +15,12 @@ use super::method_defaults::{
 };
 use super::*;
 use crate::method_parameters::OwnerConstructorPrefix;
+use krusty::jvm::bytecode_passes::coroutines::markers::SuspendMarker;
 use krusty::jvm::classfile::{
     ACC_BRIDGE, ACC_FINAL, ACC_STRICT, ACC_SYNCHRONIZED, ACC_SYNTHETIC, ACC_VARARGS,
 };
 
+mod inherited_version_defaults;
 mod version_wrappers;
 
 const JVM_OVERLOADS: &str = "kotlin/jvm/JvmOverloads";
@@ -147,9 +149,6 @@ pub(super) fn emit_function_overloads(
         return;
     }
     let f = &ir.functions[fid as usize];
-    if !ir.has_param_defaults(fid) {
-        return;
-    }
     let defaults = if slot.static_owner == StaticOwner::Facade {
         crate::default_wrappers::top_level_function(ir, fid)
     } else {
@@ -157,18 +156,17 @@ pub(super) fn emit_function_overloads(
             .filter(|(declaration, _)| *declaration == fid)
             .map(|(_, defaults)| defaults)
     };
-    let Some(defaults) = defaults else {
-        // A function that inherits its defaults has no default-argument wrapper of its own to
-        // forward to. `@JvmOverloads` forbids that; an override's version wrappers are not yet
-        // emitted, so its class keeps the declared members alone.
-        if jvm_overloads {
-            env.run.set_emit_error(format!(
-                "@JvmOverloads function {} has no default-argument wrapper to forward to",
-                f.name
-            ));
-        }
+    let inherited = ir.inherited_param_default_provider(fid);
+    if defaults.is_none() && inherited.is_none() {
         return;
-    };
+    }
+    if jvm_overloads && defaults.is_none() {
+        env.run.set_emit_error(format!(
+            "@JvmOverloads function {} has no default-argument wrapper to forward to",
+            f.name
+        ));
+        return;
+    }
     if f.dispatch_receiver
         .is_some_and(|owner| ir.is_value_class_name(owner))
     {
@@ -181,9 +179,6 @@ pub(super) fn emit_function_overloads(
     let singleton = slot.instance && jvm_static_members::singleton_static_owner(ir, fid).is_some();
     let instance = slot.instance && !singleton;
     let params = jvm_function_params(ir, fid);
-    let has_default = (0..params.len())
-        .map(|parameter| defaults.get(parameter).is_some_and(Option::is_some))
-        .collect::<Vec<_>>();
     let overloads = FunctionOverloads {
         ir,
         fid,
@@ -197,12 +192,25 @@ pub(super) fn emit_function_overloads(
         annotations,
         env,
     };
-    if jvm_overloads {
-        for kept in kept_parameters(&has_default) {
-            overloads.emit(&kept, annotations, cw);
+    if let Some(defaults) = defaults {
+        if jvm_overloads {
+            let has_default = (0..params.len())
+                .map(|parameter| defaults.get(parameter).is_some_and(Option::is_some))
+                .collect::<Vec<_>>();
+            for kept in kept_parameters(&has_default) {
+                overloads.emit(&kept, annotations, None, false, cw);
+            }
+        }
+        version_wrappers::emit(&overloads, &versions, defaults, None, cw);
+    } else if let Some(provider) = inherited {
+        match inherited_version_defaults::DefaultStub::resolve(&overloads, provider) {
+            Some(stub) => version_wrappers::emit(&overloads, &versions, &[], Some(&stub), cw),
+            None => env.run.set_emit_error(format!(
+                "versioned override {} has no realizable default provider {provider:?}",
+                f.name,
+            )),
         }
     }
-    version_wrappers::emit(&overloads, &versions, defaults, cw);
 }
 
 /// One declared function and the facts its overloads share.
@@ -223,12 +231,21 @@ struct FunctionOverloads<'a> {
     env: &'a EmitEnv<'a>,
 }
 
+/// A default stub whose call arguments have already been loaded.
+struct DefaultStubCall {
+    method: u16,
+    argument_words: i32,
+    result: Ty,
+}
+
 impl FunctionOverloads<'_> {
     /// The overload keeping `kept`, which carries `annotations`.
     fn emit(
         &self,
         kept: &[usize],
         annotations: &krusty::ir::DeclarationAnnotations,
+        inherited: Option<&inherited_version_defaults::DefaultStub>,
+        wrap_continuation: bool,
         cw: &mut ClassWriter,
     ) {
         let Self {
@@ -236,13 +253,11 @@ impl FunctionOverloads<'_> {
             fid,
             owner,
             instance,
-            static_stub,
             file_class,
             params,
             env,
             ..
         } = *self;
-        let f = &ir.functions[fid as usize];
         let name = &crate::value_classes::member_names::overload_name(ir, fid, kept, file_class);
         let kept_tys = kept.iter().map(|&p| params[p]).collect::<Vec<_>>();
         let ret = jvm_declared_ty(&env.override_results.physical_result(ir, fid));
@@ -257,9 +272,10 @@ impl FunctionOverloads<'_> {
         );
         // kotlinc derives no `synchronized` or `strictfp` flag for an overload from the annotations
         // it copies.
-        access = access
-            & !(ACC_SYNTHETIC | ACC_BRIDGE | ACC_VARARGS | ACC_SYNCHRONIZED | ACC_STRICT)
-            | ACC_FINAL;
+        access &= !(ACC_SYNTHETIC | ACC_BRIDGE | ACC_VARARGS | ACC_SYNCHRONIZED | ACC_STRICT);
+        if inherited.is_none() {
+            access |= ACC_FINAL;
+        }
         // An overload is variadic when the `vararg` parameter is the last it keeps.
         let vararg_slot = ir
             .declared_parameters(fid)
@@ -328,6 +344,76 @@ impl FunctionOverloads<'_> {
         }
         let mut code = CodeBuilder::new(next);
         self.emit_parameter_checks(kept, &slots, cw, &mut code);
+        let completion_slot = wrap_continuation.then(|| {
+            debug_assert_eq!(kept.last().copied(), params.len().checked_sub(1));
+            code.inline_call_marker(true);
+            *slots
+                .last()
+                .expect("a suspend overload keeps its continuation")
+        });
+        let call = match inherited {
+            Some(stub) => stub.prepare_call(self, kept, &slots, cw, &mut code),
+            None => self.prepare_own_default_call(kept, &slots, ret, cw, &mut code),
+        };
+        if wrap_continuation {
+            code.suspend_marker(SuspendMarker::BeforeSuspend as i32, cw);
+        }
+        code.invokestatic(
+            call.method,
+            call.argument_words,
+            physical_call_result_words(call.result),
+        );
+        if wrap_continuation {
+            code.suspend_marker(SuspendMarker::AfterSuspend as i32, cw);
+            code.inline_call_marker(false);
+        }
+        if let Some(stub) = inherited {
+            stub.adapt_result(ir, fid, ret, cw, &mut code);
+        }
+        emit_return(ret, &mut code);
+        self.record_locals(kept, &kept_tys, &slots, &mut code);
+        code.ensure_locals(next);
+        code.link();
+
+        cw.add_method_sig(access, name, &descriptor, &code, signature.as_deref());
+        if let Some(completion_slot) = completion_slot {
+            cw.request_tail_call_transform(name, &descriptor, completion_slot);
+        }
+        cw.set_method_parameters(name, &descriptor, &method_parameters);
+        if nullability_annotated
+            && (result_nullability.is_some() || parameter_nullability.iter().any(Option::is_some))
+        {
+            cw.set_method_nullability(
+                name,
+                &descriptor,
+                result_nullability,
+                &parameter_nullability,
+            );
+        }
+        if !parameter_annotations.is_empty() {
+            cw.set_method_param_annotations(name, &descriptor, &parameter_annotations);
+        }
+        function_annotations::emit_declared(cw, annotations, name, &descriptor);
+    }
+
+    fn prepare_own_default_call(
+        &self,
+        kept: &[usize],
+        slots: &[u16],
+        ret: Ty,
+        cw: &mut ClassWriter,
+        code: &mut CodeBuilder,
+    ) -> DefaultStubCall {
+        let Self {
+            ir,
+            fid,
+            owner,
+            instance,
+            static_stub,
+            params,
+            ..
+        } = *self;
+        let f = &ir.functions[fid as usize];
         let receiver_prefix = usize::from(ir.extension_receiver_fns.contains(&fid));
         let boxed = default_stub_boxed_parameters(ir, fid);
         let stub_tys = params
@@ -341,13 +427,13 @@ impl FunctionOverloads<'_> {
         for (index, ty) in params.iter().enumerate() {
             match kept.iter().position(|&p| p == index) {
                 Some(position) => {
-                    load(*ty, slots[position], &mut code);
+                    load(*ty, slots[position], code);
                     if let Some(value_class) = boxed.get(&index) {
-                        emit_box_impl(ir, cw, value_class, &mut code);
+                        emit_box_impl(ir, cw, value_class, code);
                     }
-                    emit_primitive_box_if_needed(cw, *ty, stub_tys[index], &mut code);
+                    emit_primitive_box_if_needed(cw, *ty, stub_tys[index], code);
                 }
-                None => emit_omitted_default_placeholder(ir, cw, *ty, stub_tys[index], &mut code),
+                None => emit_omitted_default_placeholder(ir, cw, *ty, stub_tys[index], code),
             }
         }
         let masks = omitted_masks(params.len(), receiver_prefix, kept);
@@ -369,33 +455,16 @@ impl FunctionOverloads<'_> {
             .iter()
             .map(|ty| i32::from(slot_words(*ty)))
             .sum();
-        let stub = cw.methodref(
+        let method = cw.methodref(
             owner,
             &format!("{}$default", f.name),
             &method_descriptor(&stub_parameters, jvm_declared_ty(&f.ret)),
         );
-        code.invokestatic(stub, argument_words, physical_call_result_words(ret));
-        emit_return(ret, &mut code);
-        self.record_locals(kept, &kept_tys, &slots, &mut code);
-        code.ensure_locals(next);
-        code.link();
-
-        cw.add_method_sig(access, name, &descriptor, &code, signature.as_deref());
-        cw.set_method_parameters(name, &descriptor, &method_parameters);
-        if nullability_annotated
-            && (result_nullability.is_some() || parameter_nullability.iter().any(Option::is_some))
-        {
-            cw.set_method_nullability(
-                name,
-                &descriptor,
-                result_nullability,
-                &parameter_nullability,
-            );
+        DefaultStubCall {
+            method,
+            argument_words,
+            result: ret,
         }
-        if !parameter_annotations.is_empty() {
-            cw.set_method_param_annotations(name, &descriptor, &parameter_annotations);
-        }
-        function_annotations::emit_declared(cw, annotations, name, &descriptor);
     }
 
     /// `Intrinsics.checkNotNullParameter` for each kept parameter the declaration guards.
@@ -491,11 +560,14 @@ pub(super) fn sites(members: &[member_schedule::SourceOrderedMember<'_>]) -> Vec
 }
 
 /// What the overloads of a class's primary constructor take from the class emission.
-struct PrimaryOverloads<'a> {
-    /// The access word of the primary constructor.
-    access: u16,
+struct ConstructorLocation<'a> {
     owner: &'a str,
     facade: &'a str,
+}
+
+struct PrimaryOverloads<'a> {
+    access: u16,
+    location: ConstructorLocation<'a>,
 }
 
 /// Emit every `@JvmOverloads` overload of `class`: the primary constructor's first, then those of
@@ -514,8 +586,7 @@ pub(super) fn emit_class_overloads(
     if class.has_primary_ctor {
         let primary = PrimaryOverloads {
             access: primary_access,
-            owner,
-            facade,
+            location: ConstructorLocation { owner, facade },
         };
         emit_primary_overloads(ir, class, primary, Phase::Declarations, cw, env);
     }
@@ -529,7 +600,15 @@ pub(super) fn emit_class_overloads(
                 emit_function_overloads(ir, function, slot, owner, facade, cw, env);
             }
             OverloadSite::SecondaryConstructor(ordinal) => {
-                emit_secondary_overloads(ir, class, ordinal, owner, Phase::Declarations, cw, env);
+                emit_secondary_overloads(
+                    ir,
+                    class,
+                    ordinal,
+                    ConstructorLocation { owner, facade },
+                    Phase::Declarations,
+                    cw,
+                    env,
+                );
             }
         }
     }
@@ -553,13 +632,26 @@ pub(super) fn emit_marker_accessors(
                 false,
                 ir.has_value_param_ctor(&class.fq_name()),
             ),
-            owner,
-            facade: owner,
+            location: ConstructorLocation {
+                owner,
+                facade: owner,
+            },
         };
         emit_primary_overloads(ir, class, primary, Phase::MarkerAccessors, cw, env);
     }
     for ordinal in 0..class.secondary_ctors.len() {
-        emit_secondary_overloads(ir, class, ordinal, owner, Phase::MarkerAccessors, cw, env);
+        emit_secondary_overloads(
+            ir,
+            class,
+            ordinal,
+            ConstructorLocation {
+                owner,
+                facade: owner,
+            },
+            Phase::MarkerAccessors,
+            cw,
+            env,
+        );
     }
 }
 
@@ -575,128 +667,171 @@ enum Phase {
 fn primary_version_overloads(
     parameters: &[super::primary_constructor_parameters::SourceCtorParameter<'_>],
 ) -> Vec<krusty::ir::version_overloads::VersionOverload> {
-    let versions = parameters
-        .iter()
-        .map(|parameter| {
-            parameter
-                .annotations
-                .and_then(version_wrappers::parameter_version)
-        })
+    constructor_versions(parameters.iter().map(|parameter| parameter.annotations))
+}
+
+fn constructor_versions<'a>(
+    annotations: impl Iterator<Item = Option<&'a krusty::ir::DeclarationAnnotations>>,
+) -> Vec<krusty::ir::version_overloads::VersionOverload> {
+    let versions = annotations
+        .map(|parameter| parameter.and_then(version_wrappers::parameter_version))
         .collect::<Vec<_>>();
     let versions = versions.iter().map(Option::as_deref).collect::<Vec<_>>();
     krusty::ir::version_overloads::plan(&versions)
 }
 
-/// The first duplicate physical slot published for a versioned primary constructor.
-pub(crate) enum PrimaryVersionClash {
-    JvmOverload {
-        descriptor: String,
-        versioned: Vec<usize>,
-        jvm: Vec<usize>,
-    },
-    Secondary {
-        descriptor: String,
-        versioned: Vec<usize>,
-        ordinal: usize,
-        secondary: Vec<usize>,
-        secondary_has_defaults: bool,
-    },
+/// The source owner of an emitted JVM constructor slot.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(crate) enum ConstructorSlotOwner {
+    Primary,
+    Secondary(usize),
 }
 
-pub(crate) fn primary_version_clash(ir: &IrFile, class: &IrClass) -> Option<PrimaryVersionClash> {
-    if !class.has_primary_ctor || class.ctor_param_annotations.is_empty() {
-        return None;
+pub(crate) struct ConstructorVersionSlot {
+    pub(crate) owner: ConstructorSlotOwner,
+    pub(crate) kept: Vec<usize>,
+    pub(crate) kind: ConstructorSlotKind,
+}
+
+pub(crate) struct ConstructorVersionClash {
+    pub(crate) descriptor: String,
+    pub(crate) slots: Vec<ConstructorVersionSlot>,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(crate) enum ConstructorSlotKind {
+    Declared,
+    JvmOverload,
+    Versioned,
+}
+
+struct ConstructorSlots<'a> {
+    owner: ConstructorSlotOwner,
+    prefix: &'a [Ty],
+    source: &'a [Ty],
+    defaults: &'a [Option<u32>],
+    jvm_overloads: bool,
+    versions: Vec<krusty::ir::version_overloads::VersionOverload>,
+}
+
+impl ConstructorSlots<'_> {
+    fn collect(
+        self,
+        owner_prefix: &OwnerConstructorPrefix,
+        slots: &mut Vec<(String, ConstructorVersionSlot)>,
+    ) {
+        let mut push = |kind, kept: Vec<usize>| {
+            let parameters = owner_prefix
+                .types
+                .iter()
+                .chain(self.prefix)
+                .copied()
+                .chain(kept.iter().map(|&index| self.source[index]))
+                .collect::<Vec<_>>();
+            slots.push((
+                method_descriptor(&parameters, Ty::Unit),
+                ConstructorVersionSlot {
+                    owner: self.owner,
+                    kept,
+                    kind,
+                },
+            ));
+        };
+        push(
+            ConstructorSlotKind::Declared,
+            (0..self.source.len()).collect(),
+        );
+        if self.jvm_overloads {
+            let defaults = self
+                .defaults
+                .iter()
+                .map(Option::is_some)
+                .collect::<Vec<_>>();
+            for kept in kept_parameters(&defaults) {
+                push(ConstructorSlotKind::JvmOverload, kept);
+            }
+        }
+        for version in self.versions {
+            push(ConstructorSlotKind::Versioned, version.kept);
+        }
     }
-    let source_parameters = primary_ctor_source_parameters(ir, class);
-    let versioned = primary_version_overloads(&source_parameters);
-    if versioned.is_empty() {
-        return None;
+}
+
+pub(crate) fn constructor_version_clashes(
+    ir: &IrFile,
+    class: &IrClass,
+) -> Vec<ConstructorVersionClash> {
+    let primary_versions = if class.has_primary_ctor && !class.ctor_param_annotations.is_empty() {
+        primary_version_overloads(&primary_ctor_source_parameters(ir, class))
+    } else {
+        Vec::new()
+    };
+    let secondary_versions = class
+        .secondary_ctors
+        .iter()
+        .map(|constructor| constructor_versions(constructor.parameter_annotations.iter().map(Some)))
+        .collect::<Vec<_>>();
+    if primary_versions.is_empty() && secondary_versions.iter().all(Vec::is_empty) {
+        return Vec::new();
     }
-    let defaults = crate::default_wrappers::primary_constructor(ir, class)?;
-    let prefix_count = class.constructor_prefix_count as usize;
-    let physical = class_ctor_jvm_tys(ir, class);
-    let (captures, parameters) = physical.split_at(prefix_count);
+
     let owner_prefix = if class.is_enum {
         OwnerConstructorPrefix::enum_class()
     } else {
         OwnerConstructorPrefix::none()
     };
-    let descriptor_for = |kept: &[usize]| {
-        let physical = owner_prefix
-            .types
-            .iter()
-            .chain(captures)
-            .copied()
-            .chain(kept.iter().map(|&index| parameters[index]))
-            .collect::<Vec<_>>();
-        method_descriptor(&physical, Ty::Unit)
-    };
-    let jvm_overloads = if declared_on(&class.primary_ctor_annotations) {
-        let defaults = defaults[prefix_count..]
-            .iter()
-            .map(Option::is_some)
-            .collect::<Vec<_>>();
-        kept_parameters(&defaults)
-            .into_iter()
-            .map(|kept| (descriptor_for(&kept), kept))
-            .collect::<Vec<_>>()
-    } else {
-        Vec::new()
-    };
-    let mut secondary_slots = krusty::fx_hash::HashMap::default();
-    for (ordinal, constructor) in class.secondary_ctors.iter().enumerate() {
-        let prefix = secondary_prefix_jvm_tys(ir, class, constructor);
-        let source = jvm_tys(&constructor.params);
-        let descriptor_for = |kept: &[usize]| {
-            let parameters = owner_prefix
-                .types
-                .iter()
-                .chain(&prefix)
-                .copied()
-                .chain(kept.iter().map(|&index| source[index]))
-                .collect::<Vec<_>>();
-            method_descriptor(&parameters, Ty::Unit)
-        };
-        let declared = (0..source.len()).collect::<Vec<_>>();
-        secondary_slots
-            .entry(descriptor_for(&declared))
-            .or_insert((ordinal, declared, true));
-        if declared_on(&constructor.annotations) {
-            if let Some(defaults) = crate::default_wrappers::secondary_constructor(constructor) {
-                let defaults = defaults.iter().map(Option::is_some).collect::<Vec<_>>();
-                for kept in kept_parameters(&defaults) {
-                    secondary_slots
-                        .entry(descriptor_for(&kept))
-                        .or_insert((ordinal, kept, false));
-                }
-            }
+    let mut slots = Vec::new();
+    if class.has_primary_ctor {
+        let prefix_count = class.constructor_prefix_count as usize;
+        let physical = class_ctor_jvm_tys(ir, class);
+        let (prefix, source) = physical.split_at(prefix_count);
+        let defaults = crate::default_wrappers::primary_constructor(ir, class)
+            .map_or(&[][..], |defaults| &defaults[prefix_count..]);
+        ConstructorSlots {
+            owner: ConstructorSlotOwner::Primary,
+            prefix,
+            source,
+            defaults,
+            jvm_overloads: declared_on(&class.primary_ctor_annotations),
+            versions: primary_versions,
         }
+        .collect(&owner_prefix, &mut slots);
     }
-    for version in versioned {
-        let descriptor = descriptor_for(&version.kept);
-        if let Some((_, jvm)) = jvm_overloads
-            .iter()
-            .find(|(candidate, _)| *candidate == descriptor)
-        {
-            return Some(PrimaryVersionClash::JvmOverload {
-                descriptor,
-                versioned: version.kept,
-                jvm: jvm.clone(),
-            });
+    for (ordinal, (constructor, versions)) in class
+        .secondary_ctors
+        .iter()
+        .zip(secondary_versions)
+        .enumerate()
+    {
+        ConstructorSlots {
+            owner: ConstructorSlotOwner::Secondary(ordinal),
+            prefix: &secondary_prefix_jvm_tys(ir, class, constructor),
+            source: &jvm_tys(&constructor.params),
+            defaults: &constructor.defaults,
+            jvm_overloads: declared_on(&constructor.annotations),
+            versions,
         }
-        if let Some((ordinal, secondary, secondary_has_defaults)) =
-            secondary_slots.remove(&descriptor)
-        {
-            return Some(PrimaryVersionClash::Secondary {
+        .collect(&owner_prefix, &mut slots);
+    }
+
+    // The version wrappers lead the candidate list in the clash diagnostic, before the
+    // declared constructors and JVM overloads that take the same physical slot.
+    slots.sort_by_key(|(_, slot)| slot.kind != ConstructorSlotKind::Versioned);
+    let mut clashes = Vec::<ConstructorVersionClash>::new();
+    let mut indices = krusty::fx_hash::HashMap::<String, usize>::default();
+    for (descriptor, slot) in slots {
+        if let Some(&index) = indices.get(&descriptor) {
+            clashes[index].slots.push(slot);
+        } else if slot.kind == ConstructorSlotKind::Versioned {
+            indices.insert(descriptor.clone(), clashes.len());
+            clashes.push(ConstructorVersionClash {
                 descriptor,
-                versioned: version.kept,
-                ordinal,
-                secondary,
-                secondary_has_defaults,
+                slots: vec![slot],
             });
         }
     }
-    None
+    clashes.retain(|clash| clash.slots.len() > 1);
+    clashes
 }
 
 fn emit_primary_overloads(
@@ -746,7 +881,7 @@ fn emit_primary_overloads(
         constructor_signatures::primary_constructor_signature_keeping(&formatter, ir, class, kept)
     };
     let overloads = ConstructorOverloads {
-        owner: primary.owner,
+        owner: primary.location.owner,
         access: primary.access,
         prefix: &prefix,
         source,
@@ -788,66 +923,48 @@ fn emit_primary_overloads(
         .get(&class.fq_name_id())
         .copied()
         .or_else(|| class.primary_delegation_line());
-    for version in version_overloads {
-        let annotations = version_wrappers::wrapper_annotations(
-            overloads.annotations,
-            version.version.as_deref(),
-        );
-        let kept = &version.kept;
-        match phase {
-            Phase::MarkerAccessors if hidden => {
-                overloads.emit_marker_accessor(kept, &annotations, cw);
-            }
-            Phase::MarkerAccessors => {}
-            Phase::Declarations => {
-                overloads.emit(kept, &annotations, close, cw);
-                let short_defaults = kept
-                    .iter()
-                    .map(|&index| defaults[prefix_count + index])
-                    .collect::<Vec<_>>();
-                if short_defaults.iter().any(Option::is_some) {
-                    let short_params = kept.iter().map(|&index| source[index]).collect::<Vec<_>>();
-                    let stub_access = if class.is_enum || primary.access & 0x0002 != 0 {
-                        ACC_SYNTHETIC
-                    } else {
-                        ACC_SYNTHETIC | 0x0001
-                    };
-                    constructor_defaults::emit_constructor_default_stub(
-                        ir,
-                        constructor_defaults::ConstructorDefaultStub {
-                            owner: primary.owner,
-                            owner_identity: class.fq_name,
-                            facade: primary.facade,
-                            prefix: &prefix,
-                            logical_prefix_count: prefix_count,
-                            real_params: &short_params,
-                            defaults: &short_defaults,
-                            secondary_lines: None,
-                            target_uses_marker_accessor: hidden,
-                            deprecated: true,
-                            access: stub_access,
-                        },
-                        Some(kept),
-                        cw,
-                        env,
-                    );
-                }
-            }
-        }
-    }
+    let stub_access = if class.is_enum || primary.access & 0x0002 != 0 {
+        ACC_SYNTHETIC
+    } else {
+        ACC_SYNTHETIC | 0x0001
+    };
+    overloads.emit_versions(
+        ir,
+        version_overloads,
+        constructor_defaults::ConstructorDefaultStub {
+            owner: primary.location.owner,
+            owner_identity: class.fq_name,
+            facade: primary.location.facade,
+            prefix: &prefix,
+            logical_prefix_count: prefix_count,
+            real_params: source,
+            defaults: &defaults[prefix_count..],
+            secondary_lines: None,
+            target_uses_marker_accessor: hidden,
+            deprecated: true,
+            access: stub_access,
+        },
+        (phase, close),
+        cw,
+        env,
+    );
 }
 
 fn emit_secondary_overloads(
     ir: &IrFile,
     class: &krusty::ir::IrClass,
     ordinal: usize,
-    owner: &str,
+    location: ConstructorLocation<'_>,
     phase: Phase,
     cw: &mut ClassWriter,
     env: &EmitEnv,
 ) {
+    let ConstructorLocation { owner, facade } = location;
     let constructor = &class.secondary_ctors[ordinal];
-    if !declared_on(&constructor.annotations) {
+    let overloaded = declared_on(&constructor.annotations);
+    let version_overloads =
+        constructor_versions(constructor.parameter_annotations.iter().map(Some));
+    if !overloaded && version_overloads.is_empty() {
         return;
     }
     let Some(defaults) = crate::default_wrappers::secondary_constructor(constructor) else {
@@ -920,7 +1037,7 @@ fn emit_secondary_overloads(
             &physical,
         ),
         nullability: declaration.nullability,
-        parameter_annotations: Vec::new(),
+        parameter_annotations: constructor.parameter_annotations.clone(),
         method_parameters,
         annotations: &constructor.annotations,
         signature: &signature,
@@ -930,7 +1047,35 @@ fn emit_secondary_overloads(
             constructor,
         ),
     };
-    overloads.emit_all(phase, hidden, cw);
+    if overloaded {
+        overloads.emit_all(phase, hidden, cw);
+    }
+    let close = (constructor.lines.decl_end_line != 0).then_some(constructor.lines.decl_end_line);
+    let stub_access = if declaration.semantically_private {
+        ACC_SYNTHETIC
+    } else {
+        ACC_SYNTHETIC | 0x0001
+    };
+    overloads.emit_versions(
+        ir,
+        version_overloads,
+        constructor_defaults::ConstructorDefaultStub {
+            owner,
+            owner_identity: class.fq_name,
+            facade,
+            prefix: &prefix,
+            logical_prefix_count: prefix.len() - owner_prefix.types.len(),
+            real_params: &source,
+            defaults,
+            secondary_lines: Some((constructor.lines.decl_line, constructor.lines.decl_end_line)),
+            target_uses_marker_accessor: hidden,
+            deprecated: true,
+            access: stub_access,
+        },
+        (phase, close),
+        cw,
+        env,
+    );
 }
 
 /// EVERY parameter defaulted → kotlinc also emits the no-arg convenience `<init>()`
@@ -948,8 +1093,12 @@ pub(super) fn emit_default_constructor(
     is_continuation: bool,
     cw: &mut ClassWriter,
 ) {
-    let declares_no_arg_ctor = c.secondary_ctors.iter().any(|sc| sc.params.is_empty())
-        || declared_on(&c.primary_ctor_annotations)
+    let declares_no_arg_ctor = c.secondary_ctors.iter().any(|constructor| {
+        constructor.params.is_empty()
+            || constructor_versions(constructor.parameter_annotations.iter().map(Some))
+                .iter()
+                .any(|version| version.kept.is_empty())
+    }) || declared_on(&c.primary_ctor_annotations)
         || primary_version_overloads(&primary_ctor_source_parameters(ir, c))
             .last()
             .is_some_and(|version| version.kept.is_empty());
@@ -1055,6 +1204,53 @@ struct ConstructorOverloads<'a> {
 }
 
 impl ConstructorOverloads<'_> {
+    fn emit_versions(
+        &self,
+        ir: &IrFile,
+        versions: Vec<krusty::ir::version_overloads::VersionOverload>,
+        stub: constructor_defaults::ConstructorDefaultStub<'_>,
+        placement: (Phase, Option<u32>),
+        cw: &mut ClassWriter,
+        env: &EmitEnv,
+    ) {
+        let (phase, close) = placement;
+        for version in versions {
+            let annotations =
+                version_wrappers::wrapper_annotations(self.annotations, version.version.as_deref());
+            let kept = &version.kept;
+            match phase {
+                Phase::MarkerAccessors if stub.target_uses_marker_accessor => {
+                    self.emit_marker_accessor(kept, &annotations, cw);
+                }
+                Phase::MarkerAccessors => {}
+                Phase::Declarations => {
+                    self.emit(kept, &annotations, close, cw);
+                    let defaults = kept
+                        .iter()
+                        .map(|&index| stub.defaults[index])
+                        .collect::<Vec<_>>();
+                    if defaults.iter().any(Option::is_some) {
+                        let real_params = kept
+                            .iter()
+                            .map(|&index| stub.real_params[index])
+                            .collect::<Vec<_>>();
+                        constructor_defaults::emit_constructor_default_stub(
+                            ir,
+                            constructor_defaults::ConstructorDefaultStub {
+                                real_params: &real_params,
+                                defaults: &defaults,
+                                ..stub
+                            },
+                            Some(kept),
+                            cw,
+                            env,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     /// Every overload of the declaration, as `phase` asks. `hidden`: the JVM reaches the
     /// declaration through a marker accessor, so each overload has one too.
     fn emit_all(&self, phase: Phase, hidden: bool, cw: &mut ClassWriter) {
@@ -1128,7 +1324,9 @@ impl ConstructorOverloads<'_> {
                 0
             };
         let signature = (self.signature)(kept);
-        let nullability = if self.nullability.is_empty() {
+        // A private constructor forwards its arguments without a Java-facing parameter boundary.
+        let private = access & krusty::jvm::classfile::ACC_PRIVATE != 0;
+        let nullability = if private || self.nullability.is_empty() {
             Vec::new()
         } else {
             kept.iter().map(|&p| self.nullability[p]).collect()
@@ -1179,8 +1377,13 @@ impl ConstructorOverloads<'_> {
                 slot
             })
             .collect::<Vec<_>>();
+        let checks = if private {
+            &[][..]
+        } else {
+            self.checks.as_slice()
+        };
         for (position, &index) in kept.iter().enumerate() {
-            if let Some(name) = self.checks.get(index).and_then(Option::as_ref) {
+            if let Some(name) = checks.get(index).and_then(Option::as_ref) {
                 code.aload(kept_slots[position]);
                 code.push_string(name, cw);
                 let check = cw.methodref(
@@ -1261,7 +1464,11 @@ impl ConstructorOverloads<'_> {
             cw.set_method_nullability("<init>", &descriptor, None, &nullability);
         }
         if !parameter_annotations.is_empty() && !self.annotations_ride_accessor {
-            cw.set_method_param_annotations("<init>", &descriptor, &parameter_annotations);
+            cw.set_annotable_method_param_annotations(
+                "<init>",
+                &descriptor,
+                &parameter_annotations,
+            );
         }
         function_annotations::emit_constructor_declared(cw, annotations, &descriptor);
     }

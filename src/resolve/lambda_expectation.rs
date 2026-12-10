@@ -430,33 +430,23 @@ pub(super) fn functional_argument_expectation(
                     callee_formals,
                 })
             }
-            _ => crate::symbol_resolver::semantic_sam_signature(sam_source, param).map(|sam| {
-                let callable_type = Ty::fun_with_shape(
-                    sam.params.clone(),
-                    sam.ret,
-                    sam.context_count,
-                    sam.has_receiver,
-                    sam.suspend,
-                );
-                let (context_types, receiver, value_params) = if sam.has_receiver {
-                    let mut params = sam.params;
-                    let value_params = params.split_off(sam.context_count + 1);
-                    let receiver = params.pop();
-                    (params, receiver, value_params)
-                } else {
-                    (Vec::new(), None, sam.params)
+            _ => {
+                let function = crate::symbol_resolver::function_shape(sam_source, param)?;
+                let TyKind::Fun(shape) = function.kind() else {
+                    return None;
                 };
-                FunctionalArgumentExpectation {
+                let (context_types, receiver, value_params) = shape.split();
+                Some(FunctionalArgumentExpectation {
                     context_types,
                     value_params,
                     receiver,
-                    result: Some(sam.ret),
-                    callable_type: Some(callable_type),
-                    sam_conversion: true,
+                    result: Some(shape.ret),
+                    callable_type: Some(function),
+                    sam_conversion: !param.non_null().is_fun(),
                     inlined,
                     callee_formals,
-                }
-            }),
+                })
+            }
         }
     }
 }

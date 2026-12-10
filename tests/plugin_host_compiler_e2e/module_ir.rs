@@ -501,7 +501,7 @@ fn krusty_ir_at(
         "{} is not a JDK's module image",
         jdk.display()
     );
-    let classpath = std::rc::Rc::new(krusty::jvm::classpath::Classpath::new(vec![
+    let classpath = std::sync::Arc::new(krusty::jvm::classpath::Classpath::new(vec![
         stdlib(runtime),
         jdk,
     ]));

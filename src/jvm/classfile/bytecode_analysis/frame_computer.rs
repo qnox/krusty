@@ -168,7 +168,7 @@ impl FrameComputation<'_> {
         // the class is written. The frames are those of the rewritten body, which is what the
         // class file carries.
         let brackets = InlineCallBrackets::of_insns(self.insns);
-        let mut saved: Vec<Option<Vec<VerificationType>>> = vec![None; n];
+        let mut saved = (!brackets.is_empty()).then(|| vec![None; n]);
         while let Some(std::cmp::Reverse(b)) = pending.pop() {
             queued[b] = false;
             let block = &blocks[b];
@@ -186,11 +186,13 @@ impl FrameComputation<'_> {
                     Some(self.this_class),
                 )
                 .ok_or(Decline::Unsteppable(index))?;
-                if let Some(opened) = brackets
-                    .follow(index, &mut state.stack, |opening| saved[opening].clone())
-                    .map_err(|_| Decline::Unsteppable(index))?
-                {
-                    saved[index] = Some(opened);
+                if let Some(saved) = &mut saved {
+                    if let Some(opened) = brackets
+                        .follow(index, &mut state.stack, |opening| saved[opening].clone())
+                        .map_err(|_| Decline::Unsteppable(index))?
+                    {
+                        saved[index] = Some(opened);
+                    }
                 }
                 max_stack = max_stack.max(words(&state.stack));
             }

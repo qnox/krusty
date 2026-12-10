@@ -165,7 +165,7 @@ pub(super) enum PropertyReadSelection {
 
 type ModuleSymbolCache = HashMap<
     (Option<u32>, crate::symbol_source::SymbolNamespace),
-    HashMap<String, std::rc::Rc<crate::libraries::ResolvedSymbols>>,
+    HashMap<String, std::sync::Arc<crate::libraries::ResolvedSymbols>>,
 >;
 
 #[derive(Clone)]

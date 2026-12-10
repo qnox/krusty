@@ -110,7 +110,43 @@ pub struct ResolvedSymbols {
     pub importable_declaration: bool,
 }
 
+/// The classifier half of a [`ResolvedSymbols`]: the declaration that occupies a key's classifier
+/// namespace, without that key's callables. A provider that can answer this half alone avoids
+/// building the callable half for a query that never reads it; [`ResolvedSymbols`] carries the
+/// same four fields, so the two halves cannot disagree about which classifier a key denotes.
+#[derive(Clone, Default)]
+pub struct ClassifierFacet {
+    /// See [`ResolvedSymbols::classifier_name`].
+    pub classifier_name: Option<TypeName>,
+    /// See [`ResolvedSymbols::classifier_declaration`].
+    pub classifier_declaration: Option<ClassifierDeclaration>,
+    /// See [`ResolvedSymbols::classifier`].
+    pub classifier: Option<std::sync::Arc<LibraryType>>,
+    /// See [`ResolvedSymbols::builtin_classifier`].
+    pub builtin_classifier: bool,
+}
+
+impl ClassifierFacet {
+    /// The classifier this key declares at `internal`. A typealias occupies its source key but
+    /// names its expanded classifier, so a different `classifier_name` declares nothing here.
+    pub fn declared_at(&self, internal: TypeName) -> Option<std::sync::Arc<LibraryType>> {
+        (self.classifier_name == Some(internal))
+            .then(|| self.classifier.clone())
+            .flatten()
+    }
+}
+
 impl ResolvedSymbols {
+    /// The classifier half of this record.
+    pub fn classifier_facet(&self) -> ClassifierFacet {
+        ClassifierFacet {
+            classifier_name: self.classifier_name,
+            classifier_declaration: self.classifier_declaration.clone(),
+            classifier: self.classifier.clone(),
+            builtin_classifier: self.builtin_classifier,
+        }
+    }
+
     /// Nothing resolves this name (both namespaces empty).
     pub fn is_empty(&self) -> bool {
         self.classifier_name.is_none()

@@ -183,7 +183,9 @@ execution log lists every compile action, from which `bazel_compare.py` copies t
 execution root and writes `compare.json` in the Gradle shape: one compilation per compile action,
 named by its target's label (with ` [for tool]` for a target also built for the execution platform,
 as Bazel's progress messages say), its class entries compared byte for byte. As for a Gradle
-project, a failed reference build is compared as far as it got and then fails the run. There is no verify build, test build or sampled profile.
+project, a failed reference build is compared as far as it got and then fails the run. The krusty
+build is sampled as a Gradle project's is, by the name its worker processes run under (`krusty.bin`).
+There is no verify build or test build.
 
 Run one project locally with:
 

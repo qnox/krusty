@@ -75,3 +75,62 @@ fn a_data_object_hashes_its_qualified_name_and_discards_the_narrowed_value() {
         "data-object equals instruction sequence"
     );
 }
+
+#[test]
+fn data_objects_reject_overrides_of_any_equals_and_hash_code() {
+    let source = r#"open class Parent {
+    override fun equals(other: Any?) = super.equals(other)
+    override fun hashCode() = 0
+    open fun hashCode(value: Int) = value
+}
+
+data object Allowed : Parent() {
+    override fun hashCode(value: Int) = value
+    fun equals(other: Any?, tag: String) = false
+}
+
+data object Rejected : Parent() {
+    typealias NullableAny = Any?
+    override fun equals(other: NullableAny) = super.equals(other)
+    override fun hashCode(): Int = 0
+}
+"#;
+    common::assert_named_error_blocks_match_kotlinc(&[("DataObjectOverrides.kt", source)]);
+}
+
+#[test]
+fn context_parameters_do_not_make_a_data_object_member_an_any_override() {
+    let source = r#"data object ContextOnly {
+    context(value: Any?)
+    override fun equals(): Boolean = false
+}
+
+data object ContextAndValue {
+    context(value: String)
+    override fun equals(other: Any?): Boolean = false
+}
+
+data object ContextHash {
+    context(value: String)
+    override fun hashCode(): Int = 0
+}
+"#;
+    let result = common::compiler_diagnostics_with_shared_args(
+        &[("ContextualDataObject.kt", source)],
+        &[common::stdlib_jar()],
+        &[
+            "-XXLanguage:+ContextParameters".to_owned(),
+            "-Xrender-internal-diagnostic-names".to_owned(),
+        ],
+    );
+    let expected = common::compiler_errors(&result.reference_stderr);
+    assert_eq!(
+        expected
+            .iter()
+            .map(|report| report.line)
+            .collect::<Vec<_>>(),
+        [3, 8, 13]
+    );
+    assert_eq!(result.krusty_code, result.reference_code);
+    result.assert_identical_stderr("contextual data object overrides");
+}
