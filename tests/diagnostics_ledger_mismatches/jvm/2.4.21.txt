@@ -153,7 +153,6 @@ compiler/testData/diagnostics/tests/annotations/annotationArgumentScopeForNested
 compiler/testData/diagnostics/tests/annotations/annotationInheritance.kt
 compiler/testData/diagnostics/tests/annotations/annotationModifier.kt
 compiler/testData/diagnostics/tests/annotations/annotationOnParameterInFunctionType.kt
-compiler/testData/diagnostics/tests/annotations/annotationParameterMustBeConstant/annotationConstructorDefaultParameter.kt
 compiler/testData/diagnostics/tests/annotations/annotationParameterMustBeConstant/standaloneInExpression.kt
 compiler/testData/diagnostics/tests/annotations/annotationRenderingInTypes.kt
 compiler/testData/diagnostics/tests/annotations/annotationsOnLambdaAsCallArgument.kt
@@ -210,7 +209,6 @@ compiler/testData/diagnostics/tests/annotations/nestedClassAsIsAsAnnotationParam
 compiler/testData/diagnostics/tests/annotations/nestedClassesInAnnotations.kt
 compiler/testData/diagnostics/tests/annotations/noNameProperty.kt
 compiler/testData/diagnostics/tests/annotations/nonConstArrayAsSpreadArgument.kt
-compiler/testData/diagnostics/tests/annotations/nonConstArrayAsSpreadArgumentInDefaults.kt
 compiler/testData/diagnostics/tests/annotations/onFunctionParameter.kt
 compiler/testData/diagnostics/tests/annotations/onInitializer.kt
 compiler/testData/diagnostics/tests/annotations/onLoops.kt
@@ -923,7 +921,6 @@ compiler/testData/diagnostics/tests/constantEvaluator/constant/duplicateLabelWit
 compiler/testData/diagnostics/tests/constantEvaluator/constant/identityCompare.kt
 compiler/testData/diagnostics/tests/constantEvaluator/constant/integer.kt
 compiler/testData/diagnostics/tests/constantEvaluator/constant/intrinsicConstOnIncorrectProperty.kt
-compiler/testData/diagnostics/tests/constantEvaluator/constant/nonConstAnnotationConstructorParam.kt
 compiler/testData/diagnostics/tests/constantEvaluator/constant/nonConstValuesInConstContext.kt
 compiler/testData/diagnostics/tests/constantEvaluator/constant/trim.kt
 compiler/testData/diagnostics/tests/constantEvaluator/constant/typeAliasToUnsigned.kt
@@ -5613,15 +5610,12 @@ compiler/testData/diagnostics/testsWithStdLib/annotations/annotationDefaultTarge
 compiler/testData/diagnostics/testsWithStdLib/annotations/annotationParameterMustBeConstant/array.kt
 compiler/testData/diagnostics/testsWithStdLib/annotations/annotationParameterMustBeConstant/simple.kt
 compiler/testData/diagnostics/testsWithStdLib/annotations/annotationParameterMustBeConstant/useOfNonConstVal.kt
-compiler/testData/diagnostics/testsWithStdLib/annotations/annotationParameters/kt10136.kt
-compiler/testData/diagnostics/testsWithStdLib/annotations/annotationParameters/nonConstValAsArgument.kt
 compiler/testData/diagnostics/testsWithStdLib/annotations/annotationParameters/orderWithValue.kt
 compiler/testData/diagnostics/testsWithStdLib/annotations/annotationParameters/orderWithoutValue.kt
 compiler/testData/diagnostics/testsWithStdLib/annotations/annotationParameters/valueArrayAndOtherDefault.kt
 compiler/testData/diagnostics/testsWithStdLib/annotations/annotationTargetResolvedAmbiguously.kt
 compiler/testData/diagnostics/testsWithStdLib/annotations/annotationUseSites.kt
 compiler/testData/diagnostics/testsWithStdLib/annotations/annotationsTargetingNonExistentAccessor.kt
-compiler/testData/diagnostics/testsWithStdLib/annotations/defaultValueMustBeConstant.kt
 compiler/testData/diagnostics/testsWithStdLib/annotations/deprecatedAll.kt
 compiler/testData/diagnostics/testsWithStdLib/annotations/jvmDefault/jvmDefaultWithCompatibility/disable.kt
 compiler/testData/diagnostics/testsWithStdLib/annotations/jvmDefault/jvmDefaultWithCompatibility/enable.kt
