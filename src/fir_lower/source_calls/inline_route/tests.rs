@@ -1,4 +1,4 @@
-use crate::fir_lower::tests::lower_with_jvm_stdlib_into;
+use crate::fir_lower::tests::{lower_source_from_set, lower_with_jvm_stdlib_into};
 use crate::ir::{ExprId, IrFile, SameModuleInlining};
 
 const SUSPEND_CONTEXT_CALLERS: &str = r#"import kotlin.coroutines.*
@@ -211,25 +211,42 @@ fn templates_with_nested_expansions_are_inlined_from_compiled_bodies() {
 }
 
 #[test]
-fn an_expansion_records_the_function_whose_template_it_copied() {
+fn an_expansion_records_the_callable_whose_template_it_copied() {
     let source = "inline fun twice(value: String): String = value + value\n\
                   inline fun once(value: String): String = value\n\
                   fun box(): String = twice(\"O\") + once(\"K\")\n";
-    let name = |ir: &IrFile, function| ir.functions[function as usize].name.to_string();
     let expanded = |ir: &IrFile| {
-        let mut templates = ir
-            .inline_regions
+        ir.inline_regions
             .iter()
             .filter_map(|&region| ir.inline_expansion_template(region))
-            .map(|function| name(ir, function))
-            .collect::<Vec<_>>();
-        templates.sort();
-        templates
+            .collect::<std::collections::BTreeSet<_>>()
     };
 
     let in_ir = lower_with_jvm_stdlib_into(source, "Route", IrFile::default());
-    assert_eq!(expanded(&in_ir), ["once", "twice"]);
+    assert_eq!(expanded(&in_ir).len(), 2);
 
     let compiled = lowered_for_compiled_bodies(source);
-    assert_eq!(expanded(&compiled), Vec::<String>::new());
+    assert!(expanded(&compiled).is_empty());
+}
+
+#[test]
+fn a_cross_file_expansion_records_the_declaring_callable_in_every_file() {
+    let library =
+        "package lib\ninline fun once(value: Int): Int = value\nfun inside(): Int = once(1)\n";
+    let caller = "import lib.once\nfun box(): Int = once(2)\n";
+    let sources = [(library, "Library"), (caller, "Caller")];
+    let expanded = |ir: &IrFile| {
+        ir.inline_regions
+            .iter()
+            .filter_map(|&region| ir.inline_expansion_template(region))
+            .collect::<Vec<_>>()
+    };
+
+    let declaring = expanded(&lower_source_from_set(&sources, 0));
+    let importing = expanded(&lower_source_from_set(&sources, 1));
+    assert_eq!(declaring.len(), 1, "{declaring:?}");
+    assert_eq!(
+        importing, declaring,
+        "the imported copy names the declaring callable"
+    );
 }

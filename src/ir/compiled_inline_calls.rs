@@ -39,8 +39,10 @@ pub(super) struct CompiledInlineCalls {
     target_representation: Option<std::rc::Rc<dyn Fn(crate::types::TypeName) -> bool>>,
     /// Each call kept for the backend → the function whose compiled body it inlines.
     calls: HashMap<ExprId, FunId>,
-    /// Each region expanded in IR from a same-module function's template → that function.
-    expansions: HashMap<ExprId, FunId>,
+    /// Each region expanded in IR from a same-module function's template → that function's module
+    /// declaration. A cross-file callee's `FunId` is the caller file's imported copy, so only the
+    /// module-wide callable names the template the same way in every file.
+    expansions: HashMap<ExprId, crate::fir::CallableId>,
 }
 
 impl IrFile {
@@ -162,15 +164,16 @@ impl IrFile {
         }
     }
 
-    /// Record that `region` is `function`'s template expanded in IR at a call.
-    pub fn record_inline_expansion(&mut self, region: ExprId, function: FunId) {
+    /// Record that `region` is the template of the module callable `template` expanded in IR at a
+    /// call.
+    pub fn record_inline_expansion(&mut self, region: ExprId, template: crate::fir::CallableId) {
         self.compiled_inline_calls
             .expansions
-            .insert(region, function);
+            .insert(region, template);
     }
 
-    /// The same-module function whose template `region` was expanded from, if it is an expansion.
-    pub fn inline_expansion_template(&self, region: ExprId) -> Option<FunId> {
+    /// The module callable whose template `region` was expanded from, if it is an expansion.
+    pub fn inline_expansion_template(&self, region: ExprId) -> Option<crate::fir::CallableId> {
         self.compiled_inline_calls.expansions.get(&region).copied()
     }
 
