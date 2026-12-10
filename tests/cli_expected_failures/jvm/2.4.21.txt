@@ -162,7 +162,6 @@ progressiveModeOff.args
 progressiveModeOn.args
 replLaunchError.args
 reportAllWarnings.args
-reportInternalDiagnosticNames.args
 reportPerf.args
 reportPerfJson.args
 reportPerfJson_detailedPerf.args
