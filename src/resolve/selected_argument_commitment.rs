@@ -87,9 +87,46 @@ pub(super) struct SelectedParameters<'p> {
     pub(super) applied: &'p [Ty],
     /// The parameters as declared, before the call's own type arguments apply.
     pub(super) declared: &'p [Ty],
+    /// Declaration before receiver application, with the selected source-to-declaration slots.
+    pub(super) callback_declarations: Option<(&'p [Ty], &'p [usize])>,
     /// `applied` over the call's own variables, when selection solved the call over them: a
     /// variable it left unsolved is still the call's, distinct from any declared formal in scope.
     pub(super) call_site: Option<&'p [Ty]>,
+}
+
+impl<'p> SelectedParameters<'p> {
+    /// Parameters of a call whose callbacks are declared where the selection published them.
+    pub(super) fn new(applied: &'p [Ty], declared: &'p [Ty], call_site: Option<&'p [Ty]>) -> Self {
+        Self {
+            applied,
+            declared,
+            callback_declarations: None,
+            call_site,
+        }
+    }
+
+    pub(super) fn with_callback_declarations(
+        mut self,
+        callback_declarations: Option<(&'p [Ty], &'p [usize])>,
+    ) -> Self {
+        self.callback_declarations = callback_declarations;
+        self
+    }
+}
+
+impl ParameterTypeExpectation {
+    pub(super) fn new(expected: Ty, declared: Ty) -> Self {
+        Self {
+            expected,
+            declared,
+            callback_declaration: None,
+        }
+    }
+
+    pub(super) fn with_callback_declaration(mut self, callback_declaration: Option<Ty>) -> Self {
+        self.callback_declaration = callback_declaration;
+        self
+    }
 }
 
 /// Source facts frozen together for one selected argument: the declaration-owned occurrence, its
@@ -272,6 +309,7 @@ impl Checker<'_> {
         let SelectedParameters {
             applied: params,
             declared: declared_params,
+            callback_declarations,
             call_site: call_site_params,
         } = parameters;
         let arg_names = self.file.call_arg_names.get(&call.0).map(Vec::as_slice);
@@ -446,9 +484,20 @@ impl Checker<'_> {
                 ));
                 continue;
             }
+            let callback_declaration = callback_declarations
+                .filter(|_| matches!(self.file.expr(argument), Expr::Lambda { .. }))
+                .and_then(|(declarations, indices)| {
+                    let ty = *declarations.get(*indices.get(parameter)?)?;
+                    Some(if vararg_element {
+                        ty.array_read_elem().unwrap_or(ty)
+                    } else {
+                        ty
+                    })
+                });
             self.expect_call_arg_labeled(
                 scope,
-                ParameterTypeExpectation { expected, declared },
+                ParameterTypeExpectation::new(expected, declared)
+                    .with_callback_declaration(callback_declaration),
                 argument,
                 self.captured_call_argument(
                     scope,

@@ -442,3 +442,55 @@ fn nullable_parameter_beside_a_type_parameter_is_not_flexible() {
         )]
     );
 }
+
+#[test]
+fn java_sam_arguments_keep_rigid_and_platform_callback_inputs_distinct() {
+    let java = [
+        (
+            "NonNull.java",
+            "package org.checkerframework.checker.nullness.qual;\n\
+             import java.lang.annotation.*;\n\
+             @Target(ElementType.TYPE_USE) @Retention(RetentionPolicy.RUNTIME)\n\
+             public @interface NonNull {}\n",
+        ),
+        (
+            "Callbacks.java",
+            "package sample;\n\
+             import org.checkerframework.checker.nullness.qual.NonNull;\n\
+             public interface Callbacks {\n\
+                 void listen(java.util.function.Consumer<@NonNull String> callback);\n\
+                 void listenFlexible(java.util.function.Consumer<String> callback);\n\
+                 <T> void listenGeneric(T value, java.util.function.Consumer<T> callback);\n\
+                 static <T> void listenStatic(T value, java.util.function.Consumer<T> callback) {}\n\
+             }\n",
+        ),
+    ];
+    let sources = java.map(|(name, source)| (name.to_owned(), source.to_owned()));
+    let (library, _) = common::javac_compile(&sources, &[]).expect("compile the Java SAM fixture");
+    let source = r#"import sample.Callbacks
+
+fun attach(callbacks: Callbacks, receiver: (String) -> Unit) {
+    callbacks.listen { response -> receiver(response) }
+    callbacks.listenFlexible { response -> receiver(response) }
+    callbacks.listenGeneric("inferred") { response -> receiver(response) }
+    callbacks.listenGeneric<String>("explicit") { response -> receiver(response) }
+    Callbacks.listenStatic("static inferred") { response -> receiver(response) }
+    Callbacks.listenStatic<String>("static explicit") { response -> receiver(response) }
+}
+"#;
+    let compared = common::compare_with_kotlinc_plugin_jdk_cp(
+        "SamParameterChecks",
+        source,
+        "SamParameterChecksKt",
+        &[library],
+        "1.8",
+        &[],
+    )
+    .expect("both compilers emit the callback fixture");
+    assert!(
+        compared.krusty_bytes == compared.reference_bytes,
+        "callback checks must match kotlinc:\nKrusty:\n{}\nkotlinc:\n{}",
+        compared.krusty,
+        compared.reference,
+    );
+}

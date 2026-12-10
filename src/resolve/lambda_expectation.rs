@@ -435,14 +435,30 @@ pub(super) fn functional_argument_expectation(
                 let TyKind::Fun(shape) = function.kind() else {
                     return None;
                 };
+                let sam_conversion = !param.non_null().is_fun();
                 let (context_types, receiver, value_params) = shape.split();
+                // A Java SAM lambda's body binds the rigid input its target's type arguments
+                // wrote, while the callable type keeps the flexible view applicability used.
+                let (context_types, receiver, value_params) = if sam_conversion {
+                    let sam = crate::symbol_resolver::semantic_sam_signature(sam_source, param)?;
+                    let mut inputs = sam.argument_parameters();
+                    if sam.has_receiver {
+                        let value_params = inputs.split_off(sam.context_count + 1);
+                        let receiver = inputs.pop();
+                        (inputs, receiver, value_params)
+                    } else {
+                        (Vec::new(), None, inputs)
+                    }
+                } else {
+                    (context_types, receiver, value_params)
+                };
                 Some(FunctionalArgumentExpectation {
                     context_types,
                     value_params,
                     receiver,
                     result: Some(shape.ret),
                     callable_type: Some(function),
-                    sam_conversion: !param.non_null().is_fun(),
+                    sam_conversion,
                     inlined,
                     callee_formals,
                 })

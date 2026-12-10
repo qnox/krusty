@@ -3547,6 +3547,7 @@ struct SelectedFormal<'a> {
 struct ParameterTypeExpectation {
     expected: Ty,
     declared: Ty,
+    callback_declaration: Option<Ty>,
 }
 
 /// An extension member named on a receiver.
@@ -5011,11 +5012,7 @@ impl<'a> Checker<'a> {
                     args,
                     arg_tys: &argument_types,
                 },
-                SelectedParameters {
-                    applied: &shape.params,
-                    declared: &shape.params,
-                    call_site: site_params.as_deref(),
-                },
+                SelectedParameters::new(&shape.params, &shape.params, site_params.as_deref()),
                 &shape.call_sig,
                 None,
             ) {
@@ -6204,11 +6201,7 @@ impl<'a> Checker<'a> {
                 args,
                 arg_tys,
             },
-            SelectedParameters {
-                applied: &params,
-                declared: &params,
-                call_site: None,
-            },
+            SelectedParameters::new(&params, &params, None),
             &cs,
             None,
         ) {
@@ -6927,11 +6920,7 @@ impl<'a> Checker<'a> {
                         args,
                         arg_tys: &argument_types,
                     },
-                    SelectedParameters {
-                        applied: &shape.params,
-                        declared: &shape.params,
-                        call_site: site_params.as_deref(),
-                    },
+                    SelectedParameters::new(&shape.params, &shape.params, site_params.as_deref()),
                     &shape.call_sig,
                     None,
                 ) {
@@ -7946,11 +7935,7 @@ impl<'a> Checker<'a> {
                                         args,
                                         arg_tys: &arg_tys,
                                     },
-                                    SelectedParameters {
-                                        applied: &m.params,
-                                        declared: &m.params,
-                                        call_site: None,
-                                    },
+                                    SelectedParameters::new(&m.params, &m.params, None),
                                     &m.call_sig,
                                     None,
                                 ) {
@@ -8026,11 +8011,7 @@ impl<'a> Checker<'a> {
                                     args,
                                     arg_tys: &arg_tys,
                                 },
-                                SelectedParameters {
-                                    applied: &member.params,
-                                    declared: &member.params,
-                                    call_site: None,
-                                },
+                                SelectedParameters::new(&member.params, &member.params, None),
                                 &member.call_sig,
                                 None,
                             ) {
@@ -8225,11 +8206,11 @@ impl<'a> Checker<'a> {
                                 args,
                                 arg_tys: &arg_tys,
                             },
-                            SelectedParameters {
-                                applied: &shape.params,
-                                declared: &shape.params,
-                                call_site: None,
-                            },
+                            SelectedParameters::new(
+                                &shape.params,
+                                &shape.declared_params(&selected.semantic_signature().params),
+                                None,
+                            ),
                             &shape.call_sig,
                             None,
                         ) {
@@ -11514,14 +11495,14 @@ impl<'a> Checker<'a> {
                                 return checked;
                             }
                             if let Some(signature) = self.semantic_sam_signature(sig.params[pi]) {
-                                let params = signature.params.clone();
-                                known_sam_signatures.borrow_mut()[i] = Some(signature);
-                                return self.check_lambda_with_types_labeled(
+                                let checked = self.check_lambda_with_sam_signature_labeled(
                                     scope,
                                     a,
-                                    &params,
+                                    &signature,
                                     call_fn_name.as_deref(),
                                 );
+                                known_sam_signatures.borrow_mut()[i] = Some(signature);
+                                return checked;
                             }
                         }
                         // The spread operand is the vararg's whole array, so a closed vararg
@@ -28189,11 +28170,11 @@ impl<'a> Checker<'a> {
                         args,
                         arg_tys,
                     },
-                    SelectedParameters {
-                        applied: &shape.params,
-                        declared: &declared_params,
-                        call_site: site_params.as_deref(),
-                    },
+                    SelectedParameters::new(
+                        &shape.params,
+                        &declared_params,
+                        site_params.as_deref(),
+                    ),
                     &shape.call_sig,
                     (!expectations.is_empty()).then_some(&expectations),
                 )
@@ -29572,7 +29553,7 @@ impl<'a> Checker<'a> {
                 let actual = self.expr_types[argument.0 as usize];
                 self.expect_call_arg_labeled(
                     scope,
-                    ParameterTypeExpectation { expected, declared },
+                    ParameterTypeExpectation::new(expected, declared),
                     argument,
                     actual,
                     has_receiver,
@@ -29602,7 +29583,7 @@ impl<'a> Checker<'a> {
             }
             self.expect_call_arg_labeled(
                 scope,
-                ParameterTypeExpectation { expected, declared },
+                ParameterTypeExpectation::new(expected, declared),
                 argument,
                 self.expr_types[argument.0 as usize],
                 false,
@@ -34914,9 +34895,11 @@ impl<'a> Checker<'a> {
         ) {
             return None;
         }
-        self.semantic_sam_signature(crate::symbol_resolver::ty_subst_keep_unbound(
-            *generic_sig.params.get(parameter)?,
-            &bindings,
+        let declared = *generic_sig.params.get(parameter)?;
+        let specialized = crate::symbol_resolver::ty_subst_keep_unbound(declared, &bindings);
+        self.semantic_sam_signature(crate::symbol_resolver::callback_parameter_type(
+            declared,
+            specialized,
         ))
     }
 
@@ -35517,10 +35500,7 @@ impl<'a> Checker<'a> {
     ) {
         self.expect_call_arg_labeled(
             scope,
-            ParameterTypeExpectation {
-                expected,
-                declared: expected,
-            },
+            ParameterTypeExpectation::new(expected, expected),
             argument,
             actual,
             false,
@@ -35540,7 +35520,11 @@ impl<'a> Checker<'a> {
         lambda_has_receiver: bool,
         implicit_lambda_label: Option<&str>,
     ) {
-        let ParameterTypeExpectation { expected, declared } = parameter;
+        let ParameterTypeExpectation {
+            expected,
+            declared,
+            callback_declaration,
+        } = parameter;
         let expected = self.written_through_capture(argument, expected);
         self.record_reference_type_variable_inputs(argument, declared);
         // Some selected call paths validate their arguments directly rather than through
@@ -35616,7 +35600,17 @@ impl<'a> Checker<'a> {
             "lambda_apply",
             "selected argument constraint expected={expected:?} actual={actual:?} expression={argument:?}"
         );
-        let sam = self.semantic_sam_signature(expected);
+        let callback_target = if matches!(self.file.expr(argument), Expr::Lambda { .. }) {
+            crate::symbol_resolver::callback_parameter_type(
+                callback_declaration.unwrap_or(declared),
+                expected,
+            )
+        } else {
+            expected
+        };
+        let sam = self
+            .semantic_sam_signature(callback_target)
+            .map(|sam| sam.with_rigid_inputs(callback_declaration.unwrap_or(declared)));
         crate::trace_compiler!(
             "resolve",
             "selected argument expr={argument:?} expected={expected:?} actual={actual:?} sam={:?}",
@@ -35670,28 +35664,21 @@ impl<'a> Checker<'a> {
                 if self.report_written_lambda_parameter_mismatch(argument, sam_function) {
                     return;
                 }
-                // A lambda already checked against THIS SAM shape during candidate-guided argument
-                // typing is accepted as the selection admitted it —
-                // but only when its checked type actually fits the SAM method: a lambda typed
-                // expectation-free (no candidate supplied its shape) must NOT silently bind, or an
-                // inapplicable call would lower to a bootstrap crash instead of a compile error.
-                // An UNCHECKED lambda (the deferred method/constructor shapes) binds the SAM
-                // parameters now.
-                let checked_parameters =
-                    match self.expr_types[argument.0 as usize].non_null().kind() {
-                        TyKind::Fun(signature) => Some(signature.params.as_slice()),
-                        _ => None,
-                    };
-                let accepts_shape = matches!(
-                    Ty::fun_with_shape(sam.params.clone(), sam.ret, sam.context_count, sam.has_receiver, sam.suspend).kind(),
-                    TyKind::Fun(signature)
-                        if self.contextual_lambda_accepts_function_shape(argument, signature)
-                );
-                if checked_parameters != Some(sam.params.as_slice()) && accepts_shape {
-                    self.check_lambda_with_types_labeled(
+                // Recheck the body if it has not been bound to the selected SAM inputs.
+                let parameters = sam_argument_fit::sam_lambda_argument_parameters(&sam);
+                let checked = self.expr_types[argument.0 as usize].non_null();
+                let has_selected_inputs = matches!(checked.kind(), TyKind::Fun(signature)
+                    if signature.params == parameters
+                        && signature.context_count == sam.context_count
+                        && signature.has_receiver == sam.has_receiver
+                        && signature.suspend == sam.suspend);
+                let accepts_shape = matches!(sam_function.kind(), TyKind::Fun(signature)
+                    if self.contextual_lambda_accepts_function_shape(argument, signature));
+                if !has_selected_inputs && accepts_shape {
+                    self.check_lambda_with_sam_signature_labeled(
                         scope,
                         argument,
-                        &sam.params,
+                        &sam,
                         implicit_lambda_label,
                     );
                     if let Some(conversion) =
@@ -36413,10 +36400,7 @@ impl<'a> Checker<'a> {
                 .map_or(*expected, |&(shape, _)| shape);
             self.expect_call_arg_labeled(
                 scope,
-                ParameterTypeExpectation {
-                    expected: substituted,
-                    declared,
-                },
+                ParameterTypeExpectation::new(substituted, declared),
                 argument,
                 actual,
                 has_receiver,
@@ -37025,7 +37009,7 @@ impl<'a> Checker<'a> {
         if matches!(self.file.expr(e), Expr::Lambda { .. }) && !expected.non_null().is_fun() {
             if let Some(sam) = self.semantic_sam_signature(expected) {
                 let function = Ty::fun_with_shape(
-                    sam.params.clone(),
+                    sam_argument_fit::sam_lambda_argument_parameters(&sam),
                     sam.ret,
                     sam.context_count,
                     sam.has_receiver,
@@ -43437,11 +43421,7 @@ impl<'a> Checker<'a> {
                 args,
                 arg_tys,
             },
-            SelectedParameters {
-                applied: &shape.params,
-                declared: &declared_params,
-                call_site: site_params.as_deref(),
-            },
+            SelectedParameters::new(&shape.params, &declared_params, site_params.as_deref()),
             &shape.call_sig,
             None,
         ) {
@@ -44236,11 +44216,15 @@ impl<'a> Checker<'a> {
                 args,
                 arg_tys: &arg_tys,
             },
-            SelectedParameters {
-                applied: &visible_params,
-                declared: &declared_params,
-                call_site: None,
-            },
+            SelectedParameters::new(&visible_params, &declared_params, None)
+                .with_callback_declarations(
+                    selected
+                        .member
+                        .declared_params
+                        .as_deref()
+                        .filter(|params| params.len() == semantic_params.len())
+                        .map(|params| (params, shape.parameter_indices.as_slice())),
+                ),
             &shape.call_sig,
             None,
         );
@@ -45570,11 +45554,11 @@ impl<'a> Checker<'a> {
                 args,
                 arg_tys: &arg_tys,
             },
-            SelectedParameters {
-                applied: &contextual.params,
-                declared: &contextual.declared_params(declared.unwrap_or(&member.params)),
-                call_site: None,
-            },
+            SelectedParameters::new(
+                &contextual.params,
+                &contextual.declared_params(declared.unwrap_or(&member.params)),
+                None,
+            ),
             &contextual.call_sig,
             None,
         )

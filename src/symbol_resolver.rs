@@ -127,9 +127,9 @@ pub(crate) use member_hierarchy::{
     InheritedNestedClassifier, InnerAliasOuterApplication, OverrideInputShape,
 };
 pub(crate) use member_specialization::{
-    apply_property_bindings, compose_position as compose_type_position, instantiate_input_slot,
-    instantiate_signature_parameters, instantiate_signature_result, instantiate_slot,
-    instantiate_vararg_element, specialize_inline_collection_transform,
+    apply_property_bindings, callback_parameter_type, compose_position as compose_type_position,
+    instantiate_input_slot, instantiate_signature_parameters, instantiate_signature_result,
+    instantiate_slot, instantiate_vararg_element, specialize_inline_collection_transform,
     specialize_inline_iteration_traversal, specialize_signature_input_type,
     specialize_signature_output_type, specialize_signature_receiver_type,
     specialized_function_params, specialized_member_params, InputProjection, TypePosition,
