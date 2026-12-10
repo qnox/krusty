@@ -4,7 +4,7 @@ use crate::ast::{File, PropDecl};
 
 use super::{DeclarationFlags, InferredSignatureKind};
 
-pub(super) fn from_property(
+pub(crate) fn from_property(
     file: &File,
     property: &PropDecl,
     inferred_signature: Option<InferredSignatureKind>,

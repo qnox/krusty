@@ -22,7 +22,11 @@ use std::path::{Path, PathBuf};
 use krusty::jvm::compilation_inputs::{
     is_archive_entry, JvmCompilationInputInventory, OUTPUT_ENVIRONMENT,
 };
-use krusty_build::dependency_view::{archive_contents_fingerprint, directory_fingerprint};
+use krusty_build::dependency_view::{
+    archive_entry_count, archive_entry_views, archive_fingerprint_of, archive_slices,
+    directory_fingerprint,
+};
+use krusty_build::parallel;
 use krusty_build::{digest_contents, digest_file, digest_files, Digest, Hasher};
 
 use crate::{cli, kotlinc_arguments};
@@ -31,7 +35,7 @@ use crate::{cli, kotlinc_arguments};
 const FORMAT: &str = "krusty compilation fingerprint 4";
 
 /// [`FORMAT`] for [`classpath_fingerprint`].
-const CLASSPATH_FORMAT: &str = "krusty classpath fingerprint 1";
+const CLASSPATH_FORMAT: &str = "krusty classpath fingerprint 2";
 
 /// The fingerprint of the compilation `argv` describes in this process's environment, or why it
 /// cannot be taken. A command line the compilation itself would reject has no fingerprint.
@@ -125,7 +129,7 @@ fn fingerprint_in(
 /// in place of the classpath files skips a dependent when a dependency's edit is body-only.
 ///
 /// An entry enters by its contents, as in [`fingerprint`], except that a jar enters by its
-/// [`archive_contents_fingerprint`], the view a class directory enters by: a dependency's body-only edit
+/// [`archive_fingerprint_of`], the view a class directory enters by: a dependency's body-only edit
 /// leaves the digest unchanged whether it reaches this compilation as classes or as a jar. An
 /// entry enters by its position, never by its path, so the digest is the same in another checkout.
 /// A friend path enters by the position of the classpath entry it names, since that equality is how
@@ -184,11 +188,25 @@ pub fn classpath_fingerprint(
             }
         }
     }
+    hasher.count("source friend scopes", options.source_friend_paths.len());
+    for (index, source) in options.sources.iter().enumerate() {
+        if let Some(friends) = options.source_friend_paths.get(source) {
+            hasher.count("source index", index);
+            hasher.count("source friends", friends.len());
+            for friend in friends {
+                if let Some(position) = classpath.iter().position(|entry| entry == friend) {
+                    hasher.count("classpath entry", position);
+                } else {
+                    hasher.text("outside the classpath", "");
+                }
+            }
+        }
+    }
     Ok(hasher.finish())
 }
 
 /// How a jar entry is read: as a dependency the compilation resolves against, by its
-/// [`archive_contents_fingerprint`], or by its bytes (the JDK image, or a plugin jar, whose code runs). A
+/// [`archive_fingerprint_of`], or by its bytes (the JDK image, or a plugin jar, whose code runs). A
 /// directory enters by its [`directory_fingerprint`] either way.
 #[derive(Clone, Copy)]
 enum Reading {
@@ -219,56 +237,140 @@ impl ArchiveViews {
         })
     }
 
-    /// How the jar at `path` enters a fingerprint: by its [`archive_contents_fingerprint`], or by
-    /// its bytes when the zip reader rejects it. The jar is read once, and both its cache key and
-    /// its view come from those bytes, so a jar replaced while it is read cannot publish one
-    /// version's view under the other's key. A cache entry is published by renaming a complete
+    /// How each jar of `paths` enters a fingerprint: by its [`archive_fingerprint_of`], or by
+    /// its bytes when the zip reader rejects it, in order. A jar is read once, and both its cache
+    /// key and its view come from those bytes, so a jar replaced while it is read cannot publish
+    /// one version's view under the other's key. A cache entry is published by renaming a complete
     /// file into place, and an unreadable one is read afresh.
-    fn contents(&self, path: &Path) -> std::io::Result<Contents> {
-        let bytes = std::fs::read(path)?;
-        let digest = digest_contents(&bytes);
-        let view = || match archive_contents_fingerprint(&bytes) {
-            Ok(view) => Ok(Some(view)),
-            // An archive the zip reader rejects enters by its bytes, as a class file the class
-            // reader rejects does: the key stays conservative, and the compilation reports it.
-            Err(error) if error.kind() == std::io::ErrorKind::InvalidData => Ok(None),
-            Err(error) => Err(error),
-        };
-        let view = match &self.cache {
-            None => view()?,
-            Some((cache, compiler)) => {
-                let key = Hasher::new()
-                    .text("format", VIEW_CACHE_FORMAT)
-                    .nested("compiler", *compiler)
-                    .nested("archive", digest)
-                    .finish();
-                let entry = cache.join(key.to_string());
-                match std::fs::read_to_string(&entry)
-                    .ok()
-                    .and_then(|text| Digest::parse_hex(text.trim()))
-                {
-                    Some(view) => Some(view),
-                    None => {
-                        let view = view()?;
-                        if let Some(view) = view {
-                            std::fs::create_dir_all(cache)?;
-                            // Each publication owns its staging file: two jars with the same
-                            // bytes miss on the same key at once, from one process or several.
-                            static STAGED: std::sync::atomic::AtomicU64 =
-                                std::sync::atomic::AtomicU64::new(0);
-                            let staged = STAGED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                            let staging =
-                                cache.join(format!("{key}.{}.{staged}.tmp", std::process::id()));
-                            std::fs::write(&staging, view.to_string())?;
-                            std::fs::rename(&staging, &entry)?;
-                        }
-                        view
-                    }
+    ///
+    /// Every stage is one flat fan-out on `workers` threads: the jars are read, digested and looked
+    /// up; the entries of every jar that missed are then viewed as one queue of slices, so a few
+    /// large jars spread over all workers as readily as many small ones; the views are published.
+    fn contents(&self, paths: &[&Path], workers: usize) -> Vec<Result<Contents, String>> {
+        let located = parallel::map(paths, workers, |path| {
+            self.locate(path)
+                .map_err(|error| format!("cannot read {}: {error}", path.display()))
+        });
+        let slices = located
+            .iter()
+            .enumerate()
+            .filter_map(|(index, located)| match located {
+                Ok(Located::Missed { entries, .. }) => Some((index, archive_slices(*entries))),
+                _ => None,
+            })
+            .flat_map(|(index, slices)| slices.into_iter().map(move |slice| (index, slice)))
+            .collect::<Vec<_>>();
+        let viewed = parallel::map(&slices, workers, |(index, slice)| match &located[*index] {
+            Ok(Located::Missed { bytes, .. }) => archive_entry_views(bytes, slice.clone()),
+            _ => unreachable!("only missed archives have slices"),
+        });
+        let mut viewed = slices.iter().zip(viewed).peekable();
+        let mut slice_views = |index: usize| {
+            let mut views = Vec::new();
+            let mut failure = None;
+            while let Some((_, result)) = viewed.next_if(|((owner, _), _)| *owner == index) {
+                match result {
+                    Ok(entries) => views.extend(entries),
+                    Err(error) => failure = failure.or(Some(error)),
                 }
             }
+            (views, failure)
         };
-        Ok(view.map_or(Contents::File(digest), Contents::Archive))
+        let assembled = located
+            .into_iter()
+            .enumerate()
+            .map(|(index, located)| match located {
+                Err(error) => Err(error),
+                Ok(Located::Hit { digest, view }) => Ok((digest, Some(view), None)),
+                Ok(Located::Rejected { digest }) => Ok((digest, None, None)),
+                Ok(Located::Missed { digest, key, .. }) => {
+                    let (views, failure) = slice_views(index);
+                    match failure {
+                        None => Ok((digest, Some(archive_fingerprint_of(views)), key)),
+                        // An archive the zip reader rejects enters by its bytes, as a class file
+                        // the class reader rejects does: the key stays conservative, and the
+                        // compilation reports it.
+                        Some(error) if error.kind() == std::io::ErrorKind::InvalidData => {
+                            Ok((digest, None, None))
+                        }
+                        Some(error) => Err(format!("cannot read an archive: {error}")),
+                    }
+                }
+            })
+            .collect::<Vec<_>>();
+        let published = parallel::map(&assembled, workers, |assembled| match assembled {
+            Err(error) => Err(error.clone()),
+            Ok((digest, view, key)) => {
+                if let (Some(view), Some(key), Some((cache, _))) = (view, key, &self.cache) {
+                    publish(cache, *key, *view)
+                        .map_err(|error| format!("cannot publish a view: {error}"))?;
+                }
+                Ok(view.map_or(Contents::File(*digest), Contents::Archive))
+            }
+        });
+        published
     }
+
+    /// The bytes of the jar at `path` and what the cache holds for them.
+    fn locate(&self, path: &Path) -> std::io::Result<Located> {
+        let bytes = std::fs::read(path)?;
+        let digest = digest_contents(&bytes);
+        let key = self.cache.as_ref().map(|(_, compiler)| {
+            Hasher::new()
+                .text("format", VIEW_CACHE_FORMAT)
+                .nested("compiler", *compiler)
+                .nested("archive", digest)
+                .finish()
+        });
+        if let (Some((cache, _)), Some(key)) = (&self.cache, key) {
+            if let Some(view) = std::fs::read_to_string(cache.join(key.to_string()))
+                .ok()
+                .and_then(|text| Digest::parse_hex(text.trim()))
+            {
+                return Ok(Located::Hit { digest, view });
+            }
+        }
+        match archive_entry_count(&bytes) {
+            Ok(entries) => Ok(Located::Missed {
+                digest,
+                key,
+                bytes,
+                entries,
+            }),
+            Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
+                Ok(Located::Rejected { digest })
+            }
+            Err(error) => Err(error),
+        }
+    }
+}
+
+/// What reading a jar and consulting the view cache about it found.
+enum Located {
+    /// The cache holds the jar's view.
+    Hit { digest: Digest, view: Digest },
+    /// The zip reader rejects the jar, so it enters by its bytes.
+    Rejected { digest: Digest },
+    /// The jar's view is yet to be computed from its `entries` entries, and published under `key`
+    /// when there is a cache.
+    Missed {
+        digest: Digest,
+        key: Option<Digest>,
+        bytes: Vec<u8>,
+        entries: usize,
+    },
+}
+
+/// Publishes `view` as the cache entry `key` by renaming a complete file into place. Each
+/// publication owns its staging file: two jars with the same bytes miss on the same key at once,
+/// from one process or several.
+fn publish(cache: &Path, key: Digest, view: Digest) -> std::io::Result<()> {
+    static STAGED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    std::fs::create_dir_all(cache)?;
+    let staged = STAGED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let staging = cache.join(format!("{key}.{}.{staged}.tmp", std::process::id()));
+    std::fs::write(&staging, view.to_string())?;
+    std::fs::rename(&staging, cache.join(key.to_string()))
 }
 
 /// The digest of each of `files`, which must exist, and the [`Contents`] of each of `entries`, on
@@ -304,7 +406,7 @@ fn read(
             }
         })
         .collect::<Vec<_>>();
-    let workers = std::thread::available_parallelism().map_or(1, usize::from);
+    let workers = parallel::workers();
     let all_files = files
         .iter()
         .copied()
@@ -334,7 +436,7 @@ fn read(
         .map(|((entry, _), _)| *entry)
         .collect::<Vec<_>>();
     let mut archives = match views {
-        Some(views) => archive_contents(views, &archive_paths, workers),
+        Some(views) => views.contents(&archive_paths, workers),
         None => Vec::new(),
     }
     .into_iter();
@@ -355,36 +457,6 @@ fn read(
     Ok((file_digests, contents))
 }
 
-/// The [`ArchiveViews::contents`] of each of `paths`, in order, on `workers` threads.
-fn archive_contents(
-    views: &ArchiveViews,
-    paths: &[&Path],
-    workers: usize,
-) -> Vec<Result<Contents, String>> {
-    let chunk = paths.len().div_ceil(workers.max(1)).max(1);
-    std::thread::scope(|scope| {
-        let handles = paths
-            .chunks(chunk)
-            .map(|chunk| {
-                scope.spawn(move || {
-                    chunk
-                        .iter()
-                        .map(|path| {
-                            views
-                                .contents(path)
-                                .map_err(|error| format!("cannot read {}: {error}", path.display()))
-                        })
-                        .collect::<Vec<_>>()
-                })
-            })
-            .collect::<Vec<_>>();
-        handles
-            .into_iter()
-            .flat_map(|handle| handle.join().expect("an archive view worker panicked"))
-            .collect()
-    })
-}
-
 /// `argv` after `@argfile` expansion and the options it parses to, or every reason the compilation
 /// would reject it.
 fn parsed(argv: Vec<String>) -> Result<(Vec<String>, cli::Options), String> {
@@ -396,6 +468,7 @@ fn parsed(argv: Vec<String>) -> Result<(Vec<String>, cli::Options), String> {
         .chain(&options.argument_errors)
         .chain(&options.errors)
         .chain(&options.configuration_errors)
+        .chain(&options.retired_version_error)
         .chain(&options.plugins.errors)
         .cloned()
         .collect::<Vec<_>>();
@@ -406,7 +479,7 @@ fn parsed(argv: Vec<String>) -> Result<(Vec<String>, cli::Options), String> {
 }
 
 /// How an entry enters a fingerprint: a directory by its [`directory_fingerprint`], an archive by
-/// its [`archive_contents_fingerprint`], any other file by its bytes, a missing entry as missing.
+/// its [`archive_fingerprint_of`], any other file by its bytes, a missing entry as missing.
 enum Contents {
     Directory(Digest),
     Archive(Digest),
@@ -696,7 +769,11 @@ mod tests {
         let view = |bytes: &[u8]| {
             krusty_build::dependency_view::archive_contents_fingerprint(bytes).expect("a view")
         };
-        let read = |views: &super::ArchiveViews| match views.contents(&jar).expect("read the jar") {
+        let read = |views: &super::ArchiveViews| match views
+            .contents(&[jar.as_path()], 1)
+            .remove(0)
+            .expect("read the jar")
+        {
             super::Contents::Archive(view) => view,
             _ => panic!("the jar enters by its view"),
         };
@@ -745,7 +822,7 @@ mod tests {
                     let (views, start) = (&views, &start);
                     scope.spawn(move || {
                         start.wait();
-                        views.contents(jar)
+                        views.contents(&[jar.as_path()], 1).remove(0)
                     })
                 })
                 .collect::<Vec<_>>();

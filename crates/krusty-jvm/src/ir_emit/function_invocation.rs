@@ -43,15 +43,24 @@ impl Emitter<'_> {
                 return;
             }
         }
+        // `invoke`'s erased `Object` slot reads a smart-cast primitive as the box it already is.
+        let args = &args
+            .iter()
+            .map(|&arg| self.smart_cast_box(arg).unwrap_or(arg))
+            .collect::<Vec<_>>();
         let n = args.len();
         let high_arity = is_high_arity_function(n as u8);
         let argument_array_type = Ty::array(Ty::nullable(Ty::obj("kotlin/Any")));
         if args.iter().any(|&a| self.spills_operand_prefix(a)) {
             // An argument that cannot carry the operand stack can't run with the function value
             // on it. Evaluate the function + args into temps first (in order), then load and box.
-            let mut all = vec![func];
-            all.extend(args.iter().copied());
-            let temps = self.spill_to_temps(&all, code);
+            self.emit_value(func, code);
+            let receiver_type = self.value_ty(func);
+            let mut temps = vec![self.spill_operand(func, receiver_type, code)];
+            for &arg in args {
+                let ty = self.emit_function_argument(arg, code);
+                temps.push(self.spill_operand(arg, ty, code));
+            }
             load(temps[0].1, temps[0].0, code);
             self.cast_receiver_to_invocation_interface(func, n as u8, code);
             let argument_array = if high_arity {
@@ -111,8 +120,7 @@ impl Emitter<'_> {
                     load(argument_array_type, array, code);
                     code.push_int(i as i32, self.cw);
                 }
-                self.emit_value(arg, code);
-                let at = self.value_ty(arg);
+                let at = self.emit_function_argument(arg, code);
                 let semantic = params.get(i).copied().unwrap_or(at);
                 // `FunctionN` parameters are erased `Object`, but wrapper selection is a
                 // semantic operation. Retaining `params` on the IR node prevents an unsigned
@@ -136,6 +144,18 @@ impl Emitter<'_> {
         // A transformed suspension also takes the markers a direct suspend call takes.
         self.mark_call_start(e, code);
         code.invokeinterface(m, if high_arity { 1 } else { n as i32 }, 1);
+    }
+
+    /// A nested invocation can forward its erased reference result straight to an Object slot.
+    /// Scalar results still go through their semantic boxing adapter.
+    fn emit_function_argument(&mut self, argument: u32, code: &mut CodeBuilder) -> Ty {
+        if matches!(self.ir.expr(argument), IrExpr::InvokeFunction { .. })
+            && self.value_ty(argument).is_reference()
+        {
+            return self.emit_consumed_operand(argument, code);
+        }
+        self.emit_value(argument, code);
+        self.value_ty(argument)
     }
 
     /// `invokeinterface` dispatches on the selected `FunctionN`. A receiver already realized as

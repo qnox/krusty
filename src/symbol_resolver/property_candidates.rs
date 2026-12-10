@@ -191,6 +191,7 @@ fn generic_property_more_specific(
 /// private); applying a second, file-blind filter here would incorrectly reject the former.
 pub(super) fn source_property_visible(
     platform: &dyn SemanticPlatform,
+    access_file: Option<u32>,
     property: &PropertyInfo,
 ) -> bool {
     property.visibility == Visibility::Public
@@ -198,7 +199,11 @@ pub(super) fn source_property_visible(
         || (property.visibility == Visibility::Internal
             && platform
                 .dependency_access_policy()
-                .internal_callable_accessible(property.getter.external_identity, property.owner))
+                .internal_callable_accessible_in(
+                    access_file,
+                    property.getter.external_identity,
+                    property.owner,
+                ))
 }
 
 impl SymbolResolver<'_> {
@@ -250,7 +255,7 @@ impl SymbolResolver<'_> {
         let levels = self.symbol_levels_in_scope(name);
         for symbols in &levels {
             let visible = level_properties(symbols)
-                .filter(|property| source_property_visible(self.lib, property));
+                .filter(|property| source_property_visible(self.lib, self.access_file, property));
             if let Some(property) = self
                 .select_extension_property_from_callables(receiver, name, access, equal, visible)?
             {
@@ -264,6 +269,53 @@ impl SymbolResolver<'_> {
         // has a visible extension property, the invisible ones of every level compete together.
         let all = levels.iter().flat_map(|symbols| level_properties(symbols));
         self.select_extension_property_from_callables(receiver, name, access, equal, all)
+    }
+
+    /// Extensions in the nearest written scope whose receiver contract rejects this value.
+    pub(crate) fn receiver_mismatched_extension_properties(
+        &self,
+        receiver: Ty,
+        name: &str,
+    ) -> Vec<PropertyInfo> {
+        let Some(scope) = self.fn_scope else {
+            return Vec::new();
+        };
+        let mro = self.receiver_mro(receiver);
+        tagged_symbol_levels_in_function_scope(&self.src, name, scope)
+            .iter()
+            .filter(|level| level.is_written_scope())
+            .map(|level| {
+                level_properties(&level.symbols)
+                    .filter(|property| {
+                        property.kind == PropKind::Extension
+                            && property.readable()
+                            && self.property_visible(property)
+                            && self
+                                .extension_property_receiver_rank(property, receiver, &mro)
+                                .is_none()
+                    })
+                    .cloned()
+                    .collect::<Vec<_>>()
+            })
+            .find(|properties| !properties.is_empty())
+            .unwrap_or_default()
+    }
+
+    fn extension_property_receiver_rank(
+        &self,
+        property: &PropertyInfo,
+        receiver: Ty,
+        mro: &ReceiverMro,
+    ) -> Option<u32> {
+        let rank = mro.rank(&self.src, property.receiver?)?;
+        generic_bounds_admit(
+            &self.src,
+            property.getter.generic_sig.as_deref(),
+            receiver,
+            &[],
+            &[],
+        )
+        .then_some(rank)
     }
 
     /// The extension property `name` a family of candidates selects for `receiver`: the nearest
@@ -288,21 +340,12 @@ impl SymbolResolver<'_> {
                 PropertyAccess::Write => property.write_selectable(),
             })
             .filter(|property| self.property_visible(property))
-            .filter(|property| {
-                generic_bounds_admit(
-                    &self.src,
-                    property.getter.generic_sig.as_deref(),
-                    receiver,
-                    &[],
-                    &[],
-                )
-            })
             .filter_map(|property| {
-                let declared = property.receiver?;
-                let rank = receiver_mro.rank(&self.src, declared);
+                let rank = self.extension_property_receiver_rank(property, receiver, &receiver_mro);
                 crate::trace_compiler!(
                     "resolve",
-                    "extension property candidate name={name} receiver={receiver:?} declared={declared:?} setter={} source={:?} rank={rank:?}",
+                    "extension property candidate name={name} receiver={receiver:?} declared={:?} setter={} source={:?} rank={rank:?}",
+                    property.receiver,
                     property.setter.is_some(),
                     property.source_key,
                 );

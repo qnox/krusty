@@ -3,6 +3,20 @@
 use super::*;
 
 impl Checker<'_> {
+    /// Evaluate a const member's checked initializer before finalizing its executable root.
+    pub(super) fn finish_member_property_initializer(
+        &mut self,
+        property: &PropDecl,
+        initializer: ExprId,
+        declared: Option<Ty>,
+        checked: Ty,
+    ) {
+        if property.is_const && !checked.mentions_error() {
+            let _ = self.evaluate_property_constant(initializer, declared.unwrap_or(checked));
+        }
+        self.finish_executable_root(initializer);
+    }
+
     pub(super) fn check_property(&mut self, scope: &CheckerScope<'_>, p: &PropDecl, d: DeclId) {
         let check_ordinary_property_body = self
             .selected_body_declarations
@@ -403,9 +417,12 @@ impl Checker<'_> {
             .map(|annotation| Span::new(annotation.at, annotation.span.hi));
         if let Some(span) = jvm_field_span.filter(|_| self.ty_is_value_class(resolved_property_ty))
         {
-            self.diags.error(
+            self.diags.report_error(
                 span,
-                "jvmField cannot be applied to a property of a value class type.".to_string(),
+                crate::diagnostic_wording::inapplicable_jvm_field(
+                    self.file.language.reference,
+                    crate::diagnostic_wording::InapplicableJvmField::ValueClassType,
+                ),
             );
         }
         self.this_extension_receiver = prev_extension_receiver;
@@ -413,7 +430,8 @@ impl Checker<'_> {
         // (and its sub-expressions') types are recorded for the lowering of `x$delegate`.
         if let Some(de) = p.delegate.filter(|_| check_ordinary_property_body) {
             let this_ref = recv_ty.unwrap_or(Ty::Null);
-            let mut site = DelegateConventionSite::of(p, None, recv_ty);
+            let mut site =
+                DelegateConventionSite::of(p, None, recv_ty, self.file.language.reference);
             let (dt, _) = self.check_delegate_getvalue(
                 scope,
                 de,
@@ -451,7 +469,11 @@ impl Checker<'_> {
                 }
             });
             let declared_type = p.declared_ty().is_some();
-            self.report_initializer_open_formals(scope, init, declared_type);
+            self.report_initializer_open_formals(
+                scope,
+                init,
+                declared.filter(|_| declared_type).map(|d| (it, d)),
+            );
             if !declared_type {
                 if let Some(declaration) = stable_property {
                     self.record_inferred_property_publication(
@@ -480,11 +502,9 @@ impl Checker<'_> {
             // convention for a builtin operation. The payload is also attached to this root
             // expression so checked FIR emits a literal rather than a runtime `<clinit>` program.
             if p.is_const && !resolved_property_ty.mentions_error() {
-                let context = self.checked_constant_context();
-                let folded = checked_constant_expression(context, init, resolved_property_ty);
-                if let Some(folded) = folded {
+                if let Some(folded) = self.evaluate_property_constant(init, resolved_property_ty) {
                     self.resolved_constants.insert(init, folded);
-                } else if checked_integer_constant(context, init)
+                } else if checked_integer_constant(self.checked_constant_context(), init)
                     == Some(IntegerConstant::DivisionByZero)
                 {
                     // The expression adapts as an `Int` constant, but it has no magnitude to

@@ -9,6 +9,9 @@ use super::ArgumentState;
 pub(super) enum CallValues<'a> {
     /// A function with this many value parameters.
     Parameters(u32),
+    /// A member function whose tracked values are this many: its parameters, then its dispatch
+    /// receiver, which is the first value of its frame.
+    Member(u32),
     /// A lambda's captures, each flagged when it captures a local variable, not a parameter, and
     /// the number of values it is itself called with, which follow them.
     Captures(&'a [CaptureKind], u32),
@@ -28,7 +31,7 @@ pub(super) enum CaptureKind {
 impl CallValues<'_> {
     fn count(self) -> u32 {
         match self {
-            CallValues::Parameters(count) => count,
+            CallValues::Parameters(count) | CallValues::Member(count) => count,
             CallValues::Captures(locals, parameters) => locals.len() as u32 + parameters,
         }
     }
@@ -38,6 +41,10 @@ impl CallValues<'_> {
     fn tracked(self, index: u32) -> Option<u32> {
         match self {
             CallValues::Parameters(count) => (index < count).then_some(index),
+            CallValues::Member(count) => match index {
+                0 => count.checked_sub(1),
+                _ => (index < count).then(|| index - 1),
+            },
             CallValues::Captures(locals, parameters) => {
                 let captures = locals.len() as u32;
                 (captures..captures + parameters)
@@ -131,8 +138,7 @@ pub(super) fn argument_state(
         argument = arg;
     }
     match ir.exprs[argument as usize] {
-        // An object is one value for the whole run, which no recomposition changes.
-        IrExpr::Const(_) | IrExpr::SingletonValue { .. } => Some(ArgumentState::Static),
+        _ if is_static_value(ir, argument) => Some(ArgumentState::Static),
         // A captured value is not a parameter: its callee compares it itself.
         IrExpr::GetValue(index)
             if matches!(values, CallValues::Captures(kinds, _)
@@ -149,14 +155,25 @@ pub(super) fn argument_state(
     }
 }
 
+/// kotlinc's `isStatic` for a value that is not an operation: a constant, or an object, which is
+/// one value for the whole run and which no recomposition changes.
+pub(super) fn is_static_value(ir: &IrFile, expression: ExprId) -> bool {
+    matches!(
+        ir.exprs[expression as usize],
+        IrExpr::Const(_) | IrExpr::SingletonValue { .. }
+    )
+}
+
 /// Whether `expression` is an operation over a value parameter. `isStatic` asks every operand of
 /// a call, an operator or a conversion to be static, and a parameter never is, so such an
 /// expression is never static whatever the operation.
-fn reads_parameter(ir: &IrFile, expression: ExprId, parameters: u32) -> bool {
+pub(super) fn reads_parameter(ir: &IrFile, expression: ExprId, parameters: u32) -> bool {
     match &ir.exprs[expression as usize] {
         IrExpr::GetValue(index) => *index < parameters,
         IrExpr::Call { .. }
         | IrExpr::MethodCall { .. }
+        | IrExpr::PropertyRead { .. }
+        | IrExpr::Checked(..)
         | IrExpr::PrimitiveBinOp { .. }
         | IrExpr::PrimitiveNeg { .. }
         | IrExpr::Equality { .. }

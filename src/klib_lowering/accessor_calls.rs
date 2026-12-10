@@ -156,6 +156,7 @@ fn authenticate_role(
         params: params.to_vec(),
         ret,
         context_count,
+        extension_receiver: extension,
         class_type_parameters,
         callable: None,
         type_parameters,

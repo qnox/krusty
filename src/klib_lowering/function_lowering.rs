@@ -29,7 +29,7 @@ pub(super) use class_initializers::{
     constructor_template_header, initializer_header, local_initializer_header, local_member_header,
 };
 mod declared_type_parameters;
-pub(super) use closure_headers::{closure_header, CaptureParameter};
+pub(super) use closure_headers::{closure_header, local_function_header, CaptureParameter};
 pub(super) use declared_type_parameters::file_private_formals;
 mod reference_headers;
 pub(super) use reference_headers::reference_header;
@@ -55,6 +55,7 @@ pub(super) struct FunctionHeader {
     identities: Vec<IrParameterIdentity>,
     context_count: usize,
     extension_receiver: bool,
+    suspend: bool,
     dispatch_receiver: Option<Ty>,
     /// A member template's dispatch receiver, which the body reads in the value slot ahead of the
     /// parameters, as a same-module member body reads `this`.
@@ -96,6 +97,10 @@ impl FunctionHeader {
                 Some((name, bounds.to_vec()))
             })
             .collect()
+    }
+
+    pub(super) fn suspends(&self) -> bool {
+        self.suspend
     }
 
     pub(super) fn result(&self) -> Ty {
@@ -171,6 +176,11 @@ impl FunctionHeader {
     /// The declared parameter types, context parameters and extension receiver included.
     pub(super) fn params(&self) -> &[Ty] {
         &self.params
+    }
+
+    /// The declared result type.
+    pub(super) fn ret(&self) -> Ty {
+        self.ret
     }
 
     /// The position of the extension receiver among [`Self::params`], when there is one.
@@ -508,6 +518,7 @@ pub(super) fn prepared_inline_header(
             .map(IrParameterIdentity::resolved)
             .collect(),
         context_count: selected.context_count(),
+        suspend: function.base.flags & crate::metadata::function_flags::IS_SUSPEND != 0,
         extension_receiver,
         dispatch_receiver: None,
         receiver_slot,
@@ -642,7 +653,7 @@ pub(super) fn raw_function_header_with_class(
     }
     validate_selected_function_modifiers(selected, function)?;
     let type_parameters =
-        declared_type_parameters::bind(selected, arena, function, class_parameters)?;
+        declared_type_parameters::bind(selected, purpose, arena, function, class_parameters)?;
     header(selected, purpose, type_parameters, arena, function)
 }
 
@@ -978,6 +989,7 @@ fn header(
         ret,
         identities,
         context_count: function.context_parameters.len(),
+        suspend: function.base.flags & crate::metadata::function_flags::IS_SUSPEND != 0,
         extension_receiver: function.extension_receiver.is_some(),
         dispatch_receiver,
         receiver_slot: None,
@@ -1112,6 +1124,17 @@ fn cross_check(
         }
         let chosen = &selected.parameter_identities()[selected_index];
         if let Some(identity) = identity.filter(|identity| identity != chosen) {
+            // The metadata of a setter whose visibility differs from its property's records the
+            // value parameter under a placeholder name, though the producer generated the accessor
+            // and its serialized declaration says the value has none. The declaration is the
+            // authority on a generated accessor, so its unnamed value is the identity.
+            if function.base.origin == DEFAULT_PROPERTY_ACCESSOR
+                && identity == ResolvedParameterIdentity::setter_value(None)
+                && matches!(chosen, ResolvedParameterIdentity::Source(_))
+            {
+                checked.push(identity);
+                continue;
+            }
             return Err(mismatch(format!(
                 "parameter {index} is {identity:?} serialized and {chosen:?} selected"
             )));
@@ -1195,6 +1218,38 @@ pub(super) fn plain_function_type(ty: Ty) -> Ty {
     }
 }
 
+/// Realize a bound declaration identity in a generated continuation's generic frame.
+pub(super) fn continuation_type_parameter(
+    types: &KlibTypeParameters,
+    name: &str,
+    is_interface: impl Fn(TypeName) -> Result<bool, KlibBodyDeclineReason>,
+) -> Result<crate::ir::IrTypeParameter, KlibBodyDeclineReason> {
+    let declared = types
+        .declared_bounds(name)
+        .ok_or_else(|| mismatch("a continuation formal has no declaration".to_owned()))?;
+    let mut bounds = Vec::new();
+    for &bound in declared {
+        if bound == Ty::nullable(Ty::obj_name(crate::types::wk::any())) {
+            continue;
+        }
+        let interface = match bound.non_null().kotlin_class_internal() {
+            Some(classifier) => is_interface(classifier)?,
+            None => false,
+        };
+        bounds.push((bound, interface));
+    }
+    let erased_upper_bound = crate::ir::erased_upper_bound(&bounds);
+    Ok(crate::ir::IrTypeParameter {
+        name: crate::types::type_parameter_source_name(name).to_owned(),
+        semantic_name: name.to_owned(),
+        bounds,
+        variance: types.declared_variance(name),
+        reified: false,
+        captured_from_enclosing: false,
+        erased_upper_bound,
+    })
+}
+
 fn mismatch(detail: String) -> KlibBodyDeclineReason {
     KlibBodyDeclineReason::SignatureMismatch(detail)
 }
@@ -1212,6 +1267,7 @@ pub(super) fn initialization_header(name: &str) -> FunctionHeader {
         identities: Vec::new(),
         context_count: 0,
         extension_receiver: false,
+        suspend: false,
         dispatch_receiver: None,
         receiver_slot: None,
         value_receiver: None,
@@ -1239,9 +1295,14 @@ pub(super) fn declare_function(ir: &mut IrFile, header: &FunctionHeader) -> FunI
             .value_receiver
             .and_then(|receiver| receiver.kotlin_class_internal()),
     });
-    ir.fn_source_names.insert(function, header.name.clone());
-    ir.fn_params
-        .insert(function, FnParamInfo::identities(header.identities.clone()));
+    ir.facts_mut(function).source_name = Some(header.name.clone());
+    ir.facts_mut(function).params = Some(FnParamInfo::identities(header.identities.clone()));
+    // A materialized dependency method, including an abstract slot, has the same
+    // continuation-passing signature as a source declaration. Inline templates retain their
+    // membership so the inliner identifies calls to them as suspension points.
+    if header.suspend {
+        ir.suspend_funs.push(function);
+    }
     if header.extension_receiver {
         ir.extension_receiver_fns.insert(function);
     }

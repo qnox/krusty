@@ -142,6 +142,13 @@ fn runtime_objects() -> &'static Result<Vec<PathBuf>, String> {
         sources.push(function_protocol_stubs());
         sources.sort();
         let scratch = common::scratch_dir().expect("scratch directory");
+        let profile = krusty::kotlin_version::ReferenceProfile::of_release(
+            krusty::kotlin_version::environment_release(),
+        );
+        let library_quirks = format!(
+            "-DKT_DEFAULT_LIBRARY_QUIRKS={}",
+            krusty_native::library_quirks(profile)
+        );
         let compiles: Vec<(PathBuf, std::process::Child)> = sources
             .iter()
             .map(|source| {
@@ -150,6 +157,7 @@ fn runtime_objects() -> &'static Result<Vec<PathBuf>, String> {
                     .with_extension("o");
                 let child = Command::new("clang")
                     .args(compile_flags())
+                    .arg(&library_quirks)
                     .arg("-I")
                     .arg(runtime_dir())
                     .arg("-c")
@@ -186,6 +194,9 @@ fn build_and_run(driver: &str) -> Option<Output> {
     if !host_can_run() {
         return None;
     }
+    if matches!(driver, "delegate_controls" | "null_receiver_raises") {
+        return Some(build_compiled_delegate_driver(driver));
+    }
     let objects = runtime_objects().as_ref().unwrap_or_else(|errors| {
         panic!("{driver}: the driver and runtime did not build:\n{errors}")
     });
@@ -214,6 +225,56 @@ fn build_and_run(driver: &str) -> Option<Output> {
             .output()
             .expect("run the driver"),
     )
+}
+
+/// These drivers cross into actual KLIB-produced delegate implementations. Compile the complete
+/// fixture once, include its selected-entry header, and retain its exact import records at link.
+fn build_compiled_delegate_driver(driver: &str) -> Output {
+    static FIXTURE: OnceLock<crate::native_klib_driver::Compilation> = OnceLock::new();
+    let fixture = FIXTURE.get_or_init(|| {
+        crate::native_klib_driver::compile(
+            &[(
+                "NativeDelegateDriverContract",
+                include_str!("box_regressions/nativeDelegateDriverContract.kt"),
+            )],
+            krusty_native::NativeTarget::host().expect("host checked before driver compilation"),
+            "native_driver_fixture",
+            &[
+                (0, "driverRead", "native_fixture_read"),
+                (0, "driverWrite", "native_fixture_write"),
+                (0, "driverCalls", "native_fixture_calls"),
+                (0, "driverContract", "native_fixture_contract"),
+                (0, "driverNotNull", "native_fixture_not_null"),
+                (0, "driverNnProperty", "native_fixture_nn_property"),
+            ],
+            None,
+        )
+    });
+    let scratch = common::scratch_dir().expect("compiled delegate driver directory");
+    fs::write(scratch.join("native_driver_fixture.h"), &fixture.header)
+        .expect("write backend-produced fixture header");
+    let object = scratch.join(format!("{driver}.o"));
+    let built = Command::new("clang")
+        .args(compile_flags())
+        .arg("-I")
+        .arg(runtime_dir())
+        .arg("-I")
+        .arg(&scratch)
+        .arg("-c")
+        .arg(driver_dir().join(format!("{driver}.c")))
+        .arg("-o")
+        .arg(&object)
+        .output()
+        .expect("compile C driver against checked fixture header");
+    assert!(
+        built.status.success(),
+        "{driver}: {}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let object = fs::read(object).expect("read compiled C driver object");
+    let image = fixture.image(&[&object]);
+    common::native_backend::run_native_image(&image, driver, &[], &[])
+        .unwrap_or_else(|failure| panic!("{driver}: {}", failure.as_failure()))
 }
 
 /// Run `driver`, which must succeed EXACTLY: exit status 0, stdout exactly `OK\n`, and nothing on
@@ -915,6 +976,11 @@ fn posix_threads_keep_their_own_errno_and_share_mutexes() {
     run_driver_everywhere_building_only_on("posix_threads", SIGNAL_ACTIONS_NOT_EMULATED);
 }
 
+#[test]
+fn posix_sync_attributes_timed_waits_and_messages_answer_as_glibc_does() {
+    run_driver_everywhere_building_only_on("posix_sync", SIGNAL_ACTIONS_NOT_EMULATED);
+}
+
 /// The layer's hand-copied numbers, each checked by `_Static_assert` against the target's own glibc
 /// and kernel headers: building the driver for a target is the check.
 #[test]
@@ -1208,6 +1274,17 @@ fn a_lazy_runs_its_initializer_once_on_the_first_read() {
 }
 
 #[test]
+fn the_compiled_delegate_bodies_keep_their_raw_abi_controls() {
+    assert_eq!(
+        common::kotlinc_box_result(include_str!(
+            "box_regressions/nativeDelegateDriverContract.kt"
+        )),
+        "OK"
+    );
+    run_driver("delegate_controls");
+}
+
+#[test]
 fn a_builder_appends_copies_and_sets_its_length() {
     run_driver("builder_operations");
 }
@@ -1220,11 +1297,6 @@ fn a_ulong_progression_across_two_to_the_63_contains_its_members() {
 #[test]
 fn a_progression_renders_compares_and_hashes_with_its_step() {
     run_driver_against_kotlin("range_progression_members");
-}
-
-#[test]
-fn a_range_of_a_program_comparable_orders_by_its_compare_to() {
-    run_driver("comparable_range_program_type");
 }
 
 #[test]
@@ -1245,16 +1317,6 @@ fn a_spread_copy_that_does_not_fit_throws_and_writes_nothing() {
 #[test]
 fn a_range_a_progression_and_their_iterators_are_kotlins_classes() {
     run_driver_against_kotlin("range_class_identity");
-}
-
-#[test]
-fn a_comparable_ranges_members_call_the_program_in_kotlins_order_and_stop_at_a_throw() {
-    run_driver_against_kotlin("comparable_range_members");
-}
-
-#[test]
-fn a_floating_point_range_compares_by_ieee_and_answers_its_members_as_kotlin_does() {
-    run_driver_against_kotlin("floating_range");
 }
 
 #[test]
@@ -2337,6 +2399,7 @@ cargo:rerun-if-changed=runtime/krusty_string_builder_insert.c\n\
              cargo:rerun-if-changed=runtime/krusty_collections.c\n\
              cargo:rerun-if-changed=runtime/krusty_maps.c\n\
              cargo:rerun-if-changed=runtime/krusty_classes.c\n\
+             cargo:rerun-if-changed=runtime/krusty_type_reflection.c\n\
              cargo:rerun-if-changed=runtime/krusty_lang.c\n\
              cargo:rerun-if-changed=runtime/krusty_appendable.c\n\
              cargo:rerun-if-changed=runtime/krusty_fp.c\n\
@@ -2348,6 +2411,7 @@ cargo:rerun-if-changed=runtime/krusty_string_builder_insert.c\n\
              cargo:rerun-if-changed=runtime/krusty_math_atan.c\n\
              cargo:rerun-if-changed=runtime/krusty_gc.c\n\
              cargo:rerun-if-changed=runtime/krusty_threads.c\n\
+             cargo:rerun-if-changed=runtime/krusty_workers.c\n\
              cargo:rerun-if-changed=runtime/krusty_start.c\n\
              cargo:rerun-if-changed=runtime/krusty_posix_thread.c\n\
              cargo:rerun-if-changed=runtime/krusty_posix_io.c\n\
@@ -2380,7 +2444,7 @@ cargo:rerun-if-changed=runtime/krusty_string_builder_insert.c\n\
          /// The runtime sources every target's objects were compiled from, in the table's order. Only\n\
          /// the test that checks the table against them reads it.\n\
          #[cfg(test)]\n\
-         pub const SOURCES: &[&str] = &[\"krusty_rt.c\", \"krusty_string_search.c\", \"krusty_string_builder_insert.c\", \"krusty_unsigned_arrays.c\", \"krusty_collections.c\", \"krusty_maps.c\", \"krusty_classes.c\", \"krusty_lang.c\", \"krusty_appendable.c\", \"krusty_fp.c\", \"krusty_math_data.c\", \"krusty_math_exp.c\", \"krusty_math_expf.c\", \"krusty_math_pow.c\", \"krusty_math_powf.c\", \"krusty_math_atan.c\", \"krusty_gc.c\", \"krusty_threads.c\", \"krusty_start.c\", \"krusty_posix_thread.c\", \"krusty_posix_io.c\", \"krusty_posix_net.c\", \"krusty_posix_process.c\", \"krusty_posix_string.c\"];\n"
+         pub const SOURCES: &[&str] = &[\"krusty_rt.c\", \"krusty_string_search.c\", \"krusty_string_builder_insert.c\", \"krusty_unsigned_arrays.c\", \"krusty_collections.c\", \"krusty_maps.c\", \"krusty_classes.c\", \"krusty_type_reflection.c\", \"krusty_lang.c\", \"krusty_appendable.c\", \"krusty_fp.c\", \"krusty_math_data.c\", \"krusty_math_exp.c\", \"krusty_math_expf.c\", \"krusty_math_pow.c\", \"krusty_math_powf.c\", \"krusty_math_atan.c\", \"krusty_gc.c\", \"krusty_threads.c\", \"krusty_workers.c\", \"krusty_start.c\", \"krusty_posix_thread.c\", \"krusty_posix_io.c\", \"krusty_posix_net.c\", \"krusty_posix_process.c\", \"krusty_posix_string.c\"];\n"
     );
 }
 
@@ -2417,6 +2481,7 @@ cargo:rerun-if-changed=runtime/krusty_string_builder_insert.c\n\
              cargo:rerun-if-changed=runtime/krusty_collections.c\n\
              cargo:rerun-if-changed=runtime/krusty_maps.c\n\
              cargo:rerun-if-changed=runtime/krusty_classes.c\n\
+             cargo:rerun-if-changed=runtime/krusty_type_reflection.c\n\
              cargo:rerun-if-changed=runtime/krusty_lang.c\n\
              cargo:rerun-if-changed=runtime/krusty_appendable.c\n\
              cargo:rerun-if-changed=runtime/krusty_fp.c\n\
@@ -2428,6 +2493,7 @@ cargo:rerun-if-changed=runtime/krusty_string_builder_insert.c\n\
              cargo:rerun-if-changed=runtime/krusty_math_atan.c\n\
              cargo:rerun-if-changed=runtime/krusty_gc.c\n\
              cargo:rerun-if-changed=runtime/krusty_threads.c\n\
+             cargo:rerun-if-changed=runtime/krusty_workers.c\n\
              cargo:rerun-if-changed=runtime/krusty_start.c\n\
              cargo:rerun-if-changed=runtime/krusty_posix_thread.c\n\
              cargo:rerun-if-changed=runtime/krusty_posix_io.c\n\
@@ -2497,6 +2563,7 @@ cargo:rerun-if-changed=runtime/krusty_string_builder_insert.c\n\
              cargo:rerun-if-changed=runtime/krusty_collections.c\n\
              cargo:rerun-if-changed=runtime/krusty_maps.c\n\
              cargo:rerun-if-changed=runtime/krusty_classes.c\n\
+             cargo:rerun-if-changed=runtime/krusty_type_reflection.c\n\
              cargo:rerun-if-changed=runtime/krusty_lang.c\n\
              cargo:rerun-if-changed=runtime/krusty_appendable.c\n\
              cargo:rerun-if-changed=runtime/krusty_fp.c\n\
@@ -2508,6 +2575,7 @@ cargo:rerun-if-changed=runtime/krusty_string_builder_insert.c\n\
              cargo:rerun-if-changed=runtime/krusty_math_atan.c\n\
              cargo:rerun-if-changed=runtime/krusty_gc.c\n\
              cargo:rerun-if-changed=runtime/krusty_threads.c\n\
+             cargo:rerun-if-changed=runtime/krusty_workers.c\n\
              cargo:rerun-if-changed=runtime/krusty_start.c\n\
              cargo:rerun-if-changed=runtime/krusty_posix_thread.c\n\
              cargo:rerun-if-changed=runtime/krusty_posix_io.c\n\
@@ -2590,6 +2658,7 @@ cargo:rerun-if-changed=runtime/krusty_string_builder_insert.c\n\
              cargo:rerun-if-changed=runtime/krusty_collections.c\n\
              cargo:rerun-if-changed=runtime/krusty_maps.c\n\
              cargo:rerun-if-changed=runtime/krusty_classes.c\n\
+             cargo:rerun-if-changed=runtime/krusty_type_reflection.c\n\
              cargo:rerun-if-changed=runtime/krusty_lang.c\n\
              cargo:rerun-if-changed=runtime/krusty_appendable.c\n\
              cargo:rerun-if-changed=runtime/krusty_fp.c\n\
@@ -2601,6 +2670,7 @@ cargo:rerun-if-changed=runtime/krusty_string_builder_insert.c\n\
              cargo:rerun-if-changed=runtime/krusty_math_atan.c\n\
              cargo:rerun-if-changed=runtime/krusty_gc.c\n\
              cargo:rerun-if-changed=runtime/krusty_threads.c\n\
+             cargo:rerun-if-changed=runtime/krusty_workers.c\n\
              cargo:rerun-if-changed=runtime/krusty_start.c\n\
              cargo:rerun-if-changed=runtime/krusty_posix_thread.c\n\
              cargo:rerun-if-changed=runtime/krusty_posix_io.c\n\

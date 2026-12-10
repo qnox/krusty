@@ -60,6 +60,9 @@ pub struct ResolvedSuperCall {
     pub external_property: Option<crate::fir::ExternalPropertyId>,
     /// The selected declaration is a `suspend` function, so the call is a suspension point.
     pub suspend: bool,
+    /// Exact identities of the declarations the selected declaration overrides, as the member
+    /// hierarchy proved them.
+    pub overridden_declarations: Box<[crate::types::OverriddenDeclaration]>,
 }
 
 impl ResolvedSuperCall {
@@ -75,6 +78,7 @@ impl ResolvedSuperCall {
         let source_member = member.source_member;
         let external_property = member.external_property_identity;
         let suspend = member.suspend();
+        let overridden_declarations = member.overridden_declarations.clone();
         let vararg_index = member.call_sig.vararg_index;
         let physical_owner = member.owner?;
         let (owner, interface) = match realization {
@@ -93,8 +97,11 @@ impl ResolvedSuperCall {
             // only inherits.
             crate::libraries::MemberRealization::Dispatch => (physical_owner, false),
             crate::libraries::MemberRealization::Direct { .. } => (physical_owner, interface),
-            crate::libraries::MemberRealization::Intrinsic(_)
-            | crate::libraries::MemberRealization::RangeConstruction { .. } => return None,
+            // The selected declaration is the platform's own: a nonvirtual call of it names the
+            // declaration, and the target that realizes it applies its operation to the current
+            // instance. A target that cannot realize it declines the call.
+            crate::libraries::MemberRealization::Intrinsic(_) => (physical_owner, interface),
+            crate::libraries::MemberRealization::RangeConstruction { .. } => return None,
         };
         Some(Self {
             receiver,
@@ -117,6 +124,7 @@ impl ResolvedSuperCall {
             source_member,
             external_property,
             suspend,
+            overridden_declarations,
         })
     }
 
@@ -163,6 +171,7 @@ impl ResolvedSuperCall {
             source_member: selected.source_member,
             external_property: callable.external_property_identity,
             suspend: false,
+            overridden_declarations: callable.overridden_declarations,
         })
     }
 }

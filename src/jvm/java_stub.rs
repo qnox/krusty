@@ -982,6 +982,7 @@ impl Resolver<'_> {
                     None
                 };
                 w.add_field_sig(ACC_PRIVATE | ACC_FINAL, name, &desc, fsig.as_deref());
+                w.add_record_component(name, &desc, fsig.as_deref(), Vec::new(), Vec::new());
             }
         }
 
@@ -993,7 +994,7 @@ impl Resolver<'_> {
             ret: None,
             throws: Vec::new(),
             access: ACC_PUBLIC,
-            has_annotation_default: false,
+            annotation_default: None,
         };
         let enum_default_ctor = Member {
             name: "<init>".into(),
@@ -1003,7 +1004,7 @@ impl Resolver<'_> {
             ret: None,
             throws: Vec::new(),
             access: ACC_PRIVATE,
-            has_annotation_default: false,
+            annotation_default: None,
         };
         let record_canonical_ctor = Member {
             name: "<init>".into(),
@@ -1018,7 +1019,7 @@ impl Resolver<'_> {
                 } else {
                     0
                 },
-            has_annotation_default: false,
+            annotation_default: None,
         };
         let ctors: Vec<&Member> = if is_record {
             let canonical_descriptor = self.erased_parameters(&record_canonical_ctor.params, tp)?;
@@ -1059,7 +1060,7 @@ impl Resolver<'_> {
                         ret: Some(ty.clone()),
                         throws: Vec::new(),
                         access: ACC_PUBLIC,
-                        has_annotation_default: false,
+                        annotation_default: None,
                     });
                 }
             }
@@ -1162,8 +1163,31 @@ impl Resolver<'_> {
                 &synthetic.chain(declared).collect::<Vec<_>>(),
             );
         }
-        if m.has_annotation_default {
-            w.mark_unevaluated_annotation_default(&m.name, &desc);
+        if let Some(default) = &m.annotation_default {
+            let recorded = match default {
+                crate::java_source::JavaAnnotationDefault::Literal(literal) => {
+                    let value = desc
+                        .strip_prefix("()")
+                        .and_then(|ty| literal.field_constant(ty));
+                    if let Some(value) = value {
+                        w.set_last_method_annotation_default(&crate::ir::AnnoValue::Const(value));
+                        true
+                    } else {
+                        false
+                    }
+                }
+                crate::java_source::JavaAnnotationDefault::ClassLiteral(ty) => {
+                    let descriptor = self.desc(ty, &scope);
+                    if let Some(descriptor) = &descriptor {
+                        w.set_last_method_annotation_class_default(descriptor);
+                    }
+                    descriptor.is_some()
+                }
+                crate::java_source::JavaAnnotationDefault::Unevaluated => false,
+            };
+            if !recorded {
+                w.mark_unevaluated_annotation_default(&m.name, &desc);
+            }
         }
         let result = m
             .ret
@@ -1302,7 +1326,7 @@ mod tests {
     }
 
     #[test]
-    fn annotation_element_defaults_survive_source_header_stubs() {
+    fn annotation_element_literal_defaults_survive_source_header_stubs() {
         let out = stubs(
             "public @interface State { String name(); boolean reloadable() default true; }",
             &["java/lang/String", "java/lang/Object"],
@@ -1322,12 +1346,13 @@ mod tests {
                 .unwrap()
                 .has_annotation_default
         );
-        // The header does not evaluate `true`: the stub states that a default exists, not a value.
         assert_eq!(
             class.annotation_element_defaults,
             [(
                 Box::from("reloadable"),
-                crate::libraries::AnnotationElementDefault::Unevaluated
+                crate::libraries::AnnotationElementDefault::Evaluated(
+                    crate::types::AnnotationValue::Boolean(true),
+                ),
             )]
         );
     }
@@ -1744,6 +1769,13 @@ mod tests {
         assert!(
             ci.method("y", "()Ljava/lang/String;").is_some(),
             "component accessor y()"
+        );
+        assert_eq!(
+            ci.record_components
+                .as_ref()
+                .map(|names| names.iter().map(Box::as_ref).collect::<Vec<_>>()),
+            Some(vec!["x", "y"]),
+            "the Record attribute names the components"
         );
         let constructor = ci
             .method("<init>", "(ILjava/lang/String;)V")

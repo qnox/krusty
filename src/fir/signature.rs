@@ -1,6 +1,6 @@
 use crate::fx_hash::{HashMap, HashSet};
 
-use crate::fx_hash::HashMap as FxHashMap;
+use super::layered_tables::{LayeredMap, LayeredSet, LayeredVec, Shared, SharedMap};
 use crate::types::{Ty, TypeName, Visibility};
 
 use super::header::{
@@ -11,8 +11,12 @@ use super::header::{
     OriginId, PropertyId, QualifiedCallCoordinateId, SigExprId, SigNameId, SignatureScopeId,
     SourceFileId, SourceMap, StableDeclarationAnchor, TypeParameterId,
 };
-use super::{DefaultArgumentStore, InlineBodyStore, ResolvedCallableHeader};
-use super::{ResolvedInterfaceDelegation, ResolvedParameterIdentity};
+use super::{parameters::CallableEqualityBound, DefaultArgumentStore, InlineBodyStore};
+use super::{
+    LocalClassNameProvenance, ResolvedCallableHeader, ResolvedFunctionOverrideTarget,
+    ResolvedFunctionSlotFamily, ResolvedInterfaceDelegation, ResolvedParameterIdentity,
+    ResolvedValueParameterHeader,
+};
 use demand_resolution::resolve_signature;
 
 mod arena_ranges;
@@ -32,7 +36,7 @@ pub use arena_ranges::{CallArgumentRange, OperandRange, SubstitutionRange};
 pub use call_arguments::*;
 pub use call_result_constraints::SignatureCallResultConstraint;
 pub use classifier_headers::ResolvedClassifierHeader;
-pub(crate) use classifier_headers::{superclass_slot, DeclaredSuperclass};
+pub(crate) use classifier_headers::{written_classifier_parents, DeclaredSuperclass};
 use declaration_type_sites::DeclarationTypeSites;
 pub use declaration_type_sites::{ExplicitClassifierParents, ExplicitSignatureTypes};
 pub use expressions::*;
@@ -63,6 +67,8 @@ pub use serialization_records::{
     ResolvedCustomSerializerConstructorTarget, ResolvedTypeUseSerializerConstruction,
 };
 mod file_annotations;
+mod module_fork;
+mod module_storage;
 mod property_lookup;
 pub(crate) use file_annotations::FileAnnotationFacts;
 mod result_expectation;
@@ -1308,20 +1314,20 @@ impl SignatureSolver {
 
 #[derive(Debug, Default, PartialEq)]
 pub struct ResolvedModuleIndex {
-    declarations: DeclarationIds,
-    source_inventory: HashMap<SourceFileId, Box<[DeclarationId]>>,
+    declarations: Shared<DeclarationIds>,
+    source_inventory: SharedMap<SourceFileId, Box<[DeclarationId]>>,
     /// Package identity for each source unit. This is declaration-header context, not a path or
     /// body coordinate; common lowering copies it only for referenced cross-file declarations.
-    source_packages: HashMap<SourceFileId, TypeName>,
+    source_packages: SharedMap<SourceFileId, TypeName>,
     /// Each source unit's Kotlin `main`, selected once by the frontend (`fir::entry_point`).
-    pub(super) source_entry_points: HashMap<SourceFileId, super::ResolvedEntryPoint>,
+    pub(super) source_entry_points: SharedMap<SourceFileId, super::ResolvedEntryPoint>,
     /// Each source unit's `fun box(): String` test entry, selected with its `main`.
-    pub(super) source_box_entries: HashMap<SourceFileId, CallableId>,
+    pub(super) source_box_entries: SharedMap<SourceFileId, CallableId>,
     /// Every package some source unit publishes, with all of its enclosing packages: the
     /// namespaces the source module contributes. Derived from `source_packages` as each identity
     /// is published, so a package-child probe is one lookup instead of a walk of every source
     /// unit's package chain (which made qualified-name resolution quadratic in the module).
-    source_package_namespaces: crate::fx_hash::HashSet<TypeName>,
+    source_package_namespaces: Shared<crate::fx_hash::HashSet<TypeName>>,
     /// Stable declaration-stream ordinal computed while Pass-1 anchors are live. This is used for
     /// deterministic declaration/metadata ordering and Pass-2 rebinding, never for executable
     /// class initialization (which has its own semantic ordinal in the declaration header).
@@ -1329,156 +1335,155 @@ pub struct ResolvedModuleIndex {
     /// The generated-class position each `suspend` function's continuation holds in its scope's
     /// `$N` sequence, 1-based in declaration order. Computed once, by the pass that numbers the
     /// sequence; every consumer reads it rather than deriving a second answer.
-    continuation_ordinals: HashMap<DeclarationId, u32>,
-    pub(super) local_class_name_provenance: HashMap<DeclarationId, super::LocalClassNameProvenance>,
+    continuation_ordinals: SharedMap<DeclarationId, u32>,
+    pub(super) local_class_name_provenance: SharedMap<DeclarationId, LocalClassNameProvenance>,
     declaration_headers: super::DeclarationTable<ResolvedDeclarationHeader>,
     /// Declarations whose header carries `LOCAL_CLASS`, in declaration-id order. Local-signature
     /// publication selects from these once per checked body group; asking the whole inventory
     /// each time was linear in the module per body, i.e. quadratic.
-    local_class_declarations: Vec<DeclarationId>,
+    local_class_declarations: Shared<Vec<DeclarationId>>,
     /// Stable lexical roots and the later checked-completion state for body-local classifiers.
     /// No parser node or source coordinate crosses into Pass 2.
     body_local_ownership: declaration_metadata::BodyLocalOwnership,
     /// Exact top-level expect declarations removed by source-set actualization. Their anchors stay
     /// in the stable parser inventory, but ordinary Pass 2 must not treat the missing headers as a
     /// recovery failure or infer this lifecycle state from that absence.
-    actualized_away_declarations: crate::fx_hash::HashSet<DeclarationId>,
+    actualized_away_declarations: Shared<crate::fx_hash::HashSet<DeclarationId>>,
     /// Resolved declaration annotation identities retained as stable semantic header metadata.
     /// Source spellings, spans, and target-specific interpretations do not cross this boundary.
-    declaration_annotations: HashMap<DeclarationId, Box<[TypeName]>>,
+    declaration_annotations: SharedMap<DeclarationId, Box<[TypeName]>>,
     /// Fully checked annotation applications by stable declaration or property-accessor site.
-    checked_annotation_applications: declaration_metadata::CheckedAnnotationApplications,
+    checked_annotation_applications: Shared<declaration_metadata::CheckedAnnotationApplications>,
     /// Constant string arguments parallel to selected declaration annotations. This is compact,
     /// resolved header metadata (for example the value of `@JvmName`), not retained annotation
     /// syntax. Keeping it beside the stable declaration lets target realization consume annotation
     /// policy without reopening a parser arena or a coordinate-keyed frontend table.
-    declaration_annotation_string_arguments: HashMap<(DeclarationId, u32), Box<[Box<str>]>>,
+    declaration_annotation_string_arguments: SharedMap<(DeclarationId, u32), Box<[Box<str>]>>,
     /// Resolved CLASS arguments parallel to selected declaration annotations — the identity behind
     /// `@Serializable(with = X::class)`, already resolved to a classifier rather than a written
     /// path. A backend fact for one file of a module is read by the others, which never see this
     /// declaration's syntax, and a class-valued argument is exactly as much a semantic fact as the
     /// string arguments beside it.
-    declaration_annotation_class_arguments: HashMap<(DeclarationId, u32), Box<[TypeName]>>,
+    declaration_annotation_class_arguments: SharedMap<(DeclarationId, u32), Box<[TypeName]>>,
     /// Exact plugin-generated classifier declarations published with their owning source header.
     /// This is the semantic handoff; lowering/backends must not recreate it from annotations or
     /// generated name conventions.
-    generated_classifiers: HashMap<DeclarationId, Box<[crate::types::GeneratedClassifierFact]>>,
+    generated_classifiers: SharedMap<DeclarationId, Box<[crate::types::GeneratedClassifierFact]>>,
     /// Declaration records the serialization frontend plugin publishes for later phases.
-    serialization: serialization_records::SerializationRecords,
+    serialization: Shared<serialization_records::SerializationRecords>,
     /// The superclass constructor each class the no-arg plugin matched delegates to.
-    no_arg_constructors: HashMap<DeclarationId, NoArgSuperConstructor>,
+    no_arg_constructors: SharedMap<DeclarationId, NoArgSuperConstructor>,
     /// The annotation-configured conventions of the compilation's frontend plugins.
-    annotation_conventions: crate::symbol_source::AnnotationConventions,
+    annotation_conventions: Shared<crate::symbol_source::AnnotationConventions>,
     /// Stable declarations whose resolved `@Suppress` policy permits otherwise-invisible source
     /// references while checking their bodies. Annotation occurrences remain Pass-1 syntax; only
     /// this declaration-owned semantic fact crosses into Pass 2.
-    invisible_reference_suppressions: crate::fx_hash::HashSet<DeclarationId>,
-    invisible_member_suppressions: crate::fx_hash::HashSet<DeclarationId>,
-    optional_declaration_usage_suppressions: crate::fx_hash::HashSet<DeclarationId>,
+    invisible_reference_suppressions: Shared<crate::fx_hash::HashSet<DeclarationId>>,
+    invisible_member_suppressions: Shared<crate::fx_hash::HashSet<DeclarationId>>,
+    optional_declaration_usage_suppressions: Shared<crate::fx_hash::HashSet<DeclarationId>>,
     /// What each source's file annotations publish, resolved once in Pass 1 from the checked
     /// applications. Bounded Pass-2 units do not retain the file annotations' syntax.
-    file_annotations: HashMap<SourceFileId, FileAnnotationFacts>,
+    file_annotations: SharedMap<SourceFileId, FileAnnotationFacts>,
     /// The sources compiled as common (`dependsOn`) sources of a multiplatform module.
-    common_sources: std::collections::HashSet<SourceFileId>,
+    common_sources: Shared<std::collections::HashSet<SourceFileId>>,
     /// Each source's refined multiplatform fragment, which bounds the declarations it sees.
-    source_fragments: crate::source::SourceFragments,
+    source_fragments: Shared<crate::source::SourceFragments>,
     /// Resolved source annotation policies keyed by classifier identity. These are declaration
     /// header facts; no annotation syntax or source coordinate survives finalization.
-    annotation_retentions: HashMap<TypeName, crate::types::AnnotationRetention>,
-    annotation_targets: crate::types::DeclaredTargetPolicies,
+    annotation_retentions: SharedMap<TypeName, crate::types::AnnotationRetention>,
+    annotation_targets: Shared<crate::types::DeclaredTargetPolicies>,
     /// Stable resolved identity of every source classifier. Identity belongs to the declaration
     /// inventory and may be known before an ordinary body-local classifier's lexical parent header
     /// is checked in Pass 2.
-    classifier_identities: HashMap<DeclarationId, TypeName>,
-    classifiers: HashMap<DeclarationId, ResolvedClassifierHeader>,
+    classifier_identities: SharedMap<DeclarationId, TypeName>,
+    classifiers: LayeredMap<DeclarationId, ResolvedClassifierHeader>,
     /// Reverse classifier identity index. `None` records a source-level duplicate, which remains a
     /// frontend diagnostic rather than becoming an arbitrary declaration selection or an internal
     /// assertion while the recovering signature pass publishes the rest of the module.
-    classifier_declarations: HashMap<TypeName, Option<DeclarationId>>,
+    classifier_declarations: SharedMap<TypeName, Option<DeclarationId>>,
+    retained_expect_classifiers: SharedMap<TypeName, Vec<DeclarationId>>,
     /// Complete applied semantic hierarchy for each source classifier, including the classifier
     /// itself at depth zero. Pass 1 computes this while providers are live; lowering and backends
     /// must consume this closed fact instead of reopening source/module/classpath lookup.
-    classifier_hierarchies: HashMap<DeclarationId, Box<[ResolvedAppliedClassifier]>>,
+    classifier_hierarchies: SharedMap<DeclarationId, Box<[ResolvedAppliedClassifier]>>,
     /// Exact property override edges selected while module/dependency declarations are live. These
     /// are semantic declaration headers; target erasure and bridge materialization are absent.
     pub(super) override_relations: super::OverrideRelations,
     /// The dispatch shape of the dependency classes the module's classes extend.
-    pub(super) dependency_superclasses: Box<[super::ResolvedDependencySuperclass]>,
-    /// The interface defaults each source classifier inherits without overriding, selected while
-    /// the semantic hierarchy provider is live; target backends realize them without a walk.
-    pub(super) inherited_defaults: HashMap<DeclarationId, Box<[super::ResolvedInheritedDefault]>>,
+    pub(super) dependency_superclasses: Shared<Box<[super::ResolvedDependencySuperclass]>>,
+    /// The interface defaults and dependency superclass members each source classifier inherits
+    /// without overriding, selected while the hierarchy provider is live; backends read them.
+    pub(super) inherited: super::InheritedMembers,
     /// The function names of each source classifier that hold more than one member slot.
-    pub(super) function_slot_families:
-        HashMap<DeclarationId, Box<[super::ResolvedFunctionSlotFamily]>>,
+    pub(super) function_slot_families: SharedMap<DeclarationId, Box<[ResolvedFunctionSlotFamily]>>,
     /// Non-default return-value statuses of module declarations, derived from the frozen edges.
-    pub(super) callable_inherited_statuses: HashMap<CallableId, super::InheritedCallableStatus>,
+    pub(super) callable_inherited_statuses: LayeredMap<CallableId, super::InheritedCallableStatus>,
     pub(super) return_value: super::return_value_facts::ReturnValueFacts,
     /// Callables with a function-typed value parameter or extension receiver (checker-classified).
-    pub(super) function_typed_parameter_callables: crate::fx_hash::HashSet<CallableId>,
-    type_aliases: HashMap<DeclarationId, ResolvedTypeAliasHeader>,
-    signatures: HashMap<DeclarationId, ResolvedSignature>,
+    pub(super) function_typed_parameter_callables: Shared<crate::fx_hash::HashSet<CallableId>>,
+    type_aliases: SharedMap<DeclarationId, ResolvedTypeAliasHeader>,
+    signatures: LayeredMap<DeclarationId, ResolvedSignature>,
     /// Pass-1-resolved contract effects keyed by their stable callable declaration. The wrapper
     /// guarantees that no source `TypeRef`, pending type, or error type crosses into Pass 2.
-    contracts: HashMap<DeclarationId, crate::contracts::ResolvedContract>,
+    contracts: SharedMap<DeclarationId, crate::contracts::ResolvedContract>,
     /// Source type spellings required for declaration metadata, keyed by stable identity. These are
     /// serialization sidecars for already-resolved types; they are never lookup input in Pass 2.
-    declaration_spellings: HashMap<DeclarationId, crate::spelling::DeclaredSpellings>,
+    declaration_spellings: LayeredMap<DeclarationId, crate::spelling::DeclaredSpellings>,
     /// Written type occurrences explicitly left for their first binding on an active Pass-2
     /// lexical rung. This is distinct from absent metadata: membership is published only when a
     /// mandatory body-local Pass-1 semantic header could not project its compact source roles.
     deferred_declaration_spellings:
-        HashMap<DeclarationId, crate::spelling::DeferredDeclaredSpellings>,
+        LayeredMap<DeclarationId, crate::spelling::DeferredDeclaredSpellings>,
     /// Checked compile-time values of source properties. Pass 1 folds the bounded initializer and
     /// publishes only this provider-neutral payload; no initializer syntax or source coordinate is
     /// retained for metadata or backend consumption.
-    compile_time_constants: HashMap<DeclarationId, crate::libraries::LibraryConst>,
-    callables: HashMap<CallableId, ResolvedCallableHeader>,
-    callable_by_declaration: HashMap<DeclarationId, CallableId>,
+    compile_time_constants: LayeredMap<DeclarationId, crate::libraries::LibraryConst>,
+    callables: LayeredMap<CallableId, ResolvedCallableHeader>,
+    callable_by_declaration: LayeredMap<DeclarationId, CallableId>,
     /// Provider identity for defaults inherited through a resolved override edge.
-    pub(super) callable_default_providers:
-        HashMap<CallableId, super::ResolvedFunctionOverrideTarget>,
+    pub(super) callable_default_providers: LayeredMap<CallableId, ResolvedFunctionOverrideTarget>,
     /// Compiler-generated callable stubs that Kotlin suppresses after resolving the enclosing
     /// classifier hierarchy. The motivating case is a data-class `toString`/`hashCode`/`equals`
     /// whose nearest inherited declaration is final: the stable inventory still owns the generated
     /// coordinate, but it is not a semantic declaration and must never enter lookup or lowering.
-    suppressed_generated_callables: crate::fx_hash::HashSet<DeclarationId>,
+    suppressed_generated_callables: Shared<crate::fx_hash::HashSet<DeclarationId>>,
     /// Callable headers retained only while an invalid/locally deferred declaration has no
     /// signature. Pass-2 local publication may replace one with its finalized checked header.
-    diagnostic_callables: crate::fx_hash::HashSet<CallableId>,
-    pub(super) classifier_type_arguments: HashMap<DeclarationId, Box<[TypeParameterId]>>,
-    pub(super) classifier_own_type_parameter_counts: HashMap<DeclarationId, u32>,
-    pub(super) callable_parameters: HashMap<CallableId, Box<[super::ResolvedValueParameterHeader]>>,
+    diagnostic_callables: Shared<crate::fx_hash::HashSet<CallableId>>,
+    pub(super) classifier_type_arguments: SharedMap<DeclarationId, Box<[TypeParameterId]>>,
+    pub(super) classifier_own_type_parameter_counts: SharedMap<DeclarationId, u32>,
+    pub(super) callable_parameters: LayeredMap<CallableId, Box<[ResolvedValueParameterHeader]>>,
     /// File-independent closed defaults for source annotation constructors. Ordinary executable
     /// defaults stay in retained checked bodies; annotation construction needs this declaration
     /// payload in every consuming source file.
     pub(super) annotation_constructor_defaults:
-        HashMap<CallableId, Box<[Option<crate::libraries::DefaultValue>]>>,
-    pub(super) callable_equality_bounds: HashMap<CallableId, ResolvedTy>,
-    pub(super) callable_behaviors: HashMap<CallableId, super::ResolvedCallableBehavior>,
-    pub(super) declaration_names: Vec<Box<str>>,
-    declaration_name_ids: FxHashMap<Box<str>, DeclarationNameId>,
-    declarations_by_name: HashMap<DeclarationNameId, Vec<DeclarationId>>,
+        SharedMap<CallableId, Box<[Option<crate::libraries::DefaultValue>]>>,
+    pub(super) callable_equality_bounds: SharedMap<CallableId, CallableEqualityBound>,
+    pub(super) callable_behaviors: SharedMap<CallableId, super::ResolvedCallableBehavior>,
+    pub(super) declaration_names: LayeredVec<Box<str>>,
+    declaration_name_ids: LayeredMap<Box<str>, DeclarationNameId>,
+    declarations_by_name: SharedMap<DeclarationNameId, Vec<DeclarationId>>,
     /// Ownerless declarations keyed by name. Package lookup must not walk every member that
     /// shares a spelling: `value` or `toString` is declared once per file, and scanning that
     /// list on every top-level probe is quadratic in the module.
-    top_level_declarations_by_name: HashMap<DeclarationNameId, Vec<DeclarationId>>,
-    properties: HashMap<PropertyId, ResolvedPropertyHeader>,
-    property_by_declaration: HashMap<DeclarationId, PropertyId>,
-    companion_block_properties: property_lookup::CompanionBlockProperties,
+    top_level_declarations_by_name: SharedMap<DeclarationNameId, Vec<DeclarationId>>,
+    properties: LayeredMap<PropertyId, ResolvedPropertyHeader>,
+    property_by_declaration: LayeredMap<DeclarationId, PropertyId>,
+    companion_block_properties: Shared<property_lookup::CompanionBlockProperties>,
     /// Source identities and typed roles parallel to a property's resolved context-parameter
     /// prefix. The property owns these facts even when an implicit/bodyless accessor has no
     /// independent stable declaration.
-    property_context_parameters: HashMap<PropertyId, Box<[ResolvedPropertyContextParameter]>>,
-    property_parameter_identities_published: HashSet<PropertyId>,
-    property_setter_parameter_identities: HashMap<PropertyId, ResolvedParameterIdentity>,
-    pub(super) type_parameters: HashMap<(DeclarationId, u32), TypeParameterId>,
+    property_context_parameters: SharedMap<PropertyId, Box<[ResolvedPropertyContextParameter]>>,
+    property_parameter_identities_published: LayeredSet<PropertyId>,
+    property_setter_parameter_identities: LayeredMap<PropertyId, ResolvedParameterIdentity>,
+    pub(super) type_parameters: LayeredMap<(DeclarationId, u32), TypeParameterId>,
     /// Number of source formals declared directly by each compact declaration. This is a
     /// lifecycle fact: a signature/callable pair is not a complete semantic header while its
     /// generic contract is still waiting for active Pass 2 binding.
-    pub(super) declaration_type_parameter_counts: HashMap<DeclarationId, u32>,
-    pub(super) type_parameter_owners: Vec<(DeclarationId, u32)>,
-    pub(super) type_parameter_headers: Vec<super::ResolvedTypeParameterHeader>,
-    pub(super) package_function_origins: super::source_coordinates::PackageFunctionSourceOrigins,
+    pub(super) declaration_type_parameter_counts: SharedMap<DeclarationId, u32>,
+    pub(super) type_parameter_owners: LayeredVec<(DeclarationId, u32)>,
+    pub(super) type_parameter_headers: LayeredVec<super::ResolvedTypeParameterHeader>,
+    pub(super) callable_origins: Shared<super::source_coordinates::CallableSourceOrigins>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1513,16 +1518,15 @@ pub struct ResolvedAppliedClassifier {
     pub depth: u32,
 }
 
-/// One source type-alias declaration after Pass-1 name/type resolution. The alias is declaration
-/// metadata rather than executable syntax: its expansion is pending-free, and its spelling sidecar
-/// exists only so a backend can serialize Kotlin's abbreviated type faithfully.
+/// One source type-alias declaration after Pass-1 resolution. Its expansion is a resolved type or
+/// the error its right-hand side already reported; the spelling sidecar is for metadata only.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ResolvedTypeAliasHeader {
     pub declaration: DeclarationId,
     pub identity: TypeName,
     pub declaration_name: Option<crate::types::ClassifierDeclarationName>,
     pub target: TypeName,
-    pub expansion: ResolvedTy,
+    pub expansion: ResolvedAliasExpansion,
     pub expansion_spelling: crate::spelling::Spelled,
 }
 
@@ -1834,7 +1838,7 @@ impl ResolvedModuleIndex {
     }
 
     pub(crate) fn publish_source_fragments(&mut self, fragments: crate::source::SourceFragments) {
-        self.source_fragments = fragments;
+        *self.source_fragments = fragments;
     }
 
     /// Each source's fragment and the multiplatform actualization facts keyed by source.
@@ -2269,45 +2273,6 @@ impl ResolvedModuleIndex {
         }
     }
 
-    /// Publish only a classifier's stable semantic identity. Ordinary body-local parent types may
-    /// depend on statement-local aliases and are completed by `publish_classifier_header` after the
-    /// authoritative Pass-2 lexical check; no provisional parent edge is stored here.
-    pub(crate) fn publish_classifier_identity(
-        &mut self,
-        declaration: DeclarationId,
-        classifier: TypeName,
-    ) {
-        if let Some(existing) = self.classifier_identities.insert(declaration, classifier) {
-            assert_eq!(
-                existing, classifier,
-                "a stable classifier declaration cannot change semantic identity"
-            );
-        }
-        match self.classifier_declarations.get(&classifier).copied() {
-            None => {
-                self.classifier_declarations
-                    .insert(classifier, Some(declaration));
-            }
-            Some(Some(existing)) if existing == declaration => {}
-            Some(Some(existing)) => {
-                let is_source_classifier = |declaration| {
-                    self.declaration_headers
-                        .get(declaration)
-                        .is_some_and(|header| {
-                            header.kind == DeclarationKind::Classifier
-                                && !header.flags.has(DeclarationFlags::COMPILER_GENERATED)
-                        })
-                };
-                assert!(
-                    is_source_classifier(existing) && is_source_classifier(declaration),
-                    "distinct generated classifiers cannot share one stable semantic identity"
-                );
-                self.classifier_declarations.insert(classifier, None);
-            }
-            Some(None) => {}
-        }
-    }
-
     /// Complete the generated forwarding surface after callable/property identities have been
     /// published. Classifier identity and inheritance are available earlier, but delegation closure
     /// consumes those stable member identities and therefore has this explicit second header step.
@@ -2362,7 +2327,7 @@ impl ResolvedModuleIndex {
         expansion: Ty,
         expansion_spelling: crate::spelling::Spelled,
     ) -> Result<(), UnpublishableType> {
-        let expansion = ResolvedTy::new(expansion)?;
+        let expansion = ResolvedAliasExpansion::from_type(expansion)?;
         assert!(
             self.type_aliases
                 .insert(
@@ -2379,7 +2344,7 @@ impl ResolvedModuleIndex {
                 .is_none(),
             "a stable type alias may publish only one semantic header"
         );
-        Ok(())
+        expansion.publication()
     }
 
     pub(super) fn publish_declarations(&mut self, declarations: DeclarationIds) {
@@ -2387,7 +2352,7 @@ impl ResolvedModuleIndex {
             self.declarations.is_empty(),
             "stable declarations may be published only once"
         );
-        self.declarations = declarations;
+        *self.declarations = declarations;
     }
 
     pub fn signature(&self, declaration: DeclarationId) -> Option<&ResolvedSignature> {
@@ -2846,248 +2811,6 @@ impl ResolvedModuleIndex {
         property: PropertyId,
     ) -> Option<&ResolvedParameterIdentity> {
         self.property_setter_parameter_identities.get(&property)
-    }
-
-    /// Persistent signature payload only. Temporary graph nodes and source bodies cannot contribute
-    /// because neither type is a field of this index.
-    pub fn storage_payload_bytes(&self) -> usize {
-        self.declarations.storage_payload_bytes()
-            + self.source_packages.len()
-                * (std::mem::size_of::<SourceFileId>() + std::mem::size_of::<TypeName>())
-            + self.source_package_namespaces.len() * std::mem::size_of::<TypeName>()
-            + self.source_entry_points.len()
-                * std::mem::size_of::<(SourceFileId, super::ResolvedEntryPoint)>()
-            + self.source_box_entries.len() * std::mem::size_of::<(SourceFileId, CallableId)>()
-            + self.source_inventory.len()
-                * (std::mem::size_of::<SourceFileId>()
-                    + std::mem::size_of::<Box<[DeclarationId]>>())
-            + self
-                .source_inventory
-                .values()
-                .map(|declarations| declarations.len() * std::mem::size_of::<DeclarationId>())
-                .sum::<usize>()
-            + self.source_orders.storage_payload_bytes()
-            + self.package_function_origins.storage_payload_bytes()
-            + self.declaration_headers.storage_payload_bytes()
-            + self.local_class_declarations.len() * std::mem::size_of::<DeclarationId>()
-            + self.body_local_ownership.storage_payload_bytes()
-            + self.actualized_away_declarations.len() * std::mem::size_of::<DeclarationId>()
-            + self.declaration_annotations.len()
-                * (std::mem::size_of::<DeclarationId>() + std::mem::size_of::<Box<[TypeName]>>())
-            + self
-                .declaration_annotations
-                .values()
-                .map(|annotations| annotations.len() * std::mem::size_of::<TypeName>())
-                .sum::<usize>()
-            + self.checked_annotation_applications.storage_payload_bytes()
-            + self.declaration_annotation_string_arguments.len()
-                * (std::mem::size_of::<(DeclarationId, u32)>()
-                    + std::mem::size_of::<Box<[Box<str>]>>())
-            + self.declaration_annotation_class_arguments.len()
-                * (std::mem::size_of::<(DeclarationId, u32)>()
-                    + std::mem::size_of::<Box<[TypeName]>>())
-            + self
-                .declaration_annotation_string_arguments
-                .values()
-                .map(|arguments| {
-                    arguments.len() * std::mem::size_of::<Box<str>>()
-                        + arguments
-                            .iter()
-                            .map(|argument| argument.len())
-                            .sum::<usize>()
-                })
-                .sum::<usize>()
-            + self
-                .declaration_annotation_class_arguments
-                .values()
-                .map(|arguments| arguments.len() * std::mem::size_of::<TypeName>())
-                .sum::<usize>()
-            + self.generated_classifiers.len()
-                * (std::mem::size_of::<DeclarationId>()
-                    + std::mem::size_of::<Box<[crate::types::GeneratedClassifierFact]>>())
-            + self
-                .generated_classifiers
-                .values()
-                .map(|classifiers| {
-                    classifiers.len() * std::mem::size_of::<crate::types::GeneratedClassifierFact>()
-                        + classifiers
-                            .iter()
-                            .map(|classifier| classifier.source_name.len())
-                            .sum::<usize>()
-                })
-                .sum::<usize>()
-            + self.serialization.retained_bytes()
-            + self.no_arg_constructors.len()
-                * std::mem::size_of::<(DeclarationId, NoArgSuperConstructor)>()
-            + std::mem::size_of_val(&*self.annotation_conventions.sam_with_receiver)
-            + std::mem::size_of_val(&*self.annotation_conventions.assignment)
-            + (self.invisible_reference_suppressions.len()
-                + self.invisible_member_suppressions.len()
-                + self.optional_declaration_usage_suppressions.len())
-                * std::mem::size_of::<DeclarationId>()
-            + self
-                .file_annotations
-                .values()
-                .map(FileAnnotationFacts::heap_size)
-                .sum::<usize>()
-            + self.classifiers.len()
-                * (std::mem::size_of::<DeclarationId>()
-                    + std::mem::size_of::<ResolvedClassifierHeader>())
-            + self.classifier_hierarchies.len()
-                * (std::mem::size_of::<DeclarationId>()
-                    + std::mem::size_of::<Box<[ResolvedAppliedClassifier]>>())
-            + self
-                .classifier_hierarchies
-                .values()
-                .map(|hierarchy| hierarchy.len() * std::mem::size_of::<ResolvedAppliedClassifier>())
-                .sum::<usize>()
-            + self.override_relations.storage_bytes()
-            + self.function_slot_families_storage_bytes()
-            + self
-                .inherited_defaults
-                .values()
-                .map(|defaults| {
-                    std::mem::size_of::<DeclarationId>()
-                        + defaults.len() * std::mem::size_of::<super::ResolvedInheritedDefault>()
-                })
-                .sum::<usize>()
-            + self
-                .classifiers
-                .values()
-                .map(|classifier| classifier.interfaces.len() * std::mem::size_of::<ResolvedTy>())
-                .sum::<usize>()
-            + self
-                .classifiers
-                .values()
-                .map(|classifier| {
-                    classifier.interface_delegations.len()
-                        * std::mem::size_of::<ResolvedInterfaceDelegation>()
-                        + classifier
-                            .interface_delegations
-                            .iter()
-                            .map(ResolvedInterfaceDelegation::storage_payload_bytes)
-                            .sum::<usize>()
-                })
-                .sum::<usize>()
-            + self.type_aliases.len()
-                * (std::mem::size_of::<DeclarationId>()
-                    + std::mem::size_of::<ResolvedTypeAliasHeader>())
-            + self
-                .type_aliases
-                .values()
-                .map(|alias| alias.expansion_spelling.storage_payload_bytes())
-                .sum::<usize>()
-            + self.signatures.len()
-                * (std::mem::size_of::<DeclarationId>() + std::mem::size_of::<ResolvedSignature>())
-            + self.contracts.len()
-                * (std::mem::size_of::<DeclarationId>()
-                    + std::mem::size_of::<crate::contracts::ResolvedContract>())
-            + self
-                .contracts
-                .values()
-                .map(crate::contracts::ResolvedContract::storage_payload_bytes)
-                .sum::<usize>()
-            + self.declaration_spellings.len()
-                * (std::mem::size_of::<DeclarationId>()
-                    + std::mem::size_of::<crate::spelling::DeclaredSpellings>())
-            + self
-                .declaration_spellings
-                .values()
-                .map(crate::spelling::DeclaredSpellings::storage_payload_bytes)
-                .sum::<usize>()
-            + self.compile_time_constants.len()
-                * (std::mem::size_of::<DeclarationId>()
-                    + std::mem::size_of::<crate::libraries::LibraryConst>())
-            + self.callables.len()
-                * (std::mem::size_of::<CallableId>()
-                    + std::mem::size_of::<ResolvedCallableHeader>())
-            + self.callable_by_declaration.len()
-                * (std::mem::size_of::<DeclarationId>() + std::mem::size_of::<CallableId>())
-            + self.callable_default_providers.len()
-                * std::mem::size_of::<(CallableId, super::ResolvedFunctionOverrideTarget)>()
-            + self.diagnostic_callables.len() * std::mem::size_of::<CallableId>()
-            + self.classifier_type_arguments.len()
-                * (std::mem::size_of::<DeclarationId>()
-                    + std::mem::size_of::<Box<[TypeParameterId]>>())
-            + self
-                .classifier_type_arguments
-                .values()
-                .map(|parameters| parameters.len() * std::mem::size_of::<TypeParameterId>())
-                .sum::<usize>()
-            + self.classifier_own_type_parameter_counts.len()
-                * (std::mem::size_of::<DeclarationId>() + std::mem::size_of::<u32>())
-            + self.declaration_type_parameter_counts.len()
-                * (std::mem::size_of::<DeclarationId>() + std::mem::size_of::<u32>())
-            + self.callable_parameter_storage_payload_bytes()
-            + self.annotation_constructor_defaults.len()
-                * (std::mem::size_of::<CallableId>()
-                    + std::mem::size_of::<Box<[Option<crate::libraries::DefaultValue>]>>())
-            + self
-                .annotation_constructor_defaults
-                .values()
-                .map(|defaults| {
-                    defaults.len() * std::mem::size_of::<Option<crate::libraries::DefaultValue>>()
-                })
-                .sum::<usize>()
-            + self
-                .declaration_names
-                .iter()
-                .map(|name| name.len())
-                .sum::<usize>()
-            + self.declaration_name_ids.len()
-                * (std::mem::size_of::<Box<str>>() + std::mem::size_of::<DeclarationNameId>())
-            + self.declarations_by_name.len()
-                * (std::mem::size_of::<DeclarationNameId>()
-                    + std::mem::size_of::<Vec<DeclarationId>>())
-            + self
-                .declarations_by_name
-                .values()
-                .map(|declarations| declarations.len() * std::mem::size_of::<DeclarationId>())
-                .sum::<usize>()
-            + self.top_level_declarations_by_name.len()
-                * (std::mem::size_of::<DeclarationNameId>()
-                    + std::mem::size_of::<Vec<DeclarationId>>())
-            + self
-                .top_level_declarations_by_name
-                .values()
-                .map(|declarations| declarations.len() * std::mem::size_of::<DeclarationId>())
-                .sum::<usize>()
-            + self.properties.len()
-                * (std::mem::size_of::<PropertyId>() + std::mem::size_of::<DeclarationId>())
-            + self.property_by_declaration.len()
-                * (std::mem::size_of::<DeclarationId>() + std::mem::size_of::<PropertyId>())
-            + self.property_context_parameters.len()
-                * (std::mem::size_of::<PropertyId>()
-                    + std::mem::size_of::<Box<[ResolvedPropertyContextParameter]>>())
-            + self
-                .property_context_parameters
-                .values()
-                .map(|parameters| {
-                    parameters.len() * std::mem::size_of::<ResolvedPropertyContextParameter>()
-                        + parameters
-                            .iter()
-                            .map(|parameter| parameter.source_name.len())
-                            .sum::<usize>()
-                })
-                .sum::<usize>()
-            + self.property_parameter_identities_published.len() * std::mem::size_of::<PropertyId>()
-            + self.property_setter_parameter_identities.len()
-                * (std::mem::size_of::<PropertyId>()
-                    + std::mem::size_of::<ResolvedParameterIdentity>())
-            + self
-                .property_setter_parameter_identities
-                .values()
-                .map(|identity| match identity {
-                    ResolvedParameterIdentity::Source(name) => name.len(),
-                    _ => 0,
-                })
-                .sum::<usize>()
-            + self.type_parameter_storage_payload_bytes()
-            + self
-                .signatures
-                .values()
-                .map(|signature| signature.parameters.len() * std::mem::size_of::<ResolvedTy>())
-                .sum::<usize>()
     }
 }
 

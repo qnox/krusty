@@ -80,18 +80,8 @@ fn open_var_init_block_writes_through_the_setter() {
     );
 }
 
-/// Box-corpus pins for the open-property rule, run directly so a break is attributable here rather
-/// than only in the full conformance sweep:
-///
-/// * the two cases that used to sit behind `gate:base-reads-override-internally` in
-///   `deep_class_bail_reason_e2e.rs` — a base method reading two overridden `val`s, and an override
-///   that also substitutes a generic supertype's property. Both must now RUN, not merely stop bailing.
-/// * a deferred `open val` initialization (`open val c: B` assigned in `init { }`, legal under
-///   `-ProhibitOpenValDeferredInitialization`). A `val` declares no SETTER, so this write must stay a
-///   `putfield` — routing it through `set<Name>` like an open `var` is a `NoSuchMethodError`. The case
-///   carries the LANGUAGE directive, which is why it is pinned from the corpus and not hand-written:
-///   kotlinc rejects the same source by default ("property must be initialized, be final, or be
-///   abstract").
+/// Box-corpus regressions for a base method reading overridden properties, including an override
+/// that substitutes a generic supertype's property.
 #[test]
 fn open_property_corpus_cases_run() {
     if !common::corpus_ready() {
@@ -100,7 +90,6 @@ fn open_property_corpus_cases_run() {
     for case in [
         "properties/kt1168.kt",
         "bridges/substitutionInSuperClass/property.kt",
-        "operatorConventions/augmentedAssignmentInInitializer.kt",
     ] {
         assert_eq!(
             common::run_box_corpus_case(case).as_deref(),
@@ -108,4 +97,44 @@ fn open_property_corpus_cases_run() {
             "{case} must box()=OK"
         );
     }
+}
+
+/// Deferred initialization of an open val in the older corpus must write its field. Kotlin 2.5
+/// retires the switch that allowed the program and rejects it before checking any declaration.
+#[test]
+fn deferred_open_val_initialization_follows_the_selected_release() {
+    use krusty::kotlin_version::{environment_release, KotlinVersion};
+
+    if environment_release() < KotlinVersion::V2_5_0 {
+        if !common::corpus_ready() {
+            return;
+        }
+        assert_eq!(
+            common::run_box_corpus_case("operatorConventions/augmentedAssignmentInInitializer.kt")
+                .as_deref(),
+            Some("OK"),
+        );
+        return;
+    }
+    let source = r#"
+open class Counter {
+    open val calls: MutableList<String>
+    init {
+        calls = mutableListOf("first")
+        calls += "second"
+    }
+}
+"#;
+    let args = ["-XXLanguage:-ProhibitOpenValDeferredInitialization".to_string()];
+    let result = common::compiler_diagnostics_with_shared_args(
+        &[("DeferredOpenVal.kt", source)],
+        &[common::stdlib_jar()],
+        &args,
+    );
+    assert_eq!((result.krusty_code, result.reference_code), (1, 1));
+    assert!(result.reference_stderr.ends_with(
+        "error: the following features cannot be disabled manually, because the version they first appeared in is no longer supported:\nProhibitOpenValDeferredInitialization\n"
+    ));
+    assert_eq!(result.krusty_stderr, result.reference_stderr);
+    assert_eq!(result.krusty_stdout, "");
 }

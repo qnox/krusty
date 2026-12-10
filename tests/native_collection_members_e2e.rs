@@ -137,31 +137,19 @@ fn add_all_answers_whether_the_receiver_changed() {
 /// A dependency subtype of `Collection` that declares its own `size` and mutators: the selected
 /// declarations are `ArrayDeque`'s, not the interface's, so none of them enters the runtime's
 /// collection entry points — the runtime does not make an `ArrayDeque` and would read a header
-/// that is not there. Each declines at its own declaration.
+/// that is not there. Each runs the library's own body instead.
 #[test]
 fn a_dependency_subtypes_own_size_is_not_the_collections() {
-    expect_native_decline(
-        "fun count(values: ArrayDeque<String>): Int = values.size\n\
-         fun box(): String = \"OK\"\n",
-        "DependencySubtypeSize",
-        "kotlin/collections/ArrayDeque.size",
-    );
+    let source = include_str!("box_regressions/ArrayDequeSubtypeSize.kt");
+    expect_box_ok_with_stdlib(source, "DependencySubtypeSize");
+    expect_native_box(source, "DependencySubtypeSize", "OK");
 }
 
 #[test]
 fn a_dependency_subtypes_own_mutators_are_not_the_collections() {
-    expect_native_decline(
-        "fun wipe(values: ArrayDeque<String>) = values.clear()\n\
-         fun box(): String = \"OK\"\n",
-        "DependencySubtypeClear",
-        "ArrayDeque.clear",
-    );
-    expect_native_decline(
-        "fun grow(values: ArrayDeque<String>) = values.add(\"x\")\n\
-         fun box(): String = \"OK\"\n",
-        "DependencySubtypeAdd",
-        "ArrayDeque.add",
-    );
+    let source = include_str!("box_regressions/ArrayDequeSubtypeMutators.kt");
+    expect_box_ok_with_stdlib(source, "DependencySubtypeMutators");
+    expect_native_box(source, "DependencySubtypeMutators", "OK");
 }
 
 #[test]
@@ -178,4 +166,13 @@ fn dependency_map_and_set_subtypes_do_not_borrow_runtime_properties() {
         "DependencySubtypeSetSize",
         "kotlin/collections/AbstractCollection.size",
     );
+}
+
+/// `RandomAccess` is a marker with no members: every list the runtime makes wears it, and the
+/// dependency `ArrayDeque`, which is not one, does not.
+#[test]
+fn a_type_check_against_random_access_asks_the_marker() {
+    let source = include_str!("box_regressions/RandomAccessMarker.kt");
+    expect_box_ok_with_stdlib(source, "RandomAccessCheck");
+    expect_native_box(source, "RandomAccessCheck", "OK");
 }

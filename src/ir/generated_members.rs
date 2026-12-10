@@ -243,7 +243,7 @@ impl IrFile {
                 "a generated function has one owning publication"
             );
             assert!(
-                !self.fn_params.contains_key(&member.function),
+                !self.facts(member.function).params.is_some(),
                 "a generated publication is the function's sole parameter-identity contract"
             );
             let function = self
@@ -319,7 +319,7 @@ impl IrFile {
             "a generated function has one owning publication"
         );
         assert!(
-            !self.fn_params.contains_key(&member.function),
+            !self.facts(member.function).params.is_some(),
             "a generated publication is the function's sole parameter-identity contract"
         );
         assert!(
@@ -425,7 +425,7 @@ mod tests {
     fn leading_its_owner_is_a_placement_of_its_own() {
         let mut ir = IrFile {
             reference: crate::kotlin_version::ReferenceProfile::of_release(
-                crate::kotlin_version::KotlinVersion::V2_5_0_RC2,
+                crate::kotlin_version::KotlinVersion::V2_5_0,
             ),
             ..IrFile::default()
         };

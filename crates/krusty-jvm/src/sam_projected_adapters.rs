@@ -91,6 +91,8 @@ mod tests {
                 result: Ty::Unit,
                 declared_parameters: vec![Ty::ty_param("T", Ty::obj("kotlin/Any")), Ty::Int],
                 declared_result: Ty::Unit,
+                interface_parameters: vec![Ty::String, Ty::Int],
+                interface_result: Ty::Unit,
                 context_count: 0,
                 has_receiver: false,
                 suspend: false,

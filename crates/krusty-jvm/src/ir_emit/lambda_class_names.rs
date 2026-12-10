@@ -21,6 +21,19 @@ fn function_owner(ir: &IrFile, function: u32, facade: &str) -> Option<String> {
     }
     match first {
         Some(class) => Some(ir.classes.get(class as usize)?.fq_name()),
+        // Another file's inline function, whose template this file expands, belongs to the class
+        // or facade that file declares it in.
+        None if ir.foreign_inline_templates.contains(&function) => Some(
+            match (
+                ir.functions.get(function as usize)?.dispatch_receiver,
+                ir.foreign_template_facade(function),
+            ) {
+                (Some(owner), _) | (None, Some(owner)) => {
+                    krusty::jvm::names::classfile_internal_name_of(owner).to_owned()
+                }
+                (None, None) => facade.to_owned(),
+            },
+        ),
         None => Some(facade.to_owned()),
     }
 }
@@ -55,12 +68,12 @@ pub(crate) fn class_realized_function_location(
     ir: &IrFile,
     function: u32,
     facade: &str,
-    modes: LambdaModes,
+    lambda_classes: LambdaClassLookup<'_>,
 ) -> Option<(String, String)> {
     let method = ir
         .lambda_origins
         .contains_key(&function)
-        .then(|| super::method_access::class_realized_lambda_method(ir, function, modes))
+        .then(|| lambda_classes.method(ir, function))
         .flatten()?;
     let implementation = ir.functions.get(function as usize)?;
     let implementation_owner = function_owner(ir, function, facade)?;
@@ -70,7 +83,7 @@ pub(crate) fn class_realized_function_location(
         &implementation.name,
         &implementation_owner,
         facade,
-        modes,
+        lambda_classes,
     );
     Some((owner, method.to_string()))
 }
@@ -79,12 +92,12 @@ fn class_realized_caller_location(
     ir: &IrFile,
     specialization: &krusty::ir::IrSpecializedFunction,
     facade: &str,
-    modes: LambdaModes,
+    lambda_classes: LambdaClassLookup<'_>,
 ) -> Option<(String, String)> {
     let Some(krusty::ir::IrEnclosure::Lambda(function)) = specialization.caller else {
         return None;
     };
-    class_realized_function_location(ir, function, facade, modes)
+    class_realized_function_location(ir, function, facade, lambda_classes)
 }
 
 /// Final physical class that owns a specialized closure's caller. A missing semantic enclosure is
@@ -94,9 +107,11 @@ pub(crate) fn specialization_owner(
     ir: &IrFile,
     specialization: &krusty::ir::IrSpecializedFunction,
     facade: &str,
-    modes: LambdaModes,
+    lambda_classes: LambdaClassLookup<'_>,
 ) -> Option<String> {
-    if let Some((owner, _)) = class_realized_caller_location(ir, specialization, facade, modes) {
+    if let Some((owner, _)) =
+        class_realized_caller_location(ir, specialization, facade, lambda_classes)
+    {
         Some(owner)
     } else {
         semantic_owner(ir, specialization, facade)
@@ -152,13 +167,15 @@ pub(crate) fn specialization_location(
     ir: &IrFile,
     specialization: &krusty::ir::IrSpecializedFunction,
     facade: &str,
-    modes: LambdaModes,
+    lambda_classes: LambdaClassLookup<'_>,
 ) -> Option<(String, String)> {
     // A plain lambda realized as a class is only an emit plan, not an IrClass. Its specialized
     // child therefore nests under the generated caller class and its physical `invoke` method.
     // Suspend lowering removes the source lambda origin when it creates a real IrClass, so that
     // already-realized case continues through the ordinary owner/name path below.
-    if let Some(location) = class_realized_caller_location(ir, specialization, facade, modes) {
+    if let Some(location) =
+        class_realized_caller_location(ir, specialization, facade, lambda_classes)
+    {
         return Some(location);
     }
     Some((
@@ -171,10 +188,10 @@ pub(crate) fn specialization_ordinal(
     ir: &IrFile,
     implementation: u32,
     facade: &str,
-    modes: LambdaModes,
+    lambda_classes: LambdaClassLookup<'_>,
 ) -> Option<u32> {
     let specialization = ir.specialized_functions.get(&implementation)?;
-    let location = specialization_location(ir, specialization, facade, modes)?;
+    let location = specialization_location(ir, specialization, facade, lambda_classes)?;
     let mut ordinal = 0u32;
     for function in 0..=implementation {
         let Some(candidate) = ir.specialized_functions.get(&function) else {
@@ -184,10 +201,9 @@ pub(crate) fn specialization_ordinal(
             Some(parent) => candidate.parent == Some(parent),
             None => {
                 candidate.parent.is_none()
-                    && specialization_location(ir, candidate, facade, modes).as_ref()
+                    && specialization_location(ir, candidate, facade, lambda_classes).as_ref()
                         == Some(&location)
-                    && candidate.inline_callee_source_name
-                        == specialization.inline_callee_source_name
+                    && inlined_method(candidate) == inlined_method(specialization)
             }
         };
         if same_stem {
@@ -204,18 +220,18 @@ fn specialized_class_ordinal(
     ir: &IrFile,
     implementation: u32,
     facade: &str,
-    modes: LambdaModes,
+    lambda_classes: LambdaClassLookup<'_>,
 ) -> Option<u32> {
     let specialization = ir.specialized_functions.get(&implementation)?;
-    let location = specialization_location(ir, specialization, facade, modes)?;
+    let location = specialization_location(ir, specialization, facade, lambda_classes)?;
     if specialization.parent.is_none()
         && ir.specialized_expansion_order.contains_key(&implementation)
         && anonymous_peer(
             ir,
             &location,
-            &specialization.inline_callee_source_name,
+            &inlined_method(specialization),
             facade,
-            modes,
+            lambda_classes,
         )
     {
         let order = ir
@@ -226,14 +242,25 @@ fn specialized_class_ordinal(
         return expansion_ordinal(
             ir,
             &location,
-            &specialization.inline_callee_source_name,
+            &inlined_method(specialization),
             order,
             facade,
-            modes,
+            lambda_classes,
             Some(implementation),
         );
     }
-    specialization_ordinal(ir, implementation, facade, modes)
+    specialization_ordinal(ir, implementation, facade, lambda_classes)
+}
+
+/// The name of the method an expansion inlined, which names the classes it regenerates
+/// (`…$$inlined$<method>$N`): the callee's own name, or its `$default` entry when the call left an
+/// argument to its default, as kotlinc's `NameGenerator` is keyed by the inlined method.
+fn inlined_method(specialization: &krusty::ir::IrSpecializedFunction) -> String {
+    if specialization.inline_callee_default_entry {
+        format!("{}$default", specialization.inline_callee_source_name)
+    } else {
+        specialization.inline_callee_source_name.clone()
+    }
 }
 
 fn anonymous_view(
@@ -247,9 +274,26 @@ fn anonymous_view(
         caller_source_name: specialization.caller_source_name.clone(),
         inline_callee: specialization.inline_callee,
         inline_callee_source_name: specialization.inline_callee_source_name.clone(),
+        inline_callee_default_entry: specialization.inline_callee_default_entry,
         parent: None,
         consumed_inline_capture: false,
     }
+}
+
+/// The class whose code `function`, a method of a call-site copy of an inline declaration's
+/// lambda or anonymous object, was copied into: the owner of the function that holds the call.
+pub(crate) fn copy_caller_owner(ir: &IrFile, function: u32, facade: &str) -> Option<String> {
+    if let Some(specialization) = ir.specialized_functions.get(&function) {
+        return semantic_owner(ir, specialization, facade);
+    }
+    let class = ir
+        .classes
+        .iter()
+        .position(|class| class.methods.contains(&function))?;
+    let specialization = ir
+        .specialized_anonymous_classes
+        .get(&u32::try_from(class).ok()?)?;
+    semantic_owner(ir, &anonymous_view(specialization), facade)
 }
 
 fn anonymous_peer(
@@ -257,15 +301,20 @@ fn anonymous_peer(
     location: &(String, String),
     callee: &str,
     facade: &str,
-    modes: LambdaModes,
+    lambda_classes: LambdaClassLookup<'_>,
 ) -> bool {
     ir.specialized_anonymous_classes
         .values()
         .any(|specialization| {
             specialization.parent.is_none()
-                && specialization.inline_callee_source_name == callee
-                && specialization_location(ir, &anonymous_view(specialization), facade, modes)
-                    .as_ref()
+                && inlined_method(&anonymous_view(specialization)) == callee
+                && specialization_location(
+                    ir,
+                    &anonymous_view(specialization),
+                    facade,
+                    lambda_classes,
+                )
+                .as_ref()
                     == Some(location)
         })
 }
@@ -276,7 +325,7 @@ fn expansion_ordinal(
     callee: &str,
     order: u32,
     facade: &str,
-    modes: LambdaModes,
+    lambda_classes: LambdaClassLookup<'_>,
     current_lambda_class: Option<u32>,
 ) -> Option<u32> {
     let mut orders = Vec::new();
@@ -294,9 +343,10 @@ fn expansion_ordinal(
         if specialization.parent.is_some()
             || (current_lambda_class != Some(*function)
                 && !materialized
-                && !super::method_access::lambda_impl_uses_class_strategy(ir, *function, modes))
-            || specialization.inline_callee_source_name != callee
-            || specialization_location(ir, specialization, facade, modes).as_ref() != Some(location)
+                && lambda_classes.method(ir, *function).is_none())
+            || inlined_method(specialization) != callee
+            || specialization_location(ir, specialization, facade, lambda_classes).as_ref()
+                != Some(location)
         {
             continue;
         }
@@ -306,8 +356,9 @@ fn expansion_ordinal(
     }
     for specialization in ir.specialized_anonymous_classes.values() {
         if specialization.parent.is_some()
-            || specialization.inline_callee_source_name != callee
-            || specialization_location(ir, &anonymous_view(specialization), facade, modes).as_ref()
+            || inlined_method(&anonymous_view(specialization)) != callee
+            || specialization_location(ir, &anonymous_view(specialization), facade, lambda_classes)
+                .as_ref()
                 != Some(location)
         {
             continue;
@@ -327,7 +378,7 @@ pub(crate) fn anonymous_class_name(
     ir: &IrFile,
     class: krusty::ir::ClassId,
     facade: &str,
-    modes: LambdaModes,
+    lambda_classes: LambdaClassLookup<'_>,
 ) -> Option<String> {
     let specialization = ir.specialized_anonymous_classes.get(&class)?;
     // kotlinc regenerates an object nested in a regenerated object as a class of that copy:
@@ -345,18 +396,18 @@ pub(crate) fn anonymous_class_name(
         let ordinal = continuations + position + 1;
         return Some(format!(
             "{}${ordinal}",
-            anonymous_class_name(ir, parent, facade, modes)?
+            anonymous_class_name(ir, parent, facade, lambda_classes)?
         ));
     }
     let view = anonymous_view(specialization);
-    let (owner, caller) = specialization_location(ir, &view, facade, modes)?;
+    let (owner, caller) = specialization_location(ir, &view, facade, lambda_classes)?;
     let ordinal = expansion_ordinal(
         ir,
         &(owner.clone(), caller.clone()),
-        &specialization.inline_callee_source_name,
+        &inlined_method(&view),
         specialization.order,
         facade,
-        modes,
+        lambda_classes,
         None,
     )?;
     let mut name = owner;
@@ -365,7 +416,7 @@ pub(crate) fn anonymous_class_name(
         name.push_str(&caller);
     }
     name.push_str("$$inlined$");
-    name.push_str(&specialization.inline_callee_source_name);
+    name.push_str(&inlined_method(&view));
     name.push('$');
     name.push_str(&ordinal.to_string());
     Some(name)
@@ -377,14 +428,14 @@ fn specialized_class_name(
     owner: &str,
     caller: &str,
     facade: &str,
-    modes: LambdaModes,
+    lambda_classes: LambdaClassLookup<'_>,
 ) -> Option<String> {
     let specialization = ir.specialized_functions.get(&implementation)?;
-    let ordinal = specialized_class_ordinal(ir, implementation, facade, modes)?;
+    let ordinal = specialized_class_ordinal(ir, implementation, facade, lambda_classes)?;
     match specialization.parent {
         Some(parent) => Some(format!(
             "{}${ordinal}",
-            specialized_class_name(ir, parent, owner, caller, facade, modes)?
+            specialized_class_name(ir, parent, owner, caller, facade, lambda_classes)?
         )),
         None => {
             let mut name = owner.to_owned();
@@ -393,7 +444,7 @@ fn specialized_class_name(
                 name.push_str(caller);
             }
             name.push_str("$$inlined$");
-            name.push_str(&specialization.inline_callee_source_name);
+            name.push_str(&inlined_method(specialization));
             name.push('$');
             name.push_str(&ordinal.to_string());
             Some(name)
@@ -409,7 +460,7 @@ pub(super) fn class_name(
     impl_name: &str,
     impl_owner: &str,
     facade: &str,
-    modes: LambdaModes,
+    lambda_classes: LambdaClassLookup<'_>,
 ) -> (String, LambdaClassIdentity) {
     // Common lowering records the source lambda's stable lexical origin. Consume that edge
     // directly: a source lambda lowered into multiple constructors keeps one name and identity,
@@ -418,9 +469,9 @@ pub(super) fn class_name(
     // A generated copy is the call-site lambda kotlinc names
     // `{owner}${caller}$$inlined${callee}$N`, not the declaration class with a private suffix.
     let selected = if let Some(specialization) = ir.specialized_functions.get(&impl_fn) {
-        let (owner, caller) = specialization_location(ir, specialization, facade, modes)
+        let (owner, caller) = specialization_location(ir, specialization, facade, lambda_classes)
             .expect("a specialized lambda retains one physical caller location");
-        let name = specialized_class_name(ir, impl_fn, &owner, &caller, facade, modes)
+        let name = specialized_class_name(ir, impl_fn, &owner, &caller, facade, lambda_classes)
             .expect("a specialized lambda retains complete expansion provenance");
         let identity = origin.map_or(LambdaClassIdentity::Synthetic(impl_fn), |origin| {
             LambdaClassIdentity::Source {
@@ -491,9 +542,9 @@ pub(super) fn emitted_class_name(
     impl_name: &str,
     impl_owner: &str,
     facade: &str,
-    modes: LambdaModes,
+    lambda_classes: LambdaClassLookup<'_>,
 ) -> (String, LambdaClassIdentity) {
-    let selected = class_name(ir, impl_fn, impl_name, impl_owner, facade, modes);
+    let selected = class_name(ir, impl_fn, impl_name, impl_owner, facade, lambda_classes);
     (next_unclaimed_name(ir, selected.0), selected.1)
 }
 
@@ -520,10 +571,20 @@ pub(crate) fn specialized_name(
     ir: &IrFile,
     implementation: u32,
     facade: &str,
-    modes: LambdaModes,
+    lambda_classes: LambdaClassLookup<'_>,
 ) -> Option<String> {
     ir.specialized_functions.get(&implementation)?;
     let function = ir.functions.get(implementation as usize)?;
     let owner = function_owner(ir, implementation, facade)?;
-    Some(class_name(ir, implementation, &function.name, &owner, facade, modes).0)
+    Some(
+        class_name(
+            ir,
+            implementation,
+            &function.name,
+            &owner,
+            facade,
+            lambda_classes,
+        )
+        .0,
+    )
 }

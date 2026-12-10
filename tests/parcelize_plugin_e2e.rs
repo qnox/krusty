@@ -702,28 +702,31 @@ fn krusty_classes(
     .expect("release settings");
     let mut jars = classpath.to_vec();
     jars.push(common::stdlib_jar());
-    let cp = common::cached_classpath(&jars, Some(common::jdk_modules().as_path()));
-    let platform =
-        Box::new(krusty::jvm::jvm_libraries::JvmLibraries::new(cp.clone()).expect("JVM provider"));
     let inputs = [krusty::source::SourceInput::kotlin(source).with_file_stem("Tagged")];
     let stems = ["Tagged".to_string()];
     let mut diags = krusty::diag::DiagSink::new();
-    let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
-        &inputs,
-        krusty::frontend::PlatformProvider::new(
-            krusty::compilation_target::CompilationTarget::Jvm,
-            platform,
-        )
-        .with_native_plugins(resolved.native),
-        &krusty::features::Session::from(settings.features.clone()),
-        |files, symbols| krusty::jvm::prepare_module_symbols(files, &stems, symbols),
-        &mut diags,
-    );
-    let backend = krusty_jvm::JvmBackend::new(cp)
-        .with_pre_release_metadata(settings.features.is_pre_release())
-        .with_metadata_version(None)
-        .with_class_major(None);
-    let outputs = krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diags);
+    let outputs = common::on_compiler_thread(|| {
+        let cp = common::cached_classpath(&jars, Some(common::jdk_modules().as_path()));
+        let platform = Box::new(
+            krusty::jvm::jvm_libraries::JvmLibraries::new(cp.clone()).expect("JVM provider"),
+        );
+        let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
+            &inputs,
+            krusty::frontend::PlatformProvider::new(
+                krusty::compilation_target::CompilationTarget::Jvm,
+                platform,
+            )
+            .with_native_plugins(resolved.native),
+            &krusty::features::Session::from(settings.features.clone()),
+            |files, symbols| krusty::jvm::prepare_module_symbols(files, &stems, symbols),
+            &mut diags,
+        );
+        let backend = krusty_jvm::JvmBackend::new(cp)
+            .with_pre_release_metadata(settings.features.is_pre_release())
+            .with_metadata_version(None)
+            .with_class_major(None);
+        krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diags)
+    });
     assert!(
         !diags.has_errors(),
         "krusty compiles the source: {:?}",
@@ -788,7 +791,7 @@ fn creator_field_tables(
 #[test]
 fn creator_leads_the_field_table_from_2_5_and_trails_it_before() {
     let (reference, krusty) =
-        creator_field_tables(TAGGED, krusty::kotlin_version::KotlinVersion::V2_5_0_RC2);
+        creator_field_tables(TAGGED, krusty::kotlin_version::KotlinVersion::V2_5_0);
     assert_eq!(krusty, reference);
     assert_eq!(reference.first().map(String::as_str), Some("CREATOR"));
     let (reference, krusty) =
@@ -816,7 +819,7 @@ class Tagged(val label: String, val count: Int) : Parcelable {
 #[test]
 fn creator_stays_first_beside_the_companion_field_from_2_5() {
     for release in [
-        krusty::kotlin_version::KotlinVersion::V2_5_0_RC2,
+        krusty::kotlin_version::KotlinVersion::V2_5_0,
         krusty::kotlin_version::KotlinVersion::V2_4_21,
     ] {
         let (reference, krusty) = creator_field_tables(TAGGED_WITH_COMPANION, release);
@@ -824,10 +827,32 @@ fn creator_stays_first_beside_the_companion_field_from_2_5() {
     }
     let (reference, _) = creator_field_tables(
         TAGGED_WITH_COMPANION,
-        krusty::kotlin_version::KotlinVersion::V2_5_0_RC2,
+        krusty::kotlin_version::KotlinVersion::V2_5_0,
     );
     assert_eq!(
         reference,
         ["CREATOR", "label", "count", "Companion", "shared"]
     );
+}
+
+/// The object's synthesized singleton field leads the JVM field table even on a release
+/// where the plugin prepends its creator to the source declarations.
+#[test]
+fn a_parcelized_singleton_places_instance_before_its_creator() {
+    let source = r#"package demo
+
+import android.os.Parcelable
+import kotlinx.parcelize.Parcelize
+
+@Parcelize
+object Tagged : Parcelable
+"#;
+    for release in [
+        krusty::kotlin_version::KotlinVersion::V2_5_0,
+        krusty::kotlin_version::KotlinVersion::V2_4_21,
+    ] {
+        let (reference, krusty) = creator_field_tables(source, release);
+        assert_eq!(reference, ["INSTANCE", "CREATOR"], "{release}");
+        assert_eq!(krusty, reference, "{release}");
+    }
 }

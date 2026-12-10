@@ -8,6 +8,7 @@
 //! `@PurelyImplements` gains the interface it names as such a rigid supertype.
 
 use super::common;
+use krusty::kotlin_version::KotlinVersion;
 
 const SOURCE: &str = "fun <K> J<K>.take(k: K) {}
 fun <K> MutableList<K>.put(k: K) {}
@@ -83,12 +84,20 @@ fn a_subclass_receiver_binds_the_variable_of_its_java_supertype_flexibly() {
     let kotlinc = render(common::compiler_errors(&result.reference_stderr));
     assert_eq!(krusty, kotlinc);
     assert_eq!(
+        common::compiler_warnings(&krusty_output),
+        common::compiler_warnings(&result.reference_stderr),
+    );
+    let initializer_column =
+        common::for_reference(&[(KotlinVersion::V2_4_21, 40), (KotlinVersion::V2_5_0, 42)]);
+    assert_eq!(
         kotlinc,
         [
-            "Use.kt:10:15: null cannot be a value of a non-null type 'String'.",
-            "Use.kt:14:14: null cannot be a value of a non-null type 'String'.",
-            "Use.kt:22:13: null cannot be a value of a non-null type 'String'.",
-            "Use.kt:23:40: initializer type mismatch: expected 'MutableList<String?>', actual 'Own<String>'.",
+            "Use.kt:10:15: null cannot be a value of a non-null type 'String'.".to_owned(),
+            "Use.kt:14:14: null cannot be a value of a non-null type 'String'.".to_owned(),
+            "Use.kt:22:13: null cannot be a value of a non-null type 'String'.".to_owned(),
+            format!(
+                "Use.kt:23:{initializer_column}: initializer type mismatch: expected 'MutableList<String?>', actual 'Own<String>'."
+            ),
         ]
     );
 }

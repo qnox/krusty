@@ -6,6 +6,7 @@ mod bound_inner_constructors;
 mod java_accessor_overrides;
 mod parameter_enhancement;
 mod receiver_parameter_overrides;
+pub(crate) use receiver_parameter_overrides::extension_overrides_receiver_parameter;
 mod result_enhancement;
 
 pub(crate) use bound_inner_aliases::{
@@ -58,6 +59,7 @@ pub(crate) fn override_parameter_types_match(
                 inherited == implementation
                     || resolution_subtype(source, inherited, implementation)
                         && resolution_subtype(source, implementation, inherited)
+                        && crate::assignable::parameter_faces_agree(inherited, implementation)
             })
 }
 
@@ -204,6 +206,13 @@ pub(crate) fn function_override_input_slots_match(
             inherited,
             implementation,
         )
+        || implementation.kind == FnKind::Extension
+            && receiver_parameter_overrides::extension_overrides_receiver_parameter(
+                source,
+                inherited,
+                implementation.callable.owner,
+                function_override_input_shape(implementation, &implementation.semantic_params()),
+            )
 }
 
 /// Whether `implementation` overrides `inherited` through its own override inputs
@@ -623,7 +632,7 @@ pub(crate) fn has_hidden_deprecated_member(
         if !seen.insert(internal) {
             continue;
         }
-        let Some(classifier) = source.classifier(internal) else {
+        let Some(classifier) = source.classifier_for_hierarchy(internal) else {
             continue;
         };
         if classifier.hidden_deprecated_callables.contains(name)
@@ -659,7 +668,7 @@ pub(crate) fn has_hidden_deprecated_property_accessor(
         if !seen.insert(internal) {
             continue;
         }
-        let Some(classifier) = source.classifier(internal) else {
+        let Some(classifier) = source.classifier_for_hierarchy(internal) else {
             continue;
         };
         let (_, properties) = declared_callables(source, &classifier, current, name).into_parts();
@@ -754,6 +763,8 @@ fn members_in_hierarchy_for(
     };
     let mut functions = FunctionSet::default();
     let mut properties = PropertySet::default();
+    let root_internal = receiver.non_null().kotlin_class_internal();
+    let mut root_hides_property = false;
     let mut queue = std::collections::VecDeque::from([(receiver, 0)]);
     let mut seen = crate::fx_hash::HashSet::default();
     while let Some((current, depth)) = queue.pop_front() {
@@ -770,9 +781,14 @@ fn members_in_hierarchy_for(
         if !seen.insert(current) {
             continue;
         }
-        let Some(classifier) = source.classifier(internal) else {
+        let Some(classifier) = source.classifier_for_hierarchy(internal) else {
             continue;
         };
+        // This is the classifier the walk just loaded. Whether the root hides `name` is read
+        // from it here, so the call-candidate filter does not look that classifier up again.
+        if depth == 0 && Some(internal) == root_internal {
+            root_hides_property = classifier.hidden_member_properties.contains(name);
+        }
         let (mut current_functions, mut current_properties) =
             declared_callables(source, &classifier, current, name).into_parts();
         current_functions.overloads.retain(|function| {
@@ -879,6 +895,22 @@ fn members_in_hierarchy_for(
 
     normalize_inherited_member_functions_with_family(source, &mut functions, intersection_parts);
     record_overridden_property_declarations(source, &mut properties, intersection_parts);
+    if view == HierarchyMemberView::CallCandidates {
+        // The JVM provider records when a member function realizes the Kotlin property of this
+        // name. The method stays callable where the Java face hides the property
+        // (`java.util.Map.size()`). Where that property is visible (`List.size`, `HashMap.size`),
+        // a call is an attempt to invoke the property value. Java-bean properties such as
+        // `isEmpty` are not this relationship, so they stay callable.
+        let kotlin_property_visible = properties.overloads.iter().any(|property| {
+            property.kind == PropKind::Member
+                && property.producer == crate::libraries::PropertyProducer::KotlinAccessor
+        });
+        if !root_hides_property && kotlin_property_visible {
+            functions
+                .overloads
+                .retain(|function| !function.flags.realizes_kotlin_property);
+        }
+    }
     if intersection_parts.is_some() {
         // Component order is not a hierarchy distance. A member inherited by the earliest
         // component and a member declared on a later component are one slot; flattening the
@@ -1025,6 +1057,11 @@ pub(crate) fn checked_function_result_refines(
     (implementation, result): (&FunctionInfo, Ty),
     (inherited, inherited_result): (&FunctionInfo, Ty),
 ) -> bool {
+    let result = if source.precise_flexible_lower_constraint() {
+        result.platform_lower_bound()
+    } else {
+        result
+    };
     resolution_subtype(
         source,
         normalized_function_result(implementation, result),
@@ -1065,7 +1102,7 @@ fn normalized_function_result(function: &FunctionInfo, result: Ty) -> Ty {
     )
 }
 
-/// Freeze on each dependency declaration the exact identities of the declarations it overrides.
+/// Freeze on each declaration the exact identities of the declarations it overrides.
 ///
 /// The override edges are the ones this hierarchy proves (see [`overrides_in_family`]); providers
 /// still publish only direct declarations. A target that implements a language declaration
@@ -1081,9 +1118,6 @@ fn record_overridden_declarations(
         .iter()
         .map(|implementation| {
             let mut overridden = Vec::<crate::types::OverriddenDeclaration>::new();
-            if implementation.callable.external_identity.is_none() {
-                return overridden.into_boxed_slice();
-            }
             for inherited in declarations {
                 if !overrides_in_family(source, inherited, implementation, intersection_parts) {
                     continue;
@@ -1371,7 +1405,9 @@ fn inherited_declarations<'a>(
 /// (`Unit`, a function type) has no carrier to publish, and a nullable result is left unrecorded
 /// because the box is what crosses the continuation.
 fn expects_recorded_suspend_result(candidate: &FunctionInfo) -> bool {
-    if candidate.ret.nullable {
+    // A type parameter's nullable use (`E?`) carries its nullability in the callable's type, not in
+    // the return info, so both are read through the one operation that joins them.
+    if candidate.ret.apply(candidate.callable.ret).is_nullable() {
         return false;
     }
     matches!(

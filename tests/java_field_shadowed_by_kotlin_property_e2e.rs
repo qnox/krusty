@@ -48,7 +48,7 @@ const BASE: (&str, &str) = (
 );
 
 #[test]
-fn a_read_and_write_through_a_receiver_are_reported() {
+fn a_read_write_and_reference_through_a_receiver_are_reported() {
     assert_clash(
         &[BASE],
         "class Derived : BaseJava() {\n\
@@ -59,10 +59,10 @@ fn a_read_and_write_through_a_receiver_are_reported() {
          \x20   val d = Derived()\n\
          \x20   val first = d.a\n\
          \x20   d.a = \"12\"\n\
-         \x20   return first\n\
+         \x20   return d::a.get() + first\n\
          }\n",
         "val a: String",
-        &[(7, 19), (8, 7)],
+        &[(7, 19), (8, 7), (9, 15)],
     );
 }
 

@@ -28,13 +28,20 @@ pub enum ResolvedInterfaceDelegateSource {
 }
 
 /// One interface-delegation edge after semantic resolution.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ResolvedInterfaceDelegation {
     pub interface: ResolvedTy,
     pub source: ResolvedInterfaceDelegateSource,
+    /// The compiled fragment whose actual interface surface generated these forwarders.
+    pub(crate) actual_surface_source: Option<u32>,
     /// Exact forwarding declaration order selected in Pass 1. Function/property interleaving is a
     /// declaration fact and cannot be reconstructed from separate lowering loops.
     pub members: Box<[ResolvedDelegatedMember]>,
+    /// Members this delegation implements whose signatures mention an error type. No forwarder is
+    /// published for them: a [`ResolvedTy`] cannot carry an error. Abstract-obligation checking
+    /// still treats each declaration as implemented. The unresolved type is already reported on
+    /// the member, so a concrete subclass is not also told that it fails to implement it.
+    pub error_signature_declarations: Box<[DeclarationId]>,
 }
 
 /// Stable identity of one already-selected delegated accessor/function invocation.
@@ -73,7 +80,7 @@ pub struct ResolvedDelegatedCall {
     pub extension_receiver_parameter: Option<u32>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ResolvedDelegatedFunction {
     pub name: Box<str>,
     /// Parameter identities owned by the generated forwarding declaration.
@@ -95,7 +102,7 @@ pub struct ResolvedDelegatedTypeParameter {
     pub bounds: Box<[ResolvedTy]>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ResolvedDelegatedFunctionDeclaration {
     pub target: ResolvedFunctionOverrideTarget,
     pub owner: TypeName,
@@ -128,6 +135,14 @@ pub struct ResolvedDelegatedFunctionDeclaration {
     pub declaration_owner: Option<TypeName>,
     /// How the overridden member is realized on its platform.
     pub platform: PlatformMember,
+    /// The declaration's annotations as typed applications. A delegation forwarder carries the
+    /// annotations of the declaration it forwards.
+    pub annotations: Box<
+        [(
+            crate::types::ResolvedAnnotation,
+            crate::types::AnnotationRetention,
+        )],
+    >,
 }
 
 /// The platform realization of a provider's declaration: its target name and its erased signature,
@@ -139,7 +154,7 @@ pub struct PlatformMember {
     pub result: crate::types::Ty,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum ResolvedDelegatedMember {
     Function(ResolvedDelegatedFunction),
     Property(ResolvedDelegatedProperty),
@@ -255,7 +270,8 @@ fn type_parameters_payload_bytes(parameters: &[ResolvedDelegatedTypeParameter]) 
 
 impl ResolvedInterfaceDelegation {
     pub(super) fn storage_payload_bytes(&self) -> usize {
-        self.members.len() * std::mem::size_of::<ResolvedDelegatedMember>()
+        self.error_signature_declarations.len() * std::mem::size_of::<DeclarationId>()
+            + self.members.len() * std::mem::size_of::<ResolvedDelegatedMember>()
             + self
                 .members
                 .iter()
@@ -299,6 +315,47 @@ impl ResolvedInterfaceDelegation {
     }
 }
 
+impl ResolvedDelegatedFunction {
+    /// Metadata spellings of this generated forwarder.
+    ///
+    /// The first overridden declaration is the one the forwarder's call targets. A module
+    /// declaration's written aliases are already published on the index. An external declaration
+    /// is a dependency member and has no source spelling in this module, so only a parameter
+    /// enhancement mark is recorded for it.
+    pub(crate) fn forwarder_spellings(
+        &self,
+        index: &super::ResolvedModuleIndex,
+    ) -> Option<crate::spelling::DeclaredSpellings> {
+        let declared = self.overridden.first().and_then(|overridden| {
+            let super::ResolvedFunctionOverrideTarget::Module(callable) = overridden.target else {
+                return None;
+            };
+            let declaration = index.callable(callable)?.declaration;
+            index.declaration_spellings(declaration).cloned()
+        });
+        let mut spellings = declared.unwrap_or_default();
+        if self
+            .parameter_enhancements
+            .iter()
+            .any(|enhancement| !enhancement.is_none())
+        {
+            if spellings.params.len() < self.parameter_enhancements.len() {
+                spellings
+                    .params
+                    .resize_with(self.parameter_enhancements.len(), Default::default);
+            }
+            for (spelling, enhancement) in spellings
+                .params
+                .iter_mut()
+                .zip(self.parameter_enhancements.iter())
+            {
+                spelling.mark_enhanced(enhancement);
+            }
+        }
+        (spellings != crate::spelling::DeclaredSpellings::default()).then_some(spellings)
+    }
+}
+
 impl super::FirBody {
     pub(crate) fn add_interface_delegate_calls(&mut self, calls: FirInterfaceDelegateCalls) {
         self.interface_delegate_calls.push(calls);
@@ -306,31 +363,5 @@ impl super::FirBody {
 
     pub(crate) fn interface_delegate_calls(&self) -> &[FirInterfaceDelegateCalls] {
         &self.interface_delegate_calls
-    }
-}
-
-impl ResolvedDelegatedFunction {
-    /// The forwarder's declared parameter spellings that carry its enhanced parameters, or
-    /// `None` when no parameter is enhanced.
-    pub fn enhanced_parameter_spellings(&self) -> Option<crate::spelling::DeclaredSpellings> {
-        if self
-            .parameter_enhancements
-            .iter()
-            .all(|enhancement| enhancement.is_none())
-        {
-            return None;
-        }
-        let mut spellings = crate::spelling::DeclaredSpellings {
-            params: vec![crate::spelling::Spelled::default(); self.parameter_enhancements.len()],
-            ..Default::default()
-        };
-        for (spelling, enhancement) in spellings
-            .params
-            .iter_mut()
-            .zip(self.parameter_enhancements.iter())
-        {
-            spelling.mark_enhanced(enhancement);
-        }
-        Some(spellings)
     }
 }

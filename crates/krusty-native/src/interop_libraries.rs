@@ -29,13 +29,19 @@ pub struct NativeKlibInputs {
 
 /// How a program compiled under `profile` links a signature several of its libraries declare: as
 /// kotlinc-native does, to the last library declaring it
-/// ([`krusty::kotlin_version::Quirk::LinkBindsASignatureToTheLastLibraryDeclaringIt`]), or to the
-/// declaration each call was bound to.
+/// ([`krusty::kotlin_version::Quirk::LinkBindsASignatureToTheLastLibraryDeclaringIt`]), to the
+/// first library declaring it unless the function is inline
+/// ([`krusty::kotlin_version::Quirk::NativeLinkBindsANonInlineSignatureToTheFirstLibraryDeclaringIt`]),
+/// or to the declaration each call was bound to.
 pub fn signature_link(
     profile: krusty::kotlin_version::ReferenceProfile,
 ) -> krusty::klib_libraries::KlibSignatureLink {
     if profile.has(krusty::kotlin_version::Quirk::LinkBindsASignatureToTheLastLibraryDeclaringIt) {
         krusty::klib_libraries::KlibSignatureLink::LastLibrary
+    } else if profile.has(
+        krusty::kotlin_version::Quirk::NativeLinkBindsANonInlineSignatureToTheFirstLibraryDeclaringIt,
+    ) {
+        krusty::klib_libraries::KlibSignatureLink::FirstLibraryExceptInline
     } else {
         krusty::klib_libraries::KlibSignatureLink::DeclaringModule
     }

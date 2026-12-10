@@ -6,10 +6,39 @@ use super::member_schedule::{source_ordered_members, SourceOrderedMember};
 use super::static_fields::{self, ClassInitializerStep, StaticAccessor};
 use super::*;
 
+/// The statics an interface's `<clinit>` stores itself: the ones it owns that do not live in its
+/// storage classes, with an initializer to run.
+pub(super) fn clinit_statics<'ir>(
+    ir: &'ir IrFile,
+    fq_name: &str,
+) -> Vec<(u32, &'ir krusty::ir::IrStatic, krusty::ir::ExprId)> {
+    ir.statics
+        .iter()
+        .enumerate()
+        .filter(|(index, s)| {
+            s.owner_matches(fq_name)
+                && !companion_blocks::in_interface_storage_class(ir, *index as u32)
+        })
+        .filter_map(|(index, s)| Some((index as u32, s, static_fields::clinit_initializer(ir, s)?)))
+        .collect()
+}
+
+/// Whether the interface itself has initialization to run.
+pub(super) fn needs_clinit(
+    ir: &IrFile,
+    class: &IrClass,
+    has_statics: bool,
+    has_delegated_property_array: bool,
+) -> bool {
+    class.companion_class.is_some()
+        || has_statics
+        || has_delegated_property_array
+        || companion_blocks::has_interface_storage(ir, class)
+}
+
 /// Emit an interface `<clinit>`'s stores and companion steps in the order a class uses: the block
-/// properties written before the companion object are stored before `$$INSTANCE` is read, which is
-/// what runs the companion's own initializer. An interface companion keeps that body on the
-/// companion object.
+/// properties written before the companion object run before `$$INSTANCE` is read. Those written
+/// after it run after the companion body, wherever that body owns its storage.
 pub(super) fn emit_clinit_steps(
     emitter: &mut Emitter<'_>,
     c: &IrClass,
@@ -24,14 +53,34 @@ pub(super) fn emit_clinit_steps(
     statics.sort_by_key(|&(_, s, _)| s.source_order == u32::MAX);
     let companion_initializer = ir.companion_clinit_body(c.fq_name);
     for step in static_fields::class_initializer_steps(ir, &statics) {
+        let terminal = step.diverges(emitter, companion_initializer);
         match step {
             ClassInitializerStep::ConstructCompanion => {
+                // The storage classes of the stored block properties initialize around the
+                // companion object, by where those properties are written.
+                companion_blocks::emit_interface_storage_initialization(
+                    ir,
+                    c,
+                    companion_blocks::StorageGroup::BeforeCompanion,
+                    emitter.cw,
+                    clinit,
+                );
                 emit_companion_init(emitter.cw, clinit, fq_name, c);
             }
             ClassInitializerStep::CompanionBody => {
                 if let Some(body) = companion_initializer {
                     emitter.emit_companion_clinit_body(c, fq_name, body, clinit, clinit_lines);
                 }
+                if terminal {
+                    break;
+                }
+                companion_blocks::emit_interface_storage_initialization(
+                    ir,
+                    c,
+                    companion_blocks::StorageGroup::AfterCompanion,
+                    emitter.cw,
+                    clinit,
+                );
             }
             ClassInitializerStep::Store(static_index, s) => {
                 let Some(init) = static_fields::clinit_initializer(ir, s) else {
@@ -39,6 +88,9 @@ pub(super) fn emit_clinit_steps(
                 };
                 emitter.emit_interface_clinit_store(c, static_index, init, clinit, clinit_lines);
             }
+        }
+        if terminal {
+            break;
         }
     }
 }
@@ -76,8 +128,9 @@ impl DefaultAccessors {
         param_assertions: bool,
     ) {
         let before = ir
-            .fn_source_order
-            .get(&function)
+            .facts(function)
+            .source_order
+            .as_ref()
             .copied()
             .unwrap_or(u32::MAX);
         while let Some(&(source_order, index, accessor)) = self.accessors.get(self.next) {

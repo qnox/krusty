@@ -629,14 +629,14 @@ mod tests {
             },
         ];
         assert_eq!(modules, expected);
-        let flag = krusty::features::FeatureTable::for_version(
+        let flags = krusty::features::FeatureTable::for_version(
             krusty::kotlin_version::environment_release(),
         )
         .expect("the pinned feature table")
-        .language_argument("+CompanionBlocksAndExtensions");
+        .language_arguments("+CompanionBlocksAndExtensions");
         let mut expected =
-            krusty::conformance::reference_jvm_properties(std::iter::once(flag.as_str()));
-        expected.push(flag);
+            krusty::conformance::reference_jvm_properties(flags.iter().map(String::as_str));
+        expected.extend(flags);
         assert_eq!(arguments, expected);
     }
 

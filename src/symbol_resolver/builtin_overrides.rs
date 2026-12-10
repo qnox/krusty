@@ -134,13 +134,20 @@ fn overrides_by(
 
 /// The representation overrides for one selected external declaration, in the handoff form
 /// consumed by checked IR and backends.
+///
+/// The answer depends only on the provider's declarations, so a provider that publishes a
+/// [`BuiltinImplementationMemo`] computes it once per `identity` for its lifetime.
 pub(crate) fn builtin_implementation_facts(
     source: &dyn SymbolSource,
     owner: TypeName,
     name: &str,
     identity: ExternalCallableId,
 ) -> Box<[crate::fir::BuiltinImplementation]> {
-    implementation_facts(builtin_overrides(source, owner, name, identity))
+    let compute = || implementation_facts(builtin_overrides(source, owner, name, identity));
+    match source.builtin_implementation_memo() {
+        Some(memo) => memo.get_or_compute(identity, compute),
+        None => compute(),
+    }
 }
 
 /// What each of `classes` runs for `owner`'s member `name` the provider published as
@@ -182,7 +189,18 @@ fn implementation_facts(
                     operation: declaration
                         .callable
                         .compiler_intrinsic
-                        .or(declaration.callable.member_realization.compiler_intrinsic()),
+                        .or(declaration.callable.member_realization.compiler_intrinsic())
+                        .or_else(|| {
+                            (declaration.callable.semantic_role
+                                == Some(crate::types::SemanticCallRole::KotlinUnsignedCompareTo))
+                            .then(|| crate::libraries::CompilerIntrinsic::UnsignedCompare {
+                                carrier: if implementation.receiver == Ty::ULong {
+                                    Ty::Long
+                                } else {
+                                    Ty::Int
+                                },
+                            })
+                        }),
                     params: declaration.identity.params,
                     ret: declaration.identity.ret,
                 }

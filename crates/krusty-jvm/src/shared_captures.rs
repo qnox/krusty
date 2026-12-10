@@ -21,6 +21,13 @@ type CellAccess = (ExprId, ExprId, Ty);
 
 const OBJECT_REF: &str = "kotlin/jvm/internal/Ref$ObjectRef";
 
+/// Whether `name` is the generic object cell. kotlinc builds the `Ref` classes itself, so the
+/// cell's shape (one invariant type parameter, no enclosing class, final) is the backend's own
+/// knowledge and no classpath has to carry the class.
+pub(super) fn is_object_cell(name: TypeName) -> bool {
+    name.matches(OBJECT_REF)
+}
+
 /// The JVM holder class and its `element` field descriptor for one captured element type.
 pub(crate) fn holder_class(elem: &Ty) -> (&'static str, &'static str) {
     if elem.is_nullable() {

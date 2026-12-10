@@ -4,8 +4,9 @@
 //! A Java result additionally records how kotlinc's signature enhancement may treat it
 //! ([`ResultEnhancement`]).
 
-use super::super::classreader::{TypeArgumentQualifier, TypePathStep};
+use super::super::classreader::{FormalBoundQualifier, TypeArgumentQualifier, TypePathStep};
 use super::super::JavaNullability;
+use super::java_nullness_scope::JavaNullnessScope;
 use crate::libraries::ResultEnhancement;
 use crate::types::{Ty, TyKind, TypeName};
 
@@ -18,17 +19,53 @@ pub(super) fn java_field_type(
     access: u16,
     annotated: Option<JavaNullability>,
     qualifiers: &[TypeArgumentQualifier],
+    scope: JavaNullnessScope,
 ) -> Ty {
     let nullability = if access & super::super::classreader::ACC_ENUM != 0 {
         Some(JavaNullability::NotNull)
     } else {
         annotated
     };
-    java_qualified_type(ty, nullability, qualifiers)
+    java_qualified_type(ty, nullability, qualifiers, scope)
 }
 
 pub(super) fn java_type_nullability(ty: Ty, nullability: Option<JavaNullability>) -> Ty {
-    java_qualified_type(ty, nullability, &[])
+    java_qualified_type(ty, nullability, &[], JavaNullnessScope::Unmarked)
+}
+
+impl super::JvmLibraries {
+    /// A descriptor names a generic classifier bare whether or not the source applied it.
+    /// Only a method without a generic signature wrote it raw.
+    pub(super) fn qualify_java_descriptor(
+        &self,
+        params: &mut [Ty],
+        ret: &mut Ty,
+        method: &super::super::classreader::MethodSig,
+        scope: JavaNullnessScope,
+    ) {
+        let qualify = |ty, nullability, qualifiers: &[TypeArgumentQualifier]| {
+            let ty = java_qualified_type(
+                super::return_types::java_collection_return_lower_bound(ty),
+                nullability,
+                qualifiers,
+                scope,
+            );
+            if method.signature.is_none() {
+                self.java_raw_occurrences(ty)
+            } else {
+                ty
+            }
+        };
+        let qualifiers = &method.type_argument_nullability;
+        for (index, parameter) in params.iter_mut().enumerate() {
+            *parameter = qualify(
+                *parameter,
+                method.parameter_nullability.get(index).copied().flatten(),
+                qualifiers.parameters.get(index).map_or(&[], Vec::as_slice),
+            );
+        }
+        *ret = qualify(*ret, method.return_nullability, &qualifiers.result);
+    }
 }
 
 /// A Java member type with the nullability `TYPE_USE` annotations state on it
@@ -39,6 +76,7 @@ pub(super) fn java_qualified_type(
     ty: Ty,
     nullability: Option<JavaNullability>,
     qualifiers: &[TypeArgumentQualifier],
+    scope: JavaNullnessScope,
 ) -> Ty {
     if !ty.is_reference() {
         return ty;
@@ -50,7 +88,7 @@ pub(super) fn java_qualified_type(
         TyKind::Obj(name, arguments) if !arguments.is_empty() => {
             let mut arguments = arguments
                 .iter()
-                .map(|argument| java_type_argument_nullability(*argument))
+                .map(|argument| java_type_argument_nullability(*argument, scope))
                 .collect::<Vec<_>>();
             for qualifier in qualifiers {
                 qualify_written_type(&mut arguments, &qualifier.path, qualifier.nullability);
@@ -63,9 +101,9 @@ pub(super) fn java_qualified_type(
             signature
                 .params
                 .iter()
-                .map(|parameter| java_type_argument_nullability(*parameter))
+                .map(|parameter| java_type_argument_nullability(*parameter, scope))
                 .collect(),
-            java_type_argument_nullability(signature.ret),
+            java_type_argument_nullability(signature.ret, scope),
         ),
         // A Java type variable's bound is a Java type, so it admits null (`E`'s implicit bound is
         // `Any!`). As a whole member type (`E get(int)`) the variable is flexible through the
@@ -73,7 +111,9 @@ pub(super) fn java_qualified_type(
         // and does not repeat the wrapper's flexibility, which a bare variable's bound records
         // only where it is an argument (`List<E>`). The parse leaves a placeholder `Any` here, and
         // read as the bound of `E & Any` it made `ArrayList<V?>.get` substitute the non-null `V`.
-        TyKind::TyParam(name, bound) => Ty::ty_param(name.as_str(), Ty::nullable(bound.non_null())),
+        TyKind::TyParam(name, bound) if scope == JavaNullnessScope::Unmarked => {
+            Ty::ty_param(name.as_str(), Ty::nullable(bound.non_null()))
+        }
         _ => ty,
     };
     // Java wrapper classes are Kotlin primitive types with Java's flexible/nullability qualifier.
@@ -85,7 +125,39 @@ pub(super) fn java_qualified_type(
         .and_then(super::super::jvm_class_map::wrapper_to_kotlin_prim_name)
         .map(super::super::classpath::kotlin_name_to_ty)
         .unwrap_or(ty);
+    let nullability = nullability.or_else(|| {
+        (scope == JavaNullnessScope::Marked && !ty.is_ty_param())
+            .then_some(JavaNullability::NotNull)
+    });
+    if scope == JavaNullnessScope::Marked && nullability.is_none() {
+        return ty;
+    }
     apply_java_nullability(ty, nullability)
+}
+
+/// Qualify one class or method formal bound before hydrating references to it.
+pub(super) fn qualify_formal_bound(
+    ty: Ty,
+    formal: usize,
+    bound: usize,
+    qualifiers: &[FormalBoundQualifier],
+    scope: JavaNullnessScope,
+) -> Ty {
+    if qualifiers.is_empty() {
+        return java_qualified_type(ty, None, &[], scope);
+    }
+    let mut outer = None;
+    let mut inner = Vec::new();
+    for qualifier in qualifiers {
+        if usize::from(qualifier.formal) == formal && usize::from(qualifier.bound) == bound {
+            if qualifier.qualifier.path.is_empty() {
+                outer = Some(qualifier.qualifier.nullability);
+            } else {
+                inner.push(qualifier.qualifier.clone());
+            }
+        }
+    }
+    java_qualified_type(ty, outer, &inner, scope)
 }
 
 /// Fix `ty`'s nullability as a Java qualifier states it, keeping the mutability interval of a Java
@@ -94,10 +166,13 @@ fn apply_java_nullability(ty: Ty, nullability: Option<JavaNullability>) -> Ty {
     match nullability {
         // `@NotNull T` is `T & Any`: a nullable argument substituted for `T` stays non-null. A
         // collection keeps the mutability its Java type leaves open: `@NotNull List<T>` is
-        // `(Mutable)List<T!>`, not `MutableList<T!>`.
+        // `(Mutable)List<T!>`, not `MutableList<T!>`. A reference array keeps that same non-null
+        // interval: the invariant `Array<T>` stays the lower bound, and common type semantics
+        // reads `Array<out T>` as its upper bound, so `Array<out String>` overrides
+        // `String @NotNull []`.
         Some(JavaNullability::NotNull) => {
             let ty = ty.definitely_non_null();
-            if super::super::jvm_class_map::platform_flexible_upper_bound(ty) != ty {
+            if java_type_keeps_flexible_upper_bound(ty) {
                 Ty::mutability_flexible(ty)
             } else {
                 ty
@@ -115,6 +190,13 @@ fn apply_java_nullability(ty: Ty, nullability: Option<JavaNullability>) -> Ty {
         }
         None => Ty::platform_nullable(ty),
     }
+}
+
+/// Whether `@NotNull` still leaves a non-null flexible interval. A mapped collection keeps
+/// `(Mutable)X..X`. A reference array keeps `Array<T>..Array<out T>`: this provider retains the
+/// invariant lower bound, and common type semantics reads the covariant upper bound.
+fn java_type_keeps_flexible_upper_bound(ty: Ty) -> bool {
+    super::super::jvm_class_map::platform_flexible_upper_bound(ty) != ty || ty.is_reference_array()
 }
 
 /// Fix the nullability of the written type `path` addresses below a classifier whose arguments are
@@ -158,19 +240,24 @@ fn qualify_argument(ty: Ty, path: &[TypePathStep], nullability: JavaNullability)
 /// putting that wrapper into the shared semantic type would leak a Java provider detail through
 /// Kotlin collection supertypes and source-declared generic operations. Use-site variance stays a
 /// projection whose interior is flexible.
-fn java_type_argument_nullability(ty: Ty) -> Ty {
+fn java_type_argument_nullability(ty: Ty, scope: JavaNullnessScope) -> Ty {
     match ty.kind() {
+        TyKind::TyParam(_, _) if scope == JavaNullnessScope::Marked => ty,
         TyKind::TyParam(name, bound) => {
             Ty::ty_param(name.as_str(), java_type_nullability(bound, None))
         }
-        TyKind::InProjection(inner) => Ty::in_projection(java_type_argument_nullability(inner)),
-        TyKind::OutProjection(inner) => Ty::out_projection(java_type_argument_nullability(inner)),
+        TyKind::InProjection(inner) => {
+            Ty::in_projection(java_type_argument_nullability(inner, scope))
+        }
+        TyKind::OutProjection(inner) => {
+            Ty::out_projection(java_type_argument_nullability(inner, scope))
+        }
         // A star's bound is the signature parser's placeholder, not a Java type use. Declaration
         // bounds replace the placeholder when the application meets its classifier; wrapping it in
         // platform nullability first hides it from that step and a F-bounded `SELF` collapses to
         // `Any!` (AssertJ's `AbstractThrowableAssert<?, ? extends Throwable>`).
         TyKind::StarProjection(_) => ty,
-        _ => java_type_nullability(ty, None),
+        _ => java_qualified_type(ty, None, &[], scope),
     }
 }
 
@@ -187,7 +274,8 @@ pub(super) fn supertype_template_nullability(
     templates: Vec<Ty>,
     purely_implemented: &[Ty],
     is_mapped_builtin: bool,
-    has_kotlin_metadata: bool,
+    class: &super::super::classreader::ClassInfo,
+    scope: JavaNullnessScope,
 ) -> Vec<Ty> {
     if is_mapped_builtin {
         return templates
@@ -195,7 +283,7 @@ pub(super) fn supertype_template_nullability(
             .map(rigid_type_variable_arguments)
             .collect();
     }
-    if has_kotlin_metadata {
+    if class.meta.is_present() {
         return templates;
     }
     let collection = |ty: Ty| {
@@ -215,15 +303,30 @@ pub(super) fn supertype_template_nullability(
     };
     templates
         .into_iter()
-        .filter(|template| !replaced_by_pure(*template))
-        .map(|template| match template.kind() {
-            TyKind::Obj(name, arguments) if !arguments.is_empty() => Ty::obj_args_name(
-                name,
-                &arguments
+        .enumerate()
+        .filter(|&(_, template)| !replaced_by_pure(template))
+        .map(|(index, template)| match template.kind() {
+            TyKind::Obj(name, arguments) if !arguments.is_empty() => {
+                let mut arguments = arguments
                     .iter()
-                    .map(|argument| java_type_argument_nullability(*argument))
-                    .collect::<Vec<_>>(),
-            ),
+                    .map(|argument| java_type_argument_nullability(*argument, scope))
+                    .collect::<Vec<_>>();
+                let target = if index == 0 {
+                    u16::MAX
+                } else {
+                    (index - 1) as u16
+                };
+                for (supertype, qualifier) in class.supertype_argument_nullability() {
+                    if *supertype == target {
+                        qualify_written_type(
+                            &mut arguments,
+                            &qualifier.path,
+                            qualifier.nullability,
+                        );
+                    }
+                }
+                Ty::obj_args_name(name, &arguments)
+            }
             _ => template,
         })
         .chain(purely_implemented.iter().copied())
@@ -253,17 +356,126 @@ fn rigid_type_variable_arguments(template: Ty) -> Ty {
     Ty::obj_args_name(name, &arguments)
 }
 
+/// Java reference parameters are flexible unless `@NotNull` or a predefined enhancement fixes
+/// them. The enhancement is the row for the physical class file, which is the owner the table
+/// names even when the published classifier is the mapped Kotlin face.
+pub(super) fn java_platform_nullable_parameters(
+    parameters: &[Ty],
+    method: &super::super::classreader::MethodSig,
+    enclosing_prefix: usize,
+    jvm_owner: TypeName,
+    scope: JavaNullnessScope,
+) -> Vec<bool> {
+    parameters
+        .iter()
+        .enumerate()
+        .map(|(index, parameter)| {
+            let annotated = method
+                .parameter_nullability
+                .get(index + enclosing_prefix)
+                .copied()
+                .flatten();
+            parameter.is_reference()
+                && annotated != Some(JavaNullability::NotNull)
+                && (scope != JavaNullnessScope::Marked || annotated.is_some())
+                && !crate::jvm::mapped_builtin_declarations::classpath_jdk_parameter_rejects_null(
+                    jvm_owner,
+                    &method.name,
+                    &method.descriptor,
+                    index,
+                )
+        })
+        .collect()
+}
+
 /// The enhancement a Java method's result starts from, before any overridden declaration is known.
 ///
 /// `@NotNull` enhances it outright. A method of a JDK class that realizes a mapped Kotlin builtin
 /// (`java.lang.Throwable` for `kotlin.Throwable`) is not a Java declaration in Kotlin's scope:
 /// kotlinc's `JvmMappedScope` shows the builtin declaration it overrides instead, so an override
 /// gives it that declaration's result without marking it enhanced.
-pub(super) fn java_result_enhancement(
+/// Publish the call-signature nullability of one Java method: which parameters still accept
+/// null, the result enhancement, and which parameters a predefined row fixed not-null. A
+/// forwarder reads the last as the flexible parameter the row started from, so a Kotlin
+/// declaration that states the same non-null type still marks it `EnhancedNullability`.
+pub(super) fn publish_call(
+    member: &mut crate::libraries::LibraryMember,
+    platform_nullable_params: Vec<bool>,
     owner: TypeName,
-    nullability: Option<JavaNullability>,
+    method: &super::super::classreader::MethodSig,
+    scope: JavaNullnessScope,
+) {
+    let enhanced = (0..platform_nullable_params.len())
+        .map(|index| {
+            crate::jvm::mapped_builtin_declarations::classpath_jdk_parameter_rejects_null(
+                owner,
+                &method.name,
+                &method.descriptor,
+                index,
+            )
+        })
+        .collect::<Vec<_>>();
+    member.call_sig.platform_nullable_params = platform_nullable_params.into();
+    member.call_sig.enhanced_params = enhanced.into();
+    let declared_result = member
+        .generic_sig
+        .as_ref()
+        .map_or(member.ret, |sig| sig.ret);
+    member.call_sig.result_enhancement =
+        java_result_enhancement(owner, method, scope, declared_result);
+    if scope == JavaNullnessScope::Marked {
+        if let Some(signature) = &member.generic_sig {
+            member.enhanced_result.marks = marked_result(signature.ret).declared();
+        }
+    }
+}
+
+/// Keep the indexed enhancement on nested Java result types so that a later member selection
+/// can substitute a marked argument. The declaration's outer guard is published separately.
+fn marked_result(ty: Ty) -> crate::libraries::TypeEnhancement {
+    use crate::libraries::TypeEnhancement;
+    match ty.kind() {
+        TyKind::Nullable(inner) | TyKind::PlatformNullable(inner) => {
+            marked_result(inner).declared()
+        }
+        TyKind::MutabilityFlexible(inner)
+        | TyKind::InProjection(inner)
+        | TyKind::OutProjection(inner) => marked_result(inner),
+        TyKind::Obj(_, arguments) => {
+            TypeEnhancement::new(true, arguments.iter().copied().map(marked_result).collect())
+        }
+        TyKind::Fun(signature) => TypeEnhancement::new(
+            true,
+            signature
+                .params
+                .iter()
+                .copied()
+                .chain([signature.ret])
+                .map(marked_result)
+                .collect(),
+        ),
+        TyKind::StarProjection(_) => TypeEnhancement::NONE,
+        _ => TypeEnhancement::new(true, Vec::new()),
+    }
+}
+
+fn java_result_enhancement(
+    owner: TypeName,
+    method: &super::super::classreader::MethodSig,
+    scope: JavaNullnessScope,
+    declared_result: Ty,
 ) -> ResultEnhancement {
-    if nullability == Some(JavaNullability::NotNull) {
+    if method.return_nullability == Some(JavaNullability::NotNull)
+        || (method.return_nullability.is_none()
+            && scope == JavaNullnessScope::Marked
+            && !declared_result.non_null().is_ty_param()
+            && super::super::physical_type::method_return_slot(&method.descriptor).reference)
+        || crate::jvm::mapped_builtin_declarations::classpath_jdk_result_is_not_null(
+            owner,
+            &method.name,
+            &method.descriptor,
+        )
+    {
         ResultEnhancement::NotNull
     } else if super::super::jvm_class_map::maps_to_distinct_jvm_internal(owner) {
         ResultEnhancement::MappedRealization
@@ -301,11 +513,24 @@ mod tests {
     }
 
     #[test]
+    fn not_null_reference_array_keeps_covariant_upper_bound() {
+        let base = Ty::obj("fixtures/Base");
+        assert_eq!(
+            java_type_nullability(Ty::array(base), Some(JavaNullability::NotNull)),
+            Ty::mutability_flexible(Ty::obj_args("kotlin/Array", &[Ty::platform_nullable(base)],)),
+        );
+        assert_eq!(
+            java_type_nullability(Ty::obj("kotlin/IntArray"), Some(JavaNullability::NotNull)),
+            Ty::obj("kotlin/IntArray"),
+        );
+    }
+
+    #[test]
     fn an_unqualified_java_type_variable_keeps_identity_and_a_flexible_bound() {
         let variable = Ty::ty_param("T", Ty::obj("java/lang/Object"));
 
         assert_eq!(
-            java_type_argument_nullability(variable),
+            java_type_argument_nullability(variable, JavaNullnessScope::Unmarked),
             Ty::ty_param("T", Ty::platform_nullable(Ty::obj("java/lang/Object")),)
         );
     }

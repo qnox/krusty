@@ -154,14 +154,31 @@ impl BodyLowering<'_, '_, '_> {
         (params, record.result)
     }
 
-    /// A call dispatched through the table of `owner`, a class another file of the module
-    /// declares: the slot is the one the module plan gave `target`, which the declaring file
-    /// fills, and the call crosses with the declaration's carriers as every override's body takes
-    /// them.
     fn planned_member_call(
         &mut self,
         owner: TypeName,
         target: krusty::fir::CallableId,
+        receiver: u32,
+        args: &[u32],
+    ) -> Result<Option<Value>, Unsupported> {
+        let record = &self.file.ir.referenced_module_callables[&target];
+        let (params, ret) = Self::module_member_abi(record, None);
+        self.planned_member_dispatch(
+            owner,
+            PlanKey::Callable(target),
+            (&params, ret),
+            receiver,
+            args,
+        )
+    }
+
+    /// The module plan assigns the slot for a function or accessor across file boundaries.
+    /// The call crosses with the declaration's carriers, as every override's body takes them.
+    fn planned_member_dispatch(
+        &mut self,
+        owner: TypeName,
+        target: PlanKey,
+        (params, ret): (&[Ty], Ty),
         receiver: u32,
         args: &[u32],
     ) -> Result<Option<Value>, Unsupported> {
@@ -176,10 +193,11 @@ impl BodyLowering<'_, '_, '_> {
                     qualified()
                 ));
             }
-            match (
-                numbered.fixed_slot(target),
-                numbered.number(PlanKey::Callable(target)),
-            ) {
+            let fixed_slot = match target {
+                PlanKey::Callable(callable) => numbered.fixed_slot(callable),
+                _ => None,
+            };
+            match (fixed_slot, numbered.number(target)) {
                 // A redeclared `kotlin.Any` member stands in its fixed class slot in every table.
                 (Some(slot), _) => model::Dispatch::Class(slot),
                 (None, Some(number)) => model::Dispatch::Interface(number),
@@ -193,24 +211,18 @@ impl BodyLowering<'_, '_, '_> {
         } else {
             model::Dispatch::Class(self.planned_class_slot(owner, target)?)
         };
-        let record = &self.file.ir.referenced_module_callables[&target];
-        let (params, ret) = Self::module_member_abi(record, None);
         let Some(object) = self.receiver(receiver)? else {
             return Ok(None);
         };
-        let arguments = self.arguments(args, &params)?;
+        let arguments = self.arguments(args, params)?;
         if self.terminated {
             return Ok(None);
         }
-        self.dispatch_through(object, through, &params, ret, &arguments)
+        self.dispatch_through(object, through, params, ret, &arguments)
     }
 
     /// The slot the module plan gives `target` in the table of `owner`, a class of another file.
-    fn planned_class_slot(
-        &self,
-        owner: TypeName,
-        target: krusty::fir::CallableId,
-    ) -> Result<u32, Unsupported> {
+    fn planned_class_slot(&self, owner: TypeName, target: PlanKey) -> Result<u32, Unsupported> {
         let qualified = || owner.render().replace('/', ".");
         let table = match self.file.slot_plan.table(owner) {
             Some(Ok(table)) => table,
@@ -229,7 +241,7 @@ impl BodyLowering<'_, '_, '_> {
         };
         table
             .slots
-            .get(&PlanKey::Callable(target))
+            .get(&target)
             .copied()
             .ok_or_else(|| declined!("a virtual call to a member `{}` does not plan", qualified()))
     }
@@ -363,10 +375,29 @@ impl BodyLowering<'_, '_, '_> {
                 let Some(receiver) = dispatch_receiver else {
                     return Err(declined!("a virtual call without a receiver (`{name}`)"));
                 };
-                if let (None, Some(target)) =
-                    (self.file.ir.class_id_by_name(*owner), *module_target)
-                {
-                    return self.module_member_call(*owner, target, receiver, args);
+                if self.file.ir.class_id_by_name(*owner).is_none() {
+                    if let Some(target) = *module_target {
+                        return self.module_member_call(*owner, target, receiver, args);
+                    }
+                    use krusty::fir::ResolvedPropertyOverrideTarget::Module;
+                    use krusty::ir::IrVirtualTarget::{PropertyGetter, PropertySetter};
+                    let key = match target {
+                        Some(PropertyGetter(Module(property))) => Some(PlanKey::Getter(*property)),
+                        Some(PropertySetter(Module(property))) => Some(PlanKey::Setter(*property)),
+                        _ => None,
+                    };
+                    if let Some(key) = key {
+                        let (params, ret) = params.as_ref().ok_or_else(|| {
+                            declined!("a cross-file virtual accessor without a declared signature")
+                        })?;
+                        return self.planned_member_dispatch(
+                            *owner,
+                            key,
+                            (params, *ret),
+                            receiver,
+                            args,
+                        );
+                    }
                 }
                 self.virtual_call(*owner, name, params.as_ref(), *target, receiver, args)
             }
@@ -430,8 +461,26 @@ impl BodyLowering<'_, '_, '_> {
                 {
                     return self.type_of(*target, substitutions);
                 }
+                // A call whose selected declaration is the Kotlin function invocation role is the
+                // invocation of a function value, whatever type wears it: an object of a `fun
+                // interface` extending a function type is called through the same protocol a
+                // lambda is.
+                if let Some(receiver) = dispatch_receiver.filter(|_| {
+                    defaults.is_empty()
+                        && self
+                            .file
+                            .ir
+                            .semantic_call_roles
+                            .get(&site)
+                            .copied()
+                            .or(realization.semantic_role)
+                            == Some(krusty::backend::BackendSemanticCallRole::KotlinFunctionInvoke)
+                }) {
+                    return self.invoke_function(receiver, args, params, *ret);
+                }
                 if let Some(result) =
                     self.published_dependency_member_call(dispatch::PublishedDependencyCall {
+                        site,
                         target: *target,
                         key: PlanKey::DependencyCallable(*target),
                         slot_identity: *target,
@@ -500,26 +549,62 @@ impl BodyLowering<'_, '_, '_> {
                         return realized;
                     }
                 }
-                if let Some(realized) =
-                    self.floating_range_construction(signature, dispatch_receiver, args, *ret)
-                {
-                    return realized;
-                }
                 let symbols = self.file.dependency_symbols;
+                // A bodyless member, an abstract interface function, has no export; a call
+                // leaving its arguments out goes through the default entry its module published.
+                let entries = self.file.dependency_default_entries;
+                let omits_arguments = !defaults.is_empty();
                 let export_of = |realization: &krusty::backend::BackendCallableFact| {
                     realization
                         .dependency_callable
                         .as_ref()
-                        .and_then(|identity| symbols.get(identity))
+                        .and_then(|identity| {
+                            symbols.get(identity).or_else(|| {
+                                omits_arguments.then(|| entries.get(identity)).flatten()
+                            })
+                        })
                 };
                 // A call through a dependency interface's member is virtual: the receiver's class
                 // may override it. The exported default body is what a class that inherits the
                 // default reaches from its dispatch record, so a call never enters it directly.
+                // A call that omits arguments enters the declaration's default entry instead,
+                // which evaluates the defaults and then dispatches.
                 let virtual_interface_member = dispatch_receiver.is_some()
+                    && defaults.is_empty()
                     && realization.owner_is_interface
                     && realization.is_member_function()
                     && realization.member_realization
                         == krusty::libraries::MemberRealization::Dispatch;
+                if let Some(receiver) = dispatch_receiver.filter(|_| {
+                    virtual_interface_member
+                        && realization
+                            .klib_body_declaration_modifiers
+                            .is_some_and(|modifiers| modifiers.is_suspend())
+                }) {
+                    let frame = krusty::backend::published_dependency_member_frame(
+                        self.file.ir,
+                        site,
+                        realization,
+                        callee,
+                    )?;
+                    let identity = realization.member_slot_identity().ok_or_else(|| {
+                        declined!("a suspend interface member without its declaration identity")
+                    })?;
+                    let physical = super::super::super::intrinsics::FunctionSignature::new(
+                        owner,
+                        &name,
+                        &frame.declared_parameters,
+                        frame.declared_result,
+                    );
+                    return self.dependency_interface_stub(
+                        identity,
+                        super::implementor_dispatch::DependencyInterfaceMember::Function(physical),
+                        receiver,
+                        args,
+                        &frame.applied_parameters,
+                        frame.applied_result,
+                    );
+                }
                 let export = if virtual_interface_member {
                     None
                 } else {
@@ -609,6 +694,26 @@ impl BodyLowering<'_, '_, '_> {
                             },
                         ) {
                             return realized;
+                        }
+                        // The selected Comparable member can dispatch to any linked implementor.
+                        // Its runtime boxes and other units' classes share this declared frame.
+                        let comparable_identity = (realization.owner_is_interface
+                            && super::super::super::intrinsics::is_comparable_compare_to(
+                                signature,
+                            ))
+                        .then(|| realization.member_slot_identity())
+                        .flatten();
+                        if let Some(identity) = comparable_identity {
+                            return self.dependency_interface_stub(
+                                identity,
+                                super::implementor_dispatch::DependencyInterfaceMember::Function(
+                                    signature,
+                                ),
+                                receiver,
+                                args,
+                                params,
+                                *ret,
+                            );
                         }
                         // A receiver typed by a RUNTIME-KNOWN type this file puts a class of its
                         // own behind may be one of those objects, and every table below answers
@@ -969,7 +1074,14 @@ impl BodyLowering<'_, '_, '_> {
                             if realization.owner_is_interface {
                                 if let Some(identity) = realization.member_slot_identity() {
                                     return self.dependency_interface_stub(
-                                        identity, signature, receiver, args, params, *ret,
+                                        identity,
+                                        super::implementor_dispatch::DependencyInterfaceMember::Function(
+                                            signature,
+                                        ),
+                                        receiver,
+                                        args,
+                                        params,
+                                        *ret,
                                     );
                                 }
                             }

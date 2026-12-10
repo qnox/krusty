@@ -63,23 +63,7 @@ fn dependency_suspend_inline_calls_expand_from_bodies_serialized_without_a_prepa
     let source = work.join(&library_file);
     std::fs::write(&source, &library).unwrap();
     let library = work.join("fixture");
-    let output = std::process::Command::new(root.join("bin/kotlinc-native"))
-        .args([
-            "-Xklib-ir-inliner=disabled",
-            "-p",
-            "library",
-            "-nopack",
-            "-o",
-        ])
-        .arg(&library)
-        .arg(&source)
-        .output()
-        .expect("run exact Native KLIB producer");
-    assert!(
-        output.status.success(),
-        "producer failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    common::kotlinc_native_library(&[&source], &["-Xklib-ir-inliner=disabled"], &library);
 
     let libraries = KlibLibraries::open(&[
         KlibLibraryInput::platform_stdlib(

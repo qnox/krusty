@@ -835,6 +835,16 @@ pub(super) fn realize_expected_shape(
         crate::symbol_resolver::unify_inferred_ty(shape, actual, &mut bindings);
         crate::symbol_resolver::ty_subst_keep_unbound(shape, &bindings)
     };
+    // An inferred intersection constrains which declaration may be selected. The selected
+    // declaration still owns the adapter input. Erasing the intersection itself would turn a
+    // primitive input into an Object bridge parameter, for example.
+    let realize_input = |shape: Ty, actual: Ty| {
+        if matches!(shape.non_null().kind(), TyKind::Intersection(_)) {
+            actual
+        } else {
+            specialize_occurrence(shape, actual)
+        }
+    };
     let mut parameters = expected.params.clone();
     for (target, argument) in plan.iter().enumerate() {
         let Some(target_parameter) = target_params.get(target).copied() else {
@@ -843,7 +853,7 @@ pub(super) fn realize_expected_shape(
         match argument {
             AdaptedRefArgument::Value(value) => {
                 if let Some(parameter) = parameters.get_mut(*value) {
-                    *parameter = specialize_occurrence(*parameter, target_parameter);
+                    *parameter = realize_input(*parameter, target_parameter);
                 }
             }
             AdaptedRefArgument::Vararg {
@@ -854,7 +864,7 @@ pub(super) fn realize_expected_shape(
                 let parameter = vararg_input_type(target_parameter, *whole_array);
                 for value in values {
                     if let Some(expected_parameter) = parameters.get_mut(*value) {
-                        *expected_parameter = specialize_occurrence(*expected_parameter, parameter);
+                        *expected_parameter = realize_input(*expected_parameter, parameter);
                     }
                 }
             }

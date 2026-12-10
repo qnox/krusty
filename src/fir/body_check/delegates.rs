@@ -634,6 +634,7 @@ impl BodyFirChecker<'_> {
                     context_binding: None,
                     singleton: None,
                     context_parameter: false,
+                    context_receiver_role: None,
                     construction_sites: Vec::new(),
                 }
             }
@@ -650,6 +651,7 @@ impl BodyFirChecker<'_> {
                     }),
                     singleton: None,
                     context_parameter: true,
+                    context_receiver_role: None,
                     construction_sites: Vec::new(),
                 }
             }
@@ -665,6 +667,7 @@ impl BodyFirChecker<'_> {
                         companion_owner: None,
                     }),
                     context_parameter: false,
+                    context_receiver_role: None,
                     construction_sites: Vec::new(),
                 }
             }
@@ -1355,6 +1358,7 @@ mod tests {
             }),
             singleton: None,
             context_parameter: true,
+            context_receiver_role: None,
             construction_sites: Vec::new(),
         };
         let resolved = |ty| {

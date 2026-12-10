@@ -18,7 +18,7 @@ pub fn is_local(ir: &IrFile, class: &IrClass) -> bool {
 
 /// [`is_local`], finding each declared owner through `class_id`, which must answer as
 /// [`IrFile::class_id_by_name`] does.
-fn is_local_in(
+pub(super) fn is_local_in(
     ir: &IrFile,
     class: &IrClass,
     class_id: &dyn Fn(TypeName) -> Option<crate::ir::ClassId>,
@@ -57,12 +57,25 @@ pub(crate) fn enclosing_type_parameters(ir: &IrFile, class: &IrClass) -> Vec<Str
 /// object or an enum entry body: a file declaring none of them has no local class id, and its
 /// classes' owners need no lookup at all.
 pub fn names(ir: &IrFile) -> HashSet<TypeName> {
+    let Some(class_ids) = potential_local_owners(ir) else {
+        return HashSet::default();
+    };
+    let class_id = |owner: TypeName| class_ids.get(&owner).copied();
+    ir.classes
+        .iter()
+        .filter(|class| class.is_enum_entry || is_local_in(ir, class, &class_id))
+        .map(|class| class.fq_name_id())
+        .collect()
+}
+
+/// The first class of each name, when the file contains any declaration that can make a child local.
+pub(super) fn potential_local_owners(ir: &IrFile) -> Option<HashMap<TypeName, crate::ir::ClassId>> {
     if !ir
         .classes
         .iter()
         .any(|class| class.is_local_class || class.is_anonymous_object || class.is_enum_entry)
     {
-        return HashSet::default();
+        return None;
     }
     let mut class_ids = HashMap::with_capacity_and_hasher(ir.classes.len(), Default::default());
     for (id, class) in ir.classes.iter().enumerate() {
@@ -71,12 +84,7 @@ pub fn names(ir: &IrFile) -> HashSet<TypeName> {
             .entry(class.fq_name)
             .or_insert(crate::ir::ClassId::try_from(id).expect("too many classes for a class id"));
     }
-    let class_id = |owner: TypeName| class_ids.get(&owner).copied();
-    ir.classes
-        .iter()
-        .filter(|class| class.is_enum_entry || is_local_in(ir, class, &class_id))
-        .map(|class| class.fq_name_id())
-        .collect()
+    Some(class_ids)
 }
 
 /// Anonymous declarations use their raw class ID even inside an enum entry's namespace.

@@ -20,6 +20,13 @@ const WRAPPERS: [(&str, &str, &str); 8] = [
     ("java/lang/Double", "D", "boxDouble"),
 ];
 
+/// The wrapper class boxing a primitive of `descriptor`, or `None` for a reference.
+pub(super) fn wrapper_class(descriptor: &str) -> Option<&'static str> {
+    WRAPPERS
+        .iter()
+        .find_map(|(wrapper, primitive, _)| (*primitive == descriptor).then_some(*wrapper))
+}
+
 /// The `Boxing` method replacing `node` when it is a primitive's `valueOf` boxing call.
 fn replacement(node: &Node) -> Option<&'static str> {
     let Node::Insn(Insn::Method {

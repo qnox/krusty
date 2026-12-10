@@ -215,9 +215,9 @@ pub(super) fn materialize_top_level_delegate(
         setter,
         ir,
     );
-    ir.fn_source_order.insert(getter, source_order);
+    ir.facts_mut(getter).source_order = Some(source_order);
     if let Some(setter) = setter {
-        ir.fn_source_order.insert(setter, source_order);
+        ir.facts_mut(setter).source_order = Some(source_order);
     }
     let type_params = declaration_type_parameters(index, property.declaration);
     for function in std::iter::once(getter).chain(setter) {
@@ -456,7 +456,7 @@ pub(super) fn materialize_member_delegate(
     }
     let type_params = declaration_type_parameters(index, property.declaration);
     for function in std::iter::once(getter).chain(setter) {
-        ir.fn_source_order.insert(function, source_order);
+        ir.facts_mut(function).source_order = Some(source_order);
         if property.flags.has(DeclarationFlags::OPEN) {
             ir.open_methods.insert(function);
         }
@@ -474,6 +474,7 @@ pub(super) fn materialize_member_delegate(
     ir.classes[class_id as usize].properties.push(IrProperty {
         origin: crate::ir::IrPropertyOrigin::Declaration,
         name: property.name.clone(),
+        declaration_span: property.declaration_source.map(|source| source.declaration),
         diagnostic_span: property.diagnostic_span,
         getter_diagnostic_span: property.getter_diagnostic_span,
         setter_diagnostic_span: property.setter_diagnostic_span,
@@ -731,7 +732,7 @@ pub(super) fn materialize_member_extension_delegate(
 
     let type_params = declaration_type_parameters(index, property.declaration);
     for function in std::iter::once(getter).chain(setter) {
-        ir.fn_source_order.insert(function, source_order);
+        ir.facts_mut(function).source_order = Some(source_order);
         ir.fresh_method_decls.push(function);
         if property.flags.has(DeclarationFlags::OPEN) {
             ir.open_methods.insert(function);
@@ -760,6 +761,7 @@ pub(super) fn materialize_member_extension_delegate(
         .or_default()
         .push(crate::ir::MemberExtProp {
             name: property.name.clone(),
+            declaration_span: property.declaration_source.map(|source| source.declaration),
             diagnostic_span: property.diagnostic_span,
             getter_diagnostic_span: property.getter_diagnostic_span,
             setter_diagnostic_span: property.setter_diagnostic_span,

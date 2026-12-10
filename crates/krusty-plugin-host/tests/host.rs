@@ -4,8 +4,10 @@
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+use krusty_plugin_api::ir::ClassName;
 use krusty_plugin_host::{
-    provision_artifact, ArtifactPin, Curl, Environment, Host, HostError, HostRuntime, LoadedPlugin,
+    provision_artifact, ArtifactPin, ClassHeader, ClassKind, ClassStatus, Curl, Environment,
+    FunctionHeader, Host, HostError, HostRuntime, LoadedPlugin, Modality,
 };
 use sha2::{Digest, Sha256};
 
@@ -15,26 +17,39 @@ use support::{kotlinc, runtime, runtime_running_java, start};
 /// The power-assert jar pinned for each Kotlin release the host tests run under: release, SHA-256
 /// and size. A pin names the exact bytes of one release's jar, so it is the one place a release is
 /// spelled; the tests pick the row of the harness's release.
-const POWER_ASSERT: &[(&str, &str, u64)] = &[(
-    "2.4.21",
-    "9dcb128f1129d10efcfd5f951f253894f01c1cfd543b390eec56d5d5f2d57b28",
-    420_767,
-)];
+const POWER_ASSERT: &[(&str, &str, u64)] = &[
+    (
+        "2.4.21",
+        "9dcb128f1129d10efcfd5f951f253894f01c1cfd543b390eec56d5d5f2d57b28",
+        420_767,
+    ),
+    (
+        "2.5.0",
+        "34cd68b4704b7801d38cc21cade3e9933d49e43ee244848c9a5d523bc72bc644",
+        421_452,
+    ),
+];
 
-/// The power-assert pin of the harness's release.
-fn power_assert_pin() -> ArtifactPin {
+fn pinned_plugin(artifact: &str, pins: &[(&str, &str, u64)]) -> ArtifactPin {
     let release = support::kotlin_version();
-    let &(version, sha256, size) = POWER_ASSERT
+    let &(version, sha256, size) = pins
         .iter()
         .find(|(version, _, _)| *version == release)
-        .unwrap_or_else(|| panic!("no power-assert jar is pinned for Kotlin {release}"));
+        .unwrap_or_else(|| panic!("no {artifact} jar is pinned for Kotlin {release}"));
     ArtifactPin {
         group: "org.jetbrains.kotlin".into(),
-        artifact: "kotlin-power-assert-compiler-plugin-embeddable".into(),
+        artifact: artifact.into(),
         version: version.into(),
         sha256: sha256.into(),
         size,
     }
+}
+
+fn power_assert_pin() -> ArtifactPin {
+    pinned_plugin(
+        "kotlin-power-assert-compiler-plugin-embeddable",
+        POWER_ASSERT,
+    )
 }
 
 /// The power-assert jar, provisioned like any pinned jar (verified, cached and published by an
@@ -585,5 +600,194 @@ fn metro_reports_the_fir_extensions_its_registrar_configures() {
             ),
         ]
         .map(|(extension, count)| (extension.to_string(), count))
+    );
+}
+
+/// The all-open jar of the harness's release: SHA-256 and size.
+const ALL_OPEN: &[(&str, &str, u64)] = &[
+    (
+        "2.4.21",
+        "ec34a22a1914f4d102c1795a013729d39efbaa416adf7169da87747c614b9a40",
+        21_625,
+    ),
+    (
+        "2.5.0",
+        "f537b08b45c806b71175067d98442b2558420bb4a5766a54e71a4cea885da22e",
+        21_919,
+    ),
+];
+
+fn all_open() -> String {
+    static JAR: OnceLock<String> = OnceLock::new();
+    JAR.get_or_init(|| {
+        let (_, env) = runtime();
+        let pin = pinned_plugin("kotlin-allopen-compiler-plugin-embeddable", ALL_OPEN);
+        provision_artifact(
+            &pin,
+            "the plugin host test",
+            &env,
+            &Curl,
+            &mut std::io::stderr(),
+        )
+        .unwrap_or_else(|error| panic!("{error}"))
+        .to_string_lossy()
+        .into_owned()
+    })
+    .clone()
+}
+
+fn demo(name: &str) -> ClassName {
+    ClassName {
+        package: "demo".into(),
+        classes: vec![name.into()],
+    }
+}
+
+fn header(
+    name: &str,
+    kind: ClassKind,
+    annotations: &[&str],
+    supertypes: &[&str],
+    functions: &[&str],
+) -> ClassHeader {
+    ClassHeader {
+        name: demo(name),
+        kind,
+        modality: None,
+        annotations: annotations.iter().map(|name| demo(name)).collect(),
+        supertypes: supertypes.iter().map(|name| demo(name)).collect(),
+        functions: functions
+            .iter()
+            .map(|name| FunctionHeader {
+                name: (*name).into(),
+                modality: None,
+            })
+            .collect(),
+    }
+}
+
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable and all-open"]
+fn all_open_opens_the_classes_krusty_resolved_through_the_hosted_fir_session() {
+    let (runtime, env) = runtime();
+    let mut host = start(&runtime, &env);
+    host.load(
+        &[all_open()],
+        &["plugin:org.jetbrains.kotlin.allopen:annotation=demo.Open".into()],
+    )
+    .unwrap();
+    let headers = [
+        header("Open", ClassKind::Annotation, &[], &[], &[]),
+        header("Service", ClassKind::Class, &["Open"], &[], &["run"]),
+        header("Child", ClassKind::Class, &[], &["Service"], &[]),
+        header("Plain", ClassKind::Class, &[], &[], &[]),
+        header("OpenInterface", ClassKind::Interface, &["Open"], &[], &[]),
+    ];
+    let open = Some(Modality::Open);
+    let statuses = host.fir_statuses(&headers).unwrap();
+    assert_eq!(
+        statuses,
+        [
+            ClassStatus {
+                modality: None,
+                functions: vec![]
+            },
+            ClassStatus {
+                modality: open,
+                functions: vec![open]
+            },
+            ClassStatus {
+                modality: open,
+                functions: vec![]
+            },
+            ClassStatus {
+                modality: None,
+                functions: vec![]
+            },
+            ClassStatus {
+                modality: None,
+                functions: vec![]
+            },
+        ]
+    );
+}
+
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable and all-open"]
+fn all_open_follows_a_nested_meta_annotation_by_its_resolved_identity() {
+    let (runtime, env) = runtime();
+    let mut host = start(&runtime, &env);
+    host.load(
+        &[all_open()],
+        &["plugin:org.jetbrains.kotlin.allopen:annotation=demo.Open".into()],
+    )
+    .unwrap();
+    let mark = ClassName {
+        package: "demo".into(),
+        classes: vec!["Outer".into(), "Mark".into()],
+    };
+    let mut nested = header("Mark", ClassKind::Annotation, &["Open"], &[], &[]);
+    nested.name = mark.clone();
+    let mut service = header("Service", ClassKind::Class, &[], &[], &[]);
+    service.annotations = vec![mark];
+    let headers = [
+        header("Open", ClassKind::Annotation, &[], &[], &[]),
+        header("Outer", ClassKind::Class, &[], &[], &[]),
+        nested,
+        service,
+    ];
+    let statuses = host.fir_statuses(&headers).unwrap();
+    assert_eq!(statuses[3].modality, Some(Modality::Open));
+}
+
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable and all-open"]
+fn all_open_gets_the_outer_class_of_a_nested_class_as_its_containing_class() {
+    let (runtime, env) = runtime();
+    let mut host = start(&runtime, &env);
+    host.load(
+        &[all_open()],
+        &["plugin:org.jetbrains.kotlin.allopen:annotation=demo.Open".into()],
+    )
+    .unwrap();
+    let mut inner = header("Inner", ClassKind::Class, &["Open"], &[], &["run"]);
+    inner.name = ClassName {
+        package: "demo".into(),
+        classes: vec!["Outer".into(), "Inner".into()],
+    };
+    let headers = [
+        header("Open", ClassKind::Annotation, &[], &[], &[]),
+        header("Outer", ClassKind::Class, &[], &[], &[]),
+        inner,
+    ];
+    let open = Some(Modality::Open);
+    let statuses = host.fir_statuses(&headers).unwrap();
+    assert_eq!(statuses[2].modality, open);
+    assert_eq!(statuses[2].functions, vec![open]);
+}
+
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable and all-open"]
+fn a_nested_class_whose_outer_class_was_not_sent_is_refused_by_name() {
+    let (runtime, env) = runtime();
+    let mut host = start(&runtime, &env);
+    host.load(
+        &[all_open()],
+        &["plugin:org.jetbrains.kotlin.allopen:annotation=demo.Open".into()],
+    )
+    .unwrap();
+    let mut inner = header("Inner", ClassKind::Class, &["Open"], &[], &[]);
+    inner.name = ClassName {
+        package: "demo".into(),
+        classes: vec!["Outer".into(), "Inner".into()],
+    };
+    let headers = [header("Open", ClassKind::Annotation, &[], &[], &[]), inner];
+    assert_eq!(
+        host.fir_statuses(&headers).unwrap_err(),
+        HostError::Plugin {
+            message:
+                "the class demo/Outer.Inner is nested in demo/Outer, which krusty did not send"
+                    .into()
+        }
     );
 }

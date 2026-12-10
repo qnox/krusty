@@ -13,13 +13,24 @@
 //! are only spelled once the table is complete: a frame's operands are recorded after its marker.
 
 use std::borrow::Cow;
+use std::ops::Range;
 
 use super::line_numbers::interleave_dropped_lines;
 use super::local_variables::LocalEntryPlacement;
 use super::{ClassWriter, CodeBuilder};
 use crate::jvm::inliner::{inline_scopes, InlineScopes};
+use crate::kotlin_version::ReferenceProfile;
 
 pub(super) type LocalEntry = (u16, Option<u16>, u16, String, String);
+
+#[derive(Clone, Default)]
+pub(super) struct EmittedInlineScopes {
+    numbered: Vec<InlineScopeFrame>,
+    reference: ReferenceProfile,
+    open_local_ranges: Vec<(usize, u16)>,
+    local_ranges: Vec<(Range<usize>, u16)>,
+    finalizer_ranges: crate::fx_hash::HashMap<u64, Vec<Range<u16>>>,
+}
 
 /// One inline frame the method's body expands.
 #[derive(Clone, Debug)]
@@ -58,17 +69,103 @@ impl InlineScopeFrame {
 
 impl CodeBuilder {
     pub fn inline_scope_frames(&self) -> &[InlineScopeFrame] {
-        &self.inline_scope_frames
+        &self.inline_scopes.numbered
     }
 
-    pub fn register_inline_scope_frame(&mut self, frame: InlineScopeFrame) {
-        self.inline_scope_frames.push(frame);
+    pub fn register_inline_scope_frame(
+        &mut self,
+        frame: InlineScopeFrame,
+        reference: ReferenceProfile,
+    ) {
+        self.inline_scopes.reference = reference;
+        self.inline_scopes.numbered.push(frame);
     }
 
     pub fn inline_scope_frame_mut(&mut self, id: u64) -> Option<&mut InlineScopeFrame> {
-        self.inline_scope_frames
+        self.inline_scopes
+            .numbered
             .iter_mut()
             .find(|frame| frame.id == id)
+    }
+
+    /// Save the open inline-local ranges at entry to an emitter's lexical scope.
+    pub fn inline_local_scope_depth(&self) -> usize {
+        self.inline_scopes.open_local_ranges.len()
+    }
+
+    /// Start a spliced lambda's own slots after its operands and frame marker.
+    pub fn open_inline_local_range(&mut self, first_local: u16) {
+        self.inline_scopes
+            .open_local_ranges
+            .push((self.bytes.len(), first_local));
+    }
+
+    /// Close the inline-local ranges opened inside the lexical scope, innermost first.
+    pub fn close_inline_local_ranges(&mut self, depth: usize) {
+        let scopes = &mut self.inline_scopes;
+        for (start, first_local) in scopes.open_local_ranges.drain(depth..).rev() {
+            let end = self.bytes.len();
+            if start < end {
+                scopes.local_ranges.push((start..end, first_local));
+            }
+        }
+    }
+
+    pub(super) fn inline_local_ranges(&self) -> &[(Range<usize>, u16)] {
+        &self.inline_scopes.local_ranges
+    }
+
+    /// A transfer's cleanup is outside every inline frame it left before running that cleanup.
+    pub fn exclude_inline_local_range(&mut self, frame: u64, bytes: Range<usize>) {
+        let (Ok(start), Ok(end)) = (u16::try_from(bytes.start), u16::try_from(bytes.end)) else {
+            return;
+        };
+        if start >= end {
+            return;
+        }
+        self.inline_scopes
+            .finalizer_ranges
+            .entry(frame)
+            .or_default()
+            .push(start..end);
+    }
+
+    fn split_inline_local(&self, frame: u64, entry: &LocalEntry) -> Option<Vec<LocalEntry>> {
+        let mut gaps = self.inline_scopes.finalizer_ranges.get(&frame)?.clone();
+        gaps.sort_unstable_by_key(|range| range.start);
+        let mut start = entry.0;
+        let end = entry.1.map_or(u16::MAX, |len| start.saturating_add(len));
+        let ranges = gaps
+            .into_iter()
+            .filter(|gap| gap.end > entry.0 && gap.start < end);
+        let mut parts = Vec::new();
+        let mut changed = false;
+        for gap in ranges {
+            changed = true;
+            if start < gap.start {
+                parts.push((
+                    start,
+                    Some(gap.start - start),
+                    entry.2,
+                    entry.3.clone(),
+                    entry.4.clone(),
+                ));
+            }
+            start = start.max(gap.end);
+        }
+        if !changed {
+            return None;
+        }
+        if start < end {
+            parts.push((
+                start,
+                entry.1.map(|_| end - start),
+                entry.2,
+                entry.3.clone(),
+                entry.4.clone(),
+            ));
+        }
+        Some(parts)
     }
 
     /// Where the marker of `frame` starts, once it is recorded.
@@ -84,17 +181,48 @@ impl CodeBuilder {
 
     /// The recorded locals, named as the method's table names them.
     pub fn named_local_entries(&self) -> Cow<'_, [LocalEntry]> {
-        if self.inline_scope_frames.is_empty() {
+        let numbered = !self.inline_scope_frames().is_empty();
+        let split = !self.inline_scopes.finalizer_ranges.is_empty();
+        if !numbered && !split {
             return Cow::Borrowed(&self.local_entries);
         }
-        let names = Naming::new(self).names();
-        Cow::Owned(
-            self.local_entries
-                .iter()
-                .zip(names)
-                .map(|(entry, name)| (entry.0, entry.1, entry.2, name, entry.4.clone()))
-                .collect(),
-        )
+        let mut names = numbered.then(|| Naming::new(self).names().into_iter());
+        let mut entries = Vec::with_capacity(self.local_entries.len());
+        let mut resumed = Vec::new();
+        for (entry, placement) in self.local_entries.iter().zip(&self.local_entry_placements) {
+            let name = names.as_mut().and_then(Iterator::next);
+            let mut entry = entry.clone();
+            if let Some(name) = name {
+                entry.3 = name;
+            }
+            // Number the complete lexical table first. A resumed range keeps the lexical
+            // declaration's name. Resumed rows follow the original body locals.
+            let parts = match placement {
+                LocalEntryPlacement::FrameMarker(frame)
+                | LocalEntryPlacement::FrameBeforeMarker(frame)
+                | LocalEntryPlacement::FrameLocal(frame, _) => {
+                    self.split_inline_local(*frame, &entry)
+                }
+                _ => None,
+            };
+            if let Some(parts) = parts {
+                let mut parts = parts.into_iter();
+                entries.extend(parts.next());
+                resumed.extend(parts.map(|part| (entry.0, part)));
+            } else {
+                entries.push(entry);
+            }
+        }
+        resumed.sort_by_key(|(original_start, entry)| (entry.0, *original_start));
+        let body_end = entries
+            .iter()
+            .rposition(|entry| entry.0 != 0 || entry.1.is_some())
+            .map_or(0, |last| last + 1);
+        entries.splice(
+            body_end..body_end,
+            resumed.into_iter().map(|(_, entry)| entry),
+        );
+        Cow::Owned(entries)
     }
 }
 
@@ -142,8 +270,9 @@ impl ClassWriter {
         let mapped = class.copied_lines(map, &written, &queries);
         let mut entries = entries.into_owned();
         for ((index, _), line) in calls.into_iter().zip(mapped) {
-            entries[index].3 =
-                inline_scopes::with_call_site_line(&entries[index].3, |_| i32::from(line));
+            entries[index].3 = inline_scopes::with_call_site_line(&entries[index].3, |_| {
+                i32::try_from(line).expect("SMAP outputs are bounded by i32::MAX")
+            });
         }
         Cow::Owned(entries)
     }
@@ -160,7 +289,7 @@ struct Naming<'c> {
 impl<'c> Naming<'c> {
     fn new(code: &'c CodeBuilder) -> Self {
         let markers = code
-            .inline_scope_frames
+            .inline_scope_frames()
             .iter()
             .map(|frame| {
                 code.local_entry_placements.iter().position(|placement| {
@@ -180,7 +309,7 @@ impl<'c> Naming<'c> {
     }
 
     fn frames(&self) -> &'c [InlineScopeFrame] {
-        &self.code.inline_scope_frames
+        self.code.inline_scope_frames()
     }
 
     fn frame(&self, id: u64) -> Option<usize> {
@@ -216,7 +345,7 @@ impl<'c> Naming<'c> {
             .iter()
             .enumerate()
             .filter(move |(_, placement)| match placement {
-                LocalEntryPlacement::FrameLocal(owner)
+                LocalEntryPlacement::FrameLocal(owner, _)
                 | LocalEntryPlacement::FrameBeforeMarker(owner) => *owner == frame,
                 _ => false,
             })
@@ -359,7 +488,7 @@ impl<'c> Naming<'c> {
             }
             let inside = match placement {
                 LocalEntryPlacement::FrameMarker(owner)
-                | LocalEntryPlacement::FrameLocal(owner)
+                | LocalEntryPlacement::FrameLocal(owner, _)
                 | LocalEntryPlacement::FrameBeforeMarker(owner) => self.within(*owner, this.id),
                 LocalEntryPlacement::Plain => {
                     let at = self.code.local_entries[entry].0;
@@ -382,6 +511,7 @@ impl<'c> Naming<'c> {
         let mut scopes = InlineScopes {
             inlined: this.scope - 1,
             call_site_line: self.call_site_line(frame).unwrap_or(0),
+            reference: self.code.inline_scopes.reference,
         };
         let numbered = scopes.number_table(&[], &table);
         for (entry, name) in body.into_iter().zip(numbered) {
@@ -457,8 +587,8 @@ mod tests {
         let mut placed = frame(1, lambda, Some(0), 23);
         placed.scope = 2;
         placed.count = 1;
-        code.register_inline_scope_frame(callee);
-        code.register_inline_scope_frame(placed);
+        code.register_inline_scope_frame(callee, ReferenceProfile::default());
+        code.register_inline_scope_frame(placed, ReferenceProfile::default());
         assert_eq!(
             names(&code),
             [
@@ -495,9 +625,9 @@ mod tests {
         inner.unit = Some(1);
         inner.scope = 1;
         inner.count = 1;
-        code.register_inline_scope_frame(callee);
-        code.register_inline_scope_frame(outer);
-        code.register_inline_scope_frame(inner);
+        code.register_inline_scope_frame(callee, ReferenceProfile::default());
+        code.register_inline_scope_frame(outer, ReferenceProfile::default());
+        code.register_inline_scope_frame(inner, ReferenceProfile::default());
         assert_eq!(
             names(&code),
             [

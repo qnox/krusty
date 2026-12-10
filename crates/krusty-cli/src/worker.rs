@@ -31,7 +31,7 @@ pub mod java_compilation;
 mod jps_handoff;
 
 pub use java_compilation::JavaCompilation;
-pub use jps_handoff::{FailureKind, Handoff, WorkFailure};
+pub use jps_handoff::{FailureKind, Handoff, JpsBuilder, WorkFailure};
 
 /// One compilation the worker was asked to perform, in krusty's terms.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -501,12 +501,27 @@ pub fn translate(arguments: &[String]) -> Result<WorkUnit, Refusal> {
                 }
                 index += 2;
             }
-            "--plugin-id" | "--plugin-classpath" => {
-                // A compiler plugin changes what is emitted, and krusty does not load bazel-supplied
-                // plugin jars. Refusing keeps a plugin's output from silently going missing.
-                return Err(Refusal::Unsupported(format!(
-                    "{flag}: krusty does not load compiler plugins supplied by the build"
-                )));
+            // The build's plugin id carries nothing krusty reads: a plugin is identified by the
+            // registrar its jar declares, as for `-Xplugin`.
+            "--plugin-id" => {
+                value_of(index, flag)?;
+                index += 2;
+            }
+            // The jars of one plugin, joined by `:` (`builder-args.bzl`). They are handed to krusty as
+            // `-Xplugin`, which activates the native implementation the jar declares and reports a
+            // jar it has none for as an unsupported compiler plugin rather than compiling without it.
+            "--plugin-classpath" => {
+                let value = value_of(index, flag)?;
+                let jars = value
+                    .split(':')
+                    .filter(|jar| !jar.is_empty())
+                    .collect::<Vec<_>>();
+                if jars.is_empty() {
+                    return Err(Refusal::Malformed(format!("{flag} requires a jar")));
+                }
+                unit.kotlinc_args
+                    .push(format!("-Xplugin={}", jars.join(",")));
+                index += 2;
             }
             // `--reduced-classpath-mode true` (and the `--direct-dependencies` list that accompanies
             // it) narrow what the builder puts on the classpath. Ignoring the optimization is safe:
@@ -525,7 +540,7 @@ pub fn translate(arguments: &[String]) -> Result<WorkUnit, Refusal> {
                 unit.inert.push(flag.to_string());
                 index += 1;
                 // Plugin order is a list. Consume all entries rather than meeting them as stray
-                // arguments; any actual plugin is refused by the plugin flags above.
+                // arguments. The plugins a request names run in krusty's own order.
                 while index < arguments.len() && !arguments[index].starts_with("--") {
                     index += 1;
                 }
@@ -579,6 +594,7 @@ pub fn translate(arguments: &[String]) -> Result<WorkUnit, Refusal> {
         .filter(|problem| problem.is_error)
         .map(|problem| problem.message.as_str())
         .chain(parsed.configuration_errors.iter().map(String::as_str))
+        .chain(parsed.retired_version_error.as_deref())
         .collect();
     if !feature_errors.is_empty() {
         return Err(Refusal::Unsupported(feature_errors.join("; ")));
@@ -838,10 +854,12 @@ pub struct WorkResponse {
 }
 
 /// Serve one request. Returns the response bazel should receive. A request krusty does not
-/// compile is handed to the JPS builder when `setup` names one, and fails otherwise.
+/// compile is handed to the JPS builder when `setup` names one, and fails otherwise. `builder` is
+/// that builder as the worker's earlier requests left it.
 pub fn serve(
     request: &WorkRequest,
     setup: &WorkerSetup,
+    builder: &mut JpsBuilder,
     compile: &dyn Fn(WorkUnit) -> Result<(), WorkFailure>,
 ) -> WorkResponse {
     let arguments = match expand_flagfiles(&request.arguments) {
@@ -892,7 +910,7 @@ pub fn serve(
         ),
     };
     match &setup.handoff {
-        Some(handoff) => handoff.compile(request, label.as_deref(), &failure, &note),
+        Some(handoff) => handoff.compile(builder, request, label.as_deref(), &failure, &note),
         None => WorkResponse {
             exit_code: 1,
             output: format!("{note}{}", failure.report),
@@ -909,6 +927,7 @@ pub fn run(
     compile: &dyn Fn(WorkUnit) -> Result<(), WorkFailure>,
 ) -> std::io::Result<()> {
     let mut line = String::new();
+    let mut builder = JpsBuilder::default();
     loop {
         line.clear();
         if input.read_line(&mut line)? == 0 {
@@ -925,7 +944,7 @@ pub fn run(
                 output: String::new(),
                 request_id: request.request_id,
             },
-            Ok(request) => serve(&request, setup, compile),
+            Ok(request) => serve(&request, setup, &mut builder, compile),
             Err(error) => WorkResponse {
                 exit_code: 1,
                 output: format!("krusty: unreadable work request: {error}"),
@@ -1023,6 +1042,8 @@ mod tests {
             "indy",
             "--x_sam_conversions",
             "indy",
+            "--kotlinc-arg",
+            "-Xkotlin-reference-version=2.4.21",
             "--progressive",
             "--warn",
             "off",
@@ -1383,20 +1404,66 @@ mod tests {
     }
 
     #[test]
-    fn source_jars_and_plugins_are_refused() {
+    fn source_jars_are_refused() {
+        let arguments = args(&[
+            "--srcs",
+            "A.kt",
+            "--src-jars",
+            "gen.srcjar",
+            "--out",
+            "o.jar",
+        ]);
+        assert!(
+            matches!(translate(&arguments).unwrap_err(), Refusal::Unsupported(_)),
+            "{arguments:?}"
+        );
+    }
+
+    /// A plugin's jars reach krusty as `-Xplugin`, one switch per plugin with the jars joined by
+    /// `,` (kotlinc splits the value on `,` only), so krusty's own registry decides whether it
+    /// implements the plugin.
+    #[test]
+    fn a_build_supplied_plugin_is_handed_to_krusty_as_xplugin() {
+        let unit = translate(&args(&[
+            "--plugin-id",
+            "org.jetbrains.kotlin.kotlin-serialization-compiler-plugin",
+            "--plugin-classpath",
+            "a/serialization.jar:b/embeddable.jar",
+            "--plugin-id",
+            "org.jetbrains.kotlin.kotlin-compose-compiler-plugin",
+            "--plugin-classpath",
+            "c/compose.jar",
+            "--srcs",
+            "A.kt",
+            "--out",
+            "o.jar",
+        ]))
+        .unwrap();
+        assert_eq!(
+            unit.kotlinc_args,
+            vec![
+                "-Xplugin=a/serialization.jar,b/embeddable.jar".to_string(),
+                "-Xplugin=c/compose.jar".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_plugin_without_jars_or_an_id_value_is_malformed() {
         for arguments in [
             args(&[
+                "--plugin-classpath",
+                ":",
                 "--srcs",
                 "A.kt",
-                "--src-jars",
-                "gen.srcjar",
                 "--out",
                 "o.jar",
             ]),
-            args(&["--srcs", "A.kt", "--plugin-id", "compose", "--out", "o.jar"]),
+            args(&["--plugin-classpath", "--srcs", "A.kt", "--out", "o.jar"]),
+            args(&["--plugin-id", "--srcs", "A.kt", "--out", "o.jar"]),
         ] {
             assert!(
-                matches!(translate(&arguments).unwrap_err(), Refusal::Unsupported(_)),
+                matches!(translate(&arguments).unwrap_err(), Refusal::Malformed(_)),
                 "{arguments:?}"
             );
         }
@@ -1944,7 +2011,12 @@ mod tests {
             request_id: 4,
             cancel: false,
         };
-        let response = serve(&request, &WorkerSetup::default(), &|_unit| Ok(()));
+        let response = serve(
+            &request,
+            &WorkerSetup::default(),
+            &mut JpsBuilder::default(),
+            &|_unit| Ok(()),
+        );
         assert_eq!(
             response,
             WorkResponse {
@@ -1970,7 +2042,12 @@ mod tests {
             request_id: 5,
             cancel: false,
         };
-        let response = serve(&request, &WorkerSetup::default(), &|_unit| Ok(()));
+        let response = serve(
+            &request,
+            &WorkerSetup::default(),
+            &mut JpsBuilder::default(),
+            &|_unit| Ok(()),
+        );
         assert_eq!(
             response,
             WorkResponse {
@@ -1999,7 +2076,12 @@ mod tests {
             request_id: 6,
             cancel: false,
         };
-        let response = serve(&request, &WorkerSetup::default(), &|_unit| Ok(()));
+        let response = serve(
+            &request,
+            &WorkerSetup::default(),
+            &mut JpsBuilder::default(),
+            &|_unit| Ok(()),
+        );
         assert_eq!(
             response,
             WorkResponse {
@@ -2153,7 +2235,7 @@ mod tests {
             kotlinc_args: args(&["-no-stdlib"]),
             handoff: None,
         };
-        let response = serve(&request, &setup, &|unit| {
+        let response = serve(&request, &setup, &mut JpsBuilder::default(), &|unit| {
             assert_eq!(unit.kotlinc_args, args(&["-no-stdlib", "-progressive"]));
             Ok(())
         });
@@ -2172,13 +2254,17 @@ mod tests {
                     args(&[
                         "sh",
                         "-c",
-                        r"cat >/dev/null; printf '\012\010\000\022\006built\n'",
+                        r#"while n=$(dd bs=1 count=1 2>/dev/null | od -An -tu1 | tr -d ' ') && [ -n "$n" ]; do
+                            dd bs=1 count=$n >/dev/null 2>&1
+                            printf '\012\010\000\022\006built\n'
+                        done"#,
                     ]),
                     Vec::new(),
                 )
                 .unwrap(),
             ),
         };
+        let mut builder = JpsBuilder::default();
         let failing = WorkRequest {
             arguments: args(&[
                 "--srcs",
@@ -2191,7 +2277,7 @@ mod tests {
             request_id: 3,
             ..WorkRequest::default()
         };
-        let response = serve(&failing, &setup, &|_unit| {
+        let response = serve(&failing, &setup, &mut builder, &|_unit| {
             Err(WorkFailure::new(
                 FailureKind::Unimplemented,
                 "A.kt:1:1: error: e\n",
@@ -2211,7 +2297,7 @@ mod tests {
             arguments: args(&["--srcs", "B.kts", "--out", "o.jar"]),
             ..WorkRequest::default()
         };
-        let response = serve(&rejected, &setup, &|_unit| Ok(()));
+        let response = serve(&rejected, &setup, &mut builder, &|_unit| Ok(()));
         assert_eq!(
             response,
             WorkResponse {

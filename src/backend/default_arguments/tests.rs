@@ -32,8 +32,7 @@ fn with_defaults(ir: &mut IrFile, function: FunId, defaults: Vec<Option<ExprId>>
     let names = (0..defaults.len())
         .map(|ordinal| format!("p{ordinal}"))
         .collect();
-    ir.fn_params
-        .insert(function, FnParamInfo::source_defaults(names, defaults));
+    ir.facts_mut(function).params = Some(FnParamInfo::source_defaults(names, defaults));
 }
 
 /// A member `function` of the class `owner`, as its class lists it.
@@ -542,6 +541,63 @@ fn a_member_entry_takes_the_receiver_and_dispatches_through_the_method() {
 }
 
 #[test]
+fn a_direct_member_call_leaving_a_default_calls_the_members_entry_with_its_receiver() {
+    let mut ir = IrFile::default();
+    let read = ir.add_expr(IrExpr::GetValue(1));
+    let owner = type_name("demo/Part");
+    let function = declare(
+        &mut ir,
+        "grow",
+        vec![Ty::Int],
+        Ty::Int,
+        Some(read),
+        Some(owner),
+    );
+    let class = method_of(&mut ir, "demo/Part", function);
+    let two = int(&mut ir, 2);
+    with_defaults(&mut ir, function, vec![Some(two)]);
+    let receiver = ir.add_expr(IrExpr::GetValue(0));
+    let call = ir.add_expr(IrExpr::Call {
+        callee: Box::new(Callee::LocalWithDefaults {
+            function,
+            defaults: Box::new([0]),
+        }),
+        dispatch_receiver: Some(receiver),
+        args: Vec::new(),
+    });
+    let caller = declare(
+        &mut ir,
+        "caller",
+        vec![Ty::obj_name(owner)],
+        Ty::Int,
+        Some(call),
+        None,
+    );
+
+    realize(
+        &mut ir,
+        &mut CheckedBackendCallables::default(),
+        |_| false,
+        |_| false,
+        &[],
+    );
+
+    let entry = ir.default_entries[&function];
+    assert_eq!(
+        ir.functions[entry as usize].params,
+        vec![Ty::obj_name(owner), Ty::Int, Ty::Int]
+    );
+    assert_eq!(
+        body(&ir, entry),
+        format!(
+            "{{ {}; return $0.method{class}:0($1) }}",
+            fill(2, 1, 1, "2")
+        )
+    );
+    assert_eq!(body(&ir, caller), format!("fun{entry}($0, absent Int, 1)"));
+}
+
+#[test]
 fn overriding_members_do_not_publish_the_inherited_default_provider_twice() {
     let mut ir = IrFile::default();
     let provider = CallableId::from_raw(20);
@@ -571,8 +627,9 @@ fn overriding_members_do_not_publish_the_inherited_default_provider_twice() {
         );
         let default = int(&mut ir, 2);
         with_defaults(&mut ir, function, vec![Some(default)]);
-        ir.fn_params
-            .get_mut(&function)
+        ir.facts_mut(function)
+            .params
+            .as_mut()
             .unwrap()
             .inherited_default_provider = Some(ResolvedFunctionOverrideTarget::Module(provider));
         let implementation = CallableId::from_raw(21 + ordinal);
@@ -602,8 +659,9 @@ fn an_actual_member_publishes_its_entry_under_its_expect() {
     ir.checked_callable_functions.insert(actual, function);
     let default = int(&mut ir, 1);
     with_defaults(&mut ir, function, vec![Some(default)]);
-    ir.fn_params
-        .get_mut(&function)
+    ir.facts_mut(function)
+        .params
+        .as_mut()
         .unwrap()
         .inherited_default_provider = Some(ResolvedFunctionOverrideTarget::Module(expected));
 
@@ -864,7 +922,7 @@ fn an_actual_entry_is_keyed_by_its_expect_and_calls_the_actual() {
     let text = ir.add_expr(IrExpr::Const(IrConst::String("OK".into())));
     let mut parameters = FnParamInfo::source_defaults(vec!["value".to_owned()], vec![Some(text)]);
     parameters.inherited_default_provider = Some(ResolvedFunctionOverrideTarget::Module(expect));
-    ir.fn_params.insert(function, parameters);
+    ir.facts_mut(function).params = Some(parameters);
     let call = ir.add_expr(IrExpr::Call {
         callee: Box::new(Callee::ModuleWithDefaults {
             target: actual,
@@ -1065,8 +1123,11 @@ fn cross_file_member_defaults_use_the_provider_frame_before_coercing_the_result(
     let element = Ty::ty_param("provider-element", any);
     let mut record = member_record(owner, vec![element, element], element, vec![1]);
     record.owner_type_parameters = vec![crate::ir::IrCallableTypeParameter {
+        name: "T".into(),
         semantic_name: "provider-element".into(),
         bounds: vec![(any, false)].into_boxed_slice(),
+        variance: crate::types::TypeVariance::Invariant,
+        reified: false,
     }]
     .into_boxed_slice();
     ir.referenced_module_callables.insert(provider, record);
@@ -1290,6 +1351,7 @@ impl crate::symbol_source::SymbolSource for SingletonMember {
             declares_parameter_defaults: false,
             default_parameters: Default::default(),
             composable_parameters: Default::default(),
+            target_scheme: None,
         })
     }
 }

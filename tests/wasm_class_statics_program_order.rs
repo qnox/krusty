@@ -7,14 +7,26 @@ use crate::box_lane::{self, Lane, Outcome};
 use krusty::kotlin_version::KotlinVersion;
 use krusty_wasm::WasmTarget;
 
-/// The release 2.5 behaviour is modeled for: not yet a supported reference release, so the box
-/// lanes cannot select it and this program compiles under it explicitly.
-const RELEASE: KotlinVersion = KotlinVersion::V2_5_0_RC2;
+/// Exercise this release even while the enclosing suite runs under an earlier Kotlin release.
+const RELEASE: KotlinVersion = KotlinVersion::V2_5_0;
 
 #[test]
 fn class_statics_initialize_in_program_order_on_both_wasm_hosts_from_2_5() {
-    let source = include_str!("box_regressions/companionBlockInitializationOrderFrom2_5.kt");
-    let stem = "companionBlockInitializationOrderFrom2_5";
+    expect_wasm_program(
+        include_str!("box_regressions/companionBlockInitializationOrderFrom2_5.kt"),
+        "companionBlockInitializationOrderFrom2_5",
+    );
+}
+
+#[test]
+fn reentrant_static_access_leaves_later_initializers_for_the_outer_activation() {
+    expect_wasm_program(
+        include_str!("box_regressions/interfaceBlockStorageCallsPrivateFunctions.kt"),
+        "interfaceBlockStorageCallsPrivateFunctions",
+    );
+}
+
+fn expect_wasm_program(source: &str, stem: &str) {
     let mut features = krusty::features::LangFeatures::for_release(
         RELEASE,
         krusty::language_version::LanguageVersion::default_for(RELEASE),

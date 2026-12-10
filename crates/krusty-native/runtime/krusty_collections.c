@@ -150,6 +150,9 @@ typedef struct KMutableList {
        on the unsigned ring, as the JVM's `modCount` wraps: only equality is ever asked of it, and a
        signed count past `Int.MAX_VALUE` would be undefined. */
     uint32_t modifications;
+    /* Set by `ArrayList.build()`, which ends `buildList`: Kotlin/Native's `isReadOnly`. The list is
+       still an `ArrayList` and a `MutableList` to every type test, and each write refuses. */
+    kt_boolean read_only;
 } KMutableList;
 
 static const uint32_t kt_mutable_list_offsets[] = {offsetof(KMutableList, elements)};
@@ -286,6 +289,8 @@ typedef struct KListIterator {
     /* The list's modification count when this iterator was made; see `KMutableList`. An immutable
        list never changes, so this stays zero and the comparison always holds. */
     uint32_t modifications;
+    /* The index `next()` or `previous()` last answered, which `set` replaces; -1 before either. */
+    kt_int last;
 } KListIterator;
 
 static const uint32_t kt_list_iterator_offsets[] = {offsetof(KListIterator, list)};
@@ -379,7 +384,7 @@ kt_int kt_collection_size(KRef collection) {
 
 kt_boolean kt_is_runtime_collection(KRef value) {
     return kt_is_runtime_list(value) || kt_is_list_iterator(value) ||
-           kt_map_collection_size(value) >= 0;
+           kt_is_unsigned_array(value) || kt_map_collection_size(value) >= 0;
 }
 
 kt_int kt_collection_size_or_default(KRef iterable, kt_int fallback) {
@@ -550,6 +555,33 @@ KRef kt_mutable_list_new(void) {
     return (KRef)list;
 }
 
+/* The `ArrayList.build()` a `buildList` block ends in. Kotlin/Native keeps the list the block
+   filled and marks it read-only: it stays an `ArrayList`, so `is MutableList` holds, and every
+   later write raises `UnsupportedOperationException`, as the JVM's `ListBuilder` does. */
+KRef kt_mutable_list_build(KRef self) {
+    ((KMutableList *)self)->read_only = true;
+    return self;
+}
+
+/* Kotlin/Native's `checkIsMutable`: a write to a built list raises before it reads anything, its
+   index or the element it looks for included. A range of a built list is read-only through its
+   root, and raises first the same way. A view of a read-only list refuses its writes itself
+   (`kt_sub_list_may_write`). */
+static kt_boolean kt_mutable_list_refuses_write(KRef self) {
+    KRef root = self;
+    while (kt_is_sub_list(root)) {
+        if (!((const KSubList *)root)->writable) {
+            return false;
+        }
+        root = ((const KSubList *)root)->parent;
+    }
+    if (!((const KMutableList *)root)->read_only) {
+        return false;
+    }
+    kt_throw(kt_throwable_new(&kt_type_unsupported_operation_exception, NULL));
+    return true;
+}
+
 /* `ArrayList(initialCapacity)`. The capacity is a hint and nothing observable depends on a valid
    one, but a NEGATIVE one is an error Kotlin raises, with the JVM's wording, and a program may catch
    it. */
@@ -685,6 +717,9 @@ static void kt_sub_list_clear(KSubList *view) {
 }
 
 kt_boolean kt_mutable_list_add(KRef self, KRef value) {
+    if (kt_mutable_list_refuses_write(self)) {
+        return false;
+    }
     if (kt_is_sub_list(self)) {
         KSubList *view = (KSubList *)self;
         kt_sub_list_add_at(view, view->size, value);
@@ -716,6 +751,9 @@ void kt_mutable_list_plus_assign(KRef self, KRef value) { kt_mutable_list_add(se
    `-Xfix-kotlinc-defects`. Either way `xs.addAll(xs)` doubles the list: its walk starts after the
    room is made, and reads only the elements that were there. */
 static void kt_list_append_all(KRef self, KRef elements, kt_boolean read_first) {
+    if (kt_mutable_list_refuses_write(self)) {
+        return;
+    }
     if (elements != NULL
         && (kt_is_runtime_list(elements))) {
         kt_int count = kt_list_size(elements);
@@ -811,6 +849,9 @@ static kt_boolean kt_mutable_list_open_gap(KRef self, kt_int index, kt_int count
    anything moves, as the JVM does, under `-Xfix-kotlinc-defects`. A range of a list has no storage
    of its own, so it inserts the elements of a snapshot one by one through its parent. */
 static kt_boolean kt_list_insert_all(KRef self, kt_int index, KRef elements, kt_boolean read_first) {
+    if (kt_mutable_list_refuses_write(self)) {
+        return false;
+    }
     kt_int size = kt_list_size(self);
     if (kt_raised()) {
         return false;
@@ -893,6 +934,9 @@ KRef kt_mutable_list_copy_of(KRef elements) {
 }
 
 KRef kt_mutable_list_set(KRef self, kt_int index, KRef value) {
+    if (kt_mutable_list_refuses_write(self)) {
+        return NULL;
+    }
     if (kt_is_sub_list(self)) {
         return kt_sub_list_set((KSubList *)self, index, value);
     }
@@ -912,6 +956,9 @@ KRef kt_mutable_list_set(KRef self, kt_int index, KRef value) {
 }
 
 void kt_mutable_list_add_at(KRef self, kt_int index, KRef value) {
+    if (kt_mutable_list_refuses_write(self)) {
+        return;
+    }
     if (kt_is_sub_list(self)) {
         kt_sub_list_add_at((KSubList *)self, index, value);
         return;
@@ -932,6 +979,9 @@ void kt_mutable_list_add_at(KRef self, kt_int index, KRef value) {
 }
 
 KRef kt_mutable_list_remove_at(KRef self, kt_int index) {
+    if (kt_mutable_list_refuses_write(self)) {
+        return NULL;
+    }
     if (kt_is_sub_list(self)) {
         return kt_sub_list_remove_at((KSubList *)self, index);
     }
@@ -952,6 +1002,9 @@ KRef kt_mutable_list_remove_at(KRef self, kt_int index) {
 }
 
 kt_boolean kt_mutable_list_remove(KRef self, KRef value) {
+    if (kt_mutable_list_refuses_write(self)) {
+        return false;
+    }
     kt_int at = kt_list_index_of(self, value);
     if (at < 0) {
         return false;
@@ -964,6 +1017,9 @@ kt_boolean kt_mutable_list_remove(KRef self, KRef value) {
    contain, answering whether the receiver changed. Kotlin asks `contains` of the live argument,
    including when the argument is the receiver itself, so this does not snapshot it. */
 static kt_boolean kt_mutable_list_drop_where(KRef self, KRef elements, kt_boolean drop_contained) {
+    if (kt_mutable_list_refuses_write(self)) {
+        return false;
+    }
     kt_boolean changed = false;
     kt_int at = 0;
     while (at < kt_list_size(self)) {
@@ -997,6 +1053,9 @@ kt_boolean kt_mutable_list_retain_all(KRef self, KRef elements) {
 }
 
 void kt_mutable_list_clear(KRef self) {
+    if (kt_mutable_list_refuses_write(self)) {
+        return;
+    }
     if (kt_is_sub_list(self)) {
         kt_sub_list_clear((KSubList *)self);
         return;
@@ -1077,6 +1136,9 @@ static kt_boolean kt_collection_add_all(KRef self, KRef elements, kt_boolean rea
         kt_list_append_all(self, elements, read_first);
         return !kt_raised() && kt_list_size(self) != before;
     }
+    if (!kt_set_check_mutable(self)) {
+        return false;
+    }
     kt_boolean changed = false;
     KRef iterator = kt_iterable_iterator(elements);
     while (kt_more(iterator)) {
@@ -1110,6 +1172,7 @@ KRef kt_list_iterator(KRef list) {
     KListIterator *iterator = (KListIterator *)kt_gc_allocate(type, sizeof(KListIterator));
     iterator->list = list;
     iterator->at = 0;
+    iterator->last = -1;
     iterator->modifications = kt_list_version(list);
     return (KRef)iterator;
 }
@@ -1169,6 +1232,7 @@ KRef kt_list_iterator_next(KRef iterator) {
         kt_throw(kt_throwable_new(&kt_type_no_such_element_exception, NULL));
         return NULL;
     }
+    self->last = self->at;
     return kt_list_get(self->list, self->at++);
 }
 
@@ -1211,7 +1275,24 @@ KRef kt_list_iterator_previous(KRef iterator) {
         kt_throw(kt_throwable_new(&kt_type_no_such_element_exception, NULL));
         return NULL;
     }
-    return kt_list_get(self->list, --self->at);
+    self->last = --self->at;
+    return kt_list_get(self->list, self->at);
+}
+
+/* `MutableListIterator.set`: replaces the element the last `next()` or `previous()` answered. As
+   Kotlin/Native's does, it raises `ConcurrentModificationException` when the list changed under
+   the iterator and `IllegalStateException` when there is no such element yet. */
+void kt_list_iterator_set(KRef iterator, KRef element) {
+    KListIterator *self = kt_list_iterator_of(iterator);
+    if (kt_list_version(self->list) != self->modifications) {
+        kt_throw(kt_throwable_new(&kt_type_concurrent_modification_exception, NULL));
+        return;
+    }
+    if (self->last < 0) {
+        kt_illegal_state(kt_string_utf8("Call next() or previous() before replacing an element.", 54));
+        return;
+    }
+    (void)kt_mutable_list_set(self->list, self->last, element);
 }
 
 kt_int kt_list_iterator_next_index(KRef iterator) { return kt_list_iterator_of(iterator)->at; }
@@ -2139,50 +2220,6 @@ static KRef kt_invoke_two(KRef function, KRef first, KRef second) {
     return kt_itf__1_function_2(function, first, second);
 }
 
-/* `list.sortWith(comparator)` / `xs.sortedWith(comparator)`. The comparator is an ordinary
-   function value of two arguments — a `Comparator` this runtime makes is a `Function2`, because
-   nothing but its one member is ever asked of it — so the comparison goes through the same invoke
-   slot every function value declares, and its answer arrives BOXED.
-
-   An INSERTION sort, which is stable, and stability is observable: Kotlin's `sortWith` promises it,
-   so two elements the comparator calls equal keep the order they were in. It is quadratic, and the
-   corpus's lists are small; a merge sort would need a scratch buffer this has no reason to allocate
-   yet. The comparison can collect — it is emitted code — and nothing here holds a raw element
-   pointer across one: each step re-reads through the list. */
-kt_int kt_comparator_compare(KRef comparator, KRef left, KRef right) {
-    KRef answer = kt_invoke_two(comparator, left, right);
-    /* A comparator that THREW answered nothing too, and that is the program's exception, which its
-       caller must see; the zero is no ordering and the sort below stops on it. */
-    if (kt_raised()) {
-        return 0;
-    }
-    if (answer == NULL) {
-        KT_FAIL("krusty: a comparator answered nothing\n");
-    }
-    return kt_unbox_int(answer);
-}
-
-void kt_list_sort_with(KRef list, KRef comparator) {
-    kt_int size = kt_list_size(list);
-    for (kt_int at = 1; at < size; at++) {
-        kt_int hole = at;
-        while (hole > 0) {
-            KRef previous = kt_list_get(list, hole - 1);
-            KRef current = kt_list_get(list, hole);
-            kt_int order = kt_comparator_compare(comparator, previous, current);
-            if (kt_raised()) {
-                return;
-            }
-            if (order <= 0) {
-                break;
-            }
-            (void)kt_mutable_list_set(list, hole - 1, current);
-            (void)kt_mutable_list_set(list, hole, previous);
-            hole--;
-        }
-    }
-}
-
 /* Whether a predicate answered true for an element. The answer arrives BOXED, because a function
    value's `invoke` hands back a reference whatever its declared return type is.
 
@@ -2492,29 +2529,6 @@ static KRef kt_iterable_snapshot(KRef iterable, kt_boolean reversed) {
 KRef kt_iterable_to_list(KRef iterable) { return kt_iterable_snapshot(iterable, 0); }
 
 KRef kt_iterable_reversed(KRef iterable) { return kt_iterable_snapshot(iterable, 1); }
-
-/* `xs.sortedWith(comparator)`: a new list, the receiver untouched. Sorted while the list is still
-   the GROWING shape `kt_mutable_list_set` writes through, and frozen afterwards — a frozen list has
-   no `size` beside its elements and is not the same object to write into. */
-KRef kt_iterable_sorted_with(KRef iterable, KRef comparator) {
-    KRef growing = kt_mutable_list_new();
-    KRef iterator = kt_iterable_iterator(iterable);
-    while (kt_more(iterator)) {
-        KRef element = kt_iterator_next(iterator);
-        if (kt_raised()) {
-            return NULL;
-        }
-        (void)kt_mutable_list_add(growing, element);
-    }
-    if (kt_raised()) {
-        return NULL;
-    }
-    kt_list_sort_with(growing, comparator);
-    if (kt_raised()) {
-        return NULL;
-    }
-    return kt_frozen(growing, 0);
-}
 
 /* `value in xs` and `xs.indexOf(value)` over an ITERABLE. Elements are compared with `equals`, as
    Kotlin's own are — the list form already does, and a range's is the same question asked of the

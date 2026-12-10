@@ -10,14 +10,17 @@
 //! A `crossinline` lambda captured by the object is the other reason to copy. kotlinc regenerates
 //! that class at every call, and `typeOf` of the instance names the copy. A capture-free lambda is
 //! inlined into the copy's methods and dropped from its constructor. A zero-argument lambda that
-//! captures values is lifted the same way: its captures become fields of the copy and its body is
-//! spliced at each call. A lambda that takes its own parameters stays a constructor argument.
+//! captures values is lifted the same way (`capturing_lambdas`): its captures become fields of the
+//! copy and its body is spliced at each call. A lambda that takes parameters and captures nothing
+//! stays a constructor argument.
 
 use crate::fx_hash::{HashMap, HashSet};
 
 use crate::ir::{ClassId, ExprId, FunId, IrExpr};
 use crate::types::{ty_subst_keep_unbound, Ty, TypeName};
 
+mod capturing_lambdas;
+use capturing_lambdas::{consume_parameterized_lambdas, lift_capturing_lambda, CopySite};
 mod reified_uses;
 use reified_uses::class_uses_binding;
 
@@ -34,6 +37,8 @@ pub struct CallSite<'a> {
     pub caller_site: Option<crate::ir::IrSiteClassContainer>,
     pub inline_callee: crate::ir::IrInlineCallee,
     pub inline_callee_source_name: &'a str,
+    /// The expanded call goes through the callee's default entry.
+    pub inline_callee_default_entry: bool,
     /// For each of the callee's operands, by its value slot: the caller's `crossinline` parameter
     /// the expansion binds it to, when it is one.
     pub crossinline_operands: &'a [Option<u32>],
@@ -170,6 +175,7 @@ fn remap_reachable_implementations(
                 caller_source_name: expansion.site.caller_source_name.to_string(),
                 inline_callee: expansion.site.inline_callee,
                 inline_callee_source_name: expansion.site.inline_callee_source_name.to_string(),
+                inline_callee_default_entry: expansion.site.inline_callee_default_entry,
                 parent: detached.parent,
                 consumed_inline_capture: false,
             },
@@ -460,7 +466,7 @@ fn specialized_class(
         let Some(cloned_root) = cloned_root else {
             continue;
         };
-        property_copies.push(cloned_root);
+        property_copies.push((root, cloned_root));
         owned.extend(cloned_owned);
     }
     let class_id = ir.add_class(copy);
@@ -508,6 +514,7 @@ fn specialized_class(
             caller_source_name: expansion.site.caller_source_name.to_string(),
             inline_callee: expansion.site.inline_callee,
             inline_callee_source_name: expansion.site.inline_callee_source_name.to_string(),
+            inline_callee_default_entry: expansion.site.inline_callee_default_entry,
             crossinline_operands: expansion.site.crossinline_operands.to_vec(),
             parent: expansion.site.parent,
             method_clones: cloned,
@@ -525,7 +532,10 @@ fn specialized_class(
         ir,
         class_id,
         order,
-        &property_copies,
+        &property_copies
+            .iter()
+            .map(|&(_, copy)| copy)
+            .collect::<Vec<_>>(),
         &lambdas,
         class_name,
         expansion.site.inline_callee_source_name,
@@ -555,7 +565,7 @@ fn specialized_class(
         .get(&class_id)
         .map(|record| record.pending_property_roots.clone())
         .unwrap_or_default();
-    for root in pending_roots {
+    for (_, root) in pending_roots {
         let owned = expression_ids(ir, root);
         retarget(ir, root, &owned, expansion, seen, renames, detached_impls)?;
     }
@@ -616,7 +626,7 @@ fn property_roots(ir: &crate::ir::IrFile, class: ClassId) -> Vec<ExprId> {
     // A copy taken before accessors exist keeps those roots on its specialization record.
     // The next expansion clones that record; the copy has no checked-property entry of its own.
     if let Some(record) = ir.specialized_anonymous_classes.get(&class) {
-        roots.extend(record.pending_property_roots.iter().copied());
+        roots.extend(record.pending_property_roots.iter().map(|&(_, copy)| copy));
     }
     roots.sort_unstable();
     roots.dedup();
@@ -970,14 +980,7 @@ fn publish_one_copy(
     needed.dedup();
     let mut nested = Vec::new();
     for method in needed {
-        let (cloned, owned) = clone_member_function(
-            ir,
-            method,
-            copy_name,
-            &spec.bindings,
-            &spec.reified_bindings,
-            source_name,
-        )?;
+        let (cloned, owned) = clone_member_function(ir, method, copy_name, &spec, source_name)?;
         remap_owned_class(ir, &owned, source, copy_id, source_name, copy_name);
         clones.insert(method, cloned);
         ir.classes[copy_id as usize].methods.push(cloned);
@@ -1045,6 +1048,12 @@ fn publish_one_copy(
             nested.push(body);
         }
     }
+    consume_parameterized_lambdas(ir, copy_id)?;
+    let spec = ir
+        .specialized_anonymous_classes
+        .get(&copy_id)
+        .cloned()
+        .ok_or_else(|| malformed(source_name))?;
     consume_parameter_lambdas(ir, copy_id, &spec, source_name)?;
     publish_property_members(ir, source, source_name, copy_name, &clones)?;
     retarget_caller_property_uses(ir, copy_id, &spec, source_name)?;
@@ -1065,6 +1074,7 @@ fn publish_one_copy(
         caller_site: Some(crate::ir::IrSiteClassContainer::Class(copy_id)),
         inline_callee: spec.inline_callee,
         inline_callee_source_name: &spec.inline_callee_source_name,
+        inline_callee_default_entry: spec.inline_callee_default_entry,
         crossinline_operands: &spec.crossinline_operands,
         parent: Some(copy_id),
     };
@@ -1488,8 +1498,7 @@ fn clone_member_function(
     ir: &mut crate::ir::IrFile,
     method: FunId,
     dispatch_receiver: TypeName,
-    bindings: &HashMap<String, Ty>,
-    reified_bindings: &HashMap<String, Ty>,
+    spec: &crate::ir::IrSpecializedAnonymousClass,
     class_name: TypeName,
 ) -> Result<(FunId, Vec<ExprId>), super::super::FirLoweringFailure> {
     let function = ir
@@ -1498,11 +1507,14 @@ fn clone_member_function(
         .cloned()
         .ok_or_else(|| malformed(class_name))?;
     let body = function.body.ok_or_else(|| malformed(class_name))?;
-    let (cloned_body, cloned) = crate::ir::clone_expression_dag(ir, body);
+    // Accessor materialization wraps the original checked body in its return boundary. Reuse the
+    // exact body the call-site copy already specialized, retaining the new wrapper around it.
+    let (cloned_body, cloned) =
+        crate::ir::clone_expression_dag_reusing(ir, body, &spec.pending_property_roots);
     let mut copied = cloned.values().copied().collect::<Vec<_>>();
     copied.sort_unstable();
     for copy in &copied {
-        specialize_inline_copy(ir, *copy, bindings, reified_bindings)
+        specialize_inline_copy(ir, *copy, &spec.bindings, &spec.reified_bindings)
             .ok_or_else(|| malformed(class_name))?;
     }
     let mut shape = function;
@@ -2043,13 +2055,13 @@ fn inline_lambda(ir: &crate::ir::IrFile, expression: ExprId) -> Option<(u32, Exp
     }
 }
 
-/// Inline a lambda into the copy when every use is a zero-argument call of its capture field.
+/// Inline a lambda into the copy when every use is a call of its capture field.
 ///
-/// A capture-free, parameter-free, non-suspend body with no value slots is spliced as it is. A
-/// zero-argument lambda that captures values is lifted: each capture becomes a field of the copy,
-/// stored from the caller's capture operand, and each call reads that field instead of invoking
-/// the lambda. A lambda that takes its own parameters, or a suspend lambda, stays a constructor
-/// argument until the ordinary inline-body splicer can realize it.
+/// A capture-free lambda with no value slots is spliced at each call as it is, binding the call's
+/// arguments to its parameters. A lambda that captures values is lifted: each capture becomes a
+/// field of the copy, stored from the caller's capture operand, and each call reads that field
+/// instead of invoking the lambda. Both splice through one path. A suspend lambda that captures
+/// values, and a lambda the copy's constructor code reads, stay constructor arguments.
 fn consume_trivially_spliceable_lambdas(
     ir: &mut crate::ir::IrFile,
     class: ClassId,
@@ -2066,18 +2078,20 @@ fn consume_trivially_spliceable_lambdas(
         let Some(function) = ir.functions.get(lambda.impl_fn as usize) else {
             return Err(malformed(class_name));
         };
-        if ir.suspend_funs.contains(&lambda.impl_fn) {
+        if constructor_reads_parameter(ir, class, pending_property_roots, lambda.parameter) {
             continue;
         }
         let parameters = function.params.len();
+        let suspends = ir.suspend_funs.contains(&lambda.impl_fn);
         if lambda.capture_count != 0 {
-            if parameters != lambda.capture_count {
+            // A lambda that takes parameters is lifted once the copy's constructor code is known.
+            if suspends || parameters != lambda.capture_count {
                 continue;
             }
             lifts.push(lambda);
             continue;
         }
-        if parameters != 0 || body_uses_values(ir, lambda.inline_body) {
+        if parameters == 0 && body_uses_values(ir, lambda.inline_body) {
             continue;
         }
         if !inline_lambda_into_field_invokes(
@@ -2087,7 +2101,7 @@ fn consume_trivially_spliceable_lambdas(
             lambda.field,
             lambda,
             inline_callee,
-        ) {
+        )? {
             continue;
         }
         ir.inline_only_fns.insert(lambda.impl_fn);
@@ -2098,16 +2112,14 @@ fn consume_trivially_spliceable_lambdas(
         removals.push((lambda.parameter, lambda.field));
     }
     lifts.sort_by_key(|lambda| lambda.parameter);
+    let site = CopySite {
+        class,
+        construction,
+        pending_property_roots,
+        constructor_forest: &[],
+    };
     for lambda in lifts.into_iter().rev() {
-        lift_capturing_lambda(
-            ir,
-            class,
-            construction,
-            pending_property_roots,
-            lambda,
-            class_name,
-            inline_callee,
-        )?;
+        lift_capturing_lambda(ir, &site, lambda, class_name, inline_callee)?;
     }
     removals.sort_unstable();
     removals.dedup();
@@ -2129,448 +2141,36 @@ fn consume_trivially_spliceable_lambdas(
     u32::try_from(before.saturating_sub(after)).map_err(|_| malformed(class_name))
 }
 
-/// Replace one capturing lambda with one stored field per capture, and splice its body at each
-/// zero-argument call of that field. The declaration class keeps the original lambda function.
-fn lift_capturing_lambda(
-    ir: &mut crate::ir::IrFile,
-    class: ClassId,
-    construction: ExprId,
-    pending_property_roots: &[ExprId],
-    lambda: &InlineLambdaArgument,
-    class_name: TypeName,
-    inline_callee: &str,
-) -> Result<(), super::super::FirLoweringFailure> {
-    let IrExpr::Lambda { captures, .. } = ir.expr(lambda.expression).clone() else {
-        return Err(malformed(class_name));
-    };
-    if captures.len() != lambda.capture_count {
-        return Err(malformed(class_name));
-    }
-    let types = ir
-        .functions
-        .get(lambda.impl_fn as usize)
-        .ok_or_else(|| malformed(class_name))?
-        .params
-        .clone();
-    if types.len() != lambda.capture_count {
-        return Err(malformed(class_name));
-    }
-    let identities = ir
-        .function_parameter_identities(lambda.impl_fn)
-        .map(<[crate::ir::IrParameterIdentity]>::to_vec);
-    let mut names = Vec::with_capacity(lambda.capture_count);
-    for index in 0..lambda.capture_count {
-        let Some(name) = identities
-            .as_ref()
-            .and_then(|identities| identities.get(index))
-            .and_then(|identity| identity.source_name.clone())
-        else {
-            return Ok(());
-        };
-        names.push(name);
-    }
-    let Some(invocations) =
-        capturing_field_invocations(ir, class, pending_property_roots, lambda.field)
-    else {
-        return Ok(());
-    };
-    // The lifted captures' fields follow the prefix's. Every field must be a prefix value's
-    // field, so the next field index is past them; a prefix value the constructor keeps in no
-    // field (a capture only a super-constructor argument reads) has none.
-    let declaration = &ir.classes[class as usize];
-    let prefix_fields = declaration
-        .ctor_args
-        .iter()
-        .take(declaration.constructor_prefix_count as usize)
-        .filter(|argument| argument.field_index.is_some())
-        .count();
-    if declaration.fields.len() != prefix_fields {
-        return Ok(());
-    }
-    remove_capture(
-        ir,
-        class,
-        construction,
-        pending_property_roots,
-        CaptureRemoval {
-            parameter: lambda.parameter,
-            field: Some(lambda.field),
-            constructor_forest: &[],
-        },
-        class_name,
-    )?;
-    let field_base = append_lifted_captures(
-        ir,
-        class,
-        construction,
-        &captures,
-        &types,
-        &names,
-        class_name,
-    )?;
-    record_lifted_shared_cells(
-        ir,
-        class,
-        lambda.inline_body,
-        field_base,
-        lambda.capture_count,
-    );
-    for invocation in invocations {
-        splice_lifted_body(ir, invocation, lambda, field_base, class, inline_callee)?;
-    }
-    Ok(())
-}
-
-/// Zero-argument calls of capture `field`, each with the receiver of that field read. `None` when
-/// the field is also read some other way, so the lambda has to stay callable.
-fn capturing_field_invocations(
+/// Whether constructor code (the init body and property initializers) reads constructor
+/// parameter `parameter`. Such code reads a lambda the object keeps in a field from the parameter,
+/// not from the field, and the copy's constructor code is cloned from the declaration's when the
+/// copy is published, so a lambda it reads stays a constructor argument the code can invoke.
+fn constructor_reads_parameter(
     ir: &crate::ir::IrFile,
     class: ClassId,
     pending_property_roots: &[ExprId],
-    field: u32,
-) -> Option<Vec<(ExprId, ExprId)>> {
-    let mut roots = ir.classes[class as usize]
-        .methods
-        .iter()
-        .filter_map(|method| ir.functions.get(*method as usize)?.body)
-        .collect::<Vec<_>>();
-    roots.extend(ir.classes[class as usize].init_body);
-    roots.extend(pending_property_roots.iter().copied());
-    let mut pending = roots;
-    let mut seen = HashSet::default();
-    let mut invocations = Vec::new();
-    let mut field_reads = HashSet::default();
-    let mut invoked_reads = HashSet::default();
-    while let Some(expression) = pending.pop() {
-        if !seen.insert(expression) {
-            continue;
-        }
-        if let IrExpr::Lambda { .. } = ir.expr(expression) {
-            continue;
-        }
-        crate::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
-        if let IrExpr::GetField {
-            class: owner,
-            index,
-            ..
-        } = ir.expr(expression)
-        {
-            if *owner == class && *index == field {
-                field_reads.insert(expression);
-            }
-        }
-        if let IrExpr::InvokeFunction { func, args, .. } = ir.expr(expression) {
-            if let Some(read) = capture_field_read(ir, *func, class, field) {
-                if !args.is_empty() {
-                    return None;
-                }
-                let IrExpr::GetField { receiver, .. } = ir.expr(read) else {
-                    return None;
-                };
-                invoked_reads.insert(read);
-                invocations.push((expression, *receiver));
-            }
-        }
-    }
-    (field_reads == invoked_reads && !invocations.is_empty()).then_some(invocations)
-}
-
-/// A mutable capture is a shared cell in the lambda body (`RefGet`/`RefSet` of the capture
-/// parameter). The field keeps the element type here; the JVM realizes the `Ref` holder.
-fn record_lifted_shared_cells(
-    ir: &mut crate::ir::IrFile,
-    class: ClassId,
-    body: ExprId,
-    field_base: u32,
-    capture_count: usize,
-) {
-    let mut pending = vec![body];
-    let mut seen = HashSet::default();
-    while let Some(expression) = pending.pop() {
-        if !seen.insert(expression) {
-            continue;
-        }
-        if matches!(ir.expr(expression), IrExpr::Lambda { .. }) {
-            continue;
-        }
-        crate::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
-        let (elem, holder) = match ir.expr(expression) {
-            IrExpr::RefGet { elem, holder } => (*elem, *holder),
-            IrExpr::RefSet { elem, holder, .. } => (*elem, *holder),
-            _ => continue,
-        };
-        let IrExpr::GetValue(slot) = ir.expr(holder) else {
-            continue;
-        };
-        let slot = *slot;
-        if slot as usize >= capture_count {
-            continue;
-        }
-        ir.shared_class_capture_fields
-            .insert((class, field_base + slot), elem);
-    }
-}
-
-fn append_lifted_captures(
-    ir: &mut crate::ir::IrFile,
-    class: ClassId,
-    construction: ExprId,
-    captures: &[ExprId],
-    types: &[Ty],
-    names: &[String],
-    class_name: TypeName,
-) -> Result<u32, super::super::FirLoweringFailure> {
-    let (insert_at, field_base, added) = {
-        let declaration = &mut ir.classes[class as usize];
-        let insert_at = usize::try_from(declaration.constructor_prefix_count)
-            .map_err(|_| malformed(class_name))?;
-        if insert_at > declaration.ctor_args.len() {
-            return Err(malformed(class_name));
-        }
-        let field_base =
-            u32::try_from(declaration.fields.len()).map_err(|_| malformed(class_name))?;
-        let added = u32::try_from(captures.len()).map_err(|_| malformed(class_name))?;
-        for (param, _) in &mut declaration.pre_super_param_fields {
-            if *param >= insert_at as u32 {
-                *param += added;
-            }
-        }
-        for (offset, (ty, name)) in types.iter().zip(names.iter()).enumerate() {
-            let field_index =
-                field_base + u32::try_from(offset).map_err(|_| malformed(class_name))?;
-            declaration
-                .fields
-                .push(crate::ir::IrField::new(format!("${name}$inlined"), *ty).with_is_final(true));
-            declaration.ctor_args.insert(
-                insert_at + offset,
-                crate::ir::IrCtorArg {
-                    name: None,
-                    context_kind: crate::types::ContextParameterKind::None,
-                    ty: *ty,
-                    declared_ty: None,
-                    is_field: true,
-                    field_index: Some(field_index),
-                    has_default: false,
-                    is_vararg: false,
-                    type_param: None,
-                    check: None,
-                    anonymous_super_forward: None,
-                    capture: Some(crate::ir::IrConstructorCapture {
-                        source_name: format!("{name}$inlined").into(),
-                        receiver: None,
-                        crossinline_parameter: None,
-                        inlined: true,
-                    }),
-                    provenance: crate::ir::IrCtorParameterProvenance::Capture,
-                    capture_identity: None,
-                },
-            );
-            if !declaration.ctor_param_annotations.is_empty() {
-                declaration.ctor_param_annotations.insert(
-                    insert_at + offset,
-                    crate::ir::DeclarationAnnotations::default(),
-                );
-            }
-            declaration.pre_super_param_fields.push((
-                u32::try_from(insert_at + offset).map_err(|_| malformed(class_name))?,
-                field_index,
-            ));
-        }
-        declaration.ctor_param_count += added;
-        declaration.constructor_prefix_count += added;
-        (insert_at, field_base, added)
+    parameter: usize,
+) -> bool {
+    let Ok(parameter) = u32::try_from(parameter) else {
+        return true;
     };
-    if let Some(record) = ir.specialized_anonymous_classes.get_mut(&class) {
-        if insert_at > record.constructor_parameters.len() {
-            return Err(malformed(class_name));
-        }
-        record.constructor_parameters.splice(
-            insert_at..insert_at,
-            std::iter::repeat_n(None, captures.len()),
-        );
-    }
-    if let Some(order) = ir.class_capture_order.get_mut(&class) {
-        // The recorded order is a permutation of the constructor prefix that existed before these
-        // captures, in constructor-prefix identities, not field indices: a prefix value kept in no
-        // field still has an identity. A shorter order is a partial record; extending it would
-        // name an identity past the permutation.
-        if order.len() == insert_at {
-            let mut extended = order.to_vec();
-            for offset in 0..captures.len() {
-                extended
-                    .push(u32::try_from(insert_at + offset).map_err(|_| malformed(class_name))?);
-            }
-            *order = extended.into_boxed_slice();
-        }
-    }
-    // A lifted capture is the inliner's constructor argument, not a source read at the object
-    // expression. A plain local or field load must not open its own line between `new` and
-    // `invokespecial`; a capture that is itself a call keeps the line of that call.
-    for &capture in captures {
-        if matches!(
-            ir.expr(capture),
-            IrExpr::GetValue(_) | IrExpr::GetField { .. }
-        ) {
-            let _ = ir.take_source_line(capture);
-            ir.mark_positionless(capture);
-        }
-    }
-    let IrExpr::New {
-        args,
-        ctor_params,
-        declared_params,
-        default_prefix_count,
-        ..
-    } = &mut ir.exprs[construction as usize]
-    else {
-        return Err(malformed(class_name));
-    };
-    if insert_at > args.len() {
-        return Err(malformed(class_name));
-    }
-    for (offset, capture) in captures.iter().copied().enumerate() {
-        args.insert(insert_at + offset, capture);
-    }
-    if let Some(parameters) = ctor_params {
-        if insert_at > parameters.len() {
-            return Err(malformed(class_name));
-        }
-        for (offset, ty) in types.iter().cloned().enumerate() {
-            parameters.insert(insert_at + offset, ty);
-        }
-    }
-    if declared_params.is_some() {
-        let mut parameters = declared_params
-            .as_ref()
-            .expect("the option was just tested")
-            .to_vec();
-        if insert_at > parameters.len() {
-            return Err(malformed(class_name));
-        }
-        for (offset, ty) in types.iter().cloned().enumerate() {
-            parameters.insert(insert_at + offset, ty);
-        }
-        *declared_params = Some(parameters.into_boxed_slice());
-    }
-    *default_prefix_count += added;
-    Ok(field_base)
-}
-
-fn splice_lifted_body(
-    ir: &mut crate::ir::IrFile,
-    invocation: (ExprId, ExprId),
-    lambda: &InlineLambdaArgument,
-    field_base: u32,
-    class: ClassId,
-    inline_callee: &str,
-) -> Result<(), super::super::FirLoweringFailure> {
-    let (invocation, receiver) = invocation;
-    let class_name = ir.classes[class as usize].fq_name;
-    let (spliced, _) = crate::ir::clone_expression_dag(ir, lambda.inline_body);
-    let capture_count = u32::try_from(lambda.capture_count).map_err(|_| malformed(class_name))?;
-    let temporary = ir.next_value_slot();
-    let formal_slots = (0..capture_count)
-        .map(|index| temporary + index)
-        .collect::<Vec<_>>();
-    let local_base = temporary + capture_count;
-    super::super::source_calls::rehome_inline_body_values(ir, spliced, &formal_slots, local_base)
-        .ok_or_else(|| malformed(class_name))?;
-    replace_lifted_capture_reads(
-        ir,
-        spliced,
-        temporary,
-        capture_count,
-        receiver,
-        class,
-        field_base,
-    );
-    ir.exprs[invocation as usize] =
-        spliced_lambda_frame(ir, spliced, lambda.impl_fn, inline_callee);
-    ir.suspend_calls.remove(&invocation);
-    ir.suspend_call_overridden_results.remove(&invocation);
-    Ok(())
-}
-
-/// A lambda body spliced into a regenerated object opens its own inline frame, as an inlined
-/// lambda body does at an ordinary call: the marker local is named after the inline callable the
-/// lambda was passed to and the lambda's own class.
-fn spliced_lambda_frame(
-    ir: &mut crate::ir::IrFile,
-    spliced: ExprId,
-    implementation: FunId,
-    inline_callee: &str,
-) -> IrExpr {
-    let marker = ir.add_expr(IrExpr::InlineFrameMarker);
-    ir.value_names.insert(marker, inline_callee.to_owned());
-    ir.set_debug_local_provenance(
-        marker,
-        crate::ir::IrDebugLocalProvenance::LambdaFrameMarker {
-            implementation,
-            depth: 0,
-        },
-    );
-    // The spliced caller body is copied code: the holder classes it names are not mapped into
-    // this class's `InnerClasses`, and its lines are not the declaration's.
-    mark_inline_copy_tree(ir, spliced);
-    IrExpr::Block {
-        stmts: vec![marker],
-        value: Some(spliced),
-    }
-}
-
-fn replace_lifted_capture_reads(
-    ir: &mut crate::ir::IrFile,
-    root: ExprId,
-    temporary: u32,
-    capture_count: u32,
-    receiver: ExprId,
-    class: ClassId,
-    field_base: u32,
-) {
-    let mut pending = vec![root];
-    let mut seen = HashSet::default();
-    let mut reads = Vec::new();
-    while let Some(expression) = pending.pop() {
-        if !seen.insert(expression) {
-            continue;
-        }
-        if let IrExpr::Lambda { .. } = ir.expr(expression) {
-            continue;
-        }
-        crate::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
-        if let IrExpr::GetValue(index) = ir.expr(expression) {
-            if (temporary..temporary + capture_count).contains(index) {
-                reads.push((expression, *index - temporary));
-            }
-        }
-    }
-    for (expression, offset) in reads {
-        let (receiver, _) = crate::ir::clone_expression_dag(ir, receiver);
-        // The field access keeps the capture use's line and marks before this receiver. The
-        // cloned receiver is the regenerated class's `this`, not a source read, so a line copied
-        // onto it would open a second entry on the same `aload`.
-        clear_capture_receiver_lines(ir, receiver);
-        ir.exprs[expression as usize] = IrExpr::GetField {
-            receiver,
-            class,
-            index: field_base + offset,
-        };
-    }
-}
-
-/// A lifted capture's receiver is storage, not a source expression. Drop every line the clone
-/// carried so only the field access marks.
-fn clear_capture_receiver_lines(ir: &mut crate::ir::IrFile, receiver: ExprId) {
-    let mut pending = vec![receiver];
+    // Value 0 is `this`; parameter `i` is value `i + 1`.
+    let slot = parameter + 1;
+    let mut pending = pending_property_roots.to_vec();
+    pending.extend(ir.classes[class as usize].init_body);
     let mut seen = HashSet::default();
     while let Some(expression) = pending.pop() {
         if !seen.insert(expression) {
             continue;
         }
-        let _ = ir.take_source_line(expression);
-        ir.mark_positionless(expression);
-        crate::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
+        match ir.expr(expression) {
+            IrExpr::GetValue(read) if *read == slot => return true,
+            // A nested lambda's body is its own frame; its capture operands are evaluated here.
+            IrExpr::Lambda { captures, .. } => pending.extend(captures.iter().copied()),
+            _ => crate::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child)),
+        }
     }
+    false
 }
 
 fn body_uses_values(ir: &crate::ir::IrFile, root: ExprId) -> bool {
@@ -2592,6 +2192,8 @@ fn body_uses_values(ir: &crate::ir::IrFile, root: ExprId) -> bool {
     false
 }
 
+/// Splice a capture-free lambda's body at every call of its field, through the splice a lifted
+/// capturing lambda uses (with no captures). `Ok(false)` when the lambda must stay callable.
 fn inline_lambda_into_field_invokes(
     ir: &mut crate::ir::IrFile,
     class: ClassId,
@@ -2599,59 +2201,28 @@ fn inline_lambda_into_field_invokes(
     field: u32,
     lambda: &InlineLambdaArgument,
     inline_callee: &str,
-) -> bool {
-    let (inline_body, implementation) = (lambda.inline_body, lambda.impl_fn);
-    let mut roots = ir.classes[class as usize]
-        .methods
-        .iter()
-        .filter_map(|method| ir.functions.get(*method as usize)?.body)
-        .collect::<Vec<_>>();
-    roots.extend(ir.classes[class as usize].init_body);
-    roots.extend(pending_property_roots.iter().copied());
-    let mut pending = roots;
-    let mut seen = HashSet::default();
-    let mut invocations = Vec::new();
-    let mut field_reads = HashSet::default();
-    let mut invoked_reads = HashSet::default();
-    while let Some(expression) = pending.pop() {
-        if !seen.insert(expression) {
-            continue;
-        }
-        if let IrExpr::Lambda { .. } = ir.expr(expression) {
-            continue;
-        }
-        crate::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
-        if let IrExpr::GetField {
-            class: owner,
-            index,
-            ..
-        } = ir.expr(expression)
-        {
-            if *owner == class && *index == field {
-                field_reads.insert(expression);
-            }
-        }
-        if let IrExpr::InvokeFunction { func, args, .. } = ir.expr(expression) {
-            if let Some(read) = capture_field_read(ir, *func, class, field) {
-                if !args.is_empty() {
-                    return false;
-                }
-                invoked_reads.insert(read);
-                invocations.push(expression);
-            }
-        }
-    }
-    if invocations.is_empty() || field_reads != invoked_reads {
-        return false;
+) -> Result<bool, super::super::FirLoweringFailure> {
+    let Some(invocations) =
+        capturing_lambdas::capturing_field_invocations(ir, class, pending_property_roots, field)
+    else {
+        return Ok(false);
+    };
+    let parameters = ir.functions[lambda.impl_fn as usize].params.len();
+    let every_call_passes_the_parameters = invocations.iter().all(|(invocation, _)| {
+        matches!(ir.expr(*invocation), IrExpr::InvokeFunction { args, .. } if args.len() == parameters)
+    });
+    if !every_call_passes_the_parameters {
+        return Ok(false);
     }
     for invocation in invocations {
-        let (body, _) = crate::ir::clone_expression_dag(ir, inline_body);
-        ir.exprs[invocation as usize] =
-            spliced_lambda_frame(ir, body, implementation, inline_callee);
-        ir.suspend_calls.remove(&invocation);
-        ir.suspend_call_overridden_results.remove(&invocation);
+        capturing_lambdas::splice_lifted_body(ir, invocation, lambda, 0, class, inline_callee)?;
     }
-    !capture_field_remains(ir, class, pending_property_roots, field)
+    Ok(!capture_field_remains(
+        ir,
+        class,
+        pending_property_roots,
+        field,
+    ))
 }
 
 fn capture_field_read(

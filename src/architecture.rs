@@ -883,9 +883,12 @@ mod tests {
                 let mut budget = provider.to_vec();
                 budget.push("assignable");
                 assert_allowed_crate_modules_in_file(&path, &budget);
-            } else if path == source_path("src/klib_libraries/shared_trees.rs") {
-                // Decoded archive trees stay resident in the count-bounded cache the JVM classpath
-                // also uses for its per-entry facts. `lru` is a leaf container, not a layer.
+            } else if path == source_path("src/klib_libraries/shared_trees.rs")
+                || path == source_path("src/klib_libraries/shared_libraries.rs")
+            {
+                // Decoded archive trees and the builds of whole input sets stay resident in the
+                // count-bounded cache the JVM classpath also uses for its per-entry facts. `lru`
+                // is a leaf container, not a layer.
                 let mut budget = provider.to_vec();
                 budget.push("lru");
                 assert_allowed_crate_modules_in_file(&path, &budget);
@@ -903,6 +906,9 @@ mod tests {
         // provider (`symbol_source`) and consumes the class hierarchy facts frozen by resolution.
         let allowed = [
             "assignable",
+            // A library body's cast plans its erasure with the rule the resolver plans a source
+            // cast with.
+            "erased_upper_bound",
             "fir",
             // A call of an inline function is expanded by the IR splice checked lowering shares.
             "inline_expansion",
@@ -1032,12 +1038,15 @@ mod tests {
         );
         // A class's WasmGC form is built on the shared class tables (`backend`), whose slot keys
         // name the opaque checked property and callable ids IR carries (`fir`).
-        for path in [
+        assert_allowed_crate_modules(
             "crates/krusty-wasm/src/codegen/classes.rs",
+            &["backend", "fir", "ir", "types"],
+        );
+        // It also reads the compilation's reference profile for the release's own behaviors.
+        assert_allowed_crate_modules(
             "crates/krusty-wasm/src/codegen/lower/objects.rs",
-        ] {
-            assert_allowed_crate_modules(path, &["backend", "fir", "ir", "types"]);
-        }
+            &["backend", "fir", "ir", "kotlin_version", "types"],
+        );
     }
 
     #[test]

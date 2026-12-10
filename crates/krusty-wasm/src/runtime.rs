@@ -31,10 +31,18 @@ pub(super) use object_strings::ObjectStrings;
 /// The code generator decides it from the files' kotlinc behaviour; the runtime only builds it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct LibraryBehavior {
+    pub(crate) wasi_throwable_uses_simple_name: bool,
     /// `String.compareTo` answers only the sign of the order on `wasm-js`.
     pub(crate) string_compare_answers_only_the_sign: bool,
     /// A `StringBuilder` range checks itself and calls a reversed range an illegal argument.
     pub(crate) builder_reversed_range_is_illegal_argument: bool,
+    /// Callable reference hashes also evaluate their bound values' hash functions.
+    pub(crate) bound_reference_hash_includes_bound_values: bool,
+    /// A reference converted in place to a fun interface leaves the contexts it binds out of the
+    /// conversion's equality and hash.
+    pub(crate) fused_conversion_ignores_reference_contexts: bool,
+    /// The Wasm library reuses boxes for the small signed integers and characters.
+    pub(crate) reuses_small_integer_boxes: bool,
 }
 
 use krusty::fx_hash::HashMap;
@@ -177,23 +185,38 @@ impl Runtime {
         let (chars, string) = Self::declare_types(module);
         let mut objects = ObjectRoot::declare(module, chars, string);
         let identity = IdentityObjects::declare(module, &objects);
-        let exceptions =
-            ExceptionTransport::declare(module, &objects, &identity, ValType::nullable(string));
+        let exceptions = ExceptionTransport::declare(
+            module,
+            &objects,
+            &identity,
+            ValType::nullable(string),
+            host.capture_stack,
+        );
         let references = module.ty(CompositeType::Array(FieldType {
             storage: StorageType::Val(super::objects::REFERENCE),
             mutable: true,
         }));
-        let object_strings = ObjectStrings::declare(module, host.target());
+        let object_strings = ObjectStrings::declare(
+            module,
+            host.target() == super::target::WasmTarget::Wasi
+                && library.wasi_throwable_uses_simple_name,
+        );
         let array_to_string = module.declare();
         let arrays =
             ArrayObjects::declare(module, &mut objects, &identity, references, array_to_string);
         let string_builders =
             StringBuilders::declare(module, &mut objects, &identity, chars, string);
         let object_equals = module.declare();
-        let callable_references =
-            CallableReferences::declare(module, &objects, object_equals, references);
-        let string_concat = module.declare();
         let hashing = Hashing::declare(module);
+        let callable_references = CallableReferences::declare(
+            module,
+            &objects,
+            object_equals,
+            hashing.hash_code,
+            references,
+            library.bound_reference_hash_includes_bound_values,
+        );
+        let string_concat = module.declare();
         let floating_remainder = FloatingRemainder::declare(module);
         let class_tokens = ClassTokens::declare(
             module,
@@ -796,6 +819,7 @@ pub(super) const GE_U32: u8 = 0x4f;
 pub(super) const EQ64: u8 = 0x51;
 pub(super) const NE64: u8 = 0x52;
 pub(super) const LT_S64: u8 = 0x53;
+pub(super) const LT_U64: u8 = 0x54;
 pub(super) const GT_S64: u8 = 0x55;
 pub(super) const LE_S64: u8 = 0x57;
 pub(super) const GE_S64: u8 = 0x59;

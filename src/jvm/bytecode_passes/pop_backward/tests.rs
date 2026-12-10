@@ -349,8 +349,8 @@ fn a_wide_branchy_method_over_the_limit_is_declined_promptly() {
     );
 }
 
-/// `[line k] iconst_0; pop` 500 times, then `return`: 1,001 instructions, but 2,001 nodes, each
-/// retaining a frame of the analysis.
+/// `[line k] iconst_0; pop` 500 times, then `return`: 1,001 counted instructions and
+/// 2,001 nodes, including labels and line numbers.
 fn discarded_constants_with_lines(max_locals: u16) -> MethodNode {
     let mut method = MethodNode::new(0x0009, "f", "()V");
     method.max_locals = max_locals;
@@ -369,14 +369,46 @@ fn discarded_constants_with_lines(max_locals: u16) -> MethodNode {
 }
 
 #[test]
-fn line_numbers_count_toward_the_source_analysis_limit() {
-    // 2,002 retained frames squared, 13 wide: 49.7 MiB, inside.
-    let mut method = discarded_constants_with_lines(12);
+fn source_analysis_limit_uses_kotlinc_count_with_line_numbers() {
+    // Each line node precedes a real instruction and adds no source frame.
+    // 1,001 frames squared by width 52 is 49.7 MiB, inside the limit.
+    let mut method = discarded_constants_with_lines(51);
     assert_eq!(propagate(&mut method, "T"), Ok(true));
-    // 14 wide: 53.5 MiB, declined, although kotlinc's frame count (the instructions alone) would
-    // weigh 13.4 MiB.
-    let mut method = discarded_constants_with_lines(13);
+    assert!(method
+        .instructions()
+        .all(|insn| matches!(opcode(insn), NOP | RETURN)));
+    assert_eq!(
+        method
+            .nodes
+            .iter()
+            .filter(|node| matches!(node, Node::Line { .. }))
+            .count(),
+        500,
+    );
+
+    // Width 53 makes the same body too large for source analysis.
+    let mut method = discarded_constants_with_lines(52);
     let emitted = method.clone();
     assert_eq!(propagate(&mut method, "T"), Ok(false));
     assert_eq!(method, emitted);
+}
+
+/// Most bodies push constants and locals and discard none of them. The source analysis is the
+/// expensive part of the pass, so such a body is answered before it runs: here it would fail, on
+/// an `iadd` with one operand.
+#[test]
+fn a_body_without_a_pop_is_not_analyzed() {
+    let unbalanced = [Var(ILOAD, 0), Op(IADD), Op(IRETURN)];
+    let mut method = body("(I)I", 1, &unbalanced);
+    let emitted = method.clone();
+    assert_eq!(propagate(&mut method, "T"), Ok(false));
+    assert_eq!(method, emitted);
+
+    // The same body with a `pop` is analyzed, and the analysis rejects it.
+    let mut method = body(
+        "(I)I",
+        1,
+        &[Var(ILOAD, 0), Op(POP), Var(ILOAD, 0), Op(IADD), Op(IRETURN)],
+    );
+    assert!(propagate(&mut method, "T").is_err());
 }

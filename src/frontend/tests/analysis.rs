@@ -180,6 +180,7 @@ impl ExistingLibrary {
                 declaration_name: None,
                 is_kotlin: true,
                 is_data: false,
+                is_full_value: false,
                 access: crate::libraries::ClassifierAccess::Public,
                 source_file: None,
                 stable_declaration: None,
@@ -196,7 +197,7 @@ impl ExistingLibrary {
                 constructors: Vec::new(),
                 hidden_member_properties: Default::default(),
                 hidden_deprecated_callables: Default::default(),
-                declared_callables,
+                declared_callables: declared_callables.into(),
                 declared_callable_order: Vec::new(),
                 members: Vec::new(),
                 methods_as_declarations: false,
@@ -362,6 +363,7 @@ impl crate::symbol_source::SymbolSource for ExistingLibrary {
             return_policy: Default::default(),
         });
         std::rc::Rc::new(ResolvedSymbols {
+            companion_extensions: crate::libraries::Callables::None,
             builtin_classifier: false,
             classifier_declaration: classifier
                 .as_ref()
@@ -486,8 +488,8 @@ fn standalone_analysis_preserves_parse_and_signature_failure_results() {
             .collect::<Vec<_>>(),
         [
             "expected extension function name",
-            "syntax error: Expecting '('.",
-            "syntax error: Expecting ')'.",
+            "Syntax error: Expecting '('.",
+            "Syntax error: Expecting ')'.",
         ]
     );
     assert!(symbols.is_none());

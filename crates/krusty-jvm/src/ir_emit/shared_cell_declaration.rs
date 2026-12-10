@@ -10,7 +10,19 @@
 //! the box, the local's range opens on the real initializer and a default store precedes it.
 
 use super::*;
-use krusty::ir::ExprId;
+use krusty::ir::{ExprId, IrExpr};
+
+/// The local-variable descriptor of a source `Nothing` or `Nothing?` declaration.
+///
+/// `ir_ty_to_jvm` erases nullable `Nothing` to `Any` in a value slot. kotlinc's
+/// `LocalVariableTable` still names the declaration `java.lang.Void`.
+fn nothing_declaration_debug_type(ir: &IrFile, declaration: ExprId) -> Option<Ty> {
+    let IrExpr::Variable { ty, .. } = *ir.expr(declaration) else {
+        return None;
+    };
+    let declared = super::declaration_types::jvm_value_ty(&ty);
+    (declared.obj_internal() == Some(krusty::types::wk::java_void())).then_some(declared)
+}
 
 /// A holder's element type and the initial value its declaration sets, if any.
 pub(super) type SharedCell = (Ty, Option<ExprId>);
@@ -102,6 +114,7 @@ impl Emitter<'_> {
             self.emit_new_holder(class, code);
             return;
         };
+        let init = self.object_cell_stored_reference(init);
         if self.spills_operand_prefix(init) {
             let temps = self.spill_to_temps(&[init], code);
             self.emit_new_holder(class, code);
@@ -131,10 +144,61 @@ impl Emitter<'_> {
         if ir_ty_to_jvm(&elem).is_reference() {
             // The holder's `element` is `Object`, so a generic call's erased result is stored as it
             // is: kotlinc narrows it only for a consumer that needs the narrower type.
+            let value = self.object_cell_stored_reference(value);
             self.emit_consumed_operand(value, code);
             return;
         }
         self.emit_value(value, code);
+    }
+
+    /// The reference an `ObjectRef` stores.
+    ///
+    /// kotlinc writes the operand into `element` without a plain `checkcast` to the variable's
+    /// class. The use site keeps that cast. After the captured-vars pass turns the box back into a
+    /// local, the local has the operand's class, so the use-site `checkcast` stays. Coercing at
+    /// the store would make the local the variable's class and the use-site cast would be deleted.
+    ///
+    /// Only that plain cast is skipped. An annotation getter's `java.lang.Class` is rebuilt as a
+    /// `KClass` here, and a `Unit` call's erased reference is replaced by `Unit.INSTANCE`. Neither
+    /// is a cast the use site repeats.
+    pub(super) fn object_cell_stored_reference(&self, value: ExprId) -> ExprId {
+        let IrExpr::TypeOp {
+            op: IrTypeOp::ImplicitCoercion,
+            arg,
+            type_operand,
+            ..
+        } = *self.ir.expr(value)
+        else {
+            return value;
+        };
+        if !self.implicit_coercion_is_plain_reference_cast(arg, type_operand) {
+            return value;
+        }
+        arg
+    }
+
+    /// Whether this implicit coercion only `checkcast`s one reference to another.
+    ///
+    /// `emit_implicit_coercion` also rebuilds an annotation `KClass` from `java.lang.Class` and
+    /// replaces a `Unit` call's reference result with `Unit.INSTANCE`. Those stay on the store.
+    fn implicit_coercion_is_plain_reference_cast(&self, arg: ExprId, type_operand: Ty) -> bool {
+        let source = ir_ty_to_jvm(
+            &self
+                .ir
+                .physical_type(arg)
+                .unwrap_or_else(|| self.value_ty(arg)),
+        );
+        let target = ir_ty_to_jvm(&stored_value_ty(type_operand));
+        if !source.is_reference() || !target.is_reference() {
+            return false;
+        }
+        if crate::annotation_kclass::is_kclass_storage_read(type_operand, source) {
+            return false;
+        }
+        if type_operand == Ty::Unit && matches!(self.ir.expr(arg), IrExpr::Call { .. }) {
+            return false;
+        }
+        true
     }
 
     fn emit_new_holder(&mut self, class: &str, code: &mut CodeBuilder) {
@@ -179,6 +243,7 @@ impl Emitter<'_> {
             }
             Some(krusty::ir::IrDebugLocalProvenance::InlineLambdaReceiver { .. })
             | Some(krusty::ir::IrDebugLocalProvenance::InlineLambdaParameter { .. })
+            | Some(krusty::ir::IrDebugLocalProvenance::InlineLambdaContextParameter { .. })
             | Some(krusty::ir::IrDebugLocalProvenance::InlineLambdaContinuation { .. })
             | Some(krusty::ir::IrDebugLocalProvenance::InlineCallableReferenceParameter {
                 ..
@@ -202,6 +267,9 @@ impl Emitter<'_> {
             .inline_declared_type(declaration)
             .map(|declared| ir_ty_to_jvm(&stored_value_ty(declared)))
             .unwrap_or(ty);
+        // A value position erases `Nothing?` to `Any`. The local-variable table names the
+        // declaration: kotlinc records an explicit `Nothing?` local as `java.lang.Void`.
+        let debug_ty = nothing_declaration_debug_type(self.ir, declaration).unwrap_or(debug_ty);
         let descriptor = local_variable_desc(debug_ty);
         self.cw.declare_local_type(&descriptor);
         let local = super::block_scope::OpenLocal {
@@ -218,6 +286,17 @@ impl Emitter<'_> {
             inline_frame,
             opens_inline_frame: marker,
             precedes_recorded_locals,
+            destructured_parameter_component: matches!(
+                provenance,
+                Some(krusty::ir::IrDebugLocalProvenance::DestructuredParameterComponent { .. })
+            ),
+            destructured_lambda: match provenance {
+                Some(krusty::ir::IrDebugLocalProvenance::LambdaFrameMarker {
+                    implementation,
+                    ..
+                }) => crate::debug_local_names::destructures_parameter(self.ir, implementation),
+                _ => false,
+            },
             explicit_end: None,
         };
         // kotlinc lists an inline frame's marker ahead of the locals binding that frame's operands,

@@ -247,3 +247,59 @@ fn function_supertype_classifier(supertype: &crate::ast::TypeRef) -> Option<Type
         )
     })
 }
+
+/// Seed classifier identities from all sources before collecting any member signatures. The
+/// source provenance keeps forward references inside their declaration's fragment scope.
+pub(in crate::resolve) fn publish_source_classifier_headers(
+    table: &mut SymbolTable,
+    files: &[File],
+    compact_headers: Option<&crate::fir::StreamedHeaderModule>,
+    compact_local_contexts: Option<&[PassOneLocalClassContext]>,
+    source_direct_supertypes: &HashMap<TypeName, Vec<TypeName>>,
+) {
+    if let Some(headers) = compact_headers {
+        publish_compact_parser_classifier_identities(compact_local_contexts, files.len(), table);
+        for stub in headers
+            .stubs
+            .iter()
+            .filter(|stub| stub.kind == crate::fir::DeclarationKind::Classifier)
+        {
+            let (_, internal) = compact_classifier_identity(headers, stub)
+                .expect("a compact classifier must retain its stable identity");
+            table.source_class_headers.insert(
+                internal,
+                SourceClassHeader {
+                    source: stub.source.raw(),
+                    declaration: Some(stub.id),
+                    flags: streamed_source_class_flags(headers, stub),
+                    direct_supertypes: source_direct_supertypes
+                        .get(&internal)
+                        .cloned()
+                        .unwrap_or_default()
+                        .into(),
+                },
+            );
+        }
+    } else {
+        for (source, file) in files.iter().enumerate() {
+            for &declaration in &file.decls {
+                if let Decl::Class(class) = file.decl(declaration) {
+                    let internal = type_name(&class_internal(file, &class.name));
+                    table.source_class_headers.insert(
+                        internal,
+                        SourceClassHeader {
+                            source: source as u32,
+                            declaration: None,
+                            flags: source_class_flags(class),
+                            direct_supertypes: source_direct_supertypes
+                                .get(&internal)
+                                .cloned()
+                                .unwrap_or_default()
+                                .into(),
+                        },
+                    );
+                }
+            }
+        }
+    }
+}

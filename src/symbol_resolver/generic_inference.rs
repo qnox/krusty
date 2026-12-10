@@ -7,6 +7,8 @@ mod nullable_actual;
 use nullable_actual::{flexible_variable_argument, nullable_generic_actual};
 mod bound_relations;
 mod call_constraints;
+mod empty_intersection;
+pub(crate) use empty_intersection::{inferred_empty_intersections, EmptyIntersectionKind};
 mod call_site_variables;
 mod classifier_application_join;
 pub(crate) use classifier_application_join::join_classifier_applications;
@@ -520,17 +522,16 @@ fn unify_ty_impl(source: Option<&dyn SymbolSource>, sig: Ty, actual: Ty, binds: 
         // where `Context<in R>` is expected binds `R` to `T`.
         TyKind::InProjection(inner) => {
             let contributed = match actual.kind() {
-                TyKind::StarProjection(_) => Ty::Nothing,
+                TyKind::StarProjection(_) | TyKind::Captured(..) => {
+                    actual.contributed_to_in_projection()
+                }
                 _ => actual.projection_inner().unwrap_or(actual),
             };
             unify_ty_impl(source, inner, contributed, binds);
         }
-        TyKind::OutProjection(inner) => unify_ty_impl(
-            source,
-            inner,
-            actual.projection_inner().unwrap_or(actual),
-            binds,
-        ),
+        TyKind::OutProjection(inner) => {
+            unify_ty_impl(source, inner, actual.contributed_to_out_projection(), binds)
+        }
         // The bound carried by a star is a read approximation, not a written generic argument
         // from which call type parameters may be inferred.
         TyKind::StarProjection(_) => {}
@@ -545,6 +546,14 @@ fn unify_ty_impl(source: Option<&dyn SymbolSource>, sig: Ty, actual: Ty, binds: 
             {
                 return;
             }
+            // A variable bound to a type that holds a capture (`T` of `b.checkType {}` for a
+            // `MutableList<Cap>` receiver) is that type read through its projections: only a
+            // capture that is the whole argument is a type of its own for the call to relate.
+            let actual = if actual.mentions_capture() && !actual.non_null().is_captured() {
+                actual.approximate_captures()
+            } else {
+                actual
+            };
             match binds.entry(n) {
                 std::collections::hash_map::Entry::Vacant(entry) => {
                     entry.insert(actual);
@@ -846,7 +855,7 @@ pub(crate) fn expected_result_equality_formals(
     expected: Ty,
     expected_bindings: &GSigBinds,
 ) -> crate::fx_hash::HashSet<crate::types::TyParamName> {
-    let Some(declared) = return_shape_at_expected_owner(source, signature.ret, expected) else {
+    let Some((declared, expected)) = matched_result_shapes(source, signature.ret, expected) else {
         return crate::fx_hash::HashSet::default();
     };
     signature
@@ -943,7 +952,7 @@ pub(crate) fn unprojected_expected_result_formals(
     expected: Ty,
     expected_bindings: &GSigBinds,
 ) -> crate::fx_hash::HashSet<crate::types::TyParamName> {
-    let Some(declared) = return_shape_at_expected_owner(source, signature.ret, expected) else {
+    let Some((declared, expected)) = matched_result_shapes(source, signature.ret, expected) else {
         return crate::fx_hash::HashSet::default();
     };
     signature
@@ -961,25 +970,86 @@ pub(crate) fn unprojected_expected_result_formals(
 /// unprojected expected type. Inference bindings have already stripped use-site projections, so
 /// inspecting the bound value cannot distinguish invariant `Box<Any?>` from `Box<out Any?>`.
 fn formal_has_unprojected_expected_occurrence(declared: Ty, expected: Ty, formal: &str) -> bool {
-    match declared.kind() {
-        TyKind::TyParam(name, _) | TyKind::Var(name, _) if name == formal => {
-            expected.projection_inner().is_none()
+    // An occurrence under a projection is only bounded by it (`List<T>` against `out List<String>`
+    // is `T <: String`), never equal to the expected argument.
+    formal_has_expected_occurrence(declared, expected, formal, false, &|expected| {
+        expected.projection_inner().is_none()
+    })
+}
+
+/// Result formals the expected type constrains: at least one occurrence in the declared result is
+/// paired with something other than a star projection. A star states only the formal's own
+/// declared bound, so a formal it alone meets has no constraint from the expected result and
+/// stays open (`val s: Set<*> = mutableSetOf()` cannot infer the element type).
+pub(crate) fn expected_constrained_result_formals(
+    source: &dyn SymbolSource,
+    signature: &GenericSig,
+    expected: Ty,
+) -> crate::fx_hash::HashSet<crate::types::TyParamName> {
+    let Some((declared, expected)) = matched_result_shapes(source, signature.ret, expected) else {
+        return crate::fx_hash::HashSet::default();
+    };
+    signature
+        .formals
+        .iter()
+        .filter(|formal| {
+            formal_has_expected_occurrence(declared, expected, formal, true, &|expected| {
+                !expected.is_star_projection()
+            })
+        })
+        .cloned()
+        .collect()
+}
+
+/// The expected type a nested declared shape is compared against: a use-site `in`/`out` projection
+/// only bounds the argument, so the shape inside it (`out List<String>` for `List<T>`) still
+/// constrains the formals it mentions. A star states nothing about the shape and stays as is.
+fn nested_expected(expected: Ty, inside_projections: bool) -> Ty {
+    let expected = expected.non_null();
+    match expected.kind() {
+        TyKind::InProjection(inner) | TyKind::OutProjection(inner) if inside_projections => {
+            inner.non_null()
         }
-        TyKind::Obj(declared_name, declared_args) => match expected.non_null().kind() {
-            TyKind::Obj(expected_name, expected_args)
-                if declared_name == expected_name && declared_args.len() == expected_args.len() =>
-            {
-                declared_args
-                    .iter()
-                    .zip(expected_args)
-                    .any(|(&declared, &expected)| {
-                        formal_has_unprojected_expected_occurrence(declared, expected, formal)
-                    })
+        _ => expected,
+    }
+}
+
+/// Whether at least one occurrence of `formal` in the declared result is paired with an expected
+/// type that `accepts`. `inside_projections` is whether the shape inside an `in`/`out` projection
+/// is compared too, which a caller wanting equalities leaves off.
+fn formal_has_expected_occurrence(
+    declared: Ty,
+    expected: Ty,
+    formal: &str,
+    inside_projections: bool,
+    accepts: &dyn Fn(Ty) -> bool,
+) -> bool {
+    match declared.kind() {
+        TyKind::TyParam(name, _) | TyKind::Var(name, _) if name == formal => accepts(expected),
+        TyKind::Obj(declared_name, declared_args) => {
+            match nested_expected(expected, inside_projections).kind() {
+                TyKind::Obj(expected_name, expected_args)
+                    if declared_name == expected_name
+                        && declared_args.len() == expected_args.len() =>
+                {
+                    declared_args
+                        .iter()
+                        .zip(expected_args)
+                        .any(|(&declared, &expected)| {
+                            formal_has_expected_occurrence(
+                                declared,
+                                expected,
+                                formal,
+                                inside_projections,
+                                accepts,
+                            )
+                        })
+                }
+                _ => false,
             }
-            _ => false,
-        },
+        }
         TyKind::Fun(declared) => {
-            match expected.non_null().kind() {
+            match nested_expected(expected, inside_projections).kind() {
                 TyKind::Fun(expected)
                     if declared.params.len() == expected.params.len()
                         && declared.context_count == expected.context_count
@@ -988,12 +1058,20 @@ fn formal_has_unprojected_expected_occurrence(declared: Ty, expected: Ty, formal
                 {
                     declared.params.iter().zip(expected.params.iter()).any(
                         |(&declared, &expected)| {
-                            formal_has_unprojected_expected_occurrence(declared, expected, formal)
+                            formal_has_expected_occurrence(
+                                declared,
+                                expected,
+                                formal,
+                                inside_projections,
+                                accepts,
+                            )
                         },
-                    ) || formal_has_unprojected_expected_occurrence(
+                    ) || formal_has_expected_occurrence(
                         declared.ret,
                         expected.ret,
                         formal,
+                        inside_projections,
+                        accepts,
                     )
                 }
                 _ => false,
@@ -1001,12 +1079,23 @@ fn formal_has_unprojected_expected_occurrence(declared: Ty, expected: Ty, formal
         }
         TyKind::Nullable(declared)
         | TyKind::PlatformNullable(declared)
-        | TyKind::MutabilityFlexible(declared) => {
-            formal_has_unprojected_expected_occurrence(declared, expected.non_null(), formal)
-        }
+        | TyKind::MutabilityFlexible(declared)
+        | TyKind::DefinitelyNotNull(declared) => formal_has_expected_occurrence(
+            declared,
+            expected.non_null(),
+            formal,
+            inside_projections,
+            accepts,
+        ),
         TyKind::InProjection(declared) | TyKind::OutProjection(declared) => {
             expected.projection_inner().is_some_and(|expected| {
-                formal_has_unprojected_expected_occurrence(declared, expected, formal)
+                formal_has_expected_occurrence(
+                    declared,
+                    expected,
+                    formal,
+                    inside_projections,
+                    accepts,
+                )
             })
         }
         _ => false,
@@ -1188,8 +1277,12 @@ pub(crate) fn formal_variance_in_type(
         }
     }
 
-    // Nullability is orthogonal to variance: `R?` has the same occurrence variance as `R`.
-    // Inspect the normalized shape here as well as in the recursive object/function branches.
+    // Nullability is orthogonal to variance: `R?` and `R & Any` have the same occurrence
+    // variance as `R`. Inspect the normalized shape here as well as in the recursive
+    // object/function branches.
+    if let TyKind::DefinitelyNotNull(inner) = shape.kind() {
+        return formal_variance_in_type(source, inner, formal);
+    }
     if matches!(shape.non_null().kind(), TyKind::TyParam(name, _) | TyKind::Var(name, _) if name == formal)
     {
         return Some(TypeVariance::Out);
@@ -1469,6 +1562,11 @@ pub(super) fn unify_inferred_ty_impl(
                 .unwrap_or(inner);
             unify_inferred_ty_impl(source, inner, actual, binds);
         }
+        // `Optional<T & Any>` expected as `Optional<String>` fixes `T` to `String`. The
+        // intersection does not hide the variable from the expected result.
+        TyKind::DefinitelyNotNull(inner) => {
+            unify_inferred_ty_impl(source, inner, actual.non_null(), binds);
+        }
         _ => {}
     }
 }
@@ -1480,6 +1578,9 @@ pub(crate) fn merge_inferred_ty_from_symbols(
 ) -> Ty {
     let current = current.projection_inner().unwrap_or(current);
     let actual = actual.projection_inner().unwrap_or(actual);
+    if current == actual {
+        return current;
+    }
     // Nullable-formal inference carries the caller's original nullable bound in
     // `DefinitelyNotNull`, while an ordinary/source `T & Any` uses the established compact
     // `TyParam(T, tightened_bound)` representation. They are the same DNN occurrence only when the
@@ -1595,6 +1696,16 @@ pub(crate) fn merge_inferred_lower_bounds_from_symbols(
         .iter()
         .map(|bound| inference_actual(*bound))
         .collect::<Vec<_>>();
+    // Evidence that still mentions an unfixed call variable (`R :> Box<T1>` from `::Box` before
+    // `T1` is known) is not a proper constraint: like kotlinc, the variable is fixed from the
+    // proper evidence alone and the rest is checked against that solution. Joining them would
+    // erase the open variable to its bound (`Box<out Any?>`).
+    let proper = bounds
+        .iter()
+        .copied()
+        .filter(|bound| bound.is_ty_param() || !bound.mentions_open_ty_param(&|_| true))
+        .collect::<Vec<_>>();
+    let bounds = if proper.is_empty() { bounds } else { proper };
     let Some((&first, rest)) = bounds.split_first() else {
         return Ty::Error;
     };
@@ -2082,7 +2193,7 @@ pub(crate) fn infer_generic_return_bindings(
     expected: Ty,
     admits: impl FnMut(Ty, Ty) -> bool,
 ) -> Option<GSigBinds> {
-    infer_generic_return_bindings_impl(None, generic_sig, expected, admits)
+    infer_generic_return_bindings_impl(None, generic_sig, expected.written_face(), admits)
 }
 
 fn infer_generic_return_bindings_impl(
@@ -2214,19 +2325,15 @@ pub(crate) fn infer_generic_return_bindings_from_symbols(
     expected: Ty,
     admits: impl FnMut(Ty, Ty) -> bool,
 ) -> Option<GSigBinds> {
+    // A value fits a capture exactly when it fits the capture's lower bound, so that bound is what
+    // the expectation asks of the produced value.
+    let expected = expected.written_face();
     // A Java collection expectation is mutability-flexible (`(Mutable)Map<K!, V!>!`): a declared
     // read-only result (`emptyMap(): Map<K, V>`) relates through the read-only face.
-    let (declared, expected) =
-        match return_shape_at_expected_owner(source, generic_sig.ret, expected) {
-            Some(declared) => (declared, expected),
-            None => {
-                let read_only = platform_flexible_upper_bound(Some(source), expected)?;
-                (
-                    return_shape_at_expected_owner(source, generic_sig.ret, read_only)?,
-                    read_only,
-                )
-            }
-        };
+    let (declared, expected) = matched_result_shapes(source, generic_sig.ret, expected)?;
+    if declared == generic_sig.ret {
+        return infer_generic_return_bindings_impl(Some(source), generic_sig, expected, admits);
+    }
     let mut projected = generic_sig.clone();
     projected.ret = declared;
     infer_generic_return_bindings_impl(Some(source), &projected, expected, admits)
@@ -2303,16 +2410,39 @@ fn platform_argument_shape(source: &dyn SymbolSource, shape: Ty, actual: Ty) -> 
     }
 }
 
-/// The provider-declared upper face of a platform type, preserving the platform nullability marker.
+/// The provider-declared upper face, preserving the type's original nullability and flexibility.
 fn platform_flexible_upper_bound(source: Option<&dyn SymbolSource>, ty: Ty) -> Option<Ty> {
-    let (Some(source), TyKind::PlatformNullable(lower)) = (source, ty.kind()) else {
-        return None;
+    let (lower, wrap): (Ty, fn(Ty) -> Ty) = match ty.kind() {
+        TyKind::Nullable(inner) => {
+            return platform_flexible_upper_bound(source, inner).map(Ty::nullable);
+        }
+        TyKind::PlatformNullable(lower) => (lower, Ty::platform_nullable),
+        TyKind::MutabilityFlexible(lower) => (lower, Ty::mutability_flexible),
+        _ => return None,
     };
     let upper = crate::assignable::TypeOracle::platform_flexible_upper_bound(
-        &crate::symbol_resolver::SourceOracle(source),
+        &crate::symbol_resolver::SourceOracle(source?),
         lower,
     );
-    (upper != lower).then(|| Ty::platform_nullable(upper))
+    (upper != lower).then(|| wrap(upper))
+}
+
+/// Pair the declared result with the face of the expectation it reaches. Binding and occurrence
+/// classification use the same pair so a real constraint from a Java collection's read-only
+/// face does not disappear when the selected call commits its result.
+fn matched_result_shapes(
+    source: &dyn SymbolSource,
+    declared: Ty,
+    expected: Ty,
+) -> Option<(Ty, Ty)> {
+    if let Some(declared) = return_shape_at_expected_owner(source, declared, expected) {
+        return Some((declared, expected));
+    }
+    let upper = platform_flexible_upper_bound(Some(source), expected)?;
+    Some((
+        return_shape_at_expected_owner(source, declared, upper)?,
+        upper,
+    ))
 }
 
 /// The declared return restated at the expected type's own constructor. `MutableReply<T>` used where
@@ -2367,7 +2497,7 @@ pub(crate) fn widen_invariant_expected_bindings(
     expected: Ty,
     mut admits: impl FnMut(Ty, Ty) -> bool,
 ) {
-    let Some(declared) = return_shape_at_expected_owner(source, signature.ret, expected) else {
+    let Some((declared, expected)) = matched_result_shapes(source, signature.ret, expected) else {
         return;
     };
     // Declaration order, not map order: a widening is accepted against the bindings the earlier

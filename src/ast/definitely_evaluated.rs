@@ -32,7 +32,7 @@ pub(crate) fn expression_may_complete_normally(file: &File, expression: ExprId) 
                         expression_may_complete_normally(file, else_branch)
                     }))
         }
-        Expr::When { subject, arms } => {
+        Expr::When { subject, arms, .. } => {
             subject.is_none_or(|subject| expression_may_complete_normally(file, subject))
                 && (arms.iter().all(|arm| !arm.conditions.is_empty())
                     || arms
@@ -457,6 +457,7 @@ mod tests {
             Expr::When {
                 subject: Some(asserted),
                 arms: Vec::new(),
+                keyword_span: crate::diag::Span::new(0, 0),
             },
         );
         assert_eq!(visited(&file, when), vec![value, asserted, when]);

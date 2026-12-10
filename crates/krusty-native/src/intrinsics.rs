@@ -8,6 +8,7 @@
 //! provider owns it in the package. The provider's callable kind records that it is top-level;
 //! the backend never infers that fact from a rendered owner or a `Kt` suffix.
 
+use krusty::types::any_member::AnyMember;
 use krusty::types::{SemanticCallableOwner, Ty, TyKind, TypeName};
 
 /// Exact selected declaration owner as the native runtime tables see it.
@@ -237,6 +238,14 @@ pub(super) fn throwable_descriptor(owner: krusty::types::TypeName) -> Option<&'s
         ),
         ("kotlin/AssertionError", "kt_type_assertion_error"),
         (
+            "kotlin/ExceptionInInitializerError",
+            "kt_type_exception_in_initializer_error",
+        ),
+        (
+            "kotlin/NoClassDefFoundError",
+            "kt_type_no_class_def_found_error",
+        ),
+        (
             "kotlin/NullPointerException",
             "kt_type_null_pointer_exception",
         ),
@@ -287,27 +296,6 @@ pub(super) fn map_thunk_guards_bridge(
         && matches!(name, "get" | "containsKey" | "containsValue")
 }
 
-/// The one member of a functional interface the RUNTIME knows, or `None` for any other.
-///
-/// A `fun interface` declared in this file becomes an object wearing that interface's table, so a
-/// caller reaches its member through a program-wide number. One the runtime knows needs no number
-/// at all: nothing but its single member is ever asked of it, and every caller here is the runtime
-/// or a call site that can see the type — so the object is the ordinary FUNCTION VALUE the lambda
-/// already is, answering through the one invoke slot every function value declares.
-///
-/// `kotlin.Comparator` is the only one. Its `compare` is what `sortWith` calls, and a program
-/// calling it directly is the same invoke.
-pub(super) fn runtime_functional_interface(
-    classifier: krusty::types::TypeName,
-) -> Option<&'static str> {
-    classifier_matches(classifier, "kotlin/Comparator").then_some("compare")
-}
-
-/// Whether a type is the `Comparator` the runtime makes — a function value of two arguments.
-pub(super) fn is_comparator(internal: krusty::types::TypeName) -> bool {
-    runtime_functional_interface(internal).is_some()
-}
-
 /// Whether a superclass is `kotlin.Number`, the other base the runtime owns that a source class
 /// may extend.
 ///
@@ -322,19 +310,13 @@ pub(super) fn is_number_base(owner: krusty::types::TypeName) -> bool {
 pub(super) enum ThrowableMessage {
     /// `message: String?` — the string IS the message, and a `null` stays `null`.
     Verbatim,
-    /// `message: Any?` — the message is its `toString`, which for `null` is `"null"`. This is
-    /// `AssertionError`'s only one-argument form, and the difference from [`Self::Verbatim`] is
-    /// observable exactly there: `AssertionError(null)` reports `null` where `Exception(null)`
-    /// reports no message at all.
+    /// Legacy object and scalar message signatures render the operand with `toString`.
     Rendered,
 }
 
-/// Which message a one-argument `Throwable` constructor takes, or `None` for one that is not a
-/// message at all.
-///
-/// `Throwable`'s constructors are told apart by this one parameter. A `cause: Throwable?` is the
-/// other one-argument form and answers `None`, because this `Throwable` has no cause field and
-/// accepting it would silently drop what the program passed.
+/// Which message a one-argument `Throwable` constructor takes. A `Throwable?` parameter
+/// supplies the cause instead. The caller handles `AssertionError(Any?)` separately because
+/// its operand can supply both fields.
 pub(super) fn throwable_message(ty: &Ty) -> Option<ThrowableMessage> {
     match ty.kind() {
         TyKind::Nullable(inner) | TyKind::PlatformNullable(inner) => throwable_message(&inner),
@@ -445,6 +427,15 @@ pub(super) fn runtime_function(signature: FunctionSignature<'_>) -> Option<Strin
                     && classifier_is(text, "kotlin/String") =>
             {
                 Some("kt_string_from_char_array".to_string())
+            }
+            // The opposite seam: a slice of a `String` copied into a `CharArray`, which
+            // `String.toCharArray` reaches, and the array comes back.
+            ("toCharArray", [text, chars, Ty::Int, Ty::Int, Ty::Int], result)
+                if classifier_is(*text, "kotlin/String")
+                    && classifier_is(*chars, "kotlin/CharArray")
+                    && classifier_is(result, "kotlin/CharArray") =>
+            {
+                Some("kt_string_to_char_array".to_string())
             }
             _ => None,
         };
@@ -562,14 +553,6 @@ pub(super) fn assertion_call(
         _ => return None,
     }
     Some((symbol, compared))
-}
-
-/// The runtime's box and unbox entry points for a library value class whose box the runtime
-/// provides, as `(box, unbox)`.
-pub(super) fn runtime_value_box(classifier: TypeName) -> Option<(&'static str, &'static str)> {
-    classifier
-        .matches("kotlin/Result")
-        .then_some(("kt_result_box", "kt_result_unbox"))
 }
 
 /// Whether a construction of `classifier` is the value it is given: a value class this target
@@ -898,8 +881,6 @@ pub(super) enum CollectionAlgorithm {
     PlusAll,
     AsSequence,
     ToTypedArray,
-    SortedWith,
-    SortWith,
     PlusAssignElement,
     PlusAssignAll,
 }
@@ -1022,16 +1003,6 @@ fn iterable_argument(ty: Ty, element: Ty) -> bool {
         Some((owner, [actual]))
             if (classifier_matches(owner, "kotlin/collections/Iterable")
                 || classifier_matches(owner, "kotlin/sequences/Sequence"))
-                && actual.projection_inner().unwrap_or(*actual).canonical_semantic()
-                    == element.canonical_semantic()
-    )
-}
-
-fn comparator_of(ty: Ty, element: Ty) -> bool {
-    matches!(
-        ty.non_null().obj_parts(),
-        Some((owner, [actual]))
-            if classifier_matches(owner, "kotlin/Comparator")
                 && actual.projection_inner().unwrap_or(*actual).canonical_semantic()
                     == element.canonical_semantic()
     )
@@ -1262,16 +1233,6 @@ pub(super) fn collection_algorithm(
         }
         ("toTypedArray", []) if single_argument_result(signature.ret, "kotlin/Array", element) => {
             Some(CollectionAlgorithm::ToTypedArray)
-        }
-        ("sortedWith", [comparator])
-            if comparator_of(*comparator, element) && list_result(signature.ret, element) =>
-        {
-            Some(CollectionAlgorithm::SortedWith)
-        }
-        ("sortWith", [comparator])
-            if comparator_of(*comparator, element) && signature.ret == Ty::Unit =>
-        {
-            Some(CollectionAlgorithm::SortWith)
         }
         ("plusAssign", [operand]) if signature.ret == Ty::Unit => {
             let Some((owner, [receiver_element])) = receiver.non_null().obj_parts() else {
@@ -1689,8 +1650,11 @@ pub(super) fn boxed_step(owner: DeclarationOwner, name: &str, params: &[Ty]) -> 
 /// descriptor, which names the `KType` marker.
 pub(super) fn reflection_type_descriptor(owner: krusty::types::TypeName) -> Option<&'static str> {
     [
+        ("kotlin/reflect/KFunction", "kt_type_kfunction"),
         ("kotlin/reflect/KCallable", "kt_type_kcallable"),
         ("kotlin/reflect/KType", "kt_type_ktype"),
+        ("kotlin/reflect/KClassifier", "kt_type_kclassifier"),
+        ("kotlin/reflect/KTypeParameter", "kt_type_ktype_parameter"),
         ("kotlin/reflect/KProperty", "kt_type_kproperty"),
         ("kotlin/reflect/KProperty0", "kt_type_kproperty0"),
         ("kotlin/reflect/KProperty1", "kt_type_kproperty1"),
@@ -2034,17 +1998,23 @@ pub(super) fn runtime_object(classifier: krusty::types::TypeName) -> Option<&'st
         .then_some("kt_set_empty")
 }
 
-/// The runtime function realizing the interface member `signature` on an instance of `class`, a
-/// class the runtime makes that implements the interface: the realization of the class's own
-/// member of that signature, which overrides it. Called as [`runtime_member`]'s function is.
+/// The runtime entry and its physical frame for a class implementing the selected member.
+/// Scalar operations keep their machine carriers. Ordinary runtime members take references.
 pub(super) fn runtime_implementation(
     class: TypeName,
     signature: FunctionSignature<'_>,
-) -> Option<&'static str> {
-    runtime_member(FunctionSignature {
-        owner: DeclarationOwner::classifier(class),
-        ..signature
-    })
+) -> Option<(&'static str, Vec<Ty>, Ty)> {
+    let owner = DeclarationOwner::classifier(class);
+    let scalar = scalar_member(owner, signature.name, signature.params);
+    if let Some(entry) = scalar.filter(|(_, _, result)| {
+        *result == signature.ret && signature.receiver.is_none() && signature.context_count == 0
+    }) {
+        return Some(entry);
+    }
+    let symbol = runtime_member(FunctionSignature { owner, ..signature })?;
+    let reference = Ty::nullable(Ty::obj_name(krusty::types::wk::any()));
+    let operands = 1 + signature.params.len() + usize::from(signature.receiver.is_some());
+    Some((symbol, vec![reference; operands], reference))
 }
 
 /// The runtime function realizing a selected dependency MEMBER, called with the receiver as its
@@ -2078,6 +2048,46 @@ pub(super) fn runtime_member(signature: FunctionSignature<'_>) -> Option<&'stati
     }
     if signature
         .owner
+        .classifier_matches("kotlin/collections/MutableListIterator")
+    {
+        return match (signature.name, signature.params) {
+            ("set", [_]) => Some("kt_list_iterator_set"),
+            _ => None,
+        };
+    }
+    // The `build()` ending a `buildList` block, which the library declares on `ArrayList` itself.
+    if signature
+        .owner
+        .classifier_matches("kotlin/collections/ArrayList")
+    {
+        return match (signature.name, signature.params) {
+            ("build", []) => Some("kt_mutable_list_build"),
+            _ => None,
+        };
+    }
+    // The `build()` ending a `buildSet` block, which the library declares on `HashSet` itself and
+    // which answers the builder it was called on, as `ArrayList.build()` does.
+    if signature
+        .owner
+        .classifier_matches("kotlin/collections/HashSet")
+    {
+        return match (signature.name, signature.params) {
+            ("build", []) => Some("kt_hash_set_build"),
+            _ => None,
+        };
+    }
+    // The same for `buildMap`, which ends in `HashMap.build()`.
+    if signature
+        .owner
+        .classifier_matches("kotlin/collections/HashMap")
+    {
+        return match (signature.name, signature.params) {
+            ("build", []) => Some("kt_hash_map_build"),
+            _ => None,
+        };
+    }
+    if signature
+        .owner
         .classifier_matches("kotlin/text/StringBuilder")
     {
         return match (signature.name, signature.params) {
@@ -2101,6 +2111,7 @@ pub(super) fn runtime_member(signature: FunctionSignature<'_>) -> Option<&'stati
             }
             ("appendLine", [_]) => Some("kt_string_builder_append_line"),
             ("appendLine", []) => Some("kt_string_builder_append_new_line"),
+            ("reverse", []) => Some("kt_string_builder_reverse"),
             _ => None,
         };
     }
@@ -2116,51 +2127,20 @@ pub(super) fn runtime_member(signature: FunctionSignature<'_>) -> Option<&'stati
 /// name and shape on another owner, with no recorded override of `Any`'s, is not one of them, and
 /// nothing at the call site takes part, so an inlined copy of the call asks the same question.
 fn any_runtime_symbol(signature: FunctionSignature<'_>) -> Option<&'static str> {
-    let own = signature.owner.classifier_matches("kotlin/Any").then(|| {
-        any_declaration_symbol(
-            signature.name,
-            signature.receiver,
-            signature.params,
-            signature.ret,
-        )
-    });
-    own.flatten().or_else(|| {
-        signature.overridden.iter().find_map(|overridden| {
-            classifier_matches(overridden.owner, "kotlin/Any")
-                .then(|| {
-                    any_declaration_symbol(
-                        &overridden.name,
-                        overridden.receiver,
-                        &overridden.params,
-                        overridden.ret,
-                    )
-                })
-                .flatten()
-        })
+    AnyMember::of_signature(
+        signature.owner.classifier_matches("kotlin/Any"),
+        signature.name,
+        signature.receiver,
+        signature.params,
+        signature.ret,
+        signature.overridden,
+        |owner| classifier_matches(owner, "kotlin/Any"),
+    )
+    .map(|member| match member {
+        AnyMember::Equals => "kt_equals",
+        AnyMember::HashCode => "kt_hash_code",
+        AnyMember::ToString => "kt_to_string",
     })
-}
-
-/// The runtime function for one of `Any`'s own declarations, by its complete declared signature.
-fn any_declaration_symbol(
-    name: &str,
-    receiver: Option<Ty>,
-    params: &[Ty],
-    ret: Ty,
-) -> Option<&'static str> {
-    if receiver.is_some() {
-        return None;
-    }
-    let nullable_any = Ty::nullable(Ty::obj_name(krusty::types::wk::any()));
-    match (name, params, ret) {
-        ("toString", [], result)
-            if !matches!(result.kind(), TyKind::Nullable(_)) && is_string_type(&result) =>
-        {
-            Some("kt_to_string")
-        }
-        ("hashCode", [], Ty::Int) => Some("kt_hash_code"),
-        ("equals", [parameter], Ty::Boolean) if *parameter == nullable_any => Some("kt_equals"),
-        _ => None,
-    }
 }
 
 /// Whether the exact selected declaration is one of `Any`'s three runtime-dispatched members; see
@@ -2685,6 +2665,27 @@ mod tests {
     }
 
     #[test]
+    fn a_string_slice_is_copied_into_a_char_array_by_the_whole_declaration() {
+        let chars = Ty::obj("kotlin/CharArray");
+        let copy = |params: &[Ty], ret| {
+            runtime_function(function(package("kotlin/text"), "toCharArray", params, ret))
+        };
+        assert_eq!(
+            copy(&[Ty::String, chars, Ty::Int, Ty::Int, Ty::Int], chars).as_deref(),
+            Some("kt_string_to_char_array")
+        );
+        assert_eq!(copy(&[Ty::String, chars, Ty::Int, Ty::Int], chars), None);
+        assert_eq!(
+            copy(&[chars, chars, Ty::Int, Ty::Int, Ty::Int], chars),
+            None
+        );
+        assert_eq!(
+            copy(&[Ty::String, chars, Ty::Int, Ty::Int, Ty::Int], Ty::String),
+            None
+        );
+    }
+
+    #[test]
     fn console_input_is_matched_by_its_whole_declaration() {
         let read =
             |name, ret| runtime_function(function(facade("kotlin/io/ConsoleKt"), name, &[], ret));
@@ -2753,6 +2754,7 @@ mod tests {
     fn the_builder_realizes_each_appendable_member_with_a_runtime_function() {
         let builder = krusty::types::type_name("kotlin/text/StringBuilder");
         let appendable = || member("kotlin/text/Appendable");
+        let reference = Ty::nullable(Ty::obj_name(krusty::types::wk::any()));
         let answer = Ty::obj("kotlin/text/Appendable");
         let text = Ty::nullable(Ty::obj("kotlin/CharSequence"));
         assert_eq!(
@@ -2760,18 +2762,33 @@ mod tests {
                 builder,
                 function(appendable(), "append", &[Ty::Char], answer)
             ),
-            Some("kt_string_builder_append")
+            Some(("kt_string_builder_append", vec![reference; 2], reference))
         );
         assert_eq!(
             runtime_implementation(builder, function(appendable(), "append", &[text], answer)),
-            Some("kt_string_builder_append")
+            Some(("kt_string_builder_append", vec![reference; 2], reference))
         );
         assert_eq!(
             runtime_implementation(
                 builder,
                 function(appendable(), "append", &[text, Ty::Int, Ty::Int], answer)
             ),
-            Some("kt_string_builder_append_range")
+            Some((
+                "kt_string_builder_append_range",
+                vec![reference; 4],
+                reference,
+            ))
+        );
+    }
+
+    #[test]
+    fn the_builder_realizes_the_declared_char_sequence_index() {
+        let builder = krusty::types::type_name("kotlin/text/StringBuilder");
+        let reference = Ty::nullable(Ty::obj_name(krusty::types::wk::any()));
+        let index = function(member("kotlin/CharSequence"), "get", &[Ty::Int], Ty::Char);
+        assert_eq!(
+            runtime_implementation(builder, index),
+            Some(("kt_string_get", vec![reference, Ty::Int], Ty::Char))
         );
     }
 

@@ -259,9 +259,15 @@ fn command_line<'a>(
             status: options.refusal_exit_status(),
         }));
     }
-    if !options.configuration_errors.is_empty() {
+    let configuration_errors: Vec<String> = options
+        .configuration_errors
+        .iter()
+        .chain(&options.retired_version_error)
+        .cloned()
+        .collect();
+    if !configuration_errors.is_empty() {
         return Err(CompileFailure::CommandLineRefused(
-            CommandLineRefusal::exiting_1(options.configuration_errors.clone()),
+            CommandLineRefusal::exiting_1(configuration_errors),
         ));
     }
     options.inline_scopes_numbers = configuration.inline_scopes_numbers;
@@ -284,6 +290,44 @@ fn command_line<'a>(
             })?;
     }
     Ok(options)
+}
+
+#[test]
+fn jvm_fixtures_keep_the_cli_verdict_for_kotlin_2_language_and_api_levels() {
+    let release = krusty::kotlin_version::environment_release();
+    let policy = krusty::features::LanguageVersionPolicy::for_release(release).unwrap();
+    for (directive, level, label) in [
+        ("LANGUAGE_VERSION", "2.0", "language"),
+        ("API_VERSION", "2.1", "API"),
+    ] {
+        let version = krusty::language_version::LanguageVersion::from_major_minor_text(level)
+            .expect("fixture level");
+        let status = if directive == "LANGUAGE_VERSION" {
+            policy.language(version)
+        } else {
+            policy.api(version)
+        };
+        let source = format!("// {directive}: {level}\nfun box() = \"OK\"\n");
+        let result = command_line(&source, [source.as_str()]);
+        if status.is_some_and(|status| status.unsupported) {
+            let Err(CompileFailure::CommandLineRefused(refusal)) = result else {
+                panic!("Kotlin {release} refuses {directive} {level}");
+            };
+            assert_eq!(refusal.status, 1);
+            assert_eq!(
+                refusal.messages,
+                [format!(
+                    "{label} version {level} is no longer supported; use version {} or greater instead.",
+                    policy.supported()[0]
+                )]
+            );
+        } else {
+            assert!(
+                result.is_ok(),
+                "Kotlin {release} accepts {directive} {level}"
+            );
+        }
+    }
 }
 
 /// What a unit analyzes against: its JVM libraries, with the native compiler plugins its command
@@ -1012,5 +1056,84 @@ fn a_reused_classpath_reads_each_overlay_class_s_own_constants() {
     assert_eq!(
         constant(&case("public static final String X = null;")),
         Vec::<&str>::new()
+    );
+}
+
+/// `static final String X = null` is not a non-null constant, so kotlinc leaves it flexible and the
+/// elvis smart-cast makes `return x` legal. On a reused classpath the field must not keep another
+/// `JavaClass.X`: a previous constant freezes as an invalid property constant and the case reports
+/// a diagnostic kotlinc does not.
+#[test]
+fn a_null_final_static_string_matches_kotlinc_after_another_java_class() {
+    const KOTLIN: &str = "fun test(x1: String?): String {\n    \
+        val x: String?\n    \
+        x = x1 ?: JavaClass.X\n    \
+        return x\n}\n";
+    let source = |field: &str| {
+        format!(
+            "// FILE: JavaClass.java\npublic class JavaClass {{\n    {field}\n}}\n\n\
+             // FILE: main.kt\n{KOTLIN}"
+        )
+    };
+    let classpath = [common::stdlib_jar()];
+    let jdk = common::jdk_modules();
+    for field in [
+        "public static final String X = \"previousCase\";",
+        "public static final int X = 1;",
+        "public static final Object X = null;",
+        "public static String X = null;",
+    ] {
+        let _ = compile_box_case(&source(field), "main", &classpath, Some(&jdk), &|_| {});
+    }
+    let null_field = source("public static final String X = null;");
+    let (compiled, files) = recording_diagnostics(|| {
+        compile_box_case(&null_field, "main", &classpath, Some(&jdk), &|_| {})
+    });
+    let diagnostics = files
+        .iter()
+        .flat_map(|file| file.diagnostics.iter())
+        .map(|diagnostic| {
+            diagnostic
+                .name
+                .map(|name| name.as_str().to_string())
+                .unwrap_or_else(|| "<unnamed>".to_string())
+        })
+        .collect::<Vec<_>>();
+    let failure = match &compiled {
+        Ok(_) => String::new(),
+        Err(CompileFailure::Rejected { report, .. }) => report.clone(),
+        Err(CompileFailure::CommandLineRefused(refusal)) => refusal.messages.join("\n"),
+        Err(CompileFailure::Harness(reason)) => reason.clone(),
+    };
+    assert!(
+        compiled.is_ok() && diagnostics.is_empty(),
+        "reused classpath reported {diagnostics:?}\n{failure}"
+    );
+
+    let scratch = common::scratch_dir().expect("scratch directory");
+    let java = scratch.join("JavaClass.java");
+    let kotlin = scratch.join("main.kt");
+    let output = scratch.join("out");
+    std::fs::write(
+        &java,
+        "public class JavaClass {\n    public static final String X = null;\n}\n",
+    )
+    .expect("write Java");
+    std::fs::write(&kotlin, KOTLIN).expect("write Kotlin");
+    std::fs::create_dir_all(&output).expect("create kotlinc output");
+    let (code, stderr) = common::kotlinc_compile(&[
+        "-d".to_string(),
+        output.to_string_lossy().into_owned(),
+        "-cp".to_string(),
+        common::stdlib_jar().to_string_lossy().into_owned(),
+        java.to_string_lossy().into_owned(),
+        kotlin.to_string_lossy().into_owned(),
+    ])
+    .expect("reference kotlinc available");
+    let _ = std::fs::remove_dir_all(scratch);
+    assert_eq!(
+        (code, stderr.trim()),
+        (0, ""),
+        "kotlinc does not accept the null final field"
     );
 }

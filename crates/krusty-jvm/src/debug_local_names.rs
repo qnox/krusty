@@ -15,6 +15,7 @@ pub(super) fn lambda_implementation_names(
     modes: crate::ir_emit::LambdaModes,
     specialized_suspend_classes: &crate::suspend::SpecializedLambdaClasses,
 ) -> Vec<(u32, String)> {
+    let lambda_classes = crate::ir_emit::LambdaClassLookup::Lowering(modes);
     ir.functions
         .iter()
         .enumerate()
@@ -26,14 +27,18 @@ pub(super) fn lambda_implementation_names(
             let specialization = ir.specialized_functions.get(&id)?;
             let origin = ir.lambda_origins.get(&id);
             let mut name = origin.map_or_else(|| function.name.clone(), lambda_implementation_name);
-            let ordinal =
-                crate::ir_emit::lambda_class_names::specialization_ordinal(ir, id, facade, modes)
-                    .expect("a specialized implementation retains its sibling position");
+            let ordinal = crate::ir_emit::lambda_class_names::specialization_ordinal(
+                ir,
+                id,
+                facade,
+                lambda_classes,
+            )
+            .expect("a specialized implementation retains its sibling position");
             let (_, caller) = crate::ir_emit::lambda_class_names::specialization_location(
                 ir,
                 specialization,
                 facade,
-                modes,
+                lambda_classes,
             )
             .expect("a specialized implementation retains its JVM caller location");
             name = format!("{name}${caller}${ordinal}");
@@ -129,6 +134,15 @@ fn marker_name(ir: &IrFile, declaration: ExprId) -> Option<String> {
     let callee = ir.value_names.get(&declaration)?;
     match ir.debug_local_provenance(declaration)? {
         IrDebugLocalProvenance::FunctionFrameMarker => Some(format!("$i$f${callee}")),
+        IrDebugLocalProvenance::AccessorFrameMarker { accessor } => {
+            // A written `@JvmName` is the accessor's whole JVM name; otherwise the frame keeps
+            // the source spelling recorded at expansion.
+            let written =
+                crate::module_calls::applied_jvm_name(ir.function_annotations.get(&accessor))
+                    .ok()
+                    .flatten();
+            Some(format!("$i$f${}", written.unwrap_or(callee)))
+        }
         IrDebugLocalProvenance::LambdaFrameMarker {
             implementation,
             depth,
@@ -139,9 +153,11 @@ fn marker_name(ir: &IrFile, declaration: ExprId) -> Option<String> {
             }
             Some(name)
         }
-        IrDebugLocalProvenance::InlineValue { .. }
+        IrDebugLocalProvenance::DestructuredParameterComponent { .. }
+        | IrDebugLocalProvenance::InlineValue { .. }
         | IrDebugLocalProvenance::InlineLambdaReceiver { .. }
         | IrDebugLocalProvenance::InlineLambdaParameter { .. }
+        | IrDebugLocalProvenance::InlineLambdaContextParameter { .. }
         | IrDebugLocalProvenance::InlineLambdaContinuation { .. }
         | IrDebugLocalProvenance::InlineCallableReferenceParameter { .. }
         | IrDebugLocalProvenance::DeadDefaultBranch => None,
@@ -228,12 +244,30 @@ pub(super) fn render(
         }
         // A spliced lambda's value parameter keeps its source spelling; only cloning the splice
         // into a further expansion suffixes it, one `$iv` per enclosing expansion.
-        Some(IrDebugLocalProvenance::InlineLambdaParameter { depth }) => {
+        Some(
+            IrDebugLocalProvenance::InlineLambdaParameter { depth }
+            | IrDebugLocalProvenance::DestructuredParameterComponent { depth },
+        ) => {
             let mut rendered = source?.to_owned();
             for _ in 0..depth {
                 rendered.push_str("$iv");
             }
             Some(rendered)
+        }
+        Some(IrDebugLocalProvenance::InlineLambdaContextParameter {
+            implementation,
+            parameter,
+            depth,
+        }) => {
+            let types = &ir.functions.get(implementation as usize)?.params;
+            let mut name =
+                super::parameter_names::anonymous_context_local_names(ir, implementation, types)?
+                    .get(parameter as usize)?
+                    .clone()?;
+            for _ in 0..depth {
+                name.push_str("$iv");
+            }
+            Some(name)
         }
         // kotlinc names it as it names every suspend function's continuation parameter.
         Some(IrDebugLocalProvenance::InlineLambdaContinuation { depth }) => {
@@ -250,10 +284,21 @@ pub(super) fn render(
         Some(
             IrDebugLocalProvenance::DeadDefaultBranch
             | IrDebugLocalProvenance::FunctionFrameMarker
+            | IrDebugLocalProvenance::AccessorFrameMarker { .. }
             | IrDebugLocalProvenance::LambdaFrameMarker { .. },
         ) => None,
         None => source.map(str::to_owned),
     }
+}
+
+/// Whether the lambda declares a destructured value parameter, including all-ignored components.
+pub(super) fn destructures_parameter(ir: &IrFile, implementation: u32) -> bool {
+    ir.function_parameter_identities(implementation)
+        .is_some_and(|parameters| {
+            parameters
+                .iter()
+                .any(|parameter| parameter.role == krusty::ir::IrParameterRole::DestructuredValue)
+        })
 }
 
 #[cfg(test)]
@@ -354,6 +399,7 @@ mod tests {
                 label: None,
                 form: krusty::ir::IrLambdaForm::Literal,
                 explicit_suspend: false,
+                restricted_receiver: false,
                 class_provenance: None,
             },
         );
@@ -456,6 +502,7 @@ mod tests {
                 label: None,
                 form: krusty::ir::IrLambdaForm::Literal,
                 explicit_suspend: false,
+                restricted_receiver: false,
                 class_provenance: None,
             },
         );
@@ -492,6 +539,7 @@ mod tests {
                     krusty::fir::CallableId::from_raw(0),
                 ),
                 inline_callee_source_name: "define".to_string(),
+                inline_callee_default_entry: false,
                 parent: None,
                 consumed_inline_capture: false,
             },

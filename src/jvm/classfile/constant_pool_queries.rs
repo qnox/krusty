@@ -246,9 +246,14 @@ impl ClassWriter {
         name: &str,
         desc: &str,
         code: &CodeAttribute<'_>,
+        builder: &super::CodeBuilder,
     ) -> Option<MethodNode> {
         let pool = PoolLookup::new(&self.cp, &self.bootstrap_methods);
-        MethodNode::read_code(access, name, desc, code, &pool).ok()
+        let mut node = MethodNode::read_code(access, name, desc, code, &pool).ok()?;
+        if code.code == builder.bytes && builder.has_copied_line_starts(code.lines) {
+            builder.restore_copied_line_starts(&mut node, true)?;
+        }
+        Some(node)
     }
 }
 

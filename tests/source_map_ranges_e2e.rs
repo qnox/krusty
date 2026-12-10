@@ -267,3 +267,26 @@ fn each_method_numbers_its_inlined_lines_on_its_own() {
         .unwrap_or_else(|difference| panic!("{difference}"));
     }
 }
+
+#[test]
+fn the_class_source_map_extends_past_unsigned_short_lines() {
+    use std::fmt::Write as _;
+
+    let mut library = String::from(
+        "package sample\n\ninline fun spread(input: Int): Int {\n    var value = input\n",
+    );
+    for line in 1..=900 {
+        writeln!(library, "    value = (value xor input) + {line}").unwrap();
+    }
+    library.push_str("    return value\n}\n");
+    let mut main = String::from("import sample.spread\n\n");
+    for method in 0..77 {
+        writeln!(main, "fun use{method}(value: Int): Int = spread(value)").unwrap();
+    }
+    let library = common::compile_lib_ref("smap_wide", &library).expect("reference library");
+    let (reference, krusty) =
+        source_maps("wide", &main, "MainKt", &[library]).expect("reference source map");
+    assert_eq!(reference.last().map(String::as_str), Some("*E"));
+    assert_eq!(reference[reference.len() - 2], "79#1:68633,902");
+    assert_eq!(krusty, reference);
+}

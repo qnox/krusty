@@ -100,19 +100,23 @@ pub struct IrLocalClassNameProvenance {
 /// The identities a backend-boundary rewrite replaces throughout common IR: semantic classifier
 /// identities become target physical ones, and a type-parameter occurrence takes the carrier bound
 /// its target selected from the declaration. Both maps are exact and declaration-produced.
-pub(super) struct IdentityRemap<'a> {
+pub(crate) struct IdentityRemap<'a> {
     classifiers: &'a HashMap<TypeName, TypeName>,
     /// Semantic type-parameter identity -> the bound its occurrences carry.
     carriers: &'a HashMap<String, Ty>,
 }
 
 impl<'a> IdentityRemap<'a> {
-    pub(super) fn classifiers(classifiers: &'a HashMap<TypeName, TypeName>) -> Self {
+    pub(crate) fn classifiers(classifiers: &'a HashMap<TypeName, TypeName>) -> Self {
         static NO_CARRIERS: std::sync::OnceLock<HashMap<String, Ty>> = std::sync::OnceLock::new();
         Self {
             classifiers,
             carriers: NO_CARRIERS.get_or_init(HashMap::default),
         }
+    }
+
+    pub(crate) fn classifier(&self, classifier: TypeName) -> TypeName {
+        remapped_name(classifier, self)
     }
 
     fn carriers(carriers: &'a HashMap<String, Ty>) -> Self {
@@ -124,7 +128,7 @@ impl<'a> IdentityRemap<'a> {
         }
     }
 
-    fn is_identity(&self) -> bool {
+    pub(crate) fn is_identity(&self) -> bool {
         self.classifiers.is_empty() && self.carriers.is_empty()
     }
 }
@@ -162,7 +166,7 @@ fn captured_receiver(receiver: &mut super::IrCapturedReceiver, names: &IdentityR
     }
 }
 
-fn ty(value: Ty, names: &IdentityRemap<'_>) -> Ty {
+pub(crate) fn ty(value: Ty, names: &IdentityRemap<'_>) -> Ty {
     match value.kind() {
         TyKind::Obj(classifier, arguments) => Ty::obj_args_name(
             remapped_name(classifier, names),
@@ -201,6 +205,7 @@ fn ty(value: Ty, names: &IdentityRemap<'_>) -> Ty {
                 .map(|part| ty(*part, names))
                 .collect::<Vec<_>>(),
         ),
+        TyKind::Captured(..) => value,
         TyKind::Unit
         | TyKind::Null
         | TyKind::Nothing
@@ -344,6 +349,7 @@ fn property_reference_target(
             getter,
             setter,
             property_type,
+            setter_substitutions,
             ..
         } => {
             if let Some(owner) = reflection_owner {
@@ -354,6 +360,13 @@ fn property_reference_target(
                 property_target(setter, names);
             }
             resolved_ty(property_type, names);
+            for substitution in setter_substitutions.iter_mut() {
+                resolved_ty(&mut substitution.value, names);
+                resolved_ty(&mut substitution.reified_runtime, names);
+                for bound in substitution.additional_bounds.iter_mut() {
+                    resolved_ty(bound, names);
+                }
+            }
         }
     }
 }
@@ -529,7 +542,7 @@ fn callee(callee: &mut Callee, names: &IdentityRemap<'_>) {
                 | super::IrIntrinsic::StringLength
                 | super::IrIntrinsic::EnumOrdinal
                 | super::IrIntrinsic::EnumName
-                | super::IrIntrinsic::NullableAnyToString
+                | super::IrIntrinsic::NullableAnyToString { .. }
                 | super::IrIntrinsic::CoroutineContext => {}
             }
         }
@@ -620,6 +633,8 @@ fn sam_target(sam: &mut crate::ir::IrSamTarget, names: &IdentityRemap<'_>) {
     sam.result = ty(sam.result, names);
     tys(&mut sam.declared_parameters, names);
     sam.declared_result = ty(sam.declared_result, names);
+    tys(&mut sam.interface_parameters, names);
+    sam.interface_result = ty(sam.interface_result, names);
     tys(&mut sam.overridden_results, names);
     for frame in sam
         .dispatch_methods
@@ -664,6 +679,7 @@ fn remap_expression(expression: &mut IrExpr, names: &IdentityRemap<'_>) {
             }
             reference.function_type = ty(reference.function_type, names);
             tys(&mut reference.declaration_parameters, names);
+            tys(&mut reference.adapter_input_types, names);
             reference.declaration_result = ty(reference.declaration_result, names);
             if let Some(adaptation) = &mut reference.adaptation {
                 reference_adaptation(adaptation, names);
@@ -684,6 +700,19 @@ fn remap_expression(expression: &mut IrExpr, names: &IdentityRemap<'_>) {
         | IrExpr::EnumEntriesList { classifier, .. }
         | IrExpr::NoSuchEnumConstant { classifier, .. }
         | IrExpr::EnumSwitchKey { classifier, .. } => name(classifier, names),
+        IrExpr::RunClassActivation(steps) => {
+            use super::IrClassActivationStep;
+            for step in steps.iter_mut() {
+                let classifier = match step {
+                    IrClassActivationStep::OwnStatics(classifier)
+                    | IrClassActivationStep::OwnStaticsAfterCompanion(classifier)
+                    | IrClassActivationStep::Companion(classifier)
+                    | IrClassActivationStep::Dependency(classifier)
+                    | IrClassActivationStep::CheckFailure(classifier) => classifier,
+                };
+                name(classifier, names);
+            }
+        }
         IrExpr::EnumAllocation {
             classifier,
             instance,
@@ -1191,6 +1220,9 @@ fn remap_class(class: &mut super::IrClass, names: &IdentityRemap<'_>) {
         .for_each(|value| name(value, names));
     for constructor in &mut class.secondary_ctors {
         annotations(&mut constructor.annotations, names);
+        for parameter in &mut constructor.parameter_annotations {
+            annotations(parameter, names);
+        }
         tys(&mut constructor.prefix_params, names);
         tys(&mut constructor.params, names);
         for (_, parameter) in &mut constructor.named_params {
@@ -1333,7 +1365,11 @@ impl super::IrFile {
         for record in self.class_declarations.values_mut().flatten() {
             record.rename_classifiers(&RecordRenaming(names));
         }
-        for parameters in self.fn_params.values_mut() {
+        for parameters in self
+            .function_facts
+            .iter_mut()
+            .filter_map(|facts| facts.params.as_mut())
+        {
             for receiver in &mut parameters.captured_receivers {
                 captured_receiver(receiver, names);
             }
@@ -1378,6 +1414,20 @@ impl super::IrFile {
             }
             for annotation in &mut callable.annotations {
                 name(&mut annotation.identity, names);
+            }
+        }
+        // A constructor entry and every calling file read the same declaration carriers.
+        for constructor in self.module_constructions.records.values_mut() {
+            name(&mut constructor.owner, names);
+            constructor
+                .outer
+                .iter_mut()
+                .for_each(|owner| name(owner, names));
+            tys(&mut constructor.parameters, names);
+            for parameter in &mut constructor.owner_type_parameters {
+                for (bound, _) in &mut parameter.bounds {
+                    *bound = ty(*bound, names);
+                }
             }
         }
         for property in self.referenced_module_properties.values_mut() {
@@ -1437,6 +1487,9 @@ impl super::IrFile {
         }
         for constructor in self.checked_constructor_bodies.values_mut() {
             annotations(&mut constructor.annotations, names);
+            for parameter in &mut constructor.parameter_annotations {
+                annotations(parameter, names);
+            }
             for (_, parameter) in &mut constructor.parameters {
                 *parameter = ty(*parameter, names);
             }
@@ -1684,8 +1737,9 @@ impl super::IrFile {
         self.lambda_class_names
             .values_mut()
             .for_each(|value| name(value, names));
-        self.fn_declared_spellings
-            .values_mut()
+        self.function_facts
+            .iter_mut()
+            .filter_map(|facts| facts.declared_spellings.as_mut())
             .for_each(|value| declared_spellings(value, names));
         self.class_declared_spellings
             .values_mut()
@@ -2087,7 +2141,9 @@ mod tests {
                 result_type: resolved(source_ty),
                 suspend_conversion: false,
             })),
+            adapter_input_types: Box::default(),
             reflection_owner: Some(source),
+            reflective_classifiers: None,
         }));
         remap_expression(&mut callable, &IdentityRemap::classifiers(&names));
         let IrExpr::CallableReference(callable) = callable else {
@@ -2114,6 +2170,8 @@ mod tests {
                 result: source_ty,
                 declared_parameters: vec![source_ty],
                 declared_result: source_ty,
+                interface_parameters: vec![source_ty],
+                interface_result: source_ty,
                 context_count: 0,
                 has_receiver: false,
                 suspend: false,
@@ -2524,6 +2582,7 @@ mod tests {
                 label: None,
                 form: crate::ir::IrLambdaForm::Literal,
                 explicit_suspend: false,
+                restricted_receiver: false,
                 class_provenance: None,
             },
         );
@@ -2596,6 +2655,7 @@ mod tests {
                 label: None,
                 form: crate::ir::IrLambdaForm::Literal,
                 explicit_suspend: false,
+                restricted_receiver: false,
                 class_provenance: None,
             },
         );

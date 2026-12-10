@@ -77,7 +77,7 @@ fn language_args(src: &str) -> Vec<String> {
         })
         .flat_map(|payload| payload.split([' ', ',', '\t']))
         .filter(|token| !token.is_empty())
-        .map(|token| features.language_argument(token))
+        .flat_map(|token| features.language_arguments(token))
         .collect();
     arguments.dedup();
     arguments

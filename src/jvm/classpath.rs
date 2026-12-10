@@ -12,7 +12,9 @@
 
 mod builtin_declared_members;
 mod builtin_inventory;
+mod builtin_member_record;
 mod builtin_signatures;
+use builtin_member_record::BuiltinMember;
 use builtin_members::BuiltinPackageFunction;
 mod archive_entries;
 mod builtins_selection;
@@ -33,6 +35,7 @@ mod jar_package_census;
 mod jimage_catalog;
 mod jimage_locations;
 mod jimage_modules;
+mod library_records;
 pub(crate) mod module_descriptor;
 use builtin_signatures::{
     builtin_bounds, builtin_declared_return, builtin_descriptor, builtin_erased, builtin_ty,
@@ -60,7 +63,6 @@ pub use crate::libraries::{ExternalCallableKind, ExternalCallableRealization};
 pub use call_metadata::MetadataCallFacts;
 
 use self::ct_sym_index::cached_ct_sym_index;
-use self::external_identities::{ExternalCallableKey, ExternalPropertyKey};
 use self::jimage_catalog::{cached_jimage_index, JimageIndex};
 use self::metadata_alignment::{aligned_meta_callable, aligned_meta_index};
 use self::metadata_indexes::{
@@ -358,7 +360,6 @@ pub(in crate::jvm) mod versioned_records;
 
 pub(super) use inline_plan_cache::InlinePlanCacheInput;
 use inline_plan_cache::{global_plan_cache, PlanCache, PlanMemo};
-use versioned_records::{ClassView, ResolvedTypeCache, SymbolsMemo};
 
 /// Hit/miss counter for one cache, aggregated across every `Classpath` and worker thread (per-instance
 /// caches are short-lived, so only a process-global tally shows whole-run efficiency).
@@ -1054,6 +1055,7 @@ struct BuiltinFunction {
     is_infix: bool,
     context_count: usize,
     annotations: Vec<TypeName>,
+    return_value_status: crate::types::ReturnValueStatus,
 }
 
 struct BuiltinClass {
@@ -1089,29 +1091,6 @@ pub(super) struct BuiltinClassSignature {
     pub(super) supertypes: Vec<Ty>,
 }
 
-/// A decoded `.kotlin_builtins` member's non-derivable, unerased declaration signature. It retains
-/// formals, type parameters and type arguments so returns can bind against receiver arguments; no
-/// JVM `Signature` string exists for this declaration.
-///
-/// This is not a `LibraryMember`; [`Classpath::builtin_members_name`] joins erasure and classpath facts.
-struct BuiltinMember {
-    name: String,
-    generic_sig: GenericSig,
-    is_property: bool,
-    is_var: bool,
-    is_operator: bool,
-    is_infix: bool,
-    is_abstract: bool,
-    modality: crate::metadata::semantic::KotlinModality,
-    visibility: crate::types::Visibility,
-    return_value_status: crate::types::ReturnValueStatus,
-    ret_nullable: bool,
-    annotations: Vec<crate::types::TypeName>,
-    param_names: Vec<String>,
-    param_defaults: Vec<bool>,
-    vararg: Option<usize>,
-}
-
 struct BuiltinConstructor {
     params: Vec<Ty>,
     param_names: Vec<String>,
@@ -1122,30 +1101,14 @@ struct BuiltinConstructor {
 
 impl BuiltinsFile {
     fn from_package(package: super::metadata::BuiltinPackage) -> Self {
-        let mut file = BuiltinsFile::default();
-        for function in package.functions {
-            file.functions.push(BuiltinFunction {
-                generic_sig: crate::libraries::function_generic_sig(&function),
-                only_input_type_formals: crate::libraries::only_input_type_formals(
-                    &function.formals,
-                ),
-                reified_type_parameter_ordinals: crate::libraries::reified_type_parameter_ordinals(
-                    &function.formals,
-                ),
-                name: function.name,
-                param_names: function.param_names,
-                param_defaults: function.param_defaults,
-                vararg: function.vararg,
-                visibility: function.visibility,
-                is_inline: function.is_inline,
-                has_reified_type_params: function.has_reified_type_params,
-                is_suspend: function.is_suspend,
-                is_operator: function.is_operator,
-                is_infix: function.is_infix,
-                context_count: function.context_count,
-                annotations: function.annotations,
-            });
-        }
+        let mut file = BuiltinsFile {
+            functions: package
+                .functions
+                .into_iter()
+                .map(BuiltinFunction::from)
+                .collect(),
+            ..BuiltinsFile::default()
+        };
         for (internal, class) in package.classes {
             let declaration_name = crate::libraries::metadata_declaration_name(&internal);
             let companion_object = class
@@ -1206,6 +1169,7 @@ impl BuiltinsFile {
                         return_value_status: m.return_value_status,
                         ret_nullable: m.ret_nullable,
                         annotations: m.annotations,
+                        annotation_applications: m.annotation_applications,
                         param_names: m.param_names,
                         param_defaults: m.param_defaults,
                         vararg: m.vararg,
@@ -1335,6 +1299,9 @@ pub struct Classpath {
     /// Compilation-session access policy parallel to `entries`. Declaration metadata caches stay
     /// independent of friendship; only the frontend accessibility query reads these bits.
     friend_entries: Vec<bool>,
+    /// Per-source overrides for separately analyzed fragments. Entries still share the same
+    /// classpath catalog and checked external identities.
+    source_friend_entries: HashMap<u32, std::rc::Rc<[bool]>>,
     snapshot: Vec<Option<EntryStamp>>,
     cache_key: Vec<EntryKey>,
     /// Common-expectation metadata paired with the selected stdlib. Discovery performs filesystem
@@ -1360,7 +1327,7 @@ pub struct Classpath {
     /// containing a mutable directory stays instance-local; see [`global_plan_cache`].
     shared_inline_plans: Option<PlanCache>,
     /// Open archives are hard-capped because each entry owns a file descriptor.
-    archives: RefCell<crate::lru::LruCache<PathBuf, zip::ZipArchive<File>>>,
+    archives: RefCell<crate::lru::LruCache<PathBuf, crate::archive::FileArchive>>,
     /// Per-entry ext contributions (each cached process-globally by its path), fetched once per
     /// instance. The ext lookups union these per queried name — no composed whole-cp index.
     ext: RefCell<Option<std::rc::Rc<Vec<std::sync::Arc<EntryExt>>>>>,
@@ -1390,13 +1357,9 @@ pub struct Classpath {
     meta_fns: MetaFnsCache,
     /// Cache of each class's `@Metadata` Kotlin-name → `@JvmName` overloads (see [`MetaOverloadCache`]).
     meta_overloads: MetaOverloadCache,
-    /// Cache of resolved `LibraryType`s by global internal-name id. Kept on the reused-per-thread
-    /// `Classpath` (NOT the per-compile `JvmLibraries`) so repeated classifier metadata reads — which
-    /// asks for the same stdlib types across thousands of snippets — warms across compiles instead of
-    /// rebuilding each `LibraryType` (descriptor parses + `@Metadata` decodes) from cold every file.
-    /// One LRU per compilation API version: a record withholds `@SinceKotlin` members newer than
-    /// the API version it was built for, so one compile's view never serves another's.
-    resolved_types: RefCell<HashMap<ClassView, ResolvedTypeCache>>,
+    /// Each class's method annotation table, read once per class for this classpath; see
+    /// [`declaration_annotations`].
+    method_annotation_tables: declaration_annotations::MethodAnnotationTables,
     /// Parsed `.kotlin_builtins` fragments by package name.
     builtins: RefCell<HashMap<TypeName, SelectedBuiltinsFile>>,
     /// Complete-catalog validation succeeded once. Failures stay unset and are retried.
@@ -1420,18 +1383,9 @@ pub struct Classpath {
     /// Public multifile facades of one package. The list is fixed for this classpath snapshot, and
     /// every name lookup in the package used to rebuild it.
     package_facades_memo: RefCell<HashMap<TypeName, Vec<TypeName>>>,
-    /// The classpath `SymbolSource` result memo. Namespace identity is the first key so a package and a
-    /// same-named classifier cannot collide; the nested LRU accepts `&str` leaves without allocating on
-    /// cache hits. The API version is part of that first key for the same reason as
-    /// [`Self::resolved_types`].
-    symbols_memo: RefCell<HashMap<(ClassView, SymbolNamespace), SymbolsMemo>>,
-    /// JVM realizations behind checked identities, shared by the symbol provider and backend.
-    external_callables: RefCell<Vec<ExternalCallableRealization>>,
-    external_callable_ids: RefCell<HashMap<ExternalCallableKey, crate::fir::ExternalCallableId>>,
-    declared_java_member_names: RefCell<external_identities::DeclaredJavaMemberNames>,
-    /// Physical property realizations keyed by the semantic identity published to common FIR.
-    external_properties: RefCell<Vec<ExternalPropertyRealization>>,
-    external_property_ids: RefCell<HashMap<ExternalPropertyKey, crate::fir::ExternalPropertyId>>,
+    /// The normalized library records built over this classpath composition: resolved types,
+    /// symbol memos and the external declaration identities FIR carries.
+    records: RefCell<std::rc::Rc<library_records::LibraryRecords>>,
     /// Process-unique identity for this `Classpath`, assigned at construction. Caches keyed by a
     /// `Classpath` (e.g. the per-classpath library seed) MUST key on this — NOT on the `Rc<Classpath>`
     /// pointer address, which a freed-then-reallocated `Classpath` can reuse, yielding a false cache hit
@@ -1614,9 +1568,16 @@ impl Classpath {
                 Entry::Jimage(_) | Entry::CtSym { .. } | Entry::Dir(_) => None,
             })
             .collect();
+        let records = RefCell::new(match shared_inline_plans {
+            Some(_) if !cache_key.is_empty() => {
+                library_records::shared(&cache_key, &friend_entries)
+            }
+            _ => Default::default(),
+        });
         Classpath {
             entries,
             friend_entries,
+            source_friend_entries: Default::default(),
             snapshot,
             cache_key: cache_key.clone(),
             common_expectation_klib,
@@ -1637,7 +1598,7 @@ impl Classpath {
             inline_plans: RefCell::new(PlanMemo::new(META_CAP)),
             meta_fns: RefCell::new(crate::lru::LruCache::new(META_CAP)),
             meta_overloads: RefCell::new(crate::lru::LruCache::new(META_CAP)),
-            resolved_types: RefCell::new(HashMap::default()),
+            method_annotation_tables: RefCell::new(crate::lru::LruCache::new(META_CAP)),
             builtins: RefCell::new(HashMap::default()),
             builtins_validated: Cell::new(false),
             builtin_members: RefCell::new(crate::lru::LruCache::new(META_CAP)),
@@ -1645,12 +1606,7 @@ impl Classpath {
             ext_candidates: global_ext_candidates(&cache_key),
             facade_statics_memo: RefCell::new(crate::lru::LruCache::new(META_CAP)),
             package_facades_memo: RefCell::new(HashMap::default()),
-            symbols_memo: RefCell::new(HashMap::default()),
-            external_callables: RefCell::new(Vec::new()),
-            external_callable_ids: RefCell::new(HashMap::default()),
-            declared_java_member_names: RefCell::new(HashMap::default()),
-            external_properties: RefCell::new(Vec::new()),
-            external_property_ids: RefCell::new(HashMap::default()),
+            records,
             id,
             stub_overlay: RefCell::new(HashMap::default()),
         }
@@ -2012,7 +1968,6 @@ impl Classpath {
                 desc_params,
                 desc_ret,
                 value_underlying,
-                &|ty| self.function_classifier_arity(ty),
                 &|name| {
                     self.find_name(name)
                         .is_some_and(|class| class.is_interface())
@@ -6082,7 +6037,7 @@ mod fq_tests {
         let cp = Classpath::new(vec![]);
         let kotlin = SymbolNamespace::Package(type_name("kotlin"));
         let package_p = SymbolNamespace::Package(type_name("p"));
-        let api: ClassView = LanguageVersion::default().into();
+        let api: versioned_records::ClassView = LanguageVersion::default().into();
         let warm_symbols = cp.memoize_symbols(
             api,
             kotlin,

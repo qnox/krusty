@@ -18,6 +18,7 @@ pub(super) struct SuperTarget<'c> {
 
 /// One authenticated dependency operation that may be consumed by a published source-class slot.
 pub(super) struct PublishedDependencyCall<'a> {
+    pub(super) site: u32,
     pub(super) target: krusty::fir::ExternalCallableId,
     pub(super) key: krusty::backend::class_tables::module_slots::PlanKey,
     pub(super) slot_identity: krusty::fir::ExternalCallableId,
@@ -39,6 +40,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         use krusty::types::SemanticCallableOwner;
 
         let PublishedDependencyCall {
+            site,
             target,
             key,
             slot_identity,
@@ -58,7 +60,6 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         let receiver = receiver?;
         if !fact.is_member_function()
             || fact.owner_is_interface
-            || fact.source_receiver.is_some()
             || fact.member_realization != krusty::libraries::MemberRealization::Dispatch
             || fact.compiler_intrinsic.is_some()
             || fact
@@ -96,6 +97,19 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 owner.render()
             )));
         }
+        let callee = match callee {
+            Ok(callee) => callee,
+            Err(reason) => return Some(Err(Unsupported::from(reason))),
+        };
+        let frame = match krusty::backend::published_dependency_member_frame(
+            self.file.ir,
+            site,
+            &fact,
+            &callee,
+        ) {
+            Ok(frame) => frame,
+            Err(reason) => return Some(Err(Unsupported::from(reason))),
+        };
         let (slot, slot_parameters, slot_result) = match self.file.slot_plan.table(owner) {
             Some(Ok(table)) => {
                 let Some(&slot) = table.slots.get(&key) else {
@@ -145,56 +159,31 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                         owner.render()
                     )));
                 };
-                let parameters = fact
-                    .declared_params
-                    .as_deref()
-                    .unwrap_or(fact.params.as_slice())
-                    .to_vec();
-                (slot, parameters, fact.declared_ret.unwrap_or(fact.ret))
+                (
+                    slot,
+                    frame.declared_parameters.to_vec(),
+                    frame.declared_result,
+                )
             }
         };
-        let callee = match callee {
-            Ok(callee) => callee,
-            Err(reason) => return Some(Err(Unsupported::from(reason))),
-        };
-        let selected = krusty::backend::instantiate_dependency_signature(&fact, &callee)
-            .map_err(Unsupported::from);
-        let selected = match selected {
-            Ok(selected) => selected,
-            Err(error) => return Some(Err(error)),
-        };
-        let declared_parameters = fact
-            .declared_params
-            .as_deref()
-            .unwrap_or(fact.params.as_slice());
-        let declared_result = fact.declared_ret.unwrap_or(fact.ret);
-        let krusty::ir::Callee::External {
-            params: checked_parameters,
-            ret: checked_result,
-            ..
-        } = &callee
-        else {
-            return Some(Err(declined!("a checked external member call")));
-        };
-        if selected.parameters.as_ref() != checked_parameters.as_slice()
-            || selected.result != *checked_result
-            || declared_parameters != slot_parameters.as_slice()
-            || declared_result != slot_result
+        if frame.declared_parameters.as_ref() != slot_parameters.as_slice()
+            || frame.declared_result != slot_result
         {
             return Some(Err(declined!(
                 "a selected call frame that disagrees with the published slot for `{}`",
                 owner.render()
             )));
         }
-        let checked_result = *checked_result;
-        let physical_result = fact.physical_ret;
-        let mut physical_parameters = Vec::with_capacity(fact.physical_params.len() + 1);
-        physical_parameters.push(Ty::obj_name(owner));
-        physical_parameters.extend(fact.physical_params.iter().copied());
-        let expected = match self
-            .file
-            .signature_of(&physical_parameters, physical_result)
-        {
+        let checked_result = frame.applied_result;
+        let (physical_parameters, physical_result) =
+            krusty::backend::class_tables::module_slots::carried(
+                &fact.physical_params,
+                fact.physical_ret,
+                frame.suspend,
+            );
+        let mut physical_frame = vec![Ty::obj_name(owner)];
+        physical_frame.extend(physical_parameters.iter().copied());
+        let expected = match self.file.signature_of(&physical_frame, physical_result) {
             Ok(expected) => expected,
             Err(error) => return Some(Err(error)),
         };
@@ -283,8 +272,11 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             ));
         };
         // A member the class's table does not dispatch is a direct call, as in a call through the
-        // class itself.
+        // class itself. So is every member of a value class, which is final: a call on its static
+        // type reaches the member itself, and its receiver may be a runtime view, which carries no
+        // table of this class to dispatch through.
         if self.file.model.is_direct(function)
+            || self.file.ir.classes[class as usize].is_value
             || !self.file.ir.classes[class as usize]
                 .methods
                 .contains(&function)
@@ -466,7 +458,19 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     }
                     _ => None,
                 };
-                accessor.ok_or_else(unknown)?
+                match accessor {
+                    Some(accessor) => accessor,
+                    None => {
+                        return self.field_accessor_call(
+                            class,
+                            krusty::fir::ResolvedPropertyOverrideTarget::Module(property),
+                            setter,
+                            receiver,
+                            args,
+                            unknown,
+                        );
+                    }
+                }
             }
             _ => {
                 let declared = params.map(|(params, _)| params.as_slice());
@@ -498,6 +502,51 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         // still crosses as what the slot expects.
         let carried = super::super::super::captures::carried_parameters(ir, fid);
         let ret = function.ret;
+        let Some(object) = self.receiver(receiver)? else {
+            return Ok(None);
+        };
+        let arguments = self.arguments(args, &carried)?;
+        if self.terminated {
+            return Ok(None);
+        }
+        self.dispatch_through(object, slot, &carried, ret, &arguments)
+    }
+
+    /// A virtual call of a member property's default accessor, which has no function of its own: it
+    /// dispatches through the accessor slot the class table gives that property, as a read or
+    /// write of the property through the receiver's class does.
+    fn field_accessor_call(
+        &mut self,
+        class: ClassId,
+        target: krusty::fir::ResolvedPropertyOverrideTarget,
+        setter: bool,
+        receiver: u32,
+        args: &[u32],
+        unknown: impl Fn() -> String,
+    ) -> Result<Option<Value>, Unsupported> {
+        let Some(krusty::ir::IrLocalPropertyLayout::Member { ty, .. }) = (match target {
+            krusty::fir::ResolvedPropertyOverrideTarget::Module(property) => {
+                self.file.ir.local_property_layouts.get(&property)
+            }
+            krusty::fir::ResolvedPropertyOverrideTarget::External(_) => None,
+        }) else {
+            return Err(unknown().into());
+        };
+        let role = if setter {
+            model::AccessorRole::Setter
+        } else {
+            model::AccessorRole::Getter
+        };
+        let Some(slot) = self.file.dispatch_of(class, &role.key(target)) else {
+            return Err(declined!(
+                "a virtual call of a property accessor with no dispatch slot"
+            ));
+        };
+        let (carried, ret) = if setter {
+            (vec![*ty], Ty::Unit)
+        } else {
+            (Vec::new(), *ty)
+        };
         let Some(object) = self.receiver(receiver)? else {
             return Ok(None);
         };
@@ -639,14 +688,29 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             parameters,
             result,
         } = target;
-        if super::super::super::intrinsics::is_any(owner) {
-            let symbol = match (name, args.len()) {
-                ("toString", 0) => "kt_any_to_string",
-                ("hashCode", 0) => "kt_any_hash_code",
-                ("equals", 1) => "kt_any_equals",
-                _ => return Err(declined!("a `super` call to `Any.{name}`")),
+        // `kotlin.Any` and the bases the runtime lays out fill `Any`'s three slots with runtime
+        // functions of their own, so a `super` call to one of those members is a call of the
+        // function the base's slot holds. The call runs the declaration it selected, which the
+        // qualifier may inherit from such a base through classes that do not override it.
+        let implementer = self
+            .selected_declaration_owner(declaration)
+            .unwrap_or(owner);
+        let runtime_slots = if kind != krusty::ir::IrSuperCallKind::Function {
+            None
+        } else if super::super::super::intrinsics::is_any(implementer) {
+            Some(model::KOTLIN_ANY_SLOTS)
+        } else {
+            model::external_base(implementer).map(|base| base.any_slots)
+        };
+        if let Some(slots) = runtime_slots {
+            let Some(member) = self.selected_any_member(declaration) else {
+                return Err(declined!(
+                    "a `super` call to `{}.{name}`, a member its runtime does not realize",
+                    owner.render()
+                ));
             };
-            let (params, ret) = any_member(symbol).expect("a kotlin.Any member");
+            let symbol = slots[member.slot() as usize];
+            let (params, ret) = any_member(symbol).expect("a runtime `kotlin.Any` slot");
             let mut arguments = vec![self.reference(receiver)?];
             for argument in args {
                 arguments.push(self.reference(*argument)?);
@@ -774,6 +838,35 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         }
     }
 
+    /// The class declaring the dependency declaration a `super` call selected.
+    fn selected_declaration_owner(
+        &self,
+        declaration: Option<krusty::fir::ResolvedFunctionOverrideTarget>,
+    ) -> Option<TypeName> {
+        let Some(krusty::fir::ResolvedFunctionOverrideTarget::External(member)) = declaration
+        else {
+            return None;
+        };
+        match self.file.callables.callable(member)?.declaration_owner? {
+            krusty::types::SemanticCallableOwner::Classifier(owner) => Some(owner),
+            _ => None,
+        }
+    }
+
+    /// Which of `Any`'s three members the dependency declaration a `super` call selected is.
+    fn selected_any_member(
+        &self,
+        declaration: Option<krusty::fir::ResolvedFunctionOverrideTarget>,
+    ) -> Option<AnyMember> {
+        let Some(krusty::fir::ResolvedFunctionOverrideTarget::External(member)) = declaration
+        else {
+            return None;
+        };
+        krusty::backend::class_tables::any_member_of_declaration(
+            self.file.callables.callable(member)?,
+        )
+    }
+
     /// `super.f()` to a method of a superclass an earlier file laid out, through the symbol its
     /// record names.
     fn laid_out_direct_call(
@@ -823,7 +916,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 );
             }
         }
-        let record = self.file.laid_out.get(owner).ok_or_else(&outside)?;
+        let record = self.file.laid_out.get(owner).ok_or_else(outside)?;
         let (function, params, _) = match declaration {
             Some(krusty::fir::ResolvedFunctionOverrideTarget::Module(callable)) => {
                 record.methods.get(&callable).cloned().ok_or_else(|| {

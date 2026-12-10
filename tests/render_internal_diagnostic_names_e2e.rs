@@ -4,7 +4,12 @@
 use std::fs;
 use std::process::Command;
 
+use krusty::features::LangFeatures;
+use krusty::kotlin_version::KotlinVersion;
+use krusty::language_version::LanguageVersion;
+
 use super::common;
+use super::diagnostics_parity_support::expected_unsafe_call;
 
 const SOURCE: &str = "fun f() = 1\n";
 
@@ -54,6 +59,7 @@ fn named_diagnostics_render_their_names_like_kotlinc() {
     let named_return = format!(
         "{location}:1:5: warning: [NO_EXPLICIT_RETURN_TYPE_IN_API_MODE_WARNING] Return type must be specified in explicit API mode."
     );
+    let language_version = LangFeatures::from_environment().language_version();
     let cases = vec![
         Case {
             tag: "names-hidden-by-default",
@@ -102,7 +108,7 @@ fn named_diagnostics_render_their_names_like_kotlinc() {
             ],
             code: 0,
             diagnostics: vec![
-                "warning: [REDUNDANT_CLI_ARG] The argument '-Xcontext-parameters' is redundant for the current language version 2.4.".to_string(),
+                format!("warning: [REDUNDANT_CLI_ARG] The argument '-Xcontext-parameters' is redundant for the current language version {language_version}."),
                 named_visibility.clone(),
                 named_return.clone(),
             ],
@@ -147,7 +153,7 @@ fn named_diagnostics_render_their_names_like_kotlinc() {
         Case {
             tag: "no-level-reaches-the-pre-release-warning",
             arguments: &[
-                "-XXLanguage:+CompanionBlocksAndExtensions",
+                "-XXLanguage:+FullValueClasses",
                 "-Xwarning-level=COMPILER_ARGUMENTS_WARNING:disabled",
                 "-Xrender-internal-diagnostic-names",
             ],
@@ -155,11 +161,11 @@ fn named_diagnostics_render_their_names_like_kotlinc() {
             diagnostics: [
                 "warning: ATTENTION!",
                 "This build uses unsafe internal compiler arguments:",
-                "-XXLanguage:+CompanionBlocksAndExtensions",
+                "-XXLanguage:+FullValueClasses",
                 "This mode is not recommended for production use,",
                 "as no stability/compatibility guarantees are given on",
                 "compiler or generated code. Use it at your own risk!",
-                "warning: [COMPILER_ARGUMENTS_WARNING] Following manually enabled features will force generation of pre-release binaries: CompanionBlocksAndExtensions",
+                "warning: [COMPILER_ARGUMENTS_WARNING] Following manually enabled features will force generation of pre-release binaries: FullValueClasses",
             ]
             .map(str::to_string)
             .to_vec(),
@@ -225,13 +231,51 @@ fn named_diagnostics_render_their_names_like_kotlinc() {
 /// the construct, and the reified, class-literal, qualifier and value-class errors.
 #[test]
 fn named_errors_render_their_names_like_kotlinc() {
-    struct Case {
+    struct Case<'a> {
         file: &'static str,
         source: &'static str,
-        arguments: &'static [&'static str],
-        diagnostics: &'static [&'static str],
+        arguments: &'a [&'static str],
+        diagnostics: &'a [&'a str],
     }
 
+    let mut unsafe_call = expected_unsafe_call("String?");
+    unsafe_call[..1].make_ascii_uppercase();
+    let receiver_suffix =
+        super::diagnostics_parity_support::expected_wrong_receiver_suffix("String");
+    let features = LangFeatures::from_environment();
+    let kotlin_2_5 = features.reference().at_least(KotlinVersion::V2_5_0);
+    let full_value_classes_flag = if kotlin_2_5 {
+        "-Xfull-value-classes"
+    } else {
+        "-XXLanguage:+FullValueClasses"
+    };
+    let full_value_classes = format!(
+        "Unsupported.kt:5:1: error: [UNSUPPORTED_FEATURE] The feature \"full value classes\" is experimental and should be enabled explicitly. This can be done by supplying the compiler argument '{full_value_classes_flag}', but note that no stability guarantees are provided."
+    );
+    let mut unsupported = Vec::new();
+    if features.language_version() < LanguageVersion::V2_5 {
+        unsupported.push("Unsupported.kt:2:9: error: [UNSUPPORTED_FEATURE] The feature \"name based destructuring\" is only available since language version 2.5");
+    }
+    unsupported.push(&full_value_classes);
+    let (deprecated, replacement) = if kotlin_2_5 {
+        ("2.2", "2.3")
+    } else {
+        ("2.1", "2.2")
+    };
+    let deprecation = format!(
+        "warning: [DEPRECATED_LANGUAGE_VERSION] Language version {deprecated} is deprecated and its support will be removed in a future version of Kotlin. Update the version to {replacement}."
+    );
+    let mut forbidden = Vec::new();
+    if !kotlin_2_5 {
+        forbidden.extend([
+            "warning: [EXPERIMENTAL_LANGUAGE_VERSION] Language version 2.5 is experimental, there are no backwards compatibility guarantees for new language and library features. Use the stable version 2.4 instead.",
+            "Forbidden.kt:3:12: error: [CLASS_LITERAL_LHS_NOT_A_CLASS] Only classes are allowed on the left-hand side of a class literal.",
+            "Forbidden.kt:4:15: error: [WRONG_NUMBER_OF_TYPE_ARGUMENTS] One type argument expected for 'typealias Two<T> = String'.",
+            "Forbidden.kt:5:32: error: [TYPE_ARGUMENTS_NOT_ALLOWED] Type arguments are not allowed for type parameters.",
+            "Forbidden.kt:6:28: error: [TYPE_ARGUMENTS_NOT_ALLOWED] Type arguments are not allowed when static member is accessed.",
+        ]);
+    }
+    forbidden.push("Forbidden.kt:7:11: error: [PARENTHESIZED_PACKAGE_QUALIFIER_ERROR] Wrapping package qualifiers in parentheses is not allowed.");
     let cases = [
         Case {
             file: "Errors.kt",
@@ -410,10 +454,7 @@ fun f(): Int {
 value class V(val a: Int, val b: Int)
 ",
             arguments: &[],
-            diagnostics: &[
-                "Unsupported.kt:2:9: error: [UNSUPPORTED_FEATURE] The feature \"name based destructuring\" is only available since language version 2.5",
-                "Unsupported.kt:5:1: error: [UNSUPPORTED_FEATURE] The feature \"full value classes\" is experimental and should be enabled explicitly. This can be done by supplying the compiler argument '-XXLanguage:+FullValueClasses', but note that no stability guarantees are provided.",
-            ],
+            diagnostics: &unsupported,
         },
         // A context-parameter clause under a language version before the feature's.
         Case {
@@ -422,13 +463,34 @@ value class V(val a: Int, val b: Int)
 context(a: String)
 fun f(): String = a
 ",
-            arguments: &["-language-version", "2.1"],
+            arguments: &["-language-version", deprecated],
             diagnostics: &[
-                "warning: [DEPRECATED_LANGUAGE_VERSION] Language version 2.1 is deprecated and its support will be removed in a future version of Kotlin. Update the version to 2.2.",
+                &deprecation,
                 "ContextOff.kt:1:1: error: [UNSUPPORTED_FEATURE] The feature \"context parameters\" is only available since language version 2.4",
             ],
         },
         // Checker errors that kotlinc reports under their own names.
+        Case {
+            file: "ClassifierWithoutValue.kt",
+            source: r#"open class Parent
+interface Marker
+class Child : Parent(), Marker
+interface ChildInterface : Marker
+enum class Choice { One }
+
+fun probe() {
+    Child
+    ChildInterface
+    Choice
+}
+"#,
+            arguments: &[],
+            diagnostics: &[
+                "ClassifierWithoutValue.kt:8:5: error: [NO_COMPANION_OBJECT] Classifier 'class Child : Parent, Marker' does not have a companion object, so it cannot be used as an expression.",
+                "ClassifierWithoutValue.kt:9:5: error: [NO_COMPANION_OBJECT] Classifier 'interface ChildInterface : Marker' does not have a companion object, so it cannot be used as an expression.",
+                "ClassifierWithoutValue.kt:10:5: error: [NO_COMPANION_OBJECT] Classifier 'enum class Choice : Enum<Choice>' does not have a companion object, so it cannot be used as an expression.",
+            ],
+        },
         Case {
             file: "Checks.kt",
             source: "\
@@ -444,11 +506,11 @@ fun e(s: String?) = s.trim()
             arguments: &[],
             diagnostics: &[
                 "Checks.kt:3:4: error: [ANNOTATION_ARGUMENT_MUST_BE_CONST] Annotation argument must be a compile-time constant.",
-                "Checks.kt:4:22: error: [UNSAFE_CALL] Only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'String?'.",
+                &format!("Checks.kt:4:22: error: [UNSAFE_CALL] {unsafe_call}"),
                 "Checks.kt:5:39: error: [USAGE_IS_NOT_INLINABLE] Illegal usage of inline parameter 'f: () -> Unit'. Add 'noinline' modifier to the parameter declaration.",
                 "Checks.kt:6:23: error: [TYPE_VARIANCE_CONFLICT_ERROR] Type parameter 'T' is declared as 'in' but occurs in 'out' position in type 'T (of class In<in T>)'.",
                 "Checks.kt:7:22: error: [VAL_REASSIGNMENT] 'val' cannot be reassigned.",
-                "Checks.kt:8:22: error: [UNSAFE_CALL] Only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'String?'.",
+                &format!("Checks.kt:8:22: error: [UNSAFE_CALL] {unsafe_call}"),
             ],
         },
         // Definite-assignment errors of deferred locals.
@@ -478,6 +540,51 @@ fun use() { make() }
                 "Infer.kt:2:13: error: [CANNOT_INFER_PARAMETER_TYPE] Cannot infer type for type parameter 'T'. Specify it explicitly.",
             ],
         },
+        Case {
+            file: "FixedResult.kt",
+            source: r#"fun <T> fixed(block: () -> Unit): String = "value"
+fun <T> distinct(block: () -> Unit): Double = 1.0
+fun keep(value: String) = value
+fun probe() {
+    fixed { }
+    val local = fixed { }
+    val typed: String = fixed { }
+    keep(fixed { })
+    fixed<String> { }
+    val branch = if (true) fixed { } else ""
+    val bounded = distinct { }
+}
+fun <T> declaration() = fixed<T> { }
+"#,
+            arguments: &[],
+            diagnostics: &[
+                "FixedResult.kt:5:5: error: [CANNOT_INFER_PARAMETER_TYPE] Cannot infer type for type parameter 'T'. Specify it explicitly.",
+                "FixedResult.kt:6:17: error: [CANNOT_INFER_PARAMETER_TYPE] Cannot infer type for type parameter 'T'. Specify it explicitly.",
+                "FixedResult.kt:7:25: error: [CANNOT_INFER_PARAMETER_TYPE] Cannot infer type for type parameter 'T'. Specify it explicitly.",
+                "FixedResult.kt:8:10: error: [CANNOT_INFER_PARAMETER_TYPE] Cannot infer type for type parameter 'T'. Specify it explicitly.",
+                "FixedResult.kt:10:28: error: [CANNOT_INFER_PARAMETER_TYPE] Cannot infer type for type parameter 'T'. Specify it explicitly.",
+                "FixedResult.kt:11:19: error: [CANNOT_INFER_PARAMETER_TYPE] Cannot infer type for type parameter 'T'. Specify it explicitly.",
+            ],
+        },
+        Case {
+            file: "OrderedOpenFormals.kt",
+            source: r#"fun <T, U> produce(): T = TODO()
+
+fun probe(flag: Boolean) {
+    val result = produce()
+    val branch = if (flag) produce() else produce()
+}
+"#,
+            arguments: &[],
+            diagnostics: &[
+                "OrderedOpenFormals.kt:4:18: error: [CANNOT_INFER_PARAMETER_TYPE] Cannot infer type for type parameter 'T'. Specify it explicitly.",
+                "OrderedOpenFormals.kt:4:18: error: [CANNOT_INFER_PARAMETER_TYPE] Cannot infer type for type parameter 'U'. Specify it explicitly.",
+                "OrderedOpenFormals.kt:5:28: error: [CANNOT_INFER_PARAMETER_TYPE] Cannot infer type for type parameter 'T'. Specify it explicitly.",
+                "OrderedOpenFormals.kt:5:28: error: [CANNOT_INFER_PARAMETER_TYPE] Cannot infer type for type parameter 'U'. Specify it explicitly.",
+                "OrderedOpenFormals.kt:5:43: error: [CANNOT_INFER_PARAMETER_TYPE] Cannot infer type for type parameter 'T'. Specify it explicitly.",
+                "OrderedOpenFormals.kt:5:43: error: [CANNOT_INFER_PARAMETER_TYPE] Cannot infer type for type parameter 'U'. Specify it explicitly.",
+            ],
+        },
         // Equally specific top-level, member and `invoke` candidates, listed in declaration order.
         Case {
             file: "Amb.kt",
@@ -498,6 +605,31 @@ fun use(c: C) { tie(1); c.m(1); c(1) }
                 "Amb.kt:4:33: error: [OVERLOAD_RESOLUTION_AMBIGUITY] Overload resolution ambiguity between candidates:",
                 "fun invoke(a: Long): Unit",
                 "fun invoke(a: Byte): Unit",
+            ],
+        },
+        Case {
+            file: "Equality.kt",
+            source: r#"enum class A { ONE }
+enum class B { ONE }
+@JvmInline value class V(val value: Int)
+@JvmInline value class W(val value: Int)
+fun compareEnums(a: A, b: B): Boolean = a == b
+fun compareValues(a: V, b: W): Boolean = a != b
+fun compareEnumToInt(a: A): Boolean = a == 1
+fun compareIntToValue(v: V): Boolean = 1 != v
+fun compareNarrowedEnumToInt(a: A?): Boolean = a != null && a == 1
+fun compareSmartCast(a: Any): Boolean = a is A && a == 1
+fun compareExplicitEnumCast(a: Any): Boolean = (a as A) == 1
+fun compareExplicitIntCast(n: Any?): Boolean = (n as Int) == 8
+"#,
+            arguments: &[],
+            diagnostics: &[
+                "Equality.kt:5:41: error: [INCOMPATIBLE_ENUM_COMPARISON_ERROR] Comparison of incompatible enums 'A' and 'B' is always unsuccessful.",
+                "Equality.kt:6:42: error: [EQUALITY_NOT_APPLICABLE] Operator '!=' cannot be applied to 'V' and 'W'.",
+                "Equality.kt:7:39: error: [EQUALITY_NOT_APPLICABLE] Operator '==' cannot be applied to 'A' and 'Int'.",
+                "Equality.kt:8:40: error: [EQUALITY_NOT_APPLICABLE] Operator '!=' cannot be applied to 'Int' and 'V'.",
+                "Equality.kt:9:61: error: [EQUALITY_NOT_APPLICABLE] Operator '==' cannot be applied to 'A' and 'Int'.",
+                "Equality.kt:11:48: error: [EQUALITY_NOT_APPLICABLE] Operator '==' cannot be applied to 'A' and 'Int'.",
             ],
         },
         // Declarations sharing one identity: each lists the others with their resolved results.
@@ -549,7 +681,7 @@ fun receiver(): Int { return \"\".ext() }
                 "Bounds.kt:6:17: error: [UPPER_BOUND_VIOLATED] Type argument is not within its bounds: type parameter 'T (of class Box<T : Number>)' must be subtype of 'Number', but actual: 'String'.",
                 "Bounds.kt:8:14: error: [INAPPLICABLE_CANDIDATE] Inapplicable candidate(s): fun <T : Number> f(t: T): T",
                 "Bounds.kt:8:16: error: [UPPER_BOUND_VIOLATED] Type argument is not within its bounds: type parameter 'T (of fun <T : Number> f)' must be subtype of 'Number', but actual: 'String'.",
-                "Bounds.kt:10:33: error: [UNRESOLVED_REFERENCE_WRONG_RECEIVER] Candidate 'fun Int.ext(): Int' is inapplicable because of a receiver type mismatch.",
+                &format!("Bounds.kt:10:33: error: [UNRESOLVED_REFERENCE_WRONG_RECEIVER] Candidate 'fun Int.ext(): Int' is inapplicable because of a receiver type mismatch.{receiver_suffix}"),
             ],
         },
         // A parameter without a default that the call leaves unpassed: source, constructor,
@@ -571,6 +703,50 @@ fun use() { two(1); P(y = 2); listOf(1).subList(0) }
                 "Missing.kt:5:41: error: [NO_VALUE_FOR_PARAMETER] No value passed for parameter 'toIndex'.",
             ],
         },
+        // A `when` used as a value that its branches do not cover: the diagnostic names the
+        // branches the subject still needs, or only `else` where none can be named.
+        Case {
+            file: "Exhaustive.kt",
+            source: "\
+enum class E { A, B, C }
+sealed class S
+class S1 : S()
+class S2 : S()
+fun enumWhen(e: E): Int = when (e) { E.A -> 1 }
+fun sealedWhen(s: S): Int = when (s) { is S1 -> 1 }
+fun plain(i: Int): Int = when (i) { 1 -> 1 }
+fun bool(b: Boolean): Int = when (b) { true -> 1 }
+fun nullable(e: E?): Int = when (e) { E.A -> 1; E.B -> 2; E.C -> 3 }
+",
+            arguments: &[],
+            diagnostics: &[
+                "Exhaustive.kt:5:27: error: [NO_ELSE_IN_WHEN] 'when' expression must be exhaustive. Add the 'B', 'C' branches or an 'else' branch.",
+                "Exhaustive.kt:6:29: error: [NO_ELSE_IN_WHEN] 'when' expression must be exhaustive. Add the 'is S2' branch or an 'else' branch.",
+                "Exhaustive.kt:7:26: error: [NO_ELSE_IN_WHEN] 'when' expression must be exhaustive. Add an 'else' branch.",
+                "Exhaustive.kt:8:29: error: [NO_ELSE_IN_WHEN] 'when' expression must be exhaustive. Add the 'false' branch or an 'else' branch.",
+                "Exhaustive.kt:9:28: error: [NO_ELSE_IN_WHEN] 'when' expression must be exhaustive. Add the 'null' branch or an 'else' branch.",
+            ],
+        },
+        // A runtime type test whose target's arguments the operand does not prove.
+        Case {
+            file: "Erased.kt",
+            source: "\
+fun f(a: Any, l: List<String>) {
+    a is List<String>
+    a as? List<Int>
+    l is MutableList<String>
+    a is Array<String>
+}
+class G<T>
+fun g(a: Any) { a is G<Int> }
+",
+            arguments: &[],
+            diagnostics: &[
+                "Erased.kt:2:10: error: [CANNOT_CHECK_FOR_ERASED] Cannot check for instance of erased type 'List<String>'.",
+                "Erased.kt:5:10: error: [CANNOT_CHECK_FOR_ERASED] Cannot check for instance of erased type 'Array<String>'.",
+                "Erased.kt:8:22: error: [CANNOT_CHECK_FOR_ERASED] Cannot check for instance of erased type 'G<Int>'.",
+            ],
+        },
         Case {
             file: "Forbidden.kt",
             source: "\
@@ -583,14 +759,7 @@ fun s() = java.lang.Integer<Int>.MAX_VALUE
 fun p() = (kotlin).collections.listOf(1)
 ",
             arguments: &["-language-version", "2.5"],
-            diagnostics: &[
-                "warning: [EXPERIMENTAL_LANGUAGE_VERSION] Language version 2.5 is experimental, there are no backwards compatibility guarantees for new language and library features. Use the stable version 2.4 instead.",
-                "Forbidden.kt:3:12: error: [CLASS_LITERAL_LHS_NOT_A_CLASS] Only classes are allowed on the left-hand side of a class literal.",
-                "Forbidden.kt:4:15: error: [WRONG_NUMBER_OF_TYPE_ARGUMENTS] One type argument expected for 'typealias Two<T> = String'.",
-                "Forbidden.kt:5:32: error: [TYPE_ARGUMENTS_NOT_ALLOWED] Type arguments are not allowed for type parameters.",
-                "Forbidden.kt:6:28: error: [TYPE_ARGUMENTS_NOT_ALLOWED] Type arguments are not allowed when static member is accessed.",
-                "Forbidden.kt:7:11: error: [PARENTHESIZED_PACKAGE_QUALIFIER_ERROR] Wrapping package qualifiers in parentheses is not allowed.",
-            ],
+            diagnostics: &forbidden,
         },
     ];
 
@@ -656,4 +825,96 @@ fun p() = (kotlin).collections.listOf(1)
         assert_eq!(result.stdout, b"", "{}", case.file);
     }
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn written_value_mismatches_on_literals_point_to_the_equals_sign() {
+    let source = "\
+package model.nested
+import kotlin.reflect.KClass
+class A
+class B
+val reference: KClass<B> = A::class
+fun assign() {
+    var value = object {}
+    value = object {}
+}
+";
+    let result = common::compiler_diagnostics_with_shared_args(
+        &[("WrittenForms.kt", source)],
+        &[common::stdlib_jar(), common::jdk_modules()],
+        &[
+            "-Xrender-internal-diagnostic-names".to_owned(),
+            "-no-reflect".to_owned(),
+        ],
+    );
+    let expected = vec![
+        common::CompilerError {
+            file: "WrittenForms.kt".to_owned(),
+            line: 5,
+            column: 26,
+            message: "[INITIALIZER_TYPE_MISMATCH] Initializer type mismatch: expected 'KClass<B>', actual 'KClass<A>'.".to_owned(),
+        },
+        common::CompilerError {
+            file: "WrittenForms.kt".to_owned(),
+            line: 8,
+            column: 11,
+            message: "[ASSIGNMENT_TYPE_MISMATCH] Assignment type mismatch: actual type is 'model.nested.<anonymous>', but 'model.nested.<anonymous>' was expected.".to_owned(),
+        },
+    ];
+    assert_eq!(result.reference_code, 1);
+    assert_eq!(result.krusty_code, 1);
+    assert_eq!(common::compiler_errors(&result.reference_stderr), expected);
+    assert_eq!(common::compiler_errors(&result.krusty_stderr), expected);
+    assert!(result.krusty_stdout.is_empty());
+}
+
+#[test]
+fn denied_property_type_tests_report_the_unstable_read() {
+    let source = "\
+class Properties {
+    var mutable: Any = \"OK\"
+    val custom: Any get() = \"OK\"
+    val stable: Any = \"OK\"
+}
+
+fun consume(value: String) = value
+fun use(p: Properties) {
+    if (p.mutable is String) p.mutable.length
+    if (p.custom is String) p.custom.length
+    if (p.stable is String) p.stable.length
+    if (p.mutable is String) consume(p.mutable)
+}
+";
+    let result = common::compiler_diagnostics_with_shared_args(
+        &[("DeniedPropertyTypeTests.kt", source)],
+        &[common::stdlib_jar(), common::jdk_modules()],
+        &[
+            "-Xrender-internal-diagnostic-names".to_owned(),
+            "-no-reflect".to_owned(),
+        ],
+    );
+    let reference = common::compiler_errors(&result.reference_stderr);
+    let diagnostics = reference
+        .iter()
+        .map(|report| {
+            (
+                report.line,
+                report.column,
+                report.message.split_once(']').map(|(name, _)| name),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        diagnostics,
+        [
+            (9, 30, Some("[SMARTCAST_IMPOSSIBLE")),
+            (10, 29, Some("[SMARTCAST_IMPOSSIBLE")),
+            (12, 38, Some("[SMARTCAST_IMPOSSIBLE")),
+        ]
+    );
+    assert_eq!(result.reference_code, 1);
+    assert_eq!(result.krusty_code, 1);
+    assert_eq!(common::compiler_errors(&result.krusty_stderr), reference);
+    assert!(result.krusty_stdout.is_empty());
 }

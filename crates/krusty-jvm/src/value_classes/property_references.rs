@@ -176,9 +176,12 @@ pub(super) fn realize(
             .context_types
             .iter()
             .map(|context| {
-                let value_class = context.obj_internal()?;
-                let underlying = callable_under.get(&value_class)?;
-                Some((value_class, erase(underlying, callable_under)))
+                // A nullable value class travels as its carrier when that carrier can hold the
+                // null (a non-null reference); over a scalar it keeps its box.
+                let value_class = context.non_null().obj_internal()?;
+                callable_under.get(&value_class)?;
+                let carrier = erase(context, callable_under);
+                (carrier != *context).then_some((value_class, carrier))
             })
             .collect();
         // A facade accessor exchanges the carrier whenever the property's type erases to one: a

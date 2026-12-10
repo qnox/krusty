@@ -9,6 +9,15 @@
 use super::*;
 use crate::libraries::LibConst;
 
+/// Read stability of a member property accessor, keyed by accessor owner, name and JVM descriptor.
+pub(super) type PropertyStabilityByAccessor =
+    crate::fx_hash::HashMap<(TypeName, String, String), PropertyStabilityByModule>;
+
+pub(super) struct PropertyStabilityByModule {
+    pub(super) within_module: crate::libraries::PropertyReadStability,
+    pub(super) across_modules: crate::libraries::PropertyReadStability,
+}
+
 impl JvmLibraries {
     /// Metadata declaration realized by one exact JVM field. The field name and descriptor are a
     /// single provider-boundary identity; source spelling alone is not enough because companion and
@@ -242,6 +251,7 @@ impl JvmLibraries {
                         }),
                         erased_ty,
                         f,
+                        self.java_nullness_scope(&ci),
                     )
                 };
                 let constant = f.const_value.as_ref().map(|value| LibraryConst {
@@ -679,6 +689,7 @@ impl JvmLibraries {
             setter.context_count = context_count;
             Some(setter)
         });
+        let read_stability = self.module_read_stability(mp, owner, &getter);
         let mut property = PropertyInfo {
             stores_backing_field: false,
             return_value_status: Some(mp.return_value_status),
@@ -700,7 +711,7 @@ impl JvmLibraries {
                 .map(|parameter| parameter.name.clone())
                 .collect(),
             context_parameter_identities,
-            getter,
+            getter: mp.with_intrinsic_getter_annotation(getter),
             setter: setter.map(Box::new),
             setter_visibility: mp.visibility,
             setter_parameter_name: mp.setter_parameter_name.clone(),
@@ -721,7 +732,7 @@ impl JvmLibraries {
             setter_declaration: None,
             source_member: None,
             producer: crate::libraries::PropertyProducer::KotlinAccessor,
-            read_stability: self.module_read_stability(mp, owner),
+            read_stability,
         };
         self.publish_kotlin_property_deprecation(Some(&mut property), mp);
         Some(property)
@@ -734,12 +745,23 @@ impl JvmLibraries {
         &self,
         mp: &super::metadata::MetaProp,
         owner: TypeName,
+        getter: &LibraryCallable,
     ) -> crate::libraries::PropertyReadStability {
+        let inside = mp.read_stability;
+        let outside = inside.across_modules(mp.is_value_class_component);
+        if self.cp.has_source_friend_scopes() {
+            self.scoped_property_stability.borrow_mut().insert(
+                (owner, getter.name.clone(), getter.descriptor.clone()),
+                PropertyStabilityByModule {
+                    within_module: inside,
+                    across_modules: outside,
+                },
+            );
+        }
         if self.cp.grants_internal_access(owner) {
-            mp.read_stability
+            inside
         } else {
-            mp.read_stability
-                .across_modules(mp.is_value_class_component)
+            outside
         }
     }
 }

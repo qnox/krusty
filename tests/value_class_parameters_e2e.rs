@@ -6,6 +6,9 @@
 
 use super::common::{self, CompilerOutcome};
 use krusty::compilation_target::CompilationTarget;
+use krusty::features::LangFeatures;
+use krusty::kotlin_version::{environment_release, KotlinVersion};
+use krusty::language_version::LanguageVersion;
 
 const FORBID: &str = "-XXLanguage:+ForbidValueClassRecursionViaTypeParameters";
 
@@ -88,6 +91,96 @@ fn value_class_parameter_shapes_match_kotlinc() {
 }
 
 #[test]
+fn value_class_properties_report_instance_storage_and_delegates() {
+    let source = r#"@JvmInline
+value class V(val carrier: Int) {
+    companion {
+        val storage = 1
+        val deferred by lazy { 2 }
+    }
+    companion object {
+        val storage = 1
+        val deferred by lazy { 2 }
+    }
+
+    val stored = 1
+    val computed get() = 2
+    private var custom: Int = 0
+        get() = field
+        set(value) { field = value }
+    val delegated by lazy { 3 }
+    lateinit var initializedLater: String
+    val String.extension get() = length
+    @Suppress("PROPERTY_WITH_BACKING_FIELD_INSIDE_VALUE_CLASS")
+    val suppressed = 1
+}
+"#;
+    let legacy = environment_release() < KotlinVersion::V2_5_0;
+    let feature = if legacy {
+        "CompanionBlocksAndExtensions"
+    } else {
+        "CompanionBlocks"
+    };
+    let source = format!("// LANGUAGE: +{feature}\n{source}");
+    let mut errors = Vec::new();
+    if legacy {
+        errors.extend([
+            "5:9: value class cannot have properties with backing fields.",
+            "6:25: value class cannot have delegated properties.",
+        ]);
+    }
+    errors.extend([
+        "13:5: value class cannot have properties with backing fields.",
+        "15:13: value class cannot have properties with backing fields.",
+        "18:22: value class cannot have delegated properties.",
+        "19:14: value class cannot have properties with backing fields.",
+    ]);
+    let args = ["-Xcompanion-blocks-and-extensions".to_string()];
+    let result = common::compiler_diagnostics_with_reference_args(
+        &[("ValueClasses.kt", &source)],
+        &[common::stdlib_jar()],
+        &args,
+    );
+    let kotlin = common::compiler_errors(&result.reference_stderr);
+    let krusty = common::compiler_errors(&result.krusty_stderr);
+    assert_eq!(krusty, kotlin, "{}", result.krusty_stderr);
+    let located: Vec<_> = kotlin
+        .iter()
+        .map(|report| format!("{}:{}: {}", report.line, report.column, report.message))
+        .collect();
+    assert_eq!(located, errors);
+}
+
+#[test]
+fn full_value_classes_check_property_storage_on_every_target() {
+    let source = r#"// LANGUAGE: +FullValueClasses
+value class V(val carrier: Int) {
+    val stored = 1
+    val computed get() = 2
+    val delegated by lazy { 3 }
+}
+"#;
+    let expected = vec![
+        "3:5: error: value class cannot have properties with backing fields.",
+        "5:22: error: value class cannot have delegated properties.",
+    ];
+    for target in [
+        CompilationTarget::Jvm,
+        CompilationTarget::Native,
+        CompilationTarget::WasmJs,
+        CompilationTarget::WasmWasi,
+    ] {
+        let diagnostics = common::front_end_diagnostics_located_for(
+            target,
+            source,
+            &[common::stdlib_jar()],
+            None,
+        );
+        assert_eq!(diagnostics, expected, "{target:?}");
+    }
+}
+
+#[test]
 fn unresolved_value_class_parameter_keeps_the_unresolved_diagnostic() {
     assert_matches_kotlinc(
         "@JvmInline\nvalue class Box(val item: Missing)\nfun use(box: Box) = box.item\n",
@@ -99,6 +192,14 @@ fn unresolved_value_class_parameter_keeps_the_unresolved_diagnostic() {
 
 #[test]
 fn a_secondary_constructor_body_keeps_its_error_when_the_primary_signature_is_unpublished() {
+    let initializer_column = if environment_release() >= KotlinVersion::V2_5_0 {
+        22
+    } else {
+        20
+    };
+    let initializer = format!(
+        "3:{initializer_column}: initializer type mismatch: expected 'Int', actual 'String'."
+    );
     assert_matches_kotlinc(
         "\
 class Box(val item: Missing) {
@@ -108,10 +209,7 @@ class Box(val item: Missing) {
 }
 ",
         &[],
-        &[
-            "1:21: unresolved reference 'Missing'.",
-            "3:20: initializer type mismatch: expected 'Int', actual 'String'.",
-        ],
+        &["1:21: unresolved reference 'Missing'.", &initializer],
         &[],
     );
 }
@@ -148,26 +246,52 @@ const VIA_TYPE_PARAMETERS: &str = "\
 @JvmInline value class T5<T : T5<T>?>(val x: T)
 ";
 
-/// kotlinc compiles these declarations with only the warning, but its JVM carrier for such a class
-/// is the boxed class itself, which krusty's value-class representation does not model: krusty's
-/// front end is compared here, and the forbidden form below compares the complete compilation.
-#[test]
-fn recursion_through_type_parameters_matches_the_selected_release() {
-    let warning = "value class cannot be recursive. This will become an error in language \
-                   version 2.5. See https://youtrack.jetbrains.com/issue/KT-85848.";
-    let expected = [
-        format!("1:45: warning: {warning}"),
-        format!("2:45: warning: {warning}"),
-        format!("3:65: warning: {warning}"),
-        format!("5:46: warning: {warning}"),
-    ];
-    let result = common::compiler_diagnostics_with_shared_args(
-        &[("ValueClasses.kt", VIA_TYPE_PARAMETERS)],
+const RECURSION_ERRORS: &[&str] = &[
+    "1:45: value class cannot be recursive.",
+    "2:45: value class cannot be recursive.",
+    "3:65: value class cannot be recursive.",
+    "5:46: value class cannot be recursive.",
+];
+
+fn legacy_recursion_features() -> LangFeatures {
+    LangFeatures::for_release(
+        environment_release(),
+        LanguageVersion::V2_4,
+        LanguageVersion::V2_4,
+    )
+}
+
+fn legacy_recursion_message() -> String {
+    legacy_recursion_features()
+        .deprecation_warning_message(
+            "ForbidValueClassRecursionViaTypeParameters",
+            "value class cannot be recursive.",
+        )
+        .expect("the reference release describes the recursion warning")
+}
+
+fn legacy_recursion_records(source: &str) -> Vec<krusty::diag::Diagnostic> {
+    common::front_end_diagnostic_records_with_features_for(
+        CompilationTarget::Jvm,
+        source,
         &[common::stdlib_jar()],
-        &[],
-    );
-    assert!(common::compiler_errors(&result.reference_stderr).is_empty());
-    let kotlinc = common::compiler_warnings(&result.reference_stderr)
+        Some(common::jdk_modules().as_path()),
+        &legacy_recursion_features(),
+    )
+}
+
+fn assert_legacy_recursion_warnings(source: &str, locations: &[(u32, u32)]) {
+    let warning = legacy_recursion_message();
+    let expected = locations
+        .iter()
+        .map(|(line, column)| format!("{line}:{column}: warning: {warning}"))
+        .collect::<Vec<_>>();
+    let legacy = ["-language-version", "2.4"].map(str::to_owned);
+    let (status, stderr) =
+        common::kotlinc_named_source_result_with_args("ValueClasses.kt", source, &legacy);
+    assert_eq!(status, 0, "{stderr}");
+    assert!(common::compiler_errors(&stderr).is_empty());
+    let kotlinc = common::compiler_warnings(&stderr)
         .into_iter()
         .map(|warning| {
             format!(
@@ -177,23 +301,26 @@ fn recursion_through_type_parameters_matches_the_selected_release() {
         })
         .collect::<Vec<_>>();
     assert_eq!(kotlinc, expected);
-    let krusty = common::front_end_diagnostics_located(
-        VIA_TYPE_PARAMETERS,
-        &[common::stdlib_jar()],
-        Some(common::jdk_modules().as_path()),
+    assert_eq!(
+        common::diagnostic_locations(source, &legacy_recursion_records(source)),
+        expected,
     );
-    assert_eq!(krusty, expected);
+}
+
+/// Compare the legacy warning at the frontend. The default 2.5 error can be checked through
+/// compilation, which needs no JVM representation for the rejected recursive classes.
+#[test]
+fn recursion_through_type_parameters_matches_the_selected_release() {
+    assert_legacy_recursion_warnings(VIA_TYPE_PARAMETERS, &[(1, 45), (2, 45), (3, 65), (5, 46)]);
+    if environment_release() >= KotlinVersion::V2_5_0 {
+        assert_matches_kotlinc(VIA_TYPE_PARAMETERS, &[], RECURSION_ERRORS, &[]);
+    }
 }
 
 #[test]
 fn recursion_warning_keeps_its_typed_policy_identity() {
     const SOURCE: &str = "@JvmInline value class W<T : W<T>>(val x: T)\n";
-    let diagnostics = common::front_end_diagnostic_records_for(
-        CompilationTarget::Jvm,
-        SOURCE,
-        &[common::stdlib_jar()],
-        Some(common::jdk_modules().as_path()),
-    );
+    let diagnostics = legacy_recursion_records(SOURCE);
     assert_eq!(diagnostics.len(), 1);
     let diagnostic = &diagnostics[0];
     assert_eq!(diagnostic.span, krusty::diag::Span::new(42, 43));
@@ -206,8 +333,7 @@ fn recursion_warning_keeps_its_typed_policy_identity() {
     assert_eq!(diagnostic.kind, krusty::diag::DiagnosticKind::Compiler);
     assert_eq!(
         diagnostic.message(krusty::diag::DiagnosticNames::Hidden),
-        "value class cannot be recursive. This will become an error in language version 2.5. \
-         See https://youtrack.jetbrains.com/issue/KT-85848."
+        legacy_recursion_message()
     );
     assert_eq!(diagnostic.identity, None);
     assert_eq!(diagnostic.file, 0);
@@ -215,17 +341,7 @@ fn recursion_warning_keeps_its_typed_policy_identity() {
 
 #[test]
 fn forbidden_recursion_through_type_parameters_is_an_error() {
-    assert_matches_kotlinc(
-        VIA_TYPE_PARAMETERS,
-        &[FORBID],
-        &[
-            "1:45: value class cannot be recursive.",
-            "2:45: value class cannot be recursive.",
-            "3:65: value class cannot be recursive.",
-            "5:46: value class cannot be recursive.",
-        ],
-        &[],
-    );
+    assert_matches_kotlinc(VIA_TYPE_PARAMETERS, &[FORBID], RECURSION_ERRORS, &[]);
 }
 
 #[test]
@@ -249,32 +365,7 @@ const SUPPRESSED: &str = "\
 /// The warning's name suppresses it on the parameter that holds it as well as on the class.
 #[test]
 fn recursion_warning_is_suppressed_on_the_parameter_and_the_class() {
-    let expected = [
-        "4:45: warning: value class cannot be recursive. This will become an error \
-                     in language version 2.5. See https://youtrack.jetbrains.com/issue/KT-85848.",
-    ];
-    let result = common::compiler_diagnostics_with_shared_args(
-        &[("ValueClasses.kt", SUPPRESSED)],
-        &[common::stdlib_jar()],
-        &[],
-    );
-    assert!(common::compiler_errors(&result.reference_stderr).is_empty());
-    let kotlinc = common::compiler_warnings(&result.reference_stderr)
-        .into_iter()
-        .map(|warning| {
-            format!(
-                "{}:{}: warning: {}",
-                warning.line, warning.column, warning.message
-            )
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(kotlinc, expected);
-    let krusty = common::front_end_diagnostics_located(
-        SUPPRESSED,
-        &[common::stdlib_jar()],
-        Some(common::jdk_modules().as_path()),
-    );
-    assert_eq!(krusty, expected);
+    assert_legacy_recursion_warnings(SUPPRESSED, &[(4, 45)]);
 }
 
 const SUPPRESSED_PARAMETER_SITE: &str = "\
@@ -286,32 +377,7 @@ const SUPPRESSED_PARAMETER_SITE: &str = "\
 /// covers the warning inside that parameter too.
 #[test]
 fn recursion_warning_is_suppressed_by_the_parameter_use_site() {
-    let expected = [
-        "2:45: warning: value class cannot be recursive. This will become an error \
-                     in language version 2.5. See https://youtrack.jetbrains.com/issue/KT-85848.",
-    ];
-    let result = common::compiler_diagnostics_with_shared_args(
-        &[("ValueClasses.kt", SUPPRESSED_PARAMETER_SITE)],
-        &[common::stdlib_jar()],
-        &[],
-    );
-    assert!(common::compiler_errors(&result.reference_stderr).is_empty());
-    let kotlinc = common::compiler_warnings(&result.reference_stderr)
-        .into_iter()
-        .map(|warning| {
-            format!(
-                "{}:{}: warning: {}",
-                warning.line, warning.column, warning.message
-            )
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(kotlinc, expected);
-    let krusty = common::front_end_diagnostics_located(
-        SUPPRESSED_PARAMETER_SITE,
-        &[common::stdlib_jar()],
-        Some(common::jdk_modules().as_path()),
-    );
-    assert_eq!(krusty, expected);
+    assert_legacy_recursion_warnings(SUPPRESSED_PARAMETER_SITE, &[(2, 45)]);
 }
 
 /// Full value classes have one semantic field per constructor property. Recursion checks traverse

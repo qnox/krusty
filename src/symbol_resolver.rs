@@ -47,6 +47,7 @@ mod member_property_selection;
 pub use member_property_selection::ShadowingKotlinProperty;
 mod member_specialization;
 mod overload_selection;
+pub(super) use overload_selection::parameter_at_least_as_specific;
 mod postponed_lambda_selection;
 mod property_candidates;
 mod property_references;
@@ -82,8 +83,8 @@ mod top_level_selection;
 use argument_compatibility::arg_fits;
 use argument_compatibility::{arg_fits_platform, arg_fits_source, untyped_lambda_pertinent};
 pub(crate) use argument_compatibility::{
-    function_input_types, resolution_subtype, sam_arg_matches, sam_parameters_admit,
-    sam_return_matches,
+    function_input_types, lambda_input_types, resolution_subtype, sam_arg_matches,
+    sam_parameters_admit, sam_return_matches,
 };
 pub(crate) use call_argument::{
     expected_result_keeps_call_evidence, CallArgKind, ProvisionalResult,
@@ -93,7 +94,8 @@ pub(crate) use callable_shapes::{
 };
 pub(crate) use declaration_specificity::{
     declaration_dominance_maxima, declarations_equally_specific, declarations_incomparable,
-    declared_call_shape, retain_most_specific_declarations,
+    declared_call_shape, fixed_arity_then_fewer_omitted_defaults,
+    retain_most_specific_declarations,
 };
 use extension_specialization::{
     bind_defaulted_ext_ret, bind_defaulted_ext_ret_slots, bind_ext_ret, bind_ext_ret_tracking,
@@ -112,9 +114,9 @@ pub(crate) use member_hierarchy::{
     apply_inner_alias_outer_in_source, apply_inner_classifier_outer_in_source,
     bound_inner_classifier_in_source, bound_inner_constructor_candidates,
     checked_function_result_refines, declared_member_callables, declared_member_declarations,
-    function_declaration_identity, function_input_shapes_match,
-    function_override_input_slots_match, function_result_refines, imported_object_member_symbols,
-    inherited_nested_classifier_name, inherited_override_inputs,
+    extension_overrides_receiver_parameter, function_declaration_identity,
+    function_input_shapes_match, function_override_input_slots_match, function_result_refines,
+    imported_object_member_symbols, inherited_nested_classifier_name, inherited_override_inputs,
     inherits_nested_classifiers_through, lexical_enclosing_classifier_names,
     member_declarations_in_hierarchy, member_is_inheritable, members_in_hierarchy,
     nested_classifier_supertypes, normalize_inherited_member_functions,
@@ -157,7 +159,9 @@ pub use resolved_symbol::{
     AmbiguousExtensionProperty, EqualCandidates, MemberFacets, ResolvedPropertySetter, SymRecv,
     Symbol,
 };
-pub(crate) use sam::{semantic_sam_signature, SamMethodDeclaration, SamMethodFrame, SamSignature};
+pub(crate) use sam::{
+    function_shape, semantic_sam_signature, SamMethodDeclaration, SamMethodFrame, SamSignature,
+};
 use scope_level_callables::{
     callables_from_symbols, fn_in_scope, level_functions, level_properties, owning_scope_level,
     symbols_in_function_scope, tagged_symbol_levels_in_function_scope, FunctionScopeRef,
@@ -201,7 +205,7 @@ impl crate::assignable::TypeOracle for SourceOracle<'_> {
         self.0.platform_flexible_upper_bound(lower)
     }
     fn type_variable_bounds(&self, name: &str) -> Vec<Ty> {
-        self.0.type_variable_bounds(name)
+        self.0.type_variable_bounds(name).unwrap_or_default()
     }
 }
 
@@ -491,17 +495,6 @@ fn vararg_parameter_shape_at(
     Some(expanded)
 }
 
-pub(super) fn parameter_at_least_as_specific(
-    src: &dyn SymbolSource,
-    left: Ty,
-    right: Ty,
-    arg: CallArgKind,
-) -> bool {
-    left == right
-        || (left == arg.ty() && arg.adapts_integer_literal_to(right))
-        || semantic_arg_assignable(src, &right, &left)
-}
-
 /// Select the unique most-specific parameter shape from an already-applicable tied family. This is
 /// independent of declaration kind: functions and constructors use the same Kotlin relation, while
 /// retaining their own candidate records and call materialization.
@@ -698,13 +691,15 @@ pub struct SymbolResolver<'a> {
     /// Current source file, for top-level `private` declarations in this compilation module.
     access_file: Option<u32>,
     /// The access site's lexical `@Suppress("INVISIBLE_REFERENCE")`/`("INVISIBLE_MEMBER")` policy.
-    /// Every access predicate of this resolver consumes it, so candidate collection, overload
-    /// applicability, and classifier access diagnostics read one decision.
     visibility_suppressed: bool,
+    /// Whether the reference release lets subclasses use a superclass's protected block members.
+    inherits_protected_companion_block_access: bool,
     /// Type variables of the enclosing postponed calls; extension receivers match over them.
     type_variables: &'a [TyParamName],
     /// `+EagerLambdaAnalysis` in the calling file: a lambda's checked result decides applicability.
     eager_lambda_results: bool,
+    /// `+CompanionExtensions` in the calling file: written companion extensions are nameable.
+    companion_extensions: bool,
     /// The access site's callable visibility ([`CallableAccessSite`]), when the caller has a site.
     callable_access: Option<&'a dyn CallableAccessSite>,
 }
@@ -1903,9 +1898,18 @@ impl<'a> SymbolResolver<'a> {
         type_args: &[Ty],
         o: &FunctionInfo,
         slots: &[Option<Ty>],
+        whole_array_vararg: bool,
     ) -> Option<LibraryCallable> {
         let binding_receiver = self.extension_binding_receiver(receiver, o);
-        if !self.extension_slots_admit_bounds(receiver, type_args, o, slots) {
+        if !generic_bounds_admit_slots(
+            &self.src,
+            o.generic_sig.as_ref(),
+            &o.call_sig,
+            binding_receiver,
+            slots,
+            whole_array_vararg,
+            type_args,
+        ) {
             return None;
         }
         let slot_arguments = slots
@@ -2014,23 +2018,6 @@ impl<'a> SymbolResolver<'a> {
             return Some(callable);
         }
         None
-    }
-
-    pub(crate) fn extension_slots_admit_bounds(
-        &self,
-        receiver: Ty,
-        type_args: &[Ty],
-        overload: &FunctionInfo,
-        slots: &[Option<Ty>],
-    ) -> bool {
-        generic_bounds_admit_slots(
-            &self.src,
-            overload.generic_sig.as_ref(),
-            &overload.call_sig,
-            self.extension_binding_receiver(receiver, overload),
-            slots,
-            type_args,
-        )
     }
 
     fn arg_fits_or_subtype(&self, param: &Ty, arg: &Ty) -> bool {
@@ -2685,16 +2672,6 @@ fn resolved_member_from_info_tracking(
         ResolvedMember::from_function(recv, &o, member, ret),
         bindings,
     )
-}
-
-/// The member property of a family a reference names, with or without context parameters.
-fn referenced_member_property_from_callables(callables: &Callables) -> Option<PropertyInfo> {
-    callables
-        .properties()
-        .iter()
-        .filter(|property| property.kind == PropKind::Member && property.readable())
-        .min_by_key(|property| property.receiver_rank)
-        .cloned()
 }
 
 fn member_property_from_callables(
@@ -3491,15 +3468,13 @@ mod tests {
                     None
                 };
             std::rc::Rc::new(crate::libraries::ResolvedSymbols {
-                builtin_classifier: false,
                 classifier_name: classifier.as_ref().and(classifier_name),
                 classifier_declaration: classifier
                     .as_ref()
                     .and(classifier_name)
                     .map(crate::libraries::ClassifierDeclaration::Ordinary),
                 classifier: classifier.map(std::sync::Arc::new),
-                callables: Callables::None,
-                importable_declaration: false,
+                ..Default::default()
             })
         }
     }
@@ -3561,15 +3536,13 @@ mod tests {
                 classifier
             });
             std::rc::Rc::new(crate::libraries::ResolvedSymbols {
-                builtin_classifier: false,
                 classifier_name: classifier.as_ref().and(classifier_name),
                 classifier_declaration: classifier
                     .as_ref()
                     .and(classifier_name)
                     .map(crate::libraries::ClassifierDeclaration::Ordinary),
                 classifier: classifier.map(std::sync::Arc::new),
-                callables: Callables::None,
-                importable_declaration: false,
+                ..Default::default()
             })
         }
     }
@@ -3680,7 +3653,6 @@ mod tests {
                     crate::libraries::Callables::None
                 };
             std::rc::Rc::new(crate::libraries::ResolvedSymbols {
-                builtin_classifier: false,
                 classifier_declaration: classifier
                     .as_ref()
                     .and(classifier_name)
@@ -3692,7 +3664,7 @@ mod tests {
                 }),
                 classifier,
                 callables,
-                importable_declaration: false,
+                ..Default::default()
             })
         }
     }
@@ -3964,6 +3936,7 @@ mod tests {
                 &[],
                 &overload,
                 &[None],
+                false,
             )
             .expect("an omitted vararg is a direct call with an empty packed array");
 
@@ -4739,12 +4712,8 @@ mod tests {
                     _ => Vec::new(),
                 };
                 std::rc::Rc::new(crate::libraries::ResolvedSymbols {
-                    builtin_classifier: false,
-                    classifier_name: None,
-                    classifier_declaration: None,
-                    classifier: None,
                     callables: crate::libraries::Callables::Functions(FunctionSet { overloads }),
-                    importable_declaration: false,
+                    ..Default::default()
                 })
             }
         }
@@ -4789,12 +4758,8 @@ mod tests {
                     _ => Vec::new(),
                 };
                 std::rc::Rc::new(crate::libraries::ResolvedSymbols {
-                    builtin_classifier: false,
-                    classifier_name: None,
-                    classifier_declaration: None,
-                    classifier: None,
                     callables: crate::libraries::Callables::Functions(FunctionSet { overloads }),
-                    importable_declaration: false,
+                    ..Default::default()
                 })
             }
         }

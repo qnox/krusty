@@ -78,6 +78,18 @@ class Mutable { var g: (() -> Unit)? = null; fun f() { g = {}; g() } }\n\
 class Checked(val g: (() -> Unit)?) { fun f() { if (g != null) g() } }\n\
 class Initialized { val g: (() -> Unit)?; init { g = {}; g() } }\n";
     common::assert_errors_match_kotlinc(&[("Main.kt", SRC)], &[]);
+
+    let named = common::compiler_diagnostics_with_shared_args(
+        &[("Main.kt", SRC)],
+        &[common::stdlib_jar()],
+        &["-Xrender-internal-diagnostic-names".to_owned()],
+    );
+    let reference = common::compiler_errors(&named.reference_stderr);
+    assert_eq!(reference.len(), 7);
+    assert!(reference
+        .iter()
+        .all(|error| error.message.starts_with("[UNSAFE_IMPLICIT_INVOKE_CALL]")));
+    assert_eq!(common::compiler_errors(&named.krusty_stderr), reference);
 }
 
 /// A smart cast makes a nullable function-typed member callable: a null check on a `val`, or its
