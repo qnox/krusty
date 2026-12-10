@@ -250,6 +250,13 @@ pub enum FirCallArgument {
     },
 }
 
+/// An intrinsic's selected declaration, as the ordinary call a library keeps.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FirKeptCall {
+    pub target: FirCallTarget,
+    pub substitutions: Box<[FirTypeSubstitution]>,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum FirIntrinsic {
     /// The exact `kotlin.assert` declaration selected by resolution. Its operands remain lazy until
@@ -280,6 +287,10 @@ pub enum FirIntrinsic {
     /// named after it.
     SuspendCoroutineUninterceptedOrReturn {
         callee: Box<str>,
+        /// The selected declaration as an ordinary call. A compilation that writes a library keeps
+        /// the primitive a call, as kotlinc serializes it, and the program linking the library
+        /// realizes it.
+        kept_call: Option<Box<FirKeptCall>>,
     },
     UnsignedToString {
         source: ResolvedTy,

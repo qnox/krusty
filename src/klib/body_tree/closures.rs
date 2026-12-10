@@ -23,6 +23,7 @@ impl Translation<'_> {
         implementation: crate::ir::FunId,
         arity: u8,
         captures: &[ExprId],
+        inline_body: Option<ExprId>,
     ) -> Option<BodyExprId> {
         let ir = self.scope.ir;
         // A lambda's value is a function of its implementation's own parameters.
@@ -61,6 +62,7 @@ impl Translation<'_> {
             overridden_class: "kotlin/Function",
             reflection_target: None,
             origin: Some("LAMBDA"),
+            inline_body,
         })
     }
 
@@ -109,6 +111,7 @@ impl Translation<'_> {
             overridden_class: "kotlin/reflect/KFunction",
             reflection_target: Some(signature.clone()),
             origin: None,
+            inline_body: None,
         })
     }
 
@@ -145,7 +148,7 @@ impl Translation<'_> {
                 self.supported(*ty).then_some((name, *ty))
             })
             .collect::<Option<Vec<_>>>()?;
-        let body = function.body?;
+        let body = function.body.or(found.inline_body)?;
         let frame =
             Frame {
                 parameters: found
@@ -167,6 +170,21 @@ impl Translation<'_> {
                 .iter()
                 .map(|statement| self.statement(*statement))
                 .collect::<Option<Vec<_>>>(),
+            // A body kept for an inline expansion yields its value, which the lambda returns.
+            IrExpr::Block {
+                stmts,
+                value: Some(value),
+            } if function.body.is_none() => stmts
+                .iter()
+                .map(|statement| self.statement(*statement))
+                .collect::<Option<Vec<_>>>()
+                .and_then(|mut statements| {
+                    let value = self.expr(*value)?;
+                    let returned =
+                        self.push(Ty::Nothing, BodyKind::LambdaReturn { lambda: id, value })?;
+                    statements.push(super::BodyStatement::Expression(returned));
+                    Some(statements)
+                }),
             _ => None,
         };
         self.frame = enclosing;
@@ -285,6 +303,8 @@ pub(super) struct LocalFunction {
     overridden_class: &'static str,
     reflection_target: Option<CallTarget>,
     origin: Option<&'static str>,
+    /// The body a lambda keeps where its implementation's was handed to an inline expansion.
+    inline_body: Option<ExprId>,
 }
 
 /// The Kotlin class of a function value's type: `kotlin.FunctionN` for a function type, or the

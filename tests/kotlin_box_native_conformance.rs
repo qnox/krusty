@@ -395,6 +395,18 @@ fn native_dependency_interface_aliases_join_by_identity() {
 }
 
 #[test]
+fn native_reified_suspend_inline_extension_from_a_library_runs() {
+    let source = include_str!("box_regressions/multimodule/reifiedSuspendInlineExtension.kt");
+    super::box_reference_classes::checked_box(source, "reifiedSuspendInlineExtension")
+        .expect("pinned kotlinc must run the exact KLIB module graph");
+    assert_eq!(
+        run_native_abi_case(source, "reifiedSuspendInlineExtension"),
+        Outcome::Pass,
+        "a reified suspend inline extension of a library must expand in the consumer"
+    );
+}
+
+#[test]
 fn native_lambdas_converted_to_a_dependency_fun_interface_answer_by_identity() {
     let source = include_str!("box_regressions/multimodule/dependencyFunInterfaceLambda.kt");
     super::box_reference_classes::checked_box(source, "dependencyFunInterfaceLambda")

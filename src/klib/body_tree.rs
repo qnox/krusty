@@ -685,6 +685,14 @@ impl Translation<'_> {
 
     fn expr(&mut self, expression: ExprId) -> Option<BodyExprId> {
         let ir = self.scope.ir;
+        // A primitive lowering expanded in place is serialized as the call kotlinc writes.
+        if let Some(kept) = ir
+            .intrinsic_suspension_points
+            .get(&expression)
+            .and_then(|point| point.kept_call)
+        {
+            return self.expr(kept);
+        }
         match ir.expr(expression) {
             IrExpr::Const(constant) => {
                 self.push(constant_type(constant)?, BodyKind::Const(constant.clone()))
@@ -929,8 +937,8 @@ impl Translation<'_> {
                 arity,
                 captures,
                 sam: None,
-                inline_body: _,
-            } => self.lambda(expression, *impl_fn, *arity, captures),
+                inline_body,
+            } => self.lambda(expression, *impl_fn, *arity, captures, *inline_body),
             IrExpr::CallableReference(reference) => self.callable_reference(reference),
             IrExpr::InvokeFunction {
                 func,

@@ -365,7 +365,7 @@ pub(super) fn prepared_function(
     };
     // A member without a body is abstract; any other function writes its body.
     let body = match declaration.body {
-        Some(body) => Some(super::body_tree::function_body(&scope, body).or_else(|| { eprintln!("DBG fn body none {function} {:?}", ir.facts(function).source_name); None })?),
+        Some(body) => Some(super::body_tree::function_body(&scope, body)?),
         None if dispatch_receiver.is_some() && !inline => None,
         None => return None,
     };

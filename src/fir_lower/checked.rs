@@ -724,6 +724,43 @@ impl BodyLowering<'_> {
         ))))
     }
 
+    /// The call a library serializes for a primitive that lowering expands in place, built over the
+    /// already-lowered `lambda` and left out of the tree: the body writer reads it where the
+    /// expansion stands.
+    pub(super) fn kept_primitive_call(
+        &mut self,
+        kept: &crate::fir::FirKeptCall,
+        lambda: ExprId,
+    ) -> Option<ExprId> {
+        let FirCallTarget::External {
+            declaration,
+            default_provider,
+            parameters,
+            result,
+            extension_receiver_parameter,
+            ..
+        } = &kept.target
+        else {
+            return None;
+        };
+        let call = self.ir.add_expr(IrExpr::Call {
+            callee: Box::new(crate::ir::Callee::External {
+                target: *declaration,
+                default_provider: *default_provider,
+                params: parameters.iter().map(|parameter| parameter.get()).collect(),
+                ret: result.get(),
+                substitutions: lower_substitutions(&kept.substitutions),
+                defaults: Vec::new(),
+                extension_receiver_parameter: *extension_receiver_parameter,
+                operator: None,
+            }),
+            dispatch_receiver: None,
+            args: vec![lambda],
+        });
+        self.ir.set_logical_type(call, result.get());
+        Some(call)
+    }
+
     pub(super) fn checked_call(
         &mut self,
         call: &FirCall,

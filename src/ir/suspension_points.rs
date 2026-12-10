@@ -30,6 +30,8 @@ impl IrValueClassSuspendResult {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct IrIntrinsicSuspensionPoint {
     pub result: Ty,
+    /// The call of the primitive over the same block, as a library serializes it.
+    pub kept_call: Option<ExprId>,
 }
 
 impl IrFile {
@@ -63,9 +65,14 @@ impl IrFile {
     }
 
     /// Record the selected logical result of the atomic continuation-block invocation.
-    pub(crate) fn mark_unintercepted_suspension(&mut self, invocation: ExprId, result: Ty) {
+    pub(crate) fn mark_unintercepted_suspension(
+        &mut self,
+        invocation: ExprId,
+        result: Ty,
+        kept_call: Option<ExprId>,
+    ) {
         self.intrinsic_suspension_points
-            .insert(invocation, IrIntrinsicSuspensionPoint { result });
+            .insert(invocation, IrIntrinsicSuspensionPoint { result, kept_call });
     }
 
     /// Whether `e` is a `suspendCoroutineUninterceptedOrReturn` block, which reads the caller's

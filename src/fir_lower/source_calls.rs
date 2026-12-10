@@ -261,10 +261,18 @@ impl BodyLowering<'_> {
             return None;
         };
         let lambda = self.expression_with_conversion(*value, *conversion).ok()?;
+        let kept = match operation {
+            crate::fir::FirIntrinsic::SuspendCoroutineUninterceptedOrReturn {
+                kept_call: Some(kept),
+                ..
+            } => self.kept_primitive_call(kept, lambda),
+            _ => None,
+        };
         let invocation = self.ir.invoke_with_current_continuation(lambda)?;
         // The unintercepted primitive is kotlinc's own inline intrinsic: the block it is given
         // opens a frame named after it.
-        let crate::fir::FirIntrinsic::SuspendCoroutineUninterceptedOrReturn { callee } = operation
+        let crate::fir::FirIntrinsic::SuspendCoroutineUninterceptedOrReturn { callee, .. } =
+            operation
         else {
             return None;
         };
@@ -299,7 +307,7 @@ impl BodyLowering<'_> {
             }
         }
         self.ir
-            .mark_unintercepted_suspension(invocation, result.get());
+            .mark_unintercepted_suspension(invocation, result.get(), kept);
         Some(invocation)
     }
 

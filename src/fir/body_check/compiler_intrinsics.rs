@@ -153,6 +153,7 @@ pub(super) fn selected_top_level(
         Some(CompilerIntrinsic::SuspendCoroutineUninterceptedOrReturn) => {
             Some(FirIntrinsic::SuspendCoroutineUninterceptedOrReturn {
                 callee: callee.into(),
+                kept_call: None,
             })
         }
         _ => None,
