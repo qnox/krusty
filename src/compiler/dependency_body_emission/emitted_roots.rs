@@ -303,7 +303,8 @@ pub(super) fn declarations(
             state.pending.extend(
                 emitted
                     .callables
-                    .into_iter()
+                    .iter()
+                    .cloned()
                     .map(|callee| (callee, owner.clone())),
             );
             read_values(
@@ -313,7 +314,7 @@ pub(super) fn declarations(
                 &emitted.objects,
                 &mut state,
             )?;
-            hold_local_class_defaults(&mut state, emitted.inherited_defaults);
+            hold_local_class_defaults(&mut state, &emitted.inherited_defaults);
             continue;
         }
         if (bodies.is_library_private(&identity) || unpublished_internal)
