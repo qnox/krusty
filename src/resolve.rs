@@ -2655,6 +2655,7 @@ pub enum ExprLowering {
         erased: Option<Ty>,
         trusts_smart_cast: bool,
         same_erased_upper_bound: bool,
+        parameter_names: Option<Box<crate::ir::CastParameterNames>>,
     },
     /// `receiver.(callable)` after the callable has been proven to have an extension-function type.
     /// `target` is the complete unbound function shape (context parameters, extension receiver, value
@@ -39159,14 +39160,13 @@ impl<'a> Checker<'a> {
             }
             // Same kotlinc parity as `is`: an unresolved cast target is `unresolved reference
             // 'T'.`, never a compiler-specific "not supported" rejection.
-            if tt.contains_error() && self.report_unresolved_type_ref(&ty) {
-                return Ty::Error;
-            }
             if tt.contains_error() {
-                self.diags.error(
-                    self.span(e),
-                    "krusty: 'as' on this type is not supported".to_string(),
-                );
+                if !self.report_unresolved_type_ref(&ty) {
+                    self.diags.error(
+                        self.span(e),
+                        "krusty: 'as' on this type is not supported".to_string(),
+                    );
+                }
                 return Ty::Error;
             }
             // Cast validity and its result type are source semantics. Boxing, unboxing and a JVM
@@ -39316,13 +39316,13 @@ impl<'a> Checker<'a> {
             receiver_ty,
             storage_ty,
             updated_ty,
-            // A stable lexical local is read after prefix writeback and therefore exposes the exact
-            // `inc`/`dec` result type. Property storage cannot acquire that flow fact, so its prefix
-            // result — and every postfix old-value result — keeps the selected receiver view.
+            // Postfix: the old value as read. Prefix: a stable local's updated type, else `inc`'s receiver.
             result_ty: if prefix_result_is_updated {
                 updated_ty
-            } else {
+            } else if prefix {
                 receiver_ty
+            } else {
+                read_ty
             },
         };
         self.resolved_inc_dec.insert(site, resolution);

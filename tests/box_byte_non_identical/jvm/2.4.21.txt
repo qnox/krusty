@@ -767,7 +767,6 @@ extensionFunctions/kt23675.kt
 extensionFunctions/kt3298.kt
 extensionFunctions/kt4228.kt
 extensionProperties/extensionPropertyWithAnonymoesExtensionWithALabel.kt
-extensionProperties/extensionPropertyWithExtensionNestedType.kt
 extensionProperties/extensionPropertyWithInline.kt
 extensionProperties/genericContextOverride.kt
 extensionProperties/kt9897.kt
@@ -824,7 +823,6 @@ functions/delegatedPropertyWithMultipleOverriddens_generics.kt
 functions/functionExpression/functionExpression.kt
 functions/functionExpression/functionLiteralExpression.kt
 functions/functionNtoString.kt
-functions/invoke/castFunctionToExtension.kt
 functions/invoke/implicitInvokeInCompanionObjectWithFunctionalArgument.kt
 functions/invoke/implicitInvokeWithFunctionLiteralArgument.kt
 functions/invoke/invoke.kt
@@ -858,7 +856,6 @@ increment/classVarargGetSetEvaluationOrder.kt
 increment/classWithGetSet.kt
 increment/genericClassWithGetSet.kt
 increment/mutableListElement.kt
-increment/postfixIncrementOnClass.kt
 inference/capturedSelfInsideIntersection.kt
 inference/capturedSelfInsideIntersection2.kt
 inference/capturedSelfInsideIntersection3.kt
