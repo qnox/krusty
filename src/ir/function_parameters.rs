@@ -323,10 +323,9 @@ pub struct FnParamInfo {
     /// The registered `defaults` serve only the `$default` stub. A call site must not reuse them to
     /// fill an omitted argument. This is set for extensions whose defaults are not all constant.
     pub stub_only: bool,
-    /// The checked declaration whose default contract supplied at least one registered expression.
-    /// `None` means this declaration owns every default itself. Kotlin forbids an override to write
-    /// a default value, so consumers that emit declaration-owned entries must preserve this exact
-    /// identity rather than treating inherited defaults as if the implementation declared them.
+    /// The checked provider of an inherited default contract, including overrides that register
+    /// no default expression of their own. `None` leaves any attached defaults owned by this
+    /// declaration.
     pub inherited_default_provider: Option<crate::fir::ResolvedFunctionOverrideTarget>,
     /// Parallel to `identities` for a source declaration; empty for one the source did not write.
     pub inline_modifiers: Vec<crate::types::InlineParameterModifier>,
@@ -422,13 +421,14 @@ impl IrFile {
         &self,
         fid: u32,
     ) -> Option<crate::fir::ResolvedFunctionOverrideTarget> {
-        self.fn_params.get(&fid)?.inherited_default_provider
+        self.facts(fid).params.as_ref()?.inherited_default_provider
     }
 
     /// The defaults `fid` declares itself: none when they were inherited through an override.
     pub fn declared_param_defaults(&self, fid: u32) -> Option<&Vec<Option<ExprId>>> {
-        self.fn_params
-            .get(&fid)
+        self.facts(fid)
+            .params
+            .as_ref()
             .filter(|info| info.inherited_default_provider.is_none())?
             .defaults
             .as_ref()
@@ -440,7 +440,7 @@ impl IrFile {
         &self,
         fid: u32,
     ) -> Vec<crate::types::InlineParameterModifier> {
-        let Some(info) = self.fn_params.get(&fid) else {
+        let Some(info) = self.facts(fid).params.as_ref() else {
             return Vec::new();
         };
         info.identities
@@ -459,8 +459,9 @@ impl IrFile {
     /// parallel to the current semantic parameter list.
     pub fn function_parameter_identities(&self, function: FunId) -> Option<&[IrParameterIdentity]> {
         let source = self
-            .fn_params
-            .get(&function)
+            .facts(function)
+            .params
+            .as_ref()
             .map(|parameters| parameters.identities.as_slice());
         let generated = self
             .generated_function_publication(function)
@@ -510,7 +511,7 @@ impl IrFile {
         &self,
         function: FunId,
     ) -> Option<&[crate::types::InlineExpansionMode]> {
-        let info = self.fn_params.get(&function)?;
+        let info = self.facts(function).params.as_ref()?;
         let identities = self.function_parameter_identities(function)?;
         (info.expansion_modes.len() == identities.len()).then_some(info.expansion_modes.as_slice())
     }
@@ -541,10 +542,9 @@ mod tests {
     fn source_and_generated_parameters_share_one_exact_identity_view() {
         let mut file = IrFile::default();
         let source = add_function(&mut file, "source", 2);
-        file.fn_params.insert(
-            source,
-            FnParamInfo::source_names(["left", "right"].map(String::from).to_vec()),
-        );
+        file.facts_mut(source).params = Some(FnParamInfo::source_names(
+            ["left", "right"].map(String::from).to_vec(),
+        ));
         let generated = add_function(&mut file, "generated", 1);
         file.publish_generated_members(
             type_name("sample/Generated"),
@@ -579,10 +579,8 @@ mod tests {
     fn parameter_identity_view_rejects_partial_source_lists() {
         let mut file = IrFile::default();
         let function = add_function(&mut file, "partial", 2);
-        file.fn_params.insert(
-            function,
-            FnParamInfo::source_names(vec!["onlyOne".to_string()]),
-        );
+        file.facts_mut(function).params =
+            Some(FnParamInfo::source_names(vec!["onlyOne".to_string()]));
         let _ = file.function_parameter_identities(function);
     }
 

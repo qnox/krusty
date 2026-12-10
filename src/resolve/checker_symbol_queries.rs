@@ -23,6 +23,7 @@ impl Checker<'_> {
         .with_eager_lambda_results(self.file.language.eager_lambda_analysis)
         .with_companion_extensions(self.file.language.companion_extensions)
         .with_visibility_suppression(self.visibility_access_suppressed())
+        .with_reference_visibility(self.file.language.reference)
         .with_callable_access(self)
     }
 
@@ -56,6 +57,7 @@ impl Checker<'_> {
             self.lexical_source_class_names(),
         )
         .with_visibility_suppression(self.visibility_access_suppressed())
+        .with_reference_visibility(self.file.language.reference)
         .with_callable_access(self)
     }
 
@@ -206,7 +208,9 @@ impl Checker<'_> {
             .owning_level_top_level_functions(name)
             .overloads
             .into_iter()
-            .filter(|function| function.stable_declaration.is_some());
+            .filter(|function| {
+                function.stable_declaration.is_some() && self.source_callable_visible(function)
+            });
         let declaration = declarations.next()?;
         declarations
             .next()

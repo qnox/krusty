@@ -5,9 +5,10 @@
 //! source publishes — the field's own type, a type parameter's erasure, a generic return, a suspend
 //! function's pre-CPS result, and a class's parameters with their bounds.
 
-use super::java_nullability::java_qualified_type;
+use super::java_nullability::{java_qualified_type, java_type_nullability, qualify_formal_bound};
+use super::java_nullness_scope::JavaNullnessScope;
 use super::signature_parser::{
-    ordinary_application, parse_formals_with, parse_type_with, ClassApplication, ClassSegment,
+    ordinary_application, parse_qualified_formals, parse_type_with, ClassApplication, ClassSegment,
 };
 use super::*;
 use crate::jvm::classreader::TypeArgumentQualifiers;
@@ -203,7 +204,18 @@ pub(super) fn parse_member_method_gsig_with(
     class_bounds: &crate::fx_hash::HashMap<String, Ty>,
     build: &impl Fn(&[ClassSegment]) -> Option<ClassApplication>,
 ) -> Option<GenericSig> {
-    let (formals, mut formal_bounds, s) = parse_formals_with(sig, build);
+    parse_qualified_method_signature(sig, class_bounds, build, |_, _, ty| {
+        java_type_nullability(ty, None)
+    })
+}
+
+fn parse_qualified_method_signature(
+    sig: &str,
+    class_bounds: &crate::fx_hash::HashMap<String, Ty>,
+    build: &impl Fn(&[ClassSegment]) -> Option<ClassApplication>,
+    qualify: impl Fn(usize, usize, Ty) -> Ty,
+) -> Option<GenericSig> {
+    let (formals, mut formal_bounds, s) = parse_qualified_formals(sig, build, qualify);
     let inline_bounds = hydrate_formal_bounds(&formals, &mut formal_bounds, class_bounds);
     let inner = s.strip_prefix('(')?;
     let close = inner.find(')')?;
@@ -259,7 +271,15 @@ pub(super) fn parse_class_gsig_with(
     sig: &str,
     build: &impl Fn(&[ClassSegment]) -> Option<ClassApplication>,
 ) -> Option<ParsedClassGenericSignature> {
-    let (formals, mut formal_bounds, mut s) = parse_formals_with(sig, build);
+    parse_qualified_class_signature(sig, build, |_, _, ty| java_type_nullability(ty, None))
+}
+
+fn parse_qualified_class_signature(
+    sig: &str,
+    build: &impl Fn(&[ClassSegment]) -> Option<ClassApplication>,
+    qualify: impl Fn(usize, usize, Ty) -> Ty,
+) -> Option<ParsedClassGenericSignature> {
+    let (formals, mut formal_bounds, mut s) = parse_qualified_formals(sig, build, qualify);
     hydrate_formal_bounds(
         &formals,
         &mut formal_bounds,
@@ -333,13 +353,28 @@ fn class_formal_bounds(
 /// the constructor's result variables — the same shape metadata constructors already publish — and
 /// keeps constructor-only parameters as additional variables that do not appear in the result. A
 /// constructor parameter that redeclares a class parameter's name is a different variable.
-pub(super) fn constructor_inference_signature(
+#[cfg(test)]
+fn constructor_inference_signature(
     class_signature: Option<&str>,
+    owner: TypeName,
+    declaration: &str,
+    method: GenericSig,
+) -> GenericSig {
+    constructor_inference_with_bounds(
+        class_signature.and_then(parse_class_gsig),
+        owner,
+        declaration,
+        method,
+    )
+}
+
+fn constructor_inference_with_bounds(
+    class: Option<ParsedClassGenericSignature>,
     owner: TypeName,
     declaration: &str,
     mut method: GenericSig,
 ) -> GenericSig {
-    let Some((class_formals, class_bounds, _)) = class_signature.and_then(parse_class_gsig) else {
+    let Some((class_formals, class_bounds, _)) = class else {
         return method;
     };
     if class_formals.is_empty() {
@@ -456,6 +491,31 @@ pub(super) fn capture_enclosing_type_parameters(
     )
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct JavaGenericMethod<'a> {
+    class: &'a crate::jvm::classreader::ClassInfo,
+    owner: TypeName,
+    name: &'a str,
+    descriptor: &'a str,
+    scope: JavaNullnessScope,
+}
+
+impl<'a> JavaGenericMethod<'a> {
+    pub(super) fn new(
+        class: &'a crate::jvm::classreader::ClassInfo,
+        method: &'a crate::jvm::classreader::MethodSig,
+        scope: JavaNullnessScope,
+    ) -> Self {
+        Self {
+            class,
+            owner: class.this_class,
+            name: &method.name,
+            descriptor: &method.descriptor,
+            scope,
+        }
+    }
+}
+
 impl JvmLibraries {
     /// The bound of every class formal a member of `class` may name without declaring it. A Java
     /// member's free type variables are its class's formals and, for a non-static member class
@@ -483,13 +543,54 @@ impl JvmLibraries {
             .iter()
             .rev()
             .fold(crate::fx_hash::HashMap::default(), |bounds, outer| {
-                class_formal_bounds(outer.signature.as_deref(), &bounds)
+                self.java_class_formal_bounds(outer, &bounds)
             });
-        class_formal_bounds(class.signature.as_deref(), &outer_bounds)
+        self.java_class_formal_bounds(class, &outer_bounds)
     }
 
     pub(super) fn semanticize_definitely_not_null(&self, inner: Ty) -> Ty {
         Ty::from(TyKind::DefinitelyNotNull(self.semanticize_jvm_type(inner)))
+    }
+
+    pub(super) fn java_class_signature(
+        &self,
+        class: &crate::jvm::classreader::ClassInfo,
+        scope: JavaNullnessScope,
+    ) -> Option<ParsedClassGenericSignature> {
+        let signature = class.signature.as_deref()?;
+        let qualifiers = class.formal_bound_nullability();
+        if scope == JavaNullnessScope::Unmarked && qualifiers.is_empty() {
+            return parse_class_gsig(signature);
+        }
+        let (formals, bounds, mut supers) = parse_qualified_class_signature(
+            signature,
+            &ordinary_application,
+            |formal, bound, ty| qualify_formal_bound(ty, formal, bound, qualifiers, scope),
+        )?;
+        let inline_bounds = formal_inline_bounds(&formals, &bounds, &Default::default());
+        for supertype in &mut supers {
+            *supertype = crate::types::ty_with_param_bounds(*supertype, &inline_bounds);
+        }
+        Some((formals, bounds, supers))
+    }
+
+    fn java_class_formal_bounds(
+        &self,
+        class: &crate::jvm::classreader::ClassInfo,
+        enclosing: &crate::fx_hash::HashMap<String, Ty>,
+    ) -> crate::fx_hash::HashMap<String, Ty> {
+        let scope = self.java_nullness_scope(class);
+        if scope == JavaNullnessScope::Unmarked && class.formal_bound_nullability().is_empty() {
+            return class_formal_bounds(class.signature.as_deref(), enclosing);
+        }
+        let Some(signature) = class.signature.as_deref() else {
+            return enclosing.clone();
+        };
+        let (formals, mut formal_bounds, _) =
+            parse_qualified_formals(signature, &ordinary_application, |formal, bound, ty| {
+                qualify_formal_bound(ty, formal, bound, class.formal_bound_nullability(), scope)
+            });
+        hydrate_formal_bounds(&formals, &mut formal_bounds, enclosing)
     }
 
     /// Publish a Java method's `Signature` attribute: the declaring class's formal bounds
@@ -503,11 +604,24 @@ impl JvmLibraries {
         parameter_nullability: &[Option<JavaNullability>],
         return_nullability: Option<JavaNullability>,
         argument_qualifiers: &TypeArgumentQualifiers,
-        method: Option<(Option<&str>, TypeName, &str, &str)>,
+        method: Option<JavaGenericMethod<'_>>,
     ) -> Option<GenericSig> {
-        let mut generic =
-            signature.and_then(|signature| parse_member_method_gsig(signature, class_bounds))?;
-        if let Some((_, owner, name, descriptor)) = method {
+        let scope = method.map_or(JavaNullnessScope::Unmarked, |method| method.scope);
+        let mut generic = parse_qualified_method_signature(
+            signature?,
+            class_bounds,
+            &ordinary_application,
+            |formal, bound, ty| {
+                qualify_formal_bound(ty, formal, bound, &argument_qualifiers.formal_bounds, scope)
+            },
+        )?;
+        if let Some(JavaGenericMethod {
+            owner,
+            name,
+            descriptor,
+            ..
+        }) = method
+        {
             if let Some((parameters, result)) =
                 crate::jvm::mapped_builtin_declarations::enhance_classpath_jdk_signature(
                     owner,
@@ -535,18 +649,27 @@ impl JvmLibraries {
                     .parameters
                     .get(index)
                     .map_or(&[][..], Vec::as_slice),
+                scope,
             );
         }
         generic.ret = java_qualified_type(
             java_collection_return_lower_bound(generic.ret),
             return_nullability,
             &argument_qualifiers.result,
+            scope,
         );
         generic = self.semanticize_jvm_generic_sig(generic);
-        if let Some((class_signature, owner, name, descriptor)) = method {
+        if let Some(JavaGenericMethod {
+            class,
+            owner,
+            name,
+            descriptor,
+            ..
+        }) = method
+        {
             if name == "<init>" {
-                generic = self.semanticize_jvm_generic_sig(constructor_inference_signature(
-                    class_signature,
+                generic = self.semanticize_jvm_generic_sig(constructor_inference_with_bounds(
+                    self.java_class_signature(class, self.java_nullness_scope(class)),
                     owner,
                     descriptor,
                     generic,
@@ -691,7 +814,7 @@ mod class_formal_bound_tests {
             name: Some("Inner".to_owned()),
             access: ACC_PUBLIC,
         });
-        let classpath = std::rc::Rc::new(Classpath::new(Vec::new()));
+        let classpath = std::sync::Arc::new(Classpath::new(Vec::new()));
         classpath.set_stub_overlay(vec![
             ("header/Outer".to_owned(), outer_class.finish()),
             ("header/Outer$Inner".to_owned(), inner_class.finish()),

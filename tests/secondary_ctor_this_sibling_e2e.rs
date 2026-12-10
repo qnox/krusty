@@ -835,6 +835,34 @@ fn an_ambiguous_delegation_names_only_the_tied_constructors() {
 }
 
 #[test]
+fn an_ambiguous_nothing_delegation_reports_the_applicable_constructors_in_order() {
+    // When the String and Int constructors tie, kotlinc still reports the applicable Any
+    // constructor that specificity ranked below them.
+    let source = r#"class Ambiguous(val value: Any) {
+    constructor(value: String) : this(value as Any)
+    constructor(value: Int) : this(value as Any)
+    constructor() : this(TODO())
+}
+"#;
+    constructor_delegation_matches_kotlinc("Maxima.kt", source);
+}
+
+#[test]
+fn an_ambiguous_delegation_lists_every_applicable_constructor_including_dominated_ones() {
+    // kotlinc lists `(Any, Any)` beside the two incomparable maxima it is dominated by.
+    let source = r#"interface A
+interface B
+class V : A, B
+class Tied(a: A, b: Any) {
+    constructor(a: Any, b: B) : this(a as A, b as Any)
+    constructor(a: Any, b: Any) : this(a as A, b as Any)
+    constructor(v: V) : this(v, v)
+}
+"#;
+    constructor_delegation_matches_kotlinc("Dominated.kt", source);
+}
+
+#[test]
 fn an_arity_failure_beside_one_type_mismatch_reports_the_mismatch() {
     constructor_delegation_matches_kotlinc("Arity.kt", ARITY_BESIDE_TYPE_MISMATCH);
 }
@@ -950,6 +978,13 @@ fn nothing_leaves_incomparable_numeric_parameters_ambiguous() {
         let result =
             common::compiler_diagnostics(&[("Main.kt", source)], std::slice::from_ref(&stdlib));
         common::expect_identical_rejection(&result, name);
+        assert_eq!(
+            complete_errors(&result.krusty_stderr, true),
+            complete_errors(&result.reference_stderr, true),
+            "{name}: complete ambiguity diagnostics differ.\nkrusty:\n{}\nkotlinc:\n{}",
+            result.krusty_stderr,
+            result.reference_stderr
+        );
     }
 }
 

@@ -287,6 +287,15 @@ impl Backend for CraneliftBackend {
         dependency_intrinsics::operation_plan(operation).is_some()
     }
 
+    fn realizes_dependency_callable(
+        &self,
+        declaration: krusty::backend::DependencyCallableSignature<'_>,
+    ) -> bool {
+        krusty::backend::throwable_storage::SuppressionAccessor::from_declaration(declaration)
+            .is_some()
+            || declaration.native_c_integer_conversion().is_some()
+    }
+
     fn realizes_dependency_getter(
         &self,
         signature: krusty::backend::DependencyGetterSignature<'_>,
@@ -390,13 +399,17 @@ impl Backend for CraneliftBackend {
             &file.ir,
             &file.classifiers,
         ) {
-            Ok(inventory) => inventory.declared_in_module(
-                file.classifiers
-                    .module()
-                    .source_value_classes()
-                    .keys()
-                    .copied(),
-            ),
+            Ok(inventory) => inventory
+                .carrying(krusty::backend::address_carriers::declarations(
+                    &file.classifiers,
+                ))
+                .declared_in_module(
+                    file.classifiers
+                        .module()
+                        .source_value_classes()
+                        .keys()
+                        .copied(),
+                ),
             Err(unsupported) => {
                 diags.error(
                     krusty::diag::Span::new(0, 0),
@@ -418,7 +431,9 @@ impl Backend for CraneliftBackend {
             ) {
                 Ok(values) => super::classes::module_plan(
                     classes,
-                    &values,
+                    &values.carrying(krusty::backend::address_carriers::declarations(
+                        &file.classifiers,
+                    )),
                     &file.callables,
                     &file.classifiers,
                     &state.laid_out,

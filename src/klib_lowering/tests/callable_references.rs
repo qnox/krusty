@@ -84,7 +84,11 @@ fn assert_reference(ir: &IrFile, target: ExternalCallableId) {
     assert_eq!(adapter.ret, Ty::Int);
     assert_eq!(ir.lambda_own_params_from[&reference.adapter], 0);
     assert_eq!(
-        ir.fn_params[&reference.adapter].identities,
+        ir.facts(reference.adapter)
+            .params
+            .as_ref()
+            .unwrap()
+            .identities,
         vec![crate::ir::IrParameterIdentity::generated(
             crate::ir::IrGeneratedParameterRole::ReferenceInvokeValue { ordinal: 0 },
             None,
@@ -112,7 +116,10 @@ fn reference_declarations(
             continue;
         }
         pending.extend(
-            crate::klib_lowering::emitted_body(libraries.declaration_bodies(), &identity).callables,
+            crate::klib_lowering::emitted_body(libraries.declaration_bodies(), &identity)
+                .callables
+                .iter()
+                .cloned(),
         );
         if let Some(declaration) = libraries.external_callable_by_dependency(&identity) {
             declarations.push(declaration);
@@ -187,7 +194,13 @@ fn official_references_preserve_raw_prepared_identity_and_refusal_rollback() {
     .unwrap();
     let declarations = reference_declarations(
         &libraries,
-        &["makeReference", "inlineMakeReference", "makeOtherReference"],
+        &[
+            "makeReference",
+            "inlineMakeReference",
+            "makeOtherReference",
+            "referenceThenLocalClass",
+            "referenceThenLocalFunction",
+        ],
     );
     assert_raw_and_prepared(&libraries, &declarations);
     assert_refusals_and_reuse(&libraries, &declarations);
@@ -205,6 +218,8 @@ fn assert_raw_and_prepared(
         ("makeReference", step.0),
         ("inlineMakeReference", step.0),
         ("makeOtherReference", other.0),
+        ("referenceThenLocalClass", step.0),
+        ("referenceThenLocalFunction", step.0),
     ] {
         let (_, declaration) = selected(libraries, name);
         let callable = declaration.klib_body_callable().unwrap();
@@ -239,6 +254,7 @@ fn assert_raw_and_prepared(
                     references: libraries.reference_bindings(),
                     source: libraries,
                     dependency_facts: &hierarchy,
+                    compiler_implemented: &|_| false,
                 },
             )
             .unwrap()
@@ -263,7 +279,6 @@ fn assert_refusals_and_reuse(
             "unitAdaptedReference",
             "a bound or reflective rich function reference",
         ),
-        ("referenceThenLocalClass", "a local class"),
     ] {
         let (_, declaration) = selected(libraries, name);
         let callable = declaration.klib_body_callable().unwrap();

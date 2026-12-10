@@ -1,11 +1,35 @@
 //! Accessibility filtering before argument mapping and overload selection.
 
+use super::member_hierarchy::members_in_hierarchy_shared;
 use super::{
-    level_functions, level_properties, member_scope_receiver, members_in_hierarchy,
-    ranked_extension_candidates, supports_member_lookup, Callables, CandidateSelection, FnKind,
+    level_functions, level_properties, member_scope_receiver, ranked_extension_candidates,
+    same_callable_declaration, supports_member_lookup, Callables, CandidateSelection, FnKind,
     FunctionInfo, FunctionSet, InheritedNestedClassifier, PropKind, PropertySet, SymbolResolver,
     Ty,
 };
+
+/// Keep an extension at the nearest scope level that offers its declaration.
+fn append_scoped_extensions(
+    functions: &mut Vec<FunctionInfo>,
+    ranked: Vec<(u32, Ty, &FunctionInfo)>,
+    rung: crate::libraries::CallableScopeRung,
+    scope_rank: Option<u32>,
+) {
+    for (receiver_rank, _, candidate) in ranked {
+        if functions.iter().any(|existing| {
+            existing.is_extension() && same_callable_declaration(existing, candidate)
+        }) {
+            continue;
+        }
+        let mut candidate = candidate.clone();
+        candidate.receiver_rank = receiver_rank;
+        candidate.scope_rung = rung;
+        if let Some(scope_rank) = scope_rank {
+            candidate.scope_rank = scope_rank;
+        }
+        functions.push(candidate);
+    }
+}
 
 pub(crate) struct ReceiverCallableInventory {
     pub(crate) accessible: Callables,
@@ -25,9 +49,9 @@ impl SymbolResolver<'_> {
         let member_scope_receiver = member_scope_receiver(receiver.definitely_non_null());
         let members =
             if !self.can_be_null(receiver) && supports_member_lookup(member_scope_receiver) {
-                members_in_hierarchy(&self.src, member_scope_receiver, name)
+                members_in_hierarchy_shared(&self.src, member_scope_receiver, name)
             } else {
-                Callables::default()
+                Default::default()
             };
         let mut functions = members
             .functions()
@@ -67,12 +91,12 @@ impl SymbolResolver<'_> {
                     level_functions(&level.symbols),
                 );
                 self.retain_accessible_extensions(&mut ranked, &mut inaccessible_extensions, true);
-                functions.extend(ranked.into_iter().map(|(rank, _, function)| {
-                    let mut function = function.clone();
-                    function.receiver_rank = rank;
-                    function.scope_rung = level.kind.callable_scope_rung();
-                    function
-                }));
+                append_scoped_extensions(
+                    &mut functions,
+                    ranked,
+                    level.kind.callable_scope_rung(),
+                    None,
+                );
             }
             let mut extension_property_level_found = false;
             for level in &levels {
@@ -122,13 +146,12 @@ impl SymbolResolver<'_> {
                 if extensions.is_empty() && extension_properties.is_empty() {
                     continue;
                 }
-                functions.extend(extensions.into_iter().map(|(rank, _, function)| {
-                    let mut function = function.clone();
-                    function.receiver_rank = rank;
-                    function.scope_rank = scope_rank;
-                    function.scope_rung = level.kind.callable_scope_rung();
-                    function
-                }));
+                append_scoped_extensions(
+                    &mut functions,
+                    extensions,
+                    level.kind.callable_scope_rung(),
+                    Some(scope_rank),
+                );
                 extension_property_level_found |= !extension_properties.is_empty();
                 properties.extend(extension_properties);
             }
@@ -240,6 +263,12 @@ impl SymbolResolver<'_> {
 
     /// File/module accessibility for a top-level function or extension declaration.
     pub(crate) fn non_member_callable_accessible(&self, candidate: &FunctionInfo) -> bool {
+        if let Some(accessible) = candidate
+            .associated_access_owner
+            .and_then(|owner| self.block_member_accessible(candidate.visibility, owner))
+        {
+            return self.visibility_suppressed || accessible;
+        }
         self.visibility_suppressed
             || crate::callable_access::source_callable_accessible(
                 candidate.visibility,

@@ -3,6 +3,20 @@
 use super::*;
 
 impl Checker<'_> {
+    /// Evaluate a const member's checked initializer before finalizing its executable root.
+    pub(super) fn finish_member_property_initializer(
+        &mut self,
+        property: &PropDecl,
+        initializer: ExprId,
+        declared: Option<Ty>,
+        checked: Ty,
+    ) {
+        if property.is_const && !checked.mentions_error() {
+            let _ = self.evaluate_property_constant(initializer, declared.unwrap_or(checked));
+        }
+        self.finish_executable_root(initializer);
+    }
+
     pub(super) fn check_property(&mut self, scope: &CheckerScope<'_>, p: &PropDecl, d: DeclId) {
         let check_ordinary_property_body = self
             .selected_body_declarations
@@ -455,7 +469,11 @@ impl Checker<'_> {
                 }
             });
             let declared_type = p.declared_ty().is_some();
-            self.report_initializer_open_formals(scope, init, declared_type);
+            self.report_initializer_open_formals(
+                scope,
+                init,
+                declared.filter(|_| declared_type).map(|d| (it, d)),
+            );
             if !declared_type {
                 if let Some(declaration) = stable_property {
                     self.record_inferred_property_publication(
@@ -484,11 +502,9 @@ impl Checker<'_> {
             // convention for a builtin operation. The payload is also attached to this root
             // expression so checked FIR emits a literal rather than a runtime `<clinit>` program.
             if p.is_const && !resolved_property_ty.mentions_error() {
-                let context = self.checked_constant_context();
-                let folded = checked_constant_expression(context, init, resolved_property_ty);
-                if let Some(folded) = folded {
+                if let Some(folded) = self.evaluate_property_constant(init, resolved_property_ty) {
                     self.resolved_constants.insert(init, folded);
-                } else if checked_integer_constant(context, init)
+                } else if checked_integer_constant(self.checked_constant_context(), init)
                     == Some(IntegerConstant::DivisionByZero)
                 {
                     // The expression adapts as an `Int` constant, but it has no magnitude to

@@ -49,8 +49,9 @@ pub(super) fn facade_source_ordered_members(
                 return ((order, 2), FacadeMember::Function(function));
             }
             let order = ir
-                .fn_source_order
-                .get(&function)
+                .facts(function)
+                .source_order
+                .as_ref()
                 .copied()
                 .unwrap_or(u32::MAX);
             // A property's `get<X>$delegate` follows both of its accessors.
@@ -164,8 +165,9 @@ pub(super) fn source_ordered_members<'a>(
     deferred_serialization_constructor: Option<u32>,
 ) -> Vec<SourceOrderedMember<'a>> {
     let function_order = |function: u32| {
-        ir.fn_source_order
-            .get(&function)
+        ir.facts(function)
+            .source_order
+            .as_ref()
             .copied()
             .unwrap_or(u32::MAX)
     };
@@ -403,7 +405,7 @@ const LIFTED_FUNCTION_KEY: (u32, u8) = (u32::MAX, 5);
 /// has generated its members (a serializable class's `write$Self` and deserialization constructor),
 /// so they follow every member without a source position, constructors included.
 fn lowered_after_generated_members(ir: &IrFile, function: u32) -> bool {
-    ir.lifted_functions.contains_key(&function) && !ir.fn_source_order.contains_key(&function)
+    ir.lifted_functions.contains_key(&function) && !ir.facts(function).source_order.is_some()
 }
 
 /// The schedule keys of a data class's members a compiler plugin declares and of its generated
@@ -427,7 +429,7 @@ fn plugin_and_structural_member_keys(
             IrDataClassMemberRole::Equals,
         ])
         .filter_map(|role| ir.data_class_member(owner, role))
-        .filter_map(|function| Some((function, *ir.fn_source_order.get(&function)?)))
+        .filter_map(|function| Some((function, *ir.facts(function).source_order.as_ref()?)))
         .collect();
     let Some(first) = structural.iter().map(|&(_, order)| order).min() else {
         return std::collections::HashMap::new();
@@ -486,11 +488,25 @@ pub(super) fn split_around_primary_constructor<'a>(
 /// so every declared member precedes those. `LocalDeclarationsLowering` then appends the lifted
 /// local functions, `EnumClassLowering` appends `$values`, and the indy lambdas' methods come last of
 /// the lowered members. Plugin-generated members (`_init_$_anonymous_`, `access$…`) follow them.
+/// A member a frontend plugin declares is generated after the enum's own `values`/`valueOf`/
+/// `entries`, so it follows those and precedes the lifted local functions.
 pub(super) struct EnumMemberSchedule {
     pub(super) declared: Vec<u32>,
+    pub(super) frontend_generated: Vec<u32>,
     pub(super) local_functions: Vec<u32>,
     pub(super) lambdas: Vec<u32>,
     pub(super) plugin_generated: Vec<u32>,
+}
+
+impl EnumMemberSchedule {
+    /// The lowered lambdas and then the plugin-generated members, which end an enum's methods.
+    pub(super) fn trailing_members(&self) -> Vec<u32> {
+        self.lambdas
+            .iter()
+            .chain(&self.plugin_generated)
+            .copied()
+            .collect()
+    }
 }
 
 pub(super) fn enum_member_schedule(ir: &IrFile, class: &IrClass) -> EnumMemberSchedule {
@@ -498,6 +514,12 @@ pub(super) fn enum_member_schedule(ir: &IrFile, class: &IrClass) -> EnumMemberSc
         .methods
         .iter()
         .partition(|function| ir.synthetic_methods.contains(function));
+    let (frontend_generated, members): (Vec<u32>, Vec<u32>) =
+        members.into_iter().partition(|function| {
+            ir.plugin_declaration_functions
+                .values()
+                .any(|generated| generated.contains(function))
+        });
     let (mut lifted, declared): (Vec<u32>, Vec<u32>) = members
         .into_iter()
         .partition(|function| ir.lifted_functions.contains_key(function));
@@ -507,6 +529,7 @@ pub(super) fn enum_member_schedule(ir: &IrFile, class: &IrClass) -> EnumMemberSc
         .partition(|function| is_lifted_lambda(ir, *function));
     EnumMemberSchedule {
         declared,
+        frontend_generated,
         local_functions,
         lambdas,
         plugin_generated,
@@ -654,7 +677,9 @@ fn declaring_member_order(ir: &IrFile, function: &u32) -> Option<u32> {
     let function_order = own_position(&site.path)
         .and_then(|position| ir.lifting_sequences.get(sequence)?.get(&position))
         .and_then(|entry| match entry.container? {
-            krusty::ir::IrEnclosure::Function(member) => ir.fn_source_order.get(&member).copied(),
+            krusty::ir::IrEnclosure::Function(member) => {
+                ir.facts(member).source_order.as_ref().copied()
+            }
             _ => None,
         });
     function_order.or_else(|| ir.lifting_sequence_source_order.get(sequence).copied())

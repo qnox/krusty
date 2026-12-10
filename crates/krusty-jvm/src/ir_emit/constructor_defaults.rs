@@ -50,6 +50,17 @@ pub(super) fn emit_ctor_default_stub_with_prefix(
     cw: &mut ClassWriter,
     env: &EmitEnv,
 ) {
+    emit_constructor_default_stub(ir, stub, None, cw, env);
+}
+
+/// A version overload passes the full declaration's ordinals for its retained parameters.
+pub(super) fn emit_constructor_default_stub(
+    ir: &IrFile,
+    stub: ConstructorDefaultStub<'_>,
+    parameter_ordinals: Option<&[usize]>,
+    cw: &mut ClassWriter,
+    env: &EmitEnv,
+) {
     let ConstructorDefaultStub {
         owner,
         owner_identity,
@@ -121,7 +132,8 @@ pub(super) fn emit_ctor_default_stub_with_prefix(
     }
     let mut param_slots: Vec<(u16, Ty)> = Vec::new();
     for (i, t) in real_params.iter().enumerate() {
-        let value = (logical_prefix_count + i + 1) as u32;
+        let ordinal = parameter_ordinals.map_or(i, |ordinals| ordinals[i]);
+        let value = (logical_prefix_count + ordinal + 1) as u32;
         let slot = e.frame.enter(FrameKey::Value(value), *t);
         e.slots.insert(value, (slot, *t));
         param_slots.push((slot, *t));

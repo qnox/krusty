@@ -3,6 +3,7 @@
 //! Ordinary calls normally need only selected/none/ambiguous. Diagnostics for conventions need
 //! the exact tied maximal declarations, in provider order, without repeating candidate lookup.
 
+use super::declaration_specificity::fixed_arity_then_fewer_omitted_defaults;
 use super::postponed_lambda_selection::{select_with_postponed_lambda_results, LambdaResults};
 use super::separately_mapped_selection::{select_separately_mapped, SeparatelyMapped};
 use super::*;
@@ -340,15 +341,19 @@ fn prefer_non_vararg(
     let CandidateSelectionWithTies::Ambiguous(candidates) = selection else {
         return selection;
     };
-    let fixed = candidates
+    let fixed = |candidate: &FunctionInfo| candidate.call_sig.vararg_index.is_none();
+    let preferred = candidates
         .iter()
         .copied()
-        .filter(|candidate| candidate.call_sig.vararg_index.is_none())
+        .filter(|&candidate| {
+            !candidates.iter().any(|&other| {
+                fixed_arity_then_fewer_omitted_defaults(fixed(other), 0, fixed(candidate), 0)
+            })
+        })
         .collect::<Vec<_>>();
-    match fixed.len() {
-        0 => CandidateSelectionWithTies::Ambiguous(candidates),
-        1 => CandidateSelectionWithTies::Selected(fixed[0]),
-        _ => CandidateSelectionWithTies::Ambiguous(fixed),
+    match preferred.as_slice() {
+        [only] => CandidateSelectionWithTies::Selected(only),
+        _ => CandidateSelectionWithTies::Ambiguous(preferred),
     }
 }
 
@@ -1238,24 +1243,30 @@ pub(super) fn generic_bounds_admit_slots(
     call_sig: &CallSig,
     receiver: Ty,
     slots: &[Option<Ty>],
+    whole_array_vararg: bool,
     type_args: &[Ty],
 ) -> bool {
     let Some(gsig) = generic_sig else {
         return true;
     };
     let mut binds = seeded_gsig_binds(gsig, type_args);
-    let mut inferred = GSigBinds::default();
-    if let Some(declared_receiver) = gsig.receiver {
-        unify_inferred_ty_impl(Some(src), declared_receiver, receiver, &mut inferred);
-    }
-    for (index, (&parameter, argument)) in gsig.params.iter().zip(slots).enumerate() {
-        if !call_sig.parameter_contributes_to_inference(index) {
-            continue;
-        }
-        if let Some(argument) = argument {
-            unify_inferred_ty_impl(Some(src), parameter, *argument, &mut inferred);
-        }
-    }
+    // `whole_array_vararg` says the vararg slot holds a spread or named whole array, which
+    // constrains the array declaration itself rather than its element.
+    // The receiver and the value arguments are one constraint set: a lambda parameter declared as a
+    // supertype of the receiver (`closeable.use { g: Supertype -> }`) is a contravariant use that
+    // bounds `T` from above, not a lower bound that widens `T` past its declared bound.
+    let inferred = infer_generic_call_bindings_with_receiver_from_symbols(
+        src,
+        gsig,
+        gsig.receiver.map(|_| receiver),
+        slots.iter().enumerate().filter_map(|(index, argument)| {
+            call_sig
+                .parameter_contributes_to_inference(index)
+                .then(|| argument.map(|argument| (index, argument, whole_array_vararg)))
+                .flatten()
+        }),
+        call_sig.vararg_index,
+    );
     merge_generic_bindings_from(Some(src), gsig, type_args, &mut binds, inferred);
     let actuals = slots
         .iter()
@@ -1595,7 +1606,7 @@ pub(crate) fn parameter_at_least_as_specific(
 /// `Long?`, when both parameters are applicable.
 /// `nullable_numeric_specificity_matches_kotlinc_diagnostics` records kotlinc 2.4.21's complete
 /// diagnostic list for both directions.
-fn numeric_parameter_at_least_as_specific(specific: Ty, general: Ty) -> bool {
+pub(super) fn numeric_parameter_at_least_as_specific(specific: Ty, general: Ty) -> bool {
     let specific = specific.non_null();
     let general = general.non_null();
     if signed_integer(specific) && unsigned_integer(general) {

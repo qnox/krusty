@@ -42,11 +42,11 @@ pub(crate) fn continuation_source_name(ir: &IrFile, fid: u32) -> &str {
     if ir.lambda_origins.contains_key(&fid) || ir.lifted_functions.contains_key(&fid) {
         return &ir.functions[fid as usize].name;
     }
-    match ir.fn_source_names.get(&fid) {
+    match ir.facts(fid).source_name.as_ref() {
         Some(name) => name,
         None => {
             assert!(
-                !ir.fn_source_order.contains_key(&fid),
+                !ir.facts(fid).source_order.is_some(),
                 "source suspend function {fid} has no recorded source name"
             );
             &ir.functions[fid as usize].name
@@ -58,14 +58,14 @@ pub(crate) fn continuation_source_name(ir: &IrFile, fid: u32) -> &str {
 ///
 /// The sequence is shared with the anonymous objects those bodies declare, and the pass that names
 /// those objects is the one that leaves a position free for each suspend function, in declaration
-/// order. It publishes which position it left — `IrFile::fn_continuation_ordinal` — so there is one
+/// order. It publishes which position it left — `FunctionFacts::continuation_ordinal` — so there is one
 /// numbering, computed once. Nothing here re-derives it from a class name.
 pub(crate) fn continuation_ordinal(ir: &IrFile, fid: u32) -> usize {
-    match ir.fn_continuation_ordinal.get(&fid) {
+    match ir.facts(fid).continuation_ordinal.as_ref() {
         Some(&ordinal) => ordinal as usize,
         None => {
             assert!(
-                !ir.fn_source_order.contains_key(&fid),
+                !ir.facts(fid).source_order.is_some(),
                 "source suspend function {fid} has no published continuation ordinal"
             );
             // A lowering-made function has no source declaration, so no anonymous source object

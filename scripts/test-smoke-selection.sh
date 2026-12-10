@@ -9,6 +9,12 @@ while IFS= read -r variable; do
     unset "$variable"
 done < <(git rev-parse --local-env-vars)
 
+# The selection under test must not be overridden by the caller's smoke knobs (a smoke run that
+# sets KRUSTY_SMOKE_LANES runs this test through `just lint-tests`).
+while IFS= read -r variable; do
+    unset "$variable"
+done < <(compgen -e | grep '^KRUSTY_SMOKE_' || true)
+
 source_scripts="$(cd "$(dirname "$0")" && pwd)"
 fixture=$(mktemp -d)
 trap 'rm -rf "$fixture"' EXIT

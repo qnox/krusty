@@ -141,9 +141,14 @@ impl Checker<'_> {
             .collect::<Vec<_>>();
         drop(source);
         let label = self.abstract_obligation_label(declaration, class);
+        let span = if self.file.is_anonymous_object_class(declaration) {
+            class.span
+        } else {
+            self.classifier_signature_span(class)
+        };
         for (kind, members) in rendered {
             self.diags.error(
-                class.span,
+                span,
                 format!(
                     "class '{label}' is not abstract and does not implement {kind}{}:\n{}",
                     if members.len() == 1 {

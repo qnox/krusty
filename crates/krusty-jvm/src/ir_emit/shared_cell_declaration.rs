@@ -286,6 +286,17 @@ impl Emitter<'_> {
             inline_frame,
             opens_inline_frame: marker,
             precedes_recorded_locals,
+            destructured_parameter_component: matches!(
+                provenance,
+                Some(krusty::ir::IrDebugLocalProvenance::DestructuredParameterComponent { .. })
+            ),
+            destructured_lambda: match provenance {
+                Some(krusty::ir::IrDebugLocalProvenance::LambdaFrameMarker {
+                    implementation,
+                    ..
+                }) => crate::debug_local_names::destructures_parameter(self.ir, implementation),
+                _ => false,
+            },
             explicit_end: None,
         };
         // kotlinc lists an inline frame's marker ahead of the locals binding that frame's operands,

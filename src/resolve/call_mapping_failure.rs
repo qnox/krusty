@@ -42,6 +42,6 @@ impl Checker<'_> {
             failure.errors,
         );
         let site = self.call_mapping_site(call, args);
-        self.report_argument_mapping_errors(&site, args, failure);
+        self.report_argument_mapping_errors(&site, args, failure, CallArgMappingError::finding);
     }
 }

@@ -30,7 +30,6 @@ mod class_activation;
 mod classifier_references;
 mod companion_blocks;
 mod constant_evaluation;
-mod constant_folding;
 #[cfg(test)]
 mod construction_target_tests;
 mod constructors;
@@ -411,6 +410,10 @@ struct BodyLowering<'a> {
     context_value_count: u32,
     context_value_ordinals: Vec<u32>,
     has_extension_receiver: bool,
+    /// Where the lifted capture parameters start: after the context parameters and extension
+    /// receiver of a local function, which take the leading slots (see
+    /// [`crate::fir::FirBody::capture_parameter_start`]), and at zero for every other body.
+    capture_start: u32,
     capture_count: u32,
     class_constructor_capture_count: u32,
     class_constructor_context_count: u32,
@@ -608,6 +611,9 @@ pub(crate) struct LocalCallableRealization {
     implicit_receiver_captures: Vec<crate::fir::FirImplicitReceiverCapture>,
     /// The physical order of `captures` and `implicit_receiver_captures`.
     capture_parameters: Vec<crate::fir::FirCaptureParameter>,
+    /// The physical position of the first capture (see
+    /// [`crate::fir::FirBody::capture_parameter_start`]).
+    capture_start: u32,
     context_parameter_count: u32,
     has_extension_receiver: bool,
     /// The type parameters the callable's closure captures (see `local_type_parameters`).
@@ -623,6 +629,46 @@ impl LocalCallableRealization {
     fn in_capture_order<T>(&self, items: Vec<T>) -> Vec<T> {
         in_capture_order(&self.capture_parameters, items, self.captures.len())
     }
+
+    /// The physical position of the logical parameter `logical`: the callable's own context
+    /// parameters, extension receiver and value parameters, which the captures interrupt.
+    fn physical_parameter(&self, logical: usize) -> usize {
+        lifted_physical_parameter(self.capture_start as usize, self.capture_count(), logical)
+    }
+
+    /// The physical parameter list of a call whose captures are `captures`, in physical order,
+    /// and whose logical arguments are `logical`.
+    fn physical_arguments<T>(&self, captures: Vec<T>, logical: Vec<T>) -> Vec<T> {
+        with_lifted_captures(self.capture_start as usize, captures, logical)
+    }
+
+    /// The callable's logical parameters among its `physical` ones.
+    fn logical_parameters<T: Copy>(&self, physical: &[T]) -> Vec<T> {
+        let start = self.capture_start as usize;
+        physical[..start]
+            .iter()
+            .chain(&physical[start + self.capture_count()..])
+            .copied()
+            .collect()
+    }
+}
+
+/// See [`LocalCallableRealization::physical_parameter`].
+fn lifted_physical_parameter(capture_start: usize, captures: usize, logical: usize) -> usize {
+    if logical < capture_start {
+        logical
+    } else {
+        logical + captures
+    }
+}
+
+/// `logical`, a lifted callable's own parameters, with `captures` placed at `capture_start`.
+fn with_lifted_captures<T>(capture_start: usize, captures: Vec<T>, logical: Vec<T>) -> Vec<T> {
+    let mut logical = logical.into_iter();
+    let mut physical = logical.by_ref().take(capture_start).collect::<Vec<_>>();
+    physical.extend(captures);
+    physical.extend(logical);
+    physical
 }
 
 /// `items`, a lifted callable's captures given as its `values` captured values then its captured
@@ -739,6 +785,7 @@ impl<'a> BodyLowering<'a> {
             context_value_count,
             context_value_ordinals,
             has_extension_receiver,
+            capture_start: body.capture_parameter_start(),
             capture_count,
             class_constructor_capture_count,
             class_constructor_context_count,
@@ -870,18 +917,31 @@ impl<'a> BodyLowering<'a> {
     }
 
     fn value_slot(&self, value: crate::fir::LocalValueId) -> u32 {
-        let parameter_start = self.capture_count
+        if value.raw() < self.context_value_count {
+            return self.context_parameter_start()
+                + self.context_value_ordinals[value.raw() as usize];
+        }
+        self.capture_count
             + self.class_constructor_capture_count
             + self.class_constructor_context_count
-            + u32::from(self.has_dispatch_receiver);
-        if value.raw() < self.context_value_count {
-            return parameter_start + self.context_value_ordinals[value.raw() as usize];
-        }
-        parameter_start
+            + u32::from(self.has_dispatch_receiver)
             + self.context_parameter_count
             + u32::from(self.has_extension_receiver)
             + value.raw()
             - self.context_value_count
+    }
+
+    /// The slot of this body's first context parameter, which its extension receiver follows. A
+    /// local function's own receivers lead its captures; every other body's follow them, its
+    /// dispatch receiver and a local class's constructor prefix.
+    fn context_parameter_start(&self) -> u32 {
+        if self.capture_start != 0 {
+            return 0;
+        }
+        self.capture_count
+            + u32::from(self.has_dispatch_receiver)
+            + self.class_constructor_capture_count
+            + self.class_constructor_context_count
     }
 
     fn implicit_receiver_slot(&self, current: bool, depth: u32) -> Option<u32> {
@@ -896,10 +956,7 @@ impl<'a> BodyLowering<'a> {
     /// The slots of this body's own implicit receivers, innermost first: the extension receiver,
     /// the context receivers, then the dispatch receiver.
     fn receiver_slots(&self) -> impl Iterator<Item = u32> + '_ {
-        let context_start = self.capture_count
-            + u32::from(self.has_dispatch_receiver)
-            + self.class_constructor_capture_count
-            + self.class_constructor_context_count;
+        let context_start = self.context_parameter_start();
         let extension = self
             .has_extension_receiver
             .then_some(context_start + self.context_parameter_count);

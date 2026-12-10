@@ -77,6 +77,10 @@ pub const INLINE_PARAMETER_NULL_CHECK: VersionRequirement = VersionRequirement::
 pub(crate) const DEFINITELY_NON_NULL_TYPE: VersionRequirement =
     VersionRequirement::language(1, 7, 0);
 
+/// A type alias declared in a classifier. kotlinc 2.4.21 records language 2.3 on that alias so an
+/// older reader does not treat the nested name as a package alias.
+pub(crate) const NESTED_TYPE_ALIAS: VersionRequirement = VersionRequirement::language(2, 3, 0);
+
 /// Whether one declaration's source spelling contains an explicit definitely-non-null occurrence.
 /// This fact cannot be recovered from the semantic `Ty`: `<T : Any> T` has the same tightened
 /// occurrence bound but must not acquire the language requirement.

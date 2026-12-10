@@ -281,7 +281,11 @@ fn smartcast_this_member_read_keeps_receiver_coordinate_and_checked_conversion()
         })
     ));
     let Some(FirConversion {
-        kind: FirConversionKind::SmartCast { to },
+        kind:
+            FirConversionKind::SmartCast {
+                to,
+                same_erased_upper_bound,
+            },
         ..
     }) = receiver.conversion
     else {
@@ -291,6 +295,22 @@ fn smartcast_this_member_read_keeps_receiver_coordinate_and_checked_conversion()
         to.get().kotlin_class_internal(),
         Some(crate::types::type_name("kotlin/Array"))
     );
+    assert!(!same_erased_upper_bound);
+}
+
+#[test]
+fn smartcast_this_as_a_value_keeps_its_refined_type() {
+    let (body, _) = checked_function_body(
+        "enum class Choice { A, B }\nfun Any?.narrowed(): Choice? = if (this is Choice) this else null\n",
+        "narrowed",
+    );
+    let FirExprKind::Conditional { then_branch, .. } =
+        &body.expr(root_expression(&body)).expect("conditional").kind
+    else {
+        panic!("expected a conditional choosing the receiver or null");
+    };
+    let narrowed = body.expr(*then_branch).expect("checked this value");
+    assert_eq!(narrowed.ty.get(), Ty::obj("Choice"));
 }
 
 #[test]
@@ -313,13 +333,18 @@ fn nullable_extension_receiver_smartcast_applies_to_bare_member_read() {
         panic!("bare member must become a checked property read")
     };
     let Some(FirConversion {
-        kind: FirConversionKind::SmartCast { to },
+        kind:
+            FirConversionKind::SmartCast {
+                to,
+                same_erased_upper_bound,
+            },
         ..
     }) = receiver.conversion
     else {
         panic!("the implicit receiver must retain its non-null smart cast")
     };
     assert_eq!(to.get(), Ty::obj("Value"));
+    assert!(same_erased_upper_bound);
 }
 
 #[test]
@@ -374,7 +399,7 @@ fn explicit_this_smartcast_selects_member_and_publishes_receiver_conversion() {
         .dispatch_receiver
         .expect("value call must retain its dispatch receiver");
     let Some(FirConversion {
-        kind: FirConversionKind::SmartCast { to },
+        kind: FirConversionKind::SmartCast { to, .. },
         ..
     }) = receiver.conversion
     else {
@@ -426,7 +451,7 @@ fn intersection_smartcast_selects_the_covariant_member_independent_of_test_order
         else {
             panic!("intersection use must publish its selected smart-cast conversion")
         };
-        let FirConversionKind::SmartCast { to } = conversion.kind else {
+        let FirConversionKind::SmartCast { to, .. } = conversion.kind else {
             panic!("intersection receiver must use a checked smart-cast conversion")
         };
         assert_eq!(to.get().obj_internal(), Some(crate::types::type_name("B")));
@@ -525,7 +550,7 @@ fn supertype_test_keeps_the_non_null_declared_type_for_extension_selection() {
     else {
         panic!("nullable declared receiver must retain a checked smart cast")
     };
-    let FirConversionKind::SmartCast { to } = conversion.kind else {
+    let FirConversionKind::SmartCast { to, .. } = conversion.kind else {
         panic!("receiver conversion must be a smart cast")
     };
     assert_eq!(to.get(), Ty::obj("Token"));
@@ -682,7 +707,7 @@ fn super_declarations(
 fn a_super_call_names_its_dependency_or_module_declaration() {
     let mut paths = crate::toolchain::classpath_jars_for("// WITH_STDLIB");
     paths.extend(crate::toolchain::jdk_modules());
-    let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(paths));
+    let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(paths));
     let (body, index) = checked_function_body_with_platform(
         "open class Base {\n\
              open fun toString(x: Int): String = \"base\"\n\

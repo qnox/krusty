@@ -777,6 +777,42 @@ fun box(): String = Registry.value()\n";
 /// `Box.of<Int>(1)` is a Java method's type variable bound to a primitive. That argument is the
 /// boxed platform type, so the call is `Box<Int!>!` and is assignable to `Box<Int?>`.
 #[test]
+fn jvm_calls_a_constructor_with_actualized_unsigned_parameters() {
+    let source =
+        include_str!("box_regressions/multimodule/unsignedConstructorAcrossFragmentFiles.kt");
+    let classpath = common::classpath_jars_for(source);
+    let jdk = common::jdk_modules();
+    let mut language = krusty::language_settings::LanguageSettings::from_environment();
+    language.features = krusty::features::LangFeatures::from_source_in_environment(source);
+    let classes = super::box_lane::with_two_source_fragments(source, |inputs| {
+        let stems = inputs
+            .iter()
+            .map(|input| {
+                input
+                    .file_stem
+                    .expect("a corpus file has a stem")
+                    .to_owned()
+            })
+            .collect::<Vec<_>>();
+        common::source_set_compile::compile_inputs(
+            inputs,
+            &stems,
+            &classpath,
+            Some(jdk.as_path()),
+            None,
+            None,
+            &language,
+        )
+    })
+    .expect("the shared program compiles");
+    let box_class = find_box_class(&classes).expect("the shared program defines box()");
+    assert_eq!(
+        common::run_box(&classes, &box_class, &classpath).as_deref(),
+        Some("OK")
+    );
+}
+
+#[test]
 fn java_explicit_primitive_type_argument_box_is_byte_identical() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/box_regressions/javaExplicitPrimitiveTypeArgument.kt");
@@ -831,6 +867,33 @@ fn java_optional_of_nullable_box_is_byte_identical() {
     );
 }
 
+/// A Java SAM constructor may name the non-null form of a nullable parameter. `accept` still
+/// receives that value.
+#[test]
+fn java_sam_nullable_parameter_box_is_byte_identical() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/box_regressions/javaSamNullableParameter.kt");
+    let source = fs::read_to_string(&path).expect("read the owned box");
+    let source =
+        krusty::conformance::prepare_test_source(&source, krusty::conformance::TestTarget::Jvm);
+    let stem = "javaSamNullableParameter";
+    let classpath = common::classpath_jars_for(&source);
+    let jdk = common::jdk_modules();
+    let compiled = compile_box_case(&source, stem, &classpath, Some(jdk.as_path()), &|_| {})
+        .unwrap_or_else(|failure| panic!("krusty rejected the box: {failure:?}"));
+    let reference = box_reference_classes::checked_prepared_box(&source, stem)
+        .unwrap_or_else(|error| panic!("kotlinc oracle: {error}"));
+    let krusty_classes = compiled.qualified();
+    let reference_classes = box_byte_score::qualified_from_reference(&reference);
+    compare_qualified_class_sets(&krusty_classes, &reference_classes)
+        .unwrap_or_else(|error| panic!("{error}"));
+    let box_class = compiled.box_class().expect("the box emits box()");
+    assert_eq!(
+        common::run_box(&compiled.flat, &box_class, &classpath),
+        Some("OK".to_string())
+    );
+}
+
 /// `completedFuture(null)` expected as `Future<String?>` uses that type argument. The null has no
 /// type of its own, so the call is not `CompletableFuture<Nothing?>`.
 #[test]
@@ -868,6 +931,17 @@ fn atomicfu_field_updaters_are_byte_identical_to_kotlinc() {
     );
 }
 
+/// The shared atomic-array regression's JVM classes are kotlinc's and its atomicfu plugin's, byte
+/// for byte: `java.util.concurrent.atomic` arrays, their getters, and the element operations, update
+/// functions and extension calls that use them.
+#[test]
+fn atomicfu_atomic_arrays_are_byte_identical_to_kotlinc() {
+    assert_plugin_case_matches_kotlinc(
+        include_str!("box_regressions/atomicfu/atomicArrays.kt"),
+        "atomicArrays",
+    );
+}
+
 /// Each Compose fixture, JVM-only and so outside the portable box regressions, compiles to exactly
 /// the classes the reference compiler and its Compose plugin emit, byte for byte, and both builds
 /// pass its `box()`, which composes and recomposes the transformed functions through a recording
@@ -880,6 +954,11 @@ fn compose_restartable_functions_are_byte_identical_to_kotlinc() {
 #[test]
 fn compose_hidden_class_annotation_is_byte_identical_to_kotlinc() {
     assert_compose_fixture_matches_kotlinc("hiddenClassAnnotation");
+}
+
+#[test]
+fn compose_if_branches_are_byte_identical_to_kotlinc() {
+    assert_compose_fixture_matches_kotlinc("ifBranches");
 }
 
 #[test]
@@ -1060,6 +1139,16 @@ fn compose_captured_lambdas_in_plain_functions_are_byte_identical_to_kotlinc() {
 #[test]
 fn compose_lambdas_in_member_functions_are_byte_identical_to_kotlinc() {
     assert_compose_fixture_matches_kotlinc("lambdasInMemberFunctions");
+}
+
+#[test]
+fn compose_member_functions_are_byte_identical_to_kotlinc() {
+    assert_compose_fixture_matches_kotlinc("memberFunctions");
+}
+
+#[test]
+fn compose_member_call_stability_follows_tracked_order_like_kotlinc() {
+    assert_compose_fixture_matches_kotlinc("memberRuntimeStability");
 }
 
 #[test]

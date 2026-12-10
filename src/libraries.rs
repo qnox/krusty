@@ -22,6 +22,7 @@ mod compiler_intrinsic;
 mod core_builtins;
 mod core_identities;
 mod declaration_header;
+mod declared_callable_table;
 mod declared_members;
 mod declared_result_alias;
 mod default_value;
@@ -51,7 +52,8 @@ mod property_producer;
 mod provider_override;
 mod resolved_symbols;
 mod result_nullability;
-pub use resolved_symbols::{Callables, ResolvedSymbols};
+pub use declared_callable_table::DeclaredCallableTable;
+pub use resolved_symbols::{Callables, ClassifierFacet, ResolvedSymbols};
 mod runtime_exception;
 mod sam_application;
 mod scalar_instruction;
@@ -75,7 +77,7 @@ pub use call_realization::{
 };
 pub use call_sig::{map_call_sig_args, required_arity};
 pub use callable_scope_rung::CallableScopeRung;
-pub use class_identity::KlibClassIdentity;
+pub use class_identity::{KlibClassIdentity, KlibEnumMemberSignatures};
 pub(crate) use classifier_application::{
     application_arguments_with_star_bounds, classifier_bindings, classifier_type_parameter_bounds,
     has_placeholder_star,
@@ -120,7 +122,9 @@ pub use property_accessor_role::{PropertyAccessorCandidate, PropertyAccessorRole
 pub use property_producer::PropertyProducer;
 pub use provider_override::ProviderOverrideSlot;
 pub use result_nullability::{ResultEnhancement, ReturnInfo};
-pub use runtime_exception::{RuntimeExceptionKind, RuntimeExceptionLayout};
+pub use runtime_exception::{
+    null_assertion_message_is_absent, RuntimeExceptionKind, RuntimeExceptionLayout,
+};
 pub(crate) use sam_application::{sam_application_bindings, sam_substitute};
 pub use singleton_dispatch::SingletonDispatch;
 pub(crate) use source_inputs::{ReceiverInputBounds, SourceInputDeclaration};
@@ -618,6 +622,12 @@ pub trait SemanticPlatform: crate::symbol_source::SymbolSource {
     /// Whether a suspension point inside a `synchronized` or `withLock` block is an error on this
     /// platform: the JVM releases a monitor only on the thread that acquired it.
     fn rejects_suspension_in_critical_sections(&self) -> bool {
+        false
+    }
+
+    /// Whether this platform's kotlinc publishes the false edge of a `while` that exits through
+    /// `break`. Kotlin/Native does; the JVM does not.
+    fn while_break_publishes_false_edge(&self) -> bool {
         false
     }
 
@@ -1904,6 +1914,8 @@ pub struct LibraryType {
     pub is_kotlin: bool,
     /// A Kotlin `data class`, from its declaration or its metadata `IS_DATA` flag.
     pub is_data: bool,
+    /// A boxed Kotlin value class, including boxed value objects.
+    pub is_full_value: bool,
     /// Source file that declares this classifier in the current compilation module. Dependency and
     /// platform classifiers leave it unset. Core accessibility uses this for top-level `private`.
     pub source_file: Option<u32>,
@@ -1935,7 +1947,7 @@ pub struct LibraryType {
     pub hidden_deprecated_callables: HashSet<String>,
     /// Exact source-level callable/property declarations keyed by source name. Providers populate this
     /// once with the classifier signature; core applies receiver type arguments and walks inheritance.
-    pub declared_callables: HashMap<String, Callables>,
+    pub declared_callables: DeclaredCallableTable,
     /// Source order for [`Self::declared_callables`], used where interface delegation or metadata
     /// emission materializes the full declaration surface.
     pub declared_callable_order: Vec<String>,
@@ -2128,6 +2140,7 @@ impl LibraryType {
             // declaration facts, this one included.
             is_kotlin: false,
             is_data: false,
+            is_full_value: false,
             access: ClassifierAccess::Public,
             source_file: None,
             stable_declaration: None,
@@ -2140,7 +2153,7 @@ impl LibraryType {
             constructors: Vec::new(),
             hidden_member_properties: HashSet::default(),
             hidden_deprecated_callables: HashSet::default(),
-            declared_callables: HashMap::default(),
+            declared_callables: Default::default(),
             declared_callable_order: Vec::new(),
             members: Vec::new(),
             methods_as_declarations: false,
@@ -2485,6 +2498,7 @@ mod tests {
             declaration_name: None,
             is_kotlin: true,
             is_data: false,
+            is_full_value: false,
             access: super::ClassifierAccess::Public,
             source_file: None,
             stable_declaration: None,
@@ -2497,7 +2511,7 @@ mod tests {
             constructors: vec![],
             hidden_member_properties: HashSet::default(),
             hidden_deprecated_callables: HashSet::default(),
-            declared_callables: crate::fx_hash::HashMap::default(),
+            declared_callables: Default::default(),
             declared_callable_order: Vec::new(),
             members: vec![],
             methods_as_declarations: false,

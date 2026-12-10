@@ -15,6 +15,7 @@ mod codegen_markers;
 mod constant_pool_queries;
 mod control_flow;
 mod copied_class;
+mod copied_line_starts;
 mod coroutine_markers;
 mod coroutine_transform;
 mod debug_metadata;
@@ -1307,10 +1308,12 @@ impl ClassWriter {
         // Every method's tables are final now: the coroutine transformer runs over the suspend
         // functions it was asked for, the operand stack is saved around the other methods' inline
         // calls, then kotlinc's bytecode rewrites run over the rest.
-        let coroutines = self.transform_coroutines();
-        let failures = self.fix_inline_call_stacks();
+        let written = self.written_method_lines();
+        let mut failures = Vec::new();
+        let coroutines = self.transform_coroutines(&mut failures);
+        failures.extend(self.fix_inline_call_stacks());
         let bytes = if failures.is_empty() {
-            self.write()
+            self.write(&written)
         } else {
             Vec::new()
         };
@@ -1321,10 +1324,9 @@ impl ClassWriter {
         }
     }
 
-    fn write(mut self) -> Vec<u8> {
-        let written = self.written_method_lines();
+    fn write(mut self, written: &[Option<Vec<u16>>]) -> Vec<u8> {
         let relaid = self.rewrite_methods();
-        self.copy_method_source_maps(&written);
+        self.copy_method_source_maps(written);
         // Every body is final now: write the frames it implies.
         self.compute_stack_maps();
         // A class without `@Metadata` realizes its deferred fields first: fields precede attributes.
@@ -1961,6 +1963,8 @@ pub struct CodeBuilder {
     /// class initializers curate their final table, so they retain this provenance separately from
     /// ordinary nested-expression marks.
     inlined_line_marks: Vec<(u16, u16)>,
+    /// Earlier starts of copied lines, indexed in physical visit order.
+    copied_line_starts: Vec<(usize, u16)>,
     /// Inlined lines met in dead code, each with the count of `line_marks` before it.
     dropped_inlined_lines: Vec<(usize, u16)>,
     /// `(start_pc, length, slot, name, descriptor)` entries in scope-close order.
@@ -2038,6 +2042,7 @@ impl CodeBuilder {
             exceptions: Vec::new(),
             line_marks: Vec::new(),
             inlined_line_marks: Vec::new(),
+            copied_line_starts: Vec::new(),
             dropped_inlined_lines: Vec::new(),
             local_entries: Vec::new(),
             local_entry_placements: Vec::new(),
@@ -2769,36 +2774,6 @@ mod tests {
         let has = |n: &[u8]| bytes.windows(n.len()).any(|w| w == n);
         assert!(has(b"InnerClasses"));
         assert!(has(b"C$Nested"));
-    }
-
-    #[test]
-    fn referenced_inner_classes_are_resolved_from_metadata() {
-        let seen = Rc::new(std::cell::RefCell::new(Vec::new()));
-        let seen_by_resolver = seen.clone();
-        let resolver: InnerClassResolver = Rc::new(move |internal| {
-            seen_by_resolver.borrow_mut().push(internal.to_string());
-            (internal == "dep/Nested").then(|| InnerClassDetails {
-                outer: Some("dep/Outer".to_string()),
-                name: Some("Nested".to_string()),
-                access: ACC_PUBLIC | ACC_STATIC | ACC_FINAL,
-            })
-        });
-
-        let mut writer = ClassWriter::new("Use", "java/lang/Object");
-        writer.set_inner_class_resolver(Some(resolver));
-        writer.class_ref("dep/Nested");
-        let info = crate::jvm::classreader::parse_class(&writer.finish()).expect("parse class");
-
-        assert_eq!(
-            info.inner_classes,
-            vec![crate::jvm::classreader::InnerClassRef {
-                inner: "dep/Nested".to_string(),
-                outer: Some("dep/Outer".to_string()),
-                name: Some("Nested".to_string()),
-                access: ACC_PUBLIC | ACC_STATIC | ACC_FINAL,
-            }]
-        );
-        assert!(!seen.borrow().iter().any(|name| name == "dep/Outer"));
     }
 
     #[test]

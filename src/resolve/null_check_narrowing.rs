@@ -4,7 +4,7 @@ use crate::ast::{Expr, ExprId};
 use crate::types::Ty;
 
 use super::scope::NarrowPath;
-use super::{Checker, CheckerScope};
+use super::{Checker, CheckerScope, DeclinedFlowNarrowing};
 
 impl Checker<'_> {
     /// Narrowings from a `!= null`/`== null` proof on `operand`: the operand's whole ACCESS PATH
@@ -19,7 +19,7 @@ impl Checker<'_> {
         scope: &CheckerScope<'_>,
         operand: ExprId,
         out: &mut Vec<(NarrowPath, Ty)>,
-        declined: &mut Vec<(String, Ty)>,
+        declined: &mut Vec<DeclinedFlowNarrowing>,
     ) {
         let _ = self.collect_non_null_narrowings(scope, operand, out, declined);
     }
@@ -30,7 +30,7 @@ impl Checker<'_> {
         scope: &CheckerScope<'_>,
         operand: ExprId,
         out: &mut Vec<(NarrowPath, Ty)>,
-        declined: &mut Vec<(String, Ty)>,
+        declined: &mut Vec<DeclinedFlowNarrowing>,
     ) -> Option<NarrowPath> {
         let Some(path) = self.expr_access_path(operand) else {
             // A call's non-null result proves its contract's `returnsNotNull() implies …`.
@@ -49,8 +49,18 @@ impl Checker<'_> {
                 root = *receiver;
             }
             // A non-null safe cast (`x as? T`, or a safe-call chain rooted at one) proves `x is T`.
+            // `null as? T` is null even when `T`'s bound admits null, so the result still proves
+            // the operand and the safe-call receiver it holds. An ordinary `is T` does not.
             if let Some(test) = self.safe_cast_type_test(root) {
+                let operand = test.operand;
+                let site = test.site;
                 self.type_test_narrowings(scope, test, out, declined);
+                if let Some(path) = self.expr_access_path(operand) {
+                    self.implied_non_null_narrowings(scope, &path, out, declined, site);
+                }
+                if matches!(self.file.expr(operand), Expr::SafeCall { .. }) {
+                    self.null_check_narrowings(scope, operand, out, declined);
+                }
                 return None;
             }
             let root_path = self.expr_access_path(root)?;

@@ -28,7 +28,7 @@
 4	uses	unify_member_extension_slot
 274	uses	ty_subst_keep_unbound
 # Common-supertype joins that one join replaces.
-12	uses	semantic_common_supertype
+11	uses	semantic_common_supertype
 8	uses	semantic_common_supertype_inner
 6	uses	applied_common_supertype
 16	uses	common_super_type
@@ -40,4 +40,4 @@
 # Call selection without a shared applicability ranking.
 173	fns	select_
 # The temporary signature bridge, which must disappear.
-31180	lines	src/resolve/streaming_signature_bridge*
+31055	lines	src/resolve/streaming_signature_bridge*

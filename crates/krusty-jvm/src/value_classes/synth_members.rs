@@ -127,8 +127,8 @@ fn realize_delegator_of_override(
     let Some(custom) = custom else {
         return;
     };
-    if let Some(order) = ir.fn_source_order.get(&custom).copied() {
-        ir.fn_source_order.insert(delegator, order);
+    if let Some(order) = ir.facts(custom).source_order.as_ref().copied() {
+        ir.facts_mut(delegator).source_order = Some(order);
     }
     let entry = ir.function_position(custom).signature_line;
     if let Some(line) = entry {
@@ -160,7 +160,7 @@ fn realize_delegator_of_override(
 /// position, so the member schedule keeps it in that place.
 fn adopt_delegator(ir: &mut IrFile, function: u32, body: ExprId) -> u32 {
     ir.functions[function as usize].body = Some(body);
-    ir.fn_source_order.remove(&function);
+    ir.facts_mut(function).source_order.take();
     function
 }
 
@@ -494,10 +494,10 @@ pub(super) fn synth_value_members(
         // `constructor-impl`'s param default so the backend emits `constructor-impl$default(U, int, marker)`
         // (kotlinc's synthetic). The generic constructor default was reframed to this static layout above.
         if let Some(def) = constructor_default {
-            ir.fn_params.insert(
-                cfid,
-                krusty::ir::FnParamInfo::source_defaults(vec![fname.clone()], vec![Some(def)]),
-            );
+            ir.facts_mut(cfid).params = Some(krusty::ir::FnParamInfo::source_defaults(
+                vec![fname.clone()],
+                vec![Some(def)],
+            ));
         }
     }
     // hashCode/equals/toString operate on the value class's IMMEDIATE erased underlying, NOT the final
@@ -548,21 +548,16 @@ pub(super) fn synth_value_members(
         let body = ret_block(ir, cmp);
         let function = add_static(ir, "equals-impl0", vec![u_ir, u_ir], bool_ir, body);
         member_signatures::record(ir, class_id, function, SpecializedEquals);
-        ir.fn_params.insert(
-            function,
-            krusty::ir::FnParamInfo::identities(
-                [1, 2]
-                    .map(|ordinal| {
-                        krusty::ir::IrParameterIdentity::generated(
-                            krusty::ir::IrGeneratedParameterRole::ValueClassEqualsOperand {
-                                ordinal,
-                            },
-                            None,
-                        )
-                    })
-                    .to_vec(),
-            ),
-        );
+        ir.facts_mut(function).params = Some(krusty::ir::FnParamInfo::identities(
+            [1, 2]
+                .map(|ordinal| {
+                    krusty::ir::IrParameterIdentity::generated(
+                        krusty::ir::IrGeneratedParameterRole::ValueClassEqualsOperand { ordinal },
+                        None,
+                    )
+                })
+                .to_vec(),
+        ));
         ir.jvm_value_class_representation_order.insert(function, 3);
         ir.jvm_nullability_unannotated_methods.insert(function);
     }
@@ -929,14 +924,11 @@ pub(super) fn synth_value_members(
             // identities. Omitted arguments are filled by `constructor-impl$default`, as for the
             // primary.
             let owned_names = names.iter().map(|name| (*name).to_string()).collect();
-            ir.fn_params.insert(
-                constructor,
-                if sc.defaults.iter().any(Option::is_some) {
-                    krusty::ir::FnParamInfo::source_defaults(owned_names, sc.defaults.clone())
-                } else {
-                    krusty::ir::FnParamInfo::source_names(owned_names)
-                },
-            );
+            ir.facts_mut(constructor).params = Some(if sc.defaults.iter().any(Option::is_some) {
+                krusty::ir::FnParamInfo::source_defaults(owned_names, sc.defaults.clone())
+            } else {
+                krusty::ir::FnParamInfo::source_names(owned_names)
+            });
             // A `vararg` stays one on the static: Java calls it in element form, and its
             // `Signature` keeps the element's declaration-site wildcards.
             if let Some(index) = sc.vararg_index {
@@ -947,7 +939,7 @@ pub(super) fn synth_value_members(
                     });
             }
             crate::method_parameters::record_function(ir, constructor, &names, &[]);
-            ir.fn_source_order.insert(constructor, sc.source_order);
+            ir.facts_mut(constructor).source_order = Some(sc.source_order);
             // `static`, non-final, and as visible as the declaration — like the primary's
             // `constructor-impl`.
             ir.open_methods.insert(constructor);

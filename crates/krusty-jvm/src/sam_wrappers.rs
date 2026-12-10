@@ -681,22 +681,19 @@ fn forwarding_method(
         dispatch_receiver: Some(name),
         param_checks: Vec::new(),
     });
-    ir.fn_params.insert(
-        method,
-        krusty::ir::FnParamInfo::identities(
-            target
-                .parameter_identities
-                .iter()
-                .map(krusty::ir::IrParameterIdentity::resolved)
-                .collect(),
-        ),
-    );
-    ir.fn_source_names.insert(method, target.method.clone());
+    ir.facts_mut(method).params = Some(krusty::ir::FnParamInfo::identities(
+        target
+            .parameter_identities
+            .iter()
+            .map(krusty::ir::IrParameterIdentity::resolved)
+            .collect(),
+    ));
+    ir.facts_mut(method).source_name = Some(target.method.clone());
     if target.suspend {
         ir.suspend_funs.push(method);
     }
     ir.synthetic_methods.insert(method);
-    ir.fn_debug_locals.insert(method);
+    ir.facts_mut(method).debug_locals = true;
     // kotlinc writes no nullability annotations on the wrapper's method.
     ir.jvm_nullability_unannotated_methods.insert(method);
     let mut pending = vec![body];

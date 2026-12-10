@@ -66,3 +66,32 @@ fn a_nan_operand_is_folded_like_the_selected_kotlinc_release() {
         );
     }
 }
+
+const NEGATED_NAN: &str = include_str!("box_regressions/NegatedNan.kt");
+
+/// A negated NaN constant in a body is a `dneg`/`fneg` from 2.5, and a folded constant before.
+#[test]
+fn a_negated_nan_is_folded_like_the_selected_kotlinc_release() {
+    common::expect_box_ok_with_stdlib(NEGATED_NAN, "NegatedNan");
+    let built = compare_with_kotlinc_plugin(
+        "NegatedNan",
+        NEGATED_NAN,
+        "NegatedNanKt",
+        &[common::stdlib_jar()],
+        "17",
+        &[],
+    )
+    .expect("reference kotlinc and javap are required");
+    for member in [
+        "public static final double negatedDouble();",
+        "public static final float negatedFloat();",
+    ] {
+        let reference = method_instructions(&built.reference, member);
+        assert!(!reference.is_empty(), "kotlinc emits {member}");
+        assert_eq!(
+            method_instructions(&built.krusty, member),
+            reference,
+            "{member}"
+        );
+    }
+}

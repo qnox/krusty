@@ -223,10 +223,85 @@ fn complete_class_receivers(
     }
 }
 
+impl Checker<'_> {
+    /// The receiver tower with each receiver's declared type.
+    pub(super) fn declared_implicit_receivers(
+        &self,
+        scope: &CheckerScope<'_>,
+    ) -> Vec<ImplicitReceiver> {
+        declared_receivers(self, scope)
+    }
+
+    pub(super) fn implicit_receiver_types(&self, scope: &CheckerScope<'_>) -> Vec<Ty> {
+        self.implicit_receivers(scope)
+            .into_iter()
+            .map(|receiver| receiver.ty)
+            .collect()
+    }
+
+    /// The source classifiers lexically enclosing `owner`, itself first. `owner` is not
+    /// body-local, so every classifier asked about comes from the stable source and the chain is
+    /// a fact of `owner` alone.
+    pub(super) fn enclosing_source_classes(&self, owner: TypeName) -> std::sync::Arc<[TypeName]> {
+        self.tower_facts
+            .get_or_compute(super::tower_facts::TowerFact::Enclosing, owner, || {
+                let source = self.fed_source();
+                crate::symbol_resolver::lexical_enclosing_classifier_names(owner, |candidate| {
+                    source.classifier(candidate).is_some()
+                })
+            })
+    }
+
+    /// The companions of `owner` and of everything it inherits, nearest first.
+    fn companions_of(&self, owner: TypeName) -> std::sync::Arc<[TypeName]> {
+        self.tower_facts
+            .get_or_compute(super::tower_facts::TowerFact::Companions, owner, || {
+                let source = self.fed_source();
+                crate::symbol_resolver::applied_hierarchy(&source, Ty::obj_name(owner))
+                    .into_iter()
+                    .filter_map(|(inherited, _, _)| {
+                        source.classifier(inherited).and_then(|class| {
+                            class
+                                .companion_object
+                                .as_ref()
+                                .map(|(_, companion)| *companion)
+                        })
+                    })
+                    .collect()
+            })
+    }
+
+    /// The receiver tower as a query sees it: each rung's declared type, narrowed by the flow
+    /// facts proved for it, with its captures. The declared tower is built once and handed to the
+    /// narrowing step.
+    pub(super) fn implicit_receivers(&self, scope: &CheckerScope<'_>) -> Vec<ImplicitReceiver> {
+        #[cfg(test)]
+        let builds_before = TOWER_BUILDS.with(std::cell::Cell::get);
+        let mut receivers = self.declared_implicit_receivers(scope);
+        self.narrow_current_implicit_receiver(scope, &mut receivers);
+        self.capture_implicit_receivers(&mut receivers);
+        #[cfg(test)]
+        {
+            let built = TOWER_BUILDS.with(std::cell::Cell::get) - builds_before;
+            MAX_BUILDS_PER_QUERY.with(|max| max.set(max.get().max(built)));
+        }
+        receivers
+    }
+}
+
+// Counts tower constructions so a test can prove one receiver query builds the tower once.
+#[cfg(test)]
+thread_local! {
+    pub(super) static TOWER_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(super) static MAX_BUILDS_PER_QUERY: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub(super) fn declared_receivers(
     checker: &Checker<'_>,
     scope: &CheckerScope<'_>,
 ) -> Vec<ImplicitReceiver> {
+    #[cfg(test)]
+    TOWER_BUILDS.with(|builds| builds.set(builds.get() + 1));
     // Scope owns receiver ordering. Do not reconstruct it from labels or deduplicate equal types:
     // two same-typed receivers remain distinct runtime values and the selected depth is the exact
     // identity handed to lowering.
@@ -368,23 +443,10 @@ pub(super) fn declared_receivers(
     // { fun getO() } }; class C : A() { fun t() = getO() }`). Nearest first — the own companion
     // outranks an inherited one — and every rung is kept, not just the first class that has one,
     // because two levels of the chain may each declare different members.
-    let source = checker.fed_source();
     let companions = checker
         .lexical_source_class_names()
         .into_iter()
-        .flat_map(|owner| {
-            crate::symbol_resolver::applied_hierarchy(&source, Ty::obj_name(owner))
-                .into_iter()
-                .map(|(inherited, _, _)| inherited)
-        })
-        .filter_map(|owner| {
-            source.classifier(owner).and_then(|class| {
-                class
-                    .companion_object
-                    .as_ref()
-                    .map(|(_, companion)| *companion)
-            })
-        })
+        .flat_map(|owner| checker.companions_of(owner).to_vec())
         .collect::<Vec<_>>();
     for companion in companions {
         if checker.annotated_classifier == Some(companion) {
@@ -473,6 +535,95 @@ impl ImplicitReceiverSelection {
             context_parameter: false,
             context_receiver_role: None,
             construction_sites: Vec::new(),
+        }
+    }
+}
+
+impl Checker<'_> {
+    /// Preserve the receiver selected for a bare member access, including a receiver-lambda capture.
+    /// Lowering must not repeat this lookup.
+    pub(super) fn mark_implicit_receiver_selection(
+        &mut self,
+        expression: ExprId,
+        receiver: ImplicitReceiver,
+    ) {
+        let mut selection = self.implicit_receiver_selection(receiver);
+        if receiver.ty != receiver.declared_ty {
+            if let Some(owner) = receiver.ty.non_null().obj_internal() {
+                self.narrowed_this_member.insert(expression, owner);
+                selection.ty = receiver.declared_ty;
+            }
+        }
+        self.record_implicit_receiver_selection(expression, receiver, selection);
+    }
+
+    /// Preserve the chosen coordinate and type of a receiver used as a value or by a member.
+    pub(super) fn record_implicit_receiver_selection(
+        &mut self,
+        expression: ExprId,
+        receiver: ImplicitReceiver,
+        selection: ImplicitReceiverSelection,
+    ) {
+        if self.is_script_receiver(receiver.declared_ty) {
+            self.script_receiver_members.insert(expression);
+        }
+        let current = selection.current;
+        let receiver_depth = selection.receiver_depth;
+        self.implicit_receiver_selections
+            .insert(expression, selection);
+        self.implicit_receiver_identities
+            .insert(expression, receiver.identity);
+        self.anonymous_super_read_provenance.insert(
+            expression,
+            AnonymousSuperReadProvenance::ImplicitReceiver {
+                identity: receiver.identity,
+                current,
+                receiver_depth,
+            },
+        );
+        self.record_dsl_scope_use(expression, receiver);
+        self.mark_extension_receiver_used(expression, receiver);
+    }
+
+    pub(super) fn implicit_receiver_selection(
+        &self,
+        receiver: ImplicitReceiver,
+    ) -> ImplicitReceiverSelection {
+        // A flow intersection is a semantic view of the receiver value, not a type it can be
+        // loaded as: the value keeps its declared type, and a member owned by one constituent
+        // reaches it through the smart cast recorded in `narrowed_this_member`.
+        let ty = if matches!(receiver.ty.non_null().kind(), TyKind::Intersection(_)) {
+            receiver.declared_ty
+        } else {
+            receiver.ty
+        };
+        ImplicitReceiverSelection {
+            ty,
+            current: receiver.current,
+            receiver_depth: receiver.receiver_depth,
+            classifier: receiver
+                .class_receiver
+                .then(|| {
+                    self.resolved_index?
+                        .classifier_declaration(receiver.ty.non_null().kotlin_class_internal()?)
+                })
+                .flatten(),
+            context_binding: None,
+            singleton: self.implicit_singleton_value(
+                receiver.ty,
+                receiver.current || self.object_method_dispatch_this(&receiver),
+            ),
+            context_parameter: receiver
+                .receiver_role
+                .is_some_and(ReceiverDeclarationRole::is_context_parameter),
+            context_receiver_role: receiver
+                .receiver_role
+                .filter(|role| role.is_context_parameter()),
+            construction_sites: self
+                .constructor_receiver_frames
+                .iter()
+                .filter_map(|frame| frame.selected(receiver))
+                .collect(),
         }
     }
 }
@@ -615,5 +766,37 @@ mod tests {
         );
         assert_eq!(receivers[1].ty, singleton);
         assert_eq!(receivers[2].receiver_role, Some(lambda_role()));
+    }
+
+    fn checked_receiver_query_builds(source: &str) -> usize {
+        use crate::features::Session;
+        use crate::source::SourceInput;
+        MAX_BUILDS_PER_QUERY.with(|max| max.set(0));
+        let inputs = [SourceInput::kotlin(source).with_file_stem("ReceiverTowerBuilds")];
+        let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(
+            crate::toolchain::jvm_classpath_jars_for(source),
+        ));
+        let mut diagnostics = crate::diag::DiagSink::new();
+        let analysis = crate::frontend::analyze_source_set_in(
+            &inputs,
+            crate::frontend::PlatformProvider::jvm(Box::new(
+                crate::jvm::jvm_libraries::JvmLibraries::new(classpath)
+                    .expect("JVM provider initialization"),
+            )),
+            &Session::default(),
+            &mut diagnostics,
+        );
+        let _ = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+        assert!(diagnostics.diags.is_empty());
+        MAX_BUILDS_PER_QUERY.with(std::cell::Cell::get)
+    }
+
+    #[test]
+    fn one_implicit_receiver_query_builds_the_declared_tower_once() {
+        let source = r#"class Box(val size: Int) {
+    fun double(): Int = size + size
+}
+"#;
+        assert_eq!(checked_receiver_query_builds(source), 1);
     }
 }

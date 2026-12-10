@@ -381,8 +381,9 @@ fn marker_roots<'a>(ir: &IrFile, functions: impl IntoIterator<Item = &'a FunId>)
             roots.push(body);
         }
         let Some(defaults) = ir
-            .fn_params
-            .get(&function)
+            .facts(function)
+            .params
+            .as_ref()
             .and_then(|info| info.defaults.as_ref())
         else {
             continue;
@@ -1493,20 +1494,14 @@ mod tests {
                 supers: vec![],
             },
         );
-        ir.fn_params.insert(
-            0,
-            krusty::ir::FnParamInfo::source_defaults(
-                vec!["block".to_owned()],
-                vec![Some(declaration_default)],
-            ),
-        );
-        ir.fn_params.insert(
-            1,
-            krusty::ir::FnParamInfo::source_defaults(
-                vec!["block".to_owned()],
-                vec![Some(other_default)],
-            ),
-        );
+        ir.facts_mut(0).params = Some(krusty::ir::FnParamInfo::source_defaults(
+            vec!["block".to_owned()],
+            vec![Some(declaration_default)],
+        ));
+        ir.facts_mut(1).params = Some(krusty::ir::FnParamInfo::source_defaults(
+            vec!["block".to_owned()],
+            vec![Some(other_default)],
+        ));
 
         realize(&mut ir, &Default::default());
 
