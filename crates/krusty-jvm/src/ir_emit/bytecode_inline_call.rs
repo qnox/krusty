@@ -1260,7 +1260,7 @@ impl Emitter<'_> {
         // kotlinc's `markLineNumberAfterInlineIfNeeded`: inside a condition the caller's line is
         // marked again for the jump that follows; elsewhere it is forgotten, so the next mark of
         // any line is written.
-        code.line_after_inline(self.inside_condition);
+        code.line_after_inline(self.inside_condition || self.inside_folded_elvis_safe_call);
 
         for lease in leases {
             self.release_temporary(lease);
