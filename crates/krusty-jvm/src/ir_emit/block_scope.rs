@@ -185,7 +185,9 @@ impl Emitter<'_> {
         // the next mark is written even when it names that same line: a one-line `Unit` body marks
         // its closing `return` again (`markLineNumberAfterInlineIfNeeded`).
         self.mark_after_inlined_call(block, code);
-        self.leave_copied_function_body(copied_caller, anchored, code);
+        if let Some(line) = self.leave_copied_function_body(copied_caller, anchored, code) {
+            code.inlined_line(line);
+        }
     }
 
     /// Emit a block in value position: its statements run for effect and its trailing value is
@@ -339,7 +341,7 @@ impl Emitter<'_> {
                             self.release_reserved_inline_stack(reserved_inline_stack);
                             self.statement_line = enclosing_statement_line;
                             self.leave_external_operand_scope(enclosing_operands);
-                            self.leave_copied_function_body(copied_caller, false, code);
+                            self.leave_copied_value_body(block, copied_caller, false, code);
                             return;
                         }
                     }
@@ -470,7 +472,7 @@ impl Emitter<'_> {
         self.release_reserved_inline_stack(reserved_inline_stack);
         self.statement_line = enclosing_statement_line;
         self.leave_external_operand_scope(enclosing_operands);
-        self.leave_copied_function_body(copied_caller, anchored, code);
+        self.leave_copied_value_body(block, copied_caller, anchored, code);
     }
 
     /// A copied inline-function frame result the caller physically adapts after the frame's
@@ -1264,6 +1266,31 @@ impl Emitter<'_> {
         }
     }
 
+    fn leave_copied_value_body(
+        &mut self,
+        block: u32,
+        caller: Option<CopiedFunctionCaller>,
+        anchored: bool,
+        code: &mut CodeBuilder,
+    ) {
+        self.copied_frames.caller_line = None;
+        let Some(line) = self.leave_copied_function_body(caller, anchored, code) else {
+            return;
+        };
+        // In a split-line condition the inline call can start on a different line from the
+        // expression enclosing it. Resume the call itself, then let that expression mark the jump.
+        let line = self
+            .ir
+            .source_line(block)
+            .filter(|&line| line != 0)
+            .map(|line| self.mapped_expression_line(block, line))
+            .map(|line| u16::try_from(line).unwrap_or(u16::MAX))
+            .unwrap_or(line);
+        code.restore_inlined_caller_line(line);
+        self.copied_frames.caller_line =
+            Some(super::debug_lines::CopiedCallerLine::at(block, line, code));
+    }
+
     /// kotlinc's `markLineNumberAfterInlineIfNeeded` after a same-module inline expansion: inside a
     /// condition the caller's line is written again for the jump that follows. Elsewhere the
     /// expansion's frame closing already places the caller's next line, and a frame that anchored
@@ -1272,19 +1299,15 @@ impl Emitter<'_> {
         &mut self,
         caller: Option<CopiedFunctionCaller>,
         anchored: bool,
-        code: &mut CodeBuilder,
-    ) {
-        let Some(caller) = caller else {
-            return;
-        };
+        code: &CodeBuilder,
+    ) -> Option<u16> {
+        let caller = caller?;
         self.inside_condition = caller.inside_condition;
         self.copied_operand_binding = caller.operand_binding;
-        if anchored || code.is_dead() {
-            return;
+        if anchored || code.is_dead() || !caller.inside_condition {
+            return None;
         }
-        if let Some(line) = caller.line.filter(|_| caller.inside_condition) {
-            code.inlined_line(line);
-        }
+        caller.line
     }
 
     /// kotlinc's `InlineCodegen` starts every inlined body with a `nop` on the call's line, after
@@ -2809,6 +2832,8 @@ pub(super) struct CopiedFrames {
     /// The omitted parameters of the expansion whose operands are being stored, by local index,
     /// that have not yet taken their slots.
     pub(super) default_slots: Vec<(u32, u32)>,
+    /// An explicit caller-line restoration awaiting this value expression's after-inline hook.
+    pub(super) caller_line: Option<super::debug_lines::CopiedCallerLine>,
 }
 
 /// The jump kotlinc's inliner leaves where it replaces a return that falls through: to the

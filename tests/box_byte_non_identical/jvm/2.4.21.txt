@@ -1585,7 +1585,6 @@ regressions/implicitItContext.kt
 regressions/inaccessibleOperatorRanksBelowResolved.kt
 regressions/inlineCallsInInitializerLambda.kt
 regressions/inlineCompiledSuspendObjects.kt
-regressions/inlineDefaultCallsFilePrivate.kt
 regressions/inlineDefaultEvaluatesNestedInlineCall.kt
 regressions/inlineDefaultLambdaCapturedByClosure.kt
 regressions/inlineDefaultStubRun.kt
