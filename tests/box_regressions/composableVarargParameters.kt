@@ -61,8 +61,7 @@ fun box(): String {
     val loop: suspend () -> Unit = { recomposer.runRecomposeAndApplyChanges() }
     loop.startCoroutine(Continuation(clock) {})
     val composition = Composition(NoApplier, recomposer)
-    val holder = Holder()
-    composition.setContent { Screen("a", holder) }
+    composition.setContent { Screen("a", Holder()) }
     val expected = listOf(
         "Read(0, )", "Read(1, a)", "Read(2, a, b)", "Read(3, a, spread)",
         "Total(0)", "Total(6)", "Row(a, c)",
