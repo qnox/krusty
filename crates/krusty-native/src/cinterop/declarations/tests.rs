@@ -437,6 +437,28 @@ fn macros_read_as_typed_c_expressions_after_the_whole_unit() {
 }
 
 #[test]
+fn a_floating_builtin_call_is_an_expression_of_its_result_type() {
+    let source = "#define HUGE (__builtin_huge_val ())\n\
+                  #define HUGEF (__builtin_huge_valf ())\n\
+                  #define INF (__builtin_inff ())\n\
+                  #define NANF (__builtin_nanf (\"\"))\n\
+                  #define NAND (__builtin_nan (\"1\" \"2\"))\n\
+                  #define NO_TAG (__builtin_nanf ())\n\
+                  #define TAGGED_INF (__builtin_inff (\"\"))\n\
+                  #define UNKNOWN (__builtin_other ())\n";
+    assert_eq!(
+        macro_values(X86_64, source),
+        [
+            "HUGE = expression: double",
+            "HUGEF = expression: float",
+            "INF = expression: float",
+            "NANF = expression: float",
+            "NAND = expression: double",
+        ]
+    );
+}
+
+#[test]
 fn macro_values_do_not_evaluate_short_circuited_or_unchosen_operands() {
     let source = "#define AND (0 && (1 / 0))\n\
                   #define OR (1 || (1 / 0))\n\

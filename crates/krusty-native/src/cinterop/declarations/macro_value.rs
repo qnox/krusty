@@ -462,6 +462,9 @@ impl<'t> Parser<'t> {
             }
             Kind::Identifier => {
                 self.next();
+                if let Some(builtin) = float_builtin(&token.text) {
+                    return self.float_builtin_call(builtin);
+                }
                 match self.ordinary.get(&token.text).copied()? {
                     Ordinary::Constant(value) => Some(Operand {
                         ty: self.int_type(IntRank::Int, Signedness::Signed),
@@ -473,6 +476,30 @@ impl<'t> Parser<'t> {
             }
             _ => None,
         }
+    }
+
+    /// The call of a compiler builtin that yields a floating constant (`__builtin_inff ()`,
+    /// `__builtin_nanf ("")`). Its type is the builtin's result type; like any call it has no
+    /// value here, so the macro is bound as a property of that type, as Kotlin/Native binds
+    /// `HUGE_VAL`, `INFINITY` and `NAN`.
+    fn float_builtin_call(&mut self, builtin: FloatBuiltin) -> Option<Operand> {
+        self.eat("(").then_some(())?;
+        if builtin.takes_tag {
+            let mut tags = 0;
+            while self
+                .peek()
+                .is_some_and(|token| token.kind == Kind::StringLiteral)
+            {
+                self.next();
+                tags += 1;
+            }
+            (tags > 0).then_some(())?;
+        }
+        self.eat(")").then_some(())?;
+        Some(Operand {
+            ty: self.declarations.intern(Type::Float(builtin.kind)),
+            number: None,
+        })
     }
 
     /// What arithmetic `ty` takes part in; `None` for a pointer, record or other type.
@@ -504,6 +531,27 @@ impl<'t> Parser<'t> {
         };
         Some((ty, kind))
     }
+}
+
+/// A compiler builtin whose call is a floating constant: the infinity and NaN producers, which
+/// differ by result type and by whether they take the NaN's payload string.
+#[derive(Clone, Copy)]
+struct FloatBuiltin {
+    kind: FloatKind,
+    takes_tag: bool,
+}
+
+fn float_builtin(name: &str) -> Option<FloatBuiltin> {
+    let (kind, takes_tag) = match name {
+        "__builtin_huge_val" | "__builtin_inf" => (FloatKind::Double, false),
+        "__builtin_huge_valf" | "__builtin_inff" => (FloatKind::Float, false),
+        "__builtin_huge_vall" | "__builtin_infl" => (FloatKind::LongDouble, false),
+        "__builtin_nan" | "__builtin_nans" => (FloatKind::Double, true),
+        "__builtin_nanf" | "__builtin_nansf" => (FloatKind::Float, true),
+        "__builtin_nanl" | "__builtin_nansl" => (FloatKind::LongDouble, true),
+        _ => return None,
+    };
+    Some(FloatBuiltin { kind, takes_tag })
 }
 
 fn int_type_of(rank: IntRank, signed: bool) -> IntType {
