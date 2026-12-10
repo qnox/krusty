@@ -779,7 +779,6 @@ fn posix_headers_are_read_from_the_kotlin_native_sysroot() {
             .find_map(|line| line.strip_prefix("includedHeaders="))
             .expect("the manifest lists its headers")
             .split(' ')
-            .filter(|id| id.starts_with("usr/"))
             .map(str::to_owned)
             .collect()
     };
@@ -788,14 +787,10 @@ fn posix_headers_are_read_from_the_kotlin_native_sysroot() {
         "klib/platform/linux_x64/org.jetbrains.kotlin.native.platform.posix/default/manifest",
     ));
     assert!(!ours.is_empty(), "posix reads headers from the sysroot");
-    let foreign: Vec<_> = ours.iter().filter(|id| !stock.contains(id)).collect();
-    assert_eq!(
-        foreign,
-        Vec::<&String>::new(),
-        "every sysroot header krusty records is one the stock library records"
-    );
-    // The builtin-valued macros bind as the stock library binds them.
-    let signatures = |library: &Path| -> Vec<String> {
+    // The sysroot headers by path, the clang resource headers by content hash: the same list, in
+    // the same order, as the stock library records.
+    assert_eq!(ours, stock, "includedHeaders");
+    let signatures = |library: &Path| -> std::collections::BTreeSet<String> {
         let output = Command::new(distribution.join("bin/klib"))
             .arg("dump-metadata-signatures")
             .arg(library)
@@ -809,38 +804,14 @@ fn posix_headers_are_read_from_the_kotlin_native_sysroot() {
     };
     let stock_library =
         distribution.join("klib/platform/linux_x64/org.jetbrains.kotlin.native.platform.posix");
-    let our_signatures = signatures(&library);
-    let missing: Vec<String> = signatures(&stock_library)
-        .into_iter()
-        .filter(|signature| {
-            let name = signature
-                .strip_prefix("platform.posix/")
-                .unwrap_or(signature);
-            name.starts_with("ATOMIC_")
-                || ["HUGE_VAL", "HUGE_VALF", "INFINITY", "NAN"]
-                    .iter()
-                    .any(|macro_name| {
-                        name.starts_with(&format!("{macro_name}."))
-                            || name.starts_with(&format!("{macro_name}|"))
-                    })
-        })
-        .filter(|signature| !our_signatures.contains(signature))
-        .collect();
+    let ours = signatures(&library);
+    let stock = signatures(&stock_library);
     assert_eq!(
-        missing,
-        Vec::<String>::new(),
-        "the stock builtin macros are all bound"
-    );
-    assert_eq!(
-        ours[..7],
-        [
-            "usr/include/alloca.h",
-            "usr/include/features.h",
-            "usr/include/stdc-predef.h",
-            "usr/include/sys/cdefs.h",
-            "usr/include/bits/wordsize.h",
-            "usr/include/gnu/stubs.h",
-            "usr/include/gnu/stubs-64.h",
-        ]
+        (
+            stock.difference(&ours).cloned().collect::<Vec<_>>(),
+            ours.difference(&stock).cloned().collect::<Vec<_>>()
+        ),
+        (Vec::<String>::new(), Vec::<String>::new()),
+        "the posix library declares exactly the stock library's signatures"
     );
 }
