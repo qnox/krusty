@@ -196,6 +196,7 @@ fn official_references_preserve_raw_prepared_identity_and_refusal_rollback() {
             "inlineMakeReference",
             "makeOtherReference",
             "referenceThenLocalClass",
+            "referenceThenLocalFunction",
         ],
     );
     assert_raw_and_prepared(&libraries, &declarations);
@@ -215,6 +216,7 @@ fn assert_raw_and_prepared(
         ("inlineMakeReference", step.0),
         ("makeOtherReference", other.0),
         ("referenceThenLocalClass", step.0),
+        ("referenceThenLocalFunction", step.0),
     ] {
         let (_, declaration) = selected(libraries, name);
         let callable = declaration.klib_body_callable().unwrap();
@@ -274,7 +276,6 @@ fn assert_refusals_and_reuse(
             "unitAdaptedReference",
             "a bound or reflective rich function reference",
         ),
-        ("referenceThenLocalFunction", "a local function"),
     ] {
         let (_, declaration) = selected(libraries, name);
         let callable = declaration.klib_body_callable().unwrap();

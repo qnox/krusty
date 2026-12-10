@@ -208,7 +208,9 @@ impl Checker<'_> {
             .owning_level_top_level_functions(name)
             .overloads
             .into_iter()
-            .filter(|function| function.stable_declaration.is_some());
+            .filter(|function| {
+                function.stable_declaration.is_some() && self.source_callable_visible(function)
+            });
         let declaration = declarations.next()?;
         declarations
             .next()

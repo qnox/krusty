@@ -85,6 +85,12 @@ pub enum IrDebugLocalProvenance {
     /// bound. The retained source name is the expanded callable's. It never grows with nesting: a
     /// debugger reads it as the name of the frame it opens, wherever that frame was cloned to.
     FunctionFrameMarker,
+    /// The inline-depth marker a property accessor's expansion opens with. It is a
+    /// [`Self::FunctionFrameMarker`] whose frame is named by the accessor's own JVM name, which a
+    /// written `@JvmName` selects; common lowering records only which accessor was expanded.
+    AccessorFrameMarker {
+        accessor: FunId,
+    },
     /// A statement with no code that stands where an omitted-default call's `$default` stub
     /// branch for a SUPPLIED parameter was: the branch's code is gone with the supplied value, but
     /// the line it restated after the inline call its default makes stays in the stub's line table.
@@ -141,7 +147,8 @@ impl IrDebugLocalProvenance {
             Self::InlineLambdaReceiver { .. }
             | Self::InlineCallableReferenceParameter { .. }
             | Self::DeadDefaultBranch
-            | Self::FunctionFrameMarker => self,
+            | Self::FunctionFrameMarker
+            | Self::AccessorFrameMarker { .. } => self,
         }
     }
 
@@ -150,7 +157,9 @@ impl IrDebugLocalProvenance {
     pub fn is_inline_marker(self) -> bool {
         matches!(
             self,
-            Self::FunctionFrameMarker | Self::LambdaFrameMarker { .. }
+            Self::FunctionFrameMarker
+                | Self::AccessorFrameMarker { .. }
+                | Self::LambdaFrameMarker { .. }
         )
     }
 }

@@ -182,6 +182,7 @@ pub struct CtorMeta<'a> {
     pub param_spellings: &'a [crate::spelling::Spelled],
     /// Per-parameter `DECLARES_DEFAULT_VALUE` flags in the same source order as `params`.
     pub param_defaults: &'a [bool],
+    pub parameter_annotations: &'a [crate::metadata::MetadataAnnotations],
     /// Index into `params` of a `vararg` parameter — emits `ValueParameter.vararg_element_type`
     /// (f4), the record a consumer needs to admit `C(a, b, c)` against `vararg` (without it the
     /// parameter reads as a plain array and the call resolves to nothing).

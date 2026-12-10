@@ -599,6 +599,10 @@ impl SemanticPlatform for DependencyPlatform {
         self.platform.rejects_suspension_in_critical_sections()
     }
 
+    fn while_break_publishes_false_edge(&self) -> bool {
+        self.platform.while_break_publishes_false_edge()
+    }
+
     fn library_value_form(&self, ty: Ty) -> Ty {
         self.platform.library_value_form(ty)
     }
@@ -767,7 +771,7 @@ mod tests {
             constructors: Vec::new(),
             hidden_member_properties: Default::default(),
             hidden_deprecated_callables: Default::default(),
-            declared_callables: HashMap::default(),
+            declared_callables: Default::default(),
             declared_callable_order: Vec::new(),
             members: Vec::new(),
             methods_as_declarations: false,
