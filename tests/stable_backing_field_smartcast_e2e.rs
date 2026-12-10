@@ -40,7 +40,10 @@ fn field_of_a_var_accessor_proves_nothing() {
             .map(|error| format!("{}:{}", error.file, error.line))
             .collect::<Vec<_>>()
     };
-    assert_eq!(lines(&result.reference_stderr), vec!["Main.kt:3".to_string()]);
+    assert_eq!(
+        lines(&result.reference_stderr),
+        vec!["Main.kt:3".to_string()]
+    );
     assert_eq!(
         lines(&format!("{}{}", result.krusty_stderr, result.krusty_stdout)),
         vec!["Main.kt:3".to_string()]
@@ -61,5 +64,8 @@ fn an_accessor_nested_in_a_getter_does_not_read_the_outer_fields_proof() {
         }\n\
         return null\n\
     }\n";
-    common::assert_errors_match_kotlinc(&[("Main.kt", SRC)], &[common::stdlib_jar().to_string_lossy().into_owned()]);
+    common::assert_errors_match_kotlinc(
+        &[("Main.kt", SRC)],
+        &[common::stdlib_jar().to_string_lossy().into_owned()],
+    );
 }
