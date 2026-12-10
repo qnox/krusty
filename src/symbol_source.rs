@@ -838,11 +838,6 @@ impl<'a> CachedCompositeSource<'a> {
         self.precise_flexible_lower = enabled;
         self
     }
-
-    /// The member families of this view's stable source unit, shared with every view of the cache.
-    pub(crate) fn hierarchy_member_memo(&self) -> &HierarchyMemberMemo {
-        &self.cache.hierarchy_members
-    }
 }
 
 impl SymbolSource for CachedCompositeSource<'_> {
@@ -852,6 +847,10 @@ impl SymbolSource for CachedCompositeSource<'_> {
 
     fn precise_flexible_lower_constraint(&self) -> bool {
         self.precise_flexible_lower
+    }
+
+    fn hierarchy_member_memo(&self) -> Option<&HierarchyMemberMemo> {
+        Some(&self.cache.hierarchy_members)
     }
 
     fn classifier_declaration_name(

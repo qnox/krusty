@@ -1552,3 +1552,9 @@ impl SymbolTable {
             .collect()
     }
 }
+
+/// Every file of a module is checked against the one frozen set of symbols.
+const _: fn() = || {
+    fn shared_between_threads<T: Sync>() {}
+    shared_between_threads::<PassTwoSymbols>();
+};
