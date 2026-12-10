@@ -825,6 +825,15 @@ fn publish_checked_local_signatures_selected(
             failed.push(declaration);
             continue;
         };
+        let publish_parents = |index: &mut crate::fir::ResolvedModuleIndex| {
+            let checked = info.checked_local_supertypes.get(&declaration);
+            index.publish_local_written_parents(
+                declaration,
+                checked.map(|parents| &parents[..]),
+                class_decl,
+                platform,
+            )
+        };
         let finalized_header = pass_one_finalized_headers.contains(&declaration);
         if finalized_header
             && info
@@ -923,14 +932,7 @@ fn publish_checked_local_signatures_selected(
                 failed.push(declaration);
                 continue;
             }
-            if !index.publish_local_written_parents(
-                declaration,
-                info.checked_local_supertypes
-                    .get(&declaration)
-                    .map(|parents| &parents[..]),
-                class_decl,
-                platform,
-            ) {
+            if !publish_parents(index) {
                 failed.push(declaration);
                 continue;
             }
@@ -1011,14 +1013,7 @@ fn publish_checked_local_signatures_selected(
                 continue;
             }
         }
-        if !index.publish_local_written_parents(
-            declaration,
-            info.checked_local_supertypes
-                .get(&declaration)
-                .map(|parents| &parents[..]),
-            class_decl,
-            platform,
-        ) {
+        if !publish_parents(index) {
             failed.push(declaration);
             continue;
         }

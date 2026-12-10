@@ -2413,6 +2413,22 @@ fn wasm_links_a_library_s_interfaces_abstract_classes_and_objects_from_its_klib(
 }
 
 #[test]
+fn wasm_links_a_library_class_whose_constructor_parameters_are_not_properties_from_its_klib() {
+    expect_wasm_klib_route(
+        include_str!("box_regressions/multimodule/libraryClassConstructorParameters.kt"),
+        "wasmLibraryClassConstructorParameters",
+    );
+}
+
+#[test]
+fn wasm_links_a_library_s_generic_library_calls_from_its_klib() {
+    expect_wasm_klib_route(
+        include_str!("box_regressions/multimodule/libraryExternalGenericCalls.kt"),
+        "wasmLibraryExternalGenericCalls",
+    );
+}
+
+#[test]
 fn wasm_links_a_library_s_function_typed_property_s_class_from_its_klib() {
     expect_wasm_klib_route(
         include_str!("box_regressions/multimodule/libraryFunctionTypedProperty.kt"),
@@ -2621,4 +2637,12 @@ fn shared_strict_equality_library_bound_runs_with_both_pinned_wasm_stdlibs() {
             target.name(),
         );
     }
+}
+
+#[test]
+fn wasm_links_a_library_s_value_classes_from_its_klib() {
+    expect_wasm_klib_route(
+        include_str!("box_regressions/multimodule/libraryValueClasses.kt"),
+        "wasmLibraryValueClasses",
+    );
 }

@@ -88,6 +88,7 @@ pub mod field_flags;
 pub mod fields;
 mod function_scope;
 pub use cast_erasure::cast_erasure;
+pub use cast_targets::{CastParameterNames, SelectedAliasShape, WrittenNameSource};
 mod generic_signature;
 pub use generic_signature::{
     erased_occurrence, erased_upper_bound, primary_bound, IrGenericSig, IrTypeParameter,
@@ -546,6 +547,9 @@ pub enum IrExpr {
         /// A cast whose operand type and target erase to one classifier, as the checker planned:
         /// it changes only type arguments or nullability. `false` for every other operation.
         same_erased_upper_bound: bool,
+        /// The parameter names the cast target's function types were written with, recorded by
+        /// the checker for the `null cannot be cast` message. `None` when none was written.
+        parameter_names: Option<Box<CastParameterNames>>,
         /// What the operation checks on each KLIB platform, recorded by
         /// [`IrFile::record_klib_checks`].
         klib: IrKlibChecks<IrTypeCheck>,
@@ -2690,6 +2694,13 @@ impl IrFile {
     pub fn folds_inlined_conversions(&self) -> bool {
         self.reference
             .has(crate::kotlin_version::Quirk::CharCodeOfConstantIsFolded)
+    }
+
+    /// Whether the IR constant folder folds a numeric `inc`, `dec` or conversion step of a constant
+    /// ([`crate::kotlin_version::Quirk::NumericStepCallsAreFolded`]).
+    pub(crate) fn folds_numeric_steps(&self) -> bool {
+        self.reference
+            .has(crate::kotlin_version::Quirk::NumericStepCallsAreFolded)
     }
 
     /// Whether unbound callable references can move into parameter order with stable operands.

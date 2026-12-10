@@ -3,6 +3,8 @@
 mod applied_formal_bounds;
 mod bound_inner_aliases;
 mod bound_inner_constructors;
+#[cfg(test)]
+mod family_memo_tests;
 mod java_accessor_overrides;
 mod parameter_enhancement;
 mod receiver_parameter_overrides;
@@ -22,8 +24,9 @@ use super::{
     TypePosition,
 };
 use crate::libraries::{Callables, FnKind, FunctionInfo, FunctionSet, PropKind, PropertySet};
-use crate::symbol_source::{SymbolNamespace, SymbolSource};
+use crate::symbol_source::{HierarchyMemberView, SymbolNamespace, SymbolSource};
 use crate::types::{Ty, TyKind, TypeName};
+use std::sync::Arc;
 
 /// Whether a declaration participates in a subtype's member family. Accessibility is checked at
 /// the use site; private declarations are different because they are not inherited at all.
@@ -722,7 +725,17 @@ pub(crate) fn members_in_hierarchy(
     receiver: Ty,
     name: &str,
 ) -> Callables {
-    members_in_hierarchy_for(source, receiver, name, HierarchyMemberView::CallCandidates)
+    owned_family(members_in_hierarchy_shared(source, receiver, name))
+}
+
+/// [`members_in_hierarchy`] without copying a family a stable source already holds: the shared
+/// family is read in place, and a caller clones only the declarations it keeps.
+pub(crate) fn members_in_hierarchy_shared(
+    source: &dyn SymbolSource,
+    receiver: Ty,
+    name: &str,
+) -> Arc<Callables> {
+    hierarchy_family(source, receiver, name, HierarchyMemberView::CallCandidates)
 }
 
 /// All declarations in an applied receiver hierarchy, including HIDDEN-deprecated callables.
@@ -732,13 +745,43 @@ pub(crate) fn member_declarations_in_hierarchy(
     receiver: Ty,
     name: &str,
 ) -> Callables {
-    members_in_hierarchy_for(source, receiver, name, HierarchyMemberView::Declarations)
+    owned_family(member_declarations_in_hierarchy_shared(
+        source, receiver, name,
+    ))
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum HierarchyMemberView {
-    CallCandidates,
-    Declarations,
+/// [`member_declarations_in_hierarchy`] read in place; see [`members_in_hierarchy_shared`].
+pub(crate) fn member_declarations_in_hierarchy_shared(
+    source: &dyn SymbolSource,
+    receiver: Ty,
+    name: &str,
+) -> Arc<Callables> {
+    hierarchy_family(source, receiver, name, HierarchyMemberView::Declarations)
+}
+
+fn owned_family(family: Arc<Callables>) -> Callables {
+    Arc::try_unwrap(family).unwrap_or_else(|shared| (*shared).clone())
+}
+
+/// The family of `name` in `receiver`'s hierarchy: read once from a source that publishes a memo
+/// (a stable source unit), computed on every request from one that does not.
+fn hierarchy_family(
+    source: &dyn SymbolSource,
+    receiver: Ty,
+    name: &str,
+    view: HierarchyMemberView,
+) -> Arc<Callables> {
+    let compute = || members_in_hierarchy_for(source, receiver, name, view);
+    match source.hierarchy_member_memo() {
+        Some(memo) => memo.get_or_compute(
+            receiver,
+            view,
+            source.precise_flexible_lower_constraint(),
+            name,
+            compute,
+        ),
+        None => Arc::new(compute()),
+    }
 }
 
 fn members_in_hierarchy_for(
@@ -1077,7 +1120,7 @@ fn normalized_function_result(function: &FunctionInfo, result: Ty) -> Ty {
     let Some(signature) = function.generic_sig.as_ref() else {
         return result;
     };
-    let default_bound = Ty::nullable(Ty::obj("kotlin/Any"));
+    let default_bound = Ty::nullable(Ty::obj_name(crate::types::wk::any()));
     let bounds = signature
         .formals
         .iter()
@@ -1534,7 +1577,7 @@ pub(crate) fn imported_object_member_symbols(
     source: &dyn SymbolSource,
     owner: TypeName,
     name: &str,
-) -> Option<std::rc::Rc<crate::libraries::ResolvedSymbols>> {
+) -> Option<std::sync::Arc<crate::libraries::ResolvedSymbols>> {
     let classifier = source.classifier(owner)?;
     if !classifier.is_object() {
         return None;
@@ -1702,7 +1745,7 @@ pub(crate) fn imported_object_member_symbols(
 
     let callables = Callables::from_parts(functions, properties);
     (!matches!(callables, Callables::None)).then(|| {
-        std::rc::Rc::new(crate::libraries::ResolvedSymbols {
+        std::sync::Arc::new(crate::libraries::ResolvedSymbols {
             callables,
             ..(*declared).clone()
         })

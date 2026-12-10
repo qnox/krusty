@@ -13,7 +13,7 @@ use super::super::method_defaults::{
     emit_default_param_overwrites, signature_line, static_default_stub_marker, stub_parameter_type,
 };
 use super::super::*;
-use super::FunctionOverloads;
+use super::{inherited_version_defaults::DefaultStub, FunctionOverloads};
 use krusty::ir::version_overloads::{plan, VersionOverload};
 
 const INTRODUCED_AT: &str = "kotlin/IntroducedAt";
@@ -100,12 +100,15 @@ pub(super) fn emit(
     overloads: &FunctionOverloads<'_>,
     versions: &[Option<String>],
     defaults: &[Option<u32>],
+    inherited: Option<&DefaultStub>,
     cw: &mut ClassWriter,
 ) {
     let spelled = versions.iter().map(Option::as_deref).collect::<Vec<_>>();
+    let wrap_continuation = overloads.ir.wraps_tail_call_continuations
+        && overloads.ir.suspend_funs.contains(&overloads.fid);
     for VersionOverload { version, kept } in plan(&spelled) {
         let annotations = wrapper_annotations(overloads.annotations, version.as_deref());
-        overloads.emit(&kept, &annotations, cw);
+        overloads.emit(&kept, &annotations, inherited, wrap_continuation, cw);
         if kept
             .iter()
             .any(|&parameter| defaults.get(parameter).is_some_and(Option::is_some))

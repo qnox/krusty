@@ -233,7 +233,7 @@ impl Checker<'_> {
         if self.upper_bound_violations.written_source.is_some() {
             return resolve(self);
         }
-        self.upper_bound_violations.written_source = Some(written_type_span(self.file, anchor));
+        self.upper_bound_violations.written_source = Some(self.file.written_type_span(anchor));
         let result = resolve(self);
         self.upper_bound_violations.written_source = None;
         result
@@ -410,7 +410,7 @@ impl Checker<'_> {
             .map(crate::types::TyParamName::from)
             .zip(resolved.iter().copied())
             .collect::<crate::symbol_resolver::GSigBinds>();
-        let reference = written_type_span(self.file, reference);
+        let reference = self.file.written_type_span(reference);
         let application = AliasApplication {
             formals,
             bindings: &bindings,
@@ -1291,19 +1291,12 @@ struct BoundedFormal<'a> {
     bounds: &'a [Ty],
 }
 
-fn written_type_span(file: &crate::ast::File, anchor: Span) -> Span {
-    file.written_type_spans
-        .get(&anchor)
-        .copied()
-        .unwrap_or(anchor)
-}
-
 /// Where kotlinc reports a violating argument: the written type, including its projection if any.
 fn type_argument_span(file: &crate::ast::File, argument: &TypeRef) -> Option<Span> {
     if argument.is_star_projection() {
         return None;
     }
-    let full = written_type_span(file, argument.span);
+    let full = file.written_type_span(argument.span);
     let start = file
         .type_projection_spans
         .get(&argument.span)

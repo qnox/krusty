@@ -75,6 +75,7 @@ u32_id!(LocalCallableId);
 u32_id!(ControlTargetId);
 u32_id!(FirSamConversionId);
 u32_id!(FirPlatformNarrowingId);
+u32_id!(FirCastParameterNamesId);
 u32_id!(CallableId);
 // Provider-owned identity of a callable outside the current source module. The provider and
 // backend share the corresponding realization table; FIR carries only this opaque identity.
@@ -301,6 +302,25 @@ impl DeclarationIds {
             .get(&owner)
             .map(Vec::as_slice)
             .unwrap_or_default()
+    }
+
+    /// The nearest enclosing classifier of `id` (outward through its owners) that `accept` selects.
+    pub fn enclosing_classifier<T>(
+        &self,
+        id: DeclarationId,
+        mut accept: impl FnMut(DeclarationId) -> Option<T>,
+    ) -> Option<(DeclarationId, T)> {
+        let mut owner = self.anchor(id)?.owner;
+        while let Some(declaration) = owner {
+            let anchor = self.anchor(declaration)?;
+            if anchor.kind == DeclarationKind::Classifier {
+                if let Some(selected) = accept(declaration) {
+                    return Some((declaration, selected));
+                }
+            }
+            owner = anchor.owner;
+        }
+        None
     }
 
     pub fn anchor(&self, id: DeclarationId) -> Option<DeclarationAnchor> {
