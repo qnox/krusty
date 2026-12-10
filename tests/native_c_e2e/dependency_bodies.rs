@@ -339,15 +339,26 @@ fun describe(): String {
 }
 
 fun chained(): Int = krusty_fixture_record()!!.pointed.next!!.pointed.count
+
+fun cleared(): String {
+    val record = krusty_fixture_record()!!.pointed
+    val saved = record.next
+    record.next = null
+    val whileNull = record.next == null
+    record.next = saved
+    return \"$whileNull,${record.next == saved}\"
+}
 ";
 
 const RECORD_CONSUMER: &str = "\
 import lib.chained
+import lib.cleared
 import lib.describe
 
 fun box(): String {
     val text = describe()
     if (text != \"-3,12,40,9000000000,2.5;77,5000000000,0.5\") return \"wrong: $text\"
+    if (cleared() != \"true,true\") return \"wrong cleared: ${cleared()}\"
     return if (chained() == 77) \"OK\" else \"wrong chained: ${chained()}\"
 }
 ";

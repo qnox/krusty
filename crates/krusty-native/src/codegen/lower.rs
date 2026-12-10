@@ -2287,9 +2287,9 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     ..
                 } = &**checked_op
                     && let [value] = arguments.as_slice()
-                    && let Some(member) = self.struct_member_setter(*target) =>
+                    && let Some((member, declared)) = self.struct_member_setter(*target) =>
             {
-                self.struct_member_write(member, *receiver, *value)
+                self.struct_member_write(member, declared, *receiver, *value)
             }
             IrExpr::Checked(ref checked_op)
                 if let IrCheckedOperation::ExternalPropertyRead {

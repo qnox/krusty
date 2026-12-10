@@ -20,12 +20,13 @@ impl BodyLowering<'_, '_, '_> {
     }
 
     /// The struct member the setter of `target` writes in place, when its provider authenticated one.
-    pub(super) fn struct_member_setter(&self, target: ExternalPropertyId) -> Option<CStructMember> {
+    pub(super) fn struct_member_setter(
+        &self,
+        target: ExternalPropertyId,
+    ) -> Option<(CStructMember, Ty)> {
         let property = self.file.callables.property(target)?;
-        self.file
-            .callables
-            .callable(property.setter?)?
-            .struct_member
+        let setter = self.file.callables.callable(property.setter?)?;
+        Some((setter.struct_member?, *setter.params.first()?))
     }
 
     /// `receiver.member`: the member's value, or the address of a member that is a struct.
@@ -64,16 +65,15 @@ impl BodyLowering<'_, '_, '_> {
     pub(super) fn struct_member_write(
         &mut self,
         member: CStructMember,
+        declared: Ty,
         receiver: u32,
         value: u32,
     ) -> Result<Option<Value>, Unsupported> {
         let Some(address) = self.member_address(member, receiver)? else {
             return Ok(None);
         };
-        let Some(ty) = self.checked_type(value) else {
-            return Err("a struct member write without a checked value type".into());
-        };
-        let Some(stored) = self.coerce(value, ty)? else {
+        // The value is stored as the member's declared type, as a `null` or a subtype is.
+        let Some(stored) = self.coerce(value, declared)? else {
             return Err("a struct member write of `Unit`".into());
         };
         if self.terminated {
