@@ -276,8 +276,10 @@ impl Checker<'_> {
         // A result is coerced to `Unit` where `Unit` is expected: the operand's own result is then
         // no part of the relation (`function_value_needs_conversion` decides where that coercion
         // is not allowed).
-        let related = if expected_sig.ret == Ty::Unit {
-            actual_sig.with_components(actual_sig.params.to_vec(), Ty::Unit)
+        // A function type returning `Nothing` is how the type of a body that already reported its
+        // own `return` error is recorded; its result is not compared a second time.
+        let related = if matches!(expected_sig.ret, Ty::Unit | Ty::Nothing) {
+            actual_sig.with_components(actual_sig.params.to_vec(), expected_sig.ret)
         } else {
             actual
         };
