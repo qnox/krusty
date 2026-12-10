@@ -195,10 +195,14 @@ pub fn compile_native(
         stdlib,
         KlibStdlibSemantics::Native,
     ));
-    let opened = NativeKlibInputs::open(
+    let platform =
+        crate::PlatformLibraries::prebuilt(session.reference().release(), options.target)
+            .map_err(|error| failed(error.to_string()))?;
+    let opened = NativeKlibInputs::open_with_platform(
         &inputs,
         options.target,
         crate::signature_link(session.reference()),
+        &platform,
     )
     .map_err(|error| failed(error.to_string()))?;
     let module_of = |library: &PathBuf| {

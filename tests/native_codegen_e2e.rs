@@ -102,7 +102,7 @@ fn compile(sources: &[(&str, &str)], target: NativeTarget) -> (Vec<Artifact>, Ve
 
 fn compile_with_sink(sources: &[(&str, &str)], target: NativeTarget) -> (Vec<Artifact>, DiagSink) {
     // The JVM front end resolves against the classpath kotlinc would: the stdlib and the JDK.
-    let classpath = std::rc::Rc::new(krusty::toolchain::stdlib_and_jdk_classpath());
+    let classpath = std::sync::Arc::new(krusty::toolchain::stdlib_and_jdk_classpath());
     let platform = Box::new(
         krusty::jvm::jvm_libraries::JvmLibraries::new(classpath)
             .expect("JVM provider initialization"),

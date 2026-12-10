@@ -330,20 +330,25 @@ fn assert_sam_like_kotlinc_rc(
     let mut classpath_entries: Vec<PathBuf> = std::env::split_paths(&classpath).collect();
     classpath_entries.push(common::stdlib_jar());
     let jdk = common::jdk_modules();
-    let cp = common::cached_classpath(&classpath_entries, Some(jdk.as_path()));
-    let platform = Box::new(
-        krusty::jvm::jvm_libraries::JvmLibraries::new(cp).expect("JVM provider initialization"),
-    );
     let inputs = [krusty::source::SourceInput::kotlin(SAM_SOURCE).with_file_stem("Use")];
     let mut diags = krusty::diag::DiagSink::new();
-    let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
-        &inputs,
-        common::with_native_plugins(krusty::compilation_target::CompilationTarget::Jvm, platform),
-        &krusty::features::Session::from(settings.features.clone()),
-        |_, _| {},
-        &mut diags,
-    );
-    let _ = krusty::compiler::check_frontend_only(analysis, &mut diags);
+    common::on_compiler_thread(|| {
+        let cp = common::cached_classpath(&classpath_entries, Some(jdk.as_path()));
+        let platform = Box::new(
+            krusty::jvm::jvm_libraries::JvmLibraries::new(cp).expect("JVM provider initialization"),
+        );
+        let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
+            &inputs,
+            common::with_native_plugins(
+                krusty::compilation_target::CompilationTarget::Jvm,
+                platform,
+            ),
+            &krusty::features::Session::from(settings.features.clone()),
+            |_, _| {},
+            &mut diags,
+        );
+        let _ = krusty::compiler::check_frontend_only(analysis, &mut diags);
+    });
     let rendered: String = diags
         .diags
         .iter()

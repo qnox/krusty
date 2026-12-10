@@ -12,7 +12,7 @@ use super::common;
 
 /// The lowered file for a source that uses only the JVM platform's own types.
 fn lowered(src: &str, stem: &str) -> krusty::ir::IrFile {
-    let classpath = std::rc::Rc::new(krusty::jvm::classpath::Classpath::new(vec![
+    let classpath = std::sync::Arc::new(krusty::jvm::classpath::Classpath::new(vec![
         common::stdlib_jar(),
         common::jdk_modules(),
     ]));

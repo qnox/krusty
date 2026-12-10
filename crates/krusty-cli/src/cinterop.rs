@@ -25,6 +25,9 @@ Options:
     -no-default-libs [false] -> don't link the libraries from dist/klib automatically
     -Xmodule-name -> A full name of the library used for dependency resolution { String }
     -Xccall-mode [direct] -> CCall mode; krusty generates @CCall.Direct only { direct }
+    -Xstock-only-signatures -> for a replacement of a Kotlin/Native platform library, the file of the
+        signatures only the replaced library declares, as `klib dump-metadata-signatures` lists them
+        (krusty's own) { String }
     -help, -h -> Usage info
 ";
 
@@ -32,7 +35,7 @@ Options:
 #[derive(Debug, PartialEq, Eq)]
 pub enum Invocation {
     Help,
-    Build(CinteropOptions),
+    Build(Box<CinteropOptions>),
 }
 
 /// Read the arguments that follow `krusty cinterop`.
@@ -46,6 +49,7 @@ pub fn parse(arguments: &[String]) -> Result<Invocation, String> {
     let mut linker_options = Vec::new();
     let mut no_pack = false;
     let mut module_name = None;
+    let mut stock_only_signatures = None;
     let mut arguments = arguments.iter();
     while let Some(argument) = arguments.next() {
         let (name, joined) = match argument.split_once('=') {
@@ -81,6 +85,7 @@ pub fn parse(arguments: &[String]) -> Result<Invocation, String> {
             // `-no-default-libs` makes.
             "-no-default-libs" | "-nodefaultlibs" => {}
             "-Xmodule-name" => module_name = Some(value()?),
+            "-Xstock-only-signatures" => stock_only_signatures = Some(PathBuf::from(value()?)),
             "-Xccall-mode" => match value()?.as_str() {
                 "direct" => {}
                 other => {
@@ -125,7 +130,8 @@ pub fn parse(arguments: &[String]) -> Result<Invocation, String> {
     options.linker_options = linker_options;
     options.no_pack = no_pack;
     options.module_name = module_name;
-    Ok(Invocation::Build(options))
+    options.stock_only_signatures = stock_only_signatures;
+    Ok(Invocation::Build(Box::new(options)))
 }
 
 #[cfg(test)]
@@ -141,7 +147,7 @@ mod tests {
         let mut command = arguments(
             "-def zlib.def -o out/zlib -target linux_arm64 -pkg z -compiler-option -DX=1 \
              -linker-option=-lm -header extra.h -nopack -no-default-libs -Xccall-mode direct \
-             -Xmodule-name zz -compiler-options",
+             -Xmodule-name zz -Xstock-only-signatures stock.sigs -compiler-options",
         );
         command.push("-I/a -I/b".to_string());
         let Invocation::Build(options) = parse(&command).expect("parses") else {
@@ -160,7 +166,8 @@ mod tests {
         expected.linker_options = vec!["-lm".to_string()];
         expected.no_pack = true;
         expected.module_name = Some("zz".to_string());
-        assert_eq!(options, expected);
+        expected.stock_only_signatures = Some(PathBuf::from("stock.sigs"));
+        assert_eq!(*options, expected);
     }
 
     #[test]

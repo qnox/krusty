@@ -787,7 +787,7 @@ pub fn compile(opts: &cli::Options) -> Result<usize, CompileError> {
                 .get(source)
                 .map(|paths| (index as u32, paths.clone()))
         });
-    let cp = std::rc::Rc::new(
+    let cp = std::sync::Arc::new(
         Classpath::new_with_friend_paths_and_jdk_release(
             effective_classpath,
             opts.friend_paths.clone(),

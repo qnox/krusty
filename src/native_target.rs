@@ -81,6 +81,36 @@ impl NativeTarget {
         }
     }
 
+    /// The link names (`-l<name>`) of the libraries of the target's C library: those glibc
+    /// installs, as the sysroot Kotlin/Native builds for the target holds them (glibc 2.19 for
+    /// `linux_x64`). A program does not import one for a library that names it: without another C
+    /// library linked, the runtime serves the calls it makes (docs/NATIVE.md, "Go's split").
+    pub fn c_library_names(self) -> &'static [&'static str] {
+        match self.os {
+            Os::Linux => &[
+                "BrokenLocale",
+                "anl",
+                "c",
+                "crypt",
+                "dl",
+                "m",
+                "nsl",
+                "nss_compat",
+                "nss_db",
+                "nss_dns",
+                "nss_files",
+                "nss_hesiod",
+                "nss_nis",
+                "nss_nisplus",
+                "pthread",
+                "resolv",
+                "rt",
+                "thread_db",
+                "util",
+            ],
+        }
+    }
+
     /// The name Kotlin/Native gives this target (`linux_x64`), which its tools take as `-target`
     /// and its libraries are laid out by. `None` for a target Kotlin/Native does not have.
     pub fn konan_name(self) -> Option<&'static str> {

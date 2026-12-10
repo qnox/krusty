@@ -52,6 +52,9 @@
 //!   it calls into Kotlin.
 //!   A thread holds the lock while it runs Kotlin and releases it in foreign code, recording its
 //!   registers and stack pointer, which is what the collector scans it by.
+//! * `krusty_workers.c` is the part of `kotlin.native.concurrent.Worker` that parks and wakes a
+//!   thread (`current`, `park`, `executeAfter`, `processQueue`) and the `ExternalRCRef` handles its
+//!   jobs travel in, which is what kotlinx.coroutines' `runBlocking` waits on.
 //! * `krusty_start.c` is the process boundary: `_start`, which with no C library the runtime must
 //!   supply itself, the arguments and environment the kernel leaves on the initial stack, and
 //!   standard input's lines. Text from outside is decoded from UTF-8 here, ill-formed bytes and all,
@@ -101,6 +104,19 @@ mod tests {
         ));
         std::fs::create_dir_all(&directory).expect("create a scratch directory");
         let runtime = Path::new(env!("CARGO_MANIFEST_DIR")).join("runtime");
+        // Only the exposed headers, in a directory of their own: a header that quietly includes an
+        // internal one is found here only if that one is exposed too.
+        let exposed = directory.join("exposed");
+        std::fs::create_dir_all(&exposed).expect("create the exposed header directory");
+        for header in [
+            "krusty_rt.h",
+            "krusty_sys.h",
+            "krusty_darwin_sys.h",
+            "krusty_windows_sys.h",
+        ] {
+            std::fs::copy(runtime.join(header), exposed.join(header))
+                .expect("copy an exposed header");
+        }
         let program = directory.join("program.c");
         std::fs::write(
             &program,
@@ -125,7 +141,7 @@ mod tests {
                     "-Werror",
                 ])
                 .arg("-I")
-                .arg(&runtime)
+                .arg(&exposed)
                 .arg(&program)
                 .output()
                 .expect("run the runtime compiler");
