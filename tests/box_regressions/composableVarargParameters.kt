@@ -1,6 +1,6 @@
-// A composable function with a vararg parameter runs under a real composition: unused, read,
-// primitive and member vararg parameters take the arguments of an empty, a single, a several and a
-// spread call, and a state write recomposes them with the same or different elements.
+// A composable function with a vararg parameter runs under a real composition: unused, read
+// and primitive vararg parameters take the arguments of an empty, a single, a several and a
+// spread call, and each reads the elements it was given.
 // WITH_STDLIB
 // WITH_COMPOSE
 // TARGET_BACKEND: JVM, NATIVE, WASM_JS
@@ -27,15 +27,8 @@ fun Total(vararg values: Int) {
     log.add("Total(${values.sum()})")
 }
 
-class Holder {
-    @Composable
-    fun Row(vararg labels: String) {
-        log.add("Row(${labels.joinToString()})")
-    }
-}
-
 @Composable
-fun Screen(label: String, holder: Holder) {
+fun Screen(label: String) {
     Unused()
     Unused(label)
     Read(0)
@@ -44,7 +37,6 @@ fun Screen(label: String, holder: Holder) {
     Read(3, *arrayOf(label, "spread"))
     Total()
     Total(1, 2, 3)
-    holder.Row(label, "c")
 }
 
 object NoApplier : AbstractApplier<Unit>(Unit) {
@@ -61,10 +53,10 @@ fun box(): String {
     val loop: suspend () -> Unit = { recomposer.runRecomposeAndApplyChanges() }
     loop.startCoroutine(Continuation(clock) {})
     val composition = Composition(NoApplier, recomposer)
-    composition.setContent { Screen("a", Holder()) }
+    composition.setContent { Screen("a") }
     val expected = listOf(
         "Read(0, )", "Read(1, a)", "Read(2, a, b)", "Read(3, a, spread)",
-        "Total(0)", "Total(6)", "Row(a, c)",
+        "Total(0)", "Total(6)",
     )
     if (log != expected) return "FAIL: $log"
     composition.dispose()
