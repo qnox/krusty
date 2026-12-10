@@ -478,6 +478,17 @@ pub(super) struct EnumMemberSchedule {
     pub(super) plugin_generated: Vec<u32>,
 }
 
+impl EnumMemberSchedule {
+    /// The lowered lambdas and then the plugin-generated members, which end an enum's methods.
+    pub(super) fn trailing_members(&self) -> Vec<u32> {
+        self.lambdas
+            .iter()
+            .chain(&self.plugin_generated)
+            .copied()
+            .collect()
+    }
+}
+
 pub(super) fn enum_member_schedule(ir: &IrFile, class: &IrClass) -> EnumMemberSchedule {
     let (plugin_generated, members): (Vec<u32>, Vec<u32>) = class
         .methods

@@ -3385,8 +3385,7 @@ fn emit_enum_class(
         &vbuild,
     );
 
-    emit_members(&mut cw, &schedule.lambdas);
-    emit_members(&mut cw, &schedule.plugin_generated);
+    emit_members(&mut cw, &schedule.trailing_members());
     // An `enum class` implementing an interface needs the same holder forwarders an ordinary class
     // does, and the erased bridges for a generic-interface method it overrides (`enum E : A<String>
     // { …; override fun foo(t: String) }` → bridge `foo(Object)`→`foo(String)`). kotlinc adds both
