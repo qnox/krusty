@@ -39417,11 +39417,15 @@ impl<'a> Checker<'a> {
             updated_ty,
             // A stable lexical local is read after prefix writeback and therefore exposes the exact
             // `inc`/`dec` result type. Property storage cannot acquire that flow fact, so its prefix
-            // result — and every postfix old-value result — keeps the selected receiver view.
+            // result keeps the selected receiver view. A postfix result is the old value, which is
+            // the target as it was read: its proven type, even where `inc`/`dec` was selected on
+            // the wider storage type (`var i: C?; i = C(); val j = i++` leaves `j` a `C`).
             result_ty: if prefix_result_is_updated {
                 updated_ty
-            } else {
+            } else if prefix {
                 receiver_ty
+            } else {
+                read_ty
             },
         };
         self.resolved_inc_dec.insert(site, resolution);
