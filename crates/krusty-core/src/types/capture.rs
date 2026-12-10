@@ -255,6 +255,12 @@ fn published_capture_argument(
     {
         return Some(upper());
     }
+    // An invariant slot holds what a capture of `out X` is read through as that same projection.
+    if matches!(bounds.projection.kind(), TyKind::OutProjection(_))
+        && declared() == TypeVariance::Invariant
+    {
+        return Some(Ty::out_projection(upper()));
+    }
     let source = bounds
         .origin
         .filter(|_| bounds.projection.is_star_projection())?;
