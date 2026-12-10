@@ -75,7 +75,6 @@ bce/delegatedProperty.kt
 bce/forEachIndexedTest.kt
 bce/inheritance.kt
 binaryOp/divisionByZero.kt
-binaryOp/kt44402.kt
 binaryOp/overflowChar.kt
 boxing/boxing5.kt
 boxing/boxing8.kt
