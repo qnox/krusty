@@ -160,7 +160,10 @@ fn source_block(ir: &IrFile, result: ExprId) -> (ExprId, bool) {
         ..
     } = &ir.exprs[result as usize]
     {
-        return (*arg, matches!(ir.exprs[*arg as usize], IrExpr::Block { .. }));
+        return (
+            *arg,
+            matches!(ir.exprs[*arg as usize], IrExpr::Block { .. }),
+        );
     }
     (result, false)
 }
