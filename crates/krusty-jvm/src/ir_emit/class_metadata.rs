@@ -270,7 +270,14 @@ pub(super) fn regenerated_anonymous_metadata(
     env: &EmitEnv<'_>,
 ) -> Option<KotlinMetadata> {
     let specialization = ir.specialized_anonymous_classes.get(&class_id)?;
-    let source = ir.classes.get(specialization.source as usize)?;
+    // kotlinc copies the declared object's metadata verbatim, so a copy of a copy describes the
+    // root template, never the intermediate copy whose members already name the enclosing inline
+    // function's type parameters.
+    let mut root = specialization.source;
+    while let Some(outer) = ir.specialized_anonymous_classes.get(&root) {
+        root = outer.source;
+    }
+    let source = ir.classes.get(root as usize)?;
     let mut metadata = build_class_metadata(ir, source, opts, env)?;
     let origin = source.fq_name();
     let recorded = krusty::jvm::metadata::anonymous_origin::record_origin_name(
