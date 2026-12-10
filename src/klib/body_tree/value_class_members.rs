@@ -30,8 +30,7 @@ pub(in crate::klib) struct ClassPath {
 
 impl ClassPath {
     /// The path of the class `name`: the identity its own compilation exported when it is a class
-    /// of this file, else its package and name. `None` for a nested class of another
-    /// compilation, whose declaration path the name tree does not record structurally.
+    /// of this file, else the path its name tree records, enclosing classes included.
     pub(in crate::klib) fn of(
         ir: &crate::ir::IrFile,
         exports: &crate::backend::DependencyExportSignatures,
@@ -44,17 +43,10 @@ impl ClassPath {
                 classes: signature.declaration().segments().to_vec(),
             });
         }
-        if name.nested_owner().is_some() {
-            return None;
-        }
+        let signature = KlibPublicIdSignature::classifier(name);
         Some(Self {
-            package: name
-                .package()
-                .split('/')
-                .filter(|segment| !segment.is_empty())
-                .map(str::to_owned)
-                .collect(),
-            classes: vec![name.segment()],
+            package: signature.package().segments().to_vec(),
+            classes: signature.declaration().segments().to_vec(),
         })
     }
 }

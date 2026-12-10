@@ -37,6 +37,9 @@ value class Wrapped(val token: Token)
 OPTIONAL_JVM_INLINE_ANNOTATION
 value class Items(val list: List<String>)
 
+OPTIONAL_JVM_INLINE_ANNOTATION
+value class Pair(val entry: Map.Entry<String, Int>)
+
 class Outer {
     OPTIONAL_JVM_INLINE_ANNOTATION
     value class Inner(val count: Int)
@@ -81,5 +84,7 @@ fun box(): String {
     if (Items(listOf("a")) != Items(listOf("a")) || Items(listOf("a")).hashCode() != listOf("a").hashCode()) return "items"
     if (inner(3) != Outer.Inner(3) || inner(3).hashCode() != 3.hashCode()) return "inner"
     if (inner(3).toString() != "Inner(count=3)") return "innerText " + inner(3).toString()
+    val entry = mapOf("a" to 1).entries.first()
+    if (Pair(entry) != Pair(entry) || Pair(entry).hashCode() != entry.hashCode()) return "nestedLibraryClass"
     return "OK"
 }

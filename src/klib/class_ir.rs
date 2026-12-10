@@ -825,8 +825,7 @@ fn prepared_property(
             _ => None,
         }
     };
-    let getter_signature = accessor(false);
-    let getter_signature = getter_signature?;
+    let getter_signature = accessor(false)?;
     let ty = property.ty;
     if !supported_type(ty, scope.type_parameters) {
         return None;
