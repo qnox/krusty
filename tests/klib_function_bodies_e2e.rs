@@ -823,7 +823,8 @@ fn kotlinc_native_runs_a_program_against_krusty_written_declaration_annotations(
     kotlinc_native_runs(ANNOTATED_DECLARATIONS, "declaration-annotations");
 }
 
-/// PLATFORM-SPECIFIC: `@ObjCName` and its opt-in marker are Kotlin/Native-only, so this program is
+/// PLATFORM-SPECIFIC: `@ObjCName` and its opt-in marker are Kotlin/Native-only, and kotlinc rejects
+/// `@Throws` on wasm (an optional expectation outside common sources), so this program is
 /// not part of the portable inventory. It states a nullable string, a boolean and an opt-in class
 /// literal as annotation arguments.
 const NATIVE_ANNOTATION_ARGUMENTS: &str = r#"// MODULE: lib
@@ -837,11 +838,14 @@ import kotlin.native.ObjCName
 @ObjCName("named", exact = false)
 fun exposed(): String = "exposed"
 
+@Throws(IllegalStateException::class, IllegalArgumentException::class)
+fun risky(): String = "risky"
+
 // MODULE: main(lib)
 // FILE: Main.kt
 import fixture.*
 
-fun box(): String = if (exposed() == "exposed") "OK" else "exposed"
+fun box(): String = if (exposed() == "exposed" && risky() == "risky") "OK" else "exposed"
 "#;
 
 #[test]

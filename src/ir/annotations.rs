@@ -239,6 +239,25 @@ impl DeclarationAnnotations {
         self.retained.iter_mut()
     }
 
+    /// The classes `@Throws` lists, in written order. The annotation is SOURCE-retained, so the JVM
+    /// backend reads it from the declared applications, not the retained ones.
+    pub fn thrown_classes(&self) -> impl Iterator<Item = Ty> + '_ {
+        let throws = crate::types::type_name("kotlin/jvm/Throws");
+        self.declared_in_order
+            .iter()
+            .filter(move |application| application.internal == throws)
+            .flat_map(|application| &application.values)
+            .filter(|(element, _)| element == "exceptionClasses")
+            .flat_map(|(_, value)| match value {
+                AnnoValue::Array(items) => items.as_slice(),
+                _ => &[],
+            })
+            .filter_map(|item| match item {
+                AnnoValue::Class(class) => Some(*class),
+                _ => None,
+            })
+    }
+
     /// The checked applications of every retention in declaration order, as a KLIB records them.
     pub fn declared_applications(&self) -> &[AppliedAnnotation] {
         &self.declared_in_order
