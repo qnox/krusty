@@ -72,12 +72,9 @@ fn serialized_erasure(
     owner_arena: &KlibIrArena,
     parameters: &[KlibIrTypeParameter],
 ) -> Option<Ty> {
-    let Some(ordinal) = usize::try_from(index)
+    let ordinal = usize::try_from(index)
         .ok()
-        .filter(|&ordinal| ordinal < parameters.len())
-    else {
-        return None;
-    };
+        .filter(|&ordinal| ordinal < parameters.len())?;
     // The bounds are read with every formal of the owner in scope, so an F-bound such as
     // `Enum`'s `E : Enum<E>` reads and erases to `Enum<*>`.
     let mut scope = KlibTypeParameters::default();
@@ -100,7 +97,7 @@ fn serialized_erasure(
         );
         formals.push(name.to_owned());
     }
-    let Ok(bounds) = parameters
+    let bounds = parameters
         .iter()
         .map(|parameter| {
             parameter
@@ -110,9 +107,7 @@ fn serialized_erasure(
                 .collect::<Result<Vec<_>, _>>()
         })
         .collect::<Result<Vec<_>, _>>()
-    else {
-        return None;
-    };
+        .ok()?;
     Some(crate::types::formal_erasures(&formals, &bounds)[ordinal])
 }
 
