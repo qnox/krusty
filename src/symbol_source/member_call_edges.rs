@@ -65,6 +65,21 @@ mod tests {
         }
     }
 
+    /// An edge whose overridden declaration is named for the member it was checked for, so a read
+    /// that returns another member's edge is told apart.
+    fn edge(name: &str) -> CheckedMemberCallEdge {
+        CheckedMemberCallEdge {
+            semantic_role: None,
+            overridden: Box::new([crate::types::OverriddenDeclaration {
+                owner: crate::types::type_name("demo/Base"),
+                name: name.into(),
+                receiver: None,
+                params: Box::default(),
+                ret: crate::types::Ty::obj_name(crate::types::wk::any()),
+            }]),
+        }
+    }
+
     const API: LanguageVersion = LanguageVersion::new(2, 4);
 
     #[test]
@@ -74,26 +89,14 @@ mod tests {
         let mut check = |edges: &MemberCallEdges, api, name: &str| {
             edges.get_or_check(api, &member(name), || {
                 checks += 1;
-                Ok::<_, ()>(CheckedMemberCallEdge::default())
+                Ok::<_, ()>(edge(name))
             })
         };
-        assert_eq!(
-            check(&edges, API, "f"),
-            Ok(CheckedMemberCallEdge::default())
-        );
-        assert_eq!(
-            check(&edges, API, "f"),
-            Ok(CheckedMemberCallEdge::default())
-        );
-        assert_eq!(
-            check(&edges, API, "g"),
-            Ok(CheckedMemberCallEdge::default())
-        );
+        assert_eq!(check(&edges, API, "f"), Ok(edge("f")));
+        assert_eq!(check(&edges, API, "f"), Ok(edge("f")));
+        assert_eq!(check(&edges, API, "g"), Ok(edge("g")));
         let older = LanguageVersion::new(2, 3);
-        assert_eq!(
-            check(&edges, older, "f"),
-            Ok(CheckedMemberCallEdge::default())
-        );
+        assert_eq!(check(&edges, older, "f"), Ok(edge("f")));
         assert_eq!(checks, 3);
     }
 
@@ -102,10 +105,8 @@ mod tests {
         let edges = MemberCallEdges::default();
         assert_eq!(edges.get_or_check(API, &member("f"), || Err(1)), Err(1));
         assert_eq!(
-            edges.get_or_check(API, &member("f"), || Ok::<_, i32>(
-                CheckedMemberCallEdge::default()
-            )),
-            Ok(CheckedMemberCallEdge::default())
+            edges.get_or_check(API, &member("f"), || Ok::<_, i32>(edge("f"))),
+            Ok(edge("f"))
         );
     }
 }
