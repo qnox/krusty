@@ -12,7 +12,7 @@ fn box_source() -> CountingSource {
             info: member_nullable_string_info(),
         },
         counted_name: "demo/Box",
-        queries: std::cell::Cell::new(0),
+        queries: 0.into(),
     }
 }
 
@@ -48,7 +48,7 @@ fn a_source_without_a_memo_collects_its_member_family_each_time() {
 
     assert!(!std::sync::Arc::ptr_eq(&first, &second));
     assert_eq!(first.functions().len(), second.functions().len());
-    assert_eq!(source.queries.get(), 2);
+    assert_eq!(*source.queries.lock().unwrap(), 2);
 }
 
 #[test]

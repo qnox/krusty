@@ -3718,7 +3718,7 @@ mod tests {
     pub(super) struct CountingSource {
         pub(super) inner: FakeSource,
         pub(super) counted_name: &'static str,
-        pub(super) queries: std::cell::Cell<usize>,
+        pub(super) queries: std::sync::Mutex<usize>,
     }
 
     impl SymbolSource for CountingSource {
@@ -3733,7 +3733,7 @@ mod tests {
                 || (namespace == SymbolNamespace::Package(TypeName::ROOT)
                     && name == self.counted_name);
             if matches {
-                self.queries.set(self.queries.get() + 1);
+                *self.queries.lock().unwrap() += 1;
             }
             self.inner.symbols(namespace, name)
         }
@@ -3758,7 +3758,7 @@ mod tests {
                 info: extension_nullable_string_info(),
             },
             counted_name: "maybeSuffix",
-            queries: std::cell::Cell::new(0),
+            queries: 0.into(),
         };
         let scope = [crate::types::type_name("")];
 
@@ -3767,7 +3767,7 @@ mod tests {
             .and_then(Symbol::extension_call);
 
         assert!(call.is_some());
-        assert_eq!(source.queries.get(), 1);
+        assert_eq!(*source.queries.lock().unwrap(), 1);
     }
 
     #[test]
@@ -3779,7 +3779,7 @@ mod tests {
                 info: member_nullable_string_info(),
             },
             counted_name: "demo/Box",
-            queries: std::cell::Cell::new(0),
+            queries: 0.into(),
         };
 
         let functions = members_in_hierarchy(&source, Ty::obj("demo/Box"), "maybe")
@@ -3787,7 +3787,7 @@ mod tests {
             .0;
 
         assert_eq!(functions.overloads.len(), 1);
-        assert_eq!(source.queries.get(), 1);
+        assert_eq!(*source.queries.lock().unwrap(), 1);
     }
     #[test]
     fn mapped_mutable_list_inherits_the_mutable_iterator_declaration() {
@@ -3822,7 +3822,7 @@ mod tests {
                 info: member_nullable_string_info(),
             },
             counted_name: "demo/Box",
-            queries: std::cell::Cell::new(0),
+            queries: 0.into(),
         };
 
         let call = SymbolResolver::new(&source)
@@ -3830,7 +3830,7 @@ mod tests {
             .and_then(Symbol::call);
 
         assert!(call.is_some());
-        assert_eq!(source.queries.get(), 1);
+        assert_eq!(*source.queries.lock().unwrap(), 1);
     }
 
     #[test]
