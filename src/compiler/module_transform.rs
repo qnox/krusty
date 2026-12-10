@@ -56,12 +56,12 @@ mod tests {
     use crate::features::Session;
     use crate::libraries::EmptySymbolSource;
     use crate::source::SourceInput;
-    use std::cell::RefCell;
+    use std::sync::Mutex;
 
     /// Records, in order, the events of a compilation: the transform's view of the module and each
     /// file lowered for the target.
     struct RecordingTarget<'e> {
-        events: &'e RefCell<Vec<String>>,
+        events: &'e Mutex<Vec<String>>,
     }
 
     impl Backend for RecordingTarget<'_> {
@@ -78,7 +78,7 @@ mod tests {
             _diags: &mut DiagSink,
         ) -> Vec<Artifact> {
             let stem = file.stems[file.source.raw() as usize].clone();
-            self.events.borrow_mut().push(format!("lowered {stem}"));
+            self.events.lock().unwrap().push(format!("lowered {stem}"));
             Vec::new()
         }
 
@@ -88,7 +88,7 @@ mod tests {
     }
 
     struct Recording<'e> {
-        events: &'e RefCell<Vec<String>>,
+        events: &'e Mutex<Vec<String>>,
         stems: Vec<String>,
     }
 
@@ -106,7 +106,8 @@ mod tests {
                 })
                 .collect::<Vec<_>>();
             self.events
-                .borrow_mut()
+                .lock()
+                .unwrap()
                 .push(format!("transformed {}", seen.join(",")));
         }
     }
@@ -140,7 +141,7 @@ mod tests {
     ];
 
     fn run(transform: bool) -> Vec<String> {
-        let events = RefCell::new(Vec::new());
+        let events = Mutex::new(Vec::new());
         let backend = RecordingTarget { events: &events };
         let mut diags = DiagSink::new();
         let analysis = analysis(&SOURCES, &mut diags);
@@ -158,7 +159,7 @@ mod tests {
             &mut |_, _| {},
         );
         assert!(diags.diags.is_empty(), "{:#?}", diags.diags);
-        events.into_inner()
+        events.into_inner().unwrap()
     }
 
     #[test]
@@ -182,7 +183,7 @@ mod tests {
     }
 
     struct ExpandedBodies<'e> {
-        found: &'e RefCell<Vec<String>>,
+        found: &'e Mutex<Vec<String>>,
         stems: Vec<String>,
     }
 
@@ -192,7 +193,8 @@ mod tests {
                 for (function, declared) in file.ir.functions.iter().enumerate() {
                     if inline_body_was_expanded(files, index, function as crate::ir::FunId) {
                         self.found
-                            .borrow_mut()
+                            .lock()
+                            .unwrap()
                             .push(format!("{}:{}", self.stems[index], declared.name));
                     }
                 }
@@ -209,8 +211,8 @@ mod tests {
             ),
             ("Caller", "package demo\nfun call(): Int = used()"),
         ];
-        let events = RefCell::new(Vec::new());
-        let found = RefCell::new(Vec::new());
+        let events = Mutex::new(Vec::new());
+        let found = Mutex::new(Vec::new());
         let backend = RecordingTarget { events: &events };
         let mut diags = DiagSink::new();
         let analysis = analysis(&sources, &mut diags);
@@ -229,6 +231,6 @@ mod tests {
         );
         assert!(diags.diags.is_empty(), "{:#?}", diags.diags);
         // The callee's own file reports `used`, which only the other file expanded.
-        assert_eq!(found.into_inner(), ["Callee:used".to_string()]);
+        assert_eq!(found.into_inner().unwrap(), ["Callee:used".to_string()]);
     }
 }

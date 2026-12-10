@@ -40,7 +40,7 @@ pub(crate) struct DependencyPlatform {
     platform: Box<dyn SemanticPlatform>,
     symbols: SymbolTable,
     /// Memoized merges over the immutable platform and source symbol tables.
-    symbols_memo: std::cell::RefCell<
+    symbols_memo: crate::worker_cells::SharedCell<
         FxHashMap<SymbolNamespace, FxHashMap<String, std::sync::Arc<ResolvedSymbols>>>,
     >,
 }
@@ -889,6 +889,25 @@ mod tests {
             std::sync::Arc::ptr_eq(&first, &second),
             "repeated queries must not re-merge the namespace record"
         );
+    }
+
+    #[test]
+    fn a_record_merged_on_one_thread_serves_another() {
+        let fqn = crate::types::type_name("demo/shared");
+        let mut primary = TypeVisibility::default();
+        primary.public.insert(fqn, true);
+        let platform =
+            DependencyPlatform::new(Box::new(primary), crate::resolve::SymbolTable::default());
+        let namespace = SymbolNamespace::Package(crate::types::type_name("demo"));
+        let first = std::thread::scope(|scope| {
+            scope
+                .spawn(|| platform.symbols(namespace, "shared"))
+                .join()
+                .expect("the worker queries the platform")
+        });
+        let second = platform.symbols(namespace, "shared");
+        assert!(!first.is_empty());
+        assert!(std::sync::Arc::ptr_eq(&first, &second));
     }
 
     #[test]
