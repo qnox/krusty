@@ -14,7 +14,9 @@ pub enum IntegerConstant {
     Unsigned(u64),
     /// Signed `Int` arithmetic that reached a division or remainder by zero.
     ///
-    /// There is no magnitude. Every `Int` still adapts to `Long`, and this does not narrow.
+    /// There is no magnitude. Every `Int` still adapts to `Long`, and this does not narrow. An
+    /// explicit call of a builtin arithmetic member (`1.plus(1)`) is the same kind of `Int`
+    /// constant: kotlinc widens it to `Long` but does not narrow it.
     /// Executing the expression throws; a `const val` cannot publish it.
     DivisionByZero,
 }
