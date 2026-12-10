@@ -148,6 +148,7 @@ impl ProductionSignatureSemantics<'_> {
             {
                 return self
                     .apply_demanded_member(
+                        scope,
                         receiver.get(),
                         &member,
                         &signature,
@@ -162,13 +163,15 @@ impl ProductionSignatureSemantics<'_> {
             {
                 return self
                     .apply_demanded_source_callable(
+                        scope,
                         source,
-                        Some(receiver.get()),
-                        &signature,
-                        &argument_types,
-                        None,
-                        &[],
-                        None,
+                        super::demanded_source_call::DemandedSourceCall::with_mapped_arguments(
+                            Some(receiver.get()),
+                            &signature,
+                            &argument_types,
+                            &[],
+                            None,
+                        ),
                     )
                     .map(Some);
             }

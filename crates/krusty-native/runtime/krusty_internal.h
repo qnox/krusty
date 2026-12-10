@@ -101,6 +101,15 @@ struct KThread {
    Kotlin reports an exception nothing caught on `thread`, and end the process with 134. */
 void kt_report_uncaught(const char *thread, size_t thread_length);
 
+/* The thread that holds the mutator lock, or NULL while every thread is in foreign code. */
+extern KThread *kt_running;
+
+/* The same for the calling thread, whose name is its own. Only the holder calls it. */
+void kt_end_on_uncaught_current(void);
+
+/* The thread ended: its workers (`krusty_workers.c`) end with it. */
+void kt_workers_thread_ended(KThread *thread);
+
 /* A NULL-terminated vector of `NAME=value` strings. Linux leaves its auxiliary vector after
    the final NULL. Other platforms expose only the environment vector. */
 char **kt_process_environment(void);

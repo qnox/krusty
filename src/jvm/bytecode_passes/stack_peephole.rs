@@ -13,11 +13,11 @@
 //!
 //! A pure push is a constant, a local load, a one-word or two-word `ldc`, or `Unit.INSTANCE`. The
 //! `nop`s this leaves go the way kotlinc's `nop` cleanup takes them (see
-//! [`super::redundant_nops::required_nops`]).
+//! [`super::redundant_nops::remove_selected`]).
 
 use std::collections::BTreeSet;
 
-use super::redundant_nops::required_nops;
+use super::redundant_nops::remove_selected;
 use crate::jvm::method_node::{Insn, LabelId, MethodNode, Node};
 
 const NOP: u8 = 0x00;
@@ -248,15 +248,7 @@ pub(crate) fn optimize(method: &mut MethodNode) -> bool {
     if !changed {
         return false;
     }
-    let required = required_nops(method);
-    let mut removed: Vec<usize> = made_nops
-        .into_iter()
-        .filter(|&at| method.nodes[at] == Node::Insn(Insn::Op(NOP)) && !required.contains(&at))
-        .collect();
-    removed.sort_unstable();
-    for &at in removed.iter().rev() {
-        method.nodes.remove(at);
-    }
+    remove_selected(method, &made_nops);
     true
 }
 
@@ -345,6 +337,22 @@ mod tests {
 
     fn ok(insns: &[Insn]) -> Vec<Result<Insn, (u8, usize)>> {
         insns.iter().cloned().map(Ok).collect()
+    }
+
+    #[test]
+    fn only_nops_created_by_the_peephole_are_removed() {
+        let insns = [
+            Insn::Op(NOP),
+            Insn::Op(ICONST_0),
+            Insn::Op(POP),
+            Insn::Op(RETURN),
+        ];
+        let mut original = body(&ok(&insns), &[]);
+        let mut expected = original.method.nodes.clone();
+        expected.retain(|node| !matches!(node, Node::Insn(Insn::Op(ICONST_0 | POP))));
+
+        assert!(optimize(&mut original.method));
+        assert_eq!(original.method.nodes, expected);
     }
 
     #[test]

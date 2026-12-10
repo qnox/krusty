@@ -944,6 +944,19 @@ pub struct MetaConstructor {
 }
 
 impl MetaProp {
+    /// The property-target intrinsic marker applies to reads through its getter.
+    pub(crate) fn with_intrinsic_getter_annotation(
+        &self,
+        mut getter: crate::libraries::LibraryCallable,
+    ) -> crate::libraries::LibraryCallable {
+        if self.intrinsic_const_evaluation {
+            getter
+                .annotations
+                .push(crate::types::wk::intrinsic_const_evaluation());
+        }
+        getter
+    }
+
     pub fn context_parameter_identities(&self) -> Vec<crate::fir::ResolvedParameterIdentity> {
         assert_eq!(
             self.context_params.len(),

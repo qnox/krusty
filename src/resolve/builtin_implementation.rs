@@ -97,14 +97,7 @@ pub(crate) fn record_override_edges(
     file_index: u32,
 ) -> Result<(), ExternalCallableId> {
     let file = crate::fir::SourceFileId::from_raw(file_index);
-    for raw in 0..index.declaration_count() {
-        let declaration = crate::fir::DeclarationId::from_raw(raw as u32);
-        if !index
-            .declaration_anchor(declaration)
-            .is_some_and(|anchor| anchor.source == file)
-        {
-            continue;
-        }
+    for &declaration in index.declarations_in_source(file) {
         for edge in index.function_overrides(declaration) {
             for target in [edge.implementation, edge.overridden] {
                 if let crate::fir::ResolvedFunctionOverrideTarget::External(identity) = target {
