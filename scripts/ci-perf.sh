@@ -28,7 +28,9 @@ probe() {
 # Hosted runners restrict unprivileged sampling (`kernel.perf_event_paranoid`, which Ubuntu raises
 # to 4) but give the job passwordless sudo, so lift the restriction when the probe is refused.
 allow_sampling() {
-    sudo -n sysctl -w kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0 >> "$1/perf.log" 2>&1
+    sudo -n sysctl -w kernel.perf_event_paranoid=-1 >> "$1/perf.log" 2>&1 || return 1
+    # Kernel addresses are not needed for the user-space samples; a refusal here is not fatal.
+    sudo -n sysctl -w kernel.kptr_restrict=0 >> "$1/perf.log" 2>&1 || true
 }
 
 start() {
@@ -63,11 +65,17 @@ stop() {
     recordings=("$dir"/*.data)
     [ "${#recordings[@]}" -gt 0 ] || { notice "no samples were recorded for $name"; return 0; }
     # Sampling never fails the lane: a recording perf cannot read says why and is left out.
-    local data
-    for data in "${recordings[@]}"; do
-        perf script -i "$data" -F comm,ip,sym,dso 2>> "$dir/perf.log" || notice "perf could not read $(basename "$data")"
-    done | python3 "$here/oss-corpus/hotspots.py" fold --dso "$krusty_objects" > "$dir/$name.folded" ||
+    # Every test command writes its own recording, so a lane has hundreds of them. `--no-inline`
+    # skips the addr2line walk for inlined frames, which dominates the cost of `perf script` on a
+    # large binary, and the recordings are converted in parallel, one output file each.
+    printf '%s\0' "${recordings[@]}" |
+        xargs -0 -P "$(nproc)" -I{} sh -c \
+            'perf script -i "$1" --no-inline -F comm,ip,sym,dso > "$1.script" 2>> "$2" || echo "ci-perf: perf could not read $(basename "$1")" >&2' \
+            _ {} "$dir/perf.log"
+    local -a scripts=("${recordings[@]/%/.script}")
+    cat "${scripts[@]}" | python3 "$here/oss-corpus/hotspots.py" fold --dso "$krusty_objects" > "$dir/$name.folded" ||
         { notice "could not fold the samples of $name: $(tail -n 3 "$dir/perf.log" | tr '\n' ' ')"; rm -f "$dir/$name.folded"; }
+    rm -f "${scripts[@]}"
     rm -f "${recordings[@]}"
     [ ! -f "$dir/$name.folded" ] || notice "$(awk '{ n += $NF } END { print n + 0 }' "$dir/$name.folded") krusty samples in $name"
 }
