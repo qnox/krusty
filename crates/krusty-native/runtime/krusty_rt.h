@@ -814,6 +814,8 @@ kt_long kt_range_iterator_next(KRef iterator);
 /* Defaults, callable directly for `super.toString()` and friends. */
 kt_boolean kt_any_equals(KRef self, KRef other);
 kt_int kt_any_hash_code(KRef self);
+/* The standard library's `identityHashCode`, by the symbol its `@GCUnsafeCall` names. */
+kt_int Kotlin_Any_hashCode(KRef self);
 KRef kt_any_to_string(KRef self);
 
 /* `a.equals(b)` and `a.hashCode()` through the receiver's vtable; null-safe in Kotlin's sense
