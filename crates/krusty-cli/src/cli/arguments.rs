@@ -356,6 +356,21 @@ pub(super) fn apply(
         // reported like any other ignored option rather than silently defaulting.
         "-jvm-target" => parsed.jvm_target = Some(text.to_string()),
         "-Xjdk-release" => parsed.jdk_release = Some(text.to_string()),
+        // kotlinc's count of threads for independent work: `0` is one per core, which is what
+        // krusty uses when the argument is absent. The errors are kotlinc's words.
+        "-Xbackend-threads" => match text.parse::<i32>() {
+            Ok(threads) if threads < 0 => opts
+                .errors
+                .push("-Xbackend-threads value cannot be negative".to_string()),
+            Ok(threads) => {
+                opts.worker_threads = usize::try_from(threads)
+                    .ok()
+                    .and_then(std::num::NonZeroUsize::new);
+            }
+            Err(_) => opts.errors.push(format!(
+                "cannot parse -Xbackend-threads value: \"{text}\". Please use an integer number"
+            )),
+        },
         // `-jvm-default` decides the JVM shape of an interface's members with bodies; the legacy
         // `-Xjvm-default` spelling names the same three shapes differently.
         "-jvm-default" => apply_jvm_default(opts, name, text, JvmDefaultMode::parse),
