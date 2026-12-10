@@ -12,7 +12,7 @@ class C<out T> {
     val p: @UnsafeVariance T? = null
 }
 ";
-    let classpath = common::mock_runtime::mock_runtime_classpath(vec![common::stdlib_jar()]);
+    let classpath = crate::mock_runtime_support::mock_runtime_classpath(vec![common::stdlib_jar()]);
     let result = common::compiler_diagnostics_with_shared_args(
         &[("Targets.kt", source)],
         &classpath,

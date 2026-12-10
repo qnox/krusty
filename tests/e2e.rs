@@ -29,6 +29,8 @@ mod e2e_support;
 mod inner_class_rows_support;
 #[path = "common/kotlin_native_multimodule.rs"]
 mod kotlin_native_multimodule_support;
+#[path = "common/mock_runtime.rs"]
+mod mock_runtime_support;
 #[path = "common/native_klib_consumer.rs"]
 mod native_klib_consumer_support;
 #[path = "common/reference_box.rs"]

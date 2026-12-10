@@ -32,7 +32,6 @@ pub use metadata_diff::{
     metadata_diff_against_kotlinc_module, metadata_header_diff_against_kotlinc_cp,
     metadata_headers_diff_against_kotlinc_cp,
 };
-pub mod mock_runtime;
 pub mod source_set_compile;
 
 // Re-exported so a test writes `common::expect_native_box` like every other helper here. The
