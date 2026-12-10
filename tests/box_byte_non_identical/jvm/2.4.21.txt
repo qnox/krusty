@@ -391,7 +391,6 @@ coroutines/controlFlow/doWhileWithInline.kt
 coroutines/controlFlow/forWithStep.kt
 coroutines/controlFlow/labeledWhile.kt
 coroutines/controlFlow/multipleCatchBlocksSuspend.kt
-coroutines/controlFlow/returnFromFinally.kt
 coroutines/controlFlow/throwFromCatch.kt
 coroutines/controlFlow/throwFromFinally.kt
 coroutines/controlFlow_finally1.kt
