@@ -4,7 +4,7 @@
 //! narrowings of every binding the body writes. Writes are recorded by resolved binding identity
 //! while the body is checked, never by spelling: a same-named inner declaration is another value.
 
-use crate::fx_hash::HashSet;
+use crate::fx_hash::{HashMap, HashSet};
 
 use crate::diag::Span;
 use crate::types::Ty;
@@ -18,13 +18,37 @@ use super::{Checker, CheckerScope};
 /// direct/replacement writes from in-place compound calls.
 #[derive(Default)]
 pub(super) struct TryBodyWrites {
-    all: HashSet<BindingIdentity>,
+    all: HashMap<BindingIdentity, WrittenReads>,
     implication_replacements: HashSet<BindingIdentity>,
+}
+
+/// The read types the writes of one binding leave behind. A write that leaves no narrower read
+/// type than the declaration makes the binding unknown at every successor of the region.
+#[derive(Default)]
+struct WrittenReads {
+    types: Vec<Ty>,
+    declared: bool,
+}
+
+impl WrittenReads {
+    fn record(&mut self, narrowed: Option<Ty>) {
+        match narrowed {
+            Some(ty) if !self.types.contains(&ty) => self.types.push(ty),
+            Some(_) => {}
+            None => self.declared = true,
+        }
+    }
 }
 
 impl TryBodyWrites {
     pub(super) fn extend(&mut self, other: Self) {
-        self.all.extend(other.all);
+        for (identity, reads) in other.all {
+            let merged = self.all.entry(identity).or_default();
+            for ty in reads.types {
+                merged.record(Some(ty));
+            }
+            merged.declared |= reads.declared;
+        }
         self.implication_replacements
             .extend(other.implication_replacements);
     }
@@ -97,7 +121,7 @@ impl Checker<'_> {
             if let Some(identity) = local.lexical_capture_identity {
                 for written in &mut self.try_body_writes {
                     let identity = BindingIdentity::new(identity);
-                    written.all.insert(identity);
+                    written.all.entry(identity).or_default().record(narrowed);
                     written.implication_replacements.insert(identity);
                 }
             }
@@ -147,15 +171,42 @@ impl Checker<'_> {
         scope: &CheckerScope<'_>,
         written: &TryBodyWrites,
     ) {
-        for &identity in &written.all {
+        for (&identity, reads) in &written.all {
             if let Some((name, local)) = self.visible_local_binding(scope, identity) {
+                // The region can be left after any of its writes or before all of them, so the
+                // binding reads as the join of the entry read and every written read. kotlinc
+                // keeps a type every such point proves: `s = "a"; try { s = "b" } catch ...`
+                // leaves `s` a `String` in the catch.
+                let entry = self.local_narrowing(scope, &name).unwrap_or(local.ty);
                 scope.forget_paths_rooted_at(&PathRoot::Value(local.flow_identity));
                 if written.implication_replacements.contains(&identity) {
                     self.forget_implied_facts(scope, local.flow_identity);
                 }
-                self.record_local_read_fact(scope, &name, None);
+                let joined = self.proved_by_every_write(local.declared_ty, entry, reads);
+                self.record_local_read_fact(scope, &name, joined);
             }
         }
+    }
+
+    /// The narrower-than-declared read type the entry and every write of a region prove together.
+    fn proved_by_every_write(&self, declared: Ty, entry: Ty, reads: &WrittenReads) -> Option<Ty> {
+        if reads.declared {
+            return None;
+        }
+        let reads = reads
+            .types
+            .iter()
+            .copied()
+            .chain(Some(entry))
+            .collect::<Vec<_>>();
+        let no_facets = vec![&[][..]; reads.len()];
+        let (joined, _) = self.joined_edge_reads(&reads, &no_facets);
+        let joined = joined?;
+        (joined != declared
+            && joined != Ty::Error
+            && !joined.mentions_pending()
+            && self.receiver_is_assignable(joined, declared))
+        .then_some(joined)
     }
 
     /// The final read fact left by each binding a finalizer writes. Capture this before restoring
@@ -168,7 +219,7 @@ impl Checker<'_> {
     ) -> Vec<(String, Option<Ty>)> {
         written
             .all
-            .iter()
+            .keys()
             .filter_map(|&identity| {
                 let (name, _) = self.visible_local_binding(scope, identity)?;
                 Some((name.clone(), scope.local_narrowing(&name)))
