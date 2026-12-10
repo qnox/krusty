@@ -186,6 +186,17 @@ pub(super) fn recognize(
             if comparison.is_unsigned() && ir.range_runtime.unsigned_compare(comparison).is_none() {
                 return None;
             }
+            if comparison.is_unsigned()
+                && operands.iter().any(|&operand| {
+                    operand != comparison
+                        && ir
+                            .range_runtime
+                            .unsigned_widening(operand, comparison)
+                            .is_none()
+                })
+            {
+                return None;
+            }
             (comparison, false)
         }
         ContainsRole::Iterable => {

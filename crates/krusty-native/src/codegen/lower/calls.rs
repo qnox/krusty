@@ -797,16 +797,7 @@ impl BodyLowering<'_, '_, '_> {
                         // The unsigned integers: a value class the erasure made look like the
                         // signed number sharing its bits, so every member where that difference
                         // shows is answered on purpose rather than by the signed instruction.
-                        // The selected declaration says which unsigned class it belongs to; the
-                        // receiver's own type may be a type parameter bounded by it.
-                        let unsigned_owner = [Ty::UByte, Ty::UShort, Ty::UInt, Ty::ULong]
-                            .into_iter()
-                            .find(|ty| {
-                                ty.kotlin_class_internal() == Some(realization.physical_owner)
-                            });
-                        if let Some(element) =
-                            unsigned_owner.or_else(|| self.checked_type(receiver))
-                        {
+                        if let Some(element) = self.checked_type(receiver) {
                             if let Some(realized) =
                                 self.unsigned_member(element, &name, params, *ret, receiver, args)
                             {

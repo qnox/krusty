@@ -448,6 +448,11 @@ impl Realizer<'_> {
             return operand;
         }
         if let Some(widening) = widening {
+            // The selected member's receiver is the unsigned class itself, so a `T : UInt`
+            // operand is the member's receiver as that bound.
+            if let Some(bound) = ty.map(Ty::range_operand_bound) {
+                self.ir.set_logical_type(operand, bound);
+            }
             return self.runtime_member_call(&widening, operand);
         }
         self.add_checked(
