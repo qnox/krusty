@@ -10,9 +10,9 @@ fn mapped_number_members_publish_only_their_kotlin_names() {
     ) else {
         return;
     };
-    let libraries = initialized_libraries(std::rc::Rc::new(crate::jvm::classpath::Classpath::new(
-        vec![stdlib, jdk],
-    )));
+    let libraries = initialized_libraries(std::sync::Arc::new(
+        crate::jvm::classpath::Classpath::new(vec![stdlib, jdk]),
+    ));
     let classifier = libraries
         .classifier_record(type_name("java/lang/Number"))
         .expect("Number classifier");
@@ -36,9 +36,9 @@ fn atomics_map_onto_the_jdk_one_way() {
     ) else {
         return;
     };
-    let libraries = initialized_libraries(std::rc::Rc::new(crate::jvm::classpath::Classpath::new(
-        vec![stdlib, jdk],
-    )));
+    let libraries = initialized_libraries(std::sync::Arc::new(
+        crate::jvm::classpath::Classpath::new(vec![stdlib, jdk]),
+    ));
     let kotlin = libraries
         .classifier_record(type_name("kotlin/concurrent/atomics/AtomicInt"))
         .expect("AtomicInt classifier");
@@ -100,9 +100,9 @@ fn mapped_kotlin_number_publishes_jdk_realizations_without_stdlib() {
     let Some(jdk) = crate::toolchain::jdk_modules() else {
         return;
     };
-    let libraries = initialized_libraries(std::rc::Rc::new(crate::jvm::classpath::Classpath::new(
-        vec![jdk],
-    )));
+    let libraries = initialized_libraries(std::sync::Arc::new(
+        crate::jvm::classpath::Classpath::new(vec![jdk]),
+    ));
     let classifier = libraries
         .classifier_record(type_name("kotlin/Number"))
         .expect("kotlin.Number");
@@ -137,9 +137,9 @@ fn mapped_throwable_constructors_keep_kotlin_parameter_names_and_jvm_realization
     ) else {
         return;
     };
-    let libraries = initialized_libraries(std::rc::Rc::new(crate::jvm::classpath::Classpath::new(
-        vec![stdlib, jdk],
-    )));
+    let libraries = initialized_libraries(std::sync::Arc::new(
+        crate::jvm::classpath::Classpath::new(vec![stdlib, jdk]),
+    ));
     let classifier = libraries
         .classifier_record(type_name("kotlin/Throwable"))
         .expect("Throwable classifier");
@@ -174,9 +174,9 @@ fn mapped_mutable_list_publishes_its_applied_read_only_supertype() {
     let Some(stdlib) = crate::toolchain::stdlib_jar() else {
         return;
     };
-    let libraries = initialized_libraries(std::rc::Rc::new(crate::jvm::classpath::Classpath::new(
-        vec![stdlib],
-    )));
+    let libraries = initialized_libraries(std::sync::Arc::new(
+        crate::jvm::classpath::Classpath::new(vec![stdlib]),
+    ));
     let actual = Ty::obj_args("kotlin/collections/MutableList", &[Ty::String]);
     let supertypes = crate::symbol_resolver::direct_supertypes(&libraries, actual);
     assert!(
@@ -249,9 +249,9 @@ fn atomic_exchange_uses_the_stdlib_jvm8_static_realizations() {
     ) else {
         return;
     };
-    let libraries = initialized_libraries(std::rc::Rc::new(crate::jvm::classpath::Classpath::new(
-        vec![stdlib, jdk],
-    )));
+    let libraries = initialized_libraries(std::sync::Arc::new(
+        crate::jvm::classpath::Classpath::new(vec![stdlib, jdk]),
+    ));
     for (owner, name, physical, descriptor) in [
         ("AtomicInt", "compareAndExchange", "AtomicInteger", "II)I"),
         ("AtomicLong", "compareAndExchange", "AtomicLong", "JJ)J"),
@@ -383,9 +383,9 @@ fn java_collection_faces_keep_their_own_realizing_methods() {
     ) else {
         return;
     };
-    let libraries = initialized_libraries(std::rc::Rc::new(crate::jvm::classpath::Classpath::new(
-        vec![stdlib, jdk],
-    )));
+    let libraries = initialized_libraries(std::sync::Arc::new(
+        crate::jvm::classpath::Classpath::new(vec![stdlib, jdk]),
+    ));
     let string = Ty::String;
     let pair = [string, string];
     let one = [string];

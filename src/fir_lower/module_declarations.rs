@@ -251,15 +251,18 @@ fn module_parameter_identities(
     )
 }
 
-/// The records a module declaration carries for its type parameters: identity and bounds.
+/// The declared type parameters a referenced module callable carries into backend lowering.
 fn callable_type_parameters(
     parameters: Vec<crate::ir::IrTypeParameter>,
 ) -> Box<[crate::ir::IrCallableTypeParameter]> {
     parameters
         .into_iter()
         .map(|parameter| crate::ir::IrCallableTypeParameter {
+            name: parameter.name,
             semantic_name: parameter.semantic_name,
             bounds: parameter.bounds.into_boxed_slice(),
+            variance: parameter.variance,
+            reified: parameter.reified,
         })
         .collect()
 }
@@ -431,6 +434,7 @@ fn publish_property(
                 crate::fir::PropertyAccessor::Setter,
             ),
             flags: header.flags,
+            actualized_expect: super::within_actualized_expect(index, property.declaration),
             compile_time_constant: index
                 .compile_time_constant(property.declaration)
                 .and_then(crate::ir::IrConst::from_library_constant),
@@ -717,6 +721,19 @@ pub(super) fn publish_referenced(
             crate::fir::ResolvedFunctionOverrideTarget::External(_) => None,
         }
     }));
+    // A declaration can need its selected default provider's header even if no body calls it.
+    callables.extend(
+        ir.checked_callable_functions
+            .values()
+            .filter_map(
+                |&function| match ir.inherited_param_default_provider(function) {
+                    Some(crate::fir::ResolvedFunctionOverrideTarget::Module(provider)) => {
+                        Some(provider)
+                    }
+                    _ => None,
+                },
+            ),
+    );
     // A member of a slot a target compares by the header its declaring file realizes.
     callables.extend(
         ir.function_slot_families
@@ -758,4 +775,62 @@ pub(super) fn publish_referenced(
         publish_constructor(index, ir, constructor)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_module_constructor_uses_the_realized_owner_and_carriers() {
+        use crate::ir::{IrConst, IrTypeParameter};
+        use crate::types::{type_name, Ty, TypeVariance, Visibility};
+
+        let mut ir = crate::ir::IrFile::default();
+        let declaration = crate::fir::DeclarationId::from_raw(1);
+        let source_owner = type_name("sample/ExpectedInner");
+        let actual_owner = type_name("sample/ActualInner");
+        let source_outer = type_name("sample/ExpectedOuter");
+        let actual_outer = type_name("sample/ActualOuter");
+        let source_carrier = type_name("sample/Count");
+        let value = ir.add_expr(IrExpr::Const(IrConst::Null));
+        ir.module_constructions.selected.insert(value, declaration);
+        ir.module_constructions.records.insert(
+            declaration,
+            IrModuleConstructor {
+                owner: source_owner,
+                owner_flags: Default::default(),
+                flags: Default::default(),
+                visibility: Visibility::Public,
+                context_parameter_count: 0,
+                parameters: vec![Ty::obj_name(source_carrier)].into_boxed_slice(),
+                outer: Some(source_outer),
+                owner_type_parameters: callable_type_parameters(vec![IrTypeParameter {
+                    name: "T".into(),
+                    semantic_name: "T".into(),
+                    bounds: vec![(Ty::obj_name(source_carrier), false)],
+                    variance: TypeVariance::Invariant,
+                    reified: false,
+                    captured_from_enclosing: false,
+                    erased_upper_bound: None,
+                }]),
+            },
+        );
+
+        ir.remap_classifier_identities(&crate::fx_hash::HashMap::from_iter([
+            (source_owner, actual_owner),
+            (source_outer, actual_outer),
+            (source_carrier, type_name("kotlin/UInt")),
+        ]));
+
+        assert_eq!(ir.module_constructions.selected[&value], declaration);
+        let constructor = &ir.module_constructions.records[&declaration];
+        assert_eq!(constructor.owner, actual_owner);
+        assert_eq!(constructor.outer, Some(actual_outer));
+        assert_eq!(&*constructor.parameters, &[Ty::UInt]);
+        assert_eq!(
+            &*constructor.owner_type_parameters[0].bounds,
+            &[(Ty::UInt, false)]
+        );
+    }
 }

@@ -117,7 +117,7 @@ fn a_builtin_annotation_publishes_the_targets_its_fragment_declares() {
     std::fs::create_dir_all(&root).unwrap();
     write_annotation_builtins(&root);
     let libraries =
-        JvmLibraries::new(std::rc::Rc::new(Classpath::new(vec![root.clone()]))).unwrap();
+        JvmLibraries::new(std::sync::Arc::new(Classpath::new(vec![root.clone()]))).unwrap();
     let annotation = libraries
         .builtin_library_type(type_name("p/Ann"))
         .expect("decoded builtin annotation");

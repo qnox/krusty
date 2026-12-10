@@ -95,7 +95,7 @@ pub(super) fn record_inherited_statuses(
         ),
     ] {
         if status != ReturnValueStatus::Unspecified {
-            ir.fn_return_value_statuses.insert(function, status);
+            ir.facts_mut(function).return_value_status = Some(status);
         }
     }
 }

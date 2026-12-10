@@ -27,11 +27,14 @@ mod constructions;
 mod elvis_blocks;
 mod enum_members;
 mod instance_storage;
+pub(super) use instance_storage::EnclosingStorage;
+mod local_functions;
 mod loops;
 mod object_literals;
 mod property_references;
 mod safe_calls;
 mod sam_conversions;
+mod shared_cells;
 use safe_calls::NullProvenRead;
 mod string_templates;
 pub(super) mod termination;
@@ -156,6 +159,17 @@ pub(super) trait CallLinker {
     /// preparation later supplies the target continuation ABI.
     fn is_suspend_callable(&self, _target: crate::fir::ExternalCallableId) -> bool {
         false
+    }
+
+    /// The declaration `callee` overrides that supplies the defaults `callee` itself does not
+    /// declare, which a call leaving such a parameter out goes through: an override inherits its
+    /// overridden declaration's defaults. `None` when `callee` or no declaration it overrides
+    /// declares a default.
+    fn defaults_supplier(
+        &mut self,
+        _callee: &KlibPublicIdSignature,
+    ) -> Lowered<Option<KlibPublicIdSignature>> {
+        Ok(None)
     }
 
     /// The same authenticated primitive call shape that dependency planning treats as a leaf.
@@ -530,6 +544,14 @@ pub(super) trait CallLinker {
         let _ = name;
         unsupported("an object literal supertype")
     }
+
+    /// Whether a cast's operand type and target erase to one classifier, by the rule the checker
+    /// plans a source cast with ([`crate::erased_upper_bound::same_erased_upper_bound`]). A linker with no
+    /// declaration source plans no such cast.
+    fn same_erased_upper_bound(&self, operand: Ty, target: Ty) -> bool {
+        let _ = (operand, target);
+        false
+    }
 }
 
 /// What a constructor call does with the constructor it names.
@@ -677,6 +699,10 @@ pub(super) struct BodyLowering<'a> {
         HashMap<crate::metadata::klib_ir::KlibIrSignature, object_literals::ObjectMember>,
     /// The local classes declared as statements of this body, by constructor signature.
     local_classes: HashMap<crate::metadata::klib_ir::KlibIrSignature, object_literals::LocalClass>,
+    /// The local functions declared as statements of this body or an enclosing one, by
+    /// signature.
+    local_functions:
+        HashMap<crate::metadata::klib_ir::KlibIrSignature, local_functions::LocalFunction>,
     /// The member function whose `return`s are being lowered, when that is not the template.
     member_return: Option<KlibIrSymbol>,
     /// The result type of [`Self::member_return`].
@@ -684,6 +710,8 @@ pub(super) struct BodyLowering<'a> {
     /// The declarations enclosing this closure whose `return`s its body may name, innermost last,
     /// with their result types: a non-local return, valid only where the closure is inlined.
     enclosing_returns: Vec<(KlibIrSymbol, Ty)>,
+    /// The values the closures and local declarations nested in this body mention.
+    nested_reads: HashSet<&'a KlibIrSymbol>,
 }
 
 impl<'a> BodyLowering<'a> {
@@ -717,6 +745,8 @@ impl<'a> BodyLowering<'a> {
             object_members: HashMap::default(),
             enclosing_returns: Vec::new(),
             local_classes: HashMap::default(),
+            local_functions: HashMap::default(),
+            nested_reads: HashSet::default(),
         }
     }
 
@@ -747,11 +777,21 @@ impl<'a> BodyLowering<'a> {
         self
     }
 
+    /// This member body as one of an inner class, whose property references may designate the
+    /// fields of the class holding its instance, `enclosing`.
+    pub(super) fn designating_within(mut self, enclosing: Option<EnclosingStorage<'a>>) -> Self {
+        self.instance_storage = self
+            .instance_storage
+            .take()
+            .map(|frame| frame.within(enclosing));
+        self
+    }
+
     fn statement(&mut self, statement: &KlibIrStatement) -> Lowered<ExprId> {
         match statement {
             KlibIrStatement::Expression(expression) => self.discarded(*expression),
             KlibIrStatement::Variable(variable) => self.variable(*variable),
-            KlibIrStatement::Function(_) => unsupported("a local function"),
+            KlibIrStatement::Function(function) => self.local_function_statement(*function),
             KlibIrStatement::Class(class) => self.local_class_statement(*class),
             KlibIrStatement::LocalDelegatedProperty(_) => unsupported("a local delegated property"),
             KlibIrStatement::TypeAlias(_) => unsupported("a local type alias"),
@@ -1153,7 +1193,16 @@ impl<'a> BodyLowering<'a> {
             Some(mut supertypes) => {
                 supertypes.find_map(|supertype| self.linker.applied_supertype(supertype, owner))
             }
-            None => self.linker.applied_supertype(sub, owner),
+            None => match sub.non_null().kind() {
+                // A type parameter is a subtype of `owner` through its declared bounds.
+                crate::types::TyKind::TyParam(name, _) => self
+                    .header
+                    .type_parameters()
+                    .declared_bounds(name.as_str())?
+                    .iter()
+                    .find_map(|&bound| self.applied_supertype(bound, owner)),
+                _ => self.linker.applied_supertype(sub, owner),
+            },
         }
     }
 
@@ -1280,22 +1329,39 @@ impl<'a> BodyLowering<'a> {
         Ok((self.ir.add_expr(IrExpr::Const(value)), constant_ty))
     }
 
+    /// The field of the enclosing instance `capture` names, read from this frame's receiver.
+    fn capture_field(&mut self, capture: object_literals::CaptureField) -> ExprId {
+        let receiver = self.ir.add_expr(IrExpr::GetValue(0));
+        self.ir
+            .set_logical_type(receiver, Ty::obj_name(capture.class_name));
+        self.ir.add_expr(IrExpr::GetField {
+            receiver,
+            class: capture.class,
+            index: capture.index,
+        })
+    }
+
     fn read(&mut self, symbol: &KlibIrSymbol) -> Lowered<ExprId> {
         if let Some(capture) = self.captures.get(symbol).copied() {
-            let receiver = self.ir.add_expr(IrExpr::GetValue(0));
-            self.ir
-                .set_logical_type(receiver, Ty::obj_name(capture.class_name));
-            return Ok(self.ir.add_expr(IrExpr::GetField {
-                receiver,
-                class: capture.class,
-                index: capture.index,
-            }));
+            let field = self.capture_field(capture);
+            return Ok(match capture.cell {
+                Some(elem) => self.ir.add_expr(IrExpr::RefGet {
+                    holder: field,
+                    elem,
+                }),
+                None => field,
+            });
         }
         if let Some((_, initializer)) = self.compiler_alias(symbol) {
             return self.expression(initializer);
         }
         let (index, stability, erased) = if let Some(local) = self.locals.get(symbol) {
+            if local.shared {
+                return Ok(self.cell_read(local.index, local.ty));
+            }
             (local.index, Some(local.stability()), None)
+        } else if let Some((index, element)) = self.captured_cell(symbol) {
+            return Ok(self.cell_read(index, element));
         } else {
             let parameter = self
                 .header
@@ -1438,7 +1504,8 @@ impl<'a> BodyLowering<'a> {
         let init = self.operand(initializer, ty)?;
         // Initializers can declare locals of their own. Allocate the enclosing declaration only
         // after those locals, as checked FIR does, and keep its symbol invisible until then.
-        let local = self.locals.slot(variable, ty)?;
+        let local = self.shared_if_captured(variable, self.locals.slot(variable, ty)?);
+        let init = self.cell_initializer(local, init);
         self.locals.declare(&variable.base.symbol, local)?;
         self.locals
             .record_name(&variable.base.symbol, &variable.name);
@@ -1463,13 +1530,18 @@ impl<'a> BodyLowering<'a> {
     /// declared type as deferred, so each backend chooses that type's physical zero.
     fn deferred_variable(&mut self, id: KlibIrVariableId, ty: Ty) -> Lowered<ExprId> {
         let variable = self.arena.variable(id);
-        let local = self.locals.deferred(variable, ty)?;
+        let local = self.shared_if_captured(variable, self.locals.deferred(variable, ty)?);
         self.locals.declare(&variable.base.symbol, local)?;
         self.locals
             .record_name(&variable.base.symbol, &variable.name);
-        let zero = self.ir.add_expr(IrExpr::Const(deferred_zero(ty)));
-        self.ir.set_logical_type(zero, ty);
-        let declaration = self.named_local(local.index, ty, zero, &variable.name);
+        let initializer = if local.shared {
+            self.empty_cell(local)
+        } else {
+            let zero = self.ir.add_expr(IrExpr::Const(deferred_zero(ty)));
+            self.ir.set_logical_type(zero, ty);
+            zero
+        };
+        let declaration = self.named_local(local.index, ty, initializer, &variable.name);
         self.ir.deferred_local_types.insert(declaration, ty);
         Ok(declaration)
     }
@@ -1482,6 +1554,29 @@ impl<'a> BodyLowering<'a> {
         ty: Ty,
     ) -> Lowered<ExprId> {
         let Some(local) = self.locals.get(symbol) else {
+            if let Some(capture) = self.captures.get(symbol).copied() {
+                // An object's member assigns a captured `var` through the cell its field holds.
+                let Some(element) = capture.cell else {
+                    return Err(mismatch("a body assigns a value its object captured"));
+                };
+                if ty != Ty::Unit {
+                    return Err(mismatch("an assignment is not typed `Unit`"));
+                }
+                let value = self.operand(value, element)?;
+                let holder = self.capture_field(capture);
+                return Ok(self.ir.add_expr(IrExpr::RefSet {
+                    holder,
+                    elem: element,
+                    value,
+                }));
+            }
+            if let Some((index, element)) = self.captured_cell(symbol) {
+                if ty != Ty::Unit {
+                    return Err(mismatch("an assignment is not typed `Unit`"));
+                }
+                let value = self.operand(value, element)?;
+                return Ok(self.cell_write(index, element, value));
+            }
             return Err(match self.header.value(symbol) {
                 Some(_) => mismatch("a body assigns a parameter"),
                 None => KlibBodyDeclineReason::ForeignValue,
@@ -1494,6 +1589,9 @@ impl<'a> BodyLowering<'a> {
             return Err(mismatch("an assignment is not typed `Unit`"));
         }
         let value = self.operand(value, local.ty)?;
+        if local.shared {
+            return Ok(self.cell_write(local.index, local.ty, value));
+        }
         Ok(self.ir.add_expr(IrExpr::SetValue {
             var: local.index,
             value,

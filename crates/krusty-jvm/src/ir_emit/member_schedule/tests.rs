@@ -27,7 +27,7 @@ fn delegation_forwarders_follow_members_generated_later() {
     let forwarder = method(&mut ir, class, "greet");
     ir.interface_delegation_forwarders.insert(forwarder);
     let declared = method(&mut ir, class, "own");
-    ir.fn_source_order.insert(declared, 0);
+    ir.facts_mut(declared).source_order = Some(0);
     let generated = method(&mut ir, class, "toString");
 
     let order: Vec<u32> = source_ordered_members(&ir, &ir.classes[class as usize], None)
@@ -60,7 +60,7 @@ fn ir_plugin_members_follow_delegation_forwarders() {
     let forwarder = method(&mut ir, class, "greet");
     ir.interface_delegation_forwarders.insert(forwarder);
     let declared = method(&mut ir, class, "own");
-    ir.fn_source_order.insert(declared, 0);
+    ir.facts_mut(declared).source_order = Some(0);
 
     let order: Vec<u32> = source_ordered_members(&ir, &ir.classes[class as usize], None)
         .into_iter()

@@ -166,7 +166,7 @@ thread_local! {
     /// Stable jar/jimage classpaths reused per rayon thread. Module and javac scratch directories are
     /// deliberately excluded: their unique paths would retain one complete `Classpath` per corpus case
     /// after the directory was deleted, eventually reducing signature collection to swap-bound work.
-    static CP_CACHE: std::cell::RefCell<std::collections::HashMap<Vec<std::path::PathBuf>, std::rc::Rc<Classpath>>>
+    static CP_CACHE: std::cell::RefCell<std::collections::HashMap<Vec<std::path::PathBuf>, std::sync::Arc<Classpath>>>
         = std::cell::RefCell::new(std::collections::HashMap::new());
 }
 
@@ -174,15 +174,15 @@ fn classpath_paths_are_cacheable(paths: &[PathBuf]) -> bool {
     paths.iter().all(|path| path.is_file())
 }
 
-fn harness_classpath(paths: Vec<PathBuf>) -> std::rc::Rc<Classpath> {
+fn harness_classpath(paths: Vec<PathBuf>) -> std::sync::Arc<Classpath> {
     if !classpath_paths_are_cacheable(&paths) {
-        return std::rc::Rc::new(Classpath::new(paths));
+        return std::sync::Arc::new(Classpath::new(paths));
     }
     CP_CACHE.with(|cache| {
         cache
             .borrow_mut()
             .entry(paths.clone())
-            .or_insert_with(|| std::rc::Rc::new(Classpath::new(paths)))
+            .or_insert_with(|| std::sync::Arc::new(Classpath::new(paths)))
             .clone()
     })
 }
@@ -190,11 +190,11 @@ fn harness_classpath(paths: Vec<PathBuf>) -> std::rc::Rc<Classpath> {
 fn harness_classpath_with_friends(
     paths: Vec<PathBuf>,
     friend_paths: Vec<PathBuf>,
-) -> std::rc::Rc<Classpath> {
+) -> std::sync::Arc<Classpath> {
     if friend_paths.is_empty() {
         harness_classpath(paths)
     } else {
-        std::rc::Rc::new(Classpath::new_with_friend_paths(paths, friend_paths))
+        std::sync::Arc::new(Classpath::new_with_friend_paths(paths, friend_paths))
     }
 }
 
@@ -204,10 +204,10 @@ fn harness_classpath_with_friends(
 /// (instead of a scratch directory on the classpath) keeps the classpath entry set all-files, so
 /// the per-thread instance — and its composed package tree — is reused instead of being rebuilt
 /// per case, which profiling showed was ~a third of harness CPU.
-struct OverlayGuard(std::rc::Rc<Classpath>);
+struct OverlayGuard(std::sync::Arc<Classpath>);
 
 impl OverlayGuard {
-    fn set(cp: &std::rc::Rc<Classpath>, classes: &[(String, Vec<u8>)]) -> Option<OverlayGuard> {
+    fn set(cp: &std::sync::Arc<Classpath>, classes: &[(String, Vec<u8>)]) -> Option<OverlayGuard> {
         if classes.is_empty() {
             return None;
         }
@@ -346,7 +346,7 @@ fn plugin_provider(
 
 /// The JVM library provider a unit analyzes against, at the API version its command line selects.
 fn jvm_libraries(
-    cp: &std::rc::Rc<Classpath>,
+    cp: &std::sync::Arc<Classpath>,
     options: &krusty_cli::cli::Options,
 ) -> krusty::jvm::jvm_libraries::JvmLibraries {
     krusty::jvm::jvm_libraries::JvmLibraries::new(cp.clone())
@@ -1057,5 +1057,84 @@ fn a_reused_classpath_reads_each_overlay_class_s_own_constants() {
     assert_eq!(
         constant(&case("public static final String X = null;")),
         Vec::<&str>::new()
+    );
+}
+
+/// `static final String X = null` is not a non-null constant, so kotlinc leaves it flexible and the
+/// elvis smart-cast makes `return x` legal. On a reused classpath the field must not keep another
+/// `JavaClass.X`: a previous constant freezes as an invalid property constant and the case reports
+/// a diagnostic kotlinc does not.
+#[test]
+fn a_null_final_static_string_matches_kotlinc_after_another_java_class() {
+    const KOTLIN: &str = "fun test(x1: String?): String {\n    \
+        val x: String?\n    \
+        x = x1 ?: JavaClass.X\n    \
+        return x\n}\n";
+    let source = |field: &str| {
+        format!(
+            "// FILE: JavaClass.java\npublic class JavaClass {{\n    {field}\n}}\n\n\
+             // FILE: main.kt\n{KOTLIN}"
+        )
+    };
+    let classpath = [common::stdlib_jar()];
+    let jdk = common::jdk_modules();
+    for field in [
+        "public static final String X = \"previousCase\";",
+        "public static final int X = 1;",
+        "public static final Object X = null;",
+        "public static String X = null;",
+    ] {
+        let _ = compile_box_case(&source(field), "main", &classpath, Some(&jdk), &|_| {});
+    }
+    let null_field = source("public static final String X = null;");
+    let (compiled, files) = recording_diagnostics(|| {
+        compile_box_case(&null_field, "main", &classpath, Some(&jdk), &|_| {})
+    });
+    let diagnostics = files
+        .iter()
+        .flat_map(|file| file.diagnostics.iter())
+        .map(|diagnostic| {
+            diagnostic
+                .name
+                .map(|name| name.as_str().to_string())
+                .unwrap_or_else(|| "<unnamed>".to_string())
+        })
+        .collect::<Vec<_>>();
+    let failure = match &compiled {
+        Ok(_) => String::new(),
+        Err(CompileFailure::Rejected { report, .. }) => report.clone(),
+        Err(CompileFailure::CommandLineRefused(refusal)) => refusal.messages.join("\n"),
+        Err(CompileFailure::Harness(reason)) => reason.clone(),
+    };
+    assert!(
+        compiled.is_ok() && diagnostics.is_empty(),
+        "reused classpath reported {diagnostics:?}\n{failure}"
+    );
+
+    let scratch = common::scratch_dir().expect("scratch directory");
+    let java = scratch.join("JavaClass.java");
+    let kotlin = scratch.join("main.kt");
+    let output = scratch.join("out");
+    std::fs::write(
+        &java,
+        "public class JavaClass {\n    public static final String X = null;\n}\n",
+    )
+    .expect("write Java");
+    std::fs::write(&kotlin, KOTLIN).expect("write Kotlin");
+    std::fs::create_dir_all(&output).expect("create kotlinc output");
+    let (code, stderr) = common::kotlinc_compile(&[
+        "-d".to_string(),
+        output.to_string_lossy().into_owned(),
+        "-cp".to_string(),
+        common::stdlib_jar().to_string_lossy().into_owned(),
+        java.to_string_lossy().into_owned(),
+        kotlin.to_string_lossy().into_owned(),
+    ])
+    .expect("reference kotlinc available");
+    let _ = std::fs::remove_dir_all(scratch);
+    assert_eq!(
+        (code, stderr.trim()),
+        (0, ""),
+        "kotlinc does not accept the null final field"
     );
 }

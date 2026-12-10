@@ -175,27 +175,31 @@ fn assert_nested_like_kotlinc(
         .join("kotlin-stdlib.jar");
     let classpath_entries = vec![library, stdlib];
     let jdk = common::jdk_modules();
-    let cp = common::cached_classpath(&classpath_entries, Some(jdk.as_path()));
-    let platform = Box::new(
-        krusty::jvm::jvm_libraries::JvmLibraries::new(cp.clone())
-            .expect("JVM provider initialization")
-            .with_api_version(settings.api_version),
-    );
     let inputs = [krusty::source::SourceInput::kotlin(NESTED).with_file_stem("Use")];
     let mut diags = krusty::diag::DiagSink::new();
-    let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
-        &inputs,
-        common::with_native_plugins(krusty::compilation_target::CompilationTarget::Jvm, platform),
-        &krusty::features::Session::from(settings.features.clone()),
-        |_, _| {},
-        &mut diags,
-    );
-    let backend = krusty_jvm::JvmBackend::new(cp)
-        .with_annotations_in_metadata(settings.features.has("AnnotationsInMetadata"))
-        .with_pre_release_metadata(settings.features.is_pre_release())
-        .with_metadata_version(Some(settings.language_version.metadata_version()));
-    let output =
-        krusty::compiler::emit_analyzed(analysis, &["Use".to_owned()], &backend, &mut diags);
+    let output = common::on_compiler_thread(|| {
+        let cp = common::cached_classpath(&classpath_entries, Some(jdk.as_path()));
+        let platform = Box::new(
+            krusty::jvm::jvm_libraries::JvmLibraries::new(cp.clone())
+                .expect("JVM provider initialization")
+                .with_api_version(settings.api_version),
+        );
+        let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
+            &inputs,
+            common::with_native_plugins(
+                krusty::compilation_target::CompilationTarget::Jvm,
+                platform,
+            ),
+            &krusty::features::Session::from(settings.features.clone()),
+            |_, _| {},
+            &mut diags,
+        );
+        let backend = krusty_jvm::JvmBackend::new(cp)
+            .with_annotations_in_metadata(settings.features.has("AnnotationsInMetadata"))
+            .with_pre_release_metadata(settings.features.is_pre_release())
+            .with_metadata_version(Some(settings.language_version.metadata_version()));
+        krusty::compiler::emit_analyzed(analysis, &["Use".to_owned()], &backend, &mut diags)
+    });
     assert_eq!(diags.has_errors(), expected_errors > 0);
     if expected_errors == 0 {
         assert!(output

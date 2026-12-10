@@ -409,7 +409,7 @@ pub(super) fn discover_anonymous_object_captures_at(
         file_index,
         source_files: None,
         syms,
-        resolved_index: None,
+        declarations: CheckerDeclarationIndex::None,
         diags: &mut scratch,
         captures: CaptureDiscovery::Scratch,
         selected_declarations,

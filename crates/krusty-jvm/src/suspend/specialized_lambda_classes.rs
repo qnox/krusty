@@ -45,9 +45,13 @@ impl SpecializedLambdaClasses {
             let path = specialized_declaration_path(ir, function, facade)
                 .expect("a specialized suspend lambda retains an exact caller path");
             ir.declaration_paths.insert(from, path);
-            let name =
-                crate::ir_emit::lambda_class_names::specialized_name(ir, function, facade, modes)
-                    .expect("a specialized suspend lambda retains complete caller provenance");
+            let name = crate::ir_emit::lambda_class_names::specialized_name(
+                ir,
+                function,
+                facade,
+                crate::ir_emit::LambdaClassLookup::Lowering(modes),
+            )
+            .expect("a specialized suspend lambda retains complete caller provenance");
             let to = type_name(&name);
             let names = krusty::fx_hash::HashMap::from_iter([(from, to)]);
             ir.remap_classifier_identities(&names);

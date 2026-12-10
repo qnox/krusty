@@ -614,7 +614,13 @@ impl BodyFirChecker<'_> {
             })?;
             receiver.conversion = Some(FirConversion {
                 origin: cause,
-                kind: FirConversionKind::SmartCast { to },
+                kind: super::arguments::checked_smart_cast(
+                    self.body
+                        .expr(receiver.value)
+                        .expect("checked receiver expression")
+                        .ty,
+                    to,
+                ),
             });
         }
         Ok(receiver)

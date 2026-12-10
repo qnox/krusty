@@ -37,6 +37,20 @@ impl FirBody {
         values.chain(receivers).collect()
     }
 
+    /// The physical position of the first lifted capture parameter.
+    ///
+    /// kotlinc lifts a local function with its own context parameters and extension receiver
+    /// first, then the captures, then its value parameters: `context(c: C) fun T.f(v: Int)`
+    /// capturing `label` becomes `f(C, T, String, int)`. A lambda's implementation takes its
+    /// captures first, ahead of every parameter of its own.
+    pub fn capture_parameter_start(&self) -> u32 {
+        if self.local_callable.is_some() && self.source_lambda.is_none() {
+            index(self.context_receiver_types.len() + usize::from(self.receiver_type.is_some()))
+        } else {
+            0
+        }
+    }
+
     /// The physical position of the captured value `ordinal`.
     pub fn value_capture_position(&self, ordinal: usize) -> u32 {
         self.capture_position(FirCaptureParameter::Value(index(ordinal)))
@@ -53,7 +67,7 @@ impl FirBody {
             .iter()
             .position(|&candidate| candidate == parameter)
             .expect("a capture ordinal names one of the body's capture parameters");
-        index(position)
+        self.capture_parameter_start() + index(position)
     }
 
     /// Order the capture parameters of every local function and lambda nested in this body, once

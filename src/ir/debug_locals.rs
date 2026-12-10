@@ -38,11 +38,15 @@ impl IrFile {
     }
 }
 
-/// Backend-neutral origin of a debug-visible local materialized while expanding an inline body.
-/// Common lowering retains the source name separately in `IrFile::value_names` and records only
-/// the semantic role/depth here. A target owns separators, escaping, and synthetic spelling.
+/// Backend-neutral origin of a source or inline debug local.
+/// Common lowering retains the source name separately in `IrFile::value_names` and records the
+/// semantic role and inline depth here. A target owns separators, escaping, and synthetic spelling.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IrDebugLocalProvenance {
+    /// A named binding introduced by a lambda's destructured parameter.
+    DestructuredParameterComponent {
+        depth: u32,
+    },
     InlineValue {
         role: IrInlineLocalRole,
         depth: u32,
@@ -81,6 +85,12 @@ pub enum IrDebugLocalProvenance {
     /// bound. The retained source name is the expanded callable's. It never grows with nesting: a
     /// debugger reads it as the name of the frame it opens, wherever that frame was cloned to.
     FunctionFrameMarker,
+    /// The inline-depth marker a property accessor's expansion opens with. It is a
+    /// [`Self::FunctionFrameMarker`] whose frame is named by the accessor's own JVM name, which a
+    /// written `@JvmName` selects; common lowering records only which accessor was expanded.
+    AccessorFrameMarker {
+        accessor: FunId,
+    },
     /// A statement with no code that stands where an omitted-default call's `$default` stub
     /// branch for a SUPPLIED parameter was: the branch's code is gone with the supplied value, but
     /// the line it restated after the inline call its default makes stays in the stub's line table.
@@ -103,6 +113,11 @@ impl IrDebugLocalProvenance {
 
     pub fn nested_inline(self) -> Self {
         match self {
+            Self::DestructuredParameterComponent { depth } => {
+                Self::DestructuredParameterComponent {
+                    depth: depth.saturating_add(1),
+                }
+            }
             Self::InlineValue { role, depth } => Self::InlineValue {
                 role,
                 depth: depth.saturating_add(1),
@@ -132,7 +147,8 @@ impl IrDebugLocalProvenance {
             Self::InlineLambdaReceiver { .. }
             | Self::InlineCallableReferenceParameter { .. }
             | Self::DeadDefaultBranch
-            | Self::FunctionFrameMarker => self,
+            | Self::FunctionFrameMarker
+            | Self::AccessorFrameMarker { .. } => self,
         }
     }
 
@@ -141,7 +157,9 @@ impl IrDebugLocalProvenance {
     pub fn is_inline_marker(self) -> bool {
         matches!(
             self,
-            Self::FunctionFrameMarker | Self::LambdaFrameMarker { .. }
+            Self::FunctionFrameMarker
+                | Self::AccessorFrameMarker { .. }
+                | Self::LambdaFrameMarker { .. }
         )
     }
 }
@@ -163,6 +181,12 @@ pub enum IrInlineLocalRole {
     /// The receiver the inline callable extends, when the call omitted an argument and so runs
     /// the callable's default-argument body rather than its own.
     DefaultBodyExtensionReceiver,
+    /// The containing class's `this`, when the call omitted an argument and so runs the default-
+    /// argument body of a member, which takes it as a value parameter of its own.
+    DefaultBodyDispatchReceiver,
+    /// The receiver a member inline callable extends, when the call omitted an argument: the
+    /// member's default-argument body takes it as a plain value parameter.
+    DefaultBodyMemberExtensionReceiver,
 }
 
 /// Stable source identity and lexical naming context for one lowered lambda implementation. A
@@ -200,6 +224,8 @@ pub struct IrLambdaOrigin {
     /// inferred function type: Kotlin metadata marks an explicit `suspend { ... }` function and
     /// leaves a lambda merely coerced to a suspend function type unmarked.
     pub explicit_suspend: bool,
+    /// Whether a suspend lambda's extension receiver directly declares `RestrictsSuspension`.
+    pub restricted_receiver: bool,
     /// The naming walk's position for the class the lambda would compile to. A lambda spliced into
     /// an inline call writes no class, but a target spells its inline-depth marker from this
     /// provenance. The realized spelling stays in that target's own state.

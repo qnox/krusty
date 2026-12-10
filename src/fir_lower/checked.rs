@@ -259,6 +259,7 @@ impl BodyLowering<'_> {
                 super::external_references::ExternalReferenceReceivers {
                     dispatch: dispatch_receiver,
                     extension: extension_receiver,
+                    contexts: context_arguments,
                 },
                 substitutions,
                 adaptation,
@@ -461,9 +462,10 @@ impl BodyLowering<'_> {
                             return Ok(None);
                         };
                         let ty = signature_parameters[parameter as usize];
-                        crate::ir::IrCallableReference::apply_adapter_target_type(
+                        crate::ir::IrCallableReference::apply_vararg_adapter_target_type(
                             &mut adapter_input_types[*source as usize],
                             ty,
+                            vararg_parameter == Some(parameter),
                         );
                         let value = self.adapted_reference_argument_read(
                             own_start + *source,
@@ -509,9 +511,10 @@ impl BodyLowering<'_> {
                             let Some(&source_type) = reference.params.get(source as usize) else {
                                 return Ok(None);
                             };
-                            crate::ir::IrCallableReference::apply_adapter_target_type(
+                            crate::ir::IrCallableReference::apply_vararg_adapter_target_type(
                                 &mut adapter_input_types[source as usize],
                                 element_type,
+                                *whole_array,
                             );
                             elements.push((
                                 self.adapted_reference_argument_read(
@@ -540,9 +543,10 @@ impl BodyLowering<'_> {
                 .enumerate()
                 .map(|(parameter, (&source_type, source))| {
                     let ty = signature_parameters[parameter];
-                    crate::ir::IrCallableReference::apply_adapter_target_type(
+                    crate::ir::IrCallableReference::apply_vararg_adapter_target_type(
                         &mut adapter_input_types[source as usize],
                         ty,
+                        vararg_parameter == Some(parameter as u32),
                     );
                     let value =
                         self.adapted_reference_argument_read(own_start + source, source_type, ty);
@@ -656,6 +660,12 @@ impl BodyLowering<'_> {
         receivers: CheckedPropertyReceivers<'_>,
         reflective: bool,
     ) -> Result<ExprId, FirLoweringFailure> {
+        let realized =
+            super::expect_realization::realized_property_reference(self.index, reference.target);
+        let reference = super::property_references::CheckedPropertyReference {
+            target: realized.as_ref().unwrap_or(reference.target),
+            ..reference
+        };
         match reference.target {
             FirPropertyReferenceTarget::Module(target) => {
                 self.index
@@ -775,6 +785,7 @@ impl BodyLowering<'_> {
                 overridden_results,
                 semantic_role,
                 intrinsic_const: _,
+                numeric_unary: _,
                 overridden_declarations,
                 suspend,
                 inline,
@@ -856,6 +867,16 @@ impl BodyLowering<'_> {
                     dispatch_receiver.ok_or(FirLoweringFailure::UnsupportedCallableReference(
                         crate::fir::CallableId::from_raw(0),
                     ))?;
+                // A call selected in a common fragment enters the actual declaration the
+                // backend publishes for the module.
+                let realized_declaration = declaration.map(|target| match target {
+                    crate::fir::ResolvedFunctionOverrideTarget::Module(callable) => {
+                        crate::fir::ResolvedFunctionOverrideTarget::Module(
+                            super::expect_realization::realized_callable(self.index, callable),
+                        )
+                    }
+                    external => external,
+                });
                 // The semantic super target stays explicit through common lowering. A provider may
                 // already have fixed its physical descriptor; source declarations leave it empty.
                 let callee = crate::ir::Callee::Super {
@@ -880,7 +901,7 @@ impl BodyLowering<'_> {
                     interface: *interface,
                     realization: *realization,
                     descriptor: descriptor.clone(),
-                    declaration: *declaration,
+                    declaration: realized_declaration,
                     defaults,
                     source_member: *source_member,
                 };
@@ -1035,14 +1056,15 @@ impl BodyLowering<'_> {
                 declaration: target,
                 annotation,
             } => {
+                let target = super::expect_realization::realized_callable(self.index, *target);
                 let callable = self
                     .index
-                    .callable(*target)
-                    .ok_or(FirLoweringFailure::MissingCallable(*target))?;
+                    .callable(target)
+                    .ok_or(FirLoweringFailure::MissingCallable(target))?;
                 let classifier = self
                     .index
                     .enclosing_classifier(callable.declaration)
-                    .ok_or(FirLoweringFailure::MissingCallable(*target))?;
+                    .ok_or(FirLoweringFailure::MissingCallable(target))?;
                 let parameter_types = call
                     .parameter_types
                     .iter()
@@ -1051,12 +1073,12 @@ impl BodyLowering<'_> {
                 let declaration_parameter_types = self
                     .index
                     .signature(callable.declaration)
-                    .ok_or(FirLoweringFailure::MissingCallable(*target))?
+                    .ok_or(FirLoweringFailure::MissingCallable(target))?
                     .parameters
                     .iter()
                     .map(|parameter| parameter.get())
                     .collect::<Vec<_>>();
-                let arguments = self.arguments(*target, &call.arguments, &parameter_types)?;
+                let arguments = self.arguments(target, &call.arguments, &parameter_types)?;
                 let outer_receiver = self.receiver(call.outer_receiver)?;
                 let external_capture_arguments = call
                     .external_capture_arguments
@@ -1072,14 +1094,14 @@ impl BodyLowering<'_> {
                 let anchor = self
                     .index
                     .declaration_anchor(callable.declaration)
-                    .ok_or(FirLoweringFailure::MissingCallable(*target))?;
+                    .ok_or(FirLoweringFailure::MissingCallable(target))?;
                 let primary_in_current_file = anchor.sibling == 0
                     && self.ir.class_id_by_name(classifier.classifier).is_some();
                 let constructor_target = super::constructors::module_constructor_target(
                     self.index,
                     callable.declaration,
                 )
-                .ok_or(FirLoweringFailure::MissingCallable(*target))?;
+                .ok_or(FirLoweringFailure::MissingCallable(target))?;
                 self.module_constructor_call(ModuleConstructorRequest {
                     classifier: classifier.classifier,
                     constructor: callable.declaration,
@@ -1093,7 +1115,7 @@ impl BodyLowering<'_> {
                     arguments: &arguments,
                     annotation: annotation.as_deref(),
                 })
-                .ok_or(FirLoweringFailure::UnsupportedModuleConstructor(*target))
+                .ok_or(FirLoweringFailure::UnsupportedModuleConstructor(target))
             }
             FirConstructorTarget::External {
                 declaration,
@@ -1234,17 +1256,18 @@ impl BodyLowering<'_> {
                 declaration: target,
                 ..
             } => {
+                let target = super::expect_realization::realized_callable(self.index, *target);
                 self.index
-                    .callable(*target)
-                    .ok_or(FirLoweringFailure::MissingCallable(*target))?;
+                    .callable(target)
+                    .ok_or(FirLoweringFailure::MissingCallable(target))?;
                 let parameter_types = call
                     .parameter_types
                     .iter()
                     .map(|parameter| parameter.get())
                     .collect::<Vec<_>>();
-                let arguments = self.arguments(*target, &call.arguments, &parameter_types)?;
+                let arguments = self.arguments(target, &call.arguments, &parameter_types)?;
                 Ok((
-                    IrCheckedConstructorTarget::Module(*target),
+                    IrCheckedConstructorTarget::Module(target),
                     parameter_types,
                     arguments,
                 ))
