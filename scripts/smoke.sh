@@ -12,8 +12,11 @@
 #
 # In order, stopping at the first failure:
 #   1. attribution and outcome lists of the commits in base..HEAD;
-#   2. rustfmt as CI checks it (`just fmt-check`, which also covers `tests/*_e2e.rs`), the legacy
-#      baseline, then the clippy baseline when the change touches Rust;
+#   2. every check of CI's lint job, run on this branch merged into origin/master (what the merge
+#      queue builds), as parallel jobs beside the build of step 3: rustfmt (`just fmt-check`, which
+#      also covers `tests/*_e2e.rs`), the legacy and clippy baselines, the workflow pins, the Gradle
+#      wrappers, the pinned IntelliJ patch, the site's reading of the quirk table, and, when the
+#      change touches scripts, the justfile or workflows, the script self-tests (`just lint-tests`);
 #   3. ONE cargo build of every test binary the later steps run, so the compiler is built once;
 #   4. the lib tests of krusty and of the backend crates;
 #   5. the e2e modules (`tests/*_e2e.rs`) this change touches, and those that name a plugin whose
@@ -41,8 +44,6 @@
 # KRUSTY_SMOKE_BYTE_IDENTITY=0 (sample the newest version's JVM lane too, skipping the whole-corpus
 # byte-identity run; its deadline is KRUSTY_SMOKE_BYTE_IDENTITY_TIMEOUT_SECONDS, default 3600),
 # KRUSTY_JDK_CACHE (where missing JDK 8, 11, 17, 21 and 25 are downloaded),
-# KRUSTY_SMOKE_SKIP_CLIPPY=1 (skip the clippy run, the slowest static check: it lints the whole
-# workspace from a clean target of its own).
 set -euo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -151,29 +152,75 @@ step "attribution and outcome lists ($fork..HEAD)"
 bash scripts/check-attribution.sh "$fork..HEAD"
 bash scripts/check-outcome-lists.sh "$fork" HEAD
 
-step "rustfmt"
-just fmt-check
-step "legacy baseline"
-just legacy-baseline-check
-# The legacy cap is global: a branch that fits under it on its own base can exceed it once the
-# merges that landed since are combined with it, which is what the merge queue builds. Check the
-# merge of this branch with origin/master in a throwaway worktree.
-step "legacy baseline on the merge with origin/master"
+# Every lint check CI's lint job runs, on what the merge queue builds: this branch merged into
+# origin/master, in a throwaway worktree. A branch that is clean on its own base can still fail
+# once the merges that landed since are combined with it (a legacy cap, a baseline row, a format
+# drift in a neighbouring file), so none of them is judged on the branch alone. The checks are
+# independent, so they run as parallel jobs while the test binaries build; their logs are printed
+# only for a failure, and the step after the build waits for all of them.
+step "fetching origin/master"
+git fetch --quiet origin master || echo "smoke: could not fetch origin/master; merging with the local copy" >&2
+step "merging with origin/master"
 merge_tree="$(git merge-tree --write-tree HEAD origin/master)" || {
   echo "smoke: this branch does not merge cleanly into origin/master; resolve the conflict first" >&2
   exit 1
 }
 merge_commit="$(git commit-tree "$merge_tree" -p HEAD -p origin/master -m 'smoke merge')"
 merge_dir="$(mktemp -d)"
+lint_names=()
+lint_pids=()
+lint_logs="$(mktemp -d)"
+artifacts=""
+logdir=""
+cleanup() {
+  [ "${#lint_pids[@]}" = 0 ] || kill "${lint_pids[@]}" 2>/dev/null || true
+  git worktree remove --force "$merge_dir" >/dev/null 2>&1 || true
+  rm -rf "$lint_logs" "$merge_dir"
+  [ -z "$logdir" ] || rm -rf "$logdir"
+  [ -z "$artifacts" ] || rm -f "$artifacts"
+}
+trap cleanup EXIT
 git worktree add --quiet --detach "$merge_dir" "$merge_commit"
-trap 'git worktree remove --force "$merge_dir" >/dev/null 2>&1 || true' EXIT
-(cd "$merge_dir" && just legacy-baseline-check)
-git worktree remove --force "$merge_dir"
-trap - EXIT
-if [ "${KRUSTY_SMOKE_SKIP_CLIPPY:-}" != 1 ] && [ -n "$(affected '*.rs')" ]; then
-  step "clippy baseline"
-  just clippy-baseline-check
+
+# lint_job <name> <command...>: one lint check in the merge worktree, in the background.
+lint_job() {
+  local name=$1
+  shift
+  lint_names+=("$name")
+  (cd "$merge_dir" && "$@") >"$lint_logs/${name// /_}.log" 2>&1 &
+  lint_pids+=($!)
+}
+step "lint checks on the merge with origin/master (parallel)"
+lint_job "rustfmt" just fmt-check
+lint_job "legacy baseline" just legacy-baseline-check
+lint_job "clippy baseline" just clippy-baseline-check
+lint_job "workflow pins" scripts/check-workflow-pins.sh
+lint_job "gradle wrappers" scripts/check-gradle-wrappers.sh
+lint_job "pinned IntelliJ patch" scripts/check-intellij-patch.sh
+# The site's compatibility page reads the quirk table; CI rejects an entry the page cannot read.
+lint_job "the site reads the quirk table" scripts/check-quirk-table.sh
+# The scripts' own tests, which `just lint` depends on. A merge that changes none of them runs the
+# very scripts and recipes master's own run already checked.
+if [ -n "$(affected 'scripts/*' 'justfile' '.github/*')" ]; then
+  lint_job "script self-tests" just lint-tests
 fi
+
+# Waits for the lint jobs and reports each; fails if any failed.
+finish_lint() {
+  local i failed_lint=0
+  for i in "${!lint_names[@]}"; do
+    if wait "${lint_pids[$i]}"; then
+      step "ok: ${lint_names[$i]}"
+    else
+      step "FAILED: ${lint_names[$i]}"
+      tail -n 80 "$lint_logs/${lint_names[$i]// /_}.log" >&2
+      failed_lint=1
+    fi
+  done
+  lint_names=()
+  lint_pids=()
+  [ "$failed_lint" = 0 ] || { echo "smoke: lint checks failed" >&2; exit 1; }
+}
 
 # The lanes and the target lib tests read the exact reference toolchain of the version under test.
 v="${KRUSTY_LANGUAGE_VERSION:-$(just max-version)}"
@@ -209,6 +256,8 @@ cargo test --no-run --profile gate "${build[@]}" --message-format=json \
 binary() { # <target name> <target kind>
   awk -F'\t' -v n="$1" -v k="$2" '$1 == n && $2 == k { path = $3 } END { print path }' "$artifacts"
 }
+
+finish_lint
 
 step "lib tests"
 for package in "${libs[@]}"; do
@@ -379,7 +428,6 @@ run_job() {
 }
 
 logdir="$(mktemp -d "${TMPDIR:-/tmp}/krusty-smoke.XXXXXX")"
-trap 'rm -rf "$logdir" "$artifacts"' EXIT
 declare -A job_pid job_began kotlinc_of box_of native_of
 failed=()
 order=()

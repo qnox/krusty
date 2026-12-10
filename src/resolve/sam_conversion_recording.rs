@@ -24,6 +24,14 @@ fn same_lambda_inputs(checked: Ty, expected: Ty) -> bool {
         && checked.suspend == expected.suspend
 }
 
+/// Whether `checked` and `expected` give a lambda the same result.
+fn same_lambda_result(checked: Ty, expected: Ty) -> bool {
+    match (checked.non_null().kind(), expected.non_null().kind()) {
+        (TyKind::Fun(checked), TyKind::Fun(expected)) => checked.ret == expected.ret,
+        _ => true,
+    }
+}
+
 /// The function type a shaped SAM check published for a lambda, when it is closed and has
 /// the selected method's arity. An unshaped probe (`() -> Unit`, or a parameter that is
 /// still an error) is not that type.
@@ -56,9 +64,11 @@ impl Checker<'_> {
         let [argument] = arguments else {
             return Ok(None);
         };
-        let contextual_target = expected
+        let contextual = expected
             .map(Ty::non_null)
-            .filter(|target| target.obj_internal() == Some(internal));
+            .filter(|target| target.obj_internal() == Some(internal))
+            .map(|target| sam_constructors::expected_sam_application(&self.fed_source(), target));
+        let contextual_target = contextual.as_ref().map(|expected| expected.application);
         let explicit_arguments = self.resolved_explicit_type_args(scope, call);
         let explicit_target = (!explicit_arguments.is_empty())
             .then(|| Ty::obj_args_name(internal, &explicit_arguments));
@@ -144,9 +154,18 @@ impl Checker<'_> {
         };
         let mut actual = crate::types::ty_declared_at_call(actual, site);
         let fixed_application = explicit_target.is_some() || contextual_target.is_some();
+        let open_application = explicit_target.is_none()
+            && contextual
+                .as_ref()
+                .is_some_and(sam_constructors::ExpectedSamApplication::has_open_slots);
         let fixed = match explicit_target {
             Some(result) => Some(sam_constructors::FixedSamTarget::Explicit(result)),
-            None => contextual_target.map(sam_constructors::FixedSamTarget::Expected),
+            None => contextual.map(|mut expected| {
+                expected.rechecked_lambda =
+                    matches!(self.file.expr(*argument), Expr::Lambda { .. })
+                        && !postpone_lambda_body;
+                expected.into_target()
+            }),
         };
         let Some(selected) =
             select_sam_constructor(&self.fed_source(), signature.clone(), fixed, actual)
@@ -183,7 +202,14 @@ impl Checker<'_> {
         // to their upper bounds, which is not the method the enclosing call will select.
         // Checking the body against that completion reports members of the bound (`Any?`)
         // and the diagnostic survives the later check against the selected application.
-        if lambda && !postpone_lambda_body && !same_lambda_inputs(actual, specialized_callable) {
+        // An application the operand completed may fix a result the lambda was checked without
+        // (`{ _, _ -> null }` decided `String?`); the body is checked again against it.
+        let completed_result =
+            open_application && !same_lambda_result(actual, specialized_callable);
+        if lambda
+            && !postpone_lambda_body
+            && (!same_lambda_inputs(actual, specialized_callable) || completed_result)
+        {
             actual = crate::types::ty_declared_at_call(
                 self.check_sam_constructor_operand(
                     scope,
@@ -571,7 +597,7 @@ impl Checker<'_> {
 
 #[cfg(test)]
 mod tests {
-    use std::{rc::Rc, sync::Arc};
+    use std::sync::Arc;
 
     use crate::ast::Decl;
     use crate::diag::{DiagnosticKind, Severity, Span};
@@ -703,17 +729,21 @@ mod tests {
     }
 
     impl SymbolSource for IncompleteSamPlatform {
-        fn symbols(&self, namespace: SymbolNamespace, name: &str) -> Rc<ResolvedSymbols> {
+        fn symbols(
+            &self,
+            namespace: SymbolNamespace,
+            name: &str,
+        ) -> std::sync::Arc<ResolvedSymbols> {
             if namespace == SymbolNamespace::Package(crate::types::type_name("fixture"))
                 && name == "Broken"
             {
-                Rc::new(ResolvedSymbols {
+                std::sync::Arc::new(ResolvedSymbols {
                     classifier_name: Some(self.internal),
                     classifier: Some(self.classifier.clone()),
                     ..ResolvedSymbols::default()
                 })
             } else {
-                Rc::new(ResolvedSymbols::default())
+                std::sync::Arc::new(ResolvedSymbols::default())
             }
         }
     }

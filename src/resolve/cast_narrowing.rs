@@ -4,7 +4,8 @@
 //! there has run. `&&` and `||` do not: their right operands can be skipped. A cast to a type
 //! parameter also records the erasure the runtime checks.
 
-use crate::ast::{Expr, ExprId, StmtId};
+use crate::ast::{Expr, ExprId, StmtId, TypeRef};
+use crate::ir::{CastParameterNames, SelectedAliasShape, WrittenNameSource};
 use crate::symbol_source::SymbolSource;
 use crate::types::{Ty, TyKind};
 
@@ -36,7 +37,16 @@ impl Checker<'_> {
         operand: Ty,
         target: Ty,
         safe_cast: bool,
+        trusts_smart_cast: bool,
     ) {
+        let parameter_names = match self.file.expr(e) {
+            Expr::As { ty, .. } if !safe_cast => {
+                Some(self.written_cast_parameter_names(ty, target))
+            }
+            _ => None,
+        }
+        .filter(|names| !names.is_empty())
+        .map(Box::new);
         let erased = self.runtime_cast_erasure(scope, target, safe_cast);
         let same_erased_upper_bound =
             crate::erased_upper_bound::same_erased_upper_bound(&self.fed_source(), operand, target);
@@ -44,9 +54,36 @@ impl Checker<'_> {
             e,
             ExprLowering::RuntimeCast {
                 erased,
+                trusts_smart_cast,
                 same_erased_upper_bound,
+                parameter_names,
             },
         );
+    }
+
+    /// The parameter names `written` spells for the function types inside the checked `target`.
+    fn written_cast_parameter_names(&self, written: &TypeRef, target: Ty) -> CastParameterNames {
+        CastParameterNames::of_written(
+            written,
+            target,
+            &WrittenNameSource {
+                name_at: &|occurrence| {
+                    self.file
+                        .function_type_parameter_names
+                        .get(&occurrence)
+                        .map(|name| name.as_str().into())
+                },
+                alias_at: &|reference| {
+                    self.selected_type_alias_applications
+                        .get(&(reference.span.lo, reference.span.hi))
+                        .map(|alias| SelectedAliasShape {
+                            formals: alias.formals.clone(),
+                            expansion: alias.expansion,
+                            spelling: alias.expansion_spelling.clone(),
+                        })
+                },
+            },
+        )
     }
 
     /// What a runtime cast to `target` checks when `target` is a type parameter: its erasure over

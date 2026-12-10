@@ -74,6 +74,18 @@ fn object_expression_when_mappings_class_is_byte_identical_to_kotlinc() {
 }
 
 #[test]
+fn enum_mapping_row_interns_before_later_nested_class_rows() {
+    common::byte_diff_against_kotlinc_cp(
+        "EnumMappingNestedClassPoolOrder",
+        include_str!("box_regressions/EnumMappingNestedClassPoolOrder.kt"),
+        "Driver",
+        &[common::stdlib_jar()],
+    )
+    .expect("reference kotlinc is provisioned")
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+#[test]
 fn enum_when_mappings_execute() {
     let out = common::compile_and_run_with_stdlib(
         &format!(

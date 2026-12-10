@@ -1,7 +1,9 @@
 //! The call shape a provider normalizes for a source callable: how it is built, what it says about
 //! each parameter, and its transformations.
 
-use super::{map_call_args, CallArgMappingError, CallArgMappingFailure, CallSig, ParamFlags};
+use super::{
+    map_call_args, CallArgMappingError, CallArgMappingFailure, CallSig, ParamFlags, ParameterSlots,
+};
 use crate::types::{InlineParameterModifier, Ty};
 
 impl CallSig {
@@ -358,17 +360,17 @@ pub fn map_call_sig_args<T: Copy>(
             .map(|(argument, _)| CallArgMappingError::NamedArgumentNotAllowed { argument })
             .collect();
         if !errors.is_empty() {
-            return Err(CallArgMappingFailure { errors });
+            return Err(CallArgMappingFailure {
+                errors,
+                recovery_argument: None,
+                placed: Vec::new(),
+            });
         }
     }
     map_call_args(
         args,
         names,
-        &sig.param_names,
-        parameter_count,
-        sig.required,
-        &sig.param_defaults,
-        sig.vararg_index,
+        ParameterSlots::of(sig, parameter_count),
         trailing_lambda,
     )
 }

@@ -40,7 +40,8 @@ struct EmittedWalk<'a> {
 impl KlibIrArena {
     /// Closure selection belongs to common lowering; this arena supplies only the structural walk.
     /// The function's own parameter defaults are roots, since its default-argument entry runs
-    /// them; unreferenced local declarations never are. The direct-only inventories remain
+    /// them, and so is every local function it declares, which is lowered with it; an
+    /// unreferenced local class never is. The direct-only inventories remain
     /// separate, particularly the one that authenticates intrinsic support.
     pub(crate) fn emitted_callable_symbols<'a>(
         &'a self,
@@ -58,7 +59,7 @@ impl KlibIrArena {
     fn function_expression_roots(&self, function: &KlibIrFunction) -> Vec<KlibIrExprId> {
         let mut roots = Vec::new();
         if let Some(KlibIrBody::Block(statements)) = &function.body {
-            push_statement_expressions(self, statements, &mut roots);
+            push_executable_statements(self, statements, &mut roots);
         }
         roots.extend(
             function
@@ -76,7 +77,7 @@ impl KlibIrArena {
         statements: &[KlibIrStatement],
     ) -> Vec<KlibIrExprId> {
         let mut roots = Vec::new();
-        push_statement_expressions(self, statements, &mut roots);
+        push_executable_statements(self, statements, &mut roots);
         roots
     }
 
@@ -166,7 +167,7 @@ impl KlibIrArena {
         let mut functions = HashSet::default();
         functions.insert(function.base.symbol.clone());
         if let Some(KlibIrBody::Block(statements)) = &function.body {
-            push_statement_expressions(self, statements, &mut roots);
+            push_executable_statements(self, statements, &mut roots);
         }
         roots.extend(
             function
@@ -238,12 +239,23 @@ impl KlibIrArena {
             }
             sams.extend((forms.converted_closure)(self, expression));
             push_child_expressions(self, &expression.kind, &mut pending);
+            // The local functions a block declares are lowered with the body holding it.
+            if let KlibIrExprKind::Block { statements, .. }
+            | KlibIrExprKind::Composite { statements, .. }
+            | KlibIrExprKind::ReturnableBlock { statements, .. }
+            | KlibIrExprKind::InlinedFunctionBlock { statements, .. } = &expression.kind
+            {
+                let mut roots = Vec::new();
+                push_local_function_roots(self, statements, &mut roots);
+                calls.extend(self.unfolded_call_symbols(roots.clone(), forms));
+                pending.extend(roots);
+            }
             if let Some(nested) = (forms.closure)(self, expression) {
                 let nested = self.function(nested);
                 if functions.insert(nested.base.symbol.clone()) {
                     if let Some(KlibIrBody::Block(statements)) = &nested.body {
                         let mut roots = Vec::new();
-                        push_statement_expressions(self, statements, &mut roots);
+                        push_executable_statements(self, statements, &mut roots);
                         calls.extend(self.unfolded_call_symbols(roots.clone(), forms));
                         pending.extend(roots);
                     }

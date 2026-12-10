@@ -281,6 +281,32 @@ fun locals(q: String, c: C) {
     common::assert_errors_match_kotlinc(&[("main.kt", src)], &[]);
 }
 
+#[test]
+fn a_java_field_requires_a_constant_value_in_an_annotation_argument() {
+    let (dependency, _) = common::javac_compile(
+        &[(
+            "Fields.java".into(),
+            r#"public class Fields {
+    public static final int CONSTANT = 1;
+    public static final int COMPUTED = Math.abs(-2);
+    public final int instance = 3;
+}"#
+            .into(),
+        )],
+        &[],
+    )
+    .expect("compile the Java constant declarations");
+    let kotlin = r#"annotation class A(vararg val values: Int)
+@A(Fields.CONSTANT, Fields.COMPUTED, Fields().instance)
+class Example
+"#;
+    let result = common::compiler_diagnostics(
+        &[("Checking.kt", kotlin)],
+        &[common::stdlib_jar(), dependency],
+    );
+    common::expect_identical_rejection(&result, "Java field annotation constants");
+}
+
 /// An operator is as constant as its first non-constant operand, and the argument carries that
 /// operand's diagnostic.
 #[test]
