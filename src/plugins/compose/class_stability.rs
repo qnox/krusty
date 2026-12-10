@@ -74,6 +74,32 @@ const KNOWN_STABLE_TYPES: &[(&str, u32)] = &[
     ("java/util/Locale", 0),
 ];
 
+/// The functions kotlinc's `KnownStableConstructs` treats as returning a stable value: the package
+/// that declares each and its name.
+const KNOWN_STABLE_FUNCTIONS: &[(&str, &str)] = &[
+    ("kotlin/collections", "emptyList"),
+    ("kotlin/collections", "listOf"),
+    ("kotlin/collections", "listOfNotNull"),
+    ("kotlin/collections", "mapOf"),
+    ("kotlin/collections", "emptyMap"),
+    ("kotlin/collections", "setOf"),
+    ("kotlin/collections", "emptySet"),
+    ("kotlin", "to"),
+    ("kotlinx/collections/immutable", "immutableListOf"),
+    ("kotlinx/collections/immutable", "immutableSetOf"),
+    ("kotlinx/collections/immutable", "immutableMapOf"),
+    ("kotlinx/collections/immutable", "persistentListOf"),
+    ("kotlinx/collections/immutable", "persistentSetOf"),
+    ("kotlinx/collections/immutable", "persistentMapOf"),
+];
+
+/// Whether the function `name` declared by `owner` is one of [`KNOWN_STABLE_FUNCTIONS`].
+pub(super) fn is_known_stable_function(owner: TypeName, name: &str) -> bool {
+    KNOWN_STABLE_FUNCTIONS
+        .iter()
+        .any(|&(package, known)| known == name && owner == type_name(package))
+}
+
 /// The annotations kotlinc's `KnownStableConstructs` treats as stable markers besides those the
 /// runtime's `@StableMarker` annotates.
 const KNOWN_STABLE_MARKERS: &[&str] = &["com/google/errorprone/annotations/Immutable"];

@@ -23,6 +23,7 @@ mod bodiless;
 mod branches;
 mod call_values;
 mod declarations;
+mod default_static;
 mod inline_library_calls;
 mod property_reads;
 pub(super) use branches::{BranchGroup, BranchGroups};
@@ -352,6 +353,10 @@ pub(super) fn record(
     // registration or rejection answers.
     let mut answered_lambdas = crate::fx_hash::HashSet::default();
     let declarations = composable_declarations(ir, &composable_functions);
+    let static_facts = default_static::StaticFacts {
+        source,
+        composable_calls: &|call| calls.contains_key(&call),
+    };
     for declaration in &declarations {
         handled.insert(declaration.function);
         let span = declaration.signature_span;
@@ -385,6 +390,7 @@ pub(super) fn record(
             .or_else(|| {
                 unsupported_defaults(
                     ir,
+                    &static_facts,
                     declaration.function,
                     declaration.params.len() as u32 + u32::from(declaration.receiver.is_some()),
                 )
@@ -738,7 +744,7 @@ refusal: true,
                     .flatten()
                     .map(|value| DefaultArgument {
                         value,
-                        kind: default_kind(ir, value, parameter_count)
+                        kind: default_kind(ir, &static_facts, value, parameter_count)
                             .expect("a default the pass applies has a kind"),
                     }),
                 lambda: lambdas[frame],
@@ -2653,11 +2659,18 @@ pub(super) struct DefaultArgument {
 
 /// The kind of the default `expression` of a function whose frame has `frame` values, or `None`
 /// when the pass does not yet know kotlinc's answer for it.
-pub(super) fn default_kind(ir: &IrFile, expression: ExprId, frame: u32) -> Option<DefaultKind> {
-    if call_values::is_static_value(ir, expression) {
-        Some(DefaultKind::Static)
-    } else {
-        call_values::reads_parameter(ir, expression, frame).then_some(DefaultKind::Computed)
+fn default_kind(
+    ir: &IrFile,
+    facts: &default_static::StaticFacts<'_>,
+    expression: ExprId,
+    frame: u32,
+) -> Option<DefaultKind> {
+    if call_values::reads_parameter(ir, expression, frame) {
+        return Some(DefaultKind::Computed);
+    }
+    match default_static::is_static(ir, facts, expression)? {
+        true => Some(DefaultKind::Static),
+        false => Some(DefaultKind::Computed),
     }
 }
 

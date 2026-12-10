@@ -601,12 +601,12 @@ fn a_plugin_refusal_has_its_own_exit_status_and_verify_records_it_as_unsupported
 fn the_compose_pass_rejects_what_it_does_not_cover() {
     assert_compose_rejects(
         "compose-default-argument",
-        "@Composable fun Greeting(name: String = \"a\".repeat(2)) {}\n",
+        "@Composable fun Greeting(onClick: () -> Unit = {}) {}\n",
         &[],
         "3:13: error: krusty's Compose compiler plugin does not support a composable function \
          with a default argument that is neither a constant, an object, nor computed from a \
          parameter yet",
-        42,
+        38,
     );
     assert_compose_rejects(
         "compose-open-member",
