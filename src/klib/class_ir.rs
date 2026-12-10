@@ -420,6 +420,10 @@ fn prepared_class(
                     property: &property,
                     property_name: &property_name,
                     property_type,
+                    underlying: property_type
+                        .non_null()
+                        .obj_internal()
+                        .and_then(|name| super::body_tree::ClassPath::of(ir, facts.exports, name)),
                     generates: super::body_tree::GeneratedMembers {
                         to_string: ir
                             .data_class_member(class.fq_name, IrDataClassMemberRole::ToString)

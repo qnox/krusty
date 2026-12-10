@@ -29,6 +29,21 @@ value class Flag(val on: Boolean)
 OPTIONAL_JVM_INLINE_ANNOTATION
 value class Ratio(val value: Double)
 
+class Token(val id: Int)
+
+OPTIONAL_JVM_INLINE_ANNOTATION
+value class Wrapped(val token: Token)
+
+OPTIONAL_JVM_INLINE_ANNOTATION
+value class Items(val list: List<String>)
+
+class Outer {
+    OPTIONAL_JVM_INLINE_ANNOTATION
+    value class Inner(val count: Int)
+}
+
+fun inner(count: Int): Outer.Inner = Outer.Inner(count)
+
 fun meters(amount: Int): Meters = Meters(amount)
 
 fun total(first: Meters, second: Meters): Meters = first.plus(second)
@@ -60,5 +75,11 @@ fun box(): String {
     if (Flag(true) != Flag(true) || Flag(true) == Flag(false)) return "flag"
     if (Ratio(0.5) != Ratio(0.5) || Ratio(0.5) == Ratio(0.25)) return "ratio"
     if (Ratio(1.5).toString() != "Ratio(value=1.5)") return "ratioText"
+    val token = Token(1)
+    if (Wrapped(token) != Wrapped(token) || Wrapped(token) == Wrapped(Token(1))) return "wrapped"
+    if (Wrapped(token).hashCode() != token.hashCode()) return "wrappedHash"
+    if (Items(listOf("a")) != Items(listOf("a")) || Items(listOf("a")).hashCode() != listOf("a").hashCode()) return "items"
+    if (inner(3) != Outer.Inner(3) || inner(3).hashCode() != 3.hashCode()) return "inner"
+    if (inner(3).toString() != "Inner(count=3)") return "innerText " + inner(3).toString()
     return "OK"
 }

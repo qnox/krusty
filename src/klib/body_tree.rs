@@ -32,7 +32,7 @@ use arrays::array_member;
 pub(in crate::klib) use closures::function_type_class;
 pub(in crate::klib) use inline_calls::InlinedCall;
 use loops::{EnclosingLoop, RangeLoop};
-pub(super) use value_class_members::{generated_members, GeneratedMembers, ValueClass};
+pub(super) use value_class_members::{generated_members, ClassPath, GeneratedMembers, ValueClass};
 
 /// What a body's nodes are translated against: the file, the identities its calls name, and the
 /// declaring function's own parameters.
@@ -2118,6 +2118,43 @@ fn kotlin_callable(
             name,
             contexts: Vec::new(),
             receiver,
+            params,
+            vararg: None,
+            type_parameters: Vec::new(),
+            expect: false,
+            placement: Placement::Ordinary,
+        },
+    )
+    .ok()?;
+    Some(CallTarget::Public(signature))
+}
+
+/// The public member `name` of the class declared at `classes` in `package`, over `params`: the
+/// identity of a call dispatched on that class, whose own or inherited declaration it is.
+fn member_callable(
+    package: &[String],
+    classes: &[String],
+    name: &str,
+    params: Vec<&KotlinType>,
+) -> Option<CallTarget> {
+    let classes = classes
+        .iter()
+        .map(|class| ClassScope {
+            name: class.as_str(),
+            type_parameters: Vec::new(),
+            expect: false,
+        })
+        .collect::<Vec<_>>();
+    let signature = callable_signature(
+        DeclarationContainer::<KotlinType> {
+            package,
+            classes: &classes,
+            native_interop_library: false,
+        },
+        &CallableShape {
+            name,
+            contexts: Vec::new(),
+            receiver: None,
             params,
             vararg: None,
             type_parameters: Vec::new(),

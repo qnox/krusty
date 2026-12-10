@@ -3,8 +3,8 @@
 //! class's one backing field.
 
 use super::{
-    call, kotlin_callable, nullable_any, BodyExprId, BodyKind, BodyStatement, BodyVariable,
-    CallTarget, FunctionBody, TypeOperator, ValueRef, VariableName,
+    call, kotlin_callable, member_callable, nullable_any, BodyExprId, BodyKind, BodyStatement,
+    BodyVariable, CallTarget, FunctionBody, TypeOperator, ValueRef, VariableName,
 };
 use crate::ir::IrConst;
 use crate::klib::inline_ir::{PreparedFunction, PreparedParameter};
@@ -22,6 +22,43 @@ const MEMBER_FLAGS: u64 = (3 << 1) | (1 << 4);
 const EQUALS_FLAGS: u64 = MEMBER_FLAGS | (1 << 8);
 const ORIGIN: &str = "GENERATED_INLINE_CLASS_MEMBER";
 
+/// The package and the nested class names a classifier's declaration is addressed by.
+pub(in crate::klib) struct ClassPath {
+    pub(in crate::klib) package: Vec<String>,
+    pub(in crate::klib) classes: Vec<String>,
+}
+
+impl ClassPath {
+    /// The path of the class `name`: the identity its own compilation exported when it is a class
+    /// of this file, else its package and name. `None` for a nested class of another
+    /// compilation, whose declaration path the name tree does not record structurally.
+    pub(in crate::klib) fn of(
+        ir: &crate::ir::IrFile,
+        exports: &crate::backend::DependencyExportSignatures,
+        name: crate::types::TypeName,
+    ) -> Option<Self> {
+        if let Some(class) = ir.class_id_by_name(name) {
+            let signature = &exports.classifier(class)?.signature;
+            return Some(Self {
+                package: signature.package().segments().to_vec(),
+                classes: signature.declaration().segments().to_vec(),
+            });
+        }
+        if name.nested_owner().is_some() {
+            return None;
+        }
+        Some(Self {
+            package: name
+                .package()
+                .split('/')
+                .filter(|segment| !segment.is_empty())
+                .map(str::to_owned)
+                .collect(),
+            classes: vec![name.segment()],
+        })
+    }
+}
+
 /// The value class a member is generated for.
 pub(in crate::klib) struct ValueClass<'a> {
     pub(in crate::klib) signature: &'a KlibPublicIdSignature,
@@ -32,6 +69,8 @@ pub(in crate::klib) struct ValueClass<'a> {
     pub(in crate::klib) property: &'a KlibPublicIdSignature,
     pub(in crate::klib) property_name: &'a str,
     pub(in crate::klib) property_type: Ty,
+    /// The class of the backing field's type, whose `hashCode` the generated one calls.
+    pub(in crate::klib) underlying: Option<ClassPath>,
     /// Which members the class generates: one the class declares itself is written as declared.
     pub(in crate::klib) generates: GeneratedMembers,
 }
@@ -86,8 +125,13 @@ fn to_string(class: &ValueClass<'_>) -> Option<PreparedFunction> {
 fn hash_code(builtins: &IrBuiltinOperators, class: &ValueClass<'_>) -> Option<PreparedFunction> {
     let mut body = FunctionBody::default();
     let field = backing_field(&mut body, class, ValueRef::Parameter(0));
-    let underlying = class.property_type.non_null().obj_internal()?;
-    let hash = kotlin_callable(Some(&underlying.render()), "hashCode", None, Vec::new())?;
+    let underlying = class.underlying.as_ref()?;
+    let hash = member_callable(
+        &underlying.package,
+        &underlying.classes,
+        "hashCode",
+        Vec::new(),
+    )?;
     let hashed = body.push(Ty::Int, call(hash, vec![field], None));
     let result = if class.property_type.is_nullable() {
         // A nullable value hashes to zero.
@@ -230,11 +274,18 @@ fn member(
     flags: u64,
     body: FunctionBody,
 ) -> Option<PreparedFunction> {
-    let classes = [ClassScope::<KotlinType> {
-        name: class.name,
-        type_parameters: Vec::new(),
-        expect: false,
-    }];
+    // The declaration's whole path: a nested value class is a member of its enclosing classes.
+    let classes = class
+        .signature
+        .declaration()
+        .segments()
+        .iter()
+        .map(|name| ClassScope::<KotlinType> {
+            name,
+            type_parameters: Vec::new(),
+            expect: false,
+        })
+        .collect::<Vec<_>>();
     let any = nullable_any();
     let shape_parameters = if parameters.is_empty() {
         Vec::new()
