@@ -14,10 +14,12 @@
 #   1. attribution and outcome lists of the commits in base..HEAD;
 #   2. every check of CI's lint job, run on this branch merged into origin/master (what the merge
 #      queue builds), as parallel jobs beside the build of step 3: rustfmt (`just fmt-check`, which
-#      also covers `tests/*_e2e.rs`), the legacy and clippy baselines, the workflow pins, the Gradle
-#      wrappers, the pinned IntelliJ patch, the site's reading of the quirk table, and, when the
-#      change touches scripts, the justfile or workflows, the script self-tests (`just lint-tests`);
+#      also covers `tests/*_e2e.rs`), the legacy baseline, the workflow pins, the Gradle wrappers,
+#      the pinned IntelliJ patch, the site's reading of the quirk table, and, when the change
+#      touches scripts, the justfile or workflows, the script self-tests (`just lint-tests`);
 #   3. ONE cargo build of every test binary the later steps run, so the compiler is built once;
+#      then the clippy baseline, which waits for the build instead of running beside it (two rustc
+#      processes over the whole workspace exhaust a 16 GB machine);
 #   4. the lib tests of krusty and of the backend crates;
 #   5. the e2e modules (`tests/*_e2e.rs`) this change touches, and those that name a plugin whose
 #      source (`src/plugins/<name>/`) it touches, then the build-tools packaging
@@ -193,7 +195,6 @@ lint_job() {
 step "lint checks on the merge with origin/master (parallel)"
 lint_job "rustfmt" just fmt-check
 lint_job "legacy baseline" just legacy-baseline-check
-lint_job "clippy baseline" just clippy-baseline-check
 lint_job "workflow pins" scripts/check-workflow-pins.sh
 lint_job "gradle wrappers" scripts/check-gradle-wrappers.sh
 lint_job "pinned IntelliJ patch" scripts/check-intellij-patch.sh
@@ -258,6 +259,13 @@ binary() { # <target name> <target kind>
 }
 
 finish_lint
+
+# Clippy compiles the whole workspace in a target of its own, and the test binaries above were
+# compiling the same 910,000-line crate: run together, the two rustc processes took the kernel's
+# OOM kill on a 16 GB machine even with one job each. So it runs here, once the build is done and
+# its rustc is gone, not beside it.
+step "clippy baseline on the merge with origin/master (after the build, never beside it)"
+(cd "$merge_dir" && just clippy-baseline-check)
 
 step "lib tests"
 for package in "${libs[@]}"; do
