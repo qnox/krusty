@@ -83,3 +83,28 @@ fn an_unsigned_hash_code_is_the_value_class_static() {
         ],
     );
 }
+
+/// PLATFORM-SPECIFIC: the `hashCode-impl` static is the JVM's realization of a library value class's
+/// `hashCode()`, one rule for every value class a class file declares so, not only the unsigned
+/// ones. Kotlin/Native declines a boxed `kotlin.time.Duration` here, so the program is not a shared
+/// box regression.
+#[test]
+fn a_library_value_class_hash_code_is_its_static() {
+    common::assert_classes_identical_to_kotlinc(
+        "LibraryValueClassHashCodeImpl",
+        "import kotlin.time.Duration.Companion.seconds\n\
+         fun box(): String {\n\
+         \x20   val d = 3.seconds\n\
+         \x20   val r = Result.success(1)\n\
+         \x20   val h = d::hashCode\n\
+         \x20   val i = r::hashCode\n\
+         \x20   if (h() != d.hashCode() || i() != r.hashCode()) return \"FAIL\"\n\
+         \x20   return \"OK\"\n\
+         }\n",
+        &[
+            "LibraryValueClassHashCodeImplKt",
+            "LibraryValueClassHashCodeImplKt$box$h$1",
+            "LibraryValueClassHashCodeImplKt$box$i$1",
+        ],
+    );
+}
