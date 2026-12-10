@@ -403,3 +403,21 @@ fun box(): String {\n\
 }\n";
     common::expect_box_ok_with_stdlib(src, "TransformerSuperResume");
 }
+
+#[test]
+fn a_generic_suspend_call_in_tail_position_can_forward_unit() {
+    let source = r#"private suspend fun <T> around(block: suspend () -> T): T = block()
+
+suspend fun forwarded() = around { Unit }
+
+suspend fun consumed() {
+    around { "discard" }
+}
+"#;
+    let classes = common::classes_against_kotlinc_module_without_script_runtime(&[(
+        "GenericUnitTail.kt",
+        source,
+    )]);
+    let differences = classes.differences();
+    assert!(differences.is_empty(), "{}", differences.join("\n"));
+}

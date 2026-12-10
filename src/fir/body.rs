@@ -65,9 +65,9 @@ use crate::types::{Ty, TypeName};
 
 use super::capture::{FirCapture, FirCaptureSource, FirImplicitReceiverCapture};
 use super::header::{
-    next_id, BodyOwnerId, CallableId, ControlTargetId, DeclarationId, FirExprId,
-    FirPlatformNarrowingId, FirSamConversionId, FirStatementId, LocalCallableId, LocalValueId,
-    OriginId, PropertyId, SourceFileId, TypeParameterId,
+    next_id, BodyOwnerId, CallableId, ControlTargetId, DeclarationId, FirCastParameterNamesId,
+    FirExprId, FirPlatformNarrowingId, FirSamConversionId, FirStatementId, LocalCallableId,
+    LocalValueId, OriginId, PropertyId, SourceFileId, TypeParameterId,
 };
 use super::identities::ExternalCallableId;
 use super::inline_body::FirInlineBodyPlan;
@@ -351,6 +351,9 @@ pub enum FirCallTarget {
         /// The selected declaration carries `@IntrinsicConstEvaluation`: with constant operands,
         /// its call is a compile-time constant whose operation `semantic_role` names.
         intrinsic_const: bool,
+        /// The selected declaration is a numeric step or conversion, recognized from its exact
+        /// signature where the call was selected; common lowering folds it on a constant receiver.
+        numeric_unary: Option<crate::types::ConstUnaryNumeric>,
         /// Exact identities of the declarations the selected declaration overrides, as the member
         /// hierarchy proved them. Lowering freezes them with the stable dependency identity, so a
         /// target keys a specially implemented language declaration on them, never on the call.
@@ -725,6 +728,15 @@ pub struct FirCastPlan {
     /// upper bound reached through nested parameters. `None` for any other target, which is
     /// checked as written.
     pub erased: Option<Ty>,
+    /// The operand's smart cast to `T` is published by a kotlinc defect that does not check the
+    /// cast again (`WhileBreakPublishesFalseEdge`), so `x as? T` answers `x` unchecked.
+    pub trusts_smart_cast: bool,
+    /// The operand's type and `T` erase to one classifier, as for an `is` test: the cast changes
+    /// only type arguments or nullability.
+    pub same_erased_upper_bound: bool,
+    /// The parameter names the target's function types were written with, interned in the body
+    /// ([`FirBody::cast_parameter_names`]); `None` when the target spells none.
+    pub parameter_names: Option<FirCastParameterNamesId>,
 }
 
 /// Resolver-finalized facts used only by runtime type tests. Casts and null assertions carry no
@@ -1688,6 +1700,7 @@ pub struct FirBody {
     capture_parameters: Box<[FirCaptureParameter]>,
     sam_conversions: Vec<FirSamConversion>,
     platform_narrowings: Vec<FirPlatformNarrowing>,
+    cast_parameter_names: Vec<crate::ir::CastParameterNames>,
     control_targets: Vec<FirControlTarget>,
     expressions: Vec<FirExpr>,
     statements: Vec<FirStatement>,
@@ -1758,6 +1771,7 @@ impl FirBody {
             capture_parameters: Box::default(),
             sam_conversions: Vec::new(),
             platform_narrowings: Vec::new(),
+            cast_parameter_names: Vec::new(),
             control_targets: Vec::new(),
             expressions: Vec::new(),
             statements: Vec::new(),
@@ -2082,6 +2096,25 @@ impl FirBody {
         ));
         self.platform_narrowings.push(narrowing);
         id
+    }
+
+    pub fn add_cast_parameter_names(
+        &mut self,
+        names: crate::ir::CastParameterNames,
+    ) -> FirCastParameterNamesId {
+        let id = FirCastParameterNamesId::from_raw(next_id(
+            self.cast_parameter_names.len(),
+            "body-local cast parameter names",
+        ));
+        self.cast_parameter_names.push(names);
+        id
+    }
+
+    pub fn cast_parameter_names(
+        &self,
+        id: FirCastParameterNamesId,
+    ) -> Option<&crate::ir::CastParameterNames> {
+        self.cast_parameter_names.get(id.raw() as usize)
     }
 
     pub fn platform_narrowing(&self, id: FirPlatformNarrowingId) -> Option<&FirPlatformNarrowing> {
@@ -2791,6 +2824,7 @@ impl FirBody {
                             .sum::<usize>()
                 })
                 .sum::<usize>()
+            + self.cast_parameter_names.len() * std::mem::size_of::<crate::ir::CastParameterNames>()
             + self.platform_narrowings.len() * std::mem::size_of::<FirPlatformNarrowing>()
             + self
                 .platform_narrowings

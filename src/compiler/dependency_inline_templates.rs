@@ -5,7 +5,7 @@
 //! lowering asks for a template by the opaque identity a checked call selected, and the body is
 //! lowered into the calling file by the target-free KLIB body lowering.
 
-use std::rc::Rc;
+use std::sync::Arc;
 
 use crate::fir::ExternalCallableId;
 use crate::fir_lower::{DependencyInlineTemplate, DependencyInlineTemplates};
@@ -16,7 +16,7 @@ use crate::plugins::PluginHost;
 
 /// Templates lowered from the serialized bodies of the platform's KLIB dependencies.
 pub(super) struct KlibInlineTemplates {
-    platform: Rc<dyn SemanticPlatform>,
+    platform: Arc<dyn SemanticPlatform>,
     /// The compilation's plugins, which replace the calls of the declarations they own before
     /// any inline call is expanded.
     plugins: PluginHost,
@@ -30,7 +30,7 @@ impl KlibInlineTemplates {
     /// `every`, else for the calls whose functions a plugin
     /// [expands](PluginHost::expands_dependency_inline_calls_of).
     pub(super) fn of(
-        platform: Rc<dyn SemanticPlatform>,
+        platform: Arc<dyn SemanticPlatform>,
         plugins: PluginHost,
         every: bool,
     ) -> Option<Self> {

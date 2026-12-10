@@ -2,6 +2,7 @@
 //!
 //! A backend consumes checked frontend output and emits target artifacts.
 
+pub mod address_carriers;
 pub mod annotation_members;
 pub mod class_names;
 pub mod class_statics;
@@ -364,6 +365,17 @@ pub trait Backend {
         state: &mut Self::State,
         diags: &mut DiagSink,
     ) -> Vec<Artifact>;
+
+    /// The state one source file lowers against on its own, for a backend whose files are
+    /// independent: lowering a file reads what the module fixed before its first file and never
+    /// what lowering another file recorded. `None` when every file lowers into one shared program.
+    fn file_state(&self, _module: &Self::State) -> Option<Self::State> {
+        None
+    }
+
+    /// Fold what one file recorded in its [`Backend::file_state`] into the module's state. Files
+    /// are joined in source order, whatever order they were lowered in.
+    fn join_file_state(&self, _module: &mut Self::State, _file: Self::State) {}
 
     /// Acknowledge only a defined initializer in the target's canonical physical registry after
     /// file emission. This never grants allocation, and artifact presence is not evidence.

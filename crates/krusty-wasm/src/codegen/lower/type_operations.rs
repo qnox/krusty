@@ -31,6 +31,8 @@ impl Body<'_> {
                 self.cast(arg, type_operand, null)
             }
             // `as Int` and `as Int?` on a reference check it against the primitive's box.
+            // A value whose type is already that box takes the null behavior
+            // [`NullOperand::of`] recorded for the unbox.
             _ if (checked_cast || checked_read) && self.is_primitive_cast(arg, type_operand) => {
                 self.checked_primitive_cast(arg, type_operand, null)
             }

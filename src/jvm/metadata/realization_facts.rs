@@ -84,6 +84,9 @@ impl<'a> Realizations<'a> {
                 .annotation_method
                 .as_ref()
                 .and_then(|method| self.method(&method.name, Some(&method.desc)));
+            property.intrinsic_const_evaluation |= annotation_method.is_some_and(|method| {
+                crate::libraries::intrinsic_const_numeric::is_intrinsic_const(&method.annotations)
+            });
             property.deprecated_hidden =
                 annotation_method.is_some_and(|method| method.deprecated_hidden);
             // Metadata is authoritative when it recorded `hiddenSince`. The realization fills it

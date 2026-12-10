@@ -13,7 +13,10 @@ use crate::diag::{DiagSink, Span};
 use crate::fir::SourceFileId;
 use crate::resolve::PassTwoSymbols;
 
+mod annotation_defaults;
 mod plugin_handoff;
+
+pub(super) use annotation_defaults::SourceAnnotationDefaults;
 
 /// The module-wide facts every file of one emission hands its backend alongside its own IR.
 pub(super) struct ModuleEmission<'a> {
@@ -24,6 +27,9 @@ pub(super) struct ModuleEmission<'a> {
     pub stems: &'a [String],
     /// Where each checked node came from, for a backend to place what it reports.
     pub origins: &'a crate::fir::OriginStore,
+    pub source_annotation_defaults: Option<&'a SourceAnnotationDefaults>,
+    /// Actual typealias identities that a common source spelled as expects before realization.
+    pub common_expect_aliases: Option<&'a crate::fx_hash::HashSet<crate::types::TypeName>>,
     /// The backend's common-IR preparation policy includes the shared coroutine passes.
     pub common_ir_coroutines: bool,
     /// The dependency classes whose supertype members the backend dispatches itself
@@ -46,6 +52,9 @@ pub(super) fn checked_ir_file<'a>(
     diags: &mut DiagSink,
 ) -> Option<CheckedIrFile<'a>> {
     let mut ir = completed.ir;
+    if let Some(defaults) = module.source_annotation_defaults {
+        defaults.place_copied_defaults(&mut ir, source, module.text);
+    }
     let classifiers = CheckedBackendClassifiers::new(module_facts, symbols.semantic_platform());
     // Plugin-generated declarations are part of the file every target receives.
     crate::plugins::declare_enabled(
@@ -175,7 +184,7 @@ pub(super) fn checked_ir_file<'a>(
     // Common code typed an `expect` classifier as its own; every target realizes the classifier
     // the `actual typealias` actualizing it names, so the file names that one from here on.
     let (expects, nested_expects) = module_facts.actualized_expects();
-    ir.actualize_expects(expects, nested_expects);
+    ir.actualize_expects(expects, nested_expects, module.common_expect_aliases);
     Some(CheckedIrFile {
         ir,
         kind: CheckedIrUnitKind::Source,
@@ -339,6 +348,7 @@ pub(super) fn prepare_common_ir(
     // The continuation is now part of every suspend adapter, so a suspend reference's physical
     // reflective arity counts it. The identities are recorded here, once, for every backend.
     crate::ir::record_reflective_classifiers(&mut file.ir);
+    file.ir.record_function_bridge_parameters(&file.classifiers);
 
     let plugin_runtime = file.callables.plugin_runtime_bindings();
     let char_sequence_protocol = file.callables.char_sequence_protocol();

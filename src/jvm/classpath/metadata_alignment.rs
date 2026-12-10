@@ -23,7 +23,6 @@ pub(super) fn function_parameter_erasure_matches(
     signature: &crate::types::FnSig,
     composable: bool,
     descriptor: Ty,
-    classifier_arity: &dyn Fn(Ty) -> Option<usize>,
 ) -> bool {
     // A suspend function value implements Function(N+1): the additional JVM argument is its
     // Continuation. A receiver is already the first semantic parameter, so it needs no separate
@@ -37,17 +36,15 @@ pub(super) fn function_parameter_erasure_matches(
     } else {
         semantic
     };
-    // `Function22` is the last arity with a class of its own; wider function values erase to
-    // `FunctionN`, whose `invoke` takes a vararg.
-    if expected > MAX_FUNCTION_CLASS_ARITY {
-        return descriptor.non_null().obj_internal()
-            == Some(type_name("kotlin/jvm/functions/FunctionN"));
-    }
-    classifier_arity(descriptor) == Some(expected)
+    // The descriptor carries the physical interface the semantic function type erases to
+    // (`Function22` is the last numbered one; wider function values erase to `FunctionN`, whose
+    // `invoke` takes a vararg). The mapping runs forward from the declared signature, so the
+    // answer never depends on the interface class being present on the classpath.
+    descriptor.non_null().obj_internal()
+        == Some(type_name(
+            &crate::jvm::names::function_interface_internal_name(expected),
+        ))
 }
-
-/// The largest `N` for which `kotlin.jvm.functions.FunctionN` is a distinct class.
-const MAX_FUNCTION_CLASS_ARITY: usize = 22;
 
 /// Descriptor slot of the metadata parameter at `index`, where `parameters()` yields the context
 /// parameters first and the value parameters after them. Kotlin signs a context extension
@@ -63,7 +60,6 @@ fn meta_callable_aligns(
     enclosing: &[crate::jvm::metadata::ScopedTypeParameter],
     desc_params: &[Ty],
     value_underlying: &dyn Fn(TypeName) -> Option<Ty>,
-    classifier_arity: &dyn Fn(Ty) -> Option<usize>,
     is_interface: &dyn Fn(TypeName) -> bool,
 ) -> Option<(usize, usize)> {
     let extension = f.is_extension();
@@ -98,12 +94,7 @@ fn meta_callable_aligns(
                 if let Some(TyKind::Fun(signature)) =
                     signature_parameter.map(|ty| ty.non_null().kind())
                 {
-                    return function_parameter_erasure_matches(
-                        signature,
-                        m.composable_fun(),
-                        *d,
-                        classifier_arity,
-                    );
+                    return function_parameter_erasure_matches(signature, m.composable_fun(), *d);
                 }
                 if let Some(carrier) = signature_parameter
                     .zip(f.generic_sig.as_ref())
@@ -148,12 +139,7 @@ fn meta_callable_aligns(
                 .copied();
             if let Some(TyKind::Fun(signature)) = signature_parameter.map(|ty| ty.non_null().kind())
             {
-                return function_parameter_erasure_matches(
-                    signature,
-                    m.composable_fun(),
-                    **d,
-                    classifier_arity,
-                );
+                return function_parameter_erasure_matches(signature, m.composable_fun(), **d);
             }
             if let Some(carrier) = signature_parameter
                 .zip(f.generic_sig.as_ref())
@@ -190,7 +176,6 @@ pub(super) fn aligned_meta_index(
     desc_params: &[Ty],
     desc_ret: &Ty,
     value_underlying: &dyn Fn(TypeName) -> Option<Ty>,
-    classifier_arity: &dyn Fn(Ty) -> Option<usize>,
     is_interface: &dyn Fn(TypeName) -> bool,
 ) -> Option<(usize, usize)> {
     meta.fns_named(fn_name)
@@ -201,8 +186,7 @@ pub(super) fn aligned_meta_index(
                 &meta.enclosing_formals,
                 desc_params,
                 value_underlying,
-                classifier_arity,
-                is_interface,
+                        is_interface,
             );
             crate::trace_compiler!(
                 "resolve",
@@ -242,7 +226,6 @@ pub(super) fn aligned_meta_callable<'a>(
     desc_params: &[Ty],
     desc_ret: &Ty,
     value_underlying: &dyn Fn(TypeName) -> Option<Ty>,
-    classifier_arity: &dyn Fn(Ty) -> Option<usize>,
     is_interface: &dyn Fn(TypeName) -> bool,
 ) -> Option<(usize, &'a crate::jvm::metadata::MetaFn)> {
     aligned_meta_index(
@@ -251,7 +234,6 @@ pub(super) fn aligned_meta_callable<'a>(
         desc_params,
         desc_ret,
         value_underlying,
-        classifier_arity,
         is_interface,
     )
     .map(|(end, i)| (end, meta.fn_at(i)))
@@ -262,26 +244,18 @@ mod tests {
     use super::function_parameter_erasure_matches;
     use crate::types::{Ty, TyKind};
 
-    fn arity(ty: Ty) -> Option<usize> {
-        ty.fun_arity().map(usize::from)
-    }
-
     /// The erased `FunctionN` value of a function type with `arguments` parameters.
     fn erased(arguments: usize) -> Ty {
-        if arguments > 22 {
-            return Ty::obj("kotlin/jvm/functions/FunctionN");
-        }
-        Ty::fun(
-            vec![Ty::obj("kotlin/Any"); arguments],
-            Ty::obj("kotlin/Any"),
-        )
+        Ty::obj(&crate::jvm::names::function_interface_internal_name(
+            arguments,
+        ))
     }
 
     fn matches(parameters: usize, composable: bool, erased_arguments: usize) -> bool {
         let TyKind::Fun(signature) = Ty::fun(vec![Ty::Int; parameters], Ty::Unit).kind() else {
             unreachable!()
         };
-        function_parameter_erasure_matches(signature, composable, erased(erased_arguments), &arity)
+        function_parameter_erasure_matches(signature, composable, erased(erased_arguments))
     }
 
     #[test]
@@ -301,7 +275,6 @@ mod tests {
             metadata,
             false,
             erased(2),
-            &arity,
         ));
     }
 
@@ -350,13 +323,62 @@ mod tests {
             receiver,
             true,
             erased(13),
-            &arity
         ));
         assert!(!function_parameter_erasure_matches(
             receiver,
             true,
             erased(12),
-            &arity
         ));
+    }
+
+    /// The stdlib's builtins and the `kotlin.StandardKt` facade without any
+    /// `kotlin/jvm/functions` class, as the compiler's test runtime ships them.
+    fn classpath_without_function_interfaces() -> Option<std::path::PathBuf> {
+        let jar = crate::toolchain::stdlib_jar()?;
+        let directory =
+            crate::jvm::classpath::test_support::test_temp_dir("no-function-interfaces");
+        let mut archive = zip::ZipArchive::new(std::fs::File::open(jar).ok()?).ok()?;
+        for index in 0..archive.len() {
+            let mut entry = archive.by_index(index).ok()?;
+            let name = entry.name().ok()?.into_owned();
+            let wanted = name.ends_with(".kotlin_builtins")
+                || (name.starts_with("kotlin/StandardKt") && name.ends_with(".class"));
+            if !wanted {
+                continue;
+            }
+            let target = directory.join(&name);
+            std::fs::create_dir_all(target.parent()?).ok()?;
+            let mut bytes = Vec::new();
+            std::io::Read::read_to_end(&mut entry, &mut bytes).ok()?;
+            std::fs::write(target, bytes).ok()?;
+        }
+        Some(directory)
+    }
+
+    #[test]
+    fn an_inline_only_function_keeps_its_declared_visibility_without_function_interfaces() {
+        use crate::libraries::Callables;
+        use crate::symbol_source::{SymbolNamespace, SymbolSource};
+        use crate::types::{type_name, Visibility};
+        let Some(directory) = classpath_without_function_interfaces() else {
+            return;
+        };
+        let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(vec![directory]));
+        let libraries = crate::jvm::jvm_libraries::JvmLibraries::new(classpath).expect("provider");
+        let symbols = libraries.symbols(SymbolNamespace::Package(type_name("kotlin")), "run");
+        let visibilities: Vec<Visibility> = match &symbols.callables {
+            Callables::Functions(_) | Callables::Both { .. } => symbols
+                .callables
+                .functions()
+                .iter()
+                .map(|function| function.visibility)
+                .collect(),
+            _ => Vec::new(),
+        };
+        assert_eq!(
+            visibilities,
+            vec![Visibility::Public; 2],
+            "run(block) and T.run(block) are public in Kotlin; no private JVM method stands in for either"
+        );
     }
 }

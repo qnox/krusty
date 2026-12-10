@@ -39,6 +39,28 @@ pub(crate) fn function_input_types(
     }
 }
 
+/// The inputs a lambda argument takes for `sig`, partially substituted: see [`super::function_shape`].
+pub(crate) fn lambda_input_types(source: &dyn SymbolSource, sig: Ty, binds: &GSigBinds) -> Vec<Ty> {
+    super::function_shape(source, sig)
+        .and_then(Ty::fun_params)
+        .map(|params| {
+            params
+                .iter()
+                .map(|parameter| {
+                    instantiate_slot(
+                        source,
+                        None,
+                        *parameter,
+                        binds,
+                        TypePosition::Out,
+                        UnboundSpecialization::Preserve,
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// Whether an argument fits a parameter in erased Kotlin terms.
 pub(crate) fn arg_fits(parameter: &Ty, argument: &Ty) -> bool {
     parameter == argument
@@ -162,13 +184,30 @@ pub(super) fn untyped_lambda_pertinent(
 }
 
 /// The common source-hierarchy subtype relation used by resolution and checking.
+///
+/// A stable source unit answers a ground pair once; see
+/// [`crate::symbol_source::GroundSubtypeMemo`].
 pub(crate) fn resolution_subtype(source: &dyn SymbolSource, sub: Ty, sup: Ty) -> bool {
-    crate::assignable::is_subtype(
-        &crate::assignable::TyCtx::new(),
-        &SourceOracle(source),
-        sub,
-        sup,
-    )
+    let compute = || {
+        crate::assignable::is_subtype(
+            &crate::assignable::TyCtx::new(),
+            &SourceOracle(source),
+            sub,
+            sup,
+        )
+    };
+    match source
+        .ground_subtype_memo()
+        .filter(|_| crate::symbol_source::GroundSubtypeMemo::admits(sub, sup))
+    {
+        Some(memo) => memo.get_or_compute(
+            sub,
+            sup,
+            source.precise_flexible_lower_constraint(),
+            compute,
+        ),
+        None => compute(),
+    }
 }
 
 impl super::SymbolResolver<'_> {

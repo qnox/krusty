@@ -1113,9 +1113,9 @@ fn an_erased_factory_freezes_only_the_private_classes_its_body_constructs() {
         .unwrap();
     let callable = selected.klib_body_callable().unwrap();
     assert_eq!(callable.ret(), Ty::obj("kotlin/Any"));
-    let roots =
-        crate::klib_lowering::emitted_body(libraries.declaration_bodies(), callable.identity())
-            .hierarchy_roots;
+    let emitted =
+        crate::klib_lowering::emitted_body(libraries.declaration_bodies(), callable.identity());
+    let roots = &emitted.hierarchy_roots;
     assert!(roots.contains(&crate::types::type_name("fixture/Leaf")));
     assert!(!roots.contains(&crate::types::type_name("fixture/Unused")));
     // The declaring header is a hierarchy root, not a new public callable or source candidate.
@@ -1269,6 +1269,58 @@ fn produce_library(
     ])
     .expect("read the serialized library");
     Some((directory, libraries))
+}
+
+#[test]
+fn official_klib_private_members_keep_native_runtime_bindings() {
+    let source = r#"
+@file:Suppress("INVISIBLE_REFERENCE", "INVISIBLE_MEMBER")
+@file:OptIn(kotlin.native.internal.InternalForKotlinNative::class)
+package fixture
+
+import kotlin.native.internal.ExportForCppRuntime
+import kotlin.native.internal.GCUnsafeCall
+
+private class Collector {
+    @GCUnsafeCall("Kotlin_native_internal_GC_collect")
+    external fun collect()
+
+    @ExportForCppRuntime("fixture_collector_read")
+    fun read(value: Int): Int = value
+}
+
+fun collectAndRead(value: Int): Int {
+    val collector = Collector()
+    collector.collect()
+    return collector.read(value)
+}
+"#;
+    let Some((unit, lowered)) =
+        lower_fixture_function("private-native-runtime-bindings", source, "collectAndRead")
+    else {
+        return;
+    };
+    assert_eq!(lowered, Ok(()));
+    let ir = unit.ir();
+    let collect = ir
+        .runtime_bindings
+        .iter()
+        .find(|(&method, _)| ir.functions[method as usize].name == "collect");
+    let (&collect, entry) = collect.expect("the private receiver's runtime entry");
+    assert!(
+        matches!(entry, crate::ir::RuntimeBinding::Entry(symbol) if symbol == "Kotlin_native_internal_GC_collect")
+    );
+    assert!(ir.functions[collect as usize].body.is_none());
+
+    let read = ir
+        .runtime_bindings
+        .iter()
+        .find(|(&method, _)| ir.functions[method as usize].name == "read");
+    let (&read, export) = read.expect("the private receiver's exported callback");
+    assert!(
+        matches!(export, crate::ir::RuntimeBinding::Export(symbol) if symbol == "fixture_collector_read")
+    );
+    assert!(ir.functions[read as usize].body.is_some());
 }
 
 fn lower_fixture(
@@ -1614,7 +1666,7 @@ fn reached_constructor_class_facts_keep_field_and_init_edges_separate_from_body_
         module: "demo".into(),
         declaration: crate::libraries::KlibDeclarationSignature::Public(constructor_key),
     };
-    let before = crate::klib_lowering::emitted_body(&demo.bodies, &constructor).callables;
+    let before = crate::klib_lowering::emitted_body(&demo.bodies, &constructor);
     let facts = demo
         .bodies
         .constructor_initializer_callables(&constructor, crate::klib_lowering::EMITTED_CALL_FORMS);
@@ -1623,8 +1675,8 @@ fn reached_constructor_class_facts_keep_field_and_init_edges_separate_from_body_
         [field_key.clone(), init_key].into_iter().collect()
     );
     assert_eq!(
-        crate::klib_lowering::emitted_body(&demo.bodies, &constructor).callables,
-        before
+        crate::klib_lowering::derive_emitted_body(&demo.bodies, &constructor).callables,
+        before.callables
     );
     assert!(demo
         .bodies

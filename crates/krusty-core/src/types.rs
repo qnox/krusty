@@ -29,7 +29,9 @@ pub use deprecation::{
     DeprecationLevel,
 };
 pub use overridden_declaration::OverriddenDeclaration;
-pub use semantic_call_role::{ConstNumericOperation, ConstStringOperation, SemanticCallRole};
+pub use semantic_call_role::{
+    ConstNumericOperation, ConstStringOperation, ConstUnaryNumeric, SemanticCallRole,
+};
 pub use semantic_callable_owner::SemanticCallableOwner;
 pub use suspension::continuation_passing;
 pub use value_conversion::{value_conversion, ValueConversion};
@@ -78,7 +80,7 @@ use std::fmt;
 use std::sync::OnceLock;
 pub use thin_handles::{CaptureBoundsRef, IntersectionParts, TyList, TyParamName};
 mod capture;
-pub use ty_kind::{CaptureBounds, CaptureId, TyKind};
+pub use ty_kind::{CaptureBounds, CaptureId, CaptureOrigin, TyKind};
 mod type_name_list;
 pub use type_name_list::TypeNameList;
 pub use type_parameter_identity::declaration_type_parameter;
@@ -292,6 +294,30 @@ impl FnSig {
         })))
     }
 
+    /// The parameters a lambda arrow declares: no context receivers, no receiver.
+    pub fn value_arity(&self) -> usize {
+        self.params.len()
+            - self.context_count.min(self.params.len())
+            - usize::from(self.has_receiver)
+    }
+
+    /// The context receiver types, the receiver, and the value parameters.
+    pub fn split(&self) -> (Vec<Ty>, Option<Ty>, Vec<Ty>) {
+        let contexts = self.context_count.min(self.params.len());
+        let value_start = if self.has_receiver {
+            (contexts + 1).min(self.params.len())
+        } else {
+            contexts
+        };
+        (
+            self.params[..contexts].to_vec(),
+            self.has_receiver
+                .then(|| self.params.get(contexts).copied())
+                .flatten(),
+            self.params[value_start..].to_vec(),
+        )
+    }
+
     /// The annotations applying to the parameter at `index`.
     pub fn parameter_annotations(&self, index: usize) -> impl Iterator<Item = TypeName> + '_ {
         self.annotations
@@ -466,6 +492,9 @@ impl Ty {
                 Ty::intern(TyKind::PlatformNullable(inner))
             }
             TyKind::Null | TyKind::Error => inner,
+            // A flexible type variable replaced by a projection (`SELF!` bound to `out X`) is the
+            // projection: it is not a type, so it has no platform interval of its own.
+            TyKind::InProjection(_) | TyKind::OutProjection(_) | TyKind::StarProjection(_) => inner,
             _ => Ty::intern(TyKind::PlatformNullable(inner)),
         }
     }
@@ -514,27 +543,40 @@ impl Ty {
     /// is a subtype of the bound its projection reads (`*` and `out X` keep the readable bound they
     /// carry; `in X` reads the formal's declared bound) and a supertype of `X` for `in X`.
     pub fn captured(id: CaptureId, projection: Ty, formal_bound: Ty) -> Ty {
-        let (upper, lower) = match projection.kind() {
-            TyKind::StarProjection(_) => {
-                // The projection a capture stands for is the bare star: the declared bound is the
-                // capture's own upper bound, not part of what it is approximated back to.
-                return Ty::intern(TyKind::Captured(
-                    id,
-                    CaptureBoundsRef::new(CaptureBounds {
-                        projection: Ty::star_projection(Ty::nullable(Ty::obj("kotlin/Any"))),
-                        upper: formal_bound,
-                        lower: Ty::Nothing,
-                    }),
-                ));
-            }
-            TyKind::OutProjection(upper) => (upper, Ty::Nothing),
-            TyKind::InProjection(lower) => (formal_bound, lower),
+        Self::capture(id, projection, formal_bound, None)
+    }
+
+    /// Capture an argument while retaining its original classifier parameter for approximation.
+    pub fn captured_argument(
+        id: CaptureId,
+        projection: Ty,
+        formal_bound: Ty,
+        origin: CaptureOrigin,
+    ) -> Ty {
+        Self::capture(id, projection, formal_bound, Some(origin))
+    }
+
+    fn capture(
+        id: CaptureId,
+        projection: Ty,
+        formal_bound: Ty,
+        origin: Option<CaptureOrigin>,
+    ) -> Ty {
+        let (projection, upper, lower) = match projection.kind() {
+            TyKind::StarProjection(_) => (
+                Ty::star_projection(Ty::nullable(Ty::obj("kotlin/Any"))),
+                formal_bound,
+                Ty::Nothing,
+            ),
+            TyKind::OutProjection(upper) => (projection, upper, Ty::Nothing),
+            TyKind::InProjection(lower) => (projection, formal_bound, lower),
             _ => return projection,
         };
         Ty::intern(TyKind::Captured(
             id,
             CaptureBoundsRef::new(CaptureBounds {
                 projection,
+                origin,
                 upper,
                 lower,
             }),

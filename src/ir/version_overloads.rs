@@ -12,6 +12,39 @@ use std::cmp::Ordering;
 
 use krusty_core::maven_version::ComparableVersion;
 
+use super::{AnnoValue, DeclarationAnnotations, FunId, IrConst, IrFile};
+
+const INTRODUCED_AT: &str = "kotlin/IntroducedAt";
+
+/// The version `annotations` introduce their parameter at, `None` for a parameter nothing
+/// introduced.
+pub fn parameter_version(annotations: &DeclarationAnnotations) -> Option<String> {
+    let annotation = annotations
+        .applications()
+        .find(|annotation| annotation.internal.matches(INTRODUCED_AT))?;
+    annotation
+        .values
+        .iter()
+        .find_map(|(name, value)| match (name.as_str(), value) {
+            ("version", AnnoValue::Const(IrConst::String(text))) => {
+                text.as_str().map(str::to_string)
+            }
+            _ => None,
+        })
+}
+
+/// The version each physical parameter of `function` was introduced at.
+pub fn parameter_versions(ir: &IrFile, function: FunId) -> Vec<Option<String>> {
+    let declared = ir.declared_parameters(function);
+    (0..ir.functions[function as usize].params.len())
+        .map(|parameter| {
+            declared
+                .annotations_of(parameter)
+                .and_then(parameter_version)
+        })
+        .collect()
+}
+
 /// One wrapper a declaration with versioned parameters publishes.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct VersionOverload {

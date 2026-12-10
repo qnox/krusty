@@ -90,4 +90,19 @@ impl<'a> SigCallArgumentProbe<'a> {
     pub fn is_typed(&self) -> bool {
         matches!(self, SigCallArgumentProbe::Typed(_))
     }
+
+    /// A callable reference has a natural type, so a call whose candidates disagree on its
+    /// function type leaves it unshaped and selection picks the overload accepting it, and the
+    /// arguments beside it (`flatMapTo(LinkedHashSet(), Bar::list)`) stay as typed as the call left
+    /// them. A lambda has no natural type and still needs a shape: `failure` reports its call.
+    pub fn unshaped<E>(
+        arguments: &[Self],
+        failure: impl FnOnce() -> E,
+    ) -> Result<Box<[Option<ResolvedTy>]>, E> {
+        let lambda = |argument: &Self| matches!(argument, Self::PostponedLambda { .. });
+        match arguments.iter().any(lambda) {
+            true => Err(failure()),
+            false => Ok(vec![None; arguments.len()].into_boxed_slice()),
+        }
+    }
 }

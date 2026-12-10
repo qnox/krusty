@@ -788,16 +788,9 @@ fn copy_function_implementation_facts(
     }
 
     ir.set_method_visibility(target, ir.method_visibility(source));
-    copy_map!(fn_source_names);
-    copy_map!(fn_params);
-    copy_map!(fn_declared_spellings);
-    copy_map!(fn_return_value_statuses);
+    ir.inherit_function_facts(source, target);
     ir.copy_function_position(source, target);
     ir.copy_declared_parameters(source, target);
-    copy_map!(fn_source_order);
-    copy_map!(fn_continuation_ordinal);
-    copy_map!(fn_contracts);
-    copy_set!(fn_debug_locals);
     copy_map!(lambda_own_params_from);
     if let Some(result) = ir.lambda_inferred_results.get(&source).copied() {
         ir.lambda_inferred_results
@@ -822,6 +815,25 @@ fn copy_function_implementation_facts(
         *result = ty_subst_keep_unbound(*result, bindings);
     }
     copy_map!(signatures);
+    // A parameter declared as a type variable that these bindings replace is generic in the
+    // template; record it before the substitution erases that. How a target signs such a position
+    // is the backend's decision.
+    let type_variable_positions = ir.signatures.get(&target).map(|signature| {
+        signature
+            .params
+            .iter()
+            .enumerate()
+            .filter(|(_, parameter)| {
+                parameter
+                    .ty_param_name()
+                    .is_some_and(|name| bindings.contains_key(name))
+            })
+            .map(|(position, _)| position)
+            .collect::<Vec<_>>()
+    });
+    if let Some(positions) = type_variable_positions.filter(|positions| !positions.is_empty()) {
+        ir.function_facts.get_mut(target).type_variable_parameters = Some(positions);
+    }
     if let Some(signature) = ir.signatures.get_mut(&target) {
         for parameter in &mut signature.params {
             *parameter = ty_subst_keep_unbound(*parameter, bindings);

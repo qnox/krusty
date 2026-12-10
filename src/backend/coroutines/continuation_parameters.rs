@@ -403,7 +403,7 @@ fn add_continuation_parameter(ir: &mut IrFile, function: u32) {
     declaration.param_checks.push(None);
     declaration.ret = completed;
     let body = declaration.body;
-    if let Some(parameters) = ir.fn_params.get_mut(&function) {
+    if let Some(parameters) = ir.facts_mut(function).params.as_mut() {
         parameters.identities.push(IrParameterIdentity::generated(
             IrGeneratedParameterRole::Continuation,
             None,
