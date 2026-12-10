@@ -1761,6 +1761,31 @@ impl BodyFirChecker<'_> {
             selected.callable.name.as_str(),
         )
         .or(reified_enum_operation);
+        let selected_intrinsic = match selected_intrinsic {
+            Some(crate::fir::FirIntrinsic::SuspendCoroutineUninterceptedOrReturn {
+                callee,
+                kept_call: _,
+            }) => {
+                let (target, substitutions) = self.external_call_target(
+                    expression,
+                    &selected.callable,
+                    dispatch_ty,
+                    selected.callable.params.iter().copied(),
+                    None,
+                    selected.callable.inline_body_plan.as_deref(),
+                )?;
+                Some(
+                    crate::fir::FirIntrinsic::SuspendCoroutineUninterceptedOrReturn {
+                        callee,
+                        kept_call: Some(Box::new(crate::fir::FirKeptCall {
+                            target,
+                            substitutions,
+                        })),
+                    },
+                )
+            }
+            other => other,
+        };
         let (target, substitutions) =
             if let Some((classifier, operation)) = selected_classifier_intrinsic {
                 if dispatch_receiver.is_some() {
