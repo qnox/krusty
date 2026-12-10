@@ -79,9 +79,9 @@ pub(crate) fn for_checked_klib_bodies_reading<'a>(
                 continue;
             }
             let emitted = crate::klib_lowering::emitted_body(bodies, &identity);
-            classifier_roots.extend(bodies.type_classifiers_in_body(&identity));
-            classifier_roots.extend(emitted.hierarchy_roots);
-            for (signature, name) in emitted.sam_classifiers {
+            classifier_roots.extend(bodies.type_classifiers_in_body(&identity).iter().copied());
+            classifier_roots.extend(emitted.hierarchy_roots.iter().copied());
+            for (signature, name) in emitted.sam_classifiers.iter().cloned() {
                 let key = (identity.module.clone(), signature.clone());
                 if sam_declarations.contains_key(&key) {
                     continue;
@@ -94,10 +94,10 @@ pub(crate) fn for_checked_klib_bodies_reading<'a>(
             }
             pending.extend(bodies.direct_callees(&identity));
             pending.extend(bodies.overridden_callables(&identity));
-            pending.extend(emitted.callables);
+            pending.extend(emitted.callables.iter().cloned());
             // A local class the body materializes carries the interface defaults it inherits once a
             // walked body calls a declaration one implements, as the emission closure releases them.
-            inherited_defaults.extend(emitted.inherited_defaults.into_iter().map(
+            inherited_defaults.extend(emitted.inherited_defaults.iter().cloned().map(
                 |(body, implemented)| crate::klib_lowering::InheritedDefault { body, implemented },
             ));
 
@@ -292,18 +292,13 @@ pub(crate) fn for_checked_klib_bodies_reading<'a>(
             // A plan that does not admit the class contributes nothing. Emission declines that
             // constructor on its own; this walk must not turn that decline into a missing
             // member-edge failure.
-            pending.extend(
-                facts
-                    .constructor_initialization_callees(&identity, bodies)
-                    .ok()
-                    .flatten()
-                    .unwrap_or_default(),
-            );
+            let Ok(initialization) = facts.constructor_initialization(&identity, bodies) else {
+                continue;
+            };
+            pending.extend(initialization.callees().ok().flatten().unwrap_or_default());
             // A declared object or enum read by a constructor initializer is materialized even
             // when no ordinary function body contains that read.
-            let objects = facts
-                .constructor_initialization_objects(&identity, bodies)
-                .unwrap_or_default();
+            let objects = initialization.objects().unwrap_or_default();
             pending.extend(read_object_callees(
                 source,
                 bodies,
@@ -316,11 +311,7 @@ pub(crate) fn for_checked_klib_bodies_reading<'a>(
             )?);
             // Emission emits each member dispatch reaches with the class, though no walked body
             // calls it.
-            pending.extend(
-                facts
-                    .constructor_dispatched_members(&identity, bodies)
-                    .unwrap_or_default(),
-            );
+            pending.extend(initialization.dispatched_members().unwrap_or_default());
         }
         if expansions == 0 {
             break;
@@ -422,9 +413,12 @@ fn read_object_callees(
         let chain = superclass_realizations(source, bodies, &constructor);
         let hierarchy = klib_type_facts::freeze(
             source,
-            [class.classifier]
-                .into_iter()
-                .chain(bodies.type_classifiers_in_body(&constructor)),
+            [class.classifier].into_iter().chain(
+                bodies
+                    .type_classifiers_in_body(&constructor)
+                    .iter()
+                    .copied(),
+            ),
             std::iter::empty(),
             [Ty::obj_name(class.classifier)],
         );

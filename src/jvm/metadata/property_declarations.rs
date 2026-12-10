@@ -40,6 +40,8 @@ pub struct MetaProp {
     /// Exact synthetic method carrying property-targeted JVM annotations, when metadata records
     /// one. This is a declaration edge, not a spelling convention such as `$annotations`.
     pub annotation_method: Option<MetaJvmMethodSig>,
+    /// Whether the property declaration carries `@IntrinsicConstEvaluation`.
+    pub(crate) intrinsic_const_evaluation: bool,
     /// `@Deprecated(level = HIDDEN)`: retained for declaration/override matching and excluded from
     /// ordinary property lookup.
     pub deprecated_hidden: bool,
@@ -499,6 +501,10 @@ pub(super) fn decode_properties(
             field,
             setter_parameter_name,
             annotation_method,
+            intrinsic_const_evaluation:
+                crate::libraries::intrinsic_const_numeric::is_intrinsic_const(
+                    &super::since_kotlin::annotation_names(&annotation_bodies, records, d2),
+                ),
             deprecated_hidden: false,
             since_kotlin: super::since_kotlin::version(&annotation_bodies, records, d2),
             hidden_since: super::since_kotlin::hidden_since(&annotation_bodies, records, d2),

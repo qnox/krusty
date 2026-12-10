@@ -9,7 +9,7 @@ use crate::fx_hash::HashMap;
 use super::{DeclarationId, ResolvedModuleIndex};
 use crate::diag::Span;
 
-#[derive(Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct CallableSourceOrigins {
     signatures: HashMap<DeclarationId, Span>,
 }

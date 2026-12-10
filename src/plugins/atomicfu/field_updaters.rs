@@ -12,9 +12,12 @@
 //!
 //! with the private accessors kotlinc gives the generated `n$volatile` property, and a private
 //! static getter of `n$volatile$FU` that every operation calls: `n.incrementAndGet()` becomes
-//! `getN$volatile$FU().incrementAndGet(this)`.
+//! `getN$volatile$FU().incrementAndGet(this)`. A class's atomic arrays lower beside them, in
+//! [`super::atomic_arrays`].
 
-use super::source_facts::{AtomicValue, AtomicfuFileFacts, FieldUpdater, UpdaterOperation};
+use super::source_facts::{
+    AtomicValue, AtomicfuFileFacts, ExtensionHandler, JvmAtomic, JvmHandler, UpdaterOperation,
+};
 use crate::ir::{
     Callee, ClassId, ExprId, IrConst, IrExpr, IrFile, IrFunction, IrGeneratedDeclarationDebug,
     IrGeneratedFunctionMetadataScope, IrGeneratedFunctionPublication, IrGeneratedMemberPublication,
@@ -23,12 +26,54 @@ use crate::ir::{
 use crate::plugins::runtime_declarations::BoundRuntimeFunction;
 use crate::types::{type_name, Ty, Visibility};
 
-/// What [`lower_declaration`] made of one atomic, for its operations.
+/// What [`lower_declaration`] made of one atomic, or [`super::atomic_arrays`] of one atomic array,
+/// for its operations.
 pub(super) struct LoweredUpdater {
     pub(super) class: ClassId,
-    /// The private static getter of the updater.
+    /// The private static getter of the updater, or the getter of the array.
     pub(super) getter: u32,
     pub(super) value: AtomicValue,
+    pub(super) handler: ExtensionHandler,
+}
+
+impl LoweredUpdater {
+    /// Make `read`, an operation's read of the atomic or of the array's element, read the handler
+    /// instead, and answer what the handler selects the atomic by: the instance a field updater
+    /// updates, or the index of the array's element.
+    pub(super) fn read_handler(
+        &self,
+        ir: &mut IrFile,
+        read: ExprId,
+        instance: ExprId,
+        index: Option<ExprId>,
+    ) -> ExprId {
+        let owner = ir.classes[self.class as usize].fq_name;
+        ir.exprs[read as usize] = match self.handler {
+            ExtensionHandler::Array => IrExpr::MethodCall {
+                class: self.class,
+                index: ir.classes[self.class as usize]
+                    .methods
+                    .iter()
+                    .position(|&method| method == self.getter)
+                    .expect("an atomic array's getter is a method of its class")
+                    as u32,
+                receiver: instance,
+                args: vec![],
+            },
+            ExtensionHandler::FieldUpdater | ExtensionHandler::Boxed => IrExpr::Call {
+                callee: Box::new(Callee::ClassStatic {
+                    owner,
+                    function: self.getter,
+                }),
+                dispatch_receiver: None,
+                args: vec![],
+            },
+        };
+        match self.handler {
+            ExtensionHandler::Array => index.expect("an array element's operation has its index"),
+            ExtensionHandler::FieldUpdater | ExtensionHandler::Boxed => instance,
+        }
+    }
 }
 
 pub(super) fn transform(ir: &mut IrFile) {
@@ -44,17 +89,37 @@ pub(super) fn transform(ir: &mut IrFile) {
     };
     let lowered = updaters
         .iter()
-        .map(|updater| lower_declaration(ir, updater))
+        .map(|atomic| match &atomic.handler {
+            JvmHandler::FieldUpdater { new_updater } => lower_declaration(ir, atomic, new_updater),
+            JvmHandler::Array => super::atomic_arrays::lower_declaration(ir, atomic),
+        })
         .collect::<Vec<_>>();
+    // A class nested in an atomic's class reaches its updater through a public static accessor
+    // the atomic's class declares, one per updater, as kotlinc's accessor lowering makes it.
+    let mut accessors = crate::fx_hash::HashMap::default();
     for operation in &operations {
-        lower_operation(ir, &lowered[operation.updater], operation);
+        let updater = &lowered[operation.updater];
+        if operation.caller != updater.class && !accessors.contains_key(&operation.updater) {
+            accessors.insert(operation.updater, updater_accessor(ir, updater));
+        }
+    }
+    for operation in &operations {
+        let accessor = accessors
+            .get(&operation.updater)
+            .copied()
+            .filter(|_| operation.caller != lowered[operation.updater].class);
+        lower_operation(ir, &lowered[operation.updater], operation, accessor);
     }
     super::updater_extensions::lower(ir, &extensions, &extension_calls, &lowered);
     super::update_functions::lower(ir, &update_calls, &lowered);
 }
 
 /// Replace one atomic property by its volatile field, the field's updater, and their accessors.
-fn lower_declaration(ir: &mut IrFile, updater: &FieldUpdater) -> LoweredUpdater {
+fn lower_declaration(
+    ir: &mut IrFile,
+    updater: &JvmAtomic,
+    new_updater: &BoundRuntimeFunction,
+) -> LoweredUpdater {
     let class = updater.class;
     let owner = ir.classes[class as usize].fq_name;
     let atomic = ir.classes[class as usize].properties[updater.property].clone();
@@ -170,7 +235,7 @@ fn lower_declaration(ir: &mut IrFile, updater: &FieldUpdater) -> LoweredUpdater 
         .chain(field_class)
         .chain([field_name])
         .collect();
-    let created = call(ir, &updater.new_updater, None, arguments);
+    let created = call(ir, new_updater, None, arguments);
     let static_index = u32::try_from(ir.statics.len()).expect("too many statics");
     ir.statics.push(crate::ir::IrStatic {
         name: format!("{volatile_name}$FU"),
@@ -210,22 +275,74 @@ fn lower_declaration(ir: &mut IrFile, updater: &FieldUpdater) -> LoweredUpdater 
         class,
         getter,
         value: updater.value,
+        handler: ExtensionHandler::FieldUpdater,
     }
 }
 
-/// `n.op(args)` → `getN$volatile$FU().op(instance, args)`: the read of the atomic becomes the read
-/// of its updater, and the instance moves to the arguments.
-fn lower_operation(ir: &mut IrFile, updater: &LoweredUpdater, operation: &UpdaterOperation) {
+/// `public static final synthetic access$getN$volatile$FU()`, which returns the updater a nested
+/// class's operation reads through the private getter.
+fn updater_accessor(ir: &mut IrFile, updater: &LoweredUpdater) -> u32 {
     let owner = ir.classes[updater.class as usize].fq_name;
-    ir.exprs[operation.read as usize] = IrExpr::Call {
+    let ret = ir.functions[updater.getter as usize].ret;
+    let name = format!("access${}", ir.functions[updater.getter as usize].name);
+    let read = ir.add_expr(IrExpr::Call {
         callee: Box::new(Callee::ClassStatic {
             owner,
             function: updater.getter,
         }),
         dispatch_receiver: None,
         args: vec![],
+    });
+    let body = returned(ir, Some(read));
+    let accessor = ir.add_fun(IrFunction {
+        name,
+        params: vec![],
+        ret,
+        body: Some(body),
+        is_static: true,
+        dispatch_receiver: None,
+        param_checks: Vec::new(),
+    });
+    ir.synthetic_methods.insert(accessor);
+    ir.set_method_visibility(accessor, Visibility::Public);
+    ir.classes[updater.class as usize].methods.push(accessor);
+    // kotlinc maps a generated accessor to where its class's declaration begins.
+    let class = &ir.classes[updater.class as usize];
+    let line = if class.decl_start_line != 0 {
+        class.decl_start_line
+    } else {
+        class.decl_line
     };
-    let args = std::iter::once(operation.instance)
+    publish_with(
+        ir,
+        owner,
+        accessor,
+        vec![],
+        IrGeneratedDeclarationDebug::declaration_line(line),
+    );
+    accessor
+}
+
+/// `n.op(args)` → `getN$volatile$FU().op(instance, args)`: the read of the atomic becomes the read
+/// of its updater, and the instance moves to the arguments. `a[i].op(args)` →
+/// `getA().op(i, args)`: the read of the element becomes the read of the array, and the index moves
+/// to the arguments. A class nested in the atomic's class reads the updater through `accessor`.
+fn lower_operation(
+    ir: &mut IrFile,
+    updater: &LoweredUpdater,
+    operation: &UpdaterOperation,
+    accessor: Option<u32>,
+) {
+    let selector = match accessor {
+        Some(getter) => LoweredUpdater { getter, ..*updater }.read_handler(
+            ir,
+            operation.read,
+            operation.instance,
+            operation.index,
+        ),
+        None => updater.read_handler(ir, operation.read, operation.instance, operation.index),
+    };
+    let args = std::iter::once(selector)
         .chain(
             operation
                 .arguments
@@ -237,7 +354,21 @@ fn lower_operation(ir: &mut IrFile, updater: &LoweredUpdater, operation: &Update
     // operation becomes a block whose value is a new call.
     let updated = call(ir, &operation.function, Some(operation.read), args);
     let updated = operation_result(ir, updated, &operation.function, updater.value);
-    if let Some(line) = ir.statement_line(operation.expression) {
+    let line = ir.statement_line(operation.expression);
+    // kotlinc reads a Boolean atomic's `value` as `(get() == 1) as Boolean`, which a condition
+    // materializes before it tests it. Any other operation's Boolean is the comparison itself,
+    // which a condition jumps on.
+    let compared = updater.value == AtomicValue::Boolean
+        && !operation.value_read
+        && operation.function.ret == updater.value.storage();
+    if compared {
+        ir.exprs[operation.expression as usize] = ir.exprs[updated as usize].clone();
+        if let Some(line) = line {
+            ir.set_statement_line(operation.expression, line);
+        }
+        return;
+    }
+    if let Some(line) = line {
         ir.set_statement_line(updated, line);
     }
     ir.exprs[operation.expression as usize] = IrExpr::Block {
@@ -275,7 +406,7 @@ pub(super) fn operation_result(
 }
 
 /// The JVM accessor name of a generated property: `get` + its capitalized name.
-fn accessor_name(prefix: &str, property: &str) -> String {
+pub(super) fn accessor_name(prefix: &str, property: &str) -> String {
     let mut characters = property.chars();
     let first = characters.next().map(|first| first.to_ascii_uppercase());
     format!(
@@ -285,7 +416,7 @@ fn accessor_name(prefix: &str, property: &str) -> String {
     )
 }
 
-fn returned(ir: &mut IrFile, value: Option<ExprId>) -> ExprId {
+pub(super) fn returned(ir: &mut IrFile, value: Option<ExprId>) -> ExprId {
     let ret = ir.add_expr(IrExpr::Return(value));
     ir.add_expr(IrExpr::Block {
         stmts: vec![ret],
@@ -315,17 +446,33 @@ pub(super) fn member(
 }
 
 /// Publish a generated function as kotlinc does: no Kotlin record, and locals without lines.
-fn publish(
+pub(super) fn publish(
     ir: &mut IrFile,
     owner: crate::types::TypeName,
     function: u32,
     parameter_identities: Vec<IrParameterIdentity>,
 ) {
+    publish_with(
+        ir,
+        owner,
+        function,
+        parameter_identities,
+        IrGeneratedDeclarationDebug::LocalsOnly,
+    );
+}
+
+fn publish_with(
+    ir: &mut IrFile,
+    owner: crate::types::TypeName,
+    function: u32,
+    parameter_identities: Vec<IrParameterIdentity>,
+    debug: IrGeneratedDeclarationDebug,
+) {
     let member = IrGeneratedFunctionPublication {
         function,
         parameter_identities,
         metadata: None,
-        debug: IrGeneratedDeclarationDebug::LocalsOnly,
+        debug,
     };
     if ir.generated_member_publication(owner).is_some() {
         ir.publish_generated_debug_function(owner, member);

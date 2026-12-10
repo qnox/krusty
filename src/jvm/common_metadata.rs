@@ -473,7 +473,7 @@ mod tests {
         let Some(stdlib) = crate::toolchain::stdlib_jar() else {
             return;
         };
-        let libraries = JvmLibraries::new(std::rc::Rc::new(Classpath::new(vec![stdlib])))
+        let libraries = JvmLibraries::new(std::sync::Arc::new(Classpath::new(vec![stdlib])))
             .expect("stdlib provider");
         for (name, range) in [
             ("rangeTo", "kotlin/ranges/ClosedFloatingPointRange"),
@@ -626,7 +626,7 @@ mod tests {
         let Some(stdlib) = crate::toolchain::stdlib_jar() else {
             return;
         };
-        let libraries = JvmLibraries::new(std::rc::Rc::new(Classpath::new(vec![stdlib])))
+        let libraries = JvmLibraries::new(std::sync::Arc::new(Classpath::new(vec![stdlib])))
             .expect("stdlib provider");
         let symbols = libraries.symbols(
             SymbolNamespace::Package(type_name("kotlin/enums")),
@@ -738,7 +738,7 @@ mod tests {
         let klib = directory.join("kotlin-stdlib-wasm-js.klib");
         std::fs::write(&klib, b"not a zip").expect("write corrupt common KLIB");
 
-        let provider = JvmLibraries::new(std::rc::Rc::new(Classpath::new(vec![stdlib])));
+        let provider = JvmLibraries::new(std::sync::Arc::new(Classpath::new(vec![stdlib])));
         let mut diagnostics = DiagSink::new();
         let analysis = crate::frontend::analyze_source_set_in(
             &[SourceInput::kotlin("fun answer() = 42")],
@@ -920,7 +920,7 @@ mod tests {
         let mut diagnostics = DiagSink::new();
         let analysis = crate::frontend::analyze_source_set_in(
             &[SourceInput::kotlin("fun answer() = missing")],
-            crate::frontend::PlatformProvider::jvm(JvmLibraries::new(std::rc::Rc::new(
+            crate::frontend::PlatformProvider::jvm(JvmLibraries::new(std::sync::Arc::new(
                 Classpath::new(vec![stdlib]),
             ))),
             &Session::default(),
@@ -1025,7 +1025,7 @@ mod tests {
         let mut diagnostics = DiagSink::new();
         crate::frontend::analyze_source_set_in(
             &[SourceInput::kotlin(source)],
-            crate::frontend::PlatformProvider::jvm(JvmLibraries::new(std::rc::Rc::new(
+            crate::frontend::PlatformProvider::jvm(JvmLibraries::new(std::sync::Arc::new(
                 Classpath::new(vec![stdlib.to_path_buf()]),
             ))),
             &Session::default(),
