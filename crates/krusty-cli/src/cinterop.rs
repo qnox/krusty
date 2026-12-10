@@ -7,7 +7,7 @@
 use std::path::PathBuf;
 
 use krusty_native::cinterop::CinteropOptions;
-use krusty_native::NativeTarget;
+use krusty_native::{NativeTarget, Os};
 
 pub const HELP: &str = "\
 Usage: krusty cinterop options_list
@@ -100,11 +100,13 @@ pub fn parse(arguments: &[String]) -> Result<Invocation, String> {
     }
     let target = match target.as_deref() {
         None | Some("host") => NativeTarget::host()
-            .filter(|host| host.konan_name().is_some())
+            .filter(|host| host.os == Os::Linux && host.konan_name().is_some())
             .ok_or("this host is not a Kotlin/Native target; name one with -target")?,
-        Some(name) => NativeTarget::from_konan_name(name).ok_or_else(|| {
-            format!("unknown target {name}; krusty cinterop supports linux_x64 and linux_arm64")
-        })?,
+        Some(name) => NativeTarget::from_konan_name(name)
+            .filter(|target| target.os == Os::Linux)
+            .ok_or_else(|| {
+                format!("unknown target {name}; krusty cinterop supports linux_x64 and linux_arm64")
+            })?,
     };
     if def.is_none() && headers.is_empty() {
         return Err("cinterop needs a -def file or a -header".to_string());
