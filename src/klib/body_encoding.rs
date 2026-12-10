@@ -258,6 +258,12 @@ impl<'t> BodyEncoder<'t> {
                 operation.field_varint(1, self.tables.class_symbol(*class));
                 17
             }
+            BodyKind::ClassReference { class, class_type } => {
+                operation.field_varint(1, self.tables.class_symbol(*class));
+                let class_type = self.ty(*class_type);
+                operation.field_varint(2, u64::from(class_type));
+                19
+            }
             BodyKind::GetEnumValue { classifier, name } => {
                 operation.field_varint(1, self.tables.enum_entry_symbol(*classifier, name));
                 20

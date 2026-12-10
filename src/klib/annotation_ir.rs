@@ -58,6 +58,17 @@ fn prepare_application(
     application: &AppliedAnnotation,
     classifiers: &dyn BackendClassifierSource,
 ) -> Option<PreparedAnnotation> {
+    let mut body = FunctionBody::default();
+    let call = application_call(&mut body, application, classifiers)?;
+    Some(PreparedAnnotation { body, call })
+}
+
+/// The constructor call `application` is, in `body`.
+fn application_call(
+    body: &mut FunctionBody,
+    application: &AppliedAnnotation,
+    classifiers: &dyn BackendClassifierSource,
+) -> Option<BodyExprId> {
     let fact = classifiers.classifier(application.internal)?;
     let constructor = fact.annotation_constructor.as_ref()?;
     let class = &fact.klib_identity.as_ref()?.signature;
@@ -70,7 +81,6 @@ fn prepare_application(
         .collect::<Option<Vec<_>>>()?;
     let signature =
         super::class_ir::constructor_signature_with_vararg(class, &parameters, constructor.vararg);
-    let mut body = FunctionBody::default();
     let mut arguments = Vec::with_capacity(constructor.elements.len());
     for (index, (name, ty)) in constructor.elements.iter().enumerate() {
         let stated = application
@@ -79,13 +89,13 @@ fn prepare_application(
             .position(|(element, _)| element == &**name)
             .filter(|position| written.iter().any(|at| usize::from(*at) == *position));
         let argument = match (stated, constructor.vararg == Some(index)) {
-            (Some(position), _) => value(&mut body, *ty, &application.values[position].1)?,
-            (None, true) => vararg(&mut body, *ty, &[])?,
+            (Some(position), _) => value(body, *ty, &application.values[position].1, classifiers)?,
+            (None, true) => vararg(body, *ty, &[], classifiers)?,
             (None, false) => body.push(*ty, BodyKind::Absent),
         };
         arguments.push(argument);
     }
-    let call = body.push(
+    Some(body.push(
         Ty::obj_args_name(application.internal, &[]),
         BodyKind::ConstructorCall {
             target: CallTarget::Public(signature),
@@ -94,69 +104,127 @@ fn prepare_application(
             arguments,
             origin: None,
         },
-    );
-    Some(PreparedAnnotation { body, call })
+    ))
 }
 
 /// The argument of the element of type `ty` that states `argument`.
-fn value(body: &mut FunctionBody, ty: Ty, argument: &AnnoValue) -> Option<BodyExprId> {
+fn value(
+    body: &mut FunctionBody,
+    ty: Ty,
+    argument: &AnnoValue,
+    classifiers: &dyn BackendClassifierSource,
+) -> Option<BodyExprId> {
+    let declared = ty.non_null();
     match argument {
-        AnnoValue::Const(constant @ IrConst::String(text)) if ty == Ty::String => {
+        AnnoValue::Const(constant @ IrConst::String(text)) if declared == Ty::String => {
             text.as_str()?;
             Some(body.push(Ty::String, BodyKind::Const(constant.clone())))
         }
-        AnnoValue::Enum(classifier, name) if ty.kotlin_class_internal() == Some(*classifier) => {
+        AnnoValue::Enum(classifier, name)
+            if declared.kotlin_class_internal() == Some(*classifier) =>
+        {
             Some(body.push(
-                ty,
+                declared,
                 BodyKind::GetEnumValue {
                     classifier: *classifier,
                     name: name.as_str().into(),
                 },
             ))
         }
-        AnnoValue::Array(elements) => vararg(body, ty, elements),
+        AnnoValue::Const(constant) if constant_matches(constant, declared) => {
+            Some(body.push(declared, BodyKind::Const(constant.clone())))
+        }
+        AnnoValue::Class(referenced) => {
+            let class = referenced.kotlin_class_internal()?;
+            let reference = Ty::obj_args_name(
+                crate::types::type_name("kotlin/reflect/KClass"),
+                &[*referenced],
+            );
+            Some(body.push(
+                reference,
+                BodyKind::ClassReference {
+                    class,
+                    class_type: *referenced,
+                },
+            ))
+        }
+        AnnoValue::Annotation(nested)
+            if declared.kotlin_class_internal() == Some(nested.internal) =>
+        {
+            application_call(body, nested, classifiers)
+        }
+        AnnoValue::Array(elements) => vararg(body, declared, elements, classifiers),
         _ => None,
     }
 }
 
-/// An array of strings, the one array an element declares in this slice.
-fn vararg(body: &mut FunctionBody, ty: Ty, elements: &[AnnoValue]) -> Option<BodyExprId> {
-    let element = string_array_element(ty)?;
+/// An array argument of the reference array type `ty`.
+fn vararg(
+    body: &mut FunctionBody,
+    ty: Ty,
+    elements: &[AnnoValue],
+    classifiers: &dyn BackendClassifierSource,
+) -> Option<BodyExprId> {
+    let element = reference_array_element(ty)?;
     let elements = elements
         .iter()
-        .map(|element| Some((value(body, Ty::String, element)?, false)))
+        .map(|argument| Some((value(body, element, argument, classifiers)?, false)))
         .collect::<Option<Vec<_>>>()?;
     Some(body.push(ty, BodyKind::Vararg { element, elements }))
 }
 
-/// `String` when `ty` is `Array<out String>`.
-fn string_array_element(ty: Ty) -> Option<Ty> {
-    let element = ty.array_elem()?;
-    let element = match element.kind() {
-        crate::types::TyKind::OutProjection(inner) => inner,
-        _ => element,
-    };
-    (element == Ty::String).then_some(element)
+/// Whether the constant is one the tables write and `ty` is its own type.
+fn constant_matches(constant: &IrConst, ty: Ty) -> bool {
+    match constant {
+        IrConst::Boolean(_) => ty == Ty::Boolean,
+        IrConst::Int(_) => ty == Ty::Int,
+        IrConst::Long(_) => ty == Ty::Long,
+        IrConst::Double(_) => ty == Ty::Double,
+        IrConst::Char(_) => ty == Ty::Char,
+        _ => false,
+    }
 }
 
-/// The type an annotation element's constructor parameter is signed by: a class without type
-/// arguments, or an array of strings.
-fn element_type(ty: Ty) -> Option<KotlinType> {
-    if string_array_element(ty).is_some() {
-        return Some(KotlinType::Class {
-            internal: "kotlin/Array".to_owned(),
-            args: vec![KotlinType::OutProjection(Box::new(KotlinType::class(
-                "kotlin/String",
-            )))],
-            nullable: false,
-            shape: Default::default(),
-        });
+/// The element type of the reference array type `ty` (`Array<out E>`, or `Array<E>`).
+fn reference_array_element(ty: Ty) -> Option<Ty> {
+    if !ty.is_reference_array() {
+        return None;
     }
-    let crate::types::TyKind::Obj(class, arguments) = ty.kind() else {
+    let element = ty.array_elem()?;
+    Some(match element.kind() {
+        crate::types::TyKind::OutProjection(inner) => inner,
+        _ => element,
+    })
+}
+
+/// The type an annotation element's constructor parameter is signed by.
+fn element_type(ty: Ty) -> Option<KotlinType> {
+    use crate::types::TyKind;
+    let (inner, nullable) = match ty.kind() {
+        TyKind::Nullable(inner) => (inner, true),
+        _ => (ty, false),
+    };
+    let TyKind::Obj(class, arguments) = inner.kind() else {
         return None;
     };
+    let args = arguments
+        .iter()
+        .map(|argument| match argument.kind() {
+            TyKind::OutProjection(inner) => {
+                Some(KotlinType::OutProjection(Box::new(element_type(inner)?)))
+            }
+            TyKind::InProjection(inner) => {
+                Some(KotlinType::InProjection(Box::new(element_type(inner)?)))
+            }
+            TyKind::StarProjection(_) => Some(KotlinType::Star),
+            _ => element_type(*argument),
+        })
+        .collect::<Option<Vec<_>>>()?;
     // The mangler takes a class's spelling; this is the signature boundary.
-    arguments
-        .is_empty()
-        .then(|| KotlinType::class(class.render()))
+    Some(KotlinType::Class {
+        internal: class.render().to_owned(),
+        args,
+        nullable,
+        shape: Default::default(),
+    })
 }
