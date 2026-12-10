@@ -115,10 +115,10 @@ fn run_command_server() {
     let output = std::sync::Arc::new(std::sync::Mutex::new(std::io::stdout()));
     let fed = std::sync::Mutex::new(Ok(()));
     krusty::worker_pool::Pool::of_process().run_submitted(|submit| {
-        let served = krusty_cli::command_server::feed(
+        let served = krusty_cli::request_stream::serve(
             &mut std::io::stdin().lock(),
             &output,
-            run_command_line,
+            &|line| krusty_cli::command_server::accept(line, run_command_line),
             submit,
         );
         *fed.lock()

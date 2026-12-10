@@ -22,13 +22,13 @@
 //! ```
 //!
 //! Answers come as command lines finish, in any order; the id says which one. The server ends
-//! when its input does, after it has answered everything asked.
+//! when its input does, after it has answered everything asked. Reading requests and running
+//! them is `request_stream`'s loop, which every serving mode of krusty shares.
 
-use std::io::{BufRead, Write};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::kotlinc_arguments::argfile;
+use crate::request_stream::Answer;
 
 /// Where a command line's standard output or standard error goes.
 pub type Printed<'a> = &'a mut dyn FnMut(std::fmt::Arguments<'_>);
@@ -107,29 +107,12 @@ pub fn serve(request: &Request, run: RunCommandLine) -> i32 {
     }
 }
 
-/// Serve the requests `input` holds until it ends: each becomes a job handed to `submit`, and
-/// each job writes its answer to `output` when its command line has finished.
-pub fn feed<W: Write + Send + 'static>(
-    input: &mut dyn BufRead,
-    output: &Arc<Mutex<W>>,
-    run: RunCommandLine,
-    submit: &dyn Fn(krusty::worker_pool::Job),
-) -> Result<(), String> {
-    for line in input.lines() {
-        let line = line.map_err(|error| format!("cannot read a request: {error}"))?;
-        if line.is_empty() {
-            continue;
-        }
-        let request = parse(&line)?;
-        let output = Arc::clone(output);
-        submit(Box::new(move || {
-            let status = serve(&request, run);
-            let mut output = output.lock().unwrap_or_else(PoisonError::into_inner);
-            // A build tool that has gone away reads no answer, and there is nobody to tell.
-            let _ = writeln!(output, "{}\t{status}", request.id).and_then(|()| output.flush());
-        }));
-    }
-    Ok(())
+/// Read `line` as a request, to be run with `run`: the answer is its id and exit status.
+pub fn accept(line: &str, run: RunCommandLine) -> Result<Answer, String> {
+    let request = parse(line)?;
+    Ok(Box::new(move || {
+        format!("{}\t{}", request.id, serve(&request, run))
+    }))
 }
 
 #[cfg(test)]
@@ -254,49 +237,18 @@ mod tests {
     }
 
     #[test]
-    fn every_request_is_answered_with_its_id_and_status() {
+    fn a_request_is_answered_with_its_id_and_status() {
         let directory = scratch("answers");
-        let requests = [
-            request(&directory, "first", "A.kt"),
-            request(&directory, "second", "-fail=second B.kt"),
-            request(&directory, "third", "-panic"),
-        ];
-        let lines: String = requests
-            .iter()
-            .map(|request| line(request) + "\n")
-            .collect();
-        let output = Arc::new(Mutex::new(Vec::new()));
-        let jobs = Mutex::new(Vec::new());
-        let fed = feed(&mut lines.as_bytes(), &output, echo, &|job| {
-            jobs.lock().unwrap().push(job)
-        });
-        assert_eq!(fed, Ok(()));
-        // Nothing is answered before its job runs, and jobs may run in any order.
-        assert_eq!(*output.lock().unwrap(), b"");
-        for job in jobs.into_inner().unwrap().into_iter().rev() {
-            job();
-        }
-        let answers = String::from_utf8(output.lock().unwrap().clone()).expect("text answers");
-        assert_eq!(answers, "third\t101\nsecond\t3\nfirst\t0\n");
-        assert_eq!(read(&requests[0].stdout), "A.kt\n");
-        std::fs::remove_dir_all(directory).ok();
-    }
-
-    #[test]
-    fn an_unreadable_request_stops_the_feed_after_the_requests_before_it() {
-        let directory = scratch("unreadable");
-        let first = request(&directory, "first", "A.kt");
-        let lines = format!("{}\n\nstop\n{}\n", line(&first), line(&first));
-        let output = Arc::new(Mutex::new(Vec::new()));
-        let jobs = Mutex::new(0);
-        let fed = feed(&mut lines.as_bytes(), &output, echo, &|_| {
-            *jobs.lock().unwrap() += 1
-        });
+        let failing = request(&directory, "second", "-fail=second B.kt");
+        let answer = accept(&line(&failing), echo).expect("a readable request");
+        // Nothing runs before the answer is asked for.
+        assert!(!failing.stdout.exists());
+        assert_eq!(answer(), "second\t3");
+        assert_eq!(read(&failing.stdout), "-fail=second\nB.kt\n");
         assert_eq!(
-            fed,
-            Err("unreadable request `stop`: expected `run`, an id, and the arguments, stdout and stderr files, separated by tabs".to_owned())
+            accept("stop", echo).err(),
+            Some("unreadable request `stop`: expected `run`, an id, and the arguments, stdout and stderr files, separated by tabs".to_owned())
         );
-        assert_eq!(jobs.into_inner().unwrap(), 1);
         std::fs::remove_dir_all(directory).ok();
     }
 }
