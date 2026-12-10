@@ -4898,7 +4898,6 @@ compiler/testData/diagnostics/tests/smartCasts/kt27221_irrelevantClasses.kt
 compiler/testData/diagnostics/tests/smartCasts/kt2865.kt
 compiler/testData/diagnostics/tests/smartCasts/kt30826.kt
 compiler/testData/diagnostics/tests/smartCasts/kt3224.kt
-compiler/testData/diagnostics/tests/smartCasts/kt32358_1.kt
 compiler/testData/diagnostics/tests/smartCasts/kt32358_2.kt
 compiler/testData/diagnostics/tests/smartCasts/kt32358_3.kt
 compiler/testData/diagnostics/tests/smartCasts/kt3899.kt
