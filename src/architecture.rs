@@ -134,6 +134,8 @@ mod tests {
                 "resolve",
                 "trace_compiler",
                 "types",
+                // The driver alone decides which of a module's files run at once.
+                "worker_pool",
             ],
         );
     }
