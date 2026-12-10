@@ -327,6 +327,13 @@ fn specialize_member_type_with_unbound(
                 (TypePosition::Invariant, TyKind::OutProjection(_) | TyKind::StarProjection(_)) => {
                     binding
                 }
+                // A Java type variable used as a type argument (`List<E>`, `T[]`) is flexible
+                // (`E!`) through its bound, so its binding stays flexible too (`List<String!>`).
+                (TypePosition::Invariant, _)
+                    if bound.is_platform_nullable() && binding.is_reference() =>
+                {
+                    Ty::platform_nullable(adjusted(binding))
+                }
                 _ => adjusted(binding),
             }
         }
