@@ -1095,6 +1095,16 @@ fn native_official_dependency_array_factory_with_no_elements_is_empty() {
     );
 }
 
+/// A library body smart casts a value of one interface to another, unrelated interface: the cast
+/// narrows, since any class can implement both.
+#[test]
+fn native_official_dependency_smart_casts_to_an_unrelated_interface() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyBodySmartCastsToUnrelatedInterface.kt"),
+        "DependencyBodySmartCastsToUnrelatedInterface",
+    );
+}
+
 /// Run the shared two-module program's consumer against the library the pinned kotlinc-native
 /// produces, after kotlinc has established the program's result.
 fn run_native_against_official_producer(source: &str, stem: &str) {
