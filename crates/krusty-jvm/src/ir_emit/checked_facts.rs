@@ -80,7 +80,10 @@ impl<'a> CheckedEmitFacts<'a> {
             module_name: opts.module_name.as_deref().unwrap_or("main"),
             lambda_modes: opts.lambda_modes,
             java_parameters: opts.java_parameters,
-            string_concat: opts.string_concat,
+            expression_modes: super::emit_options::ExpressionModes {
+                string_concat: opts.string_concat,
+                type_switches: opts.when_expressions.uses_type_switch(opts.class_major),
+            },
             inline_scopes_numbers: opts.inline_scopes_numbers,
             metadata_stamp: opts.metadata_stamp(),
             property_realizations: self.property_realizations,
@@ -88,6 +91,8 @@ impl<'a> CheckedEmitFacts<'a> {
             sam_wrapper_realizations: self.sam_wrapper_realizations,
             local_delegate_access: self.local_delegate_access,
             default_call_operands: self.default_call_operands,
+            nested_classifiers:
+                krusty::metadata::class_declarations::NestedClassifierInventory::new(ir),
             inner_classes,
             class_lambda_methods,
         }

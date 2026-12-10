@@ -382,3 +382,12 @@ fun use(value: String, f: (String) -> String): String {
 "#,
     );
 }
+
+#[test]
+fn a_bound_class_literal_stays_in_place_in_an_inline_argument() {
+    common::assert_classes_identical_to_kotlinc(
+        "InlineClassLiteralArgument",
+        include_str!("box_regressions/inlineClassLiteralArgument.kt"),
+        &["Failure"],
+    );
+}
