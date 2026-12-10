@@ -980,6 +980,10 @@ fn evaluate_primitive_intrinsic(
         (Ty::Long, CompilerIntrinsic::PrimitiveUnsignedShiftRight) => LibConst::Long(
             (constant_i64(&receiver)? as u64).wrapping_shr(constant_i32(&argument)? as u32) as i64,
         ),
+        // `a.plus(b)` is the operator `a + b`: one arithmetic rule serves both spellings.
+        (_, CompilerIntrinsic::PrimitiveBinary(operation, _)) => {
+            return arithmetic_numeric(operation, receiver, argument, ty);
+        }
         _ => return None,
     };
     Some(LibraryConst { ty, value })
