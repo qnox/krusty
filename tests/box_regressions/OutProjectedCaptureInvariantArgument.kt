@@ -1,9 +1,15 @@
-import kotlin.reflect.KClass
+class Token<T : Any>(val value: T)
 
-class ExceptionDescriptor<T : Throwable>(val type: KClass<out T>)
+class Cell<T : Any>(val item: T)
+
+class Descriptor<T : Throwable>(val token: Token<out T>)
+
+val <T : Any> Token<T>.cell: Cell<T> get() = Cell(value)
+
+fun <C> C.same(): C = this
 
 fun box(): String {
-    val x: List<ExceptionDescriptor<*>> = listOf(ExceptionDescriptor(IllegalStateException::class))
-    val a: MutableList<Class<out Throwable>> = x.mapTo(mutableListOf()) { it.type.java }.also { _ -> }
-    return if (a.single() == IllegalStateException::class.java) "OK" else "FAIL $a"
+    val descriptors: List<Descriptor<*>> = listOf(Descriptor(Token(IllegalStateException("boom"))))
+    val cells: MutableList<Cell<out Throwable>> = descriptors.mapTo(mutableListOf()) { it.token.cell }.same()
+    return if (cells.single().item.message == "boom") "OK" else "FAIL $cells"
 }
