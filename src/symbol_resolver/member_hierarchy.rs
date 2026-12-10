@@ -185,6 +185,24 @@ pub(crate) fn inherited_override_inputs(inherited: &FunctionInfo) -> std::borrow
     }
 }
 
+/// The result of an inherited declaration as an override slot sees it: its receiver-specialized
+/// result, with the Java flexibility of a type variable written as a classifier argument retained.
+/// `T[] make(int)` is `Array<T!>!`, so `Array<P?>` overrides it for `T = P`.
+pub(crate) fn inherited_override_result(inherited: &FunctionInfo) -> Ty {
+    let specialized = inherited
+        .ret
+        .apply(inherited.callable.ret)
+        .canonical_semantic();
+    match inherited.source_inputs.as_deref() {
+        Some(declaration) => super::member_specialization::retain_flexible_type_arguments(
+            declaration.signature.ret,
+            specialized,
+            super::member_specialization::BoundTypeParameters::Rigid,
+        ),
+        None => specialized,
+    }
+}
+
 /// Whether two declarations occupy the same semantic or provider-normalized override input slot.
 ///
 /// Dependency providers may publish an opaque slot when their source-language view cannot express

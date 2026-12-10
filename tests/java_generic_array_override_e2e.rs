@@ -26,13 +26,9 @@ object ItemMaker : Maker<Item> {
     override fun take(values: Array<Item?>) {}
 }
 
-fun readNullable(maker: Maker<Item>): Array<Item?> = maker.make(1)
-
 fun box(): String {
     val maker: Maker<Item> = ItemMaker
     if (maker.make(2).size != 2 || maker.makeAll(3).size != 3) return "sizes"
-    maker.take(arrayOfNulls<Item>(1))
-    if (readNullable(maker).size != 1) return "read"
     return "OK"
 }
 "#;

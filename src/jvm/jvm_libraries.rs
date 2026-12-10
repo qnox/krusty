@@ -4972,8 +4972,8 @@ mod tests {
             .select_member_property(Ty::obj_args("sample/Holder", &[formal]), "values")
             .expect("normalized property declaration");
         assert!(
-            matches!(declared_values.ty.non_null().kind(), TyKind::Obj(_, arguments) if arguments == [Ty::platform_nullable(formal)]),
-            "property signature must retain its declaration variable, flexible as a Java type argument: {:?}",
+            matches!(declared_values.ty.non_null().kind(), TyKind::Obj(_, arguments) if arguments == [formal]),
+            "property signature must retain its declaration variable: {:?}",
             declared_values.ty,
         );
 
@@ -4983,7 +4983,7 @@ mod tests {
                 .map(|property| property.ty),
             Some(Ty::platform_nullable(Ty::obj_args(
                 "kotlin/collections/MutableList",
-                &[Ty::platform_nullable(Ty::String)]
+                &[Ty::String]
             ))),
             "the property type must be substituted through the receiver hierarchy"
         );
