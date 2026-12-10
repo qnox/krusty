@@ -1679,7 +1679,7 @@ impl ProductionSignatureSemantics<'_> {
         source: (u32, u32),
         receiver: Ty,
         signature: &crate::fir::ResolvedSignature,
-        captures: &super::projection_capture::CallCaptures<'_>,
+        captures: &super::receiver_capture::projection_capture::CallCaptures<'_>,
     ) -> Result<crate::fir::ResolvedTy, crate::fir::DiagnosticId> {
         let Some(property) = self
             .table

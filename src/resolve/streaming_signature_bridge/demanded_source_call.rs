@@ -152,7 +152,8 @@ impl ProductionSignatureSemantics<'_> {
         let receiver = receiver.expect("a demanded member has a receiver");
         let module = crate::module_symbols::ModuleSymbols::for_file(self.table, scope.source.raw());
         let semantic_source = self.source_over(&module);
-        let captures = super::super::projection_capture::CallCaptures::new(&semantic_source);
+        let captures =
+            super::super::receiver_capture::projection_capture::CallCaptures::new(&semantic_source);
         let receiver = captures.operand(receiver);
         let mut bindings = crate::symbol_resolver::GSigBinds::default();
         if let Some(generic) = member.generic_sig.as_ref() {
@@ -221,7 +222,7 @@ fn demanded_source_result(
         explicit_type_arguments,
         expected,
     } = *call;
-    let captures = super::super::projection_capture::CallCaptures::new(source);
+    let captures = super::super::receiver_capture::projection_capture::CallCaptures::new(source);
     let receiver = receiver.map(|receiver| captures.operand(receiver));
     let mut bindings = GSigBinds::default();
     if let Some(generic) = callable.generic_sig.as_ref() {

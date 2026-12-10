@@ -1,7 +1,7 @@
 //! Resolver-backed evaluation of compact signature expressions.
 
 use super::super::callable_reference_selection as reference_selection;
-use super::super::projection_capture as projected;
+use super::super::receiver_capture::projection_capture as projected;
 use super::callable_references::AppliedSourceAlias;
 use super::classifier_associated::ClassifierCallee;
 use super::constructor_results::selected_sam_constructor_result;

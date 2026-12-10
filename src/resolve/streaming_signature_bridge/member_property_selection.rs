@@ -1,7 +1,7 @@
 //! Selection-time result and publication facts for a qualified member-property read.
 
 use super::ProductionSignatureSemantics;
-use crate::resolve::projection_capture::settled;
+use crate::resolve::receiver_capture::projection_capture::settled;
 use crate::resolve::selected_result_aliases::SelectionInputs;
 use crate::resolve::selected_result_publication::{
     CompactSelectedResultPublication, SelectedSignature,
@@ -34,7 +34,8 @@ impl ProductionSignatureSemantics<'_> {
         let module = crate::module_symbols::ModuleSymbols::for_file(self.table, scope.source.raw());
         let source = self.source_over(&module);
         let implicit_receivers = self.implicit_receivers(scope);
-        let captures = super::super::projection_capture::CallCaptures::new(&source);
+        let captures =
+            super::super::receiver_capture::projection_capture::CallCaptures::new(&source);
         let captured_receiver = captures.operand(receiver);
         let inputs = SelectionInputs::new(Some(receiver), &[]);
         let selected = self.with_resolver(scope, |resolver| {

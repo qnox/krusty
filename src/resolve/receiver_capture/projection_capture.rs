@@ -8,26 +8,26 @@ use crate::types::{CaptureId, CaptureOrigin, Ty, TyKind, TypeName, TypeVariance}
 
 /// Captures used while applying one selected compact call. They have no lifetime beyond that
 /// call's solution. The operand types themselves remain denotable in the signature graph.
-pub(super) struct CallCaptures<'a> {
+pub(in crate::resolve) struct CallCaptures<'a> {
     source: &'a dyn crate::symbol_source::SymbolSource,
     next: std::cell::Cell<u32>,
 }
 
 impl<'a> CallCaptures<'a> {
-    pub(super) fn over(
+    pub(in crate::resolve) fn over(
         source: Option<&'a impl crate::symbol_source::SymbolSource>,
     ) -> Option<Self> {
         source.map(|source| Self::new(source))
     }
 
-    pub(super) fn new(source: &'a dyn crate::symbol_source::SymbolSource) -> Self {
+    pub(in crate::resolve) fn new(source: &'a dyn crate::symbol_source::SymbolSource) -> Self {
         Self {
             source,
             next: std::cell::Cell::new(0),
         }
     }
 
-    pub(super) fn published_result(&self, ty: Ty) -> Ty {
+    pub(in crate::resolve) fn published_result(&self, ty: Ty) -> Ty {
         if self.next.get() == 0 {
             return ty;
         }
@@ -37,7 +37,7 @@ impl<'a> CallCaptures<'a> {
         })
     }
 
-    pub(super) fn operand(&self, ty: Ty) -> Ty {
+    pub(in crate::resolve) fn operand(&self, ty: Ty) -> Ty {
         capture_projected_arguments(
             ty,
             &|classifier| self.source.classifier(classifier),
@@ -58,7 +58,7 @@ impl<'a> CallCaptures<'a> {
 }
 
 /// Remove solver-local captures from the selected call's retained value types.
-pub(super) fn publish_captured_callable(
+pub(in crate::resolve) fn publish_captured_callable(
     captures: Option<&CallCaptures<'_>>,
     mut callable: crate::libraries::LibraryCallable,
 ) -> crate::libraries::LibraryCallable {
@@ -71,11 +71,11 @@ pub(super) fn publish_captured_callable(
     callable
 }
 
-pub(super) fn is_projected(ty: Ty) -> bool {
+pub(in crate::resolve) fn is_projected(ty: Ty) -> bool {
     matches!(ty.non_null().kind(), TyKind::Obj(_, arguments) if arguments.iter().any(|&argument| is_use_site(argument)))
 }
 
-pub(super) fn capture_projected_arguments(
+pub(in crate::resolve) fn capture_projected_arguments(
     ty: Ty,
     classifier: &impl Fn(TypeName) -> Option<Arc<LibraryType>>,
     variance: &impl Fn(TypeName, usize) -> TypeVariance,
@@ -200,10 +200,11 @@ fn is_use_site(argument: Ty) -> bool {
 /// `List<String>`). A projected formal already captured in `captured` reads as that capture; one
 /// not yet captured reads as its projection.
 fn formal_bound(classifier: &LibraryType, arguments: &[Ty], captured: &[Ty], index: usize) -> Ty {
-    let mut bindings = super::source_type_resolution::projected_classifier_argument_bindings(
-        classifier.type_params(),
-        &arguments.iter().copied().map(Some).collect::<Vec<_>>(),
-    );
+    let mut bindings =
+        crate::resolve::source_type_resolution::projected_classifier_argument_bindings(
+            classifier.type_params(),
+            &arguments.iter().copied().map(Some).collect::<Vec<_>>(),
+        );
     for (position, (formal, &argument)) in
         classifier.type_params().iter().zip(arguments).enumerate()
     {
@@ -265,7 +266,7 @@ fn self_bound(classifier: &LibraryType, position: usize, names_itself: bool) -> 
 }
 
 /// The call's operand kinds with their projected arguments captured, when the call captures.
-pub(super) fn captured_kinds(
+pub(in crate::resolve) fn captured_kinds(
     captures: Option<&CallCaptures<'_>>,
     kinds: Vec<CallArgKind>,
 ) -> Vec<CallArgKind> {
@@ -279,7 +280,7 @@ pub(super) fn captured_kinds(
 }
 
 /// Each declaration's own mapping of a call, captured the same way.
-pub(super) fn captured_candidate_calls(
+pub(in crate::resolve) fn captured_candidate_calls(
     captures: Option<&CallCaptures<'_>>,
     calls: Vec<(CandidateCall, Vec<Ty>)>,
 ) -> Vec<(CandidateCall, Vec<Ty>)> {
@@ -293,17 +294,17 @@ pub(super) fn captured_candidate_calls(
 }
 
 /// A call operand with its projected arguments captured, when the call captures.
-pub(super) fn captured_operand(captures: Option<&CallCaptures<'_>>, ty: Ty) -> Ty {
+pub(in crate::resolve) fn captured_operand(captures: Option<&CallCaptures<'_>>, ty: Ty) -> Ty {
     captures.map_or(ty, |captures| captures.operand(ty))
 }
 
 /// A selected result approximated for publication, when the call captures.
-pub(super) fn published_result(captures: Option<&CallCaptures<'_>>, ty: Ty) -> Ty {
+pub(in crate::resolve) fn published_result(captures: Option<&CallCaptures<'_>>, ty: Ty) -> Ty {
     captures.map_or(ty, |captures| captures.published_result(ty))
 }
 
 /// Selected parameters that left the call's operand solver, when the call captures.
-pub(super) fn published_parameters(
+pub(in crate::resolve) fn published_parameters(
     captures: Option<&CallCaptures<'_>>,
     parameters: Vec<Ty>,
 ) -> Vec<Ty> {
@@ -317,10 +318,10 @@ pub(super) fn published_parameters(
 }
 
 /// A selected publication moved out of the call's operand solver, when the call captures.
-pub(super) fn settled(
+pub(in crate::resolve) fn settled(
     captures: Option<&CallCaptures<'_>>,
-    mut publication: super::selected_result_publication::CompactSelectedResultPublication,
-) -> super::selected_result_publication::CompactSelectedResultPublication {
+    mut publication: crate::resolve::selected_result_publication::CompactSelectedResultPublication,
+) -> crate::resolve::selected_result_publication::CompactSelectedResultPublication {
     if captures.is_some() {
         publication.remove_solver_local_captures();
     }
@@ -328,7 +329,9 @@ pub(super) fn settled(
 }
 
 /// Whether any call argument's type has a projected classifier argument to capture.
-pub(super) fn any_projected(arguments: &[crate::fir::ResolvedSigCallArgument<'_>]) -> bool {
+pub(in crate::resolve) fn any_projected(
+    arguments: &[crate::fir::ResolvedSigCallArgument<'_>],
+) -> bool {
     arguments
         .iter()
         .any(|argument| is_projected(argument.ty.get()))
