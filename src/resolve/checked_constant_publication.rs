@@ -232,7 +232,39 @@ fn publish_platform_source_constants(
             })
         })
         .collect::<Vec<_>>();
-    table.libraries.advance_source_constants(&source_constants)
+    let companions = table
+        .classes
+        .values()
+        .filter_map(|class| Some((class.companion_internal?, class.internal)))
+        .collect::<HashMap<_, _>>();
+    let mut source_classes = table
+        .classes
+        .values()
+        .filter(|class| class.is_object())
+        .filter_map(|class| {
+            let properties = class
+                .declared_props
+                .iter()
+                .filter(|(_, property)| property.is_const)
+                .map(|(name, property)| {
+                    (
+                        name.as_str(),
+                        property.visibility,
+                        class.constants.get(name).cloned(),
+                    )
+                })
+                .collect::<Vec<_>>();
+            (!properties.is_empty()).then(|| crate::libraries::SourceConstantClass {
+                singleton: class.internal,
+                companion_of: companions.get(&class.internal).copied(),
+                properties,
+            })
+        })
+        .collect::<Vec<_>>();
+    source_classes.sort_by(|left, right| left.singleton.path_cmp(right.singleton));
+    table
+        .libraries
+        .advance_source_constants(&source_constants, &source_classes)
 }
 
 /// Fold object and companion `const val` initializers that are not bare literals.

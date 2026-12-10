@@ -3,8 +3,8 @@
 
 use super::JvmLibraries;
 use crate::fx_hash::{HashMap, HashSet};
-use crate::jvm::java_stub::JavaSourceConstantLink;
-use crate::libraries::{LibConst, LibraryConst, SourceConstantFile};
+use crate::jvm::java_stub::{JavaConstantReference, JavaSourceConstantLink};
+use crate::libraries::{LibConst, LibraryConst, SourceConstantClass, SourceConstantFile};
 use crate::types::{Ty, TypeName, Visibility};
 
 type JavaFieldValues = HashMap<(String, String, String), LibConst>;
@@ -74,7 +74,11 @@ impl JvmLibraries {
 }
 
 impl JvmLibraries {
-    pub(super) fn resolve_java_source_constants(&self, files: &[SourceConstantFile<'_>]) -> bool {
+    pub(super) fn resolve_java_source_constants(
+        &self,
+        files: &[SourceConstantFile<'_>],
+        classes: &[SourceConstantClass<'_>],
+    ) -> bool {
         let mut facade_fields = HashMap::default();
         let mut facades = HashSet::default();
         let mut all_file_classes_available = true;
@@ -104,6 +108,24 @@ impl JvmLibraries {
                 }
                 // A conflicting field has no unique declaration payload. Even a field whose value
                 // is not available yet must claim its identity in this round.
+                facade_fields
+                    .entry((owner.clone(), name.to_owned()))
+                    .and_modify(|slot| *slot = None)
+                    .or_insert(value.as_ref());
+            }
+        }
+        // A singleton's `const val` is a static field of the singleton, and a companion's is a
+        // static field of the classifier that owns the companion (kotlinc's JVM lowering).
+        for class in classes {
+            let owner = class
+                .companion_of
+                .unwrap_or(class.singleton)
+                .jvm_binary_name();
+            facades.insert(owner.clone());
+            for &(name, visibility, ref value) in &class.properties {
+                if visibility == Visibility::Private {
+                    continue;
+                }
                 facade_fields
                     .entry((owner.clone(), name.to_owned()))
                     .and_modify(|slot| *slot = None)
@@ -157,16 +179,39 @@ impl JvmLibraries {
         values: &JavaFieldValues,
         all_file_classes_available: bool,
     ) -> Option<LibConst> {
-        let owner = link.resolve_target(
+        link.evaluate(&mut |reference| {
+            self.referenced_constant(
+                link,
+                reference,
+                facades,
+                facade_fields,
+                values,
+                all_file_classes_available,
+            )
+        })
+    }
+
+    /// The constant a field read by the initializer of `link` holds, once its declaration is
+    /// proved a visible `static final` field with a published value.
+    fn referenced_constant(
+        &self,
+        link: &JavaSourceConstantLink,
+        reference: &JavaConstantReference,
+        facades: &HashSet<String>,
+        facade_fields: &FacadeFieldValues<'_>,
+        values: &JavaFieldValues,
+        all_file_classes_available: bool,
+    ) -> Option<LibraryConst> {
+        let owner = reference.resolve_target(
             &|candidate| facades.contains(candidate) || self.cp.class_exists(candidate),
             all_file_classes_available,
         )?;
-        let value = match self.cp.find(&owner) {
+        match self.cp.find(&owner) {
             Some(class) => {
                 let mut fields = class
                     .fields
                     .iter()
-                    .filter(|field| field.name == link.target);
+                    .filter(|field| field.name == reference.target);
                 let field = fields.next()?;
                 use crate::jvm::classfile::{ACC_FINAL, ACC_PRIVATE, ACC_PUBLIC, ACC_STATIC};
                 if fields.next().is_some()
@@ -180,17 +225,20 @@ impl JvmLibraries {
                     return None;
                 }
                 let value = values
-                    .get(&(owner.clone(), link.target.clone(), field.descriptor.clone()))
+                    .get(&(
+                        owner.clone(),
+                        reference.target.clone(),
+                        field.descriptor.clone(),
+                    ))
                     .cloned()
                     .or_else(|| field.const_value.as_ref().map(Self::library_const))?;
-                LibraryConst {
+                Some(LibraryConst {
                     ty: constant_type(&field.descriptor)?,
                     value,
-                }
+                })
             }
-            None => (*facade_fields.get(&(owner, link.target.clone()))?).cloned()?,
-        };
-        link.convert_value(&value)
+            None => (*facade_fields.get(&(owner, reference.target.clone()))?).cloned(),
+        }
     }
 
     pub(super) fn source_field_constant(

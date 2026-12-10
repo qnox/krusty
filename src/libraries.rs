@@ -489,6 +489,16 @@ pub struct SourceConstantFile<'a> {
     pub properties: Vec<(&'a str, Visibility, Option<LibraryConst>)>,
 }
 
+/// Checked `const val` declarations of one source classifier that a platform exposes as static
+/// fields: the members of an `object`, or of a `companion object`, whose host the platform picks.
+pub struct SourceConstantClass<'a> {
+    /// The singleton that declares the constants.
+    pub singleton: TypeName,
+    /// The classifier whose companion `singleton` is, when it is one.
+    pub companion_of: Option<TypeName>,
+    pub properties: Vec<(&'a str, Visibility, Option<LibraryConst>)>,
+}
+
 /// The worker threads of one compilation query one platform, so a platform is shareable.
 pub trait SemanticPlatform: crate::symbol_source::SymbolSource + Send + Sync {
     /// Whether this platform has source initializers depending on the shared constant publication.
@@ -497,7 +507,11 @@ pub trait SemanticPlatform: crate::symbol_source::SymbolSource + Send + Sync {
     }
 
     /// Publish any foreign source constant whose initializer now has a proved value.
-    fn advance_source_constants(&self, _files: &[SourceConstantFile<'_>]) -> bool {
+    fn advance_source_constants(
+        &self,
+        _files: &[SourceConstantFile<'_>],
+        _classes: &[SourceConstantClass<'_>],
+    ) -> bool {
         false
     }
 

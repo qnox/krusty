@@ -1,10 +1,12 @@
 //! Java source syntax shared by compiler stubs and editor analysis.
 
+mod const_expr;
 mod constants;
 
 use crate::diag::Span;
 use crate::fx_hash::HashSet;
 
+pub(crate) use const_expr::{JavaConstExpr, JavaConstName};
 pub(crate) use constants::JavaConstant;
 
 const ACC_PUBLIC: u16 = 0x0001;
@@ -306,15 +308,10 @@ pub(crate) struct RawDecl {
     pub(crate) record_is_varargs: bool,
 }
 
-/// The complete bounded initializer of a Java source field.
+/// The complete initializer of a Java source field, when it has the shape of a constant
+/// expression (JLS §15.29). Its names are bound later, against Java and Kotlin constant fields.
 #[derive(Clone, Debug)]
-pub(crate) enum JavaFieldInitializer {
-    Literal(JavaConstant),
-    FieldReference {
-        qualifier: Option<String>,
-        name: String,
-    },
-}
+pub(crate) struct JavaFieldInitializer(pub(crate) JavaConstExpr);
 
 impl RawDecl {
     pub(crate) fn is_interface(&self) -> bool {
@@ -705,8 +702,9 @@ impl P<'_> {
             }
         }
     }
-    /// Consume one field initializer without consuming its following comma/semicolon. Retain
-    /// literals and direct field references when they are the complete bounded expression.
+    /// Consume one field initializer without consuming its following comma/semicolon. The
+    /// initializer is retained when it is wholly a constant expression: literals, names, operators,
+    /// casts and conditionals.
     fn field_initializer(&mut self) -> Option<Option<JavaFieldInitializer>> {
         if !self.eat_punct('=') {
             return Some(None);
@@ -735,45 +733,11 @@ impl P<'_> {
             }
             self.i += 1;
         }
-        let tokens = &self.t[start..self.i];
         Some(
-            literal_constant(tokens)
-                .map(JavaFieldInitializer::Literal)
-                .or_else(|| field_reference(tokens)),
+            const_expr::parse(&self.t[start..self.i], &self.spans[start..self.i])
+                .map(JavaFieldInitializer),
         )
     }
-}
-
-fn field_reference(tokens: &[Tok]) -> Option<JavaFieldInitializer> {
-    let (Tok::Ident(name), prefix) = tokens.split_last()? else {
-        return None;
-    };
-    if matches!(name.as_str(), "null" | "new" | "this" | "super" | "class") {
-        return None;
-    }
-    let qualifier = if prefix.is_empty() {
-        None
-    } else {
-        let segments = prefix
-            .chunks(2)
-            .map(|pair| match pair {
-                [Tok::Ident(segment), Tok::Punct('.')]
-                    if !matches!(
-                        segment.as_str(),
-                        "null" | "new" | "this" | "super" | "class"
-                    ) =>
-                {
-                    Some(segment.as_str())
-                }
-                _ => None,
-            })
-            .collect::<Option<Vec<_>>>()?;
-        Some(segments.join("."))
-    };
-    Some(JavaFieldInitializer::FieldReference {
-        qualifier,
-        name: name.clone(),
-    })
 }
 
 fn class_literal_type(tokens: &[Tok], spans: &[Span]) -> Option<SrcType> {
@@ -794,19 +758,9 @@ fn class_literal_type(tokens: &[Tok], spans: &[Span]) -> Option<SrcType> {
         .then_some(ty)
 }
 
-fn literal_constant(tokens: &[Tok]) -> Option<JavaConstant> {
-    match tokens {
-        [Tok::StringLiteral(raw)] => {
-            decode_java_string(raw).map(|value| JavaConstant::String(value.into()))
-        }
-        [Tok::CharLiteral(raw)] => decode_java_char(raw).map(JavaConstant::Char),
-        [Tok::Ident(word)] if word == "true" => Some(JavaConstant::Boolean(true)),
-        [Tok::Ident(word)] if word == "false" => Some(JavaConstant::Boolean(false)),
-        [Tok::Number(literal)] => constants::number_literal(literal, false),
-        [Tok::Punct('+'), Tok::Number(literal)] => constants::number_literal(literal, false),
-        [Tok::Punct('-'), Tok::Number(literal)] => constants::number_literal(literal, true),
-        _ => None,
-    }
+/// The value of an initializer that is a constant expression without names.
+fn constant_value(tokens: &[Tok], spans: &[Span]) -> Option<JavaConstant> {
+    const_expr::parse(tokens, spans)?.evaluate(&mut |_| None)
 }
 
 fn decode_java_string(raw: &str) -> Option<String> {
@@ -1443,7 +1397,7 @@ fn annotation_type_decl(
             let default = if let Some(ty) = class_literal_type(tokens, &p.spans[start..p.i]) {
                 JavaAnnotationDefault::ClassLiteral(Box::new(ty))
             } else {
-                literal_constant(tokens).map_or(
+                constant_value(tokens, &p.spans[start..p.i]).map_or(
                     JavaAnnotationDefault::Unevaluated,
                     JavaAnnotationDefault::Literal,
                 )

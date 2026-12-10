@@ -581,6 +581,63 @@ public class RootKt {
     assert!(differences.is_empty(), "{}", differences.join("\n\n"));
 }
 
+/// A Java `static final` initializer is a constant expression (JLS §15.29), not only a literal or a
+/// field name: operators, casts, string concatenation and conditionals over Java fields and Kotlin
+/// object, companion and top-level constants fold into the field's `ConstantValue`, and Kotlin reads
+/// of the field inline the folded value exactly as kotlinc does.
+#[test]
+fn java_source_constant_expressions_fold_over_java_and_kotlin_constants() {
+    let sources = [
+        (
+            "Main.kt",
+            r#"package p
+
+class Foo { companion object { const val FOO = 1 } }
+object Holder { const val H = 6 }
+const val TOP = 5
+
+const val BAZ = Bar.BAR + 1
+const val MASKED: Int = Bar.MASKED
+const val WIDE: Long = Bar.WIDE
+const val FLAG: Boolean = Bar.FLAG
+const val LETTER: Char = Bar.LETTER
+const val HALF: Double = Bar.HALF
+const val SHIFTED: Int = Bar.SHIFTED
+const val SELECTED: Byte = Bar.SELECTED
+
+fun readRuntime(): Int = Bar.NOT_CONSTANT
+fun text(): String = Bar.TEXT
+fun joined(): String = Bar.JOINED
+fun plain(): String = Bar.PLAIN
+"#,
+        ),
+        (
+            "p/Bar.java",
+            r#"package p;
+
+public class Bar {
+    public static final int BAR = Foo.FOO + 1;
+    public static final String PLAIN = "plain";
+    public static final int MASKED = (BAR << 3) | 0x7;
+    public static final long WIDE = (long) BAR * 1_000_000_000L;
+    public static final String TEXT = "n=" + BAR + ',' + (BAR > 1 ? "big" : "small") + 1.5f;
+    public static final boolean FLAG = BAR >= 2 && !(Holder.H == 7) && p.MainKt.TOP != 0;
+    public static final char LETTER = (char) ('a' + BAR);
+    public static final double HALF = BAR / 4.0;
+    public static final int SHIFTED = -1 >>> 28;
+    public static final String JOINED = "a" + "b" + (1 + 2);
+    public static final byte SELECTED = (byte) (BAR == 2 ? 200 : 100);
+    public static int RUNTIME = 3;
+    public static final int NOT_CONSTANT = RUNTIME + 1;
+}
+"#,
+        ),
+    ];
+    let classes = common::classes_against_kotlinc_module(&sources);
+    let differences = classes.differences();
+    assert!(differences.is_empty(), "{}", differences.join("\n\n"));
+}
+
 /// One Java source naming a type absent from the classpath (an unbuilt dependency module, a library
 /// that was never downloaded) must not withdraw the module's other Java declarations, nor its own
 /// resolvable members. kotlinc compiles the Kotlin against both Java sources without a diagnostic;
