@@ -66,10 +66,9 @@ impl BodyLowering<'_> {
                 branches,
                 origin: Some(origin),
             } => match (origin.as_str(), branches.as_slice(), outcome) {
-                ("ANDAND", [first, second], true) => {
+                ("ANDAND", [first, _], true) => {
                     self.collect_condition_proofs(first.condition, true, proofs);
                     self.collect_condition_proofs(first.result, true, proofs);
-                    let _ = second;
                 }
                 ("OROR", [first, second], false) => {
                     self.collect_condition_proofs(first.condition, false, proofs);
