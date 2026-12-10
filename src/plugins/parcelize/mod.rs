@@ -48,6 +48,9 @@ fn is_parcelize_annotation(annotation: crate::types::TypeName) -> bool {
 const PARCEL: &str = "android/os/Parcel";
 const PARCELABLE: &str = "android/os/Parcelable";
 
+/// The static field a parcelized class's `Parcelable.Creator` is stored in.
+const CREATOR_FIELD: &str = "CREATOR";
+
 /// `android.os.Parcelable.Creator`, the interface of a parcelized class's `CREATOR`.
 fn creator_interface() -> crate::types::TypeName {
     crate::types::type_name("android/os/Parcelable").nested_child("Creator")

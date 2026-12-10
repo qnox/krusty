@@ -1643,6 +1643,7 @@ impl krusty::backend::BackendClassifierSource for FunctionOwnerRole {
                 role: Some(self.role),
                 companion: None,
                 enum_entries_accessor: None,
+                creator_field_type: None,
             })
         })
     }
