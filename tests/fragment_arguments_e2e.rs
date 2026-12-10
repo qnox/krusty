@@ -250,6 +250,44 @@ fn common_and_jvm(first: &str, second: &str) -> Vec<String> {
 }
 
 #[test]
+fn demanded_results_capture_projected_operands_in_the_callers_fragment() {
+    let common = r#"package sample
+
+open class Base<T : CharSequence>(val stored: T)
+class Wrap<T>(val value: T)
+fun <T : CharSequence> wrap(value: Base<T>) = Wrap(value.stored)
+class Factory {
+    fun <T : CharSequence> wrap(value: Base<T>) = Wrap(value.stored)
+}
+"#;
+    let platform = r#"package sample
+
+class Leaf<T : CharSequence>(value: T) : Base<T>(value)
+fun fromLeaf(value: Leaf<*>) = wrap(value)
+fun fromBase(value: Base<*>) = wrap(value)
+fun fromMember(factory: Factory, value: Leaf<*>) = factory.wrap(value)
+"#;
+    let compiled = compile_sources(common, platform, common_and_jvm);
+    assert_eq!(compiled.kotlinc.0, 0, "{}", compiled.kotlinc.1);
+    assert_eq!(compiled.krusty.0, 0, "{}", compiled.krusty.1);
+    let signatures = |outputs: &[(String, Vec<u8>)]| {
+        let (_, bytes) = outputs
+            .iter()
+            .find(|(name, _)| name == "sample/SecondKt.class")
+            .expect("platform facade");
+        let class = krusty::jvm::class_node::ClassNode::read(bytes).expect("platform facade");
+        class
+            .methods
+            .into_iter()
+            .map(|method| (method.name, method.signature))
+            .collect::<Vec<_>>()
+    };
+    let expected = signatures(&compiled.kotlinc.2);
+    assert_eq!(expected.len(), 3);
+    assert_eq!(signatures(&compiled.krusty.2), expected);
+}
+
+#[test]
 fn actual_annotation_typealiases_compare_their_declared_defaults() {
     let common = "package p\nexpect annotation class Defaulted(val count: Int = 42, val label: String = \"OK\")\n@Defaulted fun useDefault() {}\n";
     let platform = "package p\nactual typealias Defaulted = JavaDefaulted\n";

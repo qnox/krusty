@@ -1113,7 +1113,6 @@ inlineClasses/result/returnGenericSingleModule.kt
 inlineClasses/resultRunCatchingOrElse.kt
 inlineClasses/safeAsOfTypeParameterWithInlineClassBound.kt
 inlineClasses/safeAsOfTypeParameterWithInlineClassBoundGeneric.kt
-inlineClasses/smartCastOnThisOfInlineClassTypeGeneric.kt
 inlineClasses/toStringCallingPrivateFunGeneric.kt
 inlineClasses/toStringOfUnboxedNullable.kt
 inlineClasses/toStringOfUnboxedNullableGeneric.kt
@@ -1808,7 +1807,6 @@ typeErasure/outerClassWithTypeParameterAndInnerClassWithTypeParameter.kt
 typeMapping/nothing.kt
 typeMapping/nullNothing.kt
 typeMapping/nullableNothing.kt
-typealias/abbreviationWithCapturedType.kt
 typealias/localTypeAliases.kt
 typealias/nestedTypeAliasesAndTypeArguments.kt
 typealias/typeAliasInAnonymousObjectType.kt
