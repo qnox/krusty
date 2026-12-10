@@ -24,8 +24,7 @@ impl Classpath {
             return None;
         }
         self.ensure_jimage_index();
-        let image = self.jimage.borrow();
-        let (_, index) = image.as_ref()?;
+        let index = self.jimage.borrow().as_ref()?.1.clone();
         index.unexported_class_module(spelling).map(str::to_string)
     }
 

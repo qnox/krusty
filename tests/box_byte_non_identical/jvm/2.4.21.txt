@@ -75,7 +75,6 @@ bce/delegatedProperty.kt
 bce/forEachIndexedTest.kt
 bce/inheritance.kt
 binaryOp/divisionByZero.kt
-binaryOp/kt44402.kt
 binaryOp/overflowChar.kt
 boxing/boxing5.kt
 boxing/boxing8.kt
@@ -505,7 +504,6 @@ coroutines/inlineSuspendFunction.kt
 coroutines/inlineSuspendLambdaNonLocalReturn.kt
 coroutines/inlineSuspendTypealias.kt
 coroutines/inlinedTryCatchFinally.kt
-coroutines/instanceOfContinuation.kt
 coroutines/intLikeVarSpilling/listThrowablePairInOneSlot.kt
 coroutines/intrinsicSemantics/coroutineContext.kt
 coroutines/intrinsicSemantics/coroutineContextReceiver.kt
@@ -776,11 +774,8 @@ extensionProperties/genericContextOverride.kt
 extensionProperties/kt9897.kt
 extensionProperties/kt9897_topLevel.kt
 fakeOverride/kt40180_3.kt
-fakeOverride/privateFakeOverrides0.kt
-fakeOverride/privateFakeOverrides1.kt
 finally/kt3867.kt
 finally/loopAndFinally.kt
-finally/nestedFinallyAndNonFinallyTry3.kt
 finally/notChainCatch.kt
 finally/returnNullFromInlined.kt
 finally/someStuff.kt
@@ -1149,7 +1144,6 @@ inlineEvaluationOrder/lambdaPropertyExtracted.kt
 inlineEvaluationOrder/logicalAnd.kt
 inlineEvaluationOrder/logicalAndOrMultipleInlineCalls.kt
 inlineEvaluationOrder/logicalOr.kt
-inlineEvaluationOrder/propertiesInitializationOrder.kt
 inlineSizeReduction/propertyReassignment.kt
 innerClass/inCallableReferenceLHSclassReference.kt
 innerClass/qualifiedThis.kt
@@ -1219,7 +1213,6 @@ localClasses/localDataClass.kt
 localClasses/localExtendsInnerAndReferencesOuterMember.kt
 localClasses/nameWithWhitespace.kt
 localClasses/subclassingExtensionReceiverClass.kt
-lower/forLoopsLowering/nested.kt
 lower/forLoopsLowering/progressions.kt
 lower/forLoopsLowering/withIndex.kt
 multiDecl/forRange/explicitRangeTo/int/MultiDeclForComponentExtensions.kt
@@ -1333,16 +1326,11 @@ primitiveTypes/kt46864_double.kt
 primitiveTypes/kt46864_long.kt
 primitiveTypes/kt756.kt
 properties/augmentedAssignmentsAndIncrements.kt
-properties/backingField/anyPropertyWithValueClassExplicitBackingField.kt
-properties/backingField/anySupertypeValueClassAnyMethodsWithExplicitBackingField.kt
 properties/backingField/backingFieldAndPropertyWithTheSameName.kt
-properties/backingField/equalsHashCodeWithValueClassExplicitBackingFieldAndSupertype.kt
 properties/backingField/explicitFieldCallableReference.kt
 properties/backingField/genericSupertypeWithValueClassExplicitBackingField.kt
-properties/backingField/multipleInterfacesExplicitBackingField.kt
 properties/backingField/nullableAnySupertypeWithValueClassExplicitBackingField.kt
 properties/backingField/nullableSupertypeWithValueClassExplicitBackingField.kt
-properties/backingField/supertypePropertyWithValueClassExplicitBackingField.kt
 properties/backingField/typeCheckSupertypeWithValueClassExplicitBackingField.kt
 properties/classArtificialFieldInsideNested.kt
 properties/classFieldInsideLocalInSetter.kt
@@ -1799,8 +1787,6 @@ syntheticAccessors/functionsWithDefaultValues/topLevelFunctionCrossModuleCase.kt
 syntheticAccessors/functionsWithDefaultValues/topLevelFunctionCrossModuleTransitiveCase.kt
 syntheticAccessors/functionsWithDefaultValues/topLevelFunctionTransitiveCase.kt
 syntheticAccessors/inline.kt
-syntheticAccessors/kt21258_indirect.kt
-syntheticAccessors/kt21258_simple.kt
 syntheticAccessors/protectedMemberReferenceAccessor/kt46597_method.kt
 syntheticAccessors/superCallFromMultipleSubclasses.kt
 traits/doubleGenericDiamond.kt
@@ -1824,7 +1810,6 @@ typeMapping/nullNothing.kt
 typeMapping/nullableNothing.kt
 typealias/abbreviationWithCapturedType.kt
 typealias/localTypeAliases.kt
-typealias/nestedTypeAliasesAndStaticScope.kt
 typealias/nestedTypeAliasesAndTypeArguments.kt
 typealias/typeAliasInAnonymousObjectType.kt
 unit/kt3634.kt

@@ -74,7 +74,7 @@ use implicit_context_candidates::SignatureImplicitReceiver;
 use value_selection::{SelectedEnumEntry, SelectedValue};
 
 use super::declined_header_receiver::decline_header;
-pub(super) use declaration_aliases::publish_compact_nested_aliases;
+pub(super) use declaration_aliases::{publish_compact_nested_aliases, CompactAliasFile};
 pub(crate) use declaration_conflicts::finalize_streamed_top_level_conflicts;
 use declaration_spellings::finalized_compact_declared_spellings;
 pub(super) use header_projection::*;

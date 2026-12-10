@@ -3629,10 +3629,10 @@ mod tests {
         );
     }
 
-    struct FakeSource {
-        name: &'static str,
-        receiver: Option<Ty>,
-        info: FunctionInfo,
+    pub(super) struct FakeSource {
+        pub(super) name: &'static str,
+        pub(super) receiver: Option<Ty>,
+        pub(super) info: FunctionInfo,
     }
 
     impl SymbolSource for FakeSource {
@@ -3726,10 +3726,10 @@ mod tests {
         }
     }
 
-    struct CountingSource {
-        inner: FakeSource,
-        counted_name: &'static str,
-        queries: std::cell::Cell<usize>,
+    pub(super) struct CountingSource {
+        pub(super) inner: FakeSource,
+        pub(super) counted_name: &'static str,
+        pub(super) queries: std::cell::Cell<usize>,
     }
 
     impl SymbolSource for CountingSource {
@@ -4656,7 +4656,7 @@ mod tests {
         assert_ne!(dotted, other_tail);
     }
 
-    fn member_nullable_string_info() -> FunctionInfo {
+    pub(super) fn member_nullable_string_info() -> FunctionInfo {
         let receiver = Ty::obj("demo/Box");
         let callable = LibraryCallable::library(
             "demo/Box",
