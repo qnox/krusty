@@ -1102,7 +1102,8 @@ fn written_class_ir(source: &str) -> Option<Vec<String>> {
     use krusty::metadata::klib_ir::tree::KlibIrMember;
 
     let mut diags = DiagSink::new();
-    let (analysis, stems) = common::native_analysis(&[("Classes", source)], None, "lib", &mut diags)?;
+    let (analysis, stems) =
+        common::native_analysis(&[("Classes", source)], None, "lib", &mut diags)?;
     let backend = KlibBackend::new(
         KlibPlatform::Native,
         common::lane_klib_stamp(krusty::language_version::LanguageVersion::V2_4),
