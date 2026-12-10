@@ -531,7 +531,7 @@ impl Body<'_> {
         // its published identity, not by a number of this module.
         let mut implemented = Vec::new();
         for frame in &target.dispatch_methods {
-            match frame.method {
+            let external = match frame.method {
                 Some(krusty::ir::IrSamMethod::FunctionTypeInvoke) => {
                     // Function-value construction already installed this checked family's erased
                     // invocation protocol. It is not a nominal interface member needing a new
@@ -545,10 +545,10 @@ impl Body<'_> {
                     }
                     continue;
                 }
-                Some(krusty::ir::IrSamMethod::External(_)) => {}
+                Some(krusty::ir::IrSamMethod::External(external)) => external,
                 _ => continue,
-            }
-            let (member, library) = self.sam_dispatch_member(frame)?;
+            };
+            let (member, library) = self.sam_dispatch_member(external, frame, target.suspend)?;
             if implemented.contains(&member)
                 || self.runtime.objects.interfaces.implements(record, member)
             {
@@ -768,44 +768,42 @@ impl Body<'_> {
         Ok(())
     }
 
-    /// Bind each checked family declaration without reselecting a method or equating numbers,
-    /// and whether it is a library member this module does not publish.
+    /// Bind a checked dependency SAM declaration in the carrier form used by interface slots.
     fn sam_dispatch_member(
         &mut self,
+        identity: krusty::fir::ExternalCallableId,
         frame: &krusty::ir::IrSamMethodFrame,
+        suspend: bool,
     ) -> Result<(crate::interface_dispatch::MemberRef, bool), Unsupported> {
+        use super::super::interface_members::member_signature;
         use super::library_members::{library_member_signature, MemberRole};
-        let declared =
-            super::super::interface_members::member_signature(&frame.parameters, frame.result)?;
-        match frame.method {
-            Some(krusty::ir::IrSamMethod::Module(method)) => {
-                let (member, params, result) = self.sam_member(method)?;
-                if super::super::interface_members::member_signature(&params, result)? != declared {
-                    return Err("a module SAM alias changed its declared carriers".into());
-                }
-                Ok((member, false))
-            }
-            Some(krusty::ir::IrSamMethod::External(target)) => {
-                let fact = self
-                    .callables
-                    .sam_declaration(target)
-                    .ok_or("a SAM alias without its checked declaration")?;
-                if !fact.owner_is_interface
-                    || library_member_signature(fact, MemberRole::Function)? != declared
-                {
-                    return Err("a SAM alias changed its interface declaration frame".into());
-                }
-                let member = crate::codegen::interface_members::dependency_member(
-                    &mut self.runtime.objects.interfaces,
-                    self.module,
-                    fact,
-                    MemberRole::Function,
-                )?
-                .ok_or("a SAM alias without its declaration identity")?;
-                Ok((member.member, member.library))
-            }
-            _ => Err("a SAM alias without a supported checked method identity".into()),
+        use krusty::backend::class_tables::module_slots::carried;
+
+        let fact = self
+            .callables
+            .sam_declaration(identity)
+            .ok_or("a SAM alias without its checked declaration")?;
+        // The frame keeps source types for the thunk. The dependency slot carries the
+        // continuation and erased result when that thunk implements a suspend method.
+        let declared = if suspend {
+            let (parameters, result) = carried(&frame.parameters, frame.result, true);
+            member_signature(&parameters, result)?
+        } else {
+            member_signature(&frame.parameters, frame.result)?
+        };
+        if !fact.owner_is_interface
+            || library_member_signature(fact, MemberRole::Function)? != declared
+        {
+            return Err("a SAM alias changed its interface declaration frame".into());
         }
+        let member = crate::codegen::interface_members::dependency_member(
+            &mut self.runtime.objects.interfaces,
+            self.module,
+            fact,
+            MemberRole::Function,
+        )?
+        .ok_or("a SAM alias without its declaration identity")?;
+        Ok((member.member, member.library))
     }
 
     /// A function taking `ancestor`'s receiver and parameters that calls the interface default
