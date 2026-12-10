@@ -19,7 +19,9 @@ use crate::libraries::builtin_member_realization::{
 };
 use crate::libraries::intrinsic_const_numeric::is_intrinsic_const;
 use crate::libraries::{CompilerIntrinsic, LibConst, LibraryConst, PrimitiveBinaryIntrinsic};
-use crate::types::{ConstStringOperation, SemanticCallRole, SemanticCallableOwner, Ty};
+use crate::types::{
+    ConstStringOperation, ConstUnaryNumeric, SemanticCallRole, SemanticCallableOwner, Ty,
+};
 
 use super::{ExprLowering, ResolvedCall, ResolvedEnumEntry, SyntheticOperatorCall};
 
@@ -111,6 +113,7 @@ pub(crate) struct CheckedConstantExpression<'a> {
     pub file: &'a File,
     pub expression_types: &'a [Ty],
     pub resolved_constants: &'a HashMap<ExprId, LibraryConst>,
+    pub resolved_constant_receivers: &'a HashMap<ExprId, ExprId>,
     pub resolved_calls: &'a HashMap<ExprId, ResolvedCall>,
     pub resolved_operator_calls: &'a HashMap<(ExprId, SyntheticOperatorCall), ResolvedCall>,
     pub resolved_enum_entries: &'a HashMap<ExprId, ResolvedEnumEntry>,
@@ -206,6 +209,7 @@ impl super::Checker<'_> {
             file: self.file,
             expression_types: &self.expr_types,
             resolved_constants: &self.resolved_constants,
+            resolved_constant_receivers: &self.resolved_constant_receivers,
             resolved_calls: &self.resolved_calls,
             resolved_operator_calls: &self.resolved_operator_calls,
             resolved_enum_entries: &self.resolved_enum_entries,
@@ -322,6 +326,11 @@ impl<'a> Evaluator<'a> {
 
     fn evaluate_node(&self, expression: ExprId, requested: Option<Ty>) -> Option<LibraryConst> {
         let ty = self.expression_ty(expression, requested)?;
+        // A value-qualified read still evaluates its receiver at runtime even when the value
+        // read from the selected declaration can be folded.
+        if let Some(&receiver) = self.context.resolved_constant_receivers.get(&expression) {
+            return self.reject(receiver, ConstantFailureKind::NonConstant);
+        }
         if let Some(constant) = self.context.resolved_constants.get(&expression) {
             return retype_constant(constant.clone(), ty);
         }
@@ -461,6 +470,56 @@ impl<'a> Evaluator<'a> {
                 evaluate_string_operation(operation, &receiver, argument.as_ref(), ty)
             }
             Expr::Call { callee, args } if args.is_empty() => {
+                if let Some(operation) = selected_unary_numeric_operation(self.context, expression)
+                {
+                    let Expr::Member { receiver, .. } = self.context.file.expr(*callee) else {
+                        return None;
+                    };
+                    if !self.context.file.language.intrinsic_const_evaluation {
+                        return self.reject(expression, ConstantFailureKind::NonConstant);
+                    }
+                    let Some(operand) = self.evaluate(*receiver, None) else {
+                        return if self.failure.get().is_none() {
+                            let at = if operation == ConstUnaryNumeric::Conversion {
+                                *receiver
+                            } else {
+                                expression
+                            };
+                            self.reject(at, ConstantFailureKind::NonConstant)
+                        } else {
+                            None
+                        };
+                    };
+                    let value = crate::fir::library_constant_value(&operand);
+                    let value = match operation {
+                        ConstUnaryNumeric::Increment => {
+                            crate::fir::numeric_step(&value, operand.ty, 1)
+                        }
+                        ConstUnaryNumeric::Decrement => {
+                            crate::fir::numeric_step(&value, operand.ty, -1)
+                        }
+                        ConstUnaryNumeric::Conversion => {
+                            crate::fir::convert_intrinsic_numeric(&value, operand.ty, ty)
+                        }
+                    }?;
+                    let value = match value {
+                        crate::fir::FirConstant::Char(value) => LibConst::Int(i32::from(value)),
+                        crate::fir::FirConstant::Int(value)
+                        | crate::fir::FirConstant::UInt(value) => LibConst::Int(value as i32),
+                        crate::fir::FirConstant::Long(value)
+                        | crate::fir::FirConstant::ULong(value) => LibConst::Long(value),
+                        crate::fir::FirConstant::Float(value) => LibConst::Float(value),
+                        crate::fir::FirConstant::Double(value) => LibConst::Double(value),
+                        _ => return None,
+                    };
+                    return retype_constant(
+                        LibraryConst {
+                            ty: operand.ty,
+                            value,
+                        },
+                        ty,
+                    );
+                }
                 let intrinsic = self
                     .context
                     .resolved_calls
@@ -740,6 +799,21 @@ pub(super) fn selected_intrinsic_property_operation(
         is_infix: false,
         annotations: &accessor.annotations,
     })
+}
+
+pub(super) fn selected_unary_numeric_operation(
+    context: CheckedConstantExpression<'_>,
+    expression: ExprId,
+) -> Option<ConstUnaryNumeric> {
+    match context.resolved_calls.get(&expression)? {
+        ResolvedCall::Member(call) => {
+            crate::libraries::intrinsic_const_numeric::selected_member_unary(&call.member)
+        }
+        ResolvedCall::Extension(call) => {
+            crate::libraries::intrinsic_const_numeric::selected_callable_unary(&call.callable)
+        }
+        _ => None,
+    }
 }
 
 /// The entry `receiver` names directly, when `+IntrinsicConstEvaluation` makes its `name` a

@@ -119,3 +119,9 @@ impl SemanticPlatform for KlibLibraries {
         crate::contracts::dsl_member(callable)
     }
 }
+
+/// The worker threads of one compilation query one provider.
+const _: fn() = || {
+    fn shared_between_threads<T: Send + Sync>() {}
+    shared_between_threads::<KlibLibraries>();
+};

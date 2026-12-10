@@ -19,6 +19,13 @@ impl Emitter<'_> {
         {
             return;
         }
+        // The `Unit` a function returns right behind its inlined expansion's closing `nop` is
+        // loaded under that expansion's line; the return marks its own after the load.
+        if matches!(self.ir.expr(expression), krusty::ir::IrExpr::UnitInstance)
+            && code.ends_on_discarded_unit_after_anchor_nop()
+        {
+            return;
+        }
         if crate::line_numbers::marks_value_line_at_start(
             self.ir,
             self.default_call_operands,

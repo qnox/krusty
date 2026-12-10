@@ -3,12 +3,11 @@
 use super::*;
 
 mod argument_completion;
+mod argument_mapping_rejections;
 mod rejection_plan;
 mod top_level_rejections;
 
-pub(super) use top_level_rejections::{
-    report_competing_missing_context, report_inapplicable_callable_candidates,
-};
+pub(super) use top_level_rejections::report_competing_missing_context;
 
 use rejection_plan::{
     MappedRejectionCandidate, MappedRejectionPlan, RejectedArgumentInput, RejectedArgumentSite,

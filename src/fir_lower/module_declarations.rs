@@ -721,6 +721,19 @@ pub(super) fn publish_referenced(
             crate::fir::ResolvedFunctionOverrideTarget::External(_) => None,
         }
     }));
+    // A declaration can need its selected default provider's header even if no body calls it.
+    callables.extend(
+        ir.checked_callable_functions
+            .values()
+            .filter_map(
+                |&function| match ir.inherited_param_default_provider(function) {
+                    Some(crate::fir::ResolvedFunctionOverrideTarget::Module(provider)) => {
+                        Some(provider)
+                    }
+                    _ => None,
+                },
+            ),
+    );
     // A member of a slot a target compares by the header its declaring file realizes.
     callables.extend(
         ir.function_slot_families
