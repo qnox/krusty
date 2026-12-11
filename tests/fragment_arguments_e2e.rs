@@ -381,7 +381,14 @@ actual typealias Nested<T> = Parcel<List<T>>
     let errors = common::compiler_errors(stderr);
     let codes = errors
         .iter()
-        .map(|error| error.message.split(']').next().unwrap_or_default().to_string())
+        .map(|error| {
+            error
+                .message
+                .split(']')
+                .next()
+                .unwrap_or_default()
+                .to_string()
+        })
         .collect::<Vec<_>>();
     assert_eq!(
         codes,
