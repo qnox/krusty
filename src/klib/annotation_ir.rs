@@ -142,17 +142,15 @@ fn value(
             text.as_str()?;
             Some(body.push(Ty::String, BodyKind::Const(constant.clone())))
         }
-        AnnoValue::Enum(classifier, name)
-            if declared.kotlin_class_internal() == Some(*classifier) =>
-        {
-            Some(body.push(
-                declared,
-                BodyKind::GetEnumValue {
-                    classifier: *classifier,
-                    name: name.as_str().into(),
-                },
-            ))
-        }
+        AnnoValue::Enum {
+            classifier, name, ..
+        } if declared.kotlin_class_internal() == Some(*classifier) => Some(body.push(
+            declared,
+            BodyKind::GetEnumValue {
+                classifier: *classifier,
+                name: name.as_str().into(),
+            },
+        )),
         AnnoValue::Const(constant) if constant_matches(constant, declared) => {
             Some(body.push(declared, BodyKind::Const(constant.clone())))
         }
