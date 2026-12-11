@@ -410,10 +410,9 @@ fn classpath_member_receiver_lambda_with_defaulted_prefix_compiles_and_runs() {
         \x20 val generic = lib.Ui().bind(lib.Box()) { set(9) }\n\
         \x20 val explicit = lib.Ui().explicit<lib.Box>(lib.Box()) { set(10) }\n\
         \x20 val only = lib.Ui().only { set(11) }\n\
-        \x20 val inherited = lib.Ui().inherited { set(12) }\n\
         \x20 val typed = lib.Ui().typed(1) { touch(17) }\n\
         \x20 val slotChoice = lib.Ui().slotChoice()\n\
-        \x20 return if (ui.last!!.v == 42 && direct.v == 7 && named.v == 8 && generic.v == 9 && explicit.v == 10 && only.v == 11 && inherited.v == 12 && typed.v == 17 && slotChoice.v == 20) \"OK\" else \"FAIL\"\n\
+        \x20 return if (ui.last!!.v == 42 && direct.v == 7 && named.v == 8 && generic.v == 9 && explicit.v == 10 && only.v == 11 && typed.v == 17 && slotChoice.v == 20) \"OK\" else \"FAIL\"\n\
         }\n";
     let diagnostics = common::front_end_diagnostics(main, &cp, Some(&jdk));
     assert!(
@@ -429,6 +428,16 @@ fn classpath_member_receiver_lambda_with_defaulted_prefix_compiles_and_runs() {
             .iter()
             .any(|message| message.contains("unresolved reference 'set'.")),
         "mixed receiver/non-receiver overloads must defer lambda typing: {ambiguous_diagnostics:?}"
+    );
+    // kotlinc 2.4.21 reports the same two diagnostics: an inherited overload beside a subclass
+    // overload with another parameter type is a candidate of the same scope, not one it hides.
+    let inherited_beside_subclass_overload = "fun probe() { lib.Ui().inherited { set(12) } }";
+    assert_eq!(
+        common::front_end_diagnostics(inherited_beside_subclass_overload, &cp, Some(&jdk)),
+        [
+            "overload resolution ambiguity between candidates:\nfun inherited(init: Box.() -> Unit): Box\nfun inherited(init: () -> Unit): Box",
+            "unresolved reference 'set'.",
+        ],
     );
     let blocked_by_member = "import lib.blocked\nfun probe() { lib.Ui().blocked { set(1) } }";
     let blocked_by_member_diagnostics =
