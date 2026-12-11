@@ -27,6 +27,72 @@ pub(super) enum ModuleRealizationTarget {
     Static(u32),
 }
 
+fn super_accessor_parameter_identities(
+    ir: &IrFile,
+    callables: &krusty::backend::CheckedBackendCallables,
+    kind: krusty::ir::IrSuperCallKind,
+    param_count: usize,
+    source: Option<CallableId>,
+    external: Option<krusty::fir::ExternalCallableId>,
+) -> Vec<krusty::ir::IrParameterIdentity> {
+    let mut identities = Vec::with_capacity(param_count + 1);
+    identities.push(krusty::ir::IrParameterIdentity::generated(
+        krusty::ir::IrGeneratedParameterRole::HolderReceiver,
+        None,
+    ));
+    let module_identities = source.and_then(|callable_id| {
+        ir.referenced_module_callables
+            .get(&callable_id)
+            .map(|callable| &*callable.parameter_identities)
+            .or_else(|| {
+                ir.checked_callable_functions
+                    .get(&callable_id)
+                    .and_then(|&fid| ir.function_parameter_identities(fid))
+            })
+            .filter(|ids| ids.len() == param_count)
+    });
+    if let Some(target_identities) = module_identities {
+        identities.extend(target_identities.iter().cloned().map(|mut identity| {
+            identity.provenance = krusty::ir::IrParameterProvenance::CompilerGenerated;
+            identity
+        }));
+    } else if let Some(callable) = external
+        .and_then(|id| callables.callable(id))
+        .filter(|callable| callable.parameter_identities.len() == param_count)
+    {
+        identities.extend(callable.parameter_identities.iter().map(|identity| {
+            let mut converted = krusty::ir::IrParameterIdentity::resolved(identity);
+            converted.provenance = krusty::ir::IrParameterProvenance::CompilerGenerated;
+            converted
+        }));
+    } else if matches!(kind, krusty::ir::IrSuperCallKind::PropertySetter(_)) && param_count == 1 {
+        let krusty::ir::IrSuperCallKind::PropertySetter(property) = kind else {
+            unreachable!();
+        };
+        let setter_identity = ir
+            .referenced_module_properties
+            .get(&property)
+            .and_then(|record| record.setter_parameter.as_ref())
+            .map(|identity| {
+                let mut converted = krusty::ir::IrParameterIdentity::resolved(identity);
+                converted.provenance = krusty::ir::IrParameterProvenance::CompilerGenerated;
+                converted
+            })
+            .unwrap_or_else(krusty::ir::IrParameterIdentity::property_setter_value);
+        identities.push(setter_identity);
+    } else {
+        identities.extend((0..param_count).map(|ordinal| {
+            krusty::ir::IrParameterIdentity::generated(
+                krusty::ir::IrGeneratedParameterRole::AccessorValue {
+                    ordinal: u32::try_from(ordinal).expect("too many super parameters"),
+                },
+                None,
+            )
+        }));
+    }
+    identities
+}
+
 fn jvm_field_access(
     property: &IrModuleProperty,
     facades: &[FacadeClass],
@@ -775,6 +841,15 @@ pub(super) fn realize_super_calls(
                     .iter()
                     .position(|class| class.fq_name_id() == dispatch_owner)
                     .ok_or(ModuleRealizationTarget::Classifier(dispatch_owner))?;
+                let decl_line = ir.classes[class].decl_line;
+                let parameter_identities = super_accessor_parameter_identities(
+                    ir,
+                    callables,
+                    kind,
+                    params.len(),
+                    source,
+                    external,
+                );
                 let receiver = ir.add_expr(IrExpr::GetValue(0));
                 let bridge_arguments = (0..params.len())
                     .map(|parameter| {
@@ -818,6 +893,9 @@ pub(super) fn realize_super_calls(
                         ));
                     }
                 };
+                if decl_line != 0 {
+                    ir.mark_dispatch_line(invocation, decl_line);
+                }
                 // The bridge forwards its own parameters, which are the declaration's.
                 ir.call_declared_params
                     .insert(invocation, params.clone().into_boxed_slice());
@@ -849,6 +927,15 @@ pub(super) fn realize_super_calls(
                 });
                 ir.classes[class].methods.push(function);
                 ir.synthetic_methods.insert(function);
+                ir.publish_generated_debug_member(
+                    dispatch_owner,
+                    krusty::ir::IrGeneratedFunctionPublication {
+                        function,
+                        parameter_identities,
+                        metadata: None,
+                        debug: krusty::ir::IrGeneratedDeclarationDebug::LocalsOnly,
+                    },
+                );
                 accessors.record(selected, function, invocation);
                 function
             };
