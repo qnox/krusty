@@ -150,14 +150,13 @@ impl JvmLibraries {
         let mut published_fields = HashSet::default();
         loop {
             let successes = links.len();
-            let (source_classifiers, values) = (&state.source_classifiers, &mut state.values);
             let mut newly_published = Vec::new();
             links.retain(|link| {
                 let context = SourceConstantContext {
                     facades: &facades,
-                    source_classifiers,
+                    source_classifiers: &state.source_classifiers,
                     facade_fields: &facade_fields,
-                    values,
+                    values: &state.values,
                     all_file_classes_available,
                 };
                 let Some(value) = self.java_initializer_value(link, &context) else {
@@ -174,9 +173,7 @@ impl JvmLibraries {
                 ));
                 false
             });
-            for (key, value) in newly_published {
-                values.insert(key, value);
-            }
+            state.values.extend(newly_published);
             if successes == links.len() {
                 break;
             }

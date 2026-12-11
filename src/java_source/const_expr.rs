@@ -9,7 +9,7 @@
 
 use super::{constants::number_literal, decode_java_char, decode_java_string, JavaConstant, Tok};
 use crate::diag::Span;
-use crate::kt_string::{KtString, KtStringBuf};
+use crate::kt_string::{push_f32, push_f64, KtString, KtStringBuf};
 
 /// A parsed constant expression: nodes in a parallel arena addressed by `u32` ids.
 #[derive(Clone, Debug)]
@@ -339,86 +339,11 @@ fn concatenate(left: &JavaConstant, right: &JavaConstant) -> Option<KtString> {
             JavaConstant::Int(value) => out.push_str(&value.to_string()),
             JavaConstant::Long(value) => out.push_str(&value.to_string()),
             JavaConstant::Char(value) => out.push_unit(*value),
-            JavaConstant::Float(value) => out.push_str(&java_float_string(*value)),
-            JavaConstant::Double(value) => out.push_str(&java_double_string(*value)),
+            JavaConstant::Float(value) => push_f32(*value, &mut out)?,
+            JavaConstant::Double(value) => push_f64(*value, &mut out)?,
         }
     }
     Some(out.finish())
-}
-
-fn java_double_string(value: f64) -> String {
-    java_decimal_string(value.is_nan(), value.is_infinite(), value, || {
-        format!("{value:e}")
-    })
-}
-
-fn java_float_string(value: f32) -> String {
-    java_decimal_string(
-        value.is_nan(),
-        value.is_infinite(),
-        f64::from(value),
-        || format!("{value:e}"),
-    )
-}
-
-/// The spelling of `Double.toString`/`Float.toString`: the shortest digits that round-trip, in
-/// plain notation for a magnitude in `[1e-3, 1e7)` and computerized scientific notation otherwise.
-fn java_decimal_string(
-    nan: bool,
-    infinite: bool,
-    value: f64,
-    scientific: impl FnOnce() -> String,
-) -> String {
-    if nan {
-        return "NaN".into();
-    }
-    if infinite {
-        return if value < 0.0 { "-Infinity" } else { "Infinity" }.into();
-    }
-    if value == 0.0 {
-        return if value.is_sign_negative() {
-            "-0.0"
-        } else {
-            "0.0"
-        }
-        .into();
-    }
-    let rendered = scientific();
-    let (sign, rendered) = match rendered.strip_prefix('-') {
-        Some(rest) => ("-", rest),
-        None => ("", rendered.as_str()),
-    };
-    let (mantissa, exponent) = rendered.split_once('e').expect("`{:e}` writes an exponent");
-    let exponent: i32 = exponent.parse().expect("`{:e}` writes a decimal exponent");
-    let digits = mantissa.replace('.', "");
-    let magnitude = value.abs();
-    let mut out = String::from(sign);
-    if (1e-3..1e7).contains(&magnitude) {
-        if exponent >= 0 {
-            let integral = exponent as usize + 1;
-            let mut padded = digits.clone();
-            while padded.len() < integral {
-                padded.push('0');
-            }
-            out.push_str(&padded[..integral]);
-            out.push('.');
-            let fraction = &padded[integral..];
-            out.push_str(if fraction.is_empty() { "0" } else { fraction });
-        } else {
-            out.push_str("0.");
-            for _ in 0..(-exponent - 1) {
-                out.push('0');
-            }
-            out.push_str(&digits);
-        }
-    } else {
-        out.push_str(&digits[..1]);
-        out.push('.');
-        out.push_str(if digits.len() > 1 { &digits[1..] } else { "0" });
-        out.push('E');
-        out.push_str(&exponent.to_string());
-    }
-    out
 }
 
 fn cast(target: CastTarget, operand: JavaConstant) -> Option<JavaConstant> {
@@ -900,6 +825,14 @@ mod tests {
         assert_eq!(
             eval("\"a\" + \"b\" == \"ab\""),
             Some(JavaConstant::Boolean(true))
+        );
+        assert_eq!(
+            eval_with("\"\" + MIN_D + \",\" + MIN_F", |name| match name.name {
+                "MIN_D" => Some(JavaConstant::Double(f64::from_bits(1))),
+                "MIN_F" => Some(JavaConstant::Float(f32::from_bits(1))),
+                _ => None,
+            }),
+            Some(string("4.9E-324,1.4E-45"))
         );
     }
 

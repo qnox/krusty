@@ -702,6 +702,10 @@ const val LETTER: Char = Bar.LETTER
 const val HALF: Double = Bar.HALF
 const val SHIFTED: Int = Bar.SHIFTED
 const val SELECTED: Byte = Bar.SELECTED
+const val STRING_EQ: Boolean = Bar.STRING_EQ
+const val STRING_NE: Boolean = Bar.STRING_NE
+const val STRING_EQ_FALSE: Boolean = Bar.STRING_EQ_FALSE
+const val STRING_JOINED_EQ: Boolean = Bar.STRING_JOINED_EQ
 
 fun readRuntime(): Int = Bar.NOT_CONSTANT
 fun text(): String = Bar.TEXT
@@ -725,6 +729,10 @@ public class Bar {
     public static final int SHIFTED = -1 >>> 28;
     public static final String JOINED = "a" + "b" + (1 + 2);
     public static final byte SELECTED = (byte) (BAR == 2 ? 200 : 100);
+    public static final boolean STRING_EQ = "a" == "a";
+    public static final boolean STRING_NE = "a" != "b";
+    public static final boolean STRING_EQ_FALSE = "a" == "b";
+    public static final boolean STRING_JOINED_EQ = ("a" + "b") == "ab";
     public static int RUNTIME = 3;
     public static final int NOT_CONSTANT = RUNTIME + 1;
 }
