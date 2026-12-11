@@ -853,6 +853,11 @@ fn prepared_property(
         None
     };
     let annotations = member_annotations(ir, class, property, id, facts)?;
+    let (getter_annotations, setter_annotations) = super::annotation_ir::prepare_accessors(
+        ir.accessor_annotations.get(&id),
+        property.is_var,
+        facts,
+    )?;
     let mut prepared = default_property(
         DefaultAccessors {
             file_name,
@@ -870,11 +875,12 @@ fn prepared_property(
         property.source_order,
     );
     prepared.annotations = annotations;
+    prepared.set_accessor_annotations(getter_annotations, setter_annotations);
     Some(prepared)
 }
 
 /// The applications of annotations a member property's own declaration states. One that landed on
-/// its field or an accessor is not written yet.
+/// its field is not written yet.
 fn member_annotations(
     ir: &IrFile,
     class: &IrClass,
@@ -889,16 +895,14 @@ fn member_annotations(
         .field_annotations
         .iter()
         .find(|annotations| annotations.field == property.name);
-    let accessors = ir.accessor_annotations.get(&id);
     super::annotation_ir::prepare_property(
         &property.annotations,
         own.map(|own| &own.annotations),
-        &[
-            field.map(|field| &field.annotations),
-            accessors.map(|accessors| &accessors.getter),
-            accessors.map(|accessors| &accessors.setter),
-            accessors.map(|accessors| &accessors.setter_parameter),
-        ],
+        &[field.map(|field| &field.annotations)],
+        ir.accessor_annotations.get(&id).map_or(0, |accessors| {
+            accessors.getter.declared_applications().len()
+                + accessors.setter.declared_applications().len()
+        }),
         facts,
     )
 }
@@ -1022,6 +1026,14 @@ fn prepared_getter_only_property(
         annotations: Vec::new(),
         body,
     };
+    // A getter-only property's accessor applications are not written yet.
+    if ir
+        .accessor_annotations
+        .get(&id)
+        .is_some_and(|accessors| accessors.declares_annotations())
+    {
+        return None;
+    }
     let annotations = member_annotations(ir, class, property, id, facts)?;
     let mut prepared = getter_only_property(
         property_signature,

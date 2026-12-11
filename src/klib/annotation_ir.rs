@@ -33,12 +33,15 @@ pub(super) fn prepare(
 
 /// The applications a property's own declaration records. `declared` are the identities of every
 /// application the property states, wherever it lands: when the property's payload is not there to
-/// account for them, or an application landed on its field or an accessor, whose declarations this
-/// writer does not give annotations yet, the property is not written.
+/// account for them (beyond the `on_accessors` that land on the accessors, written there), or an
+/// application landed on its field, whose declaration this writer does not give annotations yet,
+/// the property is not written.
 pub(super) fn prepare_property(
     declared: &[crate::types::TypeName],
     property: Option<&DeclarationAnnotations>,
     other_sites: &[Option<&DeclarationAnnotations>],
+    // The applications `declared` counts that land on the accessors, which are written there.
+    on_accessors: usize,
     facts: &BodyFacts<'_>,
 ) -> Option<Vec<PreparedAnnotation>> {
     if other_sites
@@ -50,7 +53,7 @@ pub(super) fn prepare_property(
     }
     match property {
         Some(property) => prepare(property, facts),
-        None => declared.is_empty().then(Vec::new),
+        None => (declared.len() == on_accessors).then(Vec::new),
     }
 }
 

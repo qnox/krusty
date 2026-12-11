@@ -44,6 +44,10 @@ class Holder(base: Int) {
     @Suppress("UNUSED")
     val size: Int = base + 1
 
+    @get:Suppress("UNUSED_PARAMETER")
+    @set:Suppress("UNUSED_PARAMETER")
+    var level: Int = base + 1
+
     @Suppress("X", "Y", "Z")
     fun describe(): String = "holder" + size
 
@@ -72,6 +76,8 @@ fun box(): String {
     viaSetter = 4
     if (viaSetter != 4) return "viaSetter"
     val holder = Holder(2)
+    holder.level = holder.level + 1
+    if (holder.level != 4) return "level"
     if (holder.size != 3) return "size: ${holder.size}"
     if (holder.describe() != "holder3") return "describe: ${holder.describe()}"
     @Suppress("DEPRECATION")
