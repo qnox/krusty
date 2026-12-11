@@ -104,13 +104,15 @@ impl Classpath {
             kind,
             declaration_owner,
         };
-        if let Some(identity) = self
+        // The identity table is released before the realization table is borrowed: allocation
+        // below borrows them in the other order.
+        let interned = self
             .records()
             .external_callable_ids
             .borrow()
             .get(&key)
-            .copied()
-        {
+            .copied();
+        if let Some(identity) = interned {
             // The same physical declaration can reach this boundary first through a partial
             // spelling-indexed view and later through its complete classifier declaration. Keep
             // the stable identity, but merge the later declaration facets before returning it.
@@ -121,7 +123,9 @@ impl Classpath {
         // The realization table is the allocation lock: another thread may have interned this
         // declaration since the lookup above, and one declaration has one identity.
         let mut callables = records.external_callables.borrow_mut();
-        if let Some(identity) = records.external_callable_ids.borrow().get(&key).copied() {
+        // Bound to a local for the same reason: the merge borrows the realization table again.
+        let raced = records.external_callable_ids.borrow().get(&key).copied();
+        if let Some(identity) = raced {
             drop(callables);
             self.enrich_external_callable(identity, callable);
             return identity;

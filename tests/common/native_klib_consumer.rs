@@ -32,6 +32,17 @@ const STDOUT: &str = "@stdout";
 /// diagnostics when it rejects the program, when the program does not exit successfully, and when
 /// Kotlin/Native is not provisioned.
 pub fn kotlinc_native_program_against(libraries: &[&Path], main: &str) -> String {
+    kotlinc_native_friend_program_against(libraries, &[], main)
+}
+
+/// [`kotlinc_native_program_against`] with the libraries at the positions `friends` passed as
+/// friend modules too, so `main` sees their internal declarations. A library may be an unpacked
+/// KLIB directory or a packed `.klib` file.
+pub fn kotlinc_native_friend_program_against(
+    libraries: &[&Path],
+    friends: &[usize],
+    main: &str,
+) -> String {
     let root = provisioned_root();
     let identities = library_identities(libraries);
     let mut sources = vec![("Main.kt", main)];
@@ -40,11 +51,15 @@ pub fn kotlinc_native_program_against(libraries: &[&Path], main: &str) -> String
             .iter()
             .map(|(name, digest)| (name.as_str(), digest.as_str())),
     );
+    let friend_keys = friends
+        .iter()
+        .map(|index| format!("-friend-modules library-{index}"))
+        .collect::<Vec<_>>();
     let files = recorded(
         CompilationTarget::Native,
         "klib-consumer-program",
         &sources,
-        &[],
+        &friend_keys,
         |work| {
             let main_path = work.join("Main.kt");
             std::fs::write(&main_path, main).expect("write the consumer's main source");
@@ -52,6 +67,13 @@ pub fn kotlinc_native_program_against(libraries: &[&Path], main: &str) -> String
             for library in libraries {
                 arguments.push("-library".into());
                 arguments.push(library.as_os_str().to_owned());
+            }
+            if !friends.is_empty() {
+                arguments.push("-friend-modules".into());
+                arguments.push(
+                    std::env::join_paths(friends.iter().map(|&index| libraries[index]))
+                        .expect("join the friend module paths"),
+                );
             }
             arguments.extend(["-p", "program", "-o"].map(OsString::from));
             arguments.push(work.join("consumer").into());
@@ -272,14 +294,23 @@ fn provisioned_root() -> PathBuf {
 }
 
 /// One recording source per library: its position and a digest of every file it holds, by
-/// relative path. The scratch directory a library sits in is not part of its identity.
+/// relative path, or of its bytes when it is a packed `.klib`. The scratch directory a library
+/// sits in is not part of its identity.
 fn library_identities(libraries: &[&Path]) -> Vec<(String, String)> {
     libraries
         .iter()
         .enumerate()
         .map(|(index, library)| {
             let mut files = BTreeMap::new();
-            collect_files(library, library, &mut files);
+            if library.is_file() {
+                files.insert(
+                    String::new(),
+                    std::fs::read(library)
+                        .unwrap_or_else(|error| panic!("read {}: {error}", library.display())),
+                );
+            } else {
+                collect_files(library, library, &mut files);
+            }
             assert!(
                 !files.is_empty(),
                 "{} holds no KLIB entries",
