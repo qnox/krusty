@@ -186,10 +186,22 @@ fn receiver_named_class() -> &'static KlibIrClass {
     })
 }
 
-/// The raw header of `identity`, a private member of `class` that no provider records. Only
-/// members of its class call a private member, so the calling member's authenticated class is
-/// the authority: the callee must be a direct member of that exact class header (an accessor in
-/// the slot of its own shape), its receiver must name that exact class, and it must be private.
+/// Whether a class member with these declaration flags, in a class with these, is one its
+/// library's metadata does not publish: a private member, an internal one, or one of an internal
+/// class. Only bodies of the library call it.
+fn is_unpublished_member(member_flags: u64, class_flags: u64) -> bool {
+    use crate::metadata::semantic::declaration_visibility;
+    use crate::types::Visibility;
+    matches!(
+        declaration_visibility(member_flags),
+        Visibility::Private | Visibility::Internal
+    ) || declaration_visibility(class_flags) == Visibility::Internal
+}
+
+/// The raw header of `identity`, a private or internal member of `class` that no provider
+/// records. The declaring class's authenticated contract is the authority: the callee must be a
+/// direct member of that exact class header (an accessor in the slot of its own shape), its
+/// receiver must name that exact class, and it must be one only its library's bodies call.
 pub(super) fn authenticate_private_member<'a, 'b>(
     class: &'a KlibBodyClassContract,
     identity: &crate::libraries::KlibDependencyCallable,
@@ -212,11 +224,9 @@ pub(super) fn authenticate_private_member<'a, 'b>(
             "the serialized class header has a non-class symbol",
         ));
     }
-    if crate::metadata::semantic::declaration_visibility(member.function.base.flags)
-        != crate::types::Visibility::Private
-    {
+    if !is_unpublished_member(member.function.base.flags, member.class.base.flags) {
         return Err(mismatch(
-            "a class member without a provider record is not private",
+            "a class member without a provider record is neither private nor internal",
         ));
     }
     authenticate_receiver(class, member.arena, member.function)?;

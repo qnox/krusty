@@ -186,7 +186,10 @@ fn private_class_member_header<'b>(
     block_statements(member.function)?;
     let header = super::super::function_lowering::raw_function_header_with_class(
         None,
-        HeaderPurpose::PrivateClassMember(class.classifier),
+        HeaderPurpose::PrivateClassMember(
+            class.classifier,
+            crate::metadata::semantic::declaration_visibility(member.class.base.flags),
+        ),
         member.arena,
         member.function,
         member.types,
