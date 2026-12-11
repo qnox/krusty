@@ -195,6 +195,11 @@ impl BodyLowering<'_> {
         self.termination().loops_forever(expression)
     }
 
+    /// Whether the statement or value `expression` leaves the function on every path.
+    pub(super) fn terminates(&self, expression: KlibIrExprId) -> bool {
+        self.termination().terminates(expression)
+    }
+
     /// A source block of `statements`, typed as checked FIR lowering types it.
     pub(super) fn block(&mut self, statements: &[KlibIrStatement]) -> Lowered<ExprId> {
         self.block_with_prefix(Vec::new(), statements)

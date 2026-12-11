@@ -715,6 +715,36 @@ fn a_valued_body_ending_in_a_call_of_an_inline_function_that_never_completes_low
     assert!(!ir.inline_only_fns.contains(&caller));
 }
 
+/// `caller(a: Int): Int`, whose body returns the `Unit` call of `forever(a: Int)`, an inline
+/// function whose body is a `while (true)` loop. atomicfu's generated `moveForward` returns the
+/// call of its `loop` helper so.
+#[test]
+fn a_return_of_a_call_of_an_inline_function_that_never_completes_lowers() {
+    let demo = demo_inlining(
+        &[
+            ("forever", &[T::Int], T::Unit),
+            ("caller", &[T::Int], T::Int),
+        ],
+        &["forever"],
+        |name, body| match name {
+            "forever" => {
+                let loop_body = body.block(Vec::new(), T::Unit);
+                let condition = body.boolean(true);
+                Some(vec![body.loop_(1, condition, loop_body, false)])
+            }
+            _ => {
+                let argument = body.param(0);
+                let call = body.call("forever", vec![argument], T::Unit);
+                Some(vec![body.ret(call)])
+            }
+        },
+    );
+    let mut unit = DependencyBodyUnit::default();
+    demo.lower(&mut unit, "caller", &["caller", "forever"])
+        .expect("the expansion never reaches the return's value");
+    validated(unit.ir());
+}
+
 #[test]
 fn a_valued_body_ending_in_a_call_that_can_return_declines() {
     // A loop the inline function's body breaks ends, and a call of a function that is not

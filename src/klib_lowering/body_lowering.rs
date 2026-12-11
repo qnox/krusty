@@ -1639,6 +1639,15 @@ impl<'a> BodyLowering<'a> {
         if !member && target != self.function.symbol {
             return self.non_local_return(target, value);
         }
+        // A compiler plugin may return the call of an inline function it generated, typed `Unit`,
+        // whose expansion never ends (an atomicfu `loop` whose action returns from the caller).
+        // kotlinc inlines the call before it emits the return, which the expansion never
+        // reaches, so the call stands in the return's place and no value converts.
+        if matches!(self.arena.expr(value).kind, KlibIrExprKind::Call { .. })
+            && self.terminates(value)
+        {
+            return self.expression(value);
+        }
         let expected = self.member_result.unwrap_or(self.header.body_result());
         let mut value = if !member && self.header.erases_result() {
             // An erased body leaves the smart cast of its result to a type parameter out with the
