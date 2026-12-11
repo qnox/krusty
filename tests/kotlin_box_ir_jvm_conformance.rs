@@ -813,6 +813,35 @@ fn jvm_calls_a_constructor_with_actualized_unsigned_parameters() {
 }
 
 #[test]
+fn local_operator_receiver_assertions_are_byte_identical() {
+    let source = krusty::conformance::prepare_test_source(
+        include_str!("box_regressions/localOperatorReceiverAssertions.kt"),
+        krusty::conformance::TestTarget::Jvm,
+    );
+    let stem = "localOperatorReceiverAssertions";
+    let classpath = common::classpath_jars_for(&source);
+    let jdk = common::jdk_modules();
+    let compiled = compile_box_case(&source, stem, &classpath, Some(jdk.as_path()), &|_| {})
+        .unwrap_or_else(|failure| panic!("krusty rejected the box: {failure:?}"));
+    let reference = box_reference_classes::checked_prepared_box(&source, stem)
+        .unwrap_or_else(|error| panic!("kotlinc oracle: {error}"));
+    assert_eq!(
+        compare_qualified_class_sets(
+            &compiled.qualified(),
+            &box_byte_score::qualified_from_reference(&reference),
+        ),
+        Ok(()),
+    );
+    let box_class = compiled
+        .box_class()
+        .expect("the shared program emits box()");
+    assert_eq!(
+        common::run_box(&compiled.flat, &box_class, &classpath).as_deref(),
+        Some("OK"),
+    );
+}
+
+#[test]
 fn java_explicit_primitive_type_argument_box_is_byte_identical() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/box_regressions/javaExplicitPrimitiveTypeArgument.kt");

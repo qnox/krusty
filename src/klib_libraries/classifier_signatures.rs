@@ -208,12 +208,17 @@ pub(super) fn sign_package_classes(
             .then(|| enum_class_member_signatures(inside, class.has_enum_entries))
             .transpose()
             .map_err(|error| unsignable(package, &local, error))?;
+        let compiled_constructors = compiled
+            .pair_constructors(inside, &class.constructors)
+            .map_err(|error| unsignable(package, &format!("{local}.<init>"), error.detail))?;
         let constructor_signatures = class
             .constructors
             .iter()
-            .map(|constructor| {
-                constructor_signature(inside, constructor)
-                    .map_err(|error| unsignable(package, &format!("{local}.<init>"), error))
+            .zip(compiled_constructors)
+            .map(|(constructor, compiled)| match compiled {
+                Some(compiled) => Ok(compiled),
+                None => constructor_signature(inside, constructor)
+                    .map_err(|error| unsignable(package, &format!("{local}.<init>"), error)),
             })
             .collect::<Result<Vec<_>, _>>()?;
 

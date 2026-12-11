@@ -189,3 +189,33 @@ fn a_function_only_metadata_declares_keeps_its_own_signature() {
         .expect("no IR function of that name is left to be its compiled entry");
     assert!(entries[0].is_none());
 }
+
+/// A constructor whose `@Composable` function-typed parameter the plugin widened is published under
+/// the identity its library's IR declares, not the one its metadata mangles to.
+#[test]
+fn a_constructor_taking_a_composable_callback_is_published_under_its_ir_identity() {
+    let library = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/klib_compose/composable_constructor.klib");
+    let trees = read_declaration_trees(&KlibArchive::open(&library).expect("open"))
+        .expect("the fixture's IR decodes");
+    let declared = trees
+        .function_signatures()
+        .filter_map(|signature| match signature {
+            KlibIrSignature::Public(public)
+                if public.declaration().segments() == ["Holder", "<init>"] =>
+            {
+                Some(public.clone())
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let [declared] = declared.as_slice() else {
+        panic!("the IR declares one constructor of Holder");
+    };
+    let libraries =
+        KlibLibraries::open(&[KlibLibraryInput::dependency(library)]).expect("the fixture opens");
+    let contract = libraries
+        .klib_body_class_contract(type_name("fixture/compose/Holder"))
+        .expect("Holder's class contract");
+    assert_eq!(contract.primary_constructor.as_ref(), Some(declared));
+}

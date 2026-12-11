@@ -29,7 +29,7 @@ pub(crate) use checked_body_observer::{
 };
 use diagnostic_recovery::recover_pass_two_diagnostics;
 pub use emission_session::{EmissionSession, EmittedDependencyModule};
-pub use module_transform::{CheckedModuleTransform, ModuleFile};
+pub use module_transform::{inline_body_was_expanded, CheckedModuleTransform, ModuleFile};
 
 /// Consume the production source-set analysis and require its finalized streaming Pass-1 product
 /// before any backend lowering starts.
@@ -105,8 +105,8 @@ pub fn emit_analyzed_transforming<B: Backend>(
         PassTwoHooks {
             writes_dependency_klib_ir: false,
             retains_module: transform.is_some(),
-            before_target: &mut |_, _| {},
-            checked_bodies: &mut NoObserver,
+            before_target: None,
+            checked_bodies: None,
             artifacts: &mut *sink,
         },
     );
@@ -144,6 +144,9 @@ struct CompletedSourceIr {
     ir: crate::ir::IrFile,
 }
 
+/// Sees a checked file before its target representation consumes it.
+type BeforeTarget<'a> = dyn FnMut(&mut CheckedIrFile<'_>, &mut DiagSink) + 'a;
+
 /// What one source file reports in Pass 2.
 struct SourceReport {
     /// From checking its bodies. kotlinc lists these by position within the file.
@@ -151,6 +154,9 @@ struct SourceReport {
     /// From lowering the checked file, in report order; `None` when its bodies were not all
     /// checked.
     lowered: Option<DiagSink>,
+    /// From handing the lowered file to its target, in report order; `None` when the file was
+    /// not lowered. A module that had already failed never hands a file over.
+    emitted: Option<DiagSink>,
 }
 
 /// One source file's turn in Pass 2: what it consumes, and who sees its results.
@@ -159,8 +165,8 @@ struct SourceJob<'a> {
     /// The checked defaults of this file's declarations.
     default_arguments: &'a mut crate::fir::DefaultArgumentStore,
     report: &'a mut SourceReport,
-    before_target: &'a mut dyn FnMut(&mut CheckedIrFile<'_>, &mut DiagSink),
-    checked_bodies: &'a mut dyn CheckedBodyObserver,
+    before_target: Option<&'a mut BeforeTarget<'a>>,
+    checked_bodies: Option<&'a mut dyn CheckedBodyObserver>,
     /// Receives the checked file, lowered and ready for its target.
     take: &'a mut dyn FnMut(CheckedIrFile<'_>, &mut DiagSink),
 }
@@ -172,10 +178,10 @@ struct PassTwoHooks<'a> {
     /// checked, whether or not the target emits dependency support.
     retains_module: bool,
     /// Observes each immutable checked file and may attach dependency-export facts before target
-    /// representation consumes it.
-    before_target: &'a mut dyn FnMut(&mut CheckedIrFile<'_>, &mut DiagSink),
-    /// Sees each checked body before common lowering consumes it.
-    checked_bodies: &'a mut dyn CheckedBodyObserver,
+    /// representation consumes it. It sees the files in source order.
+    before_target: Option<&'a mut BeforeTarget<'a>>,
+    /// Sees each checked body before common lowering consumes it, file by file in source order.
+    checked_bodies: Option<&'a mut dyn CheckedBodyObserver>,
     /// Receives each source file's target artifacts once that file is emitted, with the input
     /// each belongs to.
     artifacts: &'a mut dyn FnMut(ArtifactOrigin, Artifact),
@@ -195,8 +201,8 @@ fn emit_analyzed_into<B: Backend>(
     let PassTwoHooks {
         writes_dependency_klib_ir,
         retains_module,
-        before_target,
-        checked_bodies,
+        mut before_target,
+        mut checked_bodies,
         artifacts,
     } = hooks;
     let _supertype_projection = crate::resolve::SupertypeProjectionCache::enter();
@@ -301,11 +307,13 @@ fn emit_analyzed_into<B: Backend>(
             text: source.text(),
         })
         .collect::<Vec<_>>();
-    checked_bodies.begin_module(ObservedModule {
-        index: &index,
-        source_map: &source_map,
-        sources: &observed_sources,
-    });
+    if let Some(observer) = &mut checked_bodies {
+        observer.begin_module(ObservedModule {
+            index: &index,
+            source_map: &source_map,
+            sources: &observed_sources,
+        });
+    }
     let dependency_platform = symbols.shared_semantic_platform();
     let dependency_plugins = symbols.native_plugins().host(&module_name);
     let prepare_dependency_bodies = |file: &crate::ir::IrFile, roots: &[crate::ir::ExprId]| {
@@ -340,6 +348,8 @@ fn emit_analyzed_into<B: Backend>(
         let source = &reparse_sources[raw_source];
         let source_id = crate::fir::SourceFileId::from_raw(raw_source as u32);
         let diags = &mut report.checked;
+        let mut unobserved = NoObserver;
+        let checked_bodies = checked_bodies.unwrap_or(&mut unobserved);
         let mut index = module_index.fork();
         let mut source_map = module_sources.fork();
         let mut inline_bodies = module_inline_bodies.fork_for_source(source_id);
@@ -576,6 +586,7 @@ fn emit_analyzed_into<B: Backend>(
         if diags.has_errors() {
             return None;
         }
+        let diags = report.emitted.insert(diags.for_source(raw_source as u32));
         let common_ir_preparation = backend.common_ir_preparation();
         let mut file = backend_handoff::checked_ir_file(
             CompletedSourceIr {
@@ -608,7 +619,9 @@ fn emit_analyzed_into<B: Backend>(
         {
             file.klib_dependency_inline_bodies = Some(&prepare_dependency_bodies);
         }
-        before_target(&mut file, diags);
+        if let Some(before_target) = before_target {
+            before_target(&mut file, diags);
+        }
         if !writes_target_klib_ir {
             file.klib_dependency_inline_bodies = None;
         }
@@ -631,49 +644,116 @@ fn emit_analyzed_into<B: Backend>(
         take(file, diags);
         Some(source_map.into_origins())
     };
-    for ((raw_source, source), default_arguments) in
-        reparse_sources.iter().enumerate().zip(&mut source_defaults)
-    {
-        // Java declaration headers participated in Pass 1 through the platform provider. Java
-        // executable bodies belong to javac and are never reparsed or lowered as Kotlin units.
-        if source.is_java() {
-            continue;
-        }
-        diags.set_file(raw_source as u32);
-        // Each file reports into sinks of its own, which the module takes over in source order.
-        let mut report = SourceReport {
-            checked: diags.for_source(raw_source as u32),
-            lowered: None,
-        };
-        // A target emitting library bodies emits each file once the whole program is checked, so
-        // its dependency support closes over every file's uses.
-        let retains = backend.emits_dependency_support() || retains_module;
-        let origins = lower_source(SourceJob {
-            raw_source,
-            default_arguments,
-            report: &mut report,
-            before_target: &mut *before_target,
-            checked_bodies: &mut *checked_bodies,
-            take: &mut |file, diags| {
-                if retains {
-                    retained.retain(raw_source, file);
-                } else {
-                    target_emission::emit_file(raw_source, file, emission, diags, artifacts);
+    // A target emitting library bodies emits each file once the whole program is checked, so
+    // its dependency support closes over every file's uses.
+    let retains = backend.emits_dependency_support() || retains_module;
+    // Java declaration headers participated in Pass 1 through the platform provider. Java
+    // executable bodies belong to javac and are never reparsed or lowered as Kotlin units.
+    let kotlin_sources = reparse_sources
+        .iter()
+        .zip(&mut source_defaults)
+        .enumerate()
+        .filter(|(_, (source, _))| !source.is_java())
+        .map(|(raw_source, (_, default_arguments))| (raw_source, default_arguments));
+    // Each file reports into sinks of its own, which the module takes over in source order.
+    let source_report = |diags: &DiagSink, raw_source: usize| SourceReport {
+        checked: diags.for_source(raw_source as u32),
+        lowered: None,
+        emitted: None,
+    };
+    // Files nobody watches in order, each lowered against a state of its own, are independent
+    // jobs: a fixed pool of threads runs them, and the module takes their results over in source
+    // order, so what it reports and emits is what one thread would.
+    let file_states = (!retains && before_target.is_none() && checked_bodies.is_none())
+        .then(|| {
+            reparse_sources
+                .iter()
+                .filter(|source| !source.is_java())
+                .map(|_| backend.file_state(emission.state))
+                .collect::<Option<Vec<_>>>()
+        })
+        .flatten();
+    if let Some(file_states) = file_states {
+        let jobs = kotlin_sources
+            .zip(file_states)
+            .map(|((raw_source, default_arguments), state)| {
+                let report = source_report(diags, raw_source);
+                (raw_source, default_arguments, report, state)
+            })
+            .collect::<Vec<_>>();
+        let threads = reparse_sources.session().worker_threads();
+        crate::worker_pool::run_in_order(
+            crate::worker_pool::PoolSize::new(threads),
+            jobs,
+            crate::resolve::SupertypeProjectionCache::enter,
+            |_, (raw_source, default_arguments, mut report, mut state)| {
+                let mut outputs = None;
+                lower_source(SourceJob {
+                    raw_source,
+                    default_arguments,
+                    report: &mut report,
+                    before_target: None,
+                    checked_bodies: None,
+                    take: &mut |file, diags| {
+                        outputs = Some(target_emission::lower_checked_file(
+                            backend, file, &mut state, diags,
+                        ));
+                    },
+                });
+                (raw_source, report, outputs.map(|outputs| (state, outputs)))
+            },
+            |_, (raw_source, mut report, emitted)| {
+                diags.set_file(raw_source as u32);
+                // A file that starts after the module has failed is checked and never handed to
+                // its target. This one started without knowing, so what its target made of it
+                // is dropped here.
+                let module_failed = diags.has_errors();
+                absorb_checked_source(diags, &mut report);
+                if module_failed {
+                    return;
+                }
+                if let Some(mut emitted) = report.emitted {
+                    diags.absorb(&mut emitted);
+                }
+                if let Some((state, outputs)) = emitted {
+                    backend.join_file_state(emission.state, state);
+                    for artifact in outputs {
+                        artifacts(ArtifactOrigin::Source(raw_source), artifact);
+                    }
                 }
             },
-        });
-        diags.absorb(&mut report.checked);
-        if let Some(mut lowered) = report.lowered {
-            // Pass 1 checked every signature-owned default and reported its diagnostics; the
-            // authoritative body check sees the same expressions again. kotlinc reports each once
-            // and lists a file's diagnostics by position, whichever member its checker visited
-            // first.
-            diags.collapse_duplicates_from(0);
-            diags.sort_source_order();
-            diags.absorb(&mut lowered);
-        }
-        if let Some(origins) = origins.filter(|_| retains) {
-            retained.keep_origins(raw_source, origins);
+        );
+    } else {
+        for (raw_source, default_arguments) in kotlin_sources {
+            diags.set_file(raw_source as u32);
+            let mut report = source_report(diags, raw_source);
+            let origins = lower_source(SourceJob {
+                raw_source,
+                default_arguments,
+                report: &mut report,
+                before_target: match &mut before_target {
+                    Some(hook) => Some(&mut **hook),
+                    None => None,
+                },
+                checked_bodies: match &mut checked_bodies {
+                    Some(observer) => Some(&mut **observer),
+                    None => None,
+                },
+                take: &mut |file, diags| {
+                    if retains {
+                        retained.retain(raw_source, file);
+                    } else {
+                        target_emission::emit_file(raw_source, file, emission, diags, artifacts);
+                    }
+                },
+            });
+            absorb_checked_source(diags, &mut report);
+            if let Some(mut emitted) = report.emitted {
+                diags.absorb(&mut emitted);
+            }
+            if let Some(origins) = origins.filter(|_| retains) {
+                retained.keep_origins(raw_source, origins);
+            }
         }
     }
     assert!(
@@ -684,6 +764,19 @@ fn emit_analyzed_into<B: Backend>(
     );
     (backend.emits_dependency_support() || retains_module)
         .then(|| retained.into_module(&module_name, stems, symbols, backend_module_facts))
+}
+
+/// The module takes over what one file reported while its bodies were checked and lowered.
+fn absorb_checked_source(diags: &mut DiagSink, report: &mut SourceReport) {
+    diags.absorb(&mut report.checked);
+    if let Some(lowered) = &mut report.lowered {
+        // Pass 1 checked every signature-owned default and reported its diagnostics; the
+        // authoritative body check sees the same expressions again. kotlinc reports each once and
+        // lists a file's diagnostics by position, whichever member its checker visited first.
+        diags.collapse_duplicates_from(0);
+        diags.sort_source_order();
+        diags.absorb(lowered);
+    }
 }
 
 /// Lowers for whatever target the analysis was checked for: common IR is target-neutral.
@@ -751,8 +844,8 @@ pub(crate) fn lower_analyzed_observing(
         PassTwoHooks {
             writes_dependency_klib_ir: false,
             retains_module: false,
-            before_target: &mut |_, _| {},
-            checked_bodies: observer,
+            before_target: None,
+            checked_bodies: Some(observer),
             artifacts: &mut |_, _| {
                 panic!("lowering without a target must not produce target artifacts")
             },

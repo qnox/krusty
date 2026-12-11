@@ -270,6 +270,45 @@ pub fn compiled_function_signature(
         })
         .transpose()?;
     let own_bounds = owned_bounds(&function.formals)?;
+    let shape = CallableShape {
+        name: &function.name,
+        contexts: contexts.iter().collect(),
+        receiver: types.receiver.as_ref(),
+        params: params.iter().collect(),
+        vararg,
+        type_parameters: owned_type_parameters(&function.formals, &own_bounds),
+        expect: function.is_expect,
+        placement,
+    };
+    with_compiled_container(container, |container| callable_signature(container, &shape))?
+}
+
+/// The identity of `constructor` once a plugin changed its parameter types to `parameters`.
+/// Everything else the signature writes is the metadata's.
+pub fn compiled_constructor_signature(
+    container: MetadataContainer<'_>,
+    constructor: &KotlinConstructor,
+    parameters: &[SignatureTree<KotlinTypeParameterId>],
+) -> Result<KlibPublicIdSignature, ManglingError> {
+    let shape = CallableShape {
+        name: "<init>",
+        contexts: Vec::new(),
+        receiver: None,
+        params: parameters.iter().collect(),
+        vararg: constructor.vararg,
+        type_parameters: Vec::new(),
+        expect: false,
+        placement: Placement::Ordinary,
+    };
+    with_compiled_container(container, |container| callable_signature(container, &shape))?
+}
+
+/// `build` over `container` with its classes' type parameters and bounds written as signature
+/// trees, the form a compiled declaration's own types take.
+fn with_compiled_container<R>(
+    container: MetadataContainer<'_>,
+    build: impl FnOnce(DeclarationContainer<'_, SignatureTree<KotlinTypeParameterId>>) -> R,
+) -> Result<R, ManglingError> {
     let class_bounds = container
         .classes
         .iter()
@@ -285,24 +324,11 @@ pub fn compiled_function_signature(
             expect: class.expect,
         })
         .collect();
-    let shape = CallableShape {
-        name: &function.name,
-        contexts: contexts.iter().collect(),
-        receiver: types.receiver.as_ref(),
-        params: params.iter().collect(),
-        vararg,
-        type_parameters: owned_type_parameters(&function.formals, &own_bounds),
-        expect: function.is_expect,
-        placement,
-    };
-    callable_signature(
-        DeclarationContainer {
-            package: container.package,
-            classes: &classes,
-            native_interop_library: container.native_interop_library,
-        },
-        &shape,
-    )
+    Ok(build(DeclarationContainer {
+        package: container.package,
+        classes: &classes,
+        native_interop_library: container.native_interop_library,
+    }))
 }
 
 type Bounds = Vec<Vec<SignatureTree<KotlinTypeParameterId>>>;
