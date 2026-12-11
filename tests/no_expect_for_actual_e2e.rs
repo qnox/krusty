@@ -2302,3 +2302,112 @@ fn a_rejected_member_of_a_nested_actual_class_is_listed() {
     assert!(!reference.is_empty(), "{reference:#?}");
     assert_eq!(krusty, reference);
 }
+
+/// An `actual` classifier that declares a different number of type parameters than its `expect`
+/// is not that header's implementation: the reference compiler reports the incompatibility on the
+/// `actual`, whether it is a class or an `actual typealias` whose target has another arity.
+#[test]
+fn a_classifier_with_another_type_parameter_count_is_incompatible() {
+    let (reference, krusty) = both_split(
+        "TypeParameterCounts",
+        &[(
+            "TypeParameterCountsCommon.kt",
+            "package plib\n\
+             \n\
+             expect class Fewer<T>()\n\
+             expect class More()\n\
+             expect class Generic<T>()\n",
+        )],
+        &[(
+            "TypeParameterCountsPlatform.kt",
+            "package plib\n\
+             \n\
+             actual class Fewer()\n\
+             actual class More<T>()\n\
+             class Plain\n\
+             actual typealias Generic<T> = Plain\n",
+        )],
+    );
+    assert_eq!(krusty, reference, "the complete ledgers must agree");
+    assert_recorded_reference(
+        reference.iter().map(ToString::to_string).collect(),
+        4,
+        "each actual classifier is reported once, beside the alias's own error",
+    );
+}
+
+/// A nested classifier, an interface, and an alias to a dependency class are compared the same way;
+/// the members of the incompatible owner are not, but its nested classifiers are.
+#[test]
+fn nested_interface_and_dependency_alias_type_parameter_counts_are_incompatible() {
+    let (reference, krusty) = both_split(
+        "NestedTypeParameterCounts",
+        &[(
+            "NestedTypeParameterCountsCommon.kt",
+            "package plib\n\
+             \n\
+             expect class Owner<T>() {\n\
+                 fun member()\n\
+                 class Nested<U>()\n\
+             }\n\
+             expect interface Contract<A, B>\n\
+             expect class Bag()\n",
+        )],
+        &[(
+            "NestedTypeParameterCountsPlatform.kt",
+            "package plib\n\
+             \n\
+             actual class Owner() {\n\
+                 actual fun member() {}\n\
+                 actual class Nested()\n\
+             }\n\
+             actual interface Contract<A>\n\
+             actual typealias Bag = java.util.ArrayList<String>\n",
+        )],
+    );
+    assert_eq!(krusty, reference, "the complete ledgers must agree");
+    assert_recorded_reference(
+        reference.iter().map(ToString::to_string).collect(),
+        5,
+        "each incompatible classifier is reported once, beside the alias's own error",
+    );
+}
+
+/// The `expect` side is rendered from what it declares: bounds (including several, a function
+/// type, a platform class and a nullable one), variance on either side, and supertypes.
+#[test]
+fn an_expect_classifier_renders_its_bounds_variance_and_supertypes() {
+    let (reference, krusty) = both_split(
+        "ExpectHeaderRendering",
+        &[(
+            "ExpectHeaderRenderingCommon.kt",
+            "package plib\n\
+             \n\
+             interface Marker\n\
+             open class Base\n\
+             expect class Bounded<T : Comparable<T>, U : Marker>()\n\
+             expect class Variant<out T, in U>()\n\
+             expect class Derived<T> : Base, Marker\n\
+             expect class Multi<T> where T : Marker, T : Comparable<T>\n\
+             expect class Fun<T : (Int) -> T?, R : java.util.List<*>>\n\
+             expect class Nullable<T : Marker?>\n",
+        )],
+        &[(
+            "ExpectHeaderRenderingPlatform.kt",
+            "package plib\n\
+             \n\
+             actual class Bounded<T : Comparable<T>>()\n\
+             actual class Variant<out T>()\n\
+             actual class Derived : Base(), Marker\n\
+             actual class Multi\n\
+             actual class Fun\n\
+             actual class Nullable\n",
+        )],
+    );
+    assert_eq!(krusty, reference, "the complete ledgers must agree");
+    assert_recorded_reference(
+        reference.iter().map(ToString::to_string).collect(),
+        6,
+        "each incompatible classifier is reported once",
+    );
+}

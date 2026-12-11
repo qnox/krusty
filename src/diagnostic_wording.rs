@@ -59,6 +59,15 @@ pub fn actual_without_expect(rendered: &str, listing: &str) -> String {
     format!("'{rendered}' has no corresponding 'expect' declaration{listing}")
 }
 
+/// The `EXPECT_ACTUAL_INCOMPATIBLE_*` family: an `expect` and an `actual` the reference compiler
+/// considers counterparts that disagree. `reason` is the measured sentence for the disagreement.
+pub fn expect_actual_incompatible(expect: &str, actual: &str, reason: &str) -> String {
+    format!(
+        "The 'expect' and the 'actual' declarations are incompatible.\n  \
+         expect: {expect}\n  actual: {actual}\n  reason: {reason}"
+    )
+}
+
 /// `NO_ACTUAL_CLASS_MEMBER_FOR_EXPECTED_CLASS`; `listing` starts with its own line break.
 pub fn no_actual_class_members(rendered: &str, listing: &str) -> String {
     format!("'{rendered}' has no corresponding members for 'expect' class members:{listing}")

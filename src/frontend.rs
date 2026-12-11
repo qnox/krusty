@@ -443,6 +443,9 @@ struct ActualizedHeaders {
         crate::fx_hash::HashMap<crate::fir::DeclarationId, crate::fir::DeclarationId>,
     /// Top-level implementations rejected against an `expect` declaration, with why.
     incompatible_actuals: Vec<crate::fir::IncompatibleActual>,
+    /// The header of each incompatible `expect` classifier, rendered from resolved identities.
+    expect_headers:
+        crate::fx_hash::HashMap<crate::fir::DeclarationId, crate::fir::RenderedClassifierHeader>,
 }
 
 fn actualize_headers_and_collect_inherited_defaults(
@@ -458,10 +461,13 @@ fn actualize_headers_and_collect_inherited_defaults(
         unactualized_members,
         incompatible_members,
         incompatible_actuals,
+        incompatible_classifiers,
+        expect_classifier_headers,
         lexical_classifiers,
     } = actualization;
     let matched = pairs
         .iter()
+        .chain(&incompatible_classifiers)
         .filter_map(|pair| {
             headers
                 .declarations
@@ -626,6 +632,7 @@ fn actualize_headers_and_collect_inherited_defaults(
         unactualized_members,
         incompatible_members,
         incompatible_actuals,
+        expect_headers: expect_classifier_headers,
     }
 }
 
@@ -1499,6 +1506,11 @@ where
     } else {
         crate::fx_hash::HashMap::default()
     };
+    let expect_classifiers = if multiplatform {
+        no_expect_for_actual::expect_classifiers(&files, &pass1_headers)
+    } else {
+        crate::fx_hash::HashMap::default()
+    };
     let source_classifiers = pass1_headers.source_classifiers();
     let platform_sources = sources
         .iter()
@@ -1575,6 +1587,7 @@ where
         unactualized_members,
         incompatible_members,
         incompatible_actuals,
+        expect_headers,
     ) = if multiplatform {
         let bindings =
             crate::resolve::actualization_type_bindings(&pass1_headers, platform.as_ref());
@@ -1596,6 +1609,7 @@ where
             unactualized_members,
             incompatible_members,
             incompatible_actuals,
+            expect_headers,
         } = actualize_headers_and_collect_inherited_defaults(
             &mut pass1_headers,
             actualization,
@@ -1656,6 +1670,7 @@ where
             unactualized_members,
             incompatible_members,
             incompatible_actuals,
+            expect_headers,
         )
     } else {
         (
@@ -1668,6 +1683,7 @@ where
             Vec::new(),
             crate::fx_hash::HashMap::default(),
             Vec::new(),
+            crate::fx_hash::HashMap::default(),
         )
     };
     let platform = if inferred_count < files.len() {
@@ -1834,6 +1850,8 @@ where
                 written: &expected_members,
                 inferred_returns: &inferred_returns,
                 expect_members: &expect_members,
+                expect_classifiers: &expect_classifiers,
+                expect_headers: &expect_headers,
             };
             no_expect_for_actual::report(
                 &unmatched_actuals,
