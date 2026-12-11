@@ -2520,6 +2520,43 @@ fn block_start_line(ir: &crate::ir::IrFile, body: ExprId) -> Option<u32> {
     }
 }
 
+/// Inputs for lowering one plugin-introduced module call through [`BodyLowering::same_file_call`].
+pub(crate) struct ModuleCallRequest<'a> {
+    pub target: CallableId,
+    pub dispatch: DispatchOperand,
+    pub extension_receiver: Option<ExprId>,
+    pub arguments: &'a [IrCheckedArgument],
+    pub specialized_parameters: &'a [Ty],
+    pub substitutions: &'a [crate::fir::FirTypeSubstitution],
+    pub source_line: Option<u32>,
+}
+
+/// Lowers one plugin-introduced module call through [`BodyLowering::same_file_call`], publishing
+/// cross-file callable headers and preserving argument boundaries, inline routes, suspend markers,
+/// and receiver facts.
+pub(crate) fn lower_plugin_module_call(
+    index: &crate::fir::ResolvedModuleIndex,
+    templates: &mut super::dependency_templates::DependencyTemplateCache,
+    ir: &mut crate::ir::IrFile,
+    owner: crate::fir::DeclarationId,
+    request: ModuleCallRequest<'_>,
+) -> Option<Result<ExprId, FirLoweringFailure>> {
+    if !ir.checked_callable_functions.contains_key(&request.target) {
+        super::module_declarations::publish_callable(index, ir, request.target).ok()?;
+    }
+    with_plugin_lowering(index, templates, ir, owner, |lowering| {
+        lowering.same_file_call(SameFileCall {
+            target: request.target,
+            dispatch: request.dispatch,
+            extension_receiver: request.extension_receiver,
+            arguments: request.arguments,
+            specialized_parameters: request.specialized_parameters,
+            substitutions: request.substitutions,
+            source_line: request.source_line,
+        })
+    })
+}
+
 /// Lowers one plugin-introduced external call through [`BodyLowering::external_call`], preserving
 /// inline expansion, argument boundaries, override edges, default ordinals, and receiver facts.
 pub(crate) fn lower_plugin_external_call(

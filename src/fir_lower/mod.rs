@@ -98,8 +98,8 @@ pub use dependency_templates::{DependencyInlineTemplate, DependencyInlineTemplat
 pub use error::*;
 pub use sink::*;
 pub(crate) use source_calls::{
-    lower_plugin_external_call, lower_plugin_external_property_access, DispatchOperand,
-    ExternalCallRequest, ExternalPropertyRequest,
+    lower_plugin_external_call, lower_plugin_external_property_access, lower_plugin_module_call,
+    DispatchOperand, ExternalCallRequest, ExternalPropertyRequest, ModuleCallRequest,
 };
 
 use crate::fir::{BodyOwnerId, FirBody, FirExprId, FirStatementId, ResolvedModuleIndex};

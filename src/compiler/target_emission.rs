@@ -83,7 +83,6 @@ impl CheckedModule {
         let context = super::ModuleTransformContext {
             symbols: &self.state.symbols,
             index,
-            dispatched_classes,
             dependency_templates,
         };
         let mut files = self
@@ -96,6 +95,30 @@ impl CheckedModule {
             })
             .collect::<Vec<_>>();
         transform.transform(&mut files, &context, diags);
+        drop(files);
+        if diags.has_errors() {
+            return;
+        }
+        let represented = crate::resolve::RepresentedOverrides::new(
+            self.state.symbols.semantic_platform(),
+            dispatched_classes,
+        );
+        for file in &mut self.files {
+            if let Err(identity) = super::builtin_implementations::record_checked(
+                &mut file.callables,
+                &file.ir,
+                represented,
+            ) {
+                diags.set_file(file.raw_source as u32);
+                diags.error(
+                    Span::new(0, 0),
+                    format!(
+                        "internal error: transformed IR has no builtin implementation facts for external member {identity:?}"
+                    ),
+                );
+                return;
+            }
+        }
     }
 }
 

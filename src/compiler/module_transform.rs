@@ -11,13 +11,11 @@ use crate::fir::{ResolvedModuleIndex, SourceFileId};
 use crate::fir_lower::DependencyInlineTemplates;
 use crate::ir::IrFile;
 use crate::resolve::PassTwoSymbols;
-use crate::types::TypeName;
 
 /// Whole-module context passed to a [`CheckedModuleTransform`].
 pub struct ModuleTransformContext<'a> {
     pub(crate) symbols: &'a PassTwoSymbols,
     pub(crate) index: &'a ResolvedModuleIndex,
-    pub(crate) dispatched_classes: &'a [TypeName],
     pub(crate) dependency_templates: Option<std::rc::Rc<dyn DependencyInlineTemplates>>,
 }
 

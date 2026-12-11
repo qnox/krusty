@@ -8,36 +8,33 @@ use krusty_plugin_api::ir::{
 use krusty_plugin_api::ModuleIrPlugin;
 
 use crate::assignable::{applied_supertype, can_be_null, is_assignable, TyCtx};
-use crate::backend::{Artifact, Backend, BuiltinImplementation, CheckedBackendCallables};
+use crate::backend::{Artifact, Backend, CheckedBackendCallables};
 use crate::compiler::{
     emit_analyzed_with_observer, inline_body_was_expanded, ArtifactOrigin, CheckedBodyObserver,
     CheckedModuleTransform, ModuleFile, ModuleTransformContext, ObservedBody, ObservedModule,
 };
 use crate::diag::{DiagSink, DiagnosticKind, Span};
 use crate::fir::{
-    CallableId, DeclarationId, ExternalCallableId, ExternalPropertyId, FirPropertyDispatch,
-    FirTypeParameterRef, FirTypeSubstitution, ResolvedModuleIndex, ResolvedTy, SourceFileId,
-    StreamedModuleSymbols,
+    CallableId, DeclarationFlags, DeclarationId, ExternalCallableId, ExternalPropertyId,
+    FirPropertyDispatch, FirTypeParameterRef, FirTypeSubstitution, ResolvedModuleIndex, ResolvedTy,
+    SourceFileId, StreamedModuleSymbols,
 };
 use crate::fir_lower::{
-    lower_plugin_external_call, lower_plugin_external_property_access, DependencyInlineTemplates,
-    DependencyTemplateCache, DispatchOperand, ExternalCallRequest, ExternalPropertyRequest,
+    lower_plugin_external_call, lower_plugin_external_property_access, lower_plugin_module_call,
+    DependencyInlineTemplates, DependencyTemplateCache, DispatchOperand, ExternalCallRequest,
+    ExternalPropertyRequest, ModuleCallRequest,
 };
 use crate::frontend::StreamingSourceSetAnalysis;
 use crate::fx_hash::HashMap;
-use crate::ir::{
-    Callee as IrCallee, ExprId, FunId, IrCheckedArgument, IrConst, IrExpr, SameModuleInlining,
-};
+use crate::ir::{ExprId, FunId, IrCheckedArgument, IrConst, IrExpr, SameModuleInlining};
 use crate::kt_string::KtString;
-use crate::libraries::{
-    classifier_bindings, ExternalCallableKind, ExternalCallableRealization, SemanticPlatform,
-};
+use crate::libraries::{classifier_bindings, ExternalCallableRealization, SemanticPlatform};
 use crate::plugin_ir::{
     classifier_type_name, external_callable_identity, package_type_name, ty_from_identity,
     EncodedModule, Layout, ModuleIrEncoder,
 };
-use crate::resolve::RepresentedOverrides;
-use crate::symbol_resolver::{builtin_implementation_facts, members_in_hierarchy, SourceOracle};
+use crate::resolve::{record_builtin_default_provider, record_builtin_member};
+use crate::symbol_resolver::{members_in_hierarchy, SourceOracle};
 use crate::symbol_source::{CompositeSource, SymbolNamespace};
 use crate::types::{SemanticCallableOwner, Ty, TyParamName, TypeName};
 
@@ -134,7 +131,6 @@ impl CheckedModuleTransform for PluginIrTransform<'_> {
         let context = ApplyContext {
             platform: context.symbols.semantic_platform(),
             index: context.index,
-            dispatched_classes: context.dispatched_classes,
             dependency_templates: context.dependency_templates.clone(),
             encoded: &encoded,
         };
@@ -270,7 +266,6 @@ fn apply_checked(
 struct ApplyContext<'a> {
     platform: &'a dyn SemanticPlatform,
     index: &'a ResolvedModuleIndex,
-    dispatched_classes: &'a [TypeName],
     dependency_templates: Option<std::rc::Rc<dyn DependencyInlineTemplates>>,
     encoded: &'a EncodedModule,
 }
@@ -328,7 +323,6 @@ fn decode_function_body(
         return_type,
         platform: context.platform,
         index: context.index,
-        dispatched_classes: context.dispatched_classes,
         templates,
         encoded: context.encoded,
         values: &mut values,
@@ -346,7 +340,6 @@ struct BodyDecoder<'a> {
     return_type: Ty,
     platform: &'a dyn SemanticPlatform,
     index: &'a ResolvedModuleIndex,
-    dispatched_classes: &'a [TypeName],
     templates: DependencyTemplateCache,
     encoded: &'a EncodedModule,
     values: &'a mut Vec<LocalValue>,
@@ -507,7 +500,7 @@ impl BodyDecoder<'_> {
                     .ok_or_else(|| {
                         format!("plugin IR called unknown module function ({file}, {function})")
                     })?;
-                self.module_call(call, call_ty, target_file, target_callable)
+                self.module_call(call, call_ty, target_callable)
             }
             Callee::External(identity) => self.external_call(call, call_ty, identity),
         }
@@ -517,13 +510,49 @@ impl BodyDecoder<'_> {
         &mut self,
         call: &CallIr,
         call_ty: Ty,
-        target_file: usize,
         target_callable: CallableId,
     ) -> Result<(ExprId, Ty), String> {
+        let callable = self.index.callable(target_callable).ok_or_else(|| {
+            format!("plugin IR called unknown module callable {target_callable:?}")
+        })?;
+        let header = self
+            .index
+            .declaration_header(callable.declaration)
+            .ok_or_else(|| {
+                "plugin IR called module callable with missing declaration header".to_string()
+            })?;
         let (record, _) = crate::fir_lower::module_callable_record(self.index, target_callable)
             .map_err(|error| {
                 format!("plugin IR called module function with missing metadata ({error:?})")
             })?;
+        if header.flags.has(DeclarationFlags::SUSPEND) {
+            return Err(format!(
+                "plugin IR called suspend module function `{}` from a non-suspend function",
+                record.name
+            ));
+        }
+        if header.flags.has(DeclarationFlags::INLINE) || callable.is_inline() {
+            return Err(format!(
+                "plugin IR called inline module function `{}`",
+                record.name
+            ));
+        }
+        if (0..record.parameters.len() as u32).any(|ordinal| {
+            self.index
+                .callable_parameter(target_callable, ordinal)
+                .is_some_and(|parameter| parameter.flags().is_vararg())
+        }) {
+            return Err(format!(
+                "plugin IR called vararg module function `{}`",
+                record.name
+            ));
+        }
+        if record.owner.is_some() || self.index.callable_receiver(callable).is_some() {
+            return Err(format!(
+                "plugin IR called member module function `{}`",
+                record.name
+            ));
+        }
         let expected_params = record.parameters.len();
         if call.arguments.len() != expected_params {
             return Err(format!(
@@ -532,7 +561,7 @@ impl BodyDecoder<'_> {
                 record.name
             ));
         }
-        let mut args = Vec::with_capacity(expected_params);
+        let mut checked_args = Vec::with_capacity(expected_params);
         for (idx, argument) in call.arguments.iter().enumerate() {
             let Some(argument) = argument else {
                 return Err(format!(
@@ -546,42 +575,43 @@ impl BodyDecoder<'_> {
                 record.parameters[idx],
                 &format!("passed argument {idx} to module function `{}`", record.name),
             )?;
-            args.push(arg_id);
+            checked_args.push(IrCheckedArgument::Expression {
+                parameter: idx as u32,
+                value: arg_id,
+                context: Default::default(),
+            });
         }
         self.require_assignable(
             record.result,
             call_ty,
             &format!("typed call to module function `{}`", record.name),
         )?;
-        let callee = if target_file == self.file_idx {
-            let local_fun_id = self
-                .ir
-                .checked_callable_functions
-                .get(&target_callable)
-                .copied()
-                .ok_or_else(|| format!("missing local function id for `{}`", record.name))?;
-            IrCallee::Local(local_fun_id)
-        } else {
-            let entry = self
-                .ir
-                .referenced_module_callables
-                .entry(target_callable)
-                .or_insert_with(|| record.clone());
-            IrCallee::Module {
+        let expr = lower_plugin_module_call(
+            self.index,
+            &mut self.templates,
+            self.ir,
+            self.owner,
+            ModuleCallRequest {
                 target: target_callable,
-                name: entry.name.to_string(),
-                params: entry.parameters.to_vec(),
-                ret: entry.result,
-            }
-        };
-        let expr = self.ir.add_expr(IrExpr::Call {
-            callee: Box::new(callee),
-            dispatch_receiver: None,
-            args,
-        });
+                dispatch: DispatchOperand {
+                    receiver: None,
+                    class: None,
+                },
+                extension_receiver: None,
+                arguments: &checked_args,
+                specialized_parameters: &record.parameters,
+                substitutions: &[],
+                source_line: None,
+            },
+        )
+        .ok_or_else(|| format!("plugin IR cannot lower module call `{}`", record.name))?
+        .map_err(|failure| {
+            format!(
+                "plugin IR cannot lower module call `{}`: {failure:?}",
+                record.name
+            )
+        })?;
         self.ir.set_logical_type(expr, record.result);
-        self.ir.call_declared_ret.insert(expr, record.result);
-        self.ir.call_declared_params.insert(expr, record.parameters);
         Ok((expr, record.result))
     }
 
@@ -841,21 +871,16 @@ impl BodyDecoder<'_> {
 
         if let Some(property_id) = property {
             let write = matches!(&identity.kind, CallableKind::PropertySetter { .. });
-            let (getter_builtins, setter_builtins) = if write {
-                (None, self.member_builtin_overrides(&realization, ext_id)?)
-            } else {
-                (self.member_builtin_overrides(&realization, ext_id)?, None)
-            };
-            self.callables
-                .freeze_plugin_external_property(
-                    property_id,
-                    self.platform,
-                    getter_builtins,
-                    setter_builtins,
-                )
+            let (getter, setter) = self
+                .callables
+                .freeze_plugin_external_property(property_id, self.platform)
                 .map_err(|error| {
                     format!("cannot freeze external property {property_id:?}: {error:?}")
                 })?;
+            self.record_external_builtin_member(getter)?;
+            if let Some(setter) = setter {
+                self.record_external_builtin_member(setter)?;
+            }
             let receiver_ty = receiver
                 .map(|(_, ty)| ResolvedTy::new(ty))
                 .transpose()
@@ -891,18 +916,19 @@ impl BodyDecoder<'_> {
             return Ok((expr, substituted_ret));
         }
 
-        let builtin_implementations = self.member_builtin_overrides(&realization, ext_id)?;
         self.callables
-            .freeze_plugin_external_callable(ext_id, self.platform, builtin_implementations)
+            .freeze_plugin_external_callable(ext_id, self.platform)
             .map_err(|error| format!("cannot freeze external callable {ext_id:?}: {error:?}"))?;
+        self.record_external_builtin_member(ext_id)?;
         if let Some(default_provider) = realization.callable.external_default_provider {
             self.callables
-                .freeze_plugin_external_callable(default_provider, self.platform, None)
+                .freeze_plugin_external_callable(default_provider, self.platform)
                 .map_err(|error| {
                     format!(
                         "cannot freeze external default provider {default_provider:?}: {error:?}"
                     )
                 })?;
+            self.record_external_default_provider(default_provider);
         }
 
         let reified = &realization.callable.reified_type_parameter_ordinals;
@@ -1013,11 +1039,15 @@ impl BodyDecoder<'_> {
         if realization.callable.inline.can_inline()
             && self.ir.same_module_inlining() == SameModuleInlining::ExpandInIr
         {
-            self.callables
+            let expanded_callables = self
+                .callables
                 .freeze_plugin_ir_dependencies(self.ir, self.platform)
                 .map_err(|error| {
                     format!("cannot freeze expanded inline dependencies: {error:?}")
                 })?;
+            for identity in expanded_callables {
+                self.record_external_builtin_member(identity)?;
+            }
         }
         Ok((expr, substituted_ret))
     }
@@ -1047,23 +1077,28 @@ impl BodyDecoder<'_> {
             })
     }
 
-    fn member_builtin_overrides(
-        &self,
-        realization: &ExternalCallableRealization,
-        ext_id: ExternalCallableId,
-    ) -> Result<Option<Box<[BuiltinImplementation]>>, String> {
-        if realization.kind != ExternalCallableKind::Member {
-            return Ok(None);
-        }
-        let Some(SemanticCallableOwner::Classifier(owner)) = realization.declaration_owner else {
-            return Ok(None);
-        };
-        let base =
-            builtin_implementation_facts(self.platform, owner, &realization.callable.name, ext_id);
-        RepresentedOverrides::new(self.platform, self.dispatched_classes)
-            .complete(ext_id, &base)
-            .map(Some)
-            .map_err(|id| format!("cannot complete builtin overrides for {id:?}"))
+    fn record_external_builtin_member(
+        &mut self,
+        identity: ExternalCallableId,
+    ) -> Result<(), String> {
+        let module_symbols = StreamedModuleSymbols::for_file(self.index, self.file_idx as u32);
+        let composite = CompositeSource::new(vec![&module_symbols, self.platform]);
+        record_builtin_member(
+            &mut self.ir.external_builtin_implementations,
+            &composite,
+            identity,
+        )
+        .map_err(|id| format!("missing builtin implementation facts for external member {id:?}"))
+    }
+
+    fn record_external_default_provider(&mut self, identity: ExternalCallableId) {
+        let module_symbols = StreamedModuleSymbols::for_file(self.index, self.file_idx as u32);
+        let composite = CompositeSource::new(vec![&module_symbols, self.platform]);
+        record_builtin_default_provider(
+            &mut self.ir.external_builtin_implementations,
+            &composite,
+            identity,
+        );
     }
 }
 
@@ -1270,3 +1305,6 @@ fn collect_unique_candidates(
     }
     unique
 }
+
+#[cfg(test)]
+mod tests;

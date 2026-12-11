@@ -1448,69 +1448,50 @@ impl CheckedBackendCallables {
         self.freeze_callables(identities, provider)
     }
 
-    /// Freeze one external callable selected by a module-IR plugin, optionally attaching its
-    /// completed builtin implementation overrides.
+    /// Freeze one external callable selected by a module-IR plugin.
     pub(crate) fn freeze_plugin_external_callable(
         &mut self,
         identity: ExternalCallableId,
         provider: &dyn SymbolSource,
-        builtin_implementations: Option<Box<[BuiltinImplementation]>>,
     ) -> Result<(), DependencyFactError> {
         if self.callables.contains_key(&identity) {
             return Ok(());
         }
         self.freeze_callable(identity, &mut |id| provider.external_callable(id))?;
-        if let Some(implementations) = builtin_implementations {
-            if let Some(fact) = self.callables.get_mut(&identity) {
-                fact.builtin_implementations = implementations;
-            }
-        }
         Ok(())
     }
 
-    /// Freeze one external property selected by a module-IR plugin, optionally attaching completed
-    /// builtin implementation overrides on its getter and setter callables.
+    /// Freeze one external property selected by a module-IR plugin, returning its getter and
+    /// optional setter callable identities.
     pub(crate) fn freeze_plugin_external_property(
         &mut self,
         property: ExternalPropertyId,
         provider: &dyn SymbolSource,
-        getter_builtins: Option<Box<[BuiltinImplementation]>>,
-        setter_builtins: Option<Box<[BuiltinImplementation]>>,
-    ) -> Result<(), DependencyFactError> {
+    ) -> Result<(ExternalCallableId, Option<ExternalCallableId>), DependencyFactError> {
         if !self.properties.contains_key(&property) {
             self.freeze_property(property, provider)?;
         }
-        if let Some((getter, setter)) = self
+        let fact = self
             .properties
             .get(&property)
-            .map(|fact| (fact.getter, fact.setter))
-        {
-            if let Some(implementations) = getter_builtins {
-                if let Some(callable) = self.callables.get_mut(&getter) {
-                    if callable.builtin_implementations.is_empty() {
-                        callable.builtin_implementations = implementations;
-                    }
-                }
-            }
-            if let (Some(setter), Some(implementations)) = (setter, setter_builtins) {
-                if let Some(callable) = self.callables.get_mut(&setter) {
-                    if callable.builtin_implementations.is_empty() {
-                        callable.builtin_implementations = implementations;
-                    }
-                }
-            }
-        }
-        Ok(())
+            .ok_or(DependencyFactError::UnknownProperty(property))?;
+        Ok((fact.getter, fact.setter))
     }
 
     /// Freeze any newly introduced dependency callables and properties referenced in `ir` (for
-    /// example after expanding an inline dependency template during plugin IR decoding).
+    /// example after expanding an inline dependency template during plugin IR decoding), returning
+    /// every referenced callable identity (including property accessors).
     pub(crate) fn freeze_plugin_ir_dependencies(
         &mut self,
         ir: &crate::ir::IrFile,
         provider: &dyn SymbolSource,
-    ) -> Result<(), DependencyFactError> {
+    ) -> Result<Vec<ExternalCallableId>, DependencyFactError> {
         let referenced = references::referenced_dependencies(ir);
+        let mut callables =
+            Vec::with_capacity(referenced.callables.len() + referenced.properties.len() * 2);
+        for &identity in &referenced.callables {
+            callables.push(identity);
+        }
         self.freeze_callables(referenced.callables, &mut |id| {
             provider.external_callable(id)
         })?;
@@ -1518,8 +1499,14 @@ impl CheckedBackendCallables {
             if !self.properties.contains_key(&property) {
                 self.freeze_property(property, provider)?;
             }
+            if let Some(fact) = self.properties.get(&property) {
+                callables.push(fact.getter);
+                if let Some(setter) = fact.setter {
+                    callables.push(setter);
+                }
+            }
         }
-        Ok(())
+        Ok(callables)
     }
 
     fn freeze_callables(

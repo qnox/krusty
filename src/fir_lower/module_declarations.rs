@@ -208,7 +208,7 @@ pub(crate) fn module_callable_record(
     Ok((record, publish_singleton_owner))
 }
 
-fn publish_callable(
+pub(super) fn publish_callable(
     index: &ResolvedModuleIndex,
     ir: &mut IrFile,
     target: CallableId,
