@@ -58,9 +58,9 @@ impl BodyLowering<'_> {
                 statements,
                 origin: None,
             } if post_test => statements.as_slice(),
-            KlibIrExprKind::Block { .. } => {
-                return unsupported("a loop whose body is a block the compiler introduced")
-            }
+            // A body written without braces is one statement, and a statement the compiler
+            // introduced a block for (`when (x) { ... }` with a subject, `i++`, `a += b`, `a?.b()`)
+            // is an expression like any other: expression lowering lowers or declines its form.
             _ => &single,
         };
         self.labeled_loop(serialized, post_test, statements, None)
