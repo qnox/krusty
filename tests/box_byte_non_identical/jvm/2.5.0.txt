@@ -1554,7 +1554,6 @@ regressions/arrayListThroughCollectionInterfaces.kt
 regressions/arrayListValueMembers.kt
 regressions/arrayLiteralSpread.kt
 regressions/atomicCompareExchange.kt
-regressions/atomicfu/atomicArrays.kt
 regressions/callableReferenceNameReadsEvaluateTheirBoundValue.kt
 regressions/captureStorageDefaultMetadata.kt
 regressions/closureWriteConformingSmartCast.kt

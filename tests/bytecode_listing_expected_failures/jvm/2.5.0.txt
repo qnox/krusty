@@ -1,4 +1,4 @@
-# Kotlin 2.4.21 compiler/testData/codegen/bytecodeListing cases krusty does not reproduce yet,
+# Kotlin 2.5.0 compiler/testData/codegen/bytecodeListing cases krusty does not reproduce yet,
 # relative to that directory. Regenerate with KRUSTY_BLESS_BYTECODE_LISTING_EXPECTATIONS=1
 # on a full local run. The list only shrinks.
 accessorsForProtectedStaticJavaFieldInOtherPackage.kt
@@ -82,6 +82,11 @@ inlineClasses/inlineCollectionOfInlineClass/mutableList.kt
 inlineClasses/inlineCollectionOfInlineClass/mutableMapEntry.kt
 inlineClasses/inlineCollectionOfInlineClass/mutableSet.kt
 inlineClasses/inlineCollectionOfInlineClass/mutableSet2.kt
+inlineClasses/jvmExposeBoxed/directive/sealedConstructor.kt
+inlineClasses/jvmExposeBoxed/directive/valueClassSecondaryConstructor.kt
+inlineClasses/jvmExposeBoxed/sealedConstructor.kt
+inlineClasses/jvmExposeBoxed/valueClassSecondaryConstructor.kt
+inlineClasses/jvmExposeBoxed/valueClassSecondaryConstructorNoArg.kt
 inlineClasses/jvmName.kt
 inlineClasses/nullabilityAnnotationsOnInlineClassMembers.kt
 inlineClasses/primaryValsWithDifferentVisibilities.kt
