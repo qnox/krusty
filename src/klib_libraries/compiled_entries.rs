@@ -20,9 +20,9 @@ use std::sync::{Arc, OnceLock};
 use crate::fx_hash::{HashMap, HashSet};
 use crate::libraries::function_classifiers;
 use crate::metadata::id_signature::{
-    compiled_function_signature, package_function_signature, CompiledSignatureTypes,
-    KlibDeclarationPath, KlibPublicIdSignature, MetadataContainer, SignatureTree, SignatureType,
-    TypeView,
+    compiled_constructor_signature, compiled_function_signature, constructor_signature,
+    package_function_signature, CompiledSignatureTypes, KlibDeclarationPath, KlibPublicIdSignature,
+    MetadataContainer, SignatureTree, SignatureType, TypeView,
 };
 use crate::metadata::klib_ir::tree::{
     KlibIrArena, KlibIrFunction, KlibIrNullability, KlibIrType, KlibIrTypeArgument, KlibIrTypeId,
@@ -30,7 +30,8 @@ use crate::metadata::klib_ir::tree::{
 };
 use crate::metadata::klib_ir::{KlibIrModuleTrees, KlibIrSignature, KlibIrSymbolKind};
 use crate::metadata::semantic::{
-    declaration_modality, declaration_visibility, KotlinFunction, KotlinType, KotlinTypeParameterId,
+    declaration_modality, declaration_visibility, KotlinConstructor, KotlinFunction, KotlinType,
+    KotlinTypeParameterId,
 };
 use crate::types::{type_name, Ty};
 
@@ -190,9 +191,111 @@ impl CompiledEntries {
         }
         Ok(entries)
     }
+
+    /// The compiled entry of each of `constructors` of the class `container` ends with: the
+    /// identity the library's IR serializes it under, `None` for one it declares under the
+    /// identity its metadata mangles to. A plugin widens a constructor's function-typed parameter
+    /// as it does a function's; it appends no parameter to a constructor.
+    pub(super) fn pair_constructors(
+        &self,
+        container: MetadataContainer<'_>,
+        constructors: &[KotlinConstructor],
+    ) -> Result<Vec<Option<KlibPublicIdSignature>>, PairingError> {
+        let Some(library) = &self.library else {
+            return Ok(constructors.iter().map(|_| None).collect());
+        };
+        let sources = constructors
+            .iter()
+            .enumerate()
+            .map(|(index, constructor)| {
+                constructor_signature(container, constructor)
+                    .map_err(|error| PairingError::new(index, error))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut settled: Vec<bool> = sources
+            .iter()
+            .map(|source| {
+                library
+                    .trees
+                    .function(&KlibIrSignature::Public(source.clone()))
+                    .is_some()
+            })
+            .collect();
+        let taken: HashSet<KlibPublicIdSignature> = sources
+            .iter()
+            .zip(&settled)
+            .filter(|(_, declared)| **declared)
+            .map(|(source, _)| source.clone())
+            .collect();
+        let mut candidates: Vec<Vec<KlibPublicIdSignature>> = constructors
+            .iter()
+            .zip(&sources)
+            .zip(&settled)
+            .map(|((constructor, source), declared)| {
+                if *declared {
+                    Vec::new()
+                } else {
+                    library.constructor_candidates(container, constructor, source, &taken)
+                }
+            })
+            .collect();
+        let mut entries: Vec<Option<KlibPublicIdSignature>> =
+            constructors.iter().map(|_| None).collect();
+        // A candidate only one constructor can be is that constructor's; the others give it up.
+        while let Some(index) =
+            (0..candidates.len()).find(|&index| !settled[index] && candidates[index].len() == 1)
+        {
+            let entry = candidates[index].remove(0);
+            for (other, others) in candidates.iter_mut().enumerate() {
+                if other != index {
+                    others.retain(|candidate| *candidate != entry);
+                }
+            }
+            settled[index] = true;
+            entries[index] = Some(entry);
+        }
+        match (0..settled.len()).find(|&index| !settled[index] && candidates[index].len() > 1) {
+            None => Ok(entries),
+            Some(index) => Err(PairingError::new(
+                index,
+                format!(
+                    "{} constructors the library's IR declares could each be its compiled entry",
+                    candidates[index].len()
+                ),
+            )),
+        }
+    }
 }
 
 impl Library {
+    /// The IR constructors of `source`'s class that no metadata constructor owns and that are the
+    /// compiled entry of `constructor`.
+    fn constructor_candidates(
+        &self,
+        container: MetadataContainer<'_>,
+        constructor: &KotlinConstructor,
+        source: &KlibPublicIdSignature,
+        taken: &HashSet<KlibPublicIdSignature>,
+    ) -> Vec<KlibPublicIdSignature> {
+        self.functions_at(source)
+            .iter()
+            .filter(|candidate| !taken.contains(*candidate))
+            .filter(|candidate| {
+                self.trees
+                    .function(&KlibIrSignature::Public((*candidate).clone()))
+                    .and_then(|(arena, function)| {
+                        compiled_constructor_parameters(constructor, arena, function)
+                    })
+                    .and_then(|parameters| {
+                        compiled_constructor_signature(container, constructor, &parameters).ok()
+                    })
+                    .as_ref()
+                    == Some(*candidate)
+            })
+            .cloned()
+            .collect()
+    }
+
     fn by_path(&self) -> &HashMap<KlibDeclarationPath, Vec<KlibPublicIdSignature>> {
         self.by_path.get_or_init(|| {
             let mut index = HashMap::<_, Vec<_>>::default();
@@ -364,6 +467,36 @@ fn compiled_types(
         },
         appended,
     })
+}
+
+/// The types `function` has where `constructor` has a type of its own: a function type widened by
+/// the parameters the plugin put before its result. `None` when `function` is not a constructor of
+/// `constructor`'s shape.
+fn compiled_constructor_parameters(
+    constructor: &KotlinConstructor,
+    arena: &KlibIrArena,
+    function: &KlibIrFunction,
+) -> Option<Vec<Tree>> {
+    if !function.constructor
+        || !function.context_parameters.is_empty()
+        || function.regular_parameters.len() != constructor.params.len()
+    {
+        return None;
+    }
+    constructor
+        .params
+        .iter()
+        .zip(&function.regular_parameters)
+        .enumerate()
+        .map(|(index, (meta, parameter))| {
+            let defaulted = constructor
+                .param_defaults
+                .get(index)
+                .copied()
+                .unwrap_or(false);
+            expected(meta, defaulted, arena, parameter.ty)
+        })
+        .collect()
 }
 
 /// The serialized type `id` as a declared type of `meta`'s shape: the same classifiers and
