@@ -6,8 +6,11 @@
 //! recognizer matches the complete declaration of a selected library callable or property; a
 //! same-shaped source declaration is never a library declaration.
 
-use crate::libraries::builtin_declaration::BuiltinFunctionDeclaration;
+use crate::libraries::builtin_declaration::{
+    BuiltinFunctionDeclaration, BuiltinPropertyDeclaration,
+};
 use crate::libraries::FnKind;
+use crate::libraries::PropKind;
 use crate::types::Ty;
 
 /// Whether `declaration` is the `kotlin.Char(code: Int): Char` factory.
@@ -51,19 +54,34 @@ pub(crate) fn is_selected_character_factory(callable: &crate::libraries::Library
     })
 }
 
+/// Whether `declaration` is the `kotlin.Char.code: Int` extension property.
+pub(crate) fn is_character_code(declaration: &BuiltinPropertyDeclaration<'_>) -> bool {
+    declaration.package.matches("kotlin")
+        && declaration.name == "code"
+        && declaration.kind == PropKind::Extension
+        && declaration.receiver == Some(Ty::Char)
+        && declaration.ty == Ty::Int
+        && declaration.context_count == 0
+        && declaration.type_parameter_count == 0
+        && !declaration.mutable
+}
+
 /// Whether the selected library property is the `kotlin.Char.code: Int` extension property.
 pub(crate) fn is_selected_character_code(property: &crate::libraries::PropertyInfo) -> bool {
-    let getter = &property.getter;
-    let Some(crate::types::SemanticCallableOwner::Package(package)) = getter.declaration_owner
+    let Some(crate::types::SemanticCallableOwner::Package(package)) =
+        property.getter.declaration_owner
     else {
         return false;
     };
-    package.matches("kotlin")
-        && property.stable_declaration.is_none()
-        && property.name == "code"
-        && property.receiver == Some(Ty::Char)
-        && property.ty == Ty::Int
-        && property.context_count == 0
-        && property.formals.is_empty()
-        && property.setter.is_none()
+    property.stable_declaration.is_none()
+        && is_character_code(&BuiltinPropertyDeclaration {
+            package,
+            name: &property.name,
+            kind: property.kind,
+            receiver: property.receiver,
+            ty: property.ty,
+            context_count: property.context_count,
+            type_parameter_count: property.formals.len(),
+            mutable: property.setter.is_some(),
+        })
 }
