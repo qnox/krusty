@@ -247,6 +247,46 @@ fn a_broken_source_fails_the_action() {
     );
 }
 
+/// What a persistent worker answers to `requests`, sent as bazel sends the requests of a worker it
+/// does not multiplex: the next one once the one before it is answered. The worker runs the
+/// requests it holds together, so requests that write the same outputs are not sent together.
+fn worker_responses(requests: &str) -> String {
+    responses_of(
+        std::process::Command::new(common::krusty_binary()).arg("--persistent_worker"),
+        requests,
+    )
+}
+
+/// [`worker_responses`] of the worker `worker` starts.
+fn responses_of(worker: &mut std::process::Command, requests: &str) -> String {
+    use std::io::{BufRead, Write};
+    let mut child = worker
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("start worker");
+    let mut stdin = child.stdin.take().expect("worker stdin");
+    let mut stdout = std::io::BufReader::new(child.stdout.take().expect("worker stdout"));
+    let mut responses = String::new();
+    for request in requests.lines() {
+        writeln!(stdin, "{request}").expect("send a request");
+        stdin.flush().expect("send a request");
+        assert_ne!(
+            stdout.read_line(&mut responses).expect("read a response"),
+            0,
+            "the worker answers every request"
+        );
+    }
+    drop(stdin);
+    // Nothing is left to answer, and the worker ends with its input.
+    assert_eq!(
+        stdout.read_line(&mut responses).expect("read to the end"),
+        0
+    );
+    assert!(child.wait().expect("worker exit").success());
+    responses
+}
+
 /// The PERSISTENT WORKER, driven exactly as bazel drives it: line-delimited JSON work requests on
 /// stdin, one response per request on stdout, from a single reused process.
 ///
@@ -303,21 +343,7 @@ fn the_persistent_worker_serves_intellijs_argument_surface() {
         cri = cri.display()
     );
 
-    let mut child = std::process::Command::new(common::krusty_binary())
-        .arg("--persistent_worker")
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .expect("start worker");
-    use std::io::Write;
-    child
-        .stdin
-        .take()
-        .expect("worker stdin")
-        .write_all(requests.as_bytes())
-        .expect("send requests");
-    let output = child.wait_with_output().expect("worker exit");
-    let text = String::from_utf8_lossy(&output.stdout);
+    let text = worker_responses(&requests);
     let lines: Vec<&str> = text.lines().filter(|line| !line.is_empty()).collect();
     assert_eq!(
         lines,
@@ -437,26 +463,15 @@ fn the_persistent_worker_compiles_a_mixed_kotlin_and_java_target() {
         jar = jar.display(),
         broken_jar = broken_jar.display(),
     );
-    let mut child = std::process::Command::new(common::krusty_binary())
+    let mut worker = std::process::Command::new(common::krusty_binary());
+    worker
         .arg("--persistent_worker")
         .env("JAVA_HOME", common::java_home())
         // The JDK prints a "Picked up" line for each of these, which is the machine's, not javac's.
         .env_remove("JAVA_TOOL_OPTIONS")
         .env_remove("_JAVA_OPTIONS")
-        .env_remove("JDK_JAVA_OPTIONS")
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .expect("start worker");
-    use std::io::Write;
-    child
-        .stdin
-        .take()
-        .expect("worker stdin")
-        .write_all(requests.as_bytes())
-        .expect("send requests");
-    let output = child.wait_with_output().expect("worker exit");
-    let text = String::from_utf8_lossy(&output.stdout);
+        .env_remove("JDK_JAVA_OPTIONS");
+    let text = responses_of(&mut worker, &requests);
     let lines: Vec<&str> = text.lines().filter(|line| !line.is_empty()).collect();
     // javac's own report of the broken source, whole, after the Kotlin half compiled.
     let javac_report = format!(
