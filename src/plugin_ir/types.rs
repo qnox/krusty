@@ -4,6 +4,9 @@ use krusty_plugin_api::ir::{
     ClassName, Classifier, TypeArgument, TypeIdentity, TypeParameterOwner,
 };
 
+use crate::libraries::{
+    application_arguments_with_star_bounds, has_placeholder_star, SemanticPlatform,
+};
 use crate::types::{builtin_semantic, type_name_child, Ty, TyKind, TypeName};
 
 /// The type parameters a type may name, by their declared names: a dependency callable's own, in
@@ -154,8 +157,12 @@ pub(crate) fn classifier_type_name(class: &ClassName) -> Result<TypeName, String
 }
 
 /// Decodes `identity` back into a semantic [`Ty`], refusing annotations and unresolved type
-/// parameters.
-pub(crate) fn ty_from_identity(identity: &TypeIdentity) -> Result<Ty, String> {
+/// parameters. Star projections use the target parameter's declared bound from `platform` when
+/// its classifier is known.
+pub(crate) fn ty_from_identity(
+    identity: &TypeIdentity,
+    platform: &dyn SemanticPlatform,
+) -> Result<Ty, String> {
     if !identity.annotations.is_empty() {
         return Err("an annotated type".into());
     }
@@ -168,10 +175,18 @@ pub(crate) fn ty_from_identity(identity: &TypeIdentity) -> Result<Ty, String> {
                 }
                 builtin
             } else {
-                let decoded = arguments
+                let mut decoded = arguments
                     .iter()
-                    .map(type_argument_from_identity)
+                    .map(|argument| type_argument_from_identity(argument, platform))
                     .collect::<Result<Vec<_>, _>>()?;
+                if has_placeholder_star(&decoded) {
+                    if let Some(classifier) = platform.classifier(name) {
+                        decoded = application_arguments_with_star_bounds(
+                            &classifier.type_parameters,
+                            &decoded,
+                        );
+                    }
+                }
                 Ty::obj_args_name(name, &decoded)
             }
         }
@@ -186,15 +201,18 @@ pub(crate) fn ty_from_identity(identity: &TypeIdentity) -> Result<Ty, String> {
     })
 }
 
-fn type_argument_from_identity(argument: &TypeArgument) -> Result<Ty, String> {
+fn type_argument_from_identity(
+    argument: &TypeArgument,
+    platform: &dyn SemanticPlatform,
+) -> Result<Ty, String> {
     Ok(match argument {
         TypeArgument::Star => Ty::star_projection(Ty::nullable(Ty::obj_name(type_name_child(
             type_name_child(TypeName::ROOT, "kotlin"),
             "Any",
         )))),
-        TypeArgument::In(inner) => Ty::in_projection(ty_from_identity(inner)?),
-        TypeArgument::Out(inner) => Ty::out_projection(ty_from_identity(inner)?),
-        TypeArgument::Invariant(inner) => ty_from_identity(inner)?,
+        TypeArgument::In(inner) => Ty::in_projection(ty_from_identity(inner, platform)?),
+        TypeArgument::Out(inner) => Ty::out_projection(ty_from_identity(inner, platform)?),
+        TypeArgument::Invariant(inner) => ty_from_identity(inner, platform)?,
     })
 }
 

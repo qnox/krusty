@@ -7,8 +7,19 @@
 
 use crate::backend::CheckedBackendCallables;
 use crate::diag::DiagSink;
-use crate::fir::SourceFileId;
+use crate::fir::{ResolvedModuleIndex, SourceFileId};
+use crate::fir_lower::DependencyInlineTemplates;
 use crate::ir::IrFile;
+use crate::resolve::PassTwoSymbols;
+use crate::types::TypeName;
+
+/// Whole-module context passed to a [`CheckedModuleTransform`].
+pub struct ModuleTransformContext<'a> {
+    pub(crate) symbols: &'a PassTwoSymbols,
+    pub(crate) index: &'a ResolvedModuleIndex,
+    pub(crate) dispatched_classes: &'a [TypeName],
+    pub(crate) dependency_templates: Option<std::rc::Rc<dyn DependencyInlineTemplates>>,
+}
 
 /// One checked source file of the module a [`CheckedModuleTransform`] rewrites.
 pub struct ModuleFile<'a> {
@@ -45,7 +56,12 @@ pub fn inline_body_was_expanded(
 /// the body of an inline function a caller expanded ([`inline_body_was_expanded`]):
 /// that caller already holds the body it replaces.
 pub trait CheckedModuleTransform {
-    fn transform(&mut self, files: &mut [ModuleFile<'_>], diags: &mut DiagSink);
+    fn transform(
+        &mut self,
+        files: &mut [ModuleFile<'_>],
+        context: &ModuleTransformContext<'_>,
+        diags: &mut DiagSink,
+    );
 }
 
 #[cfg(test)]
@@ -93,7 +109,12 @@ mod tests {
     }
 
     impl CheckedModuleTransform for Recording<'_> {
-        fn transform(&mut self, files: &mut [ModuleFile<'_>], _diags: &mut DiagSink) {
+        fn transform(
+            &mut self,
+            files: &mut [ModuleFile<'_>],
+            _context: &ModuleTransformContext<'_>,
+            _diags: &mut DiagSink,
+        ) {
             let seen = files
                 .iter()
                 .map(|file| {
@@ -188,7 +209,12 @@ mod tests {
     }
 
     impl CheckedModuleTransform for ExpandedBodies<'_> {
-        fn transform(&mut self, files: &mut [ModuleFile<'_>], _diags: &mut DiagSink) {
+        fn transform(
+            &mut self,
+            files: &mut [ModuleFile<'_>],
+            _context: &ModuleTransformContext<'_>,
+            _diags: &mut DiagSink,
+        ) {
             for (index, file) in files.iter().enumerate() {
                 for (function, declared) in file.ir.functions.iter().enumerate() {
                     if inline_body_was_expanded(files, index, function as crate::ir::FunId) {

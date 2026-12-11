@@ -1301,6 +1301,7 @@ mod tests {
     #[test]
     fn the_plugin_ir_apply_bridges_plugin_ir_and_common_ir() {
         let allowed = [
+            "assignable",
             "backend",
             "compiler",
             "diag",

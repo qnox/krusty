@@ -1468,6 +1468,60 @@ impl CheckedBackendCallables {
         Ok(())
     }
 
+    /// Freeze one external property selected by a module-IR plugin, optionally attaching completed
+    /// builtin implementation overrides on its getter and setter callables.
+    pub(crate) fn freeze_plugin_external_property(
+        &mut self,
+        property: ExternalPropertyId,
+        provider: &dyn SymbolSource,
+        getter_builtins: Option<Box<[BuiltinImplementation]>>,
+        setter_builtins: Option<Box<[BuiltinImplementation]>>,
+    ) -> Result<(), DependencyFactError> {
+        if !self.properties.contains_key(&property) {
+            self.freeze_property(property, provider)?;
+        }
+        if let Some((getter, setter)) = self
+            .properties
+            .get(&property)
+            .map(|fact| (fact.getter, fact.setter))
+        {
+            if let Some(implementations) = getter_builtins {
+                if let Some(callable) = self.callables.get_mut(&getter) {
+                    if callable.builtin_implementations.is_empty() {
+                        callable.builtin_implementations = implementations;
+                    }
+                }
+            }
+            if let (Some(setter), Some(implementations)) = (setter, setter_builtins) {
+                if let Some(callable) = self.callables.get_mut(&setter) {
+                    if callable.builtin_implementations.is_empty() {
+                        callable.builtin_implementations = implementations;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Freeze any newly introduced dependency callables and properties referenced in `ir` (for
+    /// example after expanding an inline dependency template during plugin IR decoding).
+    pub(crate) fn freeze_plugin_ir_dependencies(
+        &mut self,
+        ir: &crate::ir::IrFile,
+        provider: &dyn SymbolSource,
+    ) -> Result<(), DependencyFactError> {
+        let referenced = references::referenced_dependencies(ir);
+        self.freeze_callables(referenced.callables, &mut |id| {
+            provider.external_callable(id)
+        })?;
+        for property in referenced.properties {
+            if !self.properties.contains_key(&property) {
+                self.freeze_property(property, provider)?;
+            }
+        }
+        Ok(())
+    }
+
     fn freeze_callables(
         &mut self,
         identities: impl IntoIterator<Item = ExternalCallableId>,

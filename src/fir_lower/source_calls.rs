@@ -70,9 +70,9 @@ pub(super) struct SelectedOperandRequest<'a> {
 
 /// A member call's lowered dispatch receiver with the module class it statically has.
 #[derive(Clone, Copy)]
-pub(super) struct DispatchOperand {
-    pub(super) receiver: Option<ExprId>,
-    pub(super) class: Option<TypeName>,
+pub(crate) struct DispatchOperand {
+    pub(crate) receiver: Option<ExprId>,
+    pub(crate) class: Option<TypeName>,
 }
 
 /// One intrinsic call: the selected operation and the operands already lowered for it.
@@ -115,48 +115,48 @@ impl DispatchOperand {
     }
 }
 
-pub(super) struct ExternalPropertyRequest<'a> {
-    pub(super) target: ExternalPropertyId,
-    pub(super) dispatch: crate::fir::FirPropertyDispatch,
-    pub(super) receiver_ty: Option<ResolvedTy>,
-    pub(super) parameters: &'a [ResolvedTy],
-    pub(super) result: ResolvedTy,
-    pub(super) extension_receiver_parameter: Option<u32>,
-    pub(super) dispatch_receiver: DispatchOperand,
-    pub(super) extension_receiver: Option<ExprId>,
-    pub(super) arguments: &'a [IrCheckedArgument],
-    pub(super) substitutions: &'a [crate::fir::FirTypeSubstitution],
-    pub(super) write: bool,
+pub(crate) struct ExternalPropertyRequest<'a> {
+    pub(crate) target: ExternalPropertyId,
+    pub(crate) dispatch: crate::fir::FirPropertyDispatch,
+    pub(crate) receiver_ty: Option<ResolvedTy>,
+    pub(crate) parameters: &'a [ResolvedTy],
+    pub(crate) result: ResolvedTy,
+    pub(crate) extension_receiver_parameter: Option<u32>,
+    pub(crate) dispatch_receiver: DispatchOperand,
+    pub(crate) extension_receiver: Option<ExprId>,
+    pub(crate) arguments: &'a [IrCheckedArgument],
+    pub(crate) substitutions: &'a [crate::fir::FirTypeSubstitution],
+    pub(crate) write: bool,
 }
 
-pub(super) struct ExternalCallRequest<'a> {
-    pub(super) target: ExternalCallableId,
-    pub(super) singleton_dispatch: Option<TypeName>,
-    pub(super) default_provider: Option<ExternalCallableId>,
-    pub(super) receiver_ty: Option<ResolvedTy>,
-    pub(super) declared_receiver: Option<ResolvedTy>,
+pub(crate) struct ExternalCallRequest<'a> {
+    pub(crate) target: ExternalCallableId,
+    pub(crate) singleton_dispatch: Option<TypeName>,
+    pub(crate) default_provider: Option<ExternalCallableId>,
+    pub(crate) receiver_ty: Option<ResolvedTy>,
+    pub(crate) declared_receiver: Option<ResolvedTy>,
     /// The checked dispatch receiver applied as the member's generic declaring class, when the
     /// receiver names a subclass of it.
-    pub(super) declaring_receiver: Option<ResolvedTy>,
-    pub(super) parameters: &'a [ResolvedTy],
-    pub(super) result: ResolvedTy,
-    pub(super) declared_result: Option<ResolvedTy>,
-    pub(super) overridden_results: &'a [ResolvedTy],
-    pub(super) semantic_role: Option<crate::types::SemanticCallRole>,
-    pub(super) overridden_declarations: &'a [crate::types::OverriddenDeclaration],
-    pub(super) suspend: bool,
-    pub(super) inline: crate::fir::InlineKind,
-    pub(super) inline_plan: Option<&'a crate::fir::FirInlineBodyPlan>,
-    pub(super) substitutions: &'a [crate::fir::FirTypeSubstitution],
-    pub(super) extension_receiver_parameter: Option<u32>,
-    pub(super) dispatch_receiver: Option<ExprId>,
+    pub(crate) declaring_receiver: Option<ResolvedTy>,
+    pub(crate) parameters: &'a [ResolvedTy],
+    pub(crate) result: ResolvedTy,
+    pub(crate) declared_result: Option<ResolvedTy>,
+    pub(crate) overridden_results: &'a [ResolvedTy],
+    pub(crate) semantic_role: Option<crate::types::SemanticCallRole>,
+    pub(crate) overridden_declarations: &'a [crate::types::OverriddenDeclaration],
+    pub(crate) suspend: bool,
+    pub(crate) inline: crate::fir::InlineKind,
+    pub(crate) inline_plan: Option<&'a crate::fir::FirInlineBodyPlan>,
+    pub(crate) substitutions: &'a [crate::fir::FirTypeSubstitution],
+    pub(crate) extension_receiver_parameter: Option<u32>,
+    pub(crate) dispatch_receiver: Option<ExprId>,
     /// The module class `dispatch_receiver` statically has, when it names the call's owner.
-    pub(super) dispatch_class: Option<TypeName>,
-    pub(super) extension_receiver: Option<ExprId>,
-    pub(super) arguments: &'a [IrCheckedArgument],
+    pub(crate) dispatch_class: Option<TypeName>,
+    pub(crate) extension_receiver: Option<ExprId>,
+    pub(crate) arguments: &'a [IrCheckedArgument],
     /// Source line of the call, when the lowering site carries one. An inline-body expansion
     /// attributes its frame to it; an ordinary dependency call does not consume it.
-    pub(super) source_line: Option<u32>,
+    pub(crate) source_line: Option<u32>,
 }
 
 /// A checked construction of a dependency constructor. `parameters` are the selected specialized
@@ -2518,4 +2518,57 @@ fn block_start_line(ir: &crate::ir::IrFile, body: ExprId) -> Option<u32> {
             }
         }
     }
+}
+
+/// Lowers one plugin-introduced external call through [`BodyLowering::external_call`], preserving
+/// inline expansion, argument boundaries, override edges, default ordinals, and receiver facts.
+pub(crate) fn lower_plugin_external_call(
+    index: &crate::fir::ResolvedModuleIndex,
+    templates: &mut super::dependency_templates::DependencyTemplateCache,
+    ir: &mut crate::ir::IrFile,
+    owner: crate::fir::DeclarationId,
+    request: ExternalCallRequest<'_>,
+) -> Option<ExprId> {
+    with_plugin_lowering(index, templates, ir, owner, |lowering| {
+        lowering.external_call(request)
+    })
+}
+
+/// Lowers one plugin-introduced dependency property read or write through
+/// [`BodyLowering::external_property_access`].
+pub(crate) fn lower_plugin_external_property_access(
+    index: &crate::fir::ResolvedModuleIndex,
+    templates: &mut super::dependency_templates::DependencyTemplateCache,
+    ir: &mut crate::ir::IrFile,
+    owner: crate::fir::DeclarationId,
+    request: ExternalPropertyRequest<'_>,
+) -> Option<ExprId> {
+    with_plugin_lowering(index, templates, ir, owner, |lowering| {
+        lowering.external_property_access(request)
+    })
+}
+
+fn with_plugin_lowering<T>(
+    index: &crate::fir::ResolvedModuleIndex,
+    templates: &mut super::dependency_templates::DependencyTemplateCache,
+    ir: &mut crate::ir::IrFile,
+    owner: crate::fir::DeclarationId,
+    lower: impl FnOnce(&mut BodyLowering<'_>) -> T,
+) -> T {
+    let body = crate::fir::FirBody::new(crate::fir::BodyOwnerId::from_raw(owner.raw()));
+    let next_temporary = crate::inline_expansion::fresh_value_base(ir);
+    let mut lowering = BodyLowering::new(
+        &body,
+        index,
+        ir,
+        false,
+        super::BodyScopes {
+            capture_slots: Default::default(),
+            local_callable_scopes: vec![Default::default()],
+            published_local_callables: Default::default(),
+        },
+        templates,
+    );
+    lowering.next_temporary = next_temporary;
+    lower(&mut lowering)
 }

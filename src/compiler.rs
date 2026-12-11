@@ -29,7 +29,9 @@ pub(crate) use checked_body_observer::{
 };
 use diagnostic_recovery::recover_pass_two_diagnostics;
 pub use emission_session::{EmissionSession, EmittedDependencyModule};
-pub use module_transform::{inline_body_was_expanded, CheckedModuleTransform, ModuleFile};
+pub use module_transform::{
+    inline_body_was_expanded, CheckedModuleTransform, ModuleFile, ModuleTransformContext,
+};
 
 /// Consume the production source-set analysis and require its finalized streaming Pass-1 product
 /// before any backend lowering starts.
@@ -88,67 +90,68 @@ pub fn emit_analyzed_transforming<B: Backend>(
     diags: &mut DiagSink,
     sink: &mut dyn FnMut(ArtifactOrigin, Artifact),
 ) {
-    let analysis = analysis.into();
-    let module_name = analysis.session().module_name().to_owned();
-    let mut state = B::State::default();
-    let mut dependency_support = dependency_body_emission::DependencySupportState::default();
-    let mut target = TargetEmission {
-        backend,
-        state: &mut state,
-        dependency_support: &mut dependency_support,
+    let mode = match transform {
+        Some(transform) => {
+            ModuleTransformMode::<NoObserver, fn(NoObserver) -> EmptyTransform>::Transform(
+                transform,
+            )
+        }
+        None => ModuleTransformMode::None,
     };
-    let checked = emit_analyzed_into(
-        analysis,
-        stems,
-        &mut target,
-        diags,
-        PassTwoHooks {
-            writes_dependency_klib_ir: false,
-            retains_module: transform.is_some(),
-            before_target: None,
-            checked_bodies: None,
-            artifacts: &mut *sink,
-        },
-    );
-    if let Some((mut module, _)) = checked.filter(|_| !diags.has_errors()) {
-        if let Some(transform) = transform {
-            module.transform(transform, diags);
-        }
-        if !diags.has_errors() {
-            target_emission::emit_program(vec![module], &mut target, diags, sink);
-        }
-    }
-    if !diags.has_errors() {
-        backend.check_module(&state, diags);
-    }
-    if !diags.has_errors() {
-        backend
-            .finalize(state, &module_name)
-            .into_iter()
-            .for_each(|artifact| sink(ArtifactOrigin::Module, artifact));
-    }
+    emit_analyzed_module(analysis, stems, backend, mode, diags, sink);
 }
 
-/// Observes Pass 2's checked bodies and transforms the retained checked module before target
-/// emission.
-pub(crate) trait ObservedModuleTransform: CheckedBodyObserver {
-    fn finish_and_transform(
-        self,
-        files: &mut [ModuleFile<'_>],
-        symbols: &crate::resolve::PassTwoSymbols,
-        index: &crate::fir::ResolvedModuleIndex,
-        dispatched_classes: &[crate::types::TypeName],
-        diags: &mut DiagSink,
-    );
-}
-
-/// [`emit_analyzed_with_origins_to`] running `transform` as both the Pass-2 checked-body observer
-/// and the pre-target whole-module IR transform.
-pub(crate) fn emit_analyzed_observing_and_transforming<B: Backend>(
+/// [`emit_analyzed_with_origins_to`] running `observer` over Pass 2's checked bodies, then passing
+/// the built [`CheckedModuleTransform`] over the retained checked module before target emission.
+pub(crate) fn emit_analyzed_with_observer<
+    B: Backend,
+    O: CheckedBodyObserver,
+    T: CheckedModuleTransform,
+>(
     analysis: impl Into<StreamingSourceSetAnalysis>,
     stems: &[String],
     backend: &B,
-    mut transform: impl ObservedModuleTransform,
+    observer: O,
+    into_transform: impl FnOnce(O) -> T,
+    diags: &mut DiagSink,
+    sink: &mut dyn FnMut(ArtifactOrigin, Artifact),
+) {
+    emit_analyzed_module(
+        analysis,
+        stems,
+        backend,
+        ModuleTransformMode::Observing {
+            observer,
+            into_transform,
+        },
+        diags,
+        sink,
+    );
+}
+
+struct EmptyTransform;
+
+impl CheckedModuleTransform for EmptyTransform {
+    fn transform(
+        &mut self,
+        _: &mut [ModuleFile<'_>],
+        _: &ModuleTransformContext<'_>,
+        _: &mut DiagSink,
+    ) {
+    }
+}
+
+enum ModuleTransformMode<'a, O, F> {
+    None,
+    Transform(&'a mut dyn CheckedModuleTransform),
+    Observing { observer: O, into_transform: F },
+}
+
+fn emit_analyzed_module<B: Backend, O: CheckedBodyObserver, T: CheckedModuleTransform>(
+    analysis: impl Into<StreamingSourceSetAnalysis>,
+    stems: &[String],
+    backend: &B,
+    mut mode: ModuleTransformMode<'_, O, impl FnOnce(O) -> T>,
     diags: &mut DiagSink,
     sink: &mut dyn FnMut(ArtifactOrigin, Artifact),
 ) {
@@ -161,6 +164,13 @@ pub(crate) fn emit_analyzed_observing_and_transforming<B: Backend>(
         state: &mut state,
         dependency_support: &mut dependency_support,
     };
+    let retains_module = !matches!(mode, ModuleTransformMode::None);
+    let observing = match &mut mode {
+        ModuleTransformMode::Observing { observer, .. } => {
+            Some(observer as &mut dyn CheckedBodyObserver)
+        }
+        ModuleTransformMode::None | ModuleTransformMode::Transform(_) => None,
+    };
     let checked = emit_analyzed_into(
         analysis,
         stems,
@@ -168,21 +178,40 @@ pub(crate) fn emit_analyzed_observing_and_transforming<B: Backend>(
         diags,
         PassTwoHooks {
             writes_dependency_klib_ir: false,
-            retains_module: true,
+            retains_module,
             before_target: None,
-            checked_bodies: Some(&mut transform),
+            checked_bodies: observing,
             artifacts: &mut *sink,
         },
     );
     if let Some((mut module, index)) = checked.filter(|_| !diags.has_errors()) {
-        module.transform_with(
-            &index,
-            &backend.dispatched_dependency_classes(),
-            |files, symbols, index, dispatched, diags| {
-                transform.finish_and_transform(files, symbols, index, dispatched, diags)
-            },
-            diags,
-        );
+        match mode {
+            ModuleTransformMode::None => {}
+            ModuleTransformMode::Transform(transform) => {
+                module.transform(
+                    transform,
+                    &index,
+                    &backend.dispatched_dependency_classes(),
+                    backend.same_module_inlining(),
+                    backend.expands_dependency_inline_calls(),
+                    diags,
+                );
+            }
+            ModuleTransformMode::Observing {
+                observer,
+                into_transform,
+            } => {
+                let mut transform = into_transform(observer);
+                module.transform(
+                    &mut transform,
+                    &index,
+                    &backend.dispatched_dependency_classes(),
+                    backend.same_module_inlining(),
+                    backend.expands_dependency_inline_calls(),
+                    diags,
+                );
+            }
+        }
         if !diags.has_errors() {
             target_emission::emit_program(vec![module], &mut target, diags, sink);
         }
