@@ -957,9 +957,10 @@ pub(super) fn demo_inlining(
         shapes,
         Vec::new(),
         |_| true,
-        inline,
-        &[],
-        &[],
+        Modifiers {
+            inline,
+            ..Modifiers::default()
+        },
         build,
     );
     let bodies = KlibDeclarationBodies::from_libraries(vec![("demo".to_owned(), trees)])
@@ -980,9 +981,11 @@ pub(super) fn demo_file_private_inlining(
         shapes,
         Vec::new(),
         |_| true,
-        inline,
-        &[],
-        file_private,
+        Modifiers {
+            inline,
+            file_private,
+            ..Modifiers::default()
+        },
         build,
     );
     let bodies = KlibDeclarationBodies::from_libraries(vec![("demo".to_owned(), trees)])
@@ -1002,9 +1005,11 @@ pub(super) fn demo_suspend_inlining(
         shapes,
         Vec::new(),
         |_| true,
-        suspend_inline,
-        suspend_inline,
-        &[],
+        Modifiers {
+            inline: suspend_inline,
+            suspend: suspend_inline,
+            ..Modifiers::default()
+        },
         build,
     );
     let bodies = KlibDeclarationBodies::from_libraries(vec![("demo".to_owned(), trees)])
@@ -1040,7 +1045,7 @@ pub(super) fn module_trees(
     HashMap<&'static str, BackendCallableFact>,
     KlibIrModuleTrees,
 ) {
-    demo_module(module, shapes, extra, |_| true, &[], &[], &[], build)
+    demo_module(module, shapes, extra, |_| true, Modifiers::default(), build)
 }
 
 fn demo_with_module(
@@ -1049,7 +1054,7 @@ fn demo_with_module(
     extra: Vec<KlibIrDeclarationTree>,
     build: impl Fn(&str, &mut Body) -> Option<Vec<KlibIrStatement>>,
 ) -> Demo {
-    let (facts, trees) = demo_module(module, shapes, extra, |_| true, &[], &[], &[], build);
+    let (facts, trees) = demo_module(module, shapes, extra, |_| true, Modifiers::default(), build);
     let bodies = KlibDeclarationBodies::from_libraries(vec![(module.to_owned(), trees)])
         .expect("one library");
     Demo { facts, bodies }
@@ -1071,11 +1076,17 @@ pub(super) fn selected_demo_module(
         shapes,
         Vec::new(),
         |name| declarations.contains(&name),
-        &[],
-        &[],
-        &[],
+        Modifiers::default(),
         build,
     )
+}
+
+/// The functions of a fixture module declared `inline`, `suspend`, or private to their file.
+#[derive(Default)]
+struct Modifiers<'a> {
+    inline: &'a [&'a str],
+    suspend: &'a [&'a str],
+    file_private: &'a [&'a str],
 }
 
 fn demo_module(
@@ -1083,14 +1094,17 @@ fn demo_module(
     shapes: &[Shape],
     extra: Vec<KlibIrDeclarationTree>,
     serialize: impl Fn(&str) -> bool,
-    inline: &[&str],
-    suspend: &[&str],
-    file_private: &[&str],
+    modifiers: Modifiers,
     build: impl Fn(&str, &mut Body) -> Option<Vec<KlibIrStatement>>,
 ) -> (
     HashMap<&'static str, BackendCallableFact>,
     KlibIrModuleTrees,
 ) {
+    let Modifiers {
+        inline,
+        suspend,
+        file_private,
+    } = modifiers;
     let libraries = KlibLibraries::from_named_packages(
         module,
         vec![(
