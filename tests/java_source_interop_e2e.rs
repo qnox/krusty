@@ -605,6 +605,7 @@ const val HALF: Double = Bar.HALF
 const val SHIFTED: Int = Bar.SHIFTED
 const val SELECTED: Byte = Bar.SELECTED
 const val PLAIN: String = Bar.PLAIN
+const val INFERRED = Bar.PLAIN
 const val TEXT_CONST: String = Bar.TEXT
 const val JOINED_CONST: String = Bar.JOINED
 
