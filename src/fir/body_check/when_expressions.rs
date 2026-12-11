@@ -5,8 +5,8 @@
 
 use crate::ast::{ExprId, WhenArm};
 use crate::fir::{
-    FirExpr, FirExprId, FirRuntimeFunction, FirWhenBranch, FirWhenCondition,
-    FirWhenSubjectNumericEquality, ResolvedTy, SyntheticOriginKind,
+    FirConversionKind, FirExpr, FirExprId, FirRuntimeFunction, FirWhenBranch, FirWhenCondition,
+    FirWhenSubjectNumericEquality, LocalValueId, ResolvedTy, SyntheticOriginKind,
 };
 use crate::types::{EqualityMode, Ty};
 
@@ -83,11 +83,7 @@ impl BodyFirChecker<'_> {
             .transpose()?;
         let subject_variable = if self.file.when_subject_variables.contains(&expression.0) {
             let variable = subject
-                .and_then(|subject| self.body.expr(subject))
-                .and_then(|subject| match &subject.kind {
-                    FirExprKind::ValueRead(variable) => Some(*variable),
-                    _ => None,
-                })
+                .and_then(|subject| self.when_subject_value_read(subject))
                 .ok_or_else(|| {
                     self.failure(
                         self.file.expr_span(expression),
@@ -268,6 +264,27 @@ impl BodyFirChecker<'_> {
         let checked = self.boolean_condition(condition);
         self.expression_substitutions.insert(syntax, subject);
         checked
+    }
+
+    /// Unwrap a nullability-only smart cast on a `when` subject variable read (for example,
+    /// `when (val x: CharSequence? = nonNullString)` reads `x` as `CharSequence` via a smart cast
+    /// over `ValueRead(x)`).
+    fn when_subject_value_read(&self, subject: FirExprId) -> Option<LocalValueId> {
+        let expr = self.body.expr(subject)?;
+        match &expr.kind {
+            FirExprKind::ValueRead(variable) => Some(*variable),
+            FirExprKind::ImplicitConversion { value, conversion } => {
+                let FirConversionKind::SmartCast { to, .. } = conversion.kind else {
+                    return None;
+                };
+                let inner = self.body.expr(*value)?;
+                let FirExprKind::ValueRead(variable) = inner.kind else {
+                    return None;
+                };
+                (inner.ty.get().non_null() == to.get().non_null()).then_some(variable)
+            }
+            _ => None,
+        }
     }
 
     /// Whether an `else` result keeps its `if`/`when` deeply exhaustive: an `else if` chain (a
