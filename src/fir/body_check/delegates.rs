@@ -634,6 +634,7 @@ impl BodyFirChecker<'_> {
                     context_binding: None,
                     singleton: None,
                     context_parameter: false,
+                    context_receiver_role: None,
                     construction_sites: Vec::new(),
                 }
             }
@@ -650,6 +651,7 @@ impl BodyFirChecker<'_> {
                     }),
                     singleton: None,
                     context_parameter: true,
+                    context_receiver_role: None,
                     construction_sites: Vec::new(),
                 }
             }
@@ -665,6 +667,7 @@ impl BodyFirChecker<'_> {
                         companion_owner: None,
                     }),
                     context_parameter: false,
+                    context_receiver_role: None,
                     construction_sites: Vec::new(),
                 }
             }
@@ -778,6 +781,18 @@ pub(super) fn property_delegate_plan(
                 .and_then(|target| selected_delegate_call(index, span, storage_type, target))
         })
         .transpose()?;
+    let metadata = info
+        .delegated_property_metadata(delegate)
+        .ok_or(BodyCheckFailure {
+            span,
+            kind: BodyCheckFailureKind::MissingStableCallTarget,
+        })?;
+    let publish = |ty| {
+        ResolvedTy::new(ty).map_err(|error| BodyCheckFailure {
+            span,
+            kind: BodyCheckFailureKind::UnpublishableType(error),
+        })
+    };
     Ok(FirPropertyDelegatePlan {
         storage_type,
         // The classifier RESOLUTION answered with when it selected these conventions, not a name
@@ -792,6 +807,8 @@ pub(super) fn property_delegate_plan(
             span,
             kind: BodyCheckFailureKind::UnpublishableType(error),
         })?,
+        metadata_function_type: publish(metadata.function_type)?,
+        metadata_type: publish(metadata.ty)?,
         provide_delegate,
         get_value,
         set_value,
@@ -909,6 +926,7 @@ fn selected_delegate_call(
                     overridden_results: Box::new([]),
                     semantic_role: None,
                     intrinsic_const: false,
+                    numeric_unary: None,
                     overridden_declarations: Box::new([]),
                     suspend: false,
                     inline: crate::libraries::InlineKind::None,
@@ -1052,18 +1070,15 @@ fn selected_delegate_call(
                         .into_boxed_slice(),
                     semantic_role: callable.semantic_role,
                     intrinsic_const: super::calls::is_intrinsic_const(&callable.annotations),
+                    numeric_unary:
+                        crate::libraries::intrinsic_const_numeric::selected_callable_unary(callable),
                     overridden_declarations: callable.overridden_declarations.clone(),
                     suspend: callable.suspend,
                     inline: callable.inline,
                     inline_plan: super::inline_body_plan::publish(
                         callable.inline_body_plan.as_deref(),
                         Some(0),
-                        super::inline_body_plan::type_parameter_receiver(
-                            callable
-                                .generic_sig
-                                .as_deref()
-                                .and_then(|signature| signature.receiver),
-                        ),
+                        callable.generic_sig.as_deref(),
                     )
                     .map_err(|_| failure(BodyCheckFailureKind::UnsupportedCallShape))?,
                     extension_receiver_parameter: None,
@@ -1162,6 +1177,7 @@ fn selected_delegate_call(
                         overridden_results: Box::new([]),
                         semantic_role: None,
                         intrinsic_const: false,
+                        numeric_unary: None,
                         overridden_declarations: Box::new([]),
                         suspend: *suspend,
                         inline: *inline,
@@ -1346,6 +1362,7 @@ mod tests {
             }),
             singleton: None,
             context_parameter: true,
+            context_receiver_role: None,
             construction_sites: Vec::new(),
         };
         let resolved = |ty| {

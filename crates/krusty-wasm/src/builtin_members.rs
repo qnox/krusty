@@ -121,6 +121,8 @@ enum Operation {
     /// The order of the value a box holds and the value another box of its class holds
     /// (`Int.compareTo(Int)`).
     Compare,
+    /// Unsigned order of the values held by two boxes of the same class.
+    UnsignedCompare(ValType),
     /// A builder member the runtime realizes (`StringBuilder.append(Char)`).
     Builder(BuilderMember),
 }
@@ -338,6 +340,18 @@ impl Runtime {
                 locals.extend([key, key]);
                 builtin_order::emit_key_order(&mut code, key, left, right);
             }
+            (Receiver::Box(form), Operation::UnsignedCompare(key)) => {
+                let (left, right) = (2, 3);
+                let boxed = form.boxed.canonical_semantic();
+                form.emit_unbox(&mut code);
+                numeric_conversions::fit(&mut code, boxed, boxed);
+                code.local_set(left).local_get(1);
+                form.emit_unbox(&mut code);
+                numeric_conversions::fit(&mut code, boxed, boxed);
+                code.local_set(right);
+                locals.extend([key, key]);
+                builtin_order::emit_unsigned_order(&mut code, key, left, right);
+            }
             (Receiver::String, Operation::StringCompare) => {
                 let compare = self.string_compare(module);
                 code.ref_cast(false, HeapType::Concrete(self.string))
@@ -536,6 +550,19 @@ fn operation(
                 && *results == [ValType::I32] =>
         {
             Ok(Operation::Compare)
+        }
+        (
+            Representation::Box(boxed),
+            Some(BackendCompilerIntrinsic::UnsignedCompare { carrier }),
+        ) if *declaration.params == [boxed]
+            && declaration.ret == Ty::Int
+            && params.len() == 2
+            && *results == [ValType::I32] =>
+        {
+            let key = builtin_order::unsigned_carrier(boxed.canonical_semantic())
+                .filter(|&key| numeric_conversions::numeric_carrier(carrier) == Some(key))
+                .ok_or_else(|| format!("an unsigned order of boxed `{boxed:?}`"))?;
+            Ok(Operation::UnsignedCompare(key))
         }
         (Representation::String, Some(BackendCompilerIntrinsic::StringCompare))
             if *declaration.params == [Ty::String]

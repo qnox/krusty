@@ -4,10 +4,22 @@
 //! `ArrayListAddAllGrowsBeforeReadingItsArgument` (the standard library's `ArrayList.addAll` grows
 //! the list before it reads the argument), `ArrayLiteralReadsSpreadsWhenFilled`,
 //! `StringCompareToAnswersOnlyTheSign` (`wasm-js` only),
+//! `InvokeCallTakesFirstOfAmbiguousExtensionProperties`,
+//! `KlibSuspendConversionProducesIdentityClosure`,
 //! `StringBuilderReversedRangeIsIllegalArgument`, `SuspendFunctionCastChecksSuspendInterface`,
-//! `NullCastToNonNullTypeIsClassCast`, `NullReceiverIsNotChecked` (a call on a `null` receiver
+//! `NullCastToNonNullTypeIsClassCast`, `NullCastToNonNullTypeParameterIsUnchecked`,
+//! `NullablePrimitiveUnboxTraps` (unboxing a null `Array<Int?>` element traps),
+//! `NullReceiverIsNotChecked` (a call on a `null` receiver
 //! traps), classes initializing after their constructor arguments,
-//! and the messages of an integer division or remainder by zero.
+//! `KlibBoundReferenceHashIncludesBoundValues`,
+//! the messages of an integer division or remainder by zero,
+//! `WasmFloatingPointTextIsNotConstantFolded` (a body template prints `1e-5` as `0.00001`),
+//! `LinkBindsASignatureToTheFirstLibraryDeclaringIt` (a program links each signature several of its
+//! libraries serialize to the first of them), and `WasmAtomicArrayAnswersItsSize` (an atomic
+//! array's `size`, which kotlinc's JVM and Native atomicfu transforms reject).
+//! `WasmFusedFunInterfaceReferenceIgnoresContexts` (a reference converted in place to a fun
+//! interface leaves the contexts it binds out of its equality and hash).
+//! `wasmThrowableCapturesJavaScriptHostFrames` observes JavaScript host frames on `wasm-js`.
 //! `tests/kotlinc_defects_e2e.rs` pins kotlinc's answer on every platform and krusty's on the JVM
 //! and Native, through krusty's CLI. krusty compiles Kotlin/Wasm in process only, so this owning
 //! test runs the same programs under each target's exact kotlinc-wasm and requires the product
@@ -33,68 +45,106 @@ struct WasmDefect {
     source: &'static str,
     observed: Observed,
     targets: &'static [WasmTarget],
-    /// The kotlinc arguments the program needs, which krusty's lane derives from its directives.
-    arguments: &'static [&'static str],
 }
 
 const BOTH: &[WasmTarget] = &[WasmTarget::Js, WasmTarget::Wasi];
 
 const DEFECTS: &[WasmDefect] = &[
     WasmDefect {
+        stem: "wasmThrowableCapturesJavaScriptHostFrames",
+        source: include_str!("wasm_regressions/throwableCapturesJavaScriptHostFrames.kt"),
+        observed: Observed::Answer("OK"),
+        targets: &[WasmTarget::Js],
+    },
+    WasmDefect {
+        stem: "wasmInvokeCallOnEqualExtensionProperties",
+        source: include_str!("box_regressions/invokeCallOnEqualExtensionProperties.kt"),
+        observed: Observed::Answer("OK"),
+        targets: BOTH,
+    },
+    WasmDefect {
         stem: "wasmListAddAllOfItsRange",
         source: include_str!("kotlinc_defects/listAddAllOfItsRange.kt"),
-        observed: Observed::Answer("raised [1, 2, 3, null, null]"),
+        observed: Observed::Answer("raised [1, 2, 3, null, null]; raised [1, 2, 3, 2, 3]"),
         targets: BOTH,
-        arguments: &[],
     },
     WasmDefect {
         stem: "wasmArrayLiteralSpreadReadWhenFilled",
         source: include_str!("kotlinc_defects/arrayLiteralSpreadReadWhenFilled.kt"),
         observed: Observed::Answer("after, tail"),
         targets: BOTH,
-        arguments: &[],
     },
     WasmDefect {
         stem: "wasmStringCompareToSign",
         source: include_str!("kotlinc_defects/stringCompareToSign.kt"),
         observed: Observed::Answer("-1 1"),
         targets: &[WasmTarget::Js],
-        arguments: &[],
+    },
+    WasmDefect {
+        stem: "wasmBoundReferenceHash",
+        source: include_str!("kotlinc_defects/boundReferenceHash.kt"),
+        observed: Observed::Answer("OK"),
+        targets: BOTH,
     },
     WasmDefect {
         stem: "wasmStringBuilderReversedRange",
         source: include_str!("kotlinc_defects/stringBuilderReversedRange.kt"),
         observed: Observed::Answer("illegal argument"),
         targets: BOTH,
-        arguments: &[],
     },
     WasmDefect {
         stem: "wasmSuspendFunctionCast",
         source: include_str!("kotlinc_defects/suspendFunctionCast.kt"),
         observed: Observed::Answer("rejected"),
         targets: BOTH,
-        arguments: &[],
     },
     WasmDefect {
         stem: "wasmNullCastToNonNullType",
         source: include_str!("kotlinc_defects/nullCastToNonNullType.kt"),
         observed: Observed::Answer("class cast, class cast, class cast"),
         targets: BOTH,
-        arguments: &[],
     },
     WasmDefect {
-        stem: "wasmNullReceiverThroughAdapter",
-        source: include_str!("kotlinc_defects/nullReceiverThroughAdapter.kt"),
+        stem: "wasmNullCastToNonNullTypeParameter",
+        source: include_str!("kotlinc_defects/nullCastToNonNullTypeParameter.kt"),
+        observed: Observed::Answer("accepted"),
+        targets: BOTH,
+    },
+    WasmDefect {
+        stem: "wasmNullArrayElementUnbox",
+        source: include_str!("kotlinc_defects/nullArrayElementUnbox.kt"),
         observed: Observed::Trap,
         targets: BOTH,
-        arguments: &[],
+    },
+    WasmDefect {
+        stem: "wasmLambdaRunInitializesItsFile",
+        source: include_str!("kotlinc_defects/lambdaRunInitializesItsFile.kt"),
+        observed: Observed::Answer("S;built;initialized;lambda;called;"),
+        targets: BOTH,
+    },
+    WasmDefect {
+        stem: "wasmSuspendConversionIdentity",
+        source: include_str!("kotlinc_defects/suspendConversionIdentity.kt"),
+        observed: Observed::Answer("false/null/false/value"),
+        targets: BOTH,
+    },
+    WasmDefect {
+        stem: "wasmFunInterfaceContextConversionEquality",
+        source: include_str!("kotlinc_defects/funInterfaceContextConversionEquality.kt"),
+        observed: Observed::Answer("equal=true different=true"),
+        targets: BOTH,
+    },
+    WasmDefect {
+        stem: "wasmAtomicArraySize",
+        source: include_str!("kotlinc_defects/wasmAtomicArraySize.kt"),
+        observed: Observed::Answer("3 4 2 6 4"),
+        targets: BOTH,
     },
     WasmDefect {
         stem: "wasmClassInitializationOrder",
         source: include_str!("kotlinc_defects/classInitializationOrder.kt"),
         observed: Observed::Answer("aBD"),
         targets: BOTH,
-        arguments: &["-XXLanguage:+CompanionBlocksAndExtensions"],
     },
 ];
 
@@ -114,6 +164,75 @@ fn each_program_observes_what_kotlinc_wasm_observes() {
     }
 }
 
+/// A nullable function held by a type parameter stays null when suspend-converted in Kotlin 2.5.
+#[test]
+fn suspend_conversion_of_a_null_type_parameter_function_follows_the_release() {
+    use krusty::kotlin_version::{environment_release, KotlinVersion, ReleaseRecords};
+
+    let observed = *ReleaseRecords::new(&[
+        (KotlinVersion::V2_4_21, Observed::Trap),
+        (KotlinVersion::V2_5_0, Observed::Answer("null")),
+    ])
+    .get(environment_release())
+    .expect("the selected Kotlin release has a recorded Wasm adapter outcome");
+    let defect = WasmDefect {
+        stem: "wasmNullReceiverThroughAdapter",
+        source: include_str!("kotlinc_defects/nullReceiverThroughAdapter.kt"),
+        observed,
+        targets: BOTH,
+    };
+    for &target in defect.targets {
+        reproduces(&defect, target);
+    }
+}
+
+#[test]
+fn wasi_throwable_names_follow_the_release() {
+    use krusty::kotlin_version::{environment_release, KotlinVersion, ReleaseRecords};
+
+    let observed = *ReleaseRecords::new(&[
+        (
+            KotlinVersion::V2_4_21,
+            Observed::Answer("RuntimeException: builtin;CustomException: custom;OverrideException: override"),
+        ),
+        (
+            KotlinVersion::V2_5_0,
+            Observed::Answer(
+                "kotlin.RuntimeException: builtin;traces.CustomException: custom;traces.OverrideException: override",
+            ),
+        ),
+    ])
+    .get(environment_release())
+    .expect("the selected Kotlin release has recorded WASI exception names");
+    reproduces(
+        &WasmDefect {
+            stem: "wasmWasiThrowableNames",
+            source: include_str!("wasm_regressions/wasiThrowableNames.kt"),
+            observed,
+            targets: &[WasmTarget::Wasi],
+        },
+        WasmTarget::Wasi,
+    );
+}
+
+#[test]
+fn legacy_contextual_extension_receiver_runs_on_wasm() {
+    use krusty::kotlin_version::{environment_release, Quirk, ReferenceProfile};
+
+    let quirk = Quirk::ContextSensitiveResolutionAcceptsUnrelatedExtensionReceiver;
+    if ReferenceProfile::of_release(environment_release()).has(quirk) {
+        let defect = WasmDefect {
+            stem: "contextSensitiveCompanionExtensionReceiver",
+            source: include_str!("kotlinc_defects/contextSensitiveCompanionExtensionReceiver.kt"),
+            observed: Observed::Answer("OK"),
+            targets: BOTH,
+        };
+        for &target in defect.targets {
+            reproduces(&defect, target);
+        }
+    }
+}
+
 fn reproduces(defect: &WasmDefect, target: WasmTarget) {
     let stem = defect.stem;
     let lane = WasmLane { target };
@@ -125,21 +244,34 @@ fn reproduces(defect: &WasmDefect, target: WasmTarget) {
     let work = std::env::temp_dir().join(format!("{stem}-{}", target.name()));
     let _ = std::fs::remove_dir_all(&work);
     std::fs::create_dir_all(&work).unwrap();
-    let reference_source = work.join(format!("{stem}.kt"));
-    std::fs::write(
-        &reference_source,
-        format!("{}\nfun main() {{\n    println(box())\n}}\n", defect.source),
-    )
-    .unwrap();
-    let arguments = defect
-        .arguments
-        .iter()
-        .map(|argument| argument.to_string())
-        .collect::<Vec<_>>();
+    // A program of several files (`// FILE:`) gives kotlinc-wasm one source file each.
+    let reference_sources = if defect.source.contains("// FILE:") {
+        let (units, _) = krusty::conformance::split_files(defect.source)
+            .expect("the defect program names its files");
+        let mut paths = Vec::new();
+        for (name, text) in &units {
+            let path = work.join(format!("{name}.kt"));
+            std::fs::write(&path, text).unwrap();
+            paths.push(path);
+        }
+        let entry = work.join("entry.kt");
+        std::fs::write(&entry, "fun main() {\n    println(box())\n}\n").unwrap();
+        paths.push(entry);
+        paths
+    } else {
+        let path = work.join(format!("{stem}.kt"));
+        std::fs::write(
+            &path,
+            format!("{}\nfun main() {{\n    println(box())\n}}\n", defect.source),
+        )
+        .unwrap();
+        vec![path]
+    };
+    let arguments = crate::common::language_directives::kotlinc_args(defect.source);
     let reference = crate::reference_wasm_program::run_wasm_reference_program_with(
         compilation_target(target),
         &work,
-        &[reference_source],
+        &reference_sources,
         &arguments,
     )
     .expect("the exact Kotlin/Wasm reference compiler is provisioned");
@@ -168,12 +300,17 @@ fn reproduces(defect: &WasmDefect, target: WasmTarget) {
         ),
     };
     let program = defect.source.replacen("fun box()", "fun observed()", 1);
-    let source = format!(
-        "// FILE: {stem}.kt\n{program}\nfun box(): String {{\n    val seen = observed()\n    \
+    let wrapper = format!(
+        "fun box(): String {{\n    val seen = observed()\n    \
          return if (seen == \"{expected}\") \"OK\" else \"FAIL \" + seen\n}}\n"
     );
-    let (units, _) =
-        krusty::conformance::split_files(&source).expect("the defect program names its one file");
+    // A program of several files takes its wrapper in its last file.
+    let source = if program.contains("// FILE:") {
+        format!("{program}\n{wrapper}")
+    } else {
+        format!("// FILE: {stem}.kt\n{program}\n{wrapper}")
+    };
+    let (units, _) = krusty::conformance::split_files(&source).expect("the defect program splits");
     let outcome = lane.compile_and_run(&work, stem, &units, &source);
     match defect.observed {
         Observed::Answer(_) => assert_eq!(
@@ -190,6 +327,218 @@ fn reproduces(defect: &WasmDefect, target: WasmTarget) {
         ),
     }
     std::fs::remove_dir_all(work).unwrap();
+}
+
+#[test]
+fn bound_reference_hash_uses_only_the_declaration_with_the_fix() {
+    assert_fixed_reference_hash(
+        include_str!("kotlinc_defects/boundReferenceHash.kt"),
+        "wasmBoundReferenceHashFix",
+        "first hash count: 0",
+    );
+}
+
+#[test]
+fn contextual_reference_hash_reads_the_contexts_before_the_receiver() {
+    use krusty::kotlin_version::{environment_release, KotlinVersion};
+
+    // CallableReferencesToContextual first runs with the Kotlin 2.5 reference compiler.
+    if environment_release() < KotlinVersion::V2_5_0 {
+        return;
+    }
+    let source = include_str!("kotlinc_defects/contextualReferenceHashCodeSeesContexts.kt");
+    let defect = WasmDefect {
+        stem: "wasmContextualReferenceHash",
+        source,
+        observed: Observed::Answer("OK"),
+        targets: BOTH,
+    };
+    for &target in defect.targets {
+        reproduces(&defect, target);
+    }
+    assert_fixed_reference_hash(source, "wasmContextualReferenceHashFix", "hash order: []");
+}
+
+fn assert_fixed_reference_hash(source: &str, stem: &str, expected: &str) {
+    use krusty::features::LangFeatures;
+    use krusty::kotlin_version::{Quirk, QuirkFixes};
+
+    let source = source.replacen("fun box()", "fun observed()", 1);
+    let program = format!(
+        "{source}\nfun box(): String {{ val seen = observed(); \
+         return if (seen == {expected:?}) \"OK\" else seen }}\n"
+    );
+    let named = format!(
+        "-Xfix-kotlinc-defects={}",
+        Quirk::KlibBoundReferenceHashIncludesBoundValues.name()
+    );
+    let fixes = QuirkFixes::from_argument(&named).unwrap().unwrap();
+    let features = LangFeatures::from_source_in_environment(&source).with_fixes(fixes);
+    let work = std::env::temp_dir().join(format!("{stem}-{}", std::process::id()));
+    std::fs::create_dir_all(&work).unwrap();
+    for &target in BOTH {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        let backend = lane.backend("").unwrap();
+        let inputs = [(stem.to_owned(), program.clone())];
+        let compiled = super::box_lane::compile_with_features(
+            &inputs,
+            &program,
+            lane.test_target(),
+            &backend,
+            "box",
+            super::DECLINE_PREFIX,
+            &features,
+        )
+        .unwrap();
+        assert_eq!(
+            lane.run_artifacts(&work, stem, target.name(), &program, compiled),
+            Outcome::Pass,
+            "{} with the JVM-compatible reference hash",
+            target.name()
+        );
+    }
+    std::fs::remove_dir_all(work).unwrap();
+}
+
+/// `WasmFusedFunInterfaceReferenceIgnoresContexts`: with the fix a conversion compares and hashes
+/// the contexts its reference binds, as the JVM and Kotlin/Native do.
+#[test]
+fn a_fused_conversion_compares_its_contexts_with_the_fix() {
+    use krusty::features::LangFeatures;
+    use krusty::kotlin_version::{Quirk, QuirkFixes};
+
+    let stem = "wasmFunInterfaceContextConversionEqualityFix";
+    let source = include_str!("kotlinc_defects/funInterfaceContextConversionEquality.kt").replacen(
+        "fun box()",
+        "fun observed()",
+        1,
+    );
+    let program = format!(
+        "{source}\nfun box(): String {{ val seen = observed(); \
+         return if (seen == \"equal=true different=false\") \"OK\" else seen }}\n"
+    );
+    let named = format!(
+        "-Xfix-kotlinc-defects={}",
+        Quirk::WasmFusedFunInterfaceReferenceIgnoresContexts.name()
+    );
+    let fixes = QuirkFixes::from_argument(&named).unwrap().unwrap();
+    let features = LangFeatures::from_source_in_environment(&source).with_fixes(fixes);
+    let work = std::env::temp_dir().join(format!("{stem}-{}", std::process::id()));
+    std::fs::create_dir_all(&work).unwrap();
+    for &target in BOTH {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        let backend = lane.backend("").unwrap();
+        let inputs = [(stem.to_owned(), program.clone())];
+        let compiled = super::box_lane::compile_with_features(
+            &inputs,
+            &program,
+            lane.test_target(),
+            &backend,
+            "box",
+            super::DECLINE_PREFIX,
+            &features,
+        )
+        .unwrap();
+        assert_eq!(
+            lane.run_artifacts(&work, stem, target.name(), &program, compiled),
+            Outcome::Pass,
+            "{} with the contexts compared",
+            target.name()
+        );
+    }
+    std::fs::remove_dir_all(work).unwrap();
+}
+
+#[test]
+fn a_null_array_element_unbox_throws_when_the_defect_is_fixed() {
+    use krusty::features::LangFeatures;
+    use krusty::kotlin_version::{Quirk, QuirkFixes};
+
+    let source = include_str!("kotlinc_defects/nullArrayElementUnbox.kt");
+    let stem = "wasmNullArrayElementUnboxFixed";
+    let named = format!(
+        "-Xfix-kotlinc-defects={}",
+        Quirk::NullablePrimitiveUnboxTraps.name()
+    );
+    let fixes = QuirkFixes::from_argument(&named).unwrap().unwrap();
+    let work = std::env::temp_dir().join(format!("{stem}-{}", std::process::id()));
+    std::fs::create_dir_all(&work).unwrap();
+    for target in [WasmTarget::Js, WasmTarget::Wasi] {
+        let lane = WasmLane { target };
+        assert!(
+            focused_wasm_lane_available(&lane, stem),
+            "{stem} requires its {} lane",
+            target.name()
+        );
+        let backend = lane.backend("").unwrap();
+        let features = LangFeatures::from_environment().with_fixes(fixes);
+        let inputs = [(stem.to_owned(), source.to_owned())];
+        let compiled = super::box_lane::compile_with_features(
+            &inputs,
+            source,
+            lane.test_target(),
+            &backend,
+            "box",
+            super::DECLINE_PREFIX,
+            &features,
+        )
+        .unwrap_or_else(|error| panic!("{stem} on {} did not compile: {error:?}", target.name()));
+        assert_eq!(
+            lane.run_artifacts(&work, stem, "fixed", source, compiled),
+            Outcome::Pass,
+            "{} fixed null array-element unbox",
+            target.name()
+        );
+    }
+    std::fs::remove_dir_all(work).unwrap();
+}
+
+/// Under `-Xjvm-platform-behavior`, atomicfu rejects an atomic array's `size` on Wasm as kotlinc's
+/// JVM and Native transforms do.
+#[test]
+fn an_atomic_array_size_is_rejected_with_the_jvm_platform_behavior() {
+    use krusty::features::LangFeatures;
+    use krusty::kotlin_version::{Quirk, QuirkFixes};
+
+    let source = include_str!("kotlinc_defects/wasmAtomicArraySize.kt");
+    let stem = "wasmAtomicArraySizeJvmBehavior";
+    let named = format!(
+        "-Xjvm-platform-behavior={}",
+        Quirk::WasmAtomicArrayAnswersItsSize.name()
+    );
+    let fixes = QuirkFixes::from_argument(&named).unwrap().unwrap();
+    let features = LangFeatures::from_source_in_environment(source).with_fixes(fixes);
+    for target in [WasmTarget::Js, WasmTarget::Wasi] {
+        let lane = WasmLane { target };
+        assert!(
+            focused_wasm_lane_available(&lane, stem),
+            "{stem} requires its {} lane",
+            target.name()
+        );
+        let backend = lane.backend("").unwrap();
+        let inputs = [(stem.to_owned(), source.to_owned())];
+        let compiled = super::box_lane::compile_with_features(
+            &inputs,
+            source,
+            lane.test_target(),
+            &backend,
+            "box",
+            super::DECLINE_PREFIX,
+            &features,
+        );
+        assert_eq!(
+            compiled.err(),
+            Some(Outcome::Frontend(
+                "krusty's atomicfu compiler plugin does not support the atomic array member \
+                 `size` yet; compile this module with kotlinc"
+                    .to_owned()
+            )),
+            "{} with the JVM platform behavior",
+            target.name()
+        );
+    }
 }
 
 #[test]
@@ -253,6 +602,66 @@ fn integer_division_by_zero_obeys_the_wasm_message_profile() {
 }
 
 #[test]
+fn floating_point_template_text_obeys_the_wasm_profile() {
+    use krusty::features::LangFeatures;
+    use krusty::kotlin_version::{Quirk, QuirkFixes};
+
+    let source = include_str!("kotlinc_defects/floatingPointTemplateText.kt").replacen(
+        "fun box()",
+        "fun observed()",
+        1,
+    );
+    let stem = "wasmFloatingPointTemplateText";
+    let quirk = Quirk::WasmFloatingPointTextIsNotConstantFolded;
+    let named = format!("-Xjvm-platform-behavior={}", quirk.name());
+    let fixes = QuirkFixes::from_argument(&named).unwrap().unwrap();
+    let work = std::env::temp_dir().join(format!("{stem}-{}", std::process::id()));
+    std::fs::create_dir_all(&work).unwrap();
+    for target in [WasmTarget::Js, WasmTarget::Wasi] {
+        let lane = WasmLane { target };
+        assert!(
+            focused_wasm_lane_available(&lane, stem),
+            "{stem} requires its {} lane",
+            target.name()
+        );
+        let backend = lane.backend("").unwrap();
+        let default_features = LangFeatures::from_environment();
+        let default_text = if default_features.reference().has(quirk) {
+            "0.00001"
+        } else {
+            "1.0E-5"
+        };
+        for (suffix, features, expected) in [
+            ("default", default_features.clone(), default_text),
+            ("jvm", default_features.with_fixes(fixes), "1.0E-5"),
+        ] {
+            let program = format!(
+                "{source}\nfun box(): String {{ val seen = observed(); \
+                 return if (seen == {expected:?}) \"OK\" else \"text: \" + seen }}\n"
+            );
+            let inputs = [(stem.to_owned(), program.clone())];
+            let compiled = super::box_lane::compile_with_features(
+                &inputs,
+                &program,
+                lane.test_target(),
+                &backend,
+                "box",
+                super::DECLINE_PREFIX,
+                &features,
+            )
+            .unwrap();
+            assert_eq!(
+                lane.run_artifacts(&work, stem, suffix, &program, compiled),
+                Outcome::Pass,
+                "{} {suffix} floating-point template text",
+                target.name()
+            );
+        }
+    }
+    std::fs::remove_dir_all(work).unwrap();
+}
+
+#[test]
 fn signed_long_remainder_messages_follow_the_wasm_oracle() {
     let source = include_str!("kotlinc_defects/longRemainderByZeroMessage.kt");
     let stem = "wasmLongRemainderByZeroMessage";
@@ -308,6 +717,123 @@ fn signed_long_remainder_messages_follow_the_wasm_oracle() {
             lane.compile_and_run(&work, stem, &inputs, &program),
             Outcome::Pass,
             "{} signed Long remainder against the reference message {expected:?}",
+            target.name()
+        );
+    }
+    std::fs::remove_dir_all(work).unwrap();
+}
+
+/// `LinkBindsASignatureToTheFirstLibraryDeclaringIt`: both calls of `shared.answer` reach the first
+/// library. Kotlin 2.5 expands `shared.inlined` from the declaration each library compiled against.
+/// The fix makes every call reach its own library.
+#[test]
+fn equal_signatures_of_two_libraries_link_to_the_first_library() {
+    use krusty::kotlin_version::{environment_release, KotlinVersion, Quirk, ReleaseRecords};
+
+    let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/kotlinc_defects/equalSignaturesOfTwoLibraries.kt");
+    let source = include_str!("kotlinc_defects/equalSignaturesOfTwoLibraries.kt");
+    let stem = "wasmEqualSignaturesOfTwoLibraries";
+    let linked = *ReleaseRecords::new(&[
+        (KotlinVersion::V2_4_21, "first/first first/first"),
+        (KotlinVersion::V2_5_0, "first/first first/second"),
+    ])
+    .get(environment_release())
+    .expect("the selected Kotlin release has a recorded Wasm link outcome");
+    let fix = format!(
+        "// FIX_KOTLINC_DEFECTS: {}\n",
+        Quirk::LinkBindsASignatureToTheFirstLibraryDeclaringIt.name()
+    );
+    for target in BOTH.iter().copied() {
+        let lane = WasmLane { target };
+        assert!(
+            focused_wasm_lane_available(&lane, stem),
+            "{stem} requires its {} lane",
+            target.name()
+        );
+        assert_eq!(
+            crate::box_klib_bytes::reference_answer(lane.test_target(), &file, source),
+            Ok(crate::box_klib_bytes::ReferenceAnswer::Returned(
+                linked.to_string()
+            )),
+            "kotlinc-wasm {} duplicate-signature linking",
+            target.name()
+        );
+        for (directives, expected) in [("", linked), (fix.as_str(), "first/first second/second")] {
+            let work = std::env::temp_dir().join(format!(
+                "{stem}-{}-{}-{}",
+                target.name(),
+                directives.len(),
+                std::process::id()
+            ));
+            std::fs::create_dir_all(&work).unwrap();
+            let program = format!(
+                "{directives}{}\nfun box(): String {{\n    val seen = observed()\n    \
+                 return if (seen == \"{expected}\") \"OK\" else \"FAIL \" + seen\n}}\n",
+                source.replacen("fun box()", "fun observed()", 1)
+            );
+            let prepared = krusty::conformance::prepare_test_source(&program, lane.test_target());
+            let modules =
+                krusty::conformance::split_modules(&prepared).expect("the program names modules");
+            let units = krusty::conformance::module_units(&modules);
+            assert_eq!(
+                lane.compile_klib_modules_and_run(&work, stem, &units, &program),
+                Outcome::Pass,
+                "{stem} on {} expecting `{expected}`",
+                target.name()
+            );
+            std::fs::remove_dir_all(work).unwrap();
+        }
+    }
+}
+
+#[test]
+fn erased_scalar_result_reads_obey_the_null_cast_profile() {
+    use krusty::features::LangFeatures;
+    use krusty::kotlin_version::{Quirk, QuirkFixes};
+
+    let source = include_str!("kotlinc_defects/nullErasedPrimitiveResult.kt");
+    let default = WasmDefect {
+        stem: "wasmNullErasedPrimitiveResult",
+        source,
+        observed: Observed::Answer("CCE/CCE/CCE"),
+        targets: BOTH,
+    };
+    // The pinned JVM oracle for this outcome lives in kotlinc_defects_e2e.
+    let expected = "NPE/NPE/CCE";
+
+    let source = source.replacen("fun box()", "fun observed()", 1);
+    let stem = default.stem;
+    let quirk = Quirk::NullCastToNonNullTypeIsClassCast;
+    let switch = format!("-Xjvm-platform-behavior={}", quirk.name());
+    let fixes = QuirkFixes::from_argument(&switch).unwrap().unwrap();
+    let work = std::env::temp_dir().join(format!("{stem}-{}", std::process::id()));
+    std::fs::create_dir_all(&work).unwrap();
+
+    let program = format!(
+        "{source}\nfun box(): String {{ val seen = observed(); \
+         return if (seen == {expected:?}) \"OK\" else seen }}\n"
+    );
+    let inputs = [(stem.to_owned(), program.clone())];
+    let features = LangFeatures::from_environment().with_fixes(fixes);
+    for &target in default.targets {
+        reproduces(&default, target);
+        let lane = WasmLane { target };
+        let backend = lane.backend("").unwrap();
+        let compiled = super::box_lane::compile_with_features(
+            &inputs,
+            &program,
+            lane.test_target(),
+            &backend,
+            "box",
+            super::DECLINE_PREFIX,
+            &features,
+        )
+        .unwrap();
+        assert_eq!(
+            lane.run_artifacts(&work, stem, "jvm", &program, compiled),
+            Outcome::Pass,
+            "{} JVM-profile cast exceptions",
             target.name()
         );
     }

@@ -42,9 +42,33 @@ fn property_read_stability(
         PropertyGetterKind::Default
     };
     PropertyReadStability::from_declaration(
-        flags.has(DeclarationFlags::MUTABLE),
+        flags.has(DeclarationFlags::MUTABLE) || flags.has(DeclarationFlags::LATEINIT),
         getter,
         open,
+        contextual,
+    )
+}
+
+/// Whether a member property declaration cannot be overridden. The one finality rule for source
+/// properties, shared by the provider-published member and the body-local read.
+fn member_property_is_final(flags: DeclarationFlags, is_interface: bool) -> bool {
+    flags.has(DeclarationFlags::FINAL)
+        || (!is_interface
+            && !flags.has(DeclarationFlags::OPEN)
+            && !flags.has(DeclarationFlags::ABSTRACT)
+            && !flags.has(DeclarationFlags::OVERRIDE))
+}
+
+/// The stability of a member property read from its declaration header: an overridable default
+/// getter is stable only through a final receiver, exactly as for a provider-published member.
+pub(crate) fn member_property_read_stability(
+    flags: DeclarationFlags,
+    is_interface: bool,
+    contextual: bool,
+) -> crate::libraries::PropertyReadStability {
+    property_read_stability(
+        flags,
+        !member_property_is_final(flags, is_interface),
         contextual,
     )
 }
@@ -77,7 +101,7 @@ impl StreamedModuleProjectionCacheRef<'_> {
 pub(crate) struct StreamedModuleProjectionCache {
     declaration_count: std::cell::Cell<usize>,
     classifiers: std::cell::RefCell<
-        crate::fx_hash::HashMap<TypeName, std::sync::Arc<crate::libraries::LibraryType>>,
+        crate::fx_hash::HashMap<DeclarationId, std::sync::Arc<crate::libraries::LibraryType>>,
     >,
 }
 
@@ -160,6 +184,29 @@ impl<'a> StreamedModuleSymbols<'a> {
             expansion: header.expansion.get(),
             expansion_spelling: header.expansion_spelling.clone(),
         })
+    }
+
+    /// The `actual typealias` of the `expect` classifier `internal`, whichever source sees the
+    /// alias: a common source types the `expect` classifier as its own, yet every target realizes
+    /// what the alias names.
+    pub(crate) fn expect_actual_alias(
+        &self,
+        internal: TypeName,
+    ) -> Option<crate::libraries::AliasExpansion> {
+        self.index
+            .source_fragments()
+            .is_aliased_expect(internal)
+            .then(|| self.type_alias_binding(internal))
+            .flatten()
+    }
+
+    pub(crate) fn actualized_alias_callable(
+        &self,
+        declaration: DeclarationId,
+    ) -> Option<crate::source::ActualizedAliasCallable> {
+        self.index
+            .source_fragments()
+            .actualized_alias_callable(declaration)
     }
 
     /// The type-alias declaration occupying one provider key. Top-level aliases use the package's
@@ -327,10 +374,12 @@ impl<'a> StreamedModuleSymbols<'a> {
     ) -> Option<std::sync::Arc<crate::libraries::LibraryType>> {
         let cache = self.cache.get();
         cache.prepare(self.index.declaration_count());
-        if let Some(classifier) = cache.classifiers.borrow().get(&internal) {
+        let owner = self
+            .index
+            .classifier_in_source(internal, self.source_file)?;
+        if let Some(classifier) = cache.classifiers.borrow().get(&owner) {
             return Some(classifier.clone());
         }
-        let owner = self.index.classifier_declaration(internal)?;
         let declaration_header = self.index.declaration_header(owner)?;
         // A declaration identity alone is sufficient for lexical binding, but hierarchy and member
         // projection require the complete semantic classifier header. Deferred body-local shapes
@@ -383,6 +432,7 @@ impl<'a> StreamedModuleSymbols<'a> {
             !flags.has(DeclarationFlags::INTERFACE) && !flags.has(DeclarationFlags::FINAL);
         projected.sam_eligible = flags.has(DeclarationFlags::FUN_INTERFACE);
         projected.is_data = flags.has(DeclarationFlags::DATA);
+        projected.is_full_value = flags.has(DeclarationFlags::FULL_VALUE);
         projected.annotations = self
             .index
             .declaration_annotations(owner)
@@ -566,12 +616,7 @@ impl<'a> StreamedModuleSymbols<'a> {
                 .index
                 .declaration_header(declaration)
                 .map_or(declaration_header.visibility, |header| header.visibility);
-            // A sealed class's constructors are protected unless declared private.
-            constructor.visibility = match declared {
-                crate::types::Visibility::Private => crate::types::Visibility::Private,
-                _ if flags.has(DeclarationFlags::SEALED) => crate::types::Visibility::Protected,
-                declared => declared,
-            };
+            constructor.visibility = declared.constructor_of(flags.has(DeclarationFlags::SEALED));
             constructor.annotations = self.index.declaration_annotations(declaration).to_vec();
             constructor.stable_declaration = Some(declaration);
             // The primary constructor is the classifier's first constructor sibling; secondary
@@ -693,7 +738,7 @@ impl<'a> StreamedModuleSymbols<'a> {
         cache
             .classifiers
             .borrow_mut()
-            .insert(internal, projected.clone());
+            .insert(owner, projected.clone());
         Some(projected)
     }
 
@@ -746,6 +791,7 @@ impl<'a> StreamedModuleSymbols<'a> {
             deprecation: None,
             external_identity: None,
             annotations: Vec::new(),
+            annotation_applications: Vec::new(),
             signature_polymorphic: false,
             external_default_provider: None,
             external_property_identity: None,
@@ -827,12 +873,7 @@ impl<'a> StreamedModuleSymbols<'a> {
         let mutable = header.flags.has(DeclarationFlags::MUTABLE);
         let mut parameters = vec![Ty::Error; context_count];
         if receiver.is_some() {
-            let receiver_index = if matches!(kind, PropKind::MemberExtension) {
-                context_count
-            } else {
-                0
-            };
-            parameters.insert(receiver_index, Ty::Error);
+            parameters.insert(context_count, Ty::Error);
         }
         let mut getter = Self::semantic_callable(
             &projected_getter_name(name, owner_is_annotation),
@@ -860,6 +901,7 @@ impl<'a> StreamedModuleSymbols<'a> {
             .and_then(|setter| self.index.declaration_header(setter))
             .map_or(header.visibility, |setter| setter.visibility);
         PropertyInfo {
+            stores_backing_field: false,
             return_value_status: None,
             name: name.to_owned(),
             kind,
@@ -950,6 +992,7 @@ impl<'a> StreamedModuleSymbols<'a> {
             inherited_by_delegation: false,
             signature_polymorphic: false,
             return_value_status: None,
+            realizes_kotlin_property: false,
         };
         function.visibility = header.visibility;
         function.overload_rank = self.index.source_order(declaration).unwrap_or(u32::MAX);
@@ -1131,11 +1174,7 @@ impl<'a> StreamedModuleSymbols<'a> {
             let deprecated_hidden = self.declaration_is_hidden_at_use(declaration);
             // Kotlin members are final by default. An override stays open unless it writes
             // `final`; interface declarations are likewise overridable without an `open` token.
-            let is_final = header.flags.has(DeclarationFlags::FINAL)
-                || (!is_interface
-                    && !header.flags.has(DeclarationFlags::OPEN)
-                    && !header.flags.has(DeclarationFlags::ABSTRACT)
-                    && !header.flags.has(DeclarationFlags::OVERRIDE));
+            let is_final = member_property_is_final(header.flags, is_interface);
             let Some(callable_header) = self.index.callable_for_declaration(declaration) else {
                 continue;
             };
@@ -1245,6 +1284,7 @@ impl<'a> StreamedModuleSymbols<'a> {
                 inherited_by_delegation: false,
                 signature_polymorphic: false,
                 return_value_status: None,
+                realizes_kotlin_property: false,
             };
             function.visibility = header.visibility;
             function.overload_rank = self.index.source_order(declaration).unwrap_or(u32::MAX);
@@ -1460,12 +1500,12 @@ impl<'a> StreamedModuleSymbols<'a> {
                 .owned_declaration(declaration, DeclarationKind::Accessor, 1)
                 .and_then(|setter| self.index.declaration_header(setter))
                 .map_or(header.visibility, |setter| setter.visibility);
-            let is_final = header.flags.has(DeclarationFlags::FINAL)
-                || (!is_interface
-                    && !header.flags.has(DeclarationFlags::OPEN)
-                    && !header.flags.has(DeclarationFlags::ABSTRACT)
-                    && !header.flags.has(DeclarationFlags::OVERRIDE));
+            let is_final = member_property_is_final(header.flags, is_interface);
             properties.push(PropertyInfo {
+                stores_backing_field: crate::fir::property_stores_field(
+                    DeclarationFlags::default().with(DeclarationFlags::INTERFACE, is_interface),
+                    header.flags,
+                ),
                 return_value_status: None,
                 name: name.to_owned(),
                 kind: if receiver.is_some() {
@@ -1540,7 +1580,8 @@ impl<'a> StreamedModuleSymbols<'a> {
         owner: TypeName,
         name: &str,
     ) -> (Vec<FunctionInfo>, Vec<PropertyInfo>) {
-        let Some(owner_declaration) = self.index.classifier_declaration(owner) else {
+        let Some(owner_declaration) = self.index.classifier_in_source(owner, self.source_file)
+        else {
             return (Vec::new(), Vec::new());
         };
         let Some((companion_declaration, companion)) = self.companion_classifier(owner_declaration)
@@ -1578,14 +1619,6 @@ impl<'a> StreamedModuleSymbols<'a> {
     }
 
     fn top_level_functions(&self, namespace: SymbolNamespace, name: &str) -> Vec<FunctionInfo> {
-        let package = match namespace {
-            SymbolNamespace::Package(package) => Some(package),
-            SymbolNamespace::Classifier(_) => None,
-        };
-        let associated_owner = match namespace {
-            SymbolNamespace::Classifier(owner) => Some(owner),
-            SymbolNamespace::Package(_) => None,
-        };
         let mut functions = Vec::new();
         for &declaration in self.index.top_level_declarations_named(name) {
             let Some(header) = self.index.declaration_header(declaration) else {
@@ -1613,13 +1646,14 @@ impl<'a> StreamedModuleSymbols<'a> {
             let Some(callable_header) = self.index.callable_for_declaration(declaration) else {
                 continue;
             };
-            // A companion-associated declaration belongs to its classifier's namespace only: it is
-            // never an extension of a value of that classifier.
+            // A companion-associated declaration is never an extension of a value of its
+            // classifier: its declared receiver names the classifier and is not a value parameter.
             let declared_receiver = self.index.callable_receiver(callable_header);
             let Some(associated_classifier) = associated_classifier(
+                header.flags,
                 declared_receiver,
-                associated_owner,
-                package == Some(declaration_package),
+                namespace,
+                declaration_package,
             ) else {
                 continue;
             };
@@ -1674,6 +1708,11 @@ impl<'a> StreamedModuleSymbols<'a> {
             }
             let mut callable =
                 Self::semantic_callable(name, realized_parameters, result, receiver, context_count);
+            if associated_classifier.is_none() {
+                callable.declaration_owner = Some(crate::types::SemanticCallableOwner::Package(
+                    declaration_package,
+                ));
+            }
             callable.suspend = header.flags.has(DeclarationFlags::SUSPEND);
             callable.is_abstract = header.flags.has(DeclarationFlags::ABSTRACT);
             callable.inline =
@@ -1715,6 +1754,7 @@ impl<'a> StreamedModuleSymbols<'a> {
                 inherited_by_delegation: false,
                 signature_polymorphic: false,
                 return_value_status: None,
+                realizes_kotlin_property: false,
             };
             function.visibility = header.visibility;
             function.receiver_rank = receiver_rank;
@@ -1735,14 +1775,6 @@ impl<'a> StreamedModuleSymbols<'a> {
     }
 
     fn top_level_properties(&self, namespace: SymbolNamespace, name: &str) -> Vec<PropertyInfo> {
-        let package = match namespace {
-            SymbolNamespace::Package(package) => Some(package),
-            SymbolNamespace::Classifier(_) => None,
-        };
-        let associated_owner = match namespace {
-            SymbolNamespace::Classifier(owner) => Some(owner),
-            SymbolNamespace::Package(_) => None,
-        };
         let mut properties = Vec::new();
         for &declaration in self.index.top_level_declarations_named(name) {
             let Some(header) = self.index.declaration_header(declaration) else {
@@ -1771,14 +1803,15 @@ impl<'a> StreamedModuleSymbols<'a> {
                 .index
                 .property_for_declaration(declaration)
                 .and_then(|property| self.index.property(property));
-            // A companion-associated property belongs to its classifier's namespace only; its
-            // accessors take no classifier parameter.
+            // A companion-associated property takes no classifier parameter; see
+            // `associated_classifier` for where each kind is published.
             let declared_receiver =
                 property.and_then(|property| self.index.property_receiver(property));
             let Some(associated_classifier) = associated_classifier(
+                header.flags,
                 declared_receiver,
-                associated_owner,
-                package == Some(declaration_package),
+                namespace,
+                declaration_package,
             ) else {
                 continue;
             };
@@ -1836,8 +1869,10 @@ impl<'a> StreamedModuleSymbols<'a> {
             // providers publish. Selection carries this spelling with the stable PropertyId; a
             // backend may realize target-specific mangling, but must not rebuild `get`/`set` from
             // the property spelling after selection.
-            let mut getter_parameters = receiver.into_iter().collect::<Vec<_>>();
-            getter_parameters.extend(context_parameters.iter().copied());
+            let mut getter_parameters = context_parameters.clone();
+            if let Some(receiver) = receiver {
+                getter_parameters.insert(context_count, receiver);
+            }
             let getter_name = crate::names::property_getter_name(name);
             let mut getter = Self::semantic_callable(
                 &getter_name,
@@ -1846,12 +1881,25 @@ impl<'a> StreamedModuleSymbols<'a> {
                 receiver,
                 context_count,
             );
+            if associated_classifier.is_none() {
+                getter.declaration_owner = Some(crate::types::SemanticCallableOwner::Package(
+                    declaration_package,
+                ));
+            }
             getter.result_alias = signature.result_alias();
             let mut setter = property.mutable.then(|| {
                 let mut parameters = getter_parameters.clone();
                 parameters.push(stored_value_ty(public_ty));
                 let setter_name = crate::names::property_setter_name(name);
-                Self::semantic_callable(&setter_name, parameters, Ty::Unit, receiver, context_count)
+                let mut setter = Self::semantic_callable(
+                    &setter_name,
+                    parameters,
+                    Ty::Unit,
+                    receiver,
+                    context_count,
+                );
+                setter.declaration_owner = getter.declaration_owner;
+                setter
             });
             if !formals.is_empty() {
                 let generic = GenericSig {
@@ -1876,6 +1924,7 @@ impl<'a> StreamedModuleSymbols<'a> {
                 .and_then(|setter| self.index.declaration_header(setter))
                 .map_or(header.visibility, |setter| setter.visibility);
             properties.push(PropertyInfo {
+                stores_backing_field: false,
                 return_value_status: None,
                 name: name.to_owned(),
                 kind,
@@ -1953,6 +2002,13 @@ impl SymbolSource for StreamedModuleSymbols<'_> {
             .map(|alias| alias.target)
     }
 
+    fn classifier_for_hierarchy(
+        &self,
+        internal: TypeName,
+    ) -> Option<std::sync::Arc<crate::libraries::LibraryType>> {
+        self.stable_classifier(internal)
+    }
+
     fn sees_function(&self, function: &FunctionInfo) -> bool {
         self.sees_declaration(function.stable_declaration)
     }
@@ -1961,8 +2017,8 @@ impl SymbolSource for StreamedModuleSymbols<'_> {
         self.sees_declaration(property.stable_declaration)
     }
 
-    fn type_variable_bounds(&self, name: &str) -> Vec<Ty> {
-        self.type_parameter_bounds(name)
+    fn type_variable_bounds(&self, name: &str) -> Option<Vec<Ty>> {
+        self.index.type_parameter_declared_bounds(name)
     }
 
     fn annotation_conventions(&self) -> &crate::symbol_source::AnnotationConventions {
@@ -1973,10 +2029,12 @@ impl SymbolSource for StreamedModuleSymbols<'_> {
         self.index.source_package_child_exists(parent, name)
     }
 
-    fn symbols(&self, namespace: SymbolNamespace, name: &str) -> std::rc::Rc<ResolvedSymbols> {
-        let ordinary_classifier = namespace
-            .existing_classifier(name)
-            .filter(|internal| self.index.classifier_declaration(*internal).is_some());
+    fn symbols(&self, namespace: SymbolNamespace, name: &str) -> std::sync::Arc<ResolvedSymbols> {
+        let ordinary_classifier = namespace.existing_classifier(name).filter(|internal| {
+            self.index
+                .classifier_in_source(*internal, self.source_file)
+                .is_some()
+        });
         let type_alias = self.type_alias_at(namespace, name);
         let stable_classifier_name = type_alias
             .as_ref()
@@ -1987,12 +2045,17 @@ impl SymbolSource for StreamedModuleSymbols<'_> {
             .map(|classifier| self.with_visible_constructors(classifier));
         let mut functions = FunctionSet::default();
         let mut properties = PropertySet::default();
-        functions
-            .overloads
-            .extend(self.top_level_functions(namespace, name));
-        properties
-            .overloads
-            .extend(self.top_level_properties(namespace, name));
+        let in_package = matches!(namespace, SymbolNamespace::Package(_));
+        let (companion_functions, top_level_functions): (Vec<_>, Vec<_>) = self
+            .top_level_functions(namespace, name)
+            .into_iter()
+            .partition(|function| in_package && function.associated_classifier.is_some());
+        let (companion_properties, top_level_properties): (Vec<_>, Vec<_>) = self
+            .top_level_properties(namespace, name)
+            .into_iter()
+            .partition(|property| in_package && property.associated_classifier.is_some());
+        functions.overloads.extend(top_level_functions);
+        properties.overloads.extend(top_level_properties);
         if let SymbolNamespace::Classifier(owner) = namespace {
             let (associated_functions, associated_properties) =
                 self.associated_companion_callables(owner, name);
@@ -2033,7 +2096,7 @@ impl SymbolSource for StreamedModuleSymbols<'_> {
                 overloads: properties.overloads,
             },
         );
-        std::rc::Rc::new(ResolvedSymbols {
+        std::sync::Arc::new(ResolvedSymbols {
             builtin_classifier: false,
             classifier_name: stable_classifier_name,
             classifier_declaration: type_alias
@@ -2043,6 +2106,14 @@ impl SymbolSource for StreamedModuleSymbols<'_> {
                 }),
             classifier,
             callables,
+            companion_extensions: Callables::from_parts(
+                FunctionSet {
+                    overloads: companion_functions,
+                },
+                PropertySet {
+                    overloads: companion_properties,
+                },
+            ),
             importable_declaration: stable_classifier_name.is_some(),
         })
     }
@@ -2065,16 +2136,20 @@ fn parameters_for_classifier(names: &[String], bounds: &[Vec<Ty>]) -> Vec<Ty> {
         .collect()
 }
 
-/// Whether a declaration with `receiver` is a candidate in the namespace being searched, and the
-/// classifier it is associated with: a companion declaration is one only in `associated_owner`'s
-/// classifier namespace, any other only in its own package. `None` when it is no candidate.
+/// Whether a declaration with `receiver` is a candidate in `namespace`, and the classifier it is
+/// associated with. A `companion { }` block member is one only in its classifier's namespace. A
+/// written `companion fun C.f` is one only in its own package, where it is published in the
+/// companion-extension facet and named through its classifier. Any other declaration is one only
+/// in its own package. `None` when it is no candidate.
 fn associated_classifier(
+    flags: DeclarationFlags,
     receiver: Option<DeclaredReceiver>,
-    associated_owner: Option<TypeName>,
-    in_package: bool,
+    namespace: SymbolNamespace,
+    declaration_package: TypeName,
 ) -> Option<Option<TypeName>> {
-    match receiver.and_then(DeclaredReceiver::associated_classifier) {
-        Some(classifier) => (associated_owner == Some(classifier)).then_some(Some(classifier)),
-        None => in_package.then_some(None),
-    }
+    let classifier = receiver.and_then(DeclaredReceiver::associated_classifier);
+    let block_owner = classifier.filter(|_| flags.has(DeclarationFlags::COMPANION_BLOCK_MEMBER));
+    namespace
+        .publishes_top_level_callable(declaration_package, block_owner)
+        .then_some(classifier)
 }

@@ -51,13 +51,23 @@ pub fn modern_jdk(relative: &Path) -> Option<ModernJdk> {
 /// `-Xjdk-release` with another `-jvm-target`, and takes the target from the release.
 pub fn with_default_directives(src: &str, jdk: ModernJdk) -> String {
     let declares = |name: &str| {
-        src.lines()
-            .any(|line| line.trim_start().strip_prefix(name).is_some())
+        src.lines().enumerate().any(|(index, line)| {
+            super::directive_line(index, line)
+                .trim_start()
+                .strip_prefix(name)
+                .is_some()
+        })
     };
     if declares("// JVM_TARGET:") || declares("// JDK_RELEASE:") {
         return src.to_string();
     }
-    format!("// JVM_TARGET: {}\n{src}", jdk.release)
+    // The mark stays at the start of the file. Inserting the default in front of it would put
+    // U+FEFF on the next line, where kotlinc no longer ignores it.
+    let (mark, body) = match src.strip_prefix('\u{feff}') {
+        Some(body) => ("\u{feff}", body),
+        None => ("", src),
+    };
+    format!("{mark}// JVM_TARGET: {}\n{body}", jdk.release)
 }
 
 /// Whether the case's class files carry the preview marking, so its JVM needs `--enable-preview`.
@@ -105,6 +115,15 @@ mod tests {
         assert_eq!(with_default_directives(own, jdk), own);
         let release = "// JDK_RELEASE: 8\nfun box() = \"OK\"\n";
         assert_eq!(with_default_directives(release, jdk), release);
+    }
+
+    #[test]
+    fn a_leading_byte_order_mark_stays_ahead_of_the_default_target() {
+        let jdk = ModernJdk { release: 17 };
+        assert_eq!(
+            with_default_directives("\u{feff}fun box() = \"OK\"\n", jdk),
+            "\u{feff}// JVM_TARGET: 17\nfun box() = \"OK\"\n"
+        );
     }
 
     #[test]

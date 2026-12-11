@@ -51,7 +51,7 @@ pub fn synthesize_property_annotation_markers(ir: &mut IrFile) {
                 );
                 ir.function_annotations
                     .insert(existing, property.annotations);
-                ir.fn_source_order.insert(existing, property.source_order);
+                ir.facts_mut(existing).source_order = Some(property.source_order);
                 continue;
             }
             // The getter's position fixes the marker's; a property whose accessor this class does
@@ -67,7 +67,7 @@ pub fn synthesize_property_annotation_markers(ir: &mut IrFile) {
             // it out of `@Metadata`'s function list — it is named by the PROPERTY's signature instead),
             // and deprecated so a Kotlin consumer never calls it.
             ir.function_annotations.insert(marker, property.annotations);
-            ir.fn_source_order.insert(marker, property.source_order);
+            ir.facts_mut(marker).source_order = Some(property.source_order);
             ir.property_annotation_markers
                 .insert((class_identity, property.source_order), marker);
             if let Some(visibility) = marker_visibility(ir, class_index, property.source_order) {
@@ -224,7 +224,6 @@ fn synthesize_marker(
     ir.open_methods.insert(marker);
     ir.synthetic_methods.insert(marker);
     ir.deprecated_methods.insert(marker);
-    ir.fn_params
-        .insert(marker, FnParamInfo::identities(identities));
+    ir.facts_mut(marker).params = Some(FnParamInfo::identities(identities));
     marker
 }

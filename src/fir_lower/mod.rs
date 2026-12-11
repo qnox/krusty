@@ -30,7 +30,6 @@ mod class_activation;
 mod classifier_references;
 mod companion_blocks;
 mod constant_evaluation;
-mod constant_folding;
 #[cfg(test)]
 mod construction_target_tests;
 mod constructors;
@@ -52,6 +51,7 @@ mod floating_equality;
 mod function_references;
 mod function_value_conversions;
 mod generics;
+mod inherited_superclass_members;
 mod initialization;
 mod inline_body;
 #[cfg(test)]
@@ -72,8 +72,9 @@ mod module_declarations;
 mod node_positions;
 mod package_declarations;
 mod properties;
+#[cfg(test)]
+mod property_dispatch_tests;
 mod property_references;
-mod ranges;
 mod safe_call_equality;
 mod sam_conversions;
 #[cfg(test)]
@@ -84,7 +85,9 @@ mod statement;
 mod string_concatenation;
 mod tailrec;
 mod type_operations;
+mod version_wrappers;
 mod when_expressions;
+use when_expressions::CheckedWhen;
 #[cfg(test)]
 mod when_result_type_tests;
 mod with_index_loops;
@@ -267,6 +270,14 @@ pub(crate) fn lower_body_with_context(
         },
         &mut local_callables.dependency_templates,
     );
+    // A `const val` initializer is evaluated by kotlinc's frontend, which renders every constant
+    // as text on every target and folds NaN results.
+    if index
+        .declaration_header(declaration)
+        .is_some_and(|header| header.flags.has(crate::fir::DeclarationFlags::CONST))
+    {
+        lowering.constants = constant_evaluation::ConstantEvaluation::for_const_initializer();
+    }
     let root_is_default = body.is_default_fragment();
     lowering.expansion_enclosure = root_enclosure(index, lowering.ir, declaration);
     lowering.allows_empty_inline_caller_name = matches!(
@@ -400,6 +411,10 @@ struct BodyLowering<'a> {
     context_value_count: u32,
     context_value_ordinals: Vec<u32>,
     has_extension_receiver: bool,
+    /// Where the lifted capture parameters start: after the context parameters and extension
+    /// receiver of a local function, which take the leading slots (see
+    /// [`crate::fir::FirBody::capture_parameter_start`]), and at zero for every other body.
+    capture_start: u32,
     capture_count: u32,
     class_constructor_capture_count: u32,
     class_constructor_context_count: u32,
@@ -597,6 +612,9 @@ pub(crate) struct LocalCallableRealization {
     implicit_receiver_captures: Vec<crate::fir::FirImplicitReceiverCapture>,
     /// The physical order of `captures` and `implicit_receiver_captures`.
     capture_parameters: Vec<crate::fir::FirCaptureParameter>,
+    /// The physical position of the first capture (see
+    /// [`crate::fir::FirBody::capture_parameter_start`]).
+    capture_start: u32,
     context_parameter_count: u32,
     has_extension_receiver: bool,
     /// The type parameters the callable's closure captures (see `local_type_parameters`).
@@ -612,6 +630,46 @@ impl LocalCallableRealization {
     fn in_capture_order<T>(&self, items: Vec<T>) -> Vec<T> {
         in_capture_order(&self.capture_parameters, items, self.captures.len())
     }
+
+    /// The physical position of the logical parameter `logical`: the callable's own context
+    /// parameters, extension receiver and value parameters, which the captures interrupt.
+    fn physical_parameter(&self, logical: usize) -> usize {
+        lifted_physical_parameter(self.capture_start as usize, self.capture_count(), logical)
+    }
+
+    /// The physical parameter list of a call whose captures are `captures`, in physical order,
+    /// and whose logical arguments are `logical`.
+    fn physical_arguments<T>(&self, captures: Vec<T>, logical: Vec<T>) -> Vec<T> {
+        with_lifted_captures(self.capture_start as usize, captures, logical)
+    }
+
+    /// The callable's logical parameters among its `physical` ones.
+    fn logical_parameters<T: Copy>(&self, physical: &[T]) -> Vec<T> {
+        let start = self.capture_start as usize;
+        physical[..start]
+            .iter()
+            .chain(&physical[start + self.capture_count()..])
+            .copied()
+            .collect()
+    }
+}
+
+/// See [`LocalCallableRealization::physical_parameter`].
+fn lifted_physical_parameter(capture_start: usize, captures: usize, logical: usize) -> usize {
+    if logical < capture_start {
+        logical
+    } else {
+        logical + captures
+    }
+}
+
+/// `logical`, a lifted callable's own parameters, with `captures` placed at `capture_start`.
+fn with_lifted_captures<T>(capture_start: usize, captures: Vec<T>, logical: Vec<T>) -> Vec<T> {
+    let mut logical = logical.into_iter();
+    let mut physical = logical.by_ref().take(capture_start).collect::<Vec<_>>();
+    physical.extend(captures);
+    physical.extend(logical);
+    physical
 }
 
 /// `items`, a lifted callable's captures given as its `values` captured values then its captured
@@ -716,7 +774,7 @@ impl<'a> BodyLowering<'a> {
             .and_then(|count| count.checked_add(u32::from(has_extension_receiver)))
             .expect("too many FIR value slots");
         Self {
-            constants: constant_evaluation::ConstantEvaluation::default(),
+            constants: constant_evaluation::ConstantEvaluation::for_body(ir),
             expression_states: vec![LoweringState::Uncomputed; body.expression_count()],
             statement_states: vec![LoweringState::Uncomputed; body.statement_count()],
             body,
@@ -728,6 +786,7 @@ impl<'a> BodyLowering<'a> {
             context_value_count,
             context_value_ordinals,
             has_extension_receiver,
+            capture_start: body.capture_parameter_start(),
             capture_count,
             class_constructor_capture_count,
             class_constructor_context_count,
@@ -859,18 +918,31 @@ impl<'a> BodyLowering<'a> {
     }
 
     fn value_slot(&self, value: crate::fir::LocalValueId) -> u32 {
-        let parameter_start = self.capture_count
+        if value.raw() < self.context_value_count {
+            return self.context_parameter_start()
+                + self.context_value_ordinals[value.raw() as usize];
+        }
+        self.capture_count
             + self.class_constructor_capture_count
             + self.class_constructor_context_count
-            + u32::from(self.has_dispatch_receiver);
-        if value.raw() < self.context_value_count {
-            return parameter_start + self.context_value_ordinals[value.raw() as usize];
-        }
-        parameter_start
+            + u32::from(self.has_dispatch_receiver)
             + self.context_parameter_count
             + u32::from(self.has_extension_receiver)
             + value.raw()
             - self.context_value_count
+    }
+
+    /// The slot of this body's first context parameter, which its extension receiver follows. A
+    /// local function's own receivers lead its captures; every other body's follow them, its
+    /// dispatch receiver and a local class's constructor prefix.
+    fn context_parameter_start(&self) -> u32 {
+        if self.capture_start != 0 {
+            return 0;
+        }
+        self.capture_count
+            + u32::from(self.has_dispatch_receiver)
+            + self.class_constructor_capture_count
+            + self.class_constructor_context_count
     }
 
     fn implicit_receiver_slot(&self, current: bool, depth: u32) -> Option<u32> {
@@ -885,10 +957,7 @@ impl<'a> BodyLowering<'a> {
     /// The slots of this body's own implicit receivers, innermost first: the extension receiver,
     /// the context receivers, then the dispatch receiver.
     fn receiver_slots(&self) -> impl Iterator<Item = u32> + '_ {
-        let context_start = self.capture_count
-            + u32::from(self.has_dispatch_receiver)
-            + self.class_constructor_capture_count
-            + self.class_constructor_context_count;
+        let context_start = self.context_parameter_start();
         let extension = self
             .has_extension_receiver
             .then_some(context_start + self.context_parameter_count);
@@ -1055,6 +1124,23 @@ fn directly_shared_locals(
     shared
 }
 
+/// How a callable's body is returned, beyond its checked result.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct CallableBodyShape {
+    /// The body's `Unit` result is a value the callable returns.
+    pub(super) unit_as_value: bool,
+    /// The body is a lambda's, which completes a `Nothing` tail without a result.
+    pub(super) lambda_body: bool,
+}
+
+impl CallableBodyShape {
+    /// A declared or local function, which returns the value its body produces.
+    pub(super) const DECLARED: Self = Self {
+        unit_as_value: false,
+        lambda_body: false,
+    };
+}
+
 /// The source line an implicit `Unit` return carries, which depends on the body's shape.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum UnitReturnLine {
@@ -1079,7 +1165,11 @@ pub(super) fn implicit_return_end(ir: &IrFile, value: ExprId) -> Option<u32> {
     let mut end = ir.end_line(value);
     // The outermost inline expansion owns the call's end line. A region nested inside it, and the
     // value that region returns, keep their own ends for SMAP and do not replace the call.
-    let mut inline_call_end = ir.inline_regions.contains(&value);
+    // `suspendCoroutineUninterceptedOrReturn` is an inline call too, whose block is its body.
+    let is_inline_call = |expression| {
+        ir.inline_regions.contains(&expression) || ir.is_unintercepted_suspension(expression)
+    };
+    let mut inline_call_end = is_inline_call(value);
     let mut returned = value;
     while let crate::ir::IrExpr::Block {
         value: Some(inner), ..
@@ -1087,7 +1177,7 @@ pub(super) fn implicit_return_end(ir: &IrFile, value: ExprId) -> Option<u32> {
     {
         returned = *inner;
         let inner_end = ir.end_line(returned);
-        if ir.inline_regions.contains(&returned) {
+        if is_inline_call(returned) {
             if !inline_call_end {
                 inline_call_end = true;
                 end = inner_end.or(end);
@@ -1108,10 +1198,14 @@ fn finish_callable_body(
     mut roots: Vec<ExprId>,
     result: crate::types::Ty,
     implicit_return: bool,
-    unit_as_value: bool,
+    shape: CallableBodyShape,
     unit_return_line: Option<UnitReturnLine>,
     origin: crate::fir::OriginId,
 ) -> Result<ExprId, FirLoweringFailure> {
+    let CallableBodyShape {
+        unit_as_value,
+        lambda_body,
+    } = shape;
     let first_generated = ir.exprs.len();
     if unit_as_value {
         inline_returns::materialize_unit_callable_returns(ir, &roots);
@@ -1153,8 +1247,22 @@ fn finish_callable_body(
         let value = roots
             .pop()
             .ok_or(FirLoweringFailure::MissingBodyResult { origin })?;
+        // A lambda that ends by reading a `Nothing` value produces no result: kotlinc drops the read
+        // and the backend completes the return with its own default for the physical type.
+        let implicit_end = implicit_return_end(ir, value);
+        let reads_nothing = lambda_body
+            && result.non_null() != crate::types::Ty::Nothing
+            && reads_value_only(ir, value)
+            && ir
+                .logical_type(value)
+                .is_some_and(|ty| !ty.is_nullable() && ty.non_null() == crate::types::Ty::Nothing);
+        let value = if reads_nothing {
+            ir.add_expr(crate::ir::IrExpr::NoResult)
+        } else {
+            value
+        };
         let return_value = ir.add_expr(crate::ir::IrExpr::Return(Some(value)));
-        if let Some(end) = implicit_return_end(ir, value) {
+        if let Some(end) = implicit_end {
             ir.mark_implicit_return_end_line(return_value, end);
         }
         roots.push(return_value);
@@ -1178,6 +1286,20 @@ fn finish_callable_body(
         );
     }
     Ok(body)
+}
+
+/// Whether `expression` is a plain local read, possibly in blocks that hold nothing else.
+fn reads_value_only(ir: &IrFile, mut expression: ExprId) -> bool {
+    loop {
+        match ir.expr(expression) {
+            crate::ir::IrExpr::GetValue(_) => return true,
+            crate::ir::IrExpr::Block {
+                stmts,
+                value: Some(value),
+            } if stmts.is_empty() => expression = *value,
+            _ => return false,
+        }
+    }
 }
 
 /// The end line of a `Unit` expression body's trailing root. A checked `CoerceToUnit` wraps the

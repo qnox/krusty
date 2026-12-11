@@ -72,6 +72,9 @@ fn authenticate_role(
         return Ok(None);
     }
     let identity = selected.identity();
+    if bodies.declares_in_metadata(identity) {
+        return metadata_accessor(selected, role).map(Some);
+    }
     let (arena, function) = bodies.function(identity).ok_or_else(|| {
         KlibBodyDeclineReason::SignatureMismatch(
             "the selected accessor has no serialized function header".to_owned(),
@@ -156,10 +159,54 @@ fn authenticate_role(
         params: params.to_vec(),
         ret,
         context_count,
+        extension_receiver: extension,
         class_type_parameters,
         callable: None,
         type_parameters,
         type_parameter_bounds,
         reified_type_parameters,
     }))
+}
+
+/// The accessor of a non-generic class a library declares in its metadata alone, as an interop
+/// struct member: no IR is serialized for it, so the provider's selected declaration is the whole
+/// contract. The class is the receiver; the accessor takes no context, extension or type
+/// parameter of its own.
+fn metadata_accessor(
+    selected: KlibBodyCallable<'_>,
+    role: KlibAccessorRole,
+) -> Result<LinkedAccessor, KlibBodyDeclineReason> {
+    let mismatch = |detail: &str| KlibBodyDeclineReason::SignatureMismatch(detail.to_owned());
+    let accessor = selected
+        .accessor()
+        .ok_or_else(|| mismatch("a metadata accessor has no property identity"))?;
+    let class = selected
+        .class_contract()
+        .filter(|_| selected.is_member())
+        .ok_or_else(|| mismatch("a metadata accessor is not a class member"))?;
+    if !class.parameters.formals.is_empty()
+        || selected.context_count() != 0
+        || !selected.type_parameters().is_empty()
+        || selected
+            .generic_signature()
+            .is_some_and(|generic| generic.receiver.is_some())
+    {
+        return Err(mismatch(
+            "a metadata accessor is not a plain member of a non-generic class",
+        ));
+    }
+    Ok(LinkedAccessor {
+        property: accessor.property,
+        write: role == KlibAccessorRole::Setter,
+        receiver: Some(super::class_headers::declared_receiver(class)),
+        params: selected.params().to_vec(),
+        ret: selected.ret(),
+        context_count: 0,
+        extension_receiver: false,
+        class_type_parameters: Vec::new(),
+        callable: None,
+        type_parameters: Vec::new(),
+        type_parameter_bounds: Vec::new(),
+        reified_type_parameters: Vec::new(),
+    })
 }

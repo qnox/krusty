@@ -7,7 +7,7 @@ use crate::fir::{
     FirBody, FirCapture, FirImplicitReceiverCapture, FirLocalCallableRef, FirStatementId,
     FirStatementKind, LocalCallableId,
 };
-use crate::ir::{Callee, ExprId, IrExpr, IrFunction};
+use crate::ir::{Callee, ExprId, IrCallableReference, IrExpr, IrFunction};
 use crate::types::{Ty, TyKind};
 
 use super::tailrec::{finish_tailrec_body, Frame as TailrecFrame};
@@ -34,6 +34,7 @@ impl BodyLowering<'_> {
                 declaration,
                 callable,
                 suspend,
+                operator,
                 // Read where it is used, once the borrow of `self.body` has ended: lowering the
                 // nested body needs `&mut self`, so the statement is matched a second time below.
                 tailrec: _,
@@ -46,6 +47,18 @@ impl BodyLowering<'_> {
             if *suspend && !self.ir.suspend_funs.contains(&function) {
                 self.ir.suspend_funs.push(function);
             }
+            if *operator {
+                self.ir.operator_fns.insert(function);
+            }
+            // Lifted, a local function is signed as a declared one is: its context parameters,
+            // then its extension receiver, ahead of everything else.
+            if body.receiver_type().is_some() {
+                self.ir.extension_receiver_fns.insert(function);
+            }
+            if !body.context_receiver_types().is_empty() {
+                self.ir.declared_parameters_mut(function).context_count =
+                    body.context_receiver_types().len();
+            }
             let captured_type_parameters = self.local_captured_type_parameters(body);
             self.attach_local_type_parameters(function, body, &captured_type_parameters);
             let realization = LocalCallableRealization {
@@ -56,6 +69,7 @@ impl BodyLowering<'_> {
                 captures: body.captures().to_vec(),
                 implicit_receiver_captures: body.implicit_receiver_captures().to_vec(),
                 capture_parameters: body.capture_parameters(),
+                capture_start: body.capture_parameter_start(),
                 context_parameter_count: body.context_receiver_types().len() as u32,
                 has_extension_receiver: body.receiver_type().is_some(),
                 captured_type_parameters,
@@ -211,9 +225,8 @@ impl BodyLowering<'_> {
         } else {
             self.bound_all_captures(target.body_depth, &realization)?
         };
-        let mut logical_parameter_types = self.ir.functions[realization.function as usize].params
-            [realization.capture_count()..]
-            .to_vec();
+        let mut logical_parameter_types = realization
+            .logical_parameters(&self.ir.functions[realization.function as usize].params);
         let extension_receiver = extension_receiver
             .map(|receiver| {
                 let declared = logical_parameter_types
@@ -340,8 +353,8 @@ impl BodyLowering<'_> {
             })
             .collect::<Vec<_>>();
         let omitted = slots.iter().any(Option::is_none);
-        let mut physical = captures.into_iter().map(Some).collect::<Vec<_>>();
-        physical.extend(slots);
+        let physical =
+            realization.physical_arguments(captures.into_iter().map(Some).collect(), slots);
         let (callee, args) = if omitted {
             let defaults = self.ir.param_defaults(realization.function).ok_or(
                 FirLoweringFailure::MissingLocalDefault {
@@ -453,6 +466,7 @@ impl BodyLowering<'_> {
             captures: body.captures().to_vec(),
             implicit_receiver_captures: body.implicit_receiver_captures().to_vec(),
             capture_parameters: body.capture_parameters(),
+            capture_start: body.capture_parameter_start(),
             context_parameter_count: body.context_receiver_types().len() as u32,
             has_extension_receiver: body.receiver_type().is_some(),
             captured_type_parameters,
@@ -655,6 +669,19 @@ impl BodyLowering<'_> {
         }
         let own_start = u32::try_from(context_count + capture_count + bound_receiver_count)
             .map_err(|_| FirLoweringFailure::MissingLocalCallable(target.clone()))?;
+        let mut adapter_input_types = reference.params.clone();
+        if unbound_receiver_count != 0 {
+            let receiver = realization.context_parameter_count as usize;
+            let Some(input) = adapter_input_types.get_mut(receiver.saturating_sub(context_count))
+            else {
+                return Ok(None);
+            };
+            IrCallableReference::apply_adapter_target_type(
+                input,
+                self.ir.functions[realization.function as usize].params
+                    [realization.physical_parameter(receiver)],
+            );
+        }
         let identity_arguments;
         let adapted_arguments = if let Some(adaptation) = adaptation {
             adaptation.arguments.as_ref()
@@ -675,6 +702,11 @@ impl BodyLowering<'_> {
                 .collect::<Vec<_>>();
             &identity_arguments
         };
+        let vararg_parameter = self
+            .ir
+            .declared_parameters(realization.function)
+            .vararg
+            .map(|vararg| u32::try_from(vararg.index).expect("too many local parameters"));
         let mut arguments = Vec::with_capacity(adapted_arguments.len());
         for (parameter, argument) in adapted_arguments.iter().enumerate() {
             let parameter = u32::try_from(parameter).expect("too many local parameters");
@@ -687,9 +719,9 @@ impl BodyLowering<'_> {
                     // function is compiled once against its declared parameter, so a primitive
                     // substituted for a type parameter is coerced here. The backend boxes it.
                     let declaration = parameter as usize;
-                    let physical = capture_count
-                        + declaration
-                        + declaration_parameter_slot_offset(realization, declaration);
+                    let physical = realization.physical_parameter(
+                        declaration + declaration_parameter_slot_offset(realization, declaration),
+                    );
                     let Some(declared) = self.ir.functions[realization.function as usize]
                         .params
                         .get(physical)
@@ -697,16 +729,26 @@ impl BodyLowering<'_> {
                     else {
                         return Ok(None);
                     };
+                    IrCallableReference::apply_vararg_adapter_target_type(
+                        &mut adapter_input_types[*source as usize],
+                        adaptation
+                            .and_then(|adaptation| adaptation.parameter_types.get(declaration))
+                            .map_or(declared, |parameter| parameter.get()),
+                        vararg_parameter == Some(parameter),
+                    );
                     let value = self.ir.add_expr(IrExpr::GetValue(
                         own_start
                             .checked_add(*source)
                             .expect("adapted reference parameter overflow"),
                     ));
-                    crate::ir::IrCheckedArgument::Expression {
+                    let value = self.coerce_to_declared(value, actual, declared);
+                    super::checked_arguments::reference_argument(
+                        self.ir,
                         parameter,
-                        value: self.coerce_to_declared(value, actual, declared),
-                        context: Default::default(),
-                    }
+                        value,
+                        actual,
+                        vararg_parameter,
+                    )
                 }
                 crate::fir::FirAdaptedReferenceArgument::Context => {
                     if parameter as usize >= context_count {
@@ -744,6 +786,11 @@ impl BodyLowering<'_> {
                         let Some(actual) = reference.params.get(source as usize).copied() else {
                             return Ok(None);
                         };
+                        IrCallableReference::apply_vararg_adapter_target_type(
+                            &mut adapter_input_types[source as usize],
+                            declared,
+                            *whole_array,
+                        );
                         let value = self.ir.add_expr(IrExpr::GetValue(
                             own_start
                                 .checked_add(source)
@@ -799,7 +846,8 @@ impl BodyLowering<'_> {
             .callable_reference_adapter_body(call, selected_result, reference.ret);
         let mut parameters = (0..context_count)
             .map(|context| {
-                self.ir.functions[realization.function as usize].params[capture_count + context]
+                self.ir.functions[realization.function as usize].params
+                    [realization.physical_parameter(context)]
             })
             .collect::<Vec<_>>();
         parameters.extend(
@@ -820,7 +868,7 @@ impl BodyLowering<'_> {
         if bound_extension_receiver.is_some() {
             parameters.push(
                 self.ir.functions[realization.function as usize].params
-                    [capture_count + realization.context_parameter_count as usize],
+                    [realization.physical_parameter(realization.context_parameter_count as usize)],
             );
         }
         parameters.extend(reference.params.iter().copied());
@@ -888,7 +936,9 @@ impl BodyLowering<'_> {
                     declaration_result: selected_result,
                     declaration_suspend: realization.suspend,
                     adaptation: adaptation.cloned().map(Box::new),
+                    adapter_input_types: adapter_input_types.into_boxed_slice(),
                     reflection_owner: None,
+                    reflective_classifiers: None,
                 },
             ))),
         ))
@@ -1038,11 +1088,11 @@ impl BodyLowering<'_> {
         let params = local_function_parameters(body);
         let param_checks = vec![None; params.len()];
         let receiver_parameter = body.receiver_type().map(|_| {
-            u32::try_from(
-                body.captures().len()
-                    + body.implicit_receiver_captures().len()
-                    + body.context_receiver_types().len(),
-            )
+            u32::try_from(super::lifted_physical_parameter(
+                body.capture_parameter_start() as usize,
+                body.captures().len() + body.implicit_receiver_captures().len(),
+                body.context_receiver_types().len(),
+            ))
             .expect("too many lambda receiver parameters")
         });
         let source_name = body.debug_name().unwrap_or("$fir_lambda");
@@ -1061,9 +1111,7 @@ impl BodyLowering<'_> {
             is_static: true,
             dispatch_receiver: None,
         });
-        self.ir
-            .fn_source_names
-            .insert(function, source_name.to_owned());
+        self.ir.facts_mut(function).source_name = Some(source_name.to_owned());
         self.ir
             .set_method_visibility(function, crate::types::Visibility::Private);
         if let Some(vararg) = body.vararg_parameter() {
@@ -1138,9 +1186,9 @@ impl BodyLowering<'_> {
             .map(|capture| super::lower_captured_receiver(&capture.receiver))
             .collect();
         self.ir
-            .fn_params
-            .entry(function)
-            .or_insert_with(|| crate::ir::FnParamInfo::identities(parameter_identities))
+            .facts_mut(function)
+            .params
+            .get_or_insert_with(|| crate::ir::FnParamInfo::identities(parameter_identities))
             .captured_receivers = captured_receivers;
         if let Some(line) = local_function_debug_line(body) {
             self.ir.function_position_mut(function).decl_line = Some(line);
@@ -1211,6 +1259,7 @@ impl BodyLowering<'_> {
                         }
                     },
                     explicit_suspend: source_lambda.explicit_suspend(),
+                    restricted_receiver: source_lambda.restricted_receiver(),
                     class_provenance: None,
                 },
             );
@@ -1303,8 +1352,9 @@ impl BodyLowering<'_> {
         super::body_trace::trace_checked_body(body, self.index);
         let identities = self
             .ir
-            .fn_params
-            .get(&function)
+            .facts(function)
+            .params
+            .as_ref()
             .map(|parameters| parameters.identities.as_slice())
             .expect("a lifted callable publishes its parameter identities before its body lowers");
         let capture_slots = body
@@ -1379,14 +1429,17 @@ impl BodyLowering<'_> {
         let mut defaults = vec![None; local_function_parameters(body).len()];
         nested.in_default_argument = true;
         for default in body.default_values() {
-            let mut position = body.captures().len()
-                + body.implicit_receiver_captures().len()
-                + default.parameter as usize;
+            let mut logical = default.parameter as usize;
             if body.receiver_type().is_some()
                 && default.parameter >= body.context_receiver_types().len() as u32
             {
-                position += 1;
+                logical += 1;
             }
+            let position = super::lifted_physical_parameter(
+                body.capture_parameter_start() as usize,
+                body.captures().len() + body.implicit_receiver_captures().len(),
+                logical,
+            );
             let Some(slot) = defaults.get_mut(position) else {
                 return Err(FirLoweringFailure::MissingLocalDefault {
                     function,
@@ -1399,8 +1452,9 @@ impl BodyLowering<'_> {
         if defaults.iter().any(Option::is_some) {
             let parameters = nested
                 .ir
-                .fn_params
-                .get_mut(&function)
+                .facts_mut(function)
+                .params
+                .as_mut()
                 .expect("a lifted local function publishes its parameter identities first");
             assert_eq!(
                 parameters.identities.len(),
@@ -1451,7 +1505,7 @@ impl BodyLowering<'_> {
         // After the inline template is copied: a spliced copy is scoped by its call site.
         nested.ir.callable_scopes.extend(nested.lowered_root_block);
         let frame = tailrec
-            .then(|| local_tailrec_frame(nested.ir, function, nested.body_slots()))
+            .then(|| local_tailrec_frame(nested.ir, function, body))
             .transpose()?;
         let callable = if let Some(frame) = frame {
             finish_tailrec_body(
@@ -1467,7 +1521,10 @@ impl BodyLowering<'_> {
                 roots,
                 result,
                 body.has_implicit_return(),
-                unit_as_value,
+                super::CallableBodyShape {
+                    unit_as_value,
+                    lambda_body: retain_inline_template,
+                },
                 unit_return_line(body),
                 body_origin(body),
             )?
@@ -1621,13 +1678,12 @@ fn local_function_parameters(body: &FirBody) -> Vec<Ty> {
                 .map(|capture| capture.ty.get()),
         )
         .collect();
-    super::in_capture_order(&body.capture_parameters(), captures, body.captures().len())
-        .into_iter()
-        .chain(
-            body.context_receiver_types()
-                .iter()
-                .map(|receiver| receiver.get()),
-        )
+    let captures =
+        super::in_capture_order(&body.capture_parameters(), captures, body.captures().len());
+    let own = body
+        .context_receiver_types()
+        .iter()
+        .map(|receiver| receiver.get())
         .chain(body.receiver_type().map(|receiver| receiver.get()))
         .chain(
             body.parameters()
@@ -1635,7 +1691,8 @@ fn local_function_parameters(body: &FirBody) -> Vec<Ty> {
                 .skip(body.context_value_count() as usize)
                 .map(|parameter| parameter.ty.get()),
         )
-        .collect()
+        .collect();
+    super::with_lifted_captures(body.capture_parameter_start() as usize, captures, own)
 }
 
 /// What `body` captures, as the scope that declares each value names and classifies it. A value
@@ -1756,11 +1813,12 @@ fn local_function_parameter_identities(
                 )
             }),
     );
-    let mut identities = super::in_capture_order(
+    let captures = super::in_capture_order(
         &body.capture_parameters(),
         identities,
         body.captures().len(),
     );
+    let mut identities = Vec::new();
     let context_value_count = body.context_value_count() as usize;
     for ordinal in 0..body.context_receiver_types().len() {
         let semantic_ordinal = u32::try_from(ordinal).expect("too many context parameters");
@@ -1822,7 +1880,11 @@ fn local_function_parameter_identities(
                 }
             }),
     );
-    Ok(identities)
+    Ok(super::with_lifted_captures(
+        body.capture_parameter_start() as usize,
+        captures,
+        identities,
+    ))
 }
 
 fn local_function_debug_line(body: &FirBody) -> Option<u32> {
@@ -1864,42 +1926,32 @@ fn body_origin(body: &FirBody) -> crate::fir::OriginId {
         })
 }
 
-/// The tail-call frame of a LOCAL function: a physical capture prefix, then its logical parameters.
+/// The tail-call frame of a LOCAL function: its own context parameters and extension receiver,
+/// its captures, then its value parameters.
 ///
-/// A local function's IR parameter list leads with its CAPTURES — values the lifting added, which
-/// the declaration never wrote and a recursive call never passes — and `BodySlots::first_parameter`
-/// already points past them. Everything after that point is a logical parameter, in declaration
-/// order: the context parameters, the extension receiver where there is one, then the value
-/// parameters. A self-call passes exactly those, and the loop step must reassign every one of them
-/// and touch no capture.
-///
-/// Counting either side alone is what left whole source forms recursive. Taking the IR list's
-/// length writes a capture slot; taking the declaration's parameter count and subtracting the
-/// context values makes `is_self_call` compare the call's argument list against a smaller number,
-/// so a contextual local declined silently — and an extension receiver, which the IR carries as an
-/// ordinary parameter at its own position, was miscounted the same way. The difference between the
-/// two ends of the list is the one number that is right for all of them.
-/// A list shorter than the prefix is an invalid checked shape, so this FAILS rather than reading
-/// it as a function with no logical parameters: saturating there would silently give the loop a
-/// frame that reassigns nothing, which is exactly the "declined in silence" failure mode above.
+/// The captures are values the lifting added, which the declaration never wrote; a recursive call
+/// passes them back unchanged, so the loop step must reassign every other parameter and touch no
+/// capture. Their positions come from the body's own lifted layout
+/// ([`FirBody::capture_parameter_start`]), not from counting either side of the list.
+/// A list shorter than the captures' end is an invalid checked shape, so this FAILS rather than
+/// reading it as a function with no logical parameters: saturating there would silently give the
+/// loop a frame that reassigns nothing.
 fn local_tailrec_frame(
     ir: &crate::ir::IrFile,
     function: crate::ir::FunId,
-    slots: super::BodySlots,
+    body: &FirBody,
 ) -> Result<TailrecFrame, FirLoweringFailure> {
     let parameters = ir.functions[function as usize].params.len();
-    let logical_parameters = parameters
-        .checked_sub(slots.first_parameter as usize)
-        .ok_or(FirLoweringFailure::MalformedLocalFrame {
+    let start = body.capture_parameter_start() as usize;
+    let captures = start..start + body.captures().len() + body.implicit_receiver_captures().len();
+    if parameters < captures.end {
+        return Err(FirLoweringFailure::MalformedLocalFrame {
             function,
             parameters,
-            first_parameter: slots.first_parameter,
-        })?;
-    Ok(TailrecFrame::of_local_body(
-        function,
-        slots,
-        logical_parameters,
-    ))
+            captures_end: captures.end,
+        });
+    }
+    Ok(TailrecFrame::of_local_body(function, parameters, captures))
 }
 
 /// The sequence `body`'s own lifting site belongs to, in the source file that declares it.

@@ -183,19 +183,17 @@ impl BodyFirChecker<'_> {
                         intrinsic_const: super::calls::is_intrinsic_const(
                             &member.member.annotations,
                         ),
+                        numeric_unary:
+                            crate::libraries::intrinsic_const_numeric::selected_member_unary(
+                                &member.member,
+                            ),
                         overridden_declarations: member.member.overridden_declarations.clone(),
                         suspend: member.member.suspend(),
                         inline: member.member.inline,
                         inline_plan: super::inline_body_plan::publish(
                             member.member.inline_body_plan.as_deref(),
                             None,
-                            super::inline_body_plan::type_parameter_receiver(
-                                member
-                                    .member
-                                    .generic_sig
-                                    .as_ref()
-                                    .and_then(|signature| signature.receiver),
-                            ),
+                            member.member.generic_sig.as_ref(),
                         )
                         .map_err(|_| {
                             self.failure(span, BodyCheckFailureKind::UnsupportedCallShape)
@@ -256,18 +254,17 @@ impl BodyFirChecker<'_> {
                             .into_boxed_slice(),
                         semantic_role: callable.semantic_role,
                         intrinsic_const: super::calls::is_intrinsic_const(&callable.annotations),
+                        numeric_unary:
+                            crate::libraries::intrinsic_const_numeric::selected_callable_unary(
+                                callable,
+                            ),
                         overridden_declarations: callable.overridden_declarations.clone(),
                         suspend: callable.suspend,
                         inline: callable.inline,
                         inline_plan: super::inline_body_plan::publish(
                             callable.inline_body_plan.as_deref(),
                             Some(0),
-                            super::inline_body_plan::type_parameter_receiver(
-                                callable
-                                    .generic_sig
-                                    .as_deref()
-                                    .and_then(|signature| signature.receiver),
-                            ),
+                            callable.generic_sig.as_deref(),
                         )
                         .map_err(|_| {
                             self.failure(span, BodyCheckFailureKind::UnsupportedCallShape)
@@ -349,6 +346,7 @@ impl BodyFirChecker<'_> {
                             .into_boxed_slice(),
                         semantic_role: None,
                         intrinsic_const: false,
+                        numeric_unary: None,
                         overridden_declarations: Box::new([]),
                         suspend,
                         inline,
@@ -444,7 +442,7 @@ impl BodyFirChecker<'_> {
             .or_else(|| {
                 (actual != target).then_some(FirConversion {
                     origin,
-                    kind: FirConversionKind::SmartCast { to: target },
+                    kind: super::arguments::checked_smart_cast(actual, target),
                 })
             });
         Ok(FirReceiver { value, conversion })

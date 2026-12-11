@@ -29,11 +29,23 @@ pub struct RuntimeFunction {
 pub enum RuntimeDeclaration {
     /// A top-level function of this package.
     Package(TypeName),
+    /// A top-level extension function of this package. Its receiver is the first of the declared
+    /// parameters.
+    PackageExtension(TypeName),
     /// A member function this classifier declares.
     Member(TypeName),
+    /// The getter of a member property this classifier declares; the requirement's name is the
+    /// property's, it takes no parameters and returns the property's type.
+    MemberGetter(TypeName),
     /// A static function this classifier declares (a Java `static` method).
     Static(TypeName),
+    /// A constructor this classifier declares. The requirement's name is [`CONSTRUCTOR_NAME`] and
+    /// its result is the constructed classifier's type.
+    Constructor(TypeName),
 }
+
+/// The name a [`RuntimeDeclaration::Constructor`] requirement carries.
+pub const CONSTRUCTOR_NAME: &str = "<init>";
 
 /// A runtime function a plugin declares it may call: where it is declared, its name and its exact
 /// signature. A plugin lists these before the file is checked, so resolution can select each one
@@ -137,8 +149,12 @@ impl RuntimeFunction {
     /// `owner.name(Parameter, …): Result`, for a diagnostic.
     pub fn described(&self) -> String {
         let owner = match self.declaration {
-            RuntimeDeclaration::Package(package) => package,
-            RuntimeDeclaration::Member(owner) | RuntimeDeclaration::Static(owner) => owner,
+            RuntimeDeclaration::Package(package)
+            | RuntimeDeclaration::PackageExtension(package) => package,
+            RuntimeDeclaration::Member(owner)
+            | RuntimeDeclaration::MemberGetter(owner)
+            | RuntimeDeclaration::Static(owner)
+            | RuntimeDeclaration::Constructor(owner) => owner,
         };
         let params = self
             .params

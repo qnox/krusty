@@ -1,15 +1,10 @@
-//! `Comparator { a, b -> … }` — a functional interface the RUNTIME knows.
+//! `Comparator { a, b -> … }` — a functional interface the standard library declares.
 //!
-//! A `fun interface` declared in this file becomes an object wearing that interface's table, so a
-//! caller reaches its member through a program-wide member number. `kotlin.Comparator` needs none:
-//! nothing but its single `compare` is ever asked of it, and every caller is either the runtime or a
-//! call site that can see the type. So the conversion changes nothing about the object — it stays
-//! the ordinary FUNCTION VALUE the lambda already is, answering through the one invoke slot every
-//! function value declares.
-//!
-//! That is what lets `sortWith` work with no new calling convention: the runtime's sort invokes the
-//! comparator exactly as `map` invokes a transform. The sort is STABLE, as Kotlin's is, and
-//! stability is observable — two elements the comparator calls equal keep the order they were in.
+//! The conversion is the one every dependency `fun interface` gets: the object wears the
+//! interface's type and answers `compare` through the link's record of the member's KLIB identity,
+//! whether the caller is a library body (`sortWith`) or a call site that can see the type. The sort
+//! is STABLE, as Kotlin's is, and stability is observable — two elements the comparator calls equal
+//! keep the order they were in.
 //!
 //! Every expectation is kotlinc's, taken by running the same program under it.
 
@@ -80,4 +75,25 @@ fn sorted_with_answers_a_new_list_and_is_stable() {
          }\n";
     expect_box_ok_with_stdlib(source, "SortedWithStable");
     expect_native_box(source, "SortedWithStable", "OK");
+}
+
+/// `MutableListIterator.set` replaces the element the last `next()` or `previous()` answered, and
+/// has nothing to replace before either.
+#[test]
+fn a_mutable_list_iterator_sets_the_last_element_it_answered() {
+    let source = "fun box(): String {\n\
+         \x20   val list = mutableListOf(1, 2, 3)\n\
+         \x20   val it = list.listIterator()\n\
+         \x20   try { it.set(0); return \"fail before next\" } catch (e: IllegalStateException) {}\n\
+         \x20   it.next()\n\
+         \x20   it.set(10)\n\
+         \x20   it.next()\n\
+         \x20   it.next()\n\
+         \x20   it.set(30)\n\
+         \x20   it.previous()\n\
+         \x20   it.set(20)\n\
+         \x20   return if (list == listOf(10, 2, 20)) \"OK\" else \"fail \" + list\n\
+         }\n";
+    expect_box_ok_with_stdlib(source, "ListIteratorSet");
+    expect_native_box(source, "ListIteratorSet", "OK");
 }

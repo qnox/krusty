@@ -9,6 +9,7 @@
 
 use super::cinterop::link_facts;
 use super::linker::{ImportLibrary, ProgramLinkError};
+use super::platform_libraries::{self, PlatformLibraries, PlatformLibraryMismatch};
 use crate::NativeTarget;
 use krusty::klib_libraries::{
     KlibLibraries, KlibLibrariesOpenError, KlibLibraryInput, KlibSignatureLink, OpenedKlibLibraries,
@@ -29,13 +30,19 @@ pub struct NativeKlibInputs {
 
 /// How a program compiled under `profile` links a signature several of its libraries declare: as
 /// kotlinc-native does, to the last library declaring it
-/// ([`krusty::kotlin_version::Quirk::LinkBindsASignatureToTheLastLibraryDeclaringIt`]), or to the
-/// declaration each call was bound to.
+/// ([`krusty::kotlin_version::Quirk::LinkBindsASignatureToTheLastLibraryDeclaringIt`]), to the
+/// first library declaring it unless the function is inline
+/// ([`krusty::kotlin_version::Quirk::NativeLinkBindsANonInlineSignatureToTheFirstLibraryDeclaringIt`]),
+/// or to the declaration each call was bound to.
 pub fn signature_link(
     profile: krusty::kotlin_version::ReferenceProfile,
 ) -> krusty::klib_libraries::KlibSignatureLink {
     if profile.has(krusty::kotlin_version::Quirk::LinkBindsASignatureToTheLastLibraryDeclaringIt) {
         krusty::klib_libraries::KlibSignatureLink::LastLibrary
+    } else if profile.has(
+        krusty::kotlin_version::Quirk::NativeLinkBindsANonInlineSignatureToTheFirstLibraryDeclaringIt,
+    ) {
+        krusty::klib_libraries::KlibSignatureLink::FirstLibraryExceptInline
     } else {
         krusty::klib_libraries::KlibSignatureLink::DeclaringModule
     }
@@ -49,8 +56,19 @@ impl NativeKlibInputs {
         target: NativeTarget,
         link: KlibSignatureLink,
     ) -> Result<Self, NativeKlibInputsOpenError> {
+        Self::assemble(inputs, target, link, |_| Ok(()))
+    }
+
+    /// Open `inputs`, let `verify` refuse the frozen archives, and only then publish them.
+    fn assemble(
+        inputs: &[KlibLibraryInput],
+        target: NativeTarget,
+        link: KlibSignatureLink,
+        verify: impl FnOnce(&OpenedKlibLibraries<'_>) -> Result<(), NativeKlibInputsOpenError>,
+    ) -> Result<Self, NativeKlibInputsOpenError> {
         let opened = OpenedKlibLibraries::open_native(inputs)
             .map_err(|error| NativeKlibInputsOpenError::Klib(Box::new(error)))?;
+        verify(&opened)?;
         let imports = interop_link_libraries(&opened, target)
             .map_err(|error| NativeKlibInputsOpenError::Link(Box::new(error)))?;
         let modules = opened
@@ -68,12 +86,82 @@ impl NativeKlibInputs {
         })
     }
 
+    /// Open `inputs` as [`open`](Self::open) does, reading every interop library whose module
+    /// `platform` has krusty's own library for from that library instead, in the same role.
+    ///
+    /// The selected input's manifest and the frozen manifest of the library read in its place
+    /// must agree on every identity field, or the open is refused naming the first that differs.
+    /// [`module_name`](Self::module_name) still answers for the selected path.
+    pub fn open_with_platform(
+        inputs: &[KlibLibraryInput],
+        target: NativeTarget,
+        link: KlibSignatureLink,
+        platform: &PlatformLibraries,
+    ) -> Result<Self, NativeKlibInputsOpenError> {
+        if platform.is_empty() {
+            return Self::open(inputs, target, link);
+        }
+        let klib_error = |error| NativeKlibInputsOpenError::Klib(Box::new(error));
+        let mut stock = Vec::new();
+        let substituted = inputs
+            .iter()
+            .map(|input| {
+                let manifest = krusty::klib::KlibArchive::open(input.path())
+                    .and_then(|archive| archive.manifest())
+                    .map_err(|error| klib_error(KlibLibrariesOpenError::Archive(error)))?;
+                let replacement = manifest
+                    .unique_name()
+                    .filter(|_| manifest.get("interop") == Some("true"))
+                    .and_then(|module| platform.replacement(module));
+                Ok(match replacement {
+                    Some(replacement) => {
+                        stock.push((input.path().to_path_buf(), manifest));
+                        input.substituted(replacement.to_path_buf())
+                    }
+                    None => input.clone(),
+                })
+            })
+            .collect::<Result<Vec<_>, NativeKlibInputsOpenError>>()?;
+        let mut opened = Self::assemble(&substituted, target, link, |opened| {
+            for (stock_path, stock_manifest) in &stock {
+                let module = stock_manifest.unique_name().unwrap_or_default();
+                let replacement = platform
+                    .replacement(module)
+                    .expect("a substituted module has a replacement");
+                let frozen = opened
+                    .archives()
+                    .find(|(path, _)| *path == replacement)
+                    .map(|(_, archive)| archive.manifest())
+                    .expect("the substituted library was opened")
+                    .map_err(|error| klib_error(KlibLibrariesOpenError::Archive(error)))?;
+                if let Some(mismatch) = platform_libraries::mismatch(
+                    module,
+                    (stock_path, stock_manifest),
+                    (replacement, &frozen),
+                ) {
+                    return Err(NativeKlibInputsOpenError::Platform(Box::new(mismatch)));
+                }
+            }
+            Ok(())
+        })?;
+        for ((path, _), input) in opened.modules.iter_mut().zip(inputs) {
+            *path = input.path().to_path_buf();
+        }
+        Ok(opened)
+    }
+
     /// The module name (manifest `unique_name`) of the library opened from `path`, read from the
     /// same archive generation the declarations came from.
     pub fn module_name(&self, path: &Path) -> Option<&str> {
+        let identity = std::fs::canonicalize(path).ok();
         self.modules
             .iter()
-            .find(|(opened, _)| opened == path)
+            .find(|(opened, _)| {
+                opened == path
+                    || identity.as_ref().is_some_and(|identity| {
+                        std::fs::canonicalize(opened).ok().as_ref() == Some(identity)
+                    })
+            })
             .map(|(_, name)| name.as_str())
     }
 
@@ -100,6 +188,8 @@ pub enum NativeKlibInputsOpenError {
     Klib(Box<KlibLibrariesOpenError>),
     /// A Native interop library's target or captured link facts are invalid.
     Link(Box<ProgramLinkError>),
+    /// krusty's platform library is not the same library as the stock one it would stand in for.
+    Platform(Box<PlatformLibraryMismatch>),
 }
 
 impl std::fmt::Display for NativeKlibInputsOpenError {
@@ -107,6 +197,7 @@ impl std::fmt::Display for NativeKlibInputsOpenError {
         match self {
             Self::Klib(error) => error.fmt(formatter),
             Self::Link(error) => error.fmt(formatter),
+            Self::Platform(mismatch) => mismatch.fmt(formatter),
         }
     }
 }
@@ -179,6 +270,17 @@ mod tests {
         /// A metadata-only KLIB named `name` with the manifest `properties` and the `facts`
         /// entry for linux_x64.
         fn klib(&self, name: &str, properties: &[(&str, &str)], facts: Option<&[u8]>) -> PathBuf {
+            self.klib_file(name, name, properties, facts)
+        }
+
+        /// [`klib`](Self::klib), written to the file `file.klib`.
+        fn klib_file(
+            &self,
+            file: &str,
+            name: &str,
+            properties: &[(&str, &str)],
+            facts: Option<&[u8]>,
+        ) -> PathBuf {
             let mut writer = KlibWriter::native_test_fixture(name);
             for (key, value) in properties {
                 writer.set_property(key, value);
@@ -186,7 +288,7 @@ mod tests {
             if let Some(facts) = facts {
                 writer.add_file(&link_facts::entry("linux_x64"), facts.to_vec());
             }
-            let path = self.0.join(format!("{name}.klib"));
+            let path = self.0.join(format!("{file}.klib"));
             writer.write_archive(&path).expect("write the KLIB");
             path
         }
@@ -211,6 +313,28 @@ mod tests {
             .map(KlibLibraryInput::dependency)
             .collect::<Vec<_>>();
         NativeKlibInputs::open(&inputs, target, KlibSignatureLink::default())
+    }
+
+    #[test]
+    fn a_library_is_found_by_any_spelling_of_its_path() {
+        let scratch = Scratch::new("spelling");
+        let library = scratch.klib("spelled", &[("native_targets", "linux_x64")], None);
+        let inputs = open_dependencies(vec![library.clone()], LINUX_X64).expect("assembled");
+        let indirect = library
+            .parent()
+            .expect("a parent directory")
+            .join("..")
+            .join(
+                library
+                    .parent()
+                    .and_then(Path::file_name)
+                    .expect("a directory name"),
+            )
+            .join("spelled.klib");
+        assert_ne!(indirect, library);
+        assert_eq!(inputs.module_name(&library), Some("spelled"));
+        assert_eq!(inputs.module_name(&indirect), Some("spelled"));
+        assert_eq!(inputs.module_name(&scratch.0.join("other.klib")), None);
     }
 
     #[test]
@@ -368,5 +492,110 @@ mod tests {
         assert_eq!(second.imports()[0].soname(), "libsecond.so");
         assert!(second.imports()[0].export("selected_second").is_some());
         assert!(second.imports()[0].export("selected_first").is_none());
+    }
+
+    fn open_with_platform(
+        paths: Vec<PathBuf>,
+        replacement: PathBuf,
+    ) -> Result<NativeKlibInputs, NativeKlibInputsOpenError> {
+        let inputs = paths
+            .into_iter()
+            .map(KlibLibraryInput::dependency)
+            .collect::<Vec<_>>();
+        let platform = PlatformLibraries::from_paths([replacement]).expect("a platform library");
+        NativeKlibInputs::open_with_platform(
+            &inputs,
+            LINUX_X64,
+            KlibSignatureLink::default(),
+            &platform,
+        )
+    }
+
+    #[test]
+    fn a_stock_platform_library_is_read_from_krustys_build_in_its_place() {
+        let scratch = Scratch::new("platform");
+        let stock = scratch.klib_file("stock", "platform.example", &interop("linux_x64"), None);
+        let replacement = scratch.klib_file(
+            "replacement",
+            "platform.example",
+            &interop("linux_x64"),
+            Some(b"library libexample.so\nfunction example_call\n"),
+        );
+        let other = scratch.klib("other", &interop("linux_x64"), None);
+        let inputs = open_with_platform(vec![stock.clone(), other.clone()], replacement)
+            .expect("the replacement stands in for the stock library");
+        assert_eq!(
+            inputs.imports(),
+            [ImportLibrary::new(
+                "libexample.so".to_string(),
+                [(
+                    "example_call".to_string(),
+                    Export {
+                        kind: ExportKind::Function,
+                        version: None,
+                    },
+                )],
+            )
+            .expect("a valid library")]
+            .as_slice(),
+            "the link facts are the replacement's"
+        );
+        assert_eq!(inputs.module_name(&stock), Some("platform.example"));
+        assert_eq!(inputs.module_name(&other), Some("other"));
+    }
+
+    #[test]
+    fn a_platform_library_only_replaces_an_interop_library() {
+        let scratch = Scratch::new("platform-plain");
+        let plain = scratch.klib_file(
+            "plain",
+            "platform.example",
+            &[("native_targets", "linux_x64")],
+            None,
+        );
+        let replacement = scratch.klib_file(
+            "replacement",
+            "platform.example",
+            &interop("linux_x64"),
+            Some(b"library libexample.so\nfunction example_call\n"),
+        );
+        let inputs =
+            open_with_platform(vec![plain], replacement).expect("the plain library is read");
+        assert_eq!(inputs.imports(), [].as_slice());
+    }
+
+    #[test]
+    fn a_platform_library_whose_manifest_differs_is_refused_naming_the_field() {
+        let scratch = Scratch::new("platform-mismatch");
+        let stock = scratch.klib_file(
+            "stock",
+            "platform.example",
+            &[
+                ("interop", "true"),
+                ("native_targets", "linux_x64"),
+                ("linkerOpts", "-lexample"),
+            ],
+            None,
+        );
+        let replacement = scratch.klib_file(
+            "replacement",
+            "platform.example",
+            &interop("linux_x64"),
+            None,
+        );
+        let refusal = match open_with_platform(vec![stock.clone()], replacement.clone()) {
+            Ok(_) => panic!("a replacement without the stock linkerOpts must be refused"),
+            Err(refusal) => refusal.to_string(),
+        };
+        assert_eq!(
+            refusal,
+            format!(
+                "krusty's platform library {} cannot stand in for Kotlin/Native's \
+                 `platform.example` at {}: their manifests' `linkerOpts` differ (Kotlin/Native: \
+                 `-lexample`, krusty: absent)",
+                replacement.display(),
+                stock.display()
+            )
+        );
     }
 }

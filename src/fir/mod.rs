@@ -22,11 +22,13 @@ mod enum_entries;
 mod enum_entries_factory;
 mod field_layout;
 pub(crate) use field_layout::property_stores_field;
-mod header;
+pub(crate) mod header;
 mod identities;
 mod inherited_defaults;
+mod inherited_superclass_members;
 mod inline_body;
 mod interface_delegation;
+mod layered_tables;
 mod local_callables;
 mod local_class_capture;
 mod local_class_names;
@@ -35,6 +37,7 @@ mod lookup_scope;
 mod member_carriers;
 mod member_slots;
 mod module_symbols;
+pub(crate) use module_symbols::member_property_read_stability;
 mod overrides;
 mod parameters;
 mod retained_bodies;
@@ -61,14 +64,16 @@ pub use constant_operations::*;
 pub use declared_receiver::DeclaredReceiver;
 pub use delegate_calls::*;
 pub use dependency_superclasses::*;
-pub use entry_point::{MainEntryShape, ResolvedEntryPoint};
+pub use entry_point::{result_is_string_in_source, MainEntryShape, ResolvedEntryPoint};
 pub use enum_entries_factory::EnumEntriesFactory;
 pub use header::*;
 // The candidate facts an unactualized declaration's report lists, for the frontend's renderer.
 pub(crate) use header::actualization::{
-    IncompatibilityReason, IncompatibleCandidate, InheritedDependencyMember,
+    IncompatibilityReason, IncompatibleActual, IncompatibleCandidate, InheritedDependencyMember,
+    ShapeMismatch,
 };
 pub use inherited_defaults::*;
+pub use inherited_superclass_members::*;
 pub use inline_body::*;
 pub use interface_delegation::*;
 pub use local_callables::BodyLocalCallableDeclarationId;

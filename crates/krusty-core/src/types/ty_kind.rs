@@ -89,6 +89,38 @@ pub enum TyKind {
     /// values: T): T` is `Serializable & Comparable<…> & CharSequence` that publishes
     /// `CharSequence`. Checking reads the components only.
     Intersection(IntersectionParts),
+    /// Kotlin's captured type: what a use-site projection (`*`, `out X`, `in X`) of a classifier
+    /// argument becomes once its classifier is the receiver of a member access. Two captures are
+    /// the same type exactly when they share the [`CaptureId`]; a capture is a subtype of its
+    /// `upper` bound and a supertype of its `lower` bound (`Nothing` unless the projection is
+    /// `in X`). It is rigid like a type parameter and never reaches emission or `@Metadata`: every
+    /// published type approximates it back to a projection.
+    Captured(CaptureId, super::thin_handles::CaptureBoundsRef),
+}
+
+/// The identity of one capture of a projected type argument.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub struct CaptureId(pub u32);
+
+/// The resolved classifier parameter whose projection introduced a capture.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub struct CaptureOrigin {
+    pub classifier: TypeName,
+    pub argument: u32,
+}
+
+/// The bounds a capture was made with: the use-site projection it replaces and the bounds that
+/// projection and the argument's formal give it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub struct CaptureBounds {
+    /// The projected argument as written (`StarProjection`, `OutProjection` or `InProjection`).
+    pub projection: Ty,
+    /// The originating parameter, before substitution through an applied supertype.
+    pub origin: Option<CaptureOrigin>,
+    /// The type the capture is a subtype of.
+    pub upper: Ty,
+    /// The type the capture is a supertype of: `Nothing` unless the projection is `in X`.
+    pub lower: Ty,
 }
 
 /// The built-in classifier types, as kinds: `TyKind::INT` is the kind of [`Ty::Int`], so a match on
@@ -123,6 +155,11 @@ impl Ty {
     /// Whether this is a star projection `*`.
     pub fn is_star_projection(self) -> bool {
         matches!(self.kind(), TyKind::StarProjection(_))
+    }
+
+    /// Whether this is a contravariant (`in`) projection argument.
+    pub fn is_in_projection(self) -> bool {
+        matches!(self.kind(), TyKind::InProjection(_))
     }
 }
 

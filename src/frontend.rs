@@ -18,10 +18,11 @@ mod external_modifier_targets;
 mod header_validation;
 mod inline_preparation;
 mod library_classifiers;
+mod literal_spacing;
 mod local_class_names;
 pub(crate) use local_class_names::{
-    settle_generated_class_names, ReferenceNameReads, ResolvedNamingFacts,
-    SettledGeneratedClassNames,
+    settle_generated_class_names, NameReadReceiver, ReferenceNameRead, ReferenceNameReads,
+    ResolvedNamingFacts, SettledGeneratedClassNames,
 };
 mod local_function_names;
 mod modifier_containing_declarations;
@@ -29,6 +30,7 @@ mod no_expect_for_actual;
 mod published_declarations;
 mod published_overrides;
 mod reserved_declaration_names;
+mod type_alias_annotation_defaults;
 pub use declaration_outline::{DeclarationOutline, OutlineKind, OutlineNode};
 pub use published_overrides::OverriddenMember;
 mod retained_syntax;
@@ -191,7 +193,7 @@ impl From<SourceSetAnalysis> for StreamingSourceSetAnalysis {
         drop(files);
         drop(types);
         drop(parse_errors);
-        let symbols = symbols.into_pass_two_symbols();
+        let symbols = symbols.into_pass_two_symbols(target);
         Self {
             target,
             symbols,
@@ -213,7 +215,7 @@ pub(crate) struct ReparseSource {
     /// The definition a script compiles against; `None` for any other source.
     script_definition: Option<ScriptDefinition>,
     #[cfg(test)]
-    parse_count: std::cell::Cell<usize>,
+    parse_count: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
     released_before_collection: bool,
 }
@@ -265,7 +267,8 @@ impl ReparseSource {
             "production declaration-unit streaming accepts Kotlin sources only"
         );
         #[cfg(test)]
-        self.parse_count.set(self.parse_count.get() + 1);
+        self.parse_count
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if self.kind == SourceKind::KotlinScript {
             // A script is one declaration: its script class.
             let features = module_features.for_source(&self.text);
@@ -310,6 +313,10 @@ impl ReparseSource {
         &self.text
     }
 
+    pub(crate) fn is_common(&self) -> bool {
+        self.is_common
+    }
+
     pub(crate) fn is_java(&self) -> bool {
         self.kind == SourceKind::Java
     }
@@ -343,7 +350,7 @@ impl ReparseSource {
 
     #[cfg(test)]
     fn parse_count(&self) -> usize {
-        self.parse_count.get()
+        self.parse_count.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     #[cfg(test)]
@@ -404,18 +411,21 @@ impl StreamedPassState {
 /// provider→target work. Matched expect syntax remains in the active Pass-1 parser stream only
 /// until those defaults become checked FIR; compact-header exclusion keeps it out of signatures.
 struct ActualizedHeaders {
+    actualized_declarations: Vec<crate::fir::ActualizedDeclarationPair>,
     /// Top-level `expect` declarations an `actual` replaced. Their subtrees are excluded.
     matched: crate::fx_hash::HashSet<crate::fir::DeclarationId>,
     /// Top-level `expect` classifiers an `actual typealias` actualized, each with that alias's
     /// declaration. A common source types them as their own classifiers, so their subtrees stay in
     /// the inventory.
     aliased: crate::fx_hash::HashMap<crate::fir::DeclarationId, crate::fir::DeclarationId>,
-    /// Top-level `expect` functions and properties of a refined fragment hierarchy, each with its
-    /// `actual`. A common source binds the `expect` and types it by its own signature, so these
-    /// stay in the inventory; a source that sees the `actual` sees it in their place.
+    /// Refined-fragment expect roots whose lexical declarations survive in the signature inventory.
+    /// A common source sees the expect signature, and a source that sees the actual binds that
+    /// declaration instead.
     common_expects: crate::fx_hash::HashMap<crate::fir::DeclarationId, crate::fir::DeclarationId>,
-    /// [`Self::common_expects`], each with the source of its `actual`.
+    /// Retained expect declarations, each with the source of its replacing declaration.
     replaced_expects: Vec<crate::source::ReplacedExpect>,
+    alias_callables:
+        crate::fx_hash::HashMap<crate::fir::DeclarationId, crate::source::ActualizedAliasCallable>,
     /// The `actual` declarations that actualized something.
     targets: crate::fx_hash::HashSet<crate::fir::DeclarationId>,
     /// Each `actual`, members included, and the source of the `expect` it stands for.
@@ -429,7 +439,15 @@ struct ActualizedHeaders {
     /// Matched classifiers and the `expect` members they never implemented.
     unactualized_members: Vec<crate::fir::UnactualizedMembers>,
     /// `actual` members rejected only for spelling their type parameters differently.
-    incompatible_members: crate::fx_hash::HashSet<crate::fir::DeclarationId>,
+    incompatible_members:
+        crate::fx_hash::HashMap<crate::fir::DeclarationId, crate::fir::DeclarationId>,
+    /// Top-level implementations rejected against an `expect` declaration, with why.
+    incompatible_actuals: Vec<crate::fir::IncompatibleActual>,
+    /// The header of each incompatible `expect` classifier, rendered from resolved identities.
+    expect_headers: crate::fx_hash::HashMap<
+        crate::fir::DeclarationId,
+        crate::fir::header::actualization::RenderedClassifierHeader,
+    >,
 }
 
 fn actualize_headers_and_collect_inherited_defaults(
@@ -439,13 +457,19 @@ fn actualize_headers_and_collect_inherited_defaults(
 ) -> ActualizedHeaders {
     let crate::fir::Actualization {
         pairs,
+        alias_callables,
         unmarked,
         incompatible,
         unactualized_members,
         incompatible_members,
+        incompatible_actuals,
+        incompatible_classifiers,
+        expect_classifier_headers,
+        lexical_classifiers,
     } = actualization;
     let matched = pairs
         .iter()
+        .chain(&incompatible_classifiers)
         .filter_map(|pair| {
             headers
                 .declarations
@@ -484,26 +508,38 @@ fn actualize_headers_and_collect_inherited_defaults(
                         stub.kind,
                         crate::fir::DeclarationKind::Function
                             | crate::fir::DeclarationKind::Property
-                    )
+                    ) || lexical_classifiers.contains(&pair.expect)
                 })
         })
+        .filter(|pair| !aliased.contains_key(&pair.expect))
         .map(|pair| (pair.expect, pair.actual))
         .collect::<crate::fx_hash::HashMap<_, _>>();
-    let replaced_expects = common_expects
-        .iter()
-        .filter_map(|(&expect, &actual)| {
-            Some(crate::source::ReplacedExpect {
-                expect,
-                actual,
-                actual_source: headers.declarations.anchor(actual)?.source.raw(),
-            })
+    let belongs_to_retained_expect = |expect| {
+        std::iter::successors(Some(expect), |&declaration| {
+            headers.declarations.anchor(declaration)?.owner
         })
+        .any(|declaration| {
+            common_expects.contains_key(&declaration) || aliased.contains_key(&declaration)
+        })
+    };
+    let replaced_expects = pairs
+        .iter()
+        .filter(|pair| belongs_to_retained_expect(pair.expect))
+        .filter_map(
+            |&crate::fir::ActualizedDeclarationPair { expect, actual }| {
+                Some(crate::source::ReplacedExpect {
+                    expect,
+                    actual,
+                    actual_source: headers.declarations.anchor(actual)?.source.raw(),
+                })
+            },
+        )
         .collect();
     let actualized_targets = pairs.iter().map(|pair| pair.actual).collect();
     let expect_sources = pairs
         .iter()
         .filter(|pair| {
-            !aliased.contains_key(&pair.expect) && !common_expects.contains_key(&pair.expect)
+            !aliased.contains_key(&pair.expect) && !belongs_to_retained_expect(pair.expect)
         })
         .filter_map(|pair| {
             let anchor = headers.declarations.anchor(pair.expect)?;
@@ -514,7 +550,7 @@ fn actualize_headers_and_collect_inherited_defaults(
         })
         .collect();
     let mut work = Vec::new();
-    for pair in pairs {
+    for &pair in &pairs {
         let Some(source_declaration) = headers.syntax.declaration(pair.expect) else {
             continue;
         };
@@ -584,10 +620,12 @@ fn actualize_headers_and_collect_inherited_defaults(
     // provider declaration long enough to become checked target-owned FIR. Removing the parser
     // declaration here forced later code to recover it by `(file, TextRange)`.
     ActualizedHeaders {
+        actualized_declarations: pairs,
         matched,
         aliased,
         common_expects,
         replaced_expects,
+        alias_callables,
         targets: actualized_targets,
         expect_sources,
         defaults: work,
@@ -595,6 +633,8 @@ fn actualize_headers_and_collect_inherited_defaults(
         incompatible,
         unactualized_members,
         incompatible_members,
+        incompatible_actuals,
+        expect_headers: expect_classifier_headers,
     }
 }
 
@@ -612,7 +652,9 @@ struct UnmatchedExpectRoots<'a> {
     matched: &'a crate::fx_hash::HashSet<crate::fir::DeclarationId>,
     incompatible: &'a crate::fx_hash::HashSet<crate::fir::DeclarationId>,
     symbols: &'a FrontendSymbols,
-    module_name: &'a str,
+    session: &'a Session,
+    sources: &'a [SourceInput<'a>],
+    target: CompilationTarget,
     silent: bool,
 }
 
@@ -626,7 +668,9 @@ fn report_unmatched_expect_roots(
         matched,
         incompatible,
         symbols,
-        module_name,
+        session,
+        sources,
+        target,
         silent,
     } = context;
     let mut unmatched = headers
@@ -679,23 +723,24 @@ fn report_unmatched_expect_roots(
             );
             continue;
         };
-        // The target is the PLATFORM's name for itself. A constant here would still say `for JVM`
-        // under another backend, so a provider that does not name itself is a broken contract
-        // rather than an invitation to pick one.
-        let Some(target) = symbols.libraries.diagnostic_target_name() else {
-            diags.error(
-                range,
-                format!(
-                    "internal error: the semantic platform did not name itself, so \
-                     {name} cannot be reported as unactualized"
-                ),
-            );
-            continue;
-        };
+        let compilation_module = session.module_name();
+        let declaration_module = sources
+            .get(source)
+            .and_then(|input| input.fragment)
+            .and_then(crate::source::SourceFragment::name)
+            .unwrap_or(compilation_module);
+        let package = headers.sources.get(stub.source).map(|file| file.package);
         diags.error_kind(
             range,
             crate::diag::DiagnosticKind::Actualization,
-            crate::diagnostic_wording::no_actual_for_expect(name, module_name, target),
+            crate::diagnostic_wording::no_actual_for_expect(
+                session.reference(),
+                name,
+                package,
+                declaration_module,
+                compilation_module,
+                target,
+            ),
         );
     }
 }
@@ -918,24 +963,27 @@ fn parse_source_kind(
     script_definition: &ScriptDefinition,
     features: &LangFeatures,
     diags: &mut DiagSink,
-) -> File {
+) -> (File, Vec<literal_spacing::SpacingError>) {
     if source.kind == SourceKind::Java {
-        return File::default();
+        return (File::default(), Vec::new());
     }
-    match source.kind {
+    let tokens = crate::lexer::lex(source.text, diags);
+    let file = match source.kind {
         SourceKind::Kotlin => {
-            let tokens = crate::lexer::lex(source.text, diags);
             crate::parser::parse_with_features(source.text, &tokens, diags, features)
         }
-        SourceKind::KotlinScript => parse_script(
+        SourceKind::KotlinScript => parse_script_tokens(
             source.text,
+            &tokens,
             source.file_stem,
             script_definition,
             features,
             diags,
         ),
         SourceKind::Java => unreachable!(),
-    }
+    };
+    let spacing = literal_spacing::collect(source.text, &tokens, features.reference().release());
+    (file, spacing)
 }
 
 /// Parse a Kotlin script as its script class. kotlinc names that class after the file, so a script
@@ -948,14 +996,25 @@ pub(crate) fn parse_script(
     diags: &mut DiagSink,
 ) -> File {
     let tokens = crate::lexer::lex(src, diags);
+    parse_script_tokens(src, &tokens, file_stem, definition, features, diags)
+}
+
+fn parse_script_tokens(
+    src: &str,
+    tokens: &[crate::lexer::Token],
+    file_stem: Option<&str>,
+    definition: &ScriptDefinition,
+    features: &LangFeatures,
+    diags: &mut DiagSink,
+) -> File {
     let Some(file_stem) = file_stem else {
         diags.error(
-            crate::diag::Span::new(0, 0),
+            Span::new(0, 0),
             "internal error: a Kotlin script needs its file name",
         );
         return File::default();
     };
-    crate::parser::parse_script_with_features(src, &tokens, diags, features, file_stem, definition)
+    crate::parser::parse_script_with_features(src, tokens, diags, features, file_stem, definition)
 }
 
 /// Tokenize only source names and the separators needed to interpret their declaration/reference
@@ -1249,7 +1308,6 @@ where
     F: FnOnce(&[File], &mut FrontendSymbols),
 {
     let project_features = session.features();
-    let module_name = session.module_name();
     let AnalysisScope {
         checked_count,
         inferred_count,
@@ -1287,7 +1345,7 @@ where
         let script_definition = source
             .script_definition
             .cloned()
-            .unwrap_or_else(ScriptDefinition::standard)
+            .unwrap_or_else(|| ScriptDefinition::standard_for(features.reference()))
             .on_classpath(|template| {
                 platform
                     .platform
@@ -1303,12 +1361,12 @@ where
             script_definition: (source.kind == SourceKind::KotlinScript)
                 .then(|| script_definition.clone()),
             #[cfg(test)]
-            parse_count: std::cell::Cell::new(0),
+            parse_count: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
             released_before_collection: false,
         });
         let diagnostics_before = diags.diags.len();
-        let mut file = parse_source_kind(source, &script_definition, &features, diags);
+        let (mut file, spacing) = parse_source_kind(source, &script_definition, &features, diags);
         let parser_error = source.kind != SourceKind::Java
             && diags.diags[diagnostics_before..]
                 .iter()
@@ -1359,6 +1417,11 @@ where
         parse_errors.push(parse_error);
         syntax_errors.push(parser_error);
         header_validation::validate_after_parsing(&file, &features, parser_error, diags);
+        // Spacing diagnostics leave a complete syntax tree. Continue checking it so the same
+        // source can also report its independent frontend diagnostics.
+        for error in spacing {
+            diags.error_named(error.span, error.name, error.message);
+        }
         diags.sort_source_order_from(diagnostics_before);
         let extracted = pass1_builder.add_source(
             index,
@@ -1435,8 +1498,18 @@ where
     // Read in the same breath and for the same reason: a classifier that implements none of its
     // expectation's members lists what it owes, and those are `expect` declarations whose syntax
     // is live only here.
-    let expected_members = if multiplatform {
+    let (expected_members, inferred_returns) = if multiplatform {
         no_expect_for_actual::expected_members(&files, &pass1_headers)
+    } else {
+        Default::default()
+    };
+    let expect_members = if multiplatform {
+        no_expect_for_actual::expect_members(&files, &pass1_headers)
+    } else {
+        crate::fx_hash::HashMap::default()
+    };
+    let expect_classifiers = if multiplatform {
+        no_expect_for_actual::expect_classifiers(&files, &pass1_headers)
     } else {
         crate::fx_hash::HashMap::default()
     };
@@ -1505,23 +1578,31 @@ where
         diags.set_file(error.source as u32);
         diags.error(Span::new(0, 0), error.message);
     }
+    let mut aliased_annotation_defaults = Vec::new();
     let (
+        actualized_declarations,
         mut signature_default_work_items,
         matched_expect_declarations,
         actualized_targets,
-        (actual_expect_sources, aliased_expects, replaced_expects),
+        (actual_expect_sources, aliased_expects, replaced_expects, alias_callables),
         incompatible_expects,
         unactualized_members,
         incompatible_members,
+        incompatible_actuals,
+        expect_headers,
     ) = if multiplatform {
         let bindings =
             crate::resolve::actualization_type_bindings(&pass1_headers, platform.as_ref());
         let actualization = crate::fir::actualization(&pass1_headers, &bindings);
+        aliased_annotation_defaults =
+            type_alias_annotation_defaults::collect(&actualization.pairs, &pass1_headers, &files);
         let ActualizedHeaders {
+            actualized_declarations,
             matched,
             aliased,
             common_expects,
             replaced_expects,
+            alias_callables,
             targets: actualized_targets,
             expect_sources,
             defaults,
@@ -1529,6 +1610,8 @@ where
             incompatible,
             unactualized_members,
             incompatible_members,
+            incompatible_actuals,
+            expect_headers,
         } = actualize_headers_and_collect_inherited_defaults(
             &mut pass1_headers,
             actualization,
@@ -1572,6 +1655,7 @@ where
             }
         }
         (
+            actualized_declarations,
             signature_default_work_items,
             matched,
             actualized_targets,
@@ -1582,20 +1666,26 @@ where
                     .filter_map(|alias| pass1_headers.type_alias_identity(alias))
                     .collect::<Vec<_>>(),
                 replaced_expects,
+                alias_callables,
             ),
             incompatible,
             unactualized_members,
             incompatible_members,
+            incompatible_actuals,
+            expect_headers,
         )
     } else {
         (
+            Vec::new(),
             signature_default_work(&pass1_headers, &[]),
             crate::fx_hash::HashSet::default(),
             crate::fx_hash::HashSet::default(),
-            (Vec::new(), Vec::new(), Vec::new()),
+            (Vec::new(), Vec::new(), Vec::new(), Default::default()),
             crate::fx_hash::HashSet::default(),
             Vec::new(),
-            crate::fx_hash::HashSet::default(),
+            crate::fx_hash::HashMap::default(),
+            Vec::new(),
+            crate::fx_hash::HashMap::default(),
         )
     };
     let platform = if inferred_count < files.len() {
@@ -1604,7 +1694,7 @@ where
             &files[inferred_count..],
             platform,
             native_plugins.clone(),
-            project_features.reference(),
+            session,
             target,
             &mut dependency_diags,
         );
@@ -1631,18 +1721,21 @@ where
         crate::resolve::PassOneHeaders {
             headers: &pass1_headers,
             local_contexts: &local_class_contexts[..inferred_end],
+            replaced_expects: &replaced_expects,
         },
         platform,
         native_plugins,
-        project_features.reference(),
+        session,
         target,
         diags,
     );
-    symbols.source_fragments.publish_expect_sources(
-        actual_expect_sources,
-        aliased_expects,
-        replaced_expects,
-    );
+    symbols
+        .source_fragments
+        .publish_actualized_declarations(actualized_declarations);
+    symbols.record_type_parameter_annotations(&files[..inferred_end]);
+    symbols
+        .source_fragments
+        .publish_expect_sources(actual_expect_sources, aliased_expects);
     if multiplatform {
         report_unmatched_expect_roots(
             UnmatchedExpectRoots {
@@ -1650,13 +1743,18 @@ where
                 matched: &matched_expect_declarations,
                 incompatible: &incompatible_expects,
                 symbols: &symbols,
-                module_name,
+                session,
+                sources,
+                target,
                 silent: expect_bodies_rejected,
             },
             &mut parse_errors,
             diags,
         );
     }
+    symbols
+        .source_fragments
+        .publish_actualized_alias_callables(alias_callables);
     prepare_symbols(&files, &mut symbols);
     crate::resolve::install_streamed_plugin_declarations(&mut pass1_headers, &mut symbols);
     let bound_imports =
@@ -1691,6 +1789,7 @@ where
         source_contracts,
         diags,
     );
+    symbols.record_only_input_type_parameters(&streamed_index.index);
     let mut recovery_streamed = None;
     let pending_streamed = if streamed_index.failures.is_empty() {
         let mut index = streamed_index.index;
@@ -1726,10 +1825,12 @@ where
         // argument may name a top-level constant.
         crate::resolve::publish_checked_compile_time_constants(
             &files[..inferred_end],
+            &sources[..inferred_end],
             &mut symbols,
         );
         crate::resolve::publish_checked_declaration_annotations(
             &files[..inferred_end],
+            target,
             &mut index,
             &mut symbols,
             diags,
@@ -1746,10 +1847,19 @@ where
         // this point. The declarations themselves were selected while every file's syntax was
         // still live.
         if !expect_bodies_rejected {
+            let counterparts = no_expect_for_actual::Counterparts {
+                incompatible_members: &incompatible_members,
+                rejected: &incompatible_actuals,
+                written: &expected_members,
+                inferred_returns: &inferred_returns,
+                expect_members: &expect_members,
+                expect_classifiers: &expect_classifiers,
+                expect_headers: &expect_headers,
+            };
             no_expect_for_actual::report(
                 &unmatched_actuals,
                 &actualized_targets,
-                &incompatible_members,
+                &counterparts,
                 &symbols,
                 &pass1_headers,
                 diags,
@@ -1757,7 +1867,7 @@ where
             no_expect_for_actual::report_unactualized_members(
                 &unactualized_members,
                 &unmatched_actuals,
-                &expected_members,
+                &counterparts,
                 &symbols,
                 &pass1_headers,
                 diags,
@@ -1770,13 +1880,6 @@ where
             diags,
         );
         crate::resolve::publish_stable_declaration_metadata(&mut index, &symbols);
-        crate::resolve::publish_file_annotations(
-            &files[..inferred_end],
-            &symbols,
-            target,
-            &mut index,
-            diags,
-        );
         crate::resolve::check_import_deprecations(
             &files[..inferred_end],
             &bound_imports,
@@ -1799,6 +1902,11 @@ where
         index.publish_return_value_checker_mode(project_features.return_value_checker_mode());
         crate::resolve::publish_override_plans(&mut index, &mut symbols);
         crate::resolve::operator_override_relations::publish_module(&mut index, &symbols);
+        crate::resolve::equality_bounds::publish_inherited(
+            &files[..inferred_end],
+            &mut index,
+            &symbols,
+        );
         crate::resolve::function_type_parameters::publish_function_type_parameters(
             &mut index, &symbols,
         );
@@ -1828,6 +1936,14 @@ where
         match default_arguments {
             Some(default_arguments) => {
                 crate::fir::publish_checked_annotation_defaults(&mut index, &default_arguments);
+                if !diags.has_errors() {
+                    type_alias_annotation_defaults::check(
+                        &aliased_annotation_defaults,
+                        &index,
+                        symbols.libraries.as_ref(),
+                        diags,
+                    );
+                }
                 let (index, sources, body_work) = pass1_headers.finish(index);
                 let bodies = body_work.partition_by_inline(&index);
                 let module = crate::fir::FrontendModule::new(
@@ -1866,19 +1982,22 @@ where
         // it (an annotation argument), exactly as when no other declaration failed.
         crate::resolve::publish_checked_compile_time_constants(
             &files[..inferred_end],
+            &sources[..inferred_end],
             &mut symbols,
+        );
+        // Declarations that finalized stay candidates, so their declaration annotations are
+        // published here too. A `DeprecationLevel.HIDDEN` fact is what removes that overload
+        // from candidate collection. File annotation policies also apply during recovery.
+        crate::resolve::publish_checked_declaration_annotations(
+            &files[..inferred_end],
+            target,
+            &mut index,
+            &mut symbols,
+            diags,
         );
         crate::resolve::publish_compile_time_constants(&mut index, &symbols);
         // Pass 2 checks each finalized declaration type against the spelling it was written with.
         crate::resolve::publish_declared_spellings(&mut index, &symbols);
-        // File-level policies (`@file:Suppress`, opt-ins) govern the recovery diagnostics too.
-        crate::resolve::publish_file_annotations(
-            &files[..inferred_end],
-            &symbols,
-            target,
-            &mut index,
-            diags,
-        );
         crate::resolve::check_finalized_top_level_type_alias_bounds(
             &files[..inferred_end],
             &index,
@@ -1904,9 +2023,6 @@ where
             file.release_body_arenas();
         }
     }
-    // Signatures are finalized above. Remember applied supertypes until this compilation's
-    // checking and inline preparation finish; the next source set must not see them.
-    let _supertype_projection = crate::resolve::SupertypeProjectionCache::enter();
     let (types, streamed) = if retain_inspection_analysis {
         let retained_anonymous_captures = crate::resolve::discover_anonymous_object_captures(
             &files[..inferred_end],

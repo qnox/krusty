@@ -45,6 +45,87 @@ use crate::types::{Ty, Visibility};
 use members::{actual_members, report_members, Member};
 use resolved::{Resolved, ResolvedDeclarations};
 
+/// What actualization recorded about counterparts that did not pair, and the text each of them is
+/// listed with. The report reads all of it together, beneath whichever declaration it is about.
+pub(in crate::frontend) struct Counterparts<'a> {
+    /// `actual` members rejected only for naming their type parameters differently, each with the
+    /// `expect` member it disagrees with.
+    pub(in crate::frontend) incompatible_members:
+        &'a crate::fx_hash::HashMap<crate::fir::DeclarationId, crate::fir::DeclarationId>,
+    /// Every rejected comparison of a same-keyed `actual` with an `expect` declaration.
+    pub(in crate::frontend) rejected: &'a [crate::fir::IncompatibleActual],
+    /// Each declaration a listing can name, as the source wrote it.
+    pub(in crate::frontend) written: &'a crate::fx_hash::HashMap<crate::fir::DeclarationId, String>,
+    /// The members of `written` whose result type is inferred, so that their text stops at the
+    /// colon.
+    pub(in crate::frontend) inferred_returns:
+        &'a crate::fx_hash::HashSet<crate::fir::DeclarationId>,
+    /// Each `expect` member as the declaration renderer shows it.
+    pub(in crate::frontend) expect_members:
+        &'a crate::fx_hash::HashMap<crate::fir::DeclarationId, String>,
+    /// Each `expect` classifier's own name and shape, for an incompatibility with its `actual`.
+    pub(in crate::frontend) expect_classifiers:
+        &'a crate::fx_hash::HashMap<crate::fir::DeclarationId, ExpectClassifier>,
+    /// The type-parameter list and supertypes of each incompatible `expect` classifier.
+    pub(in crate::frontend) expect_headers: &'a crate::fx_hash::HashMap<
+        crate::fir::DeclarationId,
+        crate::fir::header::actualization::RenderedClassifierHeader,
+    >,
+}
+
+/// The syntactic half of an `expect` classifier's rendering. Its resolved half is the classifier's
+/// own record, looked up by identity.
+pub(in crate::frontend) struct ExpectClassifier {
+    name: String,
+    visibility: Visibility,
+    shape: ClassifierShape,
+}
+
+/// Every `expect` classifier of the source set, read while its syntax is live.
+pub(in crate::frontend) fn expect_classifiers(
+    files: &[File],
+    headers: &crate::fir::StreamedHeaderModule,
+) -> crate::fx_hash::HashMap<crate::fir::DeclarationId, ExpectClassifier> {
+    let mut classifiers = crate::fx_hash::HashMap::default();
+    for (index, file) in files.iter().enumerate() {
+        let identities =
+            headers.source_declarations(crate::fir::SourceFileId::from_raw(index as u32));
+        let companions = file
+            .decls
+            .iter()
+            .filter_map(|&owner| match file.decl(owner) {
+                Decl::Class(class) => class.companion,
+                Decl::Fun(_) | Decl::Property(_) => None,
+            })
+            .collect::<crate::fx_hash::HashSet<_>>();
+        for expectation in &file.expect_decls {
+            let Decl::Class(class) = file.decl(expectation.declaration) else {
+                continue;
+            };
+            let Some(stable) = file
+                .decls
+                .iter()
+                .position(|declaration| *declaration == expectation.declaration)
+                .and_then(|slot| identities.get(slot).copied())
+            else {
+                continue;
+            };
+            classifiers.insert(
+                stable,
+                ExpectClassifier {
+                    name: simple_name(&class.name).to_string(),
+                    visibility: class.visibility,
+                    shape: ClassifierShape::of(
+                        class,
+                        companions.contains(&expectation.declaration),
+                    ),
+                },
+            );
+        }
+    }
+    classifiers
+}
+
 /// One top-level `actual` declaration that actualizes nothing: where its diagnostic is reported —
 /// the declaration's NAME, which is where the reference compiler points — plus the syntactic half
 /// of its rendering.
@@ -173,17 +254,24 @@ pub(super) fn report_unmarked_implementations(
     }
 }
 
-/// Every `expect` classifier's members, rendered as the source wrote them and keyed by the
-/// identity actualization pairs them under.
+/// Every `expect` classifier's members and top-level `expect` callable, rendered as the source
+/// wrote them and keyed by the identity actualization pairs them under.
 ///
 /// The check otherwise walks `actual` declarations only. A classifier that implements none of its
 /// expectation's members has to name what it owes, and those are `expect` declarations — read here
 /// from the same syntax, with the same identities, while that syntax is still live.
+///
+/// The second map's keys are the members whose text stops at the colon because their result is
+/// inferred; a listing joins the resolved type to them.
 pub(in crate::frontend) fn expected_members(
     files: &[File],
     headers: &crate::fir::StreamedHeaderModule,
-) -> crate::fx_hash::HashMap<crate::fir::DeclarationId, String> {
+) -> (
+    crate::fx_hash::HashMap<crate::fir::DeclarationId, String>,
+    crate::fx_hash::HashSet<crate::fir::DeclarationId>,
+) {
     let mut expected = crate::fx_hash::HashMap::default();
+    let mut inferred_returns = crate::fx_hash::HashSet::default();
     for (index, file) in files.iter().enumerate() {
         let source = crate::fir::SourceFileId::from_raw(index as u32);
         let identities = headers.source_declarations(source);
@@ -193,15 +281,111 @@ pub(in crate::frontend) fn expected_members(
             .enumerate()
             .map(|(slot, declaration)| (*declaration, slot))
             .collect::<crate::fx_hash::HashMap<_, _>>();
-        for expectation in &file.expect_decls {
-            let Decl::Class(class) = file.decl(expectation.declaration) else {
+        // The members an `actual` classifier wrote are what a rejected comparison lists as its
+        // candidates, in the form they were written.
+        for (slot, declaration) in file.decls.iter().enumerate() {
+            let Decl::Class(class) = file.decl(*declaration) else {
                 continue;
             };
+            let Some(owner) = identities.get(slot).copied() else {
+                continue;
+            };
+            let identity = |range, kind, sibling: usize| {
+                headers.declaration_at(crate::fir::DeclarationAnchor {
+                    source,
+                    range,
+                    owner: Some(owner),
+                    kind,
+                    sibling: u32::try_from(sibling).ok()?,
+                })
+            };
+            let owner_name = simple_name(&class.name);
+            if class.primary_ctor_annotations.is_some() && !class.is_interface() {
+                // The reference compiler marks the primary constructor of an actual ANNOTATION
+                // class `actual` and no other primary one; that is what was measured.
+                let prefix = if class.kind == crate::ast::ClassKind::Annotation {
+                    "actual "
+                } else {
+                    ""
+                };
+                if let Some(stable) =
+                    identity(class.span, crate::fir::DeclarationKind::Constructor, 0)
+                {
+                    expected.insert(
+                        stable,
+                        expected::written_primary_constructor(class, prefix, owner_name),
+                    );
+                }
+            }
+            for (index, constructor) in class.secondary_ctors.iter().enumerate() {
+                if let Some(stable) = identity(
+                    constructor.span,
+                    crate::fir::DeclarationKind::Constructor,
+                    index + 1,
+                ) {
+                    expected.insert(
+                        stable,
+                        expected::written_secondary_constructor(
+                            &constructor.params,
+                            if constructor.is_actual { "actual " } else { "" },
+                            owner_name,
+                        ),
+                    );
+                }
+            }
+            // Every member of an implementing class can be a rejected candidate, one it inherited
+            // from an ordinary class included, and is listed as it was written: `actual` only
+            // where it wrote the modifier.
+            for (sibling, function) in class.methods.iter().enumerate() {
+                if let Some(stable) = identity(
+                    function.span,
+                    crate::fir::DeclarationKind::Function,
+                    sibling,
+                ) {
+                    let keyword = if function.is_actual() { "actual" } else { "" };
+                    expected.insert(stable, expected::written_function(function, keyword));
+                    if expected::awaits_inferred_return(function) {
+                        inferred_returns.insert(stable);
+                    }
+                }
+            }
+            for (sibling, property) in class.body_props.iter().enumerate() {
+                if let (Some(stable), Some(rendered)) = (
+                    identity(
+                        property.span,
+                        crate::fir::DeclarationKind::Property,
+                        sibling,
+                    ),
+                    expected::written_property(
+                        property,
+                        if property.is_actual { "actual" } else { "" },
+                    ),
+                ) {
+                    expected.insert(stable, rendered);
+                }
+            }
+        }
+        for expectation in &file.expect_decls {
             let Some(owner) = slots
                 .get(&expectation.declaration)
                 .and_then(|slot| identities.get(*slot).copied())
             else {
                 continue;
+            };
+            // A top-level `expect` function or property is listed beneath the implementation
+            // that was written for it and did not match.
+            let class = match file.decl(expectation.declaration) {
+                Decl::Class(class) => class,
+                Decl::Fun(function) => {
+                    expected.insert(owner, expected::written_function(function, "expect"));
+                    continue;
+                }
+                Decl::Property(property) => {
+                    if let Some(rendered) = expected::written_property(property, "expect") {
+                        expected.insert(owner, rendered);
+                    }
+                    continue;
+                }
             };
             // The inventory interns a member under its owner, its range, its kind and its position
             // in the list the classifier keeps it in — the same anchor the `actual` side is read
@@ -215,6 +399,35 @@ pub(in crate::frontend) fn expected_members(
                     sibling: u32::try_from(sibling).ok()?,
                 })
             };
+            // Its constructors are owed too: the primary one when the header wrote one, and each
+            // secondary, behind the `expect` modifier.
+            let owner_name = simple_name(&class.name);
+            if class.primary_ctor_annotations.is_some() && !class.is_interface() {
+                if let Some(stable) =
+                    identity(class.span, crate::fir::DeclarationKind::Constructor, 0)
+                {
+                    expected.insert(
+                        stable,
+                        expected::written_primary_constructor(class, "expect ", owner_name),
+                    );
+                }
+            }
+            for (index, constructor) in class.secondary_ctors.iter().enumerate() {
+                if let Some(stable) = identity(
+                    constructor.span,
+                    crate::fir::DeclarationKind::Constructor,
+                    index + 1,
+                ) {
+                    expected.insert(
+                        stable,
+                        expected::written_secondary_constructor(
+                            &constructor.params,
+                            "expect ",
+                            owner_name,
+                        ),
+                    );
+                }
+            }
             // Methods and body properties are the whole of what an `expect` classifier can owe:
             // the reference compiler rejects a property parameter on an expected class's
             // constructor outright, so `class.props` is empty for any source that reached here.
@@ -224,7 +437,7 @@ pub(in crate::frontend) fn expected_members(
                     crate::fir::DeclarationKind::Function,
                     sibling,
                 ) {
-                    expected.insert(stable, expected::written_function(function));
+                    expected.insert(stable, expected::written_function(function, "expect"));
                 }
             }
             for (sibling, property) in class.body_props.iter().enumerate() {
@@ -234,14 +447,100 @@ pub(in crate::frontend) fn expected_members(
                         crate::fir::DeclarationKind::Property,
                         sibling,
                     ),
-                    expected::written_property(property),
+                    expected::written_property(property, "expect"),
                 ) {
                     expected.insert(stable, rendered);
                 }
             }
         }
     }
-    expected
+    (expected, inferred_returns)
+}
+
+/// Every member of every `expect` classifier as the reference compiler's declaration renderer
+/// shows it, keyed by the identity actualization pairs it under. An incompatibility between two
+/// counterparts renders both sides; an `expect` subtree has no resolved signature, so its side is
+/// the written declaration behind the visibility and modality slots the renderer adds.
+pub(in crate::frontend) fn expect_members(
+    files: &[File],
+    headers: &crate::fir::StreamedHeaderModule,
+) -> crate::fx_hash::HashMap<crate::fir::DeclarationId, String> {
+    let mut rendered = crate::fx_hash::HashMap::default();
+    for (index, file) in files.iter().enumerate() {
+        let source = crate::fir::SourceFileId::from_raw(index as u32);
+        let identities = headers.source_declarations(source);
+        for expectation in &file.expect_decls {
+            let Decl::Class(class) = file.decl(expectation.declaration) else {
+                continue;
+            };
+            let Some(owner) = file
+                .decls
+                .iter()
+                .position(|declaration| *declaration == expectation.declaration)
+                .and_then(|slot| identities.get(slot).copied())
+            else {
+                continue;
+            };
+            let interface =
+                class.kind == crate::ast::ClassKind::Interface || class.is_fun_interface;
+            let identity = |range, kind, sibling: usize| {
+                headers.declaration_at(crate::fir::DeclarationAnchor {
+                    source,
+                    range,
+                    owner: Some(owner),
+                    kind,
+                    sibling: u32::try_from(sibling).ok()?,
+                })
+            };
+            for (sibling, function) in class.methods.iter().enumerate() {
+                if let Some(stable) = identity(
+                    function.span,
+                    crate::fir::DeclarationKind::Function,
+                    sibling,
+                ) {
+                    rendered.insert(
+                        stable,
+                        format!(
+                            "{} {} {}",
+                            visibility(function.visibility),
+                            members::member_modality(
+                                function.is_abstract(),
+                                function.is_open(),
+                                interface,
+                                !matches!(function.body, crate::ast::FunBody::None),
+                            ),
+                            expected::written_function(function, "expect"),
+                        ),
+                    );
+                }
+            }
+            for (sibling, property) in class.body_props.iter().enumerate() {
+                if let (Some(stable), Some(written)) = (
+                    identity(
+                        property.span,
+                        crate::fir::DeclarationKind::Property,
+                        sibling,
+                    ),
+                    expected::written_property(property, "expect"),
+                ) {
+                    rendered.insert(
+                        stable,
+                        format!(
+                            "{} {} {written}",
+                            visibility(property.visibility),
+                            members::member_modality(
+                                property.is_abstract,
+                                property.is_open,
+                                interface,
+                                property.init.is_some() || property.getter.is_some(),
+                            ),
+                        ),
+                    );
+                }
+            }
+        }
+    }
+    rendered
 }
 
 pub(super) fn collect(
@@ -392,7 +691,7 @@ pub(super) fn collect(
 pub(super) fn report_unactualized_members(
     owed: &[crate::fir::UnactualizedMembers],
     unmatched: &[UnmatchedActual],
-    expected: &crate::fx_hash::HashMap<crate::fir::DeclarationId, String>,
+    counterparts: &Counterparts<'_>,
     symbols: &SymbolTable,
     headers: &crate::fir::StreamedHeaderModule,
     diags: &mut DiagSink,
@@ -401,6 +700,22 @@ pub(super) fn report_unactualized_members(
         return;
     }
     let declarations = ResolvedDeclarations::publish(symbols, headers);
+    let inferred_return = |declaration| -> Result<Option<String>, &'static str> {
+        if !counterparts.inferred_returns.contains(&declaration) {
+            return Ok(None);
+        }
+        match declarations.get(declaration) {
+            Some(Resolved::Function(signature)) => {
+                let result = callable_result(signature);
+                if result.mentions_pending() {
+                    Err("has an inferred return type that did not resolve")
+                } else {
+                    Ok(Some(result.source_name().to_string()))
+                }
+            }
+            _ => Err("has no resolved signature for its inferred return type"),
+        }
+    };
     for owed in owed {
         // The classifier's coordinate comes from the same collection every other diagnostic in
         // this pass is positioned by, keyed by the one identity a declaration has.
@@ -431,13 +746,23 @@ pub(super) fn report_unactualized_members(
         let mut listing = String::new();
         let mut unlisted = None;
         for member in &owed.expected {
-            let Some(written) = expected.get(&member.declaration) else {
+            let Some(written) = counterparts.written.get(&member.declaration) else {
                 continue;
             };
             listing.push_str("\n\n    ");
             listing.push_str(written);
             if matches!(actual.target, Target::TypeAlias { .. }) {
                 match candidates::listing(&member.candidates) {
+                    Ok(candidates) => listing.push_str(&candidates),
+                    Err(reason) => unlisted = Some(reason),
+                }
+            } else {
+                match candidates::actual_listing(
+                    member.declaration,
+                    counterparts.rejected,
+                    counterparts.written,
+                    &inferred_return,
+                ) {
                     Ok(candidates) => listing.push_str(&candidates),
                     Err(reason) => unlisted = Some(reason),
                 }
@@ -463,7 +788,7 @@ pub(super) fn report_unactualized_members(
 pub(super) fn report(
     unmatched: &[UnmatchedActual],
     actualized: &crate::fx_hash::HashSet<crate::fir::DeclarationId>,
-    incompatible_members: &crate::fx_hash::HashSet<crate::fir::DeclarationId>,
+    counterparts: &Counterparts<'_>,
     symbols: &SymbolTable,
     headers: &crate::fir::StreamedHeaderModule,
     diags: &mut DiagSink,
@@ -500,10 +825,34 @@ pub(super) fn report(
                 }
             }) {
             Ok(None) => {}
-            Ok(Some(rendered)) => diags.error(
-                actual.name,
-                crate::diagnostic_wording::actual_without_expect(&rendered),
-            ),
+            Ok(Some(rendered)) if type_parameter_count_expect(stable, counterparts).is_some() => {
+                match actual.incompatible_classifier(&rendered, counterparts) {
+                    Ok(message) => diags.error_named(
+                        actual.name,
+                        crate::diag::names::EXPECT_ACTUAL_INCOMPATIBLE_CLASS_TYPE_PARAMETER_COUNT,
+                        message,
+                    ),
+                    Err(unreachable) => diags.error(
+                        actual.name,
+                        format!("internal error: this actual declaration {unreachable}"),
+                    ),
+                }
+            }
+            Ok(Some(rendered)) => {
+                let listing = stable.map_or(Ok(String::new()), |stable| {
+                    candidates::expect_listing(stable, counterparts.rejected, counterparts.written)
+                });
+                match listing {
+                    Ok(listing) => diags.error(
+                        actual.name,
+                        crate::diagnostic_wording::actual_without_expect(&rendered, &listing),
+                    ),
+                    Err(unreachable) => diags.error(
+                        actual.name,
+                        format!("internal error: this actual declaration {unreachable}"),
+                    ),
+                }
+            }
             Err(unreachable) => diags.error(
                 actual.name,
                 format!("internal error: this actual declaration {unreachable}"),
@@ -514,11 +863,16 @@ pub(super) fn report(
         // `fir::actualized_declaration_pairs`), so the owner's own outcome decides only the
         // owner's diagnostic — an unmatched member under a MATCHED owner is reported here just
         // the same, and so is every member of an owner whose own rendering could not be produced.
-        if let Target::Classifier { members, .. } = &actual.target {
+        // The members of a classifier that is not its `expect`'s counterpart are not compared with
+        // it, so none of them answers for an `expect` it was never measured against.
+        if let (Target::Classifier { members, .. }, None) = (
+            &actual.target,
+            type_parameter_count_expect(stable, counterparts),
+        ) {
             report_members(
                 members,
                 actualized,
-                incompatible_members,
+                counterparts,
                 &declarations,
                 stable,
                 diags,
@@ -527,7 +881,56 @@ pub(super) fn report(
     }
 }
 
+/// The `expect` classifier this `actual` disagrees with on its number of type parameters.
+fn type_parameter_count_expect(
+    stable: Option<crate::fir::DeclarationId>,
+    counterparts: &Counterparts<'_>,
+) -> Option<crate::fir::DeclarationId> {
+    candidates::type_parameter_count_counterpart(stable?, counterparts.rejected)
+}
+
 impl UnmatchedActual {
+    /// The incompatibility between this classifier, already rendered as `actual`, and the
+    /// `expect` it declares another number of type parameters than.
+    fn incompatible_classifier(
+        &self,
+        actual: &str,
+        counterparts: &Counterparts<'_>,
+    ) -> Result<String, &'static str> {
+        let expect = self
+            .declaration
+            .and_then(|stable| {
+                candidates::type_parameter_count_counterpart(stable, counterparts.rejected)
+            })
+            .ok_or("has no incompatible counterpart")?;
+        let written = counterparts
+            .expect_classifiers
+            .get(&expect)
+            .ok_or("has an expect counterpart whose syntax was not read")?;
+        let header = counterparts
+            .expect_headers
+            .get(&expect)
+            .ok_or("has an expect counterpart whose header could not be read back")?;
+        let supertypes = if header.supertypes.is_empty() {
+            written.shape.implicit_supertype(&written.name)
+        } else {
+            header.supertypes.join(", ")
+        };
+        let expect = format!(
+            "{} {} expect {} {}{} : {supertypes}",
+            visibility(written.visibility),
+            written.shape.modality(),
+            written.shape.keyword(),
+            written.name,
+            header.formals,
+        );
+        Ok(crate::diagnostic_wording::expect_actual_incompatible(
+            &expect,
+            actual,
+            "the number of type parameters is different",
+        ))
+    }
+
     /// This declaration as the reference compiler's declaration renderer names it, or what about
     /// it could not be reached.
     ///
@@ -666,9 +1069,20 @@ fn render_function(
             .unwrap_or(&[]),
     )?;
     // A top-level declaration is always `final`.
-    let rendered = render_callable(signature, "final", modifiers, formals, name, parameters)
-        .ok_or("has a resolved signature that did not resolve to concrete types")?;
+    let rendered = render_callable(
+        signature, "final", modifiers, formals, name, parameters, "actual",
+    )
+    .ok_or("has a resolved signature that did not resolve to concrete types")?;
     Ok(format!("{context}{rendered}"))
+}
+
+/// The result a callable's source declared: the generic signature's where it has one, because the
+/// plain `ret` is erased.
+fn callable_result(signature: &Signature) -> Ty {
+    signature
+        .generic_sig
+        .as_ref()
+        .map_or(signature.ret, |generic| generic.ret)
 }
 
 /// Render one callable — top-level or member — from its resolved signature and the syntax it wrote.
@@ -679,6 +1093,7 @@ fn render_callable(
     formals: &[String],
     name: &str,
     parameters: &[String],
+    keyword: &str,
 ) -> Option<String> {
     // A generic callable's `params`/`ret` are ERASED (`fun <T> id(t: T): T` keys as `Any`); its
     // declared shape lives on the generic signature, which is what the source spells and what the
@@ -686,7 +1101,7 @@ fn render_callable(
     let generic = signature.generic_sig.as_ref();
     let declared_types: &[Ty] =
         generic.map_or(&signature.params[..], |generic| &generic.params[..]);
-    let result = generic.map_or(signature.ret, |generic| generic.ret);
+    let result = callable_result(signature);
     if result.mentions_pending() {
         return None;
     }
@@ -734,7 +1149,7 @@ fn render_callable(
         .join(", ");
     let formals = type_parameters(formals, &|index| declared_formal_bound(signature, index));
     Some(format!(
-        "{} {modality} actual {modifiers}fun {formals}{receiver}{name}({rendered}): {}",
+        "{} {modality} {keyword} {modifiers}fun {formals}{receiver}{name}({rendered}): {}",
         visibility(signature.visibility),
         result.source_name()
     ))
@@ -865,6 +1280,16 @@ impl ClassifierShape {
         }
     }
 
+    /// The supertype Kotlin supplies a classifier that declares none: `Any`, or the superclass of
+    /// an enum or an annotation class.
+    fn implicit_supertype(&self, name: &str) -> String {
+        match self.kind {
+            crate::ast::ClassKind::Enum => format!("Enum<{name}>"),
+            crate::ast::ClassKind::Annotation => "Annotation".to_string(),
+            _ => "Any".to_string(),
+        }
+    }
+
     /// The modality slot. Kotlin's default is `final`, except that an interface is `abstract`
     /// unless it declares a stronger modality — `sealed interface` renders `sealed` (measured).
     fn modality(&self) -> &'static str {
@@ -937,7 +1362,18 @@ fn render_classifier_subject(
     let names = signature
         .type_params()
         .iter()
-        .map(|parameter| crate::types::type_parameter_source_name(parameter).to_string())
+        .enumerate()
+        .map(|(index, parameter)| {
+            let variance = match signature.type_param_variances().get(index) {
+                Some(crate::types::TypeVariance::In) => "in ",
+                Some(crate::types::TypeVariance::Out) => "out ",
+                Some(crate::types::TypeVariance::Invariant) | None => "",
+            };
+            format!(
+                "{variance}{}",
+                crate::types::type_parameter_source_name(parameter)
+            )
+        })
         .collect::<Vec<_>>();
     let formals = type_parameters(&names, &|index| {
         signature
@@ -954,8 +1390,9 @@ fn render_classifier_subject(
     // for an ordinary classifier, and the classifier's own superclass for an enum or an annotation
     // class, neither of which krusty models as a declared supertype.
     let supertypes = match shape.kind {
-        crate::ast::ClassKind::Enum => format!("Enum<{name}>"),
-        crate::ast::ClassKind::Annotation => "Annotation".to_string(),
+        crate::ast::ClassKind::Enum | crate::ast::ClassKind::Annotation => {
+            shape.implicit_supertype(name)
+        }
         _ => {
             let base = signature
                 .super_internal_name()
@@ -978,7 +1415,7 @@ fn render_classifier_subject(
                 .map(Ty::source_name)
                 .collect::<Vec<_>>();
             if rendered.is_empty() {
-                "Any".to_string()
+                shape.implicit_supertype(name)
             } else {
                 rendered.join(", ")
             }

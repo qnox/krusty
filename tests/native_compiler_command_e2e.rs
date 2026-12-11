@@ -450,11 +450,38 @@ fn a_multiplatform_source_set_compiles_its_fragments_into_one_program() {
         "compilerCommandFragments",
     );
 
+    assert_native_fragments(COMMON, NATIVE, "");
+}
+
+#[test]
+fn native_fragments_use_builtin_members_of_the_actual_typealias() {
+    if !native_compiler_available() {
+        return;
+    }
+    let source = include_str!("box_regressions/multimodule/actualAliasBuiltinCrossWidthMembers.kt");
+    let jvm_answer = super::fragment_arguments_e2e::builtin_alias_fragment_jvm_answer(source);
+    assert_eq!(jvm_answer, "OK");
+    let reference = common::kotlin_native_multimodule_outcome(source)
+        .expect("the kotlinc-native oracle runs the fixture");
+    assert!(
+        matches!(reference, common::NativeModulesOutcome::Answer(answer) if answer == jvm_answer),
+        "kotlinc-native must give the JVM kotlinc answer"
+    );
+    let modules =
+        krusty::conformance::split_modules(source).expect("the fixture declares its fragments");
+    let [common, platform] = modules.as_slice() else {
+        panic!("the fixture has one common and one platform fragment");
+    };
+    let platform = format!("{}\nfun main() {{ println(box()) }}", platform.files[0].1);
+    assert_native_fragments(&common.files[0].1, &platform, &format!("{jvm_answer}\n"));
+}
+
+fn assert_native_fragments(common_text: &str, native_text: &str, expected: &str) {
     let scratch = common::scratch_dir().expect("allocate the compiler command's directory");
     let common_source = scratch.join("common.kt");
     let native_source = scratch.join("native.kt");
-    std::fs::write(&common_source, COMMON).expect("write common.kt");
-    std::fs::write(&native_source, NATIVE).expect("write native.kt");
+    std::fs::write(&common_source, common_text).expect("write common.kt");
+    std::fs::write(&native_source, native_text).expect("write native.kt");
 
     let compiled = Command::new(common::krusty_binary())
         .args([
@@ -485,7 +512,11 @@ fn a_multiplatform_source_set_compiles_its_fragments_into_one_program() {
     );
     let run = common::run_freshly_written(&mut Command::new(scratch.join("app.kexe")))
         .expect("run the Native program");
-    assert_eq!(completed(run), (Some(0), String::new(), String::new()));
+    let (status, stdout, stderr) = completed(run);
+    assert_eq!(
+        (status, stdout.as_str(), stderr.as_str()),
+        (Some(0), expected, "")
+    );
     std::fs::remove_dir_all(&scratch).expect("remove the compiler command's directory");
 }
 
@@ -686,7 +717,8 @@ fn a_library_records_the_libraries_it_compiled_against() {
 }
 
 /// A library the KLIB writer cannot serialize completely is refused: published as metadata alone,
-/// its functions would have no bodies for a program to link.
+/// its functions would have no bodies for a program to link. The writer does not write a call of a
+/// generic function yet.
 #[test]
 fn a_library_without_complete_executable_ir_is_refused() {
     if !native_compiler_available() {
@@ -695,8 +727,8 @@ fn a_library_without_complete_executable_ir_is_refused() {
     let scratch = common::scratch_dir().expect("allocate the compiler command's directory");
     let first = scratch.join("first.kt");
     let second = scratch.join("second.kt");
-    std::fs::write(&first, "fun one(): Int = 1\n").expect("write first.kt");
-    std::fs::write(&second, "fun two(): Int = 2\n").expect("write second.kt");
+    std::fs::write(&first, "fun one(): Int = same(1)\n").expect("write first.kt");
+    std::fs::write(&second, "fun <T> same(value: T): T = value\n").expect("write second.kt");
     let produced = Command::new(common::krusty_binary())
         .args(["kotlinc-native", "-p", "library", "-o"])
         .arg(scratch.join("two"))
@@ -711,13 +743,37 @@ fn a_library_without_complete_executable_ir_is_refused() {
             String::new(),
             format!(
                 "{}:1:1: error: krusty: the KLIB writer does not support a library whose complete \
-                 executable IR it cannot serialize: one source file of top-level functions and \
-                 classes\nfun two(): Int = 2\n^\n",
-                second.display()
+                 executable IR it cannot serialize: top-level functions, properties and classes\n\
+                 fun one(): Int = same(1)\n^\n",
+                first.display()
             )
         )
     );
     assert!(!scratch.join("two.klib").exists());
+    std::fs::remove_dir_all(&scratch).expect("remove the compiler command's directory");
+}
+
+/// A library of several source files is written whole: each file's functions carry the bodies a
+/// program links.
+#[test]
+fn a_library_of_several_files_is_produced() {
+    if !native_compiler_available() {
+        return;
+    }
+    let scratch = common::scratch_dir().expect("allocate the compiler command's directory");
+    let first = scratch.join("first.kt");
+    let second = scratch.join("second.kt");
+    std::fs::write(&first, "fun one(): Int = two() - 1\n").expect("write first.kt");
+    std::fs::write(&second, "fun two(): Int = 2\n").expect("write second.kt");
+    let produced = Command::new(common::krusty_binary())
+        .args(["kotlinc-native", "-p", "library", "-o"])
+        .arg(scratch.join("two"))
+        .arg(&first)
+        .arg(&second)
+        .output()
+        .expect("run krusty kotlinc-native -p library");
+    assert_eq!(completed(produced), (Some(0), String::new(), String::new()));
+    assert!(scratch.join("two.klib").is_file());
     std::fs::remove_dir_all(&scratch).expect("remove the compiler command's directory");
 }
 

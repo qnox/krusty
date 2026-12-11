@@ -174,7 +174,7 @@ impl ProductionSignatureSemantics<'_> {
                 let module =
                     crate::module_symbols::ModuleSymbols::for_file(self.table, scope.source.raw());
                 let property = crate::symbol_resolver::SymbolResolver::new_scoped_with_module(
-                    self.table.libraries.as_ref(),
+                    self.table.libraries_for_source(scope.source),
                     &module,
                     std::slice::from_ref(&package),
                 )
@@ -374,7 +374,7 @@ impl ProductionSignatureSemantics<'_> {
                         let result_alias =
                             signature.result_alias().filter(|alias| alias.is_closed());
                         return self
-                            .apply_demanded_member(receiver, member, &signature, &[], &[])
+                            .apply_demanded_member(scope, receiver, member, &signature, &[], &[])
                             .map(|result| SelectedValue {
                                 result_alias,
                                 ..SelectedValue::plain(result)

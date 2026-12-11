@@ -175,6 +175,7 @@ pub struct KotlinMember {
 }
 
 /// One Kotlin function: a top-level one, or a member of the class that lists it.
+#[derive(Clone)]
 pub struct KotlinFunction {
     pub name: String,
     pub receiver: Option<KotlinType>,
@@ -215,6 +216,9 @@ pub struct KotlinFunction {
     pub annotation_applications: Vec<AnnotationApplication>,
     pub return_value_status: crate::types::ReturnValueStatus,
     pub contract: Option<std::sync::Arc<crate::contracts::Contract>>,
+    /// The `@EqualityBound` of the value parameter that declares one: an `equals` returning
+    /// `true` proves its argument has this type.
+    pub equality_bound: Option<KotlinType>,
 }
 
 #[derive(Default)]
@@ -239,7 +243,7 @@ pub struct KotlinTypeAlias {
 }
 
 /// One property's independently declared getter or setter, before target realization.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct KotlinAccessorModifiers {
     pub visibility: Visibility,
     pub modality: KotlinModality,
@@ -248,6 +252,8 @@ pub struct KotlinAccessorModifiers {
     pub is_external: bool,
     /// This accessor's own annotation identities, not the property's annotations.
     pub annotations: Vec<crate::types::TypeName>,
+    /// The same annotations with their declaration arguments, for provider normalization.
+    pub annotation_applications: Vec<AnnotationApplication>,
 }
 
 impl KotlinAccessorModifiers {
@@ -260,11 +266,13 @@ impl KotlinAccessorModifiers {
             is_inline: false,
             is_external: false,
             annotations: Vec::new(),
+            annotation_applications: Vec::new(),
         }
     }
 }
 
 /// One Kotlin property: a top-level one, or a member of the class that lists it.
+#[derive(Clone)]
 pub struct KotlinProperty {
     pub name: String,
     pub receiver: Option<KotlinType>,
@@ -297,11 +305,17 @@ pub struct KotlinProperty {
     pub constant: Option<crate::libraries::LibConst>,
     /// Qualified identities of annotations declared on this property.
     pub annotations: Vec<crate::types::TypeName>,
+    /// `@SinceKotlin` version. A property newer than the compilation's API level is not a candidate,
+    /// the same gate a function uses.
+    pub since_kotlin: Option<crate::language_version::LanguageVersion>,
+    /// API version at which `@DeprecatedSinceKotlin` removes this property.
+    pub hidden_since: Option<crate::language_version::LanguageVersion>,
     pub return_value_status: crate::types::ReturnValueStatus,
     /// Whether repeated reads observe one value within the declaring module.
     pub read_stability: crate::libraries::PropertyReadStability,
 }
 
+#[derive(Clone)]
 pub struct KotlinConstructor {
     /// The class's primary constructor rather than a secondary one.
     pub is_primary: bool,
@@ -365,16 +379,16 @@ pub struct KotlinClass {
 }
 
 /// One annotation recorded on a metadata declaration.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct AnnotationApplication {
     pub identity: crate::types::TypeName,
     /// Arguments in recorded order, by parameter name.
     pub arguments: Vec<(String, AnnotationArgument)>,
 }
 
-/// A recorded annotation argument. Declaration providers currently consume strings and enum
-/// values (and arrays of enum values); every other valid metadata value remains [`Self::Other`].
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// A recorded annotation argument. Strings, enum entries and arrays keep the shapes declaration
+/// providers consume; every other value is the common typed value it folds to.
+#[derive(Clone, Debug, PartialEq)]
 pub enum AnnotationArgument {
     String(String),
     Enum {
@@ -382,10 +396,48 @@ pub enum AnnotationArgument {
         entry: String,
     },
     Array(Vec<AnnotationArgument>),
-    Other,
+    /// A primitive or class-literal value.
+    Value(crate::types::AnnotationValue),
+    Annotation(Box<AnnotationApplication>),
+}
+
+impl AnnotationArgument {
+    fn to_value(&self) -> crate::types::AnnotationValue {
+        use crate::types::AnnotationValue;
+        match self {
+            Self::String(value) => AnnotationValue::string(value),
+            Self::Enum { class, entry } => AnnotationValue::Enum(*class, entry.clone()),
+            Self::Array(elements) => {
+                AnnotationValue::Array(elements.iter().map(Self::to_value).collect())
+            }
+            Self::Value(value) => value.clone(),
+            Self::Annotation(application) => {
+                let resolved = application.to_resolved();
+                AnnotationValue::Annotation {
+                    internal: resolved.annotation,
+                    values: resolved.arguments,
+                    written: None,
+                }
+            }
+        }
+    }
 }
 
 impl AnnotationApplication {
+    /// This application as the common typed annotation a source application folds to.
+    pub fn to_resolved(&self) -> crate::types::ResolvedAnnotation {
+        crate::types::ResolvedAnnotation {
+            annotation: self.identity,
+            arguments: self
+                .arguments
+                .iter()
+                .map(|(name, value)| (name.clone(), value.to_value()))
+                .collect(),
+            facts: crate::types::AnnotationSemanticFacts::default(),
+            written: None,
+        }
+    }
+
     pub fn argument(&self, name: &str) -> Option<&AnnotationArgument> {
         self.arguments
             .iter()

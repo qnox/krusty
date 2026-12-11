@@ -15,6 +15,14 @@ use std::ops::Range;
 use super::expression_copy::InheritedFacts;
 use super::{ExprId, IrFile};
 
+impl IrFile {
+    /// Whether this release gives an indexed update the source range of its enclosing block.
+    pub(crate) fn splices_indexed_update_into_enclosing_block(&self) -> bool {
+        self.reference
+            .has(crate::kotlin_version::Quirk::IndexedUpdateSplicesIntoEnclosingBlock)
+    }
+}
+
 /// The source lines of one expression node. `None` is a node without that position.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct IrNodePosition {
@@ -282,6 +290,15 @@ impl IrFile {
 
     pub fn set_factory_line(&mut self, expression: ExprId, line: u32) {
         self.positions.settle(expression).factory_line = Some(line);
+    }
+
+    /// Give `target`, the operation a representation wrapper moved out of `source`, the factory
+    /// call line `source` kept: the moved vararg is still the factory's, and the wrapper's store
+    /// still sits on the call's line.
+    pub fn share_factory_line(&mut self, source: ExprId, target: ExprId) {
+        if let Some(line) = self.factory_line(source) {
+            self.set_factory_line(target, line);
+        }
     }
 
     /// Give `expression` the source line `line` unless it already has one.

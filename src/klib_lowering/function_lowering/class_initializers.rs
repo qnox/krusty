@@ -74,6 +74,7 @@ pub(in super::super) fn initializer_header(
         identities,
         context_count: 0,
         extension_receiver: false,
+        suspend: false,
         dispatch_receiver: None,
         receiver_slot: Some(header.contract.classifier),
         value_receiver: None,
@@ -81,6 +82,49 @@ pub(in super::super) fn initializer_header(
         values,
         // Each parameter's default, lowered in this frame for the constructor's default-argument
         // entry, whose frame lays out the instance and the parameters as this one does.
+        defaults,
+        type_parameters: header.types.clone(),
+        erasures: HashMap::default(),
+        erased_result: None,
+    })
+}
+
+/// The frame of a constructor template: a function of the constructor's value parameters that
+/// returns the constructed instance. The instance is a local the body declares, not a parameter:
+/// the template builds it from the constructor's delegation and runs the constructor's own
+/// statements on it.
+pub(in super::super) fn constructor_template_header(
+    header: &ClassMemberHeader<'_, '_>,
+) -> Result<FunctionHeader, KlibBodyDeclineReason> {
+    if header.outer.is_some() {
+        return Err(KlibBodyDeclineReason::UnsupportedDeclaration(
+            "an inner class constructor template",
+        ));
+    }
+    let mut values = HashMap::default();
+    let mut params = Vec::new();
+    let mut identities = Vec::new();
+    let mut defaults = Vec::new();
+    for (ordinal, parameter) in header.function.regular_parameters.iter().enumerate() {
+        let index = u32::try_from(ordinal).expect("constructor parameters fit u32");
+        bind_slot(&mut values, &parameter.base.symbol, index)?;
+        params.push(semantic_type(header.arena, &header.types, parameter.ty)?);
+        identities.push(IrParameterIdentity::source(parameter.name.clone()));
+        defaults.push(parameter.default_value);
+    }
+    Ok(FunctionHeader {
+        name: header.function.name.clone(),
+        params,
+        ret: super::super::class_headers::declared_receiver(header.contract),
+        identities,
+        context_count: 0,
+        extension_receiver: false,
+        suspend: false,
+        dispatch_receiver: None,
+        receiver_slot: None,
+        value_receiver: None,
+        singleton_extension_unread_receiver: None,
+        values,
         defaults,
         type_parameters: header.types.clone(),
         erasures: HashMap::default(),
@@ -156,12 +200,9 @@ pub(in super::super) fn local_member_header(
     }
     // A member's own type parameters are formals of its frame beside its class's.
     let types = &declared_type_parameters::own(function, arena, types.clone(), resolve)?;
-    if !function.context_parameters.is_empty()
-        || function.extension_receiver.is_some()
-        || function.companion_extension_class.is_some()
-    {
+    if !function.context_parameters.is_empty() || function.companion_extension_class.is_some() {
         return Err(KlibBodyDeclineReason::UnsupportedDeclaration(
-            "a member receiver or context of a non-public class",
+            "a member context of a non-public class",
         ));
     }
     let Some(receiver) = &function.dispatch_receiver else {
@@ -179,14 +220,23 @@ pub(in super::super) fn local_member_header(
     let mut params = Vec::new();
     let mut identities = Vec::new();
     let mut defaults = Vec::new();
+    // A member extension takes its extension receiver as its first parameter, after the
+    // dispatch receiver's slot.
+    if let Some(extension) = &function.extension_receiver {
+        bind_slot(&mut values, &extension.base.symbol, 1)?;
+        params.push(semantic_type_in(arena, types, extension.ty, resolve)?);
+        identities.push(IrParameterIdentity::extension_receiver());
+        defaults.push(None);
+    }
+    let prefix = params.len();
     for (ordinal, parameter) in function.regular_parameters.iter().enumerate() {
-        let index = u32::try_from(ordinal + 1).expect("member parameters fit u32");
+        let index = u32::try_from(ordinal + 1 + prefix).expect("member parameters fit u32");
         bind_slot(&mut values, &parameter.base.symbol, index)?;
         params.push(semantic_type_in(arena, types, parameter.ty, resolve)?);
         identities.push(IrParameterIdentity::source(parameter.name.clone()));
         defaults.push(parameter.default_value);
     }
-    Ok(member_header(
+    let mut header = member_header(
         BoundParameters {
             name: function.name.clone(),
             params,
@@ -197,7 +247,10 @@ pub(in super::super) fn local_member_header(
         },
         receiver_ty,
         types.clone(),
-    ))
+    );
+    header.extension_receiver = function.extension_receiver.is_some();
+    header.suspend = function.base.flags & crate::metadata::function_flags::IS_SUSPEND != 0;
+    Ok(header)
 }
 
 fn bind_slot(
@@ -244,6 +297,7 @@ fn member_header(
         identities: bound.identities,
         context_count: 0,
         extension_receiver: false,
+        suspend: false,
         dispatch_receiver: Some(receiver_ty),
         receiver_slot: None,
         value_receiver: Some(receiver_ty),

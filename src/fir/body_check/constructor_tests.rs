@@ -393,7 +393,7 @@ fn expected_supertype_completes_nested_constructor_variable_hidden_by_star_proje
 
 #[test]
 fn selected_constructor_lambda_propagates_its_fixed_result_into_when_branches() {
-    let (body, _) = checked_function_body(
+    let (body, _) = checked_function_body_with_platform(
         r#"
 class Parser<I, V>(val parse: (I) -> Result<I, V>) {
     operator fun invoke(input: I): Result<I, V> = parse(input)
@@ -418,6 +418,7 @@ sealed class Result<I, V> {
 }
 "#,
         "mapJoin",
+        jvm_stdlib_semantics(),
     );
 
     // Building the checked body also checks and dispatches the nested lambda body. Before the
@@ -1198,7 +1199,7 @@ fn omitted_constructor_vararg_is_an_explicit_empty_pack() {
 #[test]
 fn dependency_constructor_keeps_backend_neutral_external_identity() {
     let platform = Box::new(
-        crate::jvm::jvm_libraries::JvmLibraries::new(std::rc::Rc::new(
+        crate::jvm::jvm_libraries::JvmLibraries::new(std::sync::Arc::new(
             crate::jvm::classpath::Classpath::new(crate::toolchain::jvm_classpath_jars_for(
                 "// WITH_STDLIB",
             )),
@@ -1233,7 +1234,7 @@ fn dependency_constructor_keeps_backend_neutral_external_identity() {
 #[test]
 fn java_generic_constructor_keeps_its_declared_class_formal_beside_the_specialization() {
     let platform = Box::new(
-        crate::jvm::jvm_libraries::JvmLibraries::new(std::rc::Rc::new(
+        crate::jvm::jvm_libraries::JvmLibraries::new(std::sync::Arc::new(
             crate::jvm::classpath::Classpath::new(crate::toolchain::jvm_classpath_jars_for(
                 "// WITH_STDLIB",
             )),

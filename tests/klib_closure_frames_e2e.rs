@@ -23,6 +23,9 @@ mod private_member_signatures;
 #[path = "klib_closure_frames_e2e/inner_classes.rs"]
 mod inner_classes;
 
+#[path = "klib_closure_frames_e2e/inline_accessor_calls.rs"]
+mod inline_accessor_calls;
+
 #[path = "klib_closure_frames_e2e/library_enums.rs"]
 mod library_enums;
 
@@ -38,14 +41,34 @@ mod file_private_function_receivers;
 #[path = "klib_closure_frames_e2e/non_local_returns.rs"]
 mod non_local_returns;
 
+#[path = "klib_closure_frames_e2e/captured_vars.rs"]
+mod captured_vars;
+
+#[path = "klib_closure_frames_e2e/nested_star_results.rs"]
+mod nested_star_results;
+#[path = "klib_closure_frames_e2e/reified_inline_calls.rs"]
+mod reified_inline_calls;
+
+#[path = "klib_closure_frames_e2e/delegated_suspend_nullable_result.rs"]
+mod delegated_suspend_nullable_result;
+
 #[path = "klib_closure_frames_e2e/local_superclass_arguments.rs"]
 mod local_superclass_arguments;
+
+#[path = "klib_closure_frames_e2e/local_class_constructor_parameters.rs"]
+mod local_class_constructor_parameters;
+
+#[path = "klib_closure_frames_e2e/local_functions.rs"]
+mod local_functions;
 
 #[path = "klib_closure_frames_e2e/private_inline_members.rs"]
 mod private_inline_members;
 
 #[path = "klib_closure_frames_e2e/file_private_inherited_members.rs"]
 mod file_private_inherited_members;
+
+#[path = "klib_closure_frames_e2e/interface_static_members.rs"]
+mod interface_static_members;
 
 #[path = "klib_closure_frames_e2e/suspend_function_bodies.rs"]
 mod suspend_function_bodies;
@@ -58,6 +81,9 @@ mod top_level_properties;
 
 #[path = "klib_closure_frames_e2e/reference_array_literals.rs"]
 mod reference_array_literals;
+
+#[path = "klib_closure_frames_e2e/string_templates.rs"]
+mod string_templates;
 
 const LIBRARY: &str = include_str!("fixtures/klib_closure_frames/Library.kt");
 

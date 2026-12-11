@@ -11,13 +11,15 @@
 //! compilation reproduces with its selected fixes, and travels with the compilation's language
 //! features. Several compilations with different profiles can therefore run in one process,
 //! concurrently. A driver chooses the release (a flag, [`REFERENCE_VERSION_VARIABLE`], or the newest
-//! manifest entry) and builds the profile once.
+//! stable manifest entry) and builds the profile once. A pre-release stays supported, but it is not
+//! the default.
 //!
 //! A compilation reproduces its release's defects and platform behaviors too, unless it asks
 //! krusty to fix them ([`QuirkFixes`]: `-Xfix-kotlinc-defects`, `-Xjvm-platform-behavior`).
 
 use std::fmt;
 use std::path::PathBuf;
+use std::sync::OnceLock;
 
 mod quirk_directives;
 mod quirks;
@@ -103,6 +105,15 @@ impl KotlinVersion {
         versions
     }
 
+    /// Every release krusty holds recorded data for: the manifest's supported releases and the
+    /// releases it lists as modeled. A modeled release has vendored tables ahead of the claim that
+    /// krusty validates it; it is reachable through `LangFeatures::for_release` and the like, never
+    /// through a flag, the environment or [`Self::supported`], so no compilation selects it by
+    /// accident. Only the manifest says which releases these are.
+    pub fn modeled() -> Vec<Self> {
+        modeled_releases().to_vec()
+    }
+
     /// The newest stable reference version the manifest lists: krusty's headline version, and the
     /// reference a compilation uses when nothing pins one.
     ///
@@ -153,6 +164,20 @@ fn parse_pre_release_number(text: &str) -> Option<u16> {
     text.parse().ok()
 }
 
+/// [`KotlinVersion::modeled`], read from the manifest once per process. The manifest is compiled
+/// in, and a record lookup asks for these releases on every query.
+fn modeled_releases() -> &'static [KotlinVersion] {
+    static RELEASES: OnceLock<Vec<KotlinVersion>> = OnceLock::new();
+    RELEASES.get_or_init(|| {
+        let manifest = include_str!("../../../kotlin-versions");
+        let mut versions = manifest_versions(manifest);
+        versions.extend(manifest_modeled_versions(manifest));
+        versions.sort();
+        versions.dedup();
+        versions
+    })
+}
+
 fn manifest_versions(manifest: &str) -> Vec<KotlinVersion> {
     manifest
         .lines()
@@ -160,6 +185,20 @@ fn manifest_versions(manifest: &str) -> Vec<KotlinVersion> {
         .map(|version| {
             KotlinVersion::parse(version).unwrap_or_else(|| {
                 panic!("invalid reference version {version:?} in kotlin-versions")
+            })
+        })
+        .collect()
+}
+
+/// The releases a manifest lists as modeled: a `#modeled <version>` line. Every other reader of the
+/// manifest skips a `#` line, so a modeled release is never mistaken for a supported one.
+fn manifest_modeled_versions(manifest: &str) -> Vec<KotlinVersion> {
+    manifest
+        .lines()
+        .filter_map(|line| line.strip_prefix("#modeled")?.split_whitespace().next())
+        .map(|version| {
+            KotlinVersion::parse(version).unwrap_or_else(|| {
+                panic!("invalid modeled reference version {version:?} in kotlin-versions")
             })
         })
         .collect()
@@ -183,7 +222,7 @@ impl<T> ReleaseRecords<T> {
     /// The record a supported release reads; `None` for a release the manifest does not list.
     pub fn get(&self, version: KotlinVersion) -> Option<&'static T> {
         let records = self.records;
-        if !KotlinVersion::supported().contains(&version) {
+        if !modeled_releases().contains(&version) {
             return None;
         }
         records
@@ -211,7 +250,7 @@ impl<T> ReleaseRecords<T> {
     /// Every supported release reads a record, and every record belongs to a supported release, in
     /// ascending order.
     pub fn check(&self) -> Result<(), String> {
-        let supported = KotlinVersion::supported();
+        let supported = KotlinVersion::modeled();
         if self.records.first().map(|&(release, _)| release) != supported.first().copied() {
             return Err(format!(
                 "the first record must be the oldest supported release {}",
@@ -278,6 +317,15 @@ pub fn validate_release(version: KotlinVersion) -> Result<KotlinVersion, String>
     }
 }
 
+/// The output shape of the compiler plugins a Kotlin release bundles, where releases differ. These
+/// are the releases' own behaviour, not kotlinc defects, so they are not quirks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BundledPlugins {
+    /// The Compose plugin creates each composable singleton in its property's getter on the first
+    /// read (from the 2.5 family); before, in the `ComposableSingletons` class initializer.
+    pub compose_singletons_in_getter: bool,
+}
+
 /// What one compilation reproduces of kotlinc: its reference release and the quirks of it the
 /// compilation fixes. The quirk profile is derived once, so consumers test one bit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -330,10 +378,19 @@ impl ReferenceProfile {
         }
     }
 
-    /// Whether the release is `version` or newer. A behavior difference is a [`Quirk`] instead;
-    /// this answers the wording table and tests.
+    /// Whether the release is `version` or newer. A behavior difference is a [`Quirk`] or a
+    /// [`BundledPlugins`] fact instead; this answers the wording table and tests.
     pub fn at_least(&self, version: KotlinVersion) -> bool {
         self.release >= version
+    }
+
+    /// What the compiler plugins bundled with this release generate, where it differs between
+    /// releases. A kotlinc defect is a [`Quirk`]; this is the shape of the release's own plugin
+    /// output.
+    pub fn bundled_plugins(&self) -> BundledPlugins {
+        BundledPlugins {
+            compose_singletons_in_getter: self.release >= KotlinVersion::V2_5_0,
+        }
     }
 
     /// This profile's release, fixing `fixes` instead.
@@ -400,6 +457,12 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_modeled_releases_are_read_from_the_manifest_once() {
+        assert!(std::ptr::eq(modeled_releases(), modeled_releases()));
+        assert_eq!(modeled_releases(), KotlinVersion::modeled());
+    }
+
+    #[test]
     fn versions_order_numerically_not_lexically() {
         let v = |text| KotlinVersion::parse(text).unwrap();
         assert!(v("2.4.10") > v("2.4.9"));
@@ -447,11 +510,33 @@ mod tests {
     }
 
     #[test]
+    fn a_modeled_line_adds_a_release_without_supporting_it() {
+        let manifest = "# comment\n2.4.21 -\n#modeled 2.5.0 because its tables are vendored\n";
+        assert_eq!(manifest_versions(manifest), [KotlinVersion::V2_4_21]);
+        assert_eq!(manifest_modeled_versions(manifest), [KotlinVersion::V2_5_0]);
+        assert!(manifest_modeled_versions("2.4.21 -\n# modeled 2.5.0\n").is_empty());
+        assert_eq!(
+            KotlinVersion::modeled(),
+            [KotlinVersion::V2_4_21, KotlinVersion::V2_5_0]
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "invalid modeled reference version")]
+    fn a_modeled_line_names_a_release_identity() {
+        manifest_modeled_versions("#modeled 2.5.0-SNAPSHOT\n");
+    }
+
+    #[test]
     fn the_manifest_is_the_supported_set() {
         let supported = KotlinVersion::supported();
         assert!(supported.contains(&KotlinVersion::V2_4_21));
+        // The modeled release has tables for isolated tests before it joins the supported set.
+        assert!(!supported.contains(&KotlinVersion::V2_5_0));
+        assert!(KotlinVersion::modeled().contains(&KotlinVersion::V2_5_0));
         assert!(!supported.contains(&KotlinVersion::parse("2.5.0-Beta2").unwrap()));
-        assert_eq!(KotlinVersion::newest(), *supported.last().unwrap());
+        assert_eq!(supported.last().copied(), Some(KotlinVersion::V2_4_21));
+        assert_eq!(KotlinVersion::newest(), KotlinVersion::V2_4_21);
         assert_eq!(
             manifest_versions("# c\n2.4.0 a\n\n2.4.10 b # note\n"),
             [KotlinVersion::new(2, 4, 0), KotlinVersion::new(2, 4, 10)]
@@ -488,15 +573,28 @@ mod tests {
     }
 
     #[test]
-    fn the_environment_selects_the_target_and_defaults_to_the_newest() {
+    fn the_environment_selects_the_target_and_defaults_to_the_newest_stable() {
         assert_eq!(
             target_from(Some("2.4.21".into())),
             Ok(KotlinVersion::V2_4_21)
         );
+        assert_eq!(target_from(None), Ok(KotlinVersion::V2_4_21));
         assert_eq!(target_from(None), Ok(KotlinVersion::newest()));
+        assert!(target_from(Some("2.5.0".into())).is_err());
         assert!(target_from(Some(String::new())).is_err());
         assert!(target_from(Some("2.4.20".into())).is_err());
         assert!(target_from(Some("2.4.99".into())).is_err());
         assert!(target_from(Some("2.5.0-Beta2".into())).is_err());
+    }
+
+    #[test]
+    fn the_compose_plugin_creates_singletons_in_the_getter_from_the_2_5_family() {
+        let in_getter = |release| {
+            ReferenceProfile::of_release(release)
+                .bundled_plugins()
+                .compose_singletons_in_getter
+        };
+        assert!(!in_getter(KotlinVersion::V2_4_21));
+        assert!(in_getter(KotlinVersion::V2_5_0));
     }
 }

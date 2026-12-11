@@ -10,12 +10,18 @@ use krusty::ir::{Callee, ExprId, IrExpr, IrFile};
 /// erase the return to `Object`. A cross-unit suspend callee is resolved by its logical signature,
 /// but the emitted invocation must name its physical CPS descriptor.
 pub(super) fn cps_descriptor(logical: &str) -> String {
+    cps_descriptor_with(logical, continuation_ty())
+}
+
+/// [`cps_descriptor`] with the continuation slot typed `slot`.
+fn cps_descriptor_with(logical: &str, slot: krusty::types::Ty) -> String {
     let close = logical
         .rfind(')')
         .unwrap_or(logical.len().saturating_sub(1));
     format!(
-        "{}Lkotlin/coroutines/Continuation;)Ljava/lang/Object;",
-        &logical[..close]
+        "{}{})Ljava/lang/Object;",
+        &logical[..close],
+        krusty::jvm::names::type_descriptor(slot)
     )
 }
 
@@ -42,6 +48,7 @@ pub(super) fn append_continuation(
             return false;
         }
     };
+    let continuation_slot = continuation_parameter_type(ir, call);
     let continuation_position = match &mut ir.exprs[call as usize] {
         IrExpr::Call {
             args,
@@ -114,11 +121,14 @@ pub(super) fn append_continuation(
                 if planned_index.is_some() {
                     return false;
                 }
+                // `FunctionN.invoke` of a suspend function type takes its continuation as an
+                // `Object`, so the erased invocation of a function value and of an object that is
+                // one name the same method.
                 if let Some((params, ret)) = params {
-                    params.push(continuation_ty());
+                    params.push(continuation_slot);
                     *ret = object_ty();
                 } else {
-                    *descriptor = cps_descriptor(descriptor);
+                    *descriptor = cps_descriptor_with(descriptor, continuation_slot);
                 }
                 let index = args.len();
                 args.push(continuation);
@@ -177,4 +187,12 @@ pub(super) fn append_continuation(
         }
     };
     operand_provenance.record_continuation(call, continuation_position)
+}
+
+/// The type the selected suspend declaration gives its physical continuation parameter.
+pub(super) fn continuation_parameter_type(ir: &IrFile, call: ExprId) -> krusty::types::Ty {
+    ir.continuation_parameter_types
+        .get(&call)
+        .copied()
+        .unwrap_or_else(continuation_ty)
 }

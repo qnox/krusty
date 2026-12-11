@@ -29,7 +29,7 @@ pub(crate) fn publish_named_class_constructors(
     if table.native_plugins.is_empty() {
         return;
     }
-    let host = table.native_plugins.host("main");
+    let host = table.native_plugins.host(table.session.module_name());
     let mut classes = table.classes.values().collect::<Vec<_>>();
     // Diagnostics follow source order, whatever order the class map iterates in.
     classes.sort_by_key(|class| (class.source_file, class.stable_declaration));

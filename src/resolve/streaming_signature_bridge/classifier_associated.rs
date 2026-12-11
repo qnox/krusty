@@ -154,29 +154,12 @@ impl ProductionSignatureSemantics<'_> {
             return Ok(None);
         };
         let receiver = member.receiver;
-        if let Some(declaration) = member.member.stable_declaration {
-            if self
-                .headers
-                .stub(declaration)
-                .is_some_and(|stub| stub.signature_inference.is_some())
-            {
-                let signature = demand(declaration)?;
-                return self
-                    .apply_demanded_member(
-                        receiver,
-                        &member.member,
-                        &signature,
-                        &argument_types,
-                        &resolved_type_arguments,
-                    )
-                    .map(Some);
-            }
-        }
         if let Some(signature) =
             self.demanded_member_signature(member.member.stable_declaration, demand)?
         {
             return self
                 .apply_demanded_member(
+                    scope,
                     receiver,
                     &member.member,
                     &signature,
@@ -387,13 +370,15 @@ impl ProductionSignatureSemantics<'_> {
                     self.record_scoped_argument_constraints(scope, &parameters, &argument_types);
                     return self
                         .apply_demanded_source_callable(
+                            scope,
                             source,
-                            None,
-                            &signature,
-                            &argument_types,
-                            None,
-                            &resolved_type_arguments,
-                            expected,
+                            super::demanded_source_call::DemandedSourceCall::with_mapped_arguments(
+                                None,
+                                &signature,
+                                &argument_types,
+                                &resolved_type_arguments,
+                                expected,
+                            ),
                         )
                         .map(AssociatedSignatureCall::Selected);
                 }
@@ -552,6 +537,24 @@ impl ProductionSignatureSemantics<'_> {
         crate::fir::ResolvedTy::new(reference)
             .map(Some)
             .map_err(|_| Self::failure())
+    }
+
+    /// The nested classifier `Outer.spelling` selects through the ordinary nested-classifier lookup.
+    pub(super) fn selected_nested_classifier(
+        &self,
+        scope: crate::fir::SignatureScope,
+        receiver: Ty,
+        spelling: &str,
+    ) -> Result<crate::types::TypeName, crate::fir::DiagnosticId> {
+        self.with_resolver(scope, |resolver| {
+            match resolver.nested_classifier(receiver, spelling) {
+                crate::symbol_resolver::CandidateSelection::Selected(classifier) => {
+                    Some(classifier)
+                }
+                crate::symbol_resolver::CandidateSelection::Ambiguous
+                | crate::symbol_resolver::CandidateSelection::None => None,
+            }
+        })
     }
 
     /// `C.name` naming `classifier`'s own associated property.

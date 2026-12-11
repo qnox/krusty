@@ -47,7 +47,7 @@ fn a_cps_export_authenticates_the_source_signature_and_appended_continuation() {
         substitutions: Vec::new(),
         defaults: Vec::new(),
         extension_receiver_parameter: None,
-        relational_operator: false,
+        operator: None,
     };
     let physical = crate::ir::Callee::External {
         target,
@@ -57,7 +57,7 @@ fn a_cps_export_authenticates_the_source_signature_and_appended_continuation() {
         substitutions: Vec::new(),
         defaults: Vec::new(),
         extension_receiver_parameter: None,
-        relational_operator: false,
+        operator: None,
     };
     assert_eq!(
         authenticate_dependency_coroutine_call(&source, &physical, source_result, &signature),
@@ -131,7 +131,7 @@ fn checked_call(
         substitutions,
         defaults: Vec::new(),
         extension_receiver_parameter: None,
-        relational_operator: false,
+        operator: None,
     }
 }
 
@@ -172,6 +172,7 @@ fn frozen(signature: GenericSig) -> BackendCallableFact {
         declaration_signature: None,
         dependency_callable: None,
         direct_c_function: None,
+        struct_member: None,
         klib_body_companion_receiver: None,
         klib_body_type_parameters: Box::new([]),
         klib_body_declaration_modifiers: None,
@@ -180,7 +181,9 @@ fn frozen(signature: GenericSig) -> BackendCallableFact {
         klib_body_vararg_index: None,
         klib_body_parameter_defaults: None,
         declares_parameter_defaults: false,
+        default_parameters: Default::default(),
         composable_parameters: Default::default(),
+        target_scheme: None,
         annotations: Box::new([]),
         signature_polymorphic: false,
     }

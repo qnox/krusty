@@ -2,8 +2,8 @@ use crate::fx_hash::HashMap;
 
 use crate::ast::{Expr, ExprId, File, Stmt, StmtId};
 use crate::resolve::{
-    ImplicitReceiverSelection, ResolvedCall, ResolvedContextArgument, ResolvedSuperCall,
-    StmtLowering,
+    ImplicitReceiverSelection, ReceiverDeclarationRole, ResolvedCall, ResolvedContextArgument,
+    ResolvedSuperCall, StmtLowering,
 };
 use crate::types::{Ty, TyKind};
 
@@ -49,22 +49,27 @@ pub(crate) fn selected_context_values(
     (scanned.0, scanned.1)
 }
 
-/// Each binding a callable's `roots` (its parameter defaults and body) and the lambdas in them pass
-/// as an implicit context argument or receiver, with the expression that passes it, in walk order.
-/// A binding is the flow identity the checker recorded when it selected the value, so no spelling
-/// or shadow depth is resolved again.
-pub(crate) fn context_argument_sites(
+/// The selected source of an implicit argument or receiver use in the capture-layout walk.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ContextUseIdentity {
+    Binding(u32),
+    Receiver(ReceiverDeclarationRole),
+}
+
+/// The selected source of each implicit context argument or receiver and the expression that
+/// passes it. A context receiver without a lexical alias still has a declaration identity.
+pub(super) fn context_argument_sites(
     file: &File,
     sources: SelectedContextSources<'_>,
     roots: &[ExprId],
-) -> Vec<(ExprId, u32)> {
+) -> Vec<(ExprId, ContextUseIdentity)> {
     scan_context_sources(file, sources, roots, true, true).2
 }
 
 type ScannedContextSources = (
     Vec<ResolvedContextArgument>,
     Vec<ImplicitReceiverSelection>,
-    Vec<(ExprId, u32)>,
+    Vec<(ExprId, ContextUseIdentity)>,
 );
 
 fn scan_context_sources(
@@ -86,7 +91,7 @@ fn scan_context_sources(
         out: Vec<ResolvedContextArgument>,
         direct_implicit_receivers: Vec<ImplicitReceiverSelection>,
         /// When collected, each selected context binding with the expression that uses it.
-        sites: Option<Vec<(ExprId, u32)>>,
+        sites: Option<Vec<(ExprId, ContextUseIdentity)>>,
     }
 
     fn push_unique(out: &mut Vec<ResolvedContextArgument>, source: &ResolvedContextArgument) {
@@ -105,11 +110,19 @@ fn scan_context_sources(
         nested_receiver_count: NestedReceiverCounts,
     ) {
         let identity = match source {
-            ResolvedContextArgument::Binding { flow_identity, .. } => *flow_identity,
+            ResolvedContextArgument::Binding { flow_identity, .. } => {
+                flow_identity.map(ContextUseIdentity::Binding)
+            }
             ResolvedContextArgument::ImplicitReceiver(selection) => selection
                 .context_binding
                 .as_ref()
-                .and_then(|binding| binding.flow_identity),
+                .and_then(|binding| binding.flow_identity)
+                .map(ContextUseIdentity::Binding)
+                .or_else(|| {
+                    selection
+                        .context_receiver_role
+                        .map(ContextUseIdentity::Receiver)
+                }),
         };
         if let (Some(site), Some(identity), Some(sites)) = (site, identity, state.sites.as_mut()) {
             sites.push((site, identity));

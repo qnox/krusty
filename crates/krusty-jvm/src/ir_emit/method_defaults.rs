@@ -381,11 +381,17 @@ pub(super) fn default_stub_method(ir: &IrFile, function: u32, owner: &str) -> (S
 }
 
 pub(super) fn emit_omitted_default_placeholder(
+    ir: &IrFile,
     cw: &mut ClassWriter,
     real: Ty,
     stub: Ty,
     code: &mut CodeBuilder,
 ) {
+    if crate::default_parameter_representation::scalar_stub_value_class(ir, real, stub).is_some() {
+        push_zero(real, code, cw);
+        emit_box_impl(ir, cw, &stub, code);
+        return;
+    }
     if primitive_wrapper(real) == Some(stub) {
         push_zero(real, code, cw);
         emit_primitive_value_of(cw, real, code);
@@ -394,7 +400,7 @@ pub(super) fn emit_omitted_default_placeholder(
     push_zero(stub, code, cw);
 }
 
-fn emit_adapted_unbox(
+pub(super) fn emit_adapted_unbox(
     ir: &IrFile,
     cw: &mut ClassWriter,
     boxed: &HashMap<usize, Ty>,
@@ -494,9 +500,19 @@ pub(super) fn emit_default_param_overwrites(
             let skip = code.new_label();
             code.ifeq(skip);
             mark_default_fill(emitter, *expression, code);
-            emitter.emit_value(*expression, code);
-            let produced = ir_ty_to_jvm(&emitter.value_ty(*expression));
-            emit_primitive_box_if_needed(emitter.cw, produced, ty, code);
+            let produced = emitter.with_parameter_default(|emitter| {
+                emitter.emit_value(*expression, code);
+                ir_ty_to_jvm(&emitter.value_ty(*expression))
+            });
+            if crate::default_parameter_representation::scalar_stub_value_class(
+                emitter.ir, produced, ty,
+            )
+            .is_some()
+            {
+                emit_box_impl(emitter.ir, emitter.cw, &ty, code);
+            } else {
+                emit_primitive_box_if_needed(emitter.cw, produced, ty, code);
+            }
             // A lambda class, or a `String` stored into `CharSequence`, is narrower than the
             // slot. kotlinc `checkcast`s to the slot's class; `Object` needs none, and `null`
             // is already that type.
@@ -541,7 +557,7 @@ pub(crate) fn body_has_reified_markers(ir: &IrFile, expression: krusty::ir::Expr
 
 /// The stub evaluates default expressions, and an inline stub re-emits the body. Both use the
 /// same private-access accessors as the method the splicer copies.
-fn publish_exported_private_access(emitter: &mut Emitter<'_>, fid: u32) {
+pub(super) fn publish_exported_private_access(emitter: &mut Emitter<'_>, fid: u32) {
     let exports = super::static_accessors::method_exports_private_calls(
         emitter.ir,
         &emitter.run.static_accessor_plan.borrow(),
@@ -875,13 +891,16 @@ fn emit_copied_inline_body(
             .expect("a transformed suspend function has a physical completion parameter")
             + u32::from(receiver_value);
         emitter.arm_transformed_machine(machine, Some(completion));
-        emitter.leave_inlined_invokes_unmarked(crate::suspend_inline_functions::inlined_invokes(
-            ir,
-            fid,
-            crate::suspend_inline_functions::for_inline_copy(ir, fid),
-            env.emit_time_machines,
+        emitter.leave_inlined_invokes_unmarked(
+            crate::suspend_inline_functions::inlined_invokes(
+                ir,
+                fid,
+                crate::suspend_inline_functions::for_inline_copy(ir, fid),
+                env.emit_time_machines,
+                machine,
+            ),
             machine,
-        ));
+        );
     }
     emitter.emit(copied.body, code);
     if jvm_declared_ty(&ir.functions[fid as usize].ret) == Ty::Unit
@@ -1134,7 +1153,13 @@ impl Emitter<'_> {
                 }
                 None => {
                     self.mark_dispatch_line(e, code);
-                    emit_omitted_default_placeholder(self.cw, param_tys[i], stub_params[i], code);
+                    emit_omitted_default_placeholder(
+                        self.ir,
+                        self.cw,
+                        param_tys[i],
+                        stub_params[i],
+                        code,
+                    );
                     let li = i
                         .checked_sub(recv_offset)
                         .expect("an extension receiver cannot be omitted");

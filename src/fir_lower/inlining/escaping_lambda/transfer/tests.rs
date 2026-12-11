@@ -251,10 +251,10 @@ fn captured_lambda_substitution_refreshes_the_retained_inline_body() {
         },
         super::EscapingInlineTemplate {
             function: implementation,
-            owner: None,
-            source: crate::fir::SourceFileId::from_raw(0),
+            source: Some((None, crate::fir::SourceFileId::from_raw(0))),
             callee: crate::ir::IrInlineCallee::Module(crate::fir::CallableId::from_raw(0)),
             callee_source_name: "inlineCall",
+            callee_default_entry: false,
         },
     );
 
@@ -310,8 +310,7 @@ fn removing_a_middle_inline_capture_keeps_every_parameter_fact_aligned() {
         dispatch_receiver: None,
         param_checks: Vec::new(),
     });
-    ir.fn_params
-        .insert(source, FnParamInfo::identities(Vec::new()));
+    ir.facts_mut(source).params = Some(FnParamInfo::identities(Vec::new()));
     ir.lambda_own_params_from.insert(source, 0);
     let actual = ir.add_expr(IrExpr::Lambda {
         impl_fn: source,
@@ -334,32 +333,29 @@ fn removing_a_middle_inline_capture_keeps_every_parameter_fact_aligned() {
     let first_default = ir.add_expr(IrExpr::Const(crate::ir::IrConst::Int(1)));
     let removed_default = ir.add_expr(IrExpr::Const(crate::ir::IrConst::Int(2)));
     let last_default = ir.add_expr(IrExpr::Const(crate::ir::IrConst::Int(3)));
-    ir.fn_params.insert(
-        function,
-        FnParamInfo {
-            identities: vec![
-                captured("first", 0),
-                captured("removed", 1),
-                captured("last", 2),
-            ],
-            defaults: Some(vec![
-                Some(first_default),
-                Some(removed_default),
-                Some(last_default),
-            ]),
-            inline_modifiers: vec![
-                InlineParameterModifier::None,
-                InlineParameterModifier::Noinline,
-                InlineParameterModifier::Crossinline,
-            ],
-            expansion_modes: vec![
-                InlineExpansionMode::Receiver,
-                InlineExpansionMode::Materialize,
-                InlineExpansionMode::Splice,
-            ],
-            ..FnParamInfo::default()
-        },
-    );
+    ir.facts_mut(function).params = Some(FnParamInfo {
+        identities: vec![
+            captured("first", 0),
+            captured("removed", 1),
+            captured("last", 2),
+        ],
+        defaults: Some(vec![
+            Some(first_default),
+            Some(removed_default),
+            Some(last_default),
+        ]),
+        inline_modifiers: vec![
+            InlineParameterModifier::None,
+            InlineParameterModifier::Noinline,
+            InlineParameterModifier::Crossinline,
+        ],
+        expansion_modes: vec![
+            InlineExpansionMode::Receiver,
+            InlineExpansionMode::Materialize,
+            InlineExpansionMode::Splice,
+        ],
+        ..FnParamInfo::default()
+    });
     ir.declared_parameters_mut(function).nullable = vec![true, false, true];
     ir.declared_parameters_mut(function).annotations = vec![
         DeclarationAnnotations::default().with_suppressed_source_application(true),
@@ -387,7 +383,7 @@ fn removing_a_middle_inline_capture_keeps_every_parameter_fact_aligned() {
         }],
     );
 
-    let info = &ir.fn_params[&function];
+    let info = &ir.facts(function).params.as_ref().unwrap();
     assert_eq!(
         info.identities
             .iter()
@@ -598,8 +594,7 @@ fn caller_captures_transfer_into_the_specialized_declaration_closure() {
     actual_parameters
         .captured_receivers
         .push(crate::ir::IrCapturedReceiver::Lambda(None));
-    ir.fn_params
-        .insert(actual_implementation, actual_parameters);
+    ir.facts_mut(actual_implementation).params = Some(actual_parameters);
     ir.lambda_own_params_from.insert(actual_implementation, 2);
     ir.shared_capture_parameters
         .insert((actual_implementation, 0), Ty::Int);
@@ -628,10 +623,8 @@ fn caller_captures_transfer_into_the_specialized_declaration_closure() {
         dispatch_receiver: None,
         param_checks: Vec::new(),
     });
-    ir.fn_params.insert(
-        escaping_implementation,
-        FnParamInfo::identities(vec![captured("second", 0)]),
-    );
+    ir.facts_mut(escaping_implementation).params =
+        Some(FnParamInfo::identities(vec![captured("second", 0)]));
     ir.lambda_own_params_from.insert(escaping_implementation, 1);
     let copy = ir.add_expr(IrExpr::Lambda {
         impl_fn: escaping_implementation,
@@ -709,10 +702,10 @@ fn caller_captures_transfer_into_the_specialized_declaration_closure() {
         },
         super::EscapingInlineTemplate {
             function: escaping_implementation,
-            owner: None,
-            source: crate::fir::SourceFileId::from_raw(0),
+            source: Some((None, crate::fir::SourceFileId::from_raw(0))),
             callee: crate::ir::IrInlineCallee::Module(crate::fir::CallableId::from_raw(0)),
             callee_source_name: "inlineCall",
+            callee_default_entry: false,
         },
     );
     assert_eq!(suppressions, [actual_implementation]);
@@ -757,7 +750,11 @@ fn caller_captures_transfer_into_the_specialized_declaration_closure() {
         IrParameterRole::CapturedReceiver { ordinal: 0 }
     );
     assert_eq!(
-        ir.fn_params[specialized].captured_receivers,
+        ir.facts(*specialized)
+            .params
+            .as_ref()
+            .unwrap()
+            .captured_receivers,
         [crate::ir::IrCapturedReceiver::Lambda(None)]
     );
     assert_eq!(ir.shared_capture_parameters[&(*specialized, 0)], Ty::Int);
@@ -861,10 +858,10 @@ fn captured_substituted_lambda_stays_materialized_while_capture_free_copy_specia
         },
         super::EscapingInlineTemplate {
             function: implementation,
-            owner: None,
-            source: crate::fir::SourceFileId::from_raw(0),
+            source: Some((None, crate::fir::SourceFileId::from_raw(0))),
             callee: crate::ir::IrInlineCallee::Module(crate::fir::CallableId::from_raw(0)),
             callee_source_name: "inlineCall",
+            callee_default_entry: false,
         },
     );
     assert!(suppressions.is_empty());

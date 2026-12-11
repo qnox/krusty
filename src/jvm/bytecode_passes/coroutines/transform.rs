@@ -21,6 +21,7 @@ use super::state_machine::{
     Machine,
 };
 use super::suspension_points::{collect_suspension_points, SuspensionPoint};
+use super::tail_call_stack_trace_entries::{wrap_tail_call_continuations, TailCallFrame};
 use super::tail_calls::{add_coroutine_suspended_checks, all_suspension_points_are_tail_calls};
 use super::uninitialized_stores::process_uninitialized_stores;
 use super::{
@@ -267,6 +268,10 @@ pub(super) struct MachineSpec<'a> {
     /// `getLastParameterIndex`: the parameters up to this slot span the whole method again.
     pub last_parameter_slot: u16,
     pub declared_spill_fields: &'a [DeclaredSpillFields<'a>],
+    /// Whether the reference release checks the resumption result once, before the
+    /// `tableswitch`, when no suspension point lies inside a protected range: a suspend lambda's
+    /// machine from 2.5, never a named function's.
+    pub checks_unprotected_result_once: bool,
 }
 
 /// The second half of `performTransformations`, from `splitTryCatchBlocksContainingSuspensionPoint`
@@ -278,10 +283,15 @@ pub(super) fn build_state_machine(
     coroutine_start: NodeId,
 ) -> Result<StateMachine, CoroutineError> {
     let owner = spec.owner;
-    let machine = &spec.machine;
     for point in &mut points {
         split_try_catch_blocks(&mut method, point);
     }
+    // `shouldHoistThrowOnFailure`.
+    let machine = &Machine {
+        checks_result_once: spec.checks_unprotected_result_once
+            && points.iter().all(|point| !point.has_enclosing_try_catch),
+        ..spec.machine
+    };
     process_uninitialized_stores(&mut method)?;
 
     let mut layout = StateMachineLayout::default();
@@ -388,6 +398,14 @@ pub(crate) fn transform_named_function(
 
     if all_suspension_points_are_tail_calls(&method, owner, &points)? {
         add_coroutine_suspended_checks(&mut method, &points);
+        if function.wraps_tail_call_continuations {
+            let frame = TailCallFrame {
+                owner,
+                source_file: function.source_file,
+                continuation_slot: completion,
+            };
+            wrap_tail_call_continuations(&mut method, &points, &frame)?;
+        }
         drop_suspension_markers(&mut method);
         drop_unbox_inline_class_markers(&mut method, &points);
         return Ok(Transformed::TailCalls(finish_method(method, owner)?));
@@ -397,12 +415,17 @@ pub(crate) fn transform_named_function(
     let continuation_index = data_index + 1;
     method.method.max_locals += 2;
     let machine = Machine {
-        state_class: function.continuation_class,
+        state_class: function
+            .continuation_class
+            .ok_or(CoroutineError::Unsupported(
+                "a state machine for a generated suspend overload",
+            ))?,
         line_number: function.line_number.ok_or(CoroutineError::Unsupported(
             "a state machine for a function with no declaration line",
         ))?,
         continuation_index,
         data_index,
+        checks_result_once: false,
     };
     prepare_prelude(&mut method, &machine, function);
 
@@ -413,6 +436,7 @@ pub(crate) fn transform_named_function(
         completion_slot: Some(completion),
         last_parameter_slot: completion,
         declared_spill_fields: &[],
+        checks_unprotected_result_once: false,
     };
     let machine = build_state_machine(method, points, &spec, coroutine_start)?;
     Ok(Transformed::StateMachine(Box::new(machine)))

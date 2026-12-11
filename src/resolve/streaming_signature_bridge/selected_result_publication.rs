@@ -129,12 +129,15 @@ impl ProductionSignatureSemantics<'_> {
                     &argument_types,
                 );
                 let ty = self.apply_demanded_member_expecting(
-                    receiver.get(),
+                    scope,
                     member,
-                    &signature,
-                    &argument_types,
-                    type_arguments,
-                    expected.map(crate::fir::ResolvedTy::get),
+                    super::demanded_source_call::DemandedSourceCall::with_mapped_arguments(
+                        Some(receiver.get()),
+                        &signature,
+                        &argument_types,
+                        type_arguments,
+                        expected.map(crate::fir::ResolvedTy::get),
+                    ),
                 )?;
                 self.record_source_selected_publication(
                     origin,
@@ -165,15 +168,14 @@ impl ProductionSignatureSemantics<'_> {
             // A selected source extension is typed from its own demanded signature, located by its
             // stable identity: a member extension imported from an object has no top-level key.
             let signature = demand(declaration)?;
-            let call = super::demanded_source_call::DemandedSourceCall {
-                receiver: Some(receiver.get()),
-                signature: &signature,
-                arguments: &argument_types,
-                argument_kinds: None,
-                explicit_type_arguments: type_arguments,
-                expected: expected.map(crate::fir::ResolvedTy::get),
-            };
-            let ty = self.apply_demanded_declared_callable(declaration, call)?;
+            let call = super::demanded_source_call::DemandedSourceCall::with_mapped_arguments(
+                Some(receiver.get()),
+                &signature,
+                &argument_types,
+                type_arguments,
+                expected.map(crate::fir::ResolvedTy::get),
+            );
+            let ty = self.apply_demanded_declared_callable(scope, declaration, call)?;
             self.record_source_selected_publication(origin, publication, &signature, ty, inputs);
             return Ok(crate::fir::ResolvedMemberCall {
                 ty: Some(ty),
@@ -191,29 +193,27 @@ impl ProductionSignatureSemantics<'_> {
 }
 
 impl crate::fir::SelectedResultPublicationSemantics for ProductionSignatureSemantics<'_> {
-    fn call_result_abbreviation(
+    fn call_result_abbreviations(
         &self,
         origin: crate::fir::OriginId,
-    ) -> Option<crate::fir::ResolvedTypeAbbreviation> {
-        self.selected_calls
-            .abbreviation(origin)
-            .or_else(|| self.selected_aliases.abbreviation(origin))
-    }
-
-    fn published_call_result_abbreviation(
-        &self,
-        origin: crate::fir::OriginId,
-        published: crate::fir::ResolvedTy,
-    ) -> Option<crate::fir::ResolvedTypeAbbreviation> {
-        let Some(abbreviation) = self.selected_calls.abbreviation(origin) else {
-            return self.selected_aliases.abbreviation(origin);
-        };
+        published: Option<crate::fir::ResolvedTy>,
+        written: &[Option<crate::fir::ResolvedTypeAbbreviation>],
+    ) -> Option<crate::fir::ResolvedTypeAbbreviations> {
         let inferred = self.selected_calls.inferred_abbreviation(origin);
-        Some(rebind_to_published(
-            abbreviation,
-            inferred.as_ref(),
-            published.get(),
-        ))
+        let own = match (self.selected_calls.abbreviation(origin), published) {
+            (Some(own), Some(published)) => {
+                Some(rebind_to_published(own, inferred.as_ref(), published.get()))
+            }
+            (own, _) => own.or_else(|| self.selected_aliases.abbreviation(origin)),
+        };
+        let nested = self.selected_calls.publication(origin);
+        crate::fir::ResolvedTypeAbbreviations::new(
+            own.into_iter().chain(
+                nested
+                    .into_iter()
+                    .flat_map(|nested| nested.written_type_argument_abbreviations(written)),
+            ),
+        )
     }
 
     fn open_result_expectation(

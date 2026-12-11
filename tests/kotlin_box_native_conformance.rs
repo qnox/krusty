@@ -93,24 +93,32 @@ fn native_applicability_uses_native_directives_not_jvm_mutes() {
 
 /// Why an applicable case cannot yet be constructed by this runner.
 fn harness_limitation(src: &str) -> Option<&'static str> {
-    // JVM/JS runner switches (`KJS_WITH_FULL_RUNTIME`, `JVM_DEFAULT_MODE`, `LAMBDAS`, …) do not
-    // configure a Native compilation. These two options do change this target's semantics, but the
-    // missing option model is our failure and therefore stays in the denominator.
-    if src
-        .lines()
-        .any(|line| line.starts_with("// FREE_COMPILER_ARGS:") && line.contains("genericSafeCasts"))
-        || krusty::conformance::directive(src, "PROPERTY_LAZY_INITIALIZATION")
-    {
-        return Some("Native compiler options are not modeled by the harness");
-    }
-    None
+    let configuration =
+        krusty::conformance::platform_compiler_configuration(src, TestTarget::Native).ok()?;
+    configuration
+        .arguments
+        .iter()
+        .filter_map(|arg| arg.strip_prefix("-Xbinary="))
+        .filter_map(|binary| binary.split_once('='))
+        .any(|(option, setting)| {
+            option == "genericSafeCasts" && !krusty_native::supports_binary_option(option, setting)
+        })
+        .then_some("Native compiler options are not modeled by the harness")
 }
 
 #[test]
 fn applicable_harness_gaps_are_expected_failures() {
     assert_eq!(
-        harness_limitation("// FREE_COMPILER_ARGS: -XgenericSafeCasts\nfun box() = \"OK\""),
+        harness_limitation(
+            "// FREE_COMPILER_ARGS: -Xbinary=genericSafeCasts=false\nfun box() = \"OK\""
+        ),
         Some("Native compiler options are not modeled by the harness")
+    );
+    assert_eq!(
+        harness_limitation(
+            "// FREE_COMPILER_ARGS: -Xbinary=genericSafeCasts=true\nfun box() = \"OK\""
+        ),
+        None
     );
 }
 
@@ -333,6 +341,43 @@ impl Lane for NativeLane {
 }
 
 #[test]
+fn native_calls_a_constructor_with_actualized_unsigned_parameters() {
+    let source =
+        include_str!("box_regressions/multimodule/unsignedConstructorAcrossFragmentFiles.kt");
+    let stem = "unsignedConstructorAcrossFragmentFiles";
+    let target = host().expect("Native KLIB/runtime is required for this test");
+    let lane = NativeLane {
+        target: Some(target),
+    };
+    let backend = CraneliftBackend::new(target)
+        .with_entry(Entry::Box)
+        .verified();
+    let features = krusty::features::LangFeatures::from_source_in_environment(source);
+    let program = box_lane::with_source_fragments(source, |inputs| {
+        box_lane::compile_source_inputs_with_features(
+            inputs,
+            source,
+            TestTarget::Native,
+            &backend,
+            "box",
+            DECLINE_PREFIX,
+            &features,
+        )
+    })
+    .expect("the shared program compiles");
+    assert_eq!(
+        lane.run_artifacts(
+            &std::env::temp_dir(),
+            stem,
+            "explicit-fragments",
+            source,
+            program
+        ),
+        Outcome::Pass,
+    );
+}
+
+#[test]
 fn kotlin_codegen_box_native_conformance() {
     box_lane::run(&NativeLane { target: host() });
 }
@@ -347,6 +392,41 @@ fn native_dependency_interface_aliases_join_by_identity() {
         Outcome::Pass,
         "consumer files must share interface import numbers and join their aliases"
     );
+}
+
+#[test]
+fn native_lambdas_converted_to_a_dependency_fun_interface_answer_by_identity() {
+    let source = include_str!("box_regressions/multimodule/dependencyFunInterfaceLambda.kt");
+    super::box_reference_classes::checked_box(source, "dependencyFunInterfaceLambda")
+        .expect("pinned kotlinc must run the exact KLIB module graph");
+    assert_eq!(
+        run_native_abi_case(source, "dependencyFunInterfaceLambda"),
+        Outcome::Pass,
+        "a lambda converted to a dependency's fun interface must answer the dependency's calls"
+    );
+}
+
+#[test]
+fn native_a_lambda_converted_to_a_dependency_fun_interface_inherits_its_defaults() {
+    let programs = [
+        (
+            "dependencyFunInterfaceDefaultProperty",
+            include_str!("box_regressions/multimodule/dependencyFunInterfaceDefaultProperty.kt"),
+        ),
+        (
+            "dependencyFunInterfaceDefaultVarSetter",
+            include_str!("box_regressions/multimodule/dependencyFunInterfaceDefaultVarSetter.kt"),
+        ),
+    ];
+    for (stem, source) in programs {
+        super::box_reference_classes::checked_box(source, stem)
+            .expect("pinned kotlinc must run the exact KLIB module graph");
+        assert_eq!(
+            run_native_abi_case(source, stem),
+            Outcome::Pass,
+            "{stem}: a converted object must answer a dependency interface's inherited defaults"
+        );
+    }
 }
 
 #[test]
@@ -365,6 +445,12 @@ fn native_library_generic_any_override_uses_the_canonical_vtable_slot() {
         Outcome::Pass,
         "generic KLIB implementation must dispatch its Any.toString override"
     );
+}
+
+#[test]
+fn native_a_hash_set_copies_the_collection_it_is_given() {
+    let source = include_str!("box_regressions/hashSetCopyConstructor.kt");
+    expect_native_klib_box(source, "nativeHashSetCopyConstructor");
 }
 
 #[test]
@@ -495,65 +581,33 @@ fn a_reference_to_an_objects_const_is_delegated_to() {
 }
 
 #[test]
-fn an_explicit_delegate_write_evaluates_this_ref() {
-    let source = "import kotlin.properties.Delegates\n\
-         var referenced = 0\n\
-         var effects = \"\"\n\
-         fun mark(): Any? { effects += \"R\"; return null }\n\
-         fun next(): Int { effects += \"V\"; return 7 }\n\
-         fun box(): String {\n\
-         \x20   val delegate = Delegates.notNull<Int>()\n\
-         \x20   delegate.setValue(mark(), ::referenced, next())\n\
-         \x20   if (effects != \"RV\") return \"fail effects \" + effects\n\
-         \x20   return if (delegate.getValue(null, ::referenced) == 7) \"OK\" else \"fail value\"\n\
-         }\n";
-    expect_native_klib_box(source, "ExplicitDelegateWriteEffects");
+fn native_an_explicit_not_null_delegate_write_evaluates_this_ref() {
+    let source = include_str!("box_regressions/notNullDelegateExplicitWriteEffects.kt");
+    expect_native_klib_box(source, "nativeNotNullDelegateExplicitWriteEffects");
 }
 
 #[test]
-fn a_not_null_delegate_read_before_it_was_written_raises() {
-    let source = "import kotlin.properties.Delegates\n\
-         var value: String by Delegates.notNull()\n\
-         fun box(): String {\n\
-         \x20   try {\n\
-         \x20       return \"fail \" + value\n\
-         \x20   } catch (e: IllegalStateException) {\n\
-         \x20       return if (e.message == \"Property value should be initialized before get.\")\n\
-         \x20           \"OK\"\n\
-         \x20       else\n\
-         \x20           \"fail message \" + e.message\n\
-         \x20   }\n\
-         }\n";
-    expect_native_klib_box(source, "NotNullUnset");
+fn native_a_not_null_delegate_read_before_it_was_written_raises() {
+    let source = include_str!("box_regressions/notNullDelegateReadBeforeWrite.kt");
+    expect_native_klib_box(source, "nativeNotNullDelegateReadBeforeWrite");
 }
 
 #[test]
-fn an_observable_delegate_reports_each_write_after_it_happened() {
-    let source = "import kotlin.properties.Delegates\n\
-         var log = \"\"\n\
-         var seen = \"\"\n\
-         var watched: String by Delegates.observable(\"start\") { property, old, new ->\n\
-         \x20   log += property.name + \":\" + old + \"->\" + new + \";\"\n\
-         \x20   seen += watched\n\
-         }\n\
-         fun box(): String {\n\
-         \x20   if (watched != \"start\") return \"fail initial \" + watched\n\
-         \x20   if (log != \"\") return \"fail early \" + log\n\
-         \x20   watched = \"middle\"\n\
-         \x20   watched = \"end\"\n\
-         \x20   if (watched != \"end\") return \"fail final \" + watched\n\
-         \x20   if (log != \"watched:start->middle;watched:middle->end;\") return \"fail log \" + log\n\
-         \x20   // The callback runs after the write, so it reads the value that was just stored.\n\
-         \x20   if (seen != \"middleend\") return \"fail order \" + seen\n\
-         \x20   return \"OK\"\n\
-         }\n";
-    expect_native_klib_box(source, "ObservableDelegate");
+fn native_an_observable_delegate_reports_each_write_after_it_happened() {
+    let source = include_str!("box_regressions/observableDelegateWrites.kt");
+    expect_native_klib_box(source, "nativeObservableDelegateWrites");
 }
 
 #[test]
 fn native_library_suspend_coroutine_runs() {
     let source = include_str!("box_regressions/librarySuspendCoroutine.kt");
     expect_native_klib_box(source, "nativeLibrarySuspendCoroutine");
+}
+
+#[test]
+fn native_suspension_as_library_property_receiver_runs() {
+    let source = include_str!("box_regressions/SuspensionAsLibraryPropertyReceiver.kt");
+    expect_native_klib_box(source, "nativeSuspensionAsLibraryPropertyReceiver");
 }
 
 #[test]
@@ -615,6 +669,229 @@ fn native_a_collection_keeps_every_reachable_object() {
         source,
     );
     assert_eq!(outcome, Outcome::Pass, "nativeGcCollect");
+}
+
+/// PLATFORM-SPECIFIC: `kotlin.native.concurrent.Worker` exists only on Native, so there is no JVM
+/// oracle. kotlinx.coroutines' `runBlocking` parks its thread through `Worker.current`,
+/// `Worker.park` and `executeAfter`, which the standard library binds to the runtime by
+/// `@GCUnsafeCall("Kotlin_Worker_*")`; the answers below are the ones Kotlin/Native gives.
+#[test]
+fn native_a_worker_parks_until_a_job_arrives_and_runs_it() {
+    const SOURCE: &str = r#"
+@file:OptIn(kotlin.native.concurrent.ObsoleteWorkersApi::class, kotlin.experimental.ExperimentalNativeApi::class)
+
+import kotlin.native.concurrent.Worker
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.TimeSource
+
+fun box(): String {
+    val worker = Worker.current
+    if (worker.id != Worker.current.id) return "fail: current worker changes"
+
+    // Nothing is queued: a park with a timeout gives up after it, having run nothing.
+    val before = TimeSource.Monotonic.markNow()
+    if (worker.park(20_000, process = true)) return "fail: parked with an empty queue"
+    if (before.elapsedNow() < 20.milliseconds) return "fail: park returned before its timeout"
+    if (worker.processQueue()) return "fail: processed an empty queue"
+
+    // A job already queued is run by park, once per call, in order.
+    val log = StringBuilder()
+    worker.executeAfter(0) { log.append('a') }
+    worker.executeAfter(0) { log.append('b') }
+    if (!worker.park(0, process = true)) return "fail: first queued job not run"
+    if (log.toString() != "a") return "fail: ran ${log}"
+    if (!worker.processQueue()) return "fail: second queued job not processed"
+    if (log.toString() != "ab") return "fail: ran ${log}"
+
+    // Without `process` park only reports that a job arrived and leaves it queued.
+    worker.executeAfter(0) { log.append('c') }
+    if (!worker.park(0, process = false)) return "fail: arrival not reported"
+    if (log.toString() != "ab") return "fail: park without process ran a job"
+    if (!worker.processQueue() || log.toString() != "abc") return "fail: queued job lost"
+
+    // A delayed job is not queued before it is due, and an unbounded park wakes for it.
+    worker.executeAfter(30_000) { log.append('d') }
+    if (worker.park(0, process = true)) return "fail: delayed job ran early"
+    if (worker.processQueue()) return "fail: delayed job processed through the queue"
+    if (!worker.park(-1, process = true)) return "fail: park did not run the delayed job"
+    if (log.toString() != "abcd") return "fail: ran ${log}"
+
+    // Delayed jobs run in the order they are due, not the order they were scheduled.
+    worker.executeAfter(40_000) { log.append('f') }
+    worker.executeAfter(10_000) { log.append('e') }
+    if (!worker.park(-1, process = true) || !worker.park(-1, process = true)) return "fail: delayed jobs not run"
+    if (log.toString() != "abcdef") return "fail: ran ${log}"
+
+    // A delay too long to represent never comes due, and does not wrap into the past.
+    worker.executeAfter(Long.MAX_VALUE) { log.append('x') }
+    if (worker.park(0, process = true) || worker.processQueue()) return "fail: unreachable delay ran"
+
+    return "OK"
+}
+"#;
+    let target = host().expect("Native KLIB/runtime is required for this test");
+    let lane = NativeLane {
+        target: Some(target),
+    };
+    let outcome = lane.compile_and_run(
+        &std::env::temp_dir(),
+        "nativeWorkerPark",
+        &[("nativeWorkerPark.kt".to_string(), SOURCE.to_string())],
+        SOURCE,
+    );
+    assert_eq!(outcome, Outcome::Pass, "nativeWorkerPark");
+}
+
+/// PLATFORM-SPECIFIC: Native's collector runs between enum entries, before their owner runs
+/// its block initializers. A reference published by an entry still belongs to the owner.
+#[test]
+fn native_enum_entries_can_publish_roots_before_class_initialization() {
+    if krusty::kotlin_version::environment_release() < krusty::kotlin_version::KotlinVersion::V2_5_0
+    {
+        return;
+    }
+    const SOURCE: &str = r#"
+// LANGUAGE: +CompanionBlocks +CompanionExtensions
+@file:OptIn(kotlin.native.runtime.NativeRuntimeApi::class)
+
+import kotlin.native.runtime.GC
+
+private class Payload(val text: String)
+
+private fun publish(tag: String): String {
+    WithStaticRoots.payload = Payload(tag + "K")
+    return tag
+}
+
+private fun collect(): String {
+    GC.collect()
+    return ""
+}
+
+private enum class WithStaticRoots(val tag: String) {
+    First(publish("O")),
+    Second(collect());
+
+    companion {
+        lateinit var payload: Payload
+    }
+}
+
+fun box(): String {
+    check(WithStaticRoots.First.tag == "O")
+    return WithStaticRoots.payload.text
+}
+"#;
+    let lane = NativeLane {
+        target: Some(host().expect("Native KLIB/runtime is required for this test")),
+    };
+    let outcome = lane.compile_and_run(
+        &std::env::temp_dir(),
+        "nativeEnumStaticRoots",
+        &[("NativeEnumStaticRoots.kt".to_string(), SOURCE.to_string())],
+        SOURCE,
+    );
+    assert_eq!(outcome, Outcome::Pass, "nativeEnumStaticRoots");
+}
+
+/// A Native-only program, which has no JVM oracle: its `box` states the language-defined answer.
+fn expect_native_only_box(source: &str, stem: &str) {
+    let target = host().expect("Native KLIB/runtime is required for this test");
+    let lane = NativeLane {
+        target: Some(target),
+    };
+    let outcome = lane.compile_and_run(
+        &std::env::temp_dir(),
+        stem,
+        &[(format!("{stem}.kt"), source.to_string())],
+        source,
+    );
+    assert_eq!(outcome, Outcome::Pass, "{stem}");
+}
+
+/// PLATFORM-SPECIFIC: `CPointer` exists only on Native. A pointer is an address: `Long.toCPointer`
+/// builds one from the address, `toLong` reads it back, and the null address is the `null`
+/// pointer.
+#[test]
+fn native_a_pointer_is_an_address_and_the_null_address_is_null() {
+    let source = "import kotlinx.cinterop.*\n\
+         @OptIn(ExperimentalForeignApi::class)\n\
+         fun box(): String {\n\
+         \x20   val none = 0L.toCPointer<ByteVar>()\n\
+         \x20   if (none != null) return \"fail 1\"\n\
+         \x20   val some = 4096L.toCPointer<ByteVar>()\n\
+         \x20   if (some == null) return \"fail 2\"\n\
+         \x20   if (some.toLong() != 4096L) return \"fail 3: ${some.toLong()}\"\n\
+         \x20   if (some.rawValue.toLong() != 4096L) return \"fail 4: ${some.rawValue.toLong()}\"\n\
+         \x20   return \"OK\"\n\
+         }\n";
+    expect_native_only_box(source, "nativePointerFromAddress");
+}
+
+/// PLATFORM-SPECIFIC: platform pointer types retain their class when held in an erased slot.
+#[test]
+fn native_pointer_boxes_keep_their_type_and_address_value() {
+    let source = r#"
+        @file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+        import kotlinx.cinterop.*
+
+        fun <T> hide(value: T): Any? = value
+
+        fun box(): String {
+            val address = 0x1234_5678_89AB_CDEF.toCPointer<ByteVar>()!!
+            val same = 0x1234_5678_89AB_CDEF.toCPointer<IntVar>()!!
+            val other = 0x1234_5678_89AB_CDEE.toCPointer<ByteVar>()!!
+            val boxed = hide(address)!!
+            val raw = hide(address.rawValue)!!
+            val zero = hide(NativePtr.NULL)!!
+            if (boxed !is CPointer<*> || boxed.toLong() != address.toLong()) return "pointer cast"
+            if (raw !is NativePtr || raw.toLong() != address.toLong()) return "raw cast"
+            if (zero !is NativePtr || zero.toLong() != 0L) return "zero address"
+            if (boxed != hide(same) || boxed == hide(other) || raw == boxed) return "equality"
+            if (boxed.hashCode() != -1684038761 || raw.hashCode() != boxed.hashCode()) return "hash"
+            if (boxed.toString() != "CPointer(raw=0x1234567889abcdef)") return "pointer text"
+            if (raw.toString() != "0x1234567889abcdef" || zero.toString() != "0x0") return "raw text"
+            val absent: CPointer<ByteVar>? = null
+            if (hide(absent) != null) return "absent pointer"
+            return "OK"
+        }
+    "#;
+    expect_native_only_box(source, "nativePointerBoxes");
+}
+
+/// PLATFORM-SPECIFIC: pointer arithmetic advances the address by whole elements of the pointee.
+#[test]
+fn native_pointer_arithmetic_advances_the_address() {
+    let source = "import kotlinx.cinterop.*\n\
+         @OptIn(ExperimentalForeignApi::class)\n\
+         fun box(): String {\n\
+         \x20   val base = 1000L.toCPointer<ByteVar>()!!\n\
+         \x20   val bytes = (base + 24L)!!\n\
+         \x20   if (bytes.toLong() != 1024L) return \"fail 1: ${bytes.toLong()}\"\n\
+         \x20   val ints = 1000L.toCPointer<IntVar>()!!\n\
+         \x20   val moved = (ints + 3)!!\n\
+         \x20   if (moved.toLong() != 1012L) return \"fail 2: ${moved.toLong()}\"\n\
+         \x20   return \"OK\"\n\
+         }\n";
+    expect_native_only_box(source, "nativePointerArithmetic");
+}
+
+/// PLATFORM-SPECIFIC: `GC.lastGCInfo` reads pool names the runtime hands the library as C strings
+/// (`NativePtr`), which the library turns into `String`s through `CPointer<ByteVar>.toKString()`.
+#[test]
+fn native_the_last_collection_reports_its_pools_by_name() {
+    let source = "@file:OptIn(kotlin.native.runtime.NativeRuntimeApi::class, kotlin.ExperimentalStdlibApi::class)\n\
+         import kotlin.native.runtime.GC\n\
+         fun box(): String {\n\
+         \x20   GC.collect()\n\
+         \x20   val info = GC.lastGCInfo ?: return \"fail 1\"\n\
+         \x20   if (info.memoryUsageBefore.isEmpty()) return \"fail 2\"\n\
+         \x20   if (info.memoryUsageAfter.keys != info.memoryUsageBefore.keys) return \"fail 3\"\n\
+         \x20   if (info.sweepStatistics.keys.any { it.isEmpty() }) return \"fail 4\"\n\
+         \x20   if (info.memoryUsageAfter.values.any { it.totalObjectsSizeBytes < 0 }) return \"fail 5\"\n\
+         \x20   return \"OK\"\n\
+         }\n";
+    expect_native_only_box(source, "nativeGcInfoPoolNames");
 }
 
 /// The receiver-reuse program starts its suspend lambda through the stdlib KLIB's `startCoroutine`.
@@ -679,6 +956,40 @@ fn native_reference_runner_calls_the_packaged_final_module_box() {
         run_native_abi_case(source, stem),
         Outcome::Pass,
         "the Native oracle and product must both call the final module's declared box"
+    );
+}
+
+// PLATFORM-SPECIFIC: `@EagerInitialization` initializes its file when the program starts on Native
+// and Wasm, while the JVM ignores it and initializes the file on first use, so the JVM result is no
+// oracle for this program and an owned portable `box_regressions` case cannot hold it. The same file
+// runs on Wasm in `kotlin_box_wasm_conformance`; the shared `fileInitialization*` regressions cover
+// the lazy side on every lane.
+#[test]
+fn an_eager_initialization_property_initializes_its_file_at_start() {
+    let stem = "nativeFileInitializationEagerProperty";
+    let source = include_str!("platform_regressions/fileInitializationEagerProperty.kt");
+    let Some(target) = host() else {
+        panic!("Native KLIB/runtime is required for this test");
+    };
+    let lane = NativeLane {
+        target: Some(target),
+    };
+    let sources = box_lane::prepare_sources(source, stem, TestTarget::Native)
+        .unwrap_or_else(|outcome| panic!("{outcome:?}"));
+    let outcome = lane.compile_and_run(&std::env::temp_dir(), stem, &sources, source);
+    assert_eq!(outcome, Outcome::Pass, "{stem}");
+}
+
+// PLATFORM-SPECIFIC: official Kotlin/Native KLIB production and linking, as above. The complete
+// portable Kotlin input is the shared multi-module regression.
+//
+/// A library function passes `select as Sel<*>` to a generic constructor: the official producer
+/// types the call `WithOwner<out Any?>` and the parameter takes the projected value.
+#[test]
+fn native_official_dependency_star_projected_cast_fits_a_generic_constructor_parameter() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/starProjectedCastConstructorArgument.kt"),
+        "starProjectedCastConstructorArgument",
     );
 }
 
@@ -752,11 +1063,130 @@ fn native_official_dependency_file_private_class_inherited_property_runs() {
     );
 }
 
+// PLATFORM-SPECIFIC: official Kotlin/Native KLIB production and linking, as above. The complete
+// portable Kotlin input is the shared multi-module regression.
+//
+/// A library lambda destructures its parameter: each named component is a local of the lambda.
+#[test]
+fn native_official_dependency_lambda_destructures_its_parameter() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyBodyDestructuresLambdaParameter.kt"),
+        "DependencyBodyDestructuresLambdaParameter",
+    );
+}
+
+/// A library's private class implements an interface member with a member it inherits, and no body
+/// calls that member.
+#[test]
+fn native_official_dependency_inherited_implementation_nothing_calls() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/inheritedInterfaceImplementationNeverCalled.kt"),
+        "inheritedInterfaceImplementationNeverCalled",
+    );
+}
+
+/// A library body calls an override and leaves out an argument whose default the overridden
+/// declaration declares: the call goes through that declaration's default.
+#[test]
+fn native_official_dependency_override_call_takes_the_inherited_default() {
+    run_native_against_official_producer(
+        include_str!(
+            "box_regressions/multimodule/DependencyBodyCallsOverrideWithInheritedDefault.kt"
+        ),
+        "DependencyBodyCallsOverrideWithInheritedDefault",
+    );
+}
+
+// PLATFORM-SPECIFIC: official Kotlin/Native KLIB production and linking, as above. The complete
+// portable Kotlin input is the shared multi-module regression.
+//
+/// A library data class's generated `hashCode` hashes a function-typed property. The official
+/// producer serializes the call as a member of `kotlin.Function3`, which no KLIB declares: the
+/// language owns function classifiers, whose `hashCode` is the one `Any` declares.
+#[test]
+fn native_official_dependency_data_class_hashes_its_function_typed_property() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/dependencyDataClassFunctionTypeHashCode.kt"),
+        "dependencyDataClassFunctionTypeHashCode",
+    );
+}
+
+/// A library body calls an array factory with no elements: the omitted vararg is an empty pack.
+#[test]
+fn native_official_dependency_array_factory_with_no_elements_is_empty() {
+    run_native_against_official_producer(
+        include_str!(
+            "box_regressions/multimodule/DependencyBodyCallsArrayFactoryWithNoElements.kt"
+        ),
+        "DependencyBodyCallsArrayFactoryWithNoElements",
+    );
+}
+
+// PLATFORM-SPECIFIC: official Kotlin/Native KLIB production and linking, as above. The complete
+// portable Kotlin input is the shared multi-module regression.
+//
+/// As above for a reflective function type: `KFunction1.hashCode` reaches `Any` through the
+/// classifier's declared supertypes `KFunction` and `Function1`.
+#[test]
+fn native_official_dependency_data_class_hashes_its_reflective_function_typed_property() {
+    run_native_against_official_producer(
+        include_str!(
+            "box_regressions/multimodule/dependencyDataClassReflectiveFunctionTypeHashCode.kt"
+        ),
+        "dependencyDataClassReflectiveFunctionTypeHashCode",
+    );
+}
+
+/// A library body smart casts a value of one interface to another, unrelated interface: the cast
+/// narrows, since any class can implement both.
+#[test]
+fn native_official_dependency_smart_casts_to_an_unrelated_interface() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyBodySmartCastsToUnrelatedInterface.kt"),
+        "DependencyBodySmartCastsToUnrelatedInterface",
+    );
+}
+
 /// Run the shared two-module program's consumer against the library the pinned kotlinc-native
 /// produces, after kotlinc has established the program's result.
 fn run_native_against_official_producer(source: &str, stem: &str) {
     super::box_reference_classes::checked_box(source, stem)
         .expect("pinned kotlinc must run the whole producer and consumer");
+    compile_native_against_official_producer(source, stem);
+}
+
+// PLATFORM-SPECIFIC: kotlinx.cinterop.convert is provided by Kotlin/Native.
+#[test]
+fn native_c_integer_conversions_link_from_an_official_klib_body() {
+    let producer = r#"
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+import kotlinx.cinterop.convert
+
+@Suppress("NOTHING_TO_INLINE")
+inline fun widenSigned(value: Int): Long = value.convert<Long>()
+
+@Suppress("NOTHING_TO_INLINE")
+inline fun widenUnsigned(value: UInt): Long = value.convert<Long>()
+"#;
+    let consumer = r#"
+fun box(): String {
+    if (widenSigned(-3) != -3L) return "signed widening"
+    if (widenUnsigned(0xFFFFFFFDu) != 4294967293L) return "unsigned widening"
+    return "OK"
+}
+"#;
+    let source = format!("// MODULE: lib\n{producer}// MODULE: main(lib)\n{consumer}");
+    use super::kotlin_native_multimodule_support::{
+        kotlin_native_multimodule_outcome, NativeModulesOutcome,
+    };
+    assert_eq!(
+        kotlin_native_multimodule_outcome(&source),
+        Some(NativeModulesOutcome::Answer("OK".into())),
+    );
+    compile_native_against_official_producer(&source, "integerConversionsFromOfficialKlib");
+}
+
+fn compile_native_against_official_producer(source: &str, stem: &str) {
     let Some(target) = host() else {
         if std::env::var_os("KRUSTY_REQUIRE_NATIVE_CONFORMANCE").is_some() {
             panic!("required Native target/KLIB setup is unavailable");
@@ -851,15 +1281,24 @@ fn run_native_against_official_producer(source: &str, stem: &str) {
     std::fs::remove_dir_all(work).expect("remove the producer directory");
 }
 
+#[test]
+fn native_virtual_getter_reads_a_captured_inline_parameter_from_an_official_klib() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/objectCapturesInlineParameter.kt"),
+        "objectCapturesInlineParameter",
+    );
+}
+
 // PLATFORM-SPECIFIC: Kotlin/Native's order of class initialization (`class_initialization_order`).
 #[test]
 fn native_class_initialization_follows_kotlin_native() {
-    let source =
-        super::class_initialization_order::program(super::class_initialization_order::NATIVE);
+    let source = super::class_initialization_order::program(
+        super::class_initialization_order::native_trace(),
+    );
     assert_eq!(
         run_native_abi_case(&source, "classInitializationOrder"),
         Outcome::Pass,
-        "each class initializes alone, on entry to its constructor"
+        "Native class initialization follows the selected Kotlin release"
     );
 }
 
@@ -916,13 +1355,13 @@ fn native_a_declined_required_inline_body_rejects_the_caller() {
     );
 }
 
-/// A required stdlib inline function whose template declines rejects its caller.
-// PLATFORM-SPECIFIC: this tests the Native KLIB template-decline contract, not Kotlin behavior.
+/// A required stdlib inline template must run with its receiver and caller's continuation.
+// PLATFORM-SPECIFIC: this tests the Native KLIB inline entry and its continuation ABI.
 #[test]
-fn native_a_declined_required_stdlib_template_rejects_the_caller() {
-    super::dependency_template_rejections::verify_declined_stdlib_source_with_kotlinc();
-    let src = super::dependency_template_rejections::DECLINED_STDLIB_INLINE_BODY;
-    let stem = "declinedRequiredStdlibTemplate";
+fn native_starts_a_suspend_extension_through_the_required_stdlib_template() {
+    let src = super::dependency_template_rejections::STDLIB_SUSPEND_EXTENSION;
+    let stem = "stdlibSuspendExtension";
+    super::dependency_template_rejections::verify_stdlib_inline_with_kotlinc(stem, src);
     let Some(target) = host() else {
         if std::env::var_os("KRUSTY_REQUIRE_NATIVE_CONFORMANCE").is_some() {
             panic!("{stem}: required Native target/KLIB setup is unavailable");
@@ -938,10 +1377,38 @@ fn native_a_declined_required_stdlib_template_rejects_the_caller() {
         &[(format!("{stem}.kt"), src.to_string())],
         src,
     );
-    super::dependency_template_rejections::assert_required_inline_rejection(
-        stem,
+    assert_eq!(outcome, Outcome::Pass, "{stem}");
+}
+
+// PLATFORM-SPECIFIC: pins the Native backend's exact decline after expanding the stdlib template.
+#[test]
+fn native_declines_the_unresolved_type_test_in_a_stdlib_sequence_template() {
+    let case = super::dependency_template_rejections::STDLIB_SEQUENCE_FILTER;
+    super::dependency_template_rejections::verify_stdlib_inline_with_kotlinc(
+        case.stem,
+        case.source,
+    );
+    let Some(target) = host() else {
+        if std::env::var_os("KRUSTY_REQUIRE_NATIVE_CONFORMANCE").is_some() {
+            panic!(
+                "{}: required Native target/KLIB setup is unavailable",
+                case.stem
+            );
+        }
+        return;
+    };
+    let lane = NativeLane {
+        target: Some(target),
+    };
+    let outcome = lane.compile_and_run(
+        &std::env::temp_dir(),
+        case.stem,
+        &[(format!("{}.kt", case.stem), case.source.to_owned())],
+        case.source,
+    );
+    super::dependency_template_rejections::assert_stdlib_sequence_filter_declines(
         &outcome,
-        &super::dependency_template_rejections::declined_compare_by("stdlib"),
+        "an `is` check",
     );
 }
 
@@ -1015,6 +1482,18 @@ fn native_cross_module_superclasses_keep_selected_constructor_and_generic_method
         run_native_abi_case(source, stem),
         Outcome::Pass,
         "Native must preserve selected superclass ABI across module boundaries"
+    );
+}
+
+#[test]
+fn native_common_subclass_uses_the_actualized_library_superclass_layout() {
+    let source = include_str!(
+        "box_regressions/multimodule/commonClassExtendsActualizedDependencyThrowable.kt"
+    );
+    assert_eq!(
+        run_native_abi_case(source, "commonClassExtendsActualizedDependencyThrowable"),
+        Outcome::Pass,
+        "a common subclass must use its actual library superclass's layout"
     );
 }
 
@@ -1304,8 +1783,12 @@ fn native_string_comparison_runs_the_whole_portable_program_through_klib() {
 /// Native runs `source`'s main module linked against the KLIB krusty writes for its library
 /// module, after the exact Kotlin compiler runs the whole program.
 fn expect_native_klib_route(source: &str, stem: &str) {
-    super::box_reference_classes::checked_box(source, stem)
+    // The reference compiler runs the program as the JVM lane prepares it, krusty as this lane does.
+    let reference = krusty::conformance::prepare_test_source(source, TestTarget::Jvm);
+    super::box_reference_classes::checked_box(&reference, stem)
         .expect("the exact Kotlin compiler must run the whole library-bodies program");
+    let source = krusty::conformance::prepare_test_source(source, TestTarget::Native);
+    let source = source.as_str();
     let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
     let units = krusty::conformance::module_units(&modules);
     let lane = NativeLane { target: host() };
@@ -1313,6 +1796,86 @@ fn expect_native_klib_route(source: &str, stem: &str) {
     assert_eq!(
         lane.compile_klib_modules_and_run(&std::env::temp_dir(), stem, &units, source),
         Outcome::Pass
+    );
+}
+
+#[test]
+fn native_links_a_library_that_calls_its_own_inline_functions_from_its_klib() {
+    expect_native_klib_route(
+        include_str!("box_regressions/multimodule/libraryKeepsItsOwnInlineCalls.kt"),
+        "nativeLibraryKeepsItsOwnInlineCalls",
+    );
+}
+
+#[test]
+fn native_links_a_library_s_generic_classes_from_its_klib() {
+    expect_native_klib_route(
+        include_str!("box_regressions/multimodule/libraryGenericClasses.kt"),
+        "nativeLibraryGenericClasses",
+    );
+}
+
+#[test]
+fn native_links_a_library_s_nested_classes_from_its_klib() {
+    expect_native_klib_route(
+        include_str!("box_regressions/multimodule/libraryNestedClasses.kt"),
+        "nativeLibraryNestedClasses",
+    );
+}
+
+#[test]
+fn native_reads_the_standard_library_s_kotlin_version_through_its_klib() {
+    expect_native_klib_route(
+        include_str!("box_regressions/multimodule/kotlinVersionCurrentRead.kt"),
+        "nativeKotlinVersionCurrentRead",
+    );
+}
+
+#[test]
+fn native_links_a_library_s_annotation_classes_from_its_klib() {
+    expect_native_klib_route(
+        include_str!("box_regressions/multimodule/libraryAnnotationClasses.kt"),
+        "nativeLibraryAnnotationClasses",
+    );
+}
+
+#[test]
+fn native_links_a_library_s_sealed_classes_from_its_klib() {
+    expect_native_klib_route(
+        include_str!("box_regressions/multimodule/librarySealedClasses.kt"),
+        "nativeLibrarySealedClasses",
+    );
+}
+
+#[test]
+fn native_links_a_library_s_enum_classes_from_its_klib() {
+    expect_native_klib_route(
+        include_str!("box_regressions/multimodule/libraryEnumClasses.kt"),
+        "nativeLibraryEnumClasses",
+    );
+}
+
+#[test]
+fn native_links_a_library_s_enum_synthetic_members_from_its_klib() {
+    expect_native_klib_route(
+        include_str!("box_regressions/multimodule/libraryEnumSyntheticMembers.kt"),
+        "nativeLibraryEnumSyntheticMembers",
+    );
+}
+
+#[test]
+fn native_links_a_library_s_computed_properties_from_its_klib() {
+    expect_native_klib_route(
+        include_str!("box_regressions/multimodule/libraryComputedProperties.kt"),
+        "nativeLibraryComputedProperties",
+    );
+}
+
+#[test]
+fn native_links_duplicate_library_declarations_from_their_klibs() {
+    expect_native_klib_route(
+        include_str!("box_regressions/multimodule/duplicateLibraryDeclarations.kt"),
+        "nativeDuplicateLibraryDeclarationsKlib",
     );
 }
 
@@ -1341,6 +1904,46 @@ fn native_links_a_library_s_top_level_function_bodies_from_its_klib() {
 }
 
 #[test]
+fn native_links_a_library_using_its_type_aliases_from_its_klib() {
+    expect_native_klib_route(
+        include_str!("box_regressions/multimodule/libraryTypeAliases.kt"),
+        "nativeLibraryTypeAliases",
+    );
+}
+
+#[test]
+fn native_links_a_library_with_annotated_declarations_from_its_klib() {
+    expect_native_klib_route(
+        include_str!("box_regressions/multimodule/libraryAnnotatedDeclarations.kt"),
+        "nativeLibraryAnnotatedDeclarations",
+    );
+}
+
+#[test]
+fn native_links_a_library_s_top_level_properties_from_its_klib() {
+    expect_native_klib_route(
+        include_str!("box_regressions/multimodule/libraryTopLevelProperties.kt"),
+        "nativeLibraryTopLevelProperties",
+    );
+}
+
+#[test]
+fn native_links_a_library_of_several_files_from_its_klib() {
+    expect_native_klib_route(
+        include_str!("box_regressions/multimodule/libraryMultipleFiles.kt"),
+        "nativeLibraryMultipleFiles",
+    );
+}
+
+#[test]
+fn native_links_a_library_s_default_arguments_from_its_klib() {
+    expect_native_klib_route(
+        include_str!("box_regressions/multimodule/libraryDefaultArguments.kt"),
+        "nativeLibraryDefaultArguments",
+    );
+}
+
+#[test]
 fn native_links_a_library_s_loops_from_its_klib() {
     expect_native_klib_route(
         include_str!("box_regressions/multimodule/libraryLoopBodies.kt"),
@@ -1361,6 +1964,14 @@ fn native_links_a_library_s_varargs_and_arrays_from_its_klib() {
     expect_native_klib_route(
         include_str!("box_regressions/multimodule/libraryVarargBodies.kt"),
         "nativeLibraryVarargBodies",
+    );
+}
+
+#[test]
+fn native_links_a_library_s_enum_constant_reads_from_its_klib() {
+    expect_native_klib_route(
+        include_str!("box_regressions/multimodule/libraryEnumEntryReads.kt"),
+        "nativeLibraryEnumEntryReads",
     );
 }
 
@@ -1389,6 +2000,22 @@ fn native_links_a_library_s_interfaces_abstract_classes_and_objects_from_its_kli
 }
 
 #[test]
+fn native_links_a_library_class_whose_constructor_parameters_are_not_properties_from_its_klib() {
+    expect_native_klib_route(
+        include_str!("box_regressions/multimodule/libraryClassConstructorParameters.kt"),
+        "nativeLibraryClassConstructorParameters",
+    );
+}
+
+#[test]
+fn native_links_a_library_s_generic_library_calls_from_its_klib() {
+    expect_native_klib_route(
+        include_str!("box_regressions/multimodule/libraryExternalGenericCalls.kt"),
+        "nativeLibraryExternalGenericCalls",
+    );
+}
+
+#[test]
 fn native_links_a_library_s_inline_function_bodies_from_its_klib() {
     expect_native_klib_route(
         include_str!("box_regressions/multimodule/libraryInlineFunctionBodies.kt"),
@@ -1411,4 +2038,104 @@ fn native_links_a_library_s_public_inline_members_from_its_klib() {
 #[test]
 fn the_kotlinc_native_program_answers_for_an_owned_regression() {
     super::box_klib_bytes::assert_reference_program_answers(TestTarget::Native);
+}
+
+/// kotlinc-native links the Compose runtime KLIBs the compose corpus provisions, loads its relocated
+/// plugin build, and runs a real composition.
+#[test]
+fn the_kotlinc_native_program_drives_a_compose_composition() {
+    super::box_klib_bytes::assert_reference_composes(TestTarget::Native);
+}
+
+// PLATFORM-SPECIFIC: `kotlin.concurrent` field atomics on a property reference are Native-only.
+#[test]
+fn native_atomic_field_intrinsics_reach_companion_block_and_extension_storage() {
+    // The JVM oracle cannot compile `kotlin.concurrent` field atomics; the pinned corpus cases
+    // `volatile/intrinsicsOnCompanion{Blocks,Extensions}` are the kotlinc record for this program.
+    let source = r#"// LANGUAGE: +CompanionExtensions +CompanionBlocks
+// TARGET_BACKEND: NATIVE
+// DISABLE_IR_VISIBILITY_CHECKS: ANY
+
+@file:Suppress("INVISIBLE_MEMBER", "INVISIBLE_REFERENCE")
+
+import kotlin.concurrent.*
+
+class Block {
+    companion {
+        @Volatile var counter: Int = 1
+        @Volatile var small: Byte = 1
+        @Volatile var name: String = "a"
+    }
+}
+
+class Extended
+
+companion @Volatile var Extended.counter: Long = 1L
+
+@Volatile var topLevel: Int = 10
+
+fun box(): String {
+    if (Block::counter.compareAndSetField(1, 2) != true) return "FAIL block set"
+    if (Block::counter.compareAndSetField(1, 3) != false) return "FAIL block set again"
+    if (Block::counter.getAndAddField(5) != 2) return "FAIL block add"
+    if (Block.counter != 7) return "FAIL block value"
+    if (Block::small.getAndAddField(2.toByte()) != 1.toByte()) return "FAIL byte add"
+    if (Block.small != 3.toByte()) return "FAIL byte value"
+    if (Block::name.getAndSetField("b") != "a") return "FAIL string swap"
+    if (Block.name != "b") return "FAIL string value"
+    if (::topLevel.compareAndSetField(10, 11) != true) return "FAIL top-level set"
+    if (::topLevel.getAndAddField(2) != 11) return "FAIL top-level add"
+    if (topLevel != 13) return "FAIL top-level value"
+    if (Extended::counter.getAndAddField(4L) != 1L) return "FAIL extension add"
+    if (Extended.counter != 5L) return "FAIL extension value"
+    return "OK"
+}
+"#;
+    let lane = NativeLane {
+        target: Some(host().expect("Native KLIB/runtime is required for this test")),
+    };
+    let outcome = lane.compile_and_run(
+        &std::env::temp_dir(),
+        "nativeAtomicCompanionProperties",
+        &[(
+            "nativeAtomicCompanionProperties.kt".to_string(),
+            source.to_string(),
+        )],
+        source,
+    );
+    assert_eq!(outcome, Outcome::Pass);
+}
+
+#[test]
+fn native_links_a_library_function_that_reads_an_object_from_its_klib() {
+    expect_native_klib_route(
+        include_str!("box_regressions/multimodule/libraryObjectRead.kt"),
+        "nativeLibraryObjectRead",
+    );
+}
+
+#[test]
+fn shared_strict_equality_library_bound_runs_with_the_pinned_native_stdlib() {
+    let source = include_str!("box_regressions/multimodule/strictEqualsLibraryBound.kt");
+    let stem = "strictEqualsLibraryBound";
+    super::box_reference_classes::check_box_if_applicable(source, stem)
+        .expect("compatible pinned kotlinc must run the complete equality-bound module graph");
+    let modules = krusty::conformance::split_modules(source).expect("valid equality-bound fixture");
+    let units = krusty::conformance::module_units(&modules);
+    let target = host().expect("the equality-bound regression requires a Native target");
+    let lane = NativeLane {
+        target: Some(target),
+    };
+    assert_eq!(
+        lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
+        Outcome::Pass,
+    );
+}
+
+#[test]
+fn native_links_a_library_s_value_classes_from_its_klib() {
+    expect_native_klib_route(
+        include_str!("box_regressions/multimodule/libraryValueClasses.kt"),
+        "nativeLibraryValueClasses",
+    );
 }

@@ -108,6 +108,7 @@ mod tests {
                 declaration: signature(),
             }),
             direct_c_function: None,
+            struct_member: None,
             klib_body_companion_receiver: None,
             klib_body_type_parameters: Box::new([]),
             klib_body_declaration_modifiers: None,
@@ -116,7 +117,9 @@ mod tests {
             klib_body_vararg_index: None,
             klib_body_parameter_defaults: None,
             declares_parameter_defaults: false,
+            default_parameters: Default::default(),
             composable_parameters: Default::default(),
+            target_scheme: None,
         }
     }
 
@@ -130,7 +133,7 @@ mod tests {
             &self,
             _: crate::symbol_source::SymbolNamespace,
             _: &str,
-        ) -> std::rc::Rc<crate::libraries::ResolvedSymbols> {
+        ) -> std::sync::Arc<crate::libraries::ResolvedSymbols> {
             panic!("failure diagnostics must not select declarations by name")
         }
 

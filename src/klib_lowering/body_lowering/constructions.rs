@@ -7,7 +7,7 @@
 //! entry lowers as the source reference of the constant, of the enum class the linker realized.
 
 use super::{mismatch, unsupported, BodyLowering, Lowered};
-use crate::ir::{ExprId, IrExpr};
+use crate::ir::{Callee, ExprId, IrExpr};
 use crate::metadata::klib_ir::tree::KlibIrMemberAccess;
 use crate::metadata::klib_ir::{KlibIrSignature, KlibIrSymbol, KlibIrSymbolKind};
 use crate::types::Ty;
@@ -19,6 +19,8 @@ pub(super) struct ConstructorOperands {
     /// The constructor of the class this unit materializes that a dependency constructor call
     /// selects.
     pub(super) materialized: Option<crate::ir::IrConstructorTarget>,
+    /// The function this unit runs as the allocation, for a class the target lays out itself.
+    pub(super) body: Option<crate::ir::FunId>,
     pub(super) params: Vec<Ty>,
     pub(super) args: Vec<ExprId>,
     pub(super) defaults: Vec<u32>,
@@ -100,7 +102,7 @@ impl BodyLowering<'_> {
                 self.semantic(argument)
             })
             .collect::<Lowered<Vec<_>>>()?;
-        let (declaration, external_target, local_access, materialized) =
+        let (declaration, external_target, local_access, materialized, body) =
             match &access.symbol.signature {
                 KlibIrSignature::Public(callee)
                     if !self.linker.links_privately(&access.symbol.signature) =>
@@ -111,6 +113,7 @@ impl BodyLowering<'_> {
                         Some(linked.target),
                         None,
                         linked.materialized,
+                        linked.body,
                     )
                 }
                 signature => {
@@ -118,7 +121,7 @@ impl BodyLowering<'_> {
                     if linked.object {
                         return Err(mismatch("a constructor call creates an object's instance"));
                     }
-                    (linked.declaration, None, Some(linked.access), None)
+                    (linked.declaration, None, Some(linked.access), None, None)
                 }
             };
         // An inner class's type applies its outer class's type arguments after its own; the call
@@ -168,6 +171,7 @@ impl BodyLowering<'_> {
             external_target,
             local_access,
             materialized,
+            body,
             params,
             args,
             defaults,
@@ -185,6 +189,7 @@ impl BodyLowering<'_> {
             external_target,
             local_access,
             materialized,
+            body,
             params,
             args,
             defaults,
@@ -219,6 +224,22 @@ impl BodyLowering<'_> {
             }
             Some(_) => return unsupported("an unmodelled constructor semantic role"),
             None => {}
+        }
+        // A class the target lays out runs its constructor's own statements in this unit.
+        if let Some(function) = body {
+            let callee = if defaults.is_empty() {
+                Callee::Local(function)
+            } else {
+                Callee::LocalWithDefaults {
+                    function,
+                    defaults: defaults.into_boxed_slice(),
+                }
+            };
+            return Ok(self.ir.add_expr(IrExpr::Call {
+                callee: Box::new(callee),
+                dispatch_receiver: None,
+                args,
+            }));
         }
         let site = self.ir.add_expr(IrExpr::New {
             internal: declaration.classifier,

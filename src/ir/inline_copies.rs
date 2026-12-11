@@ -176,6 +176,30 @@ impl IrFile {
             .copied()
     }
 
+    /// The type parameter an inlined declaration keeps when it was declared at a non-reified one.
+    /// kotlinc's inliner does not substitute such a parameter, so the local stays erased and holds
+    /// the reference it is given: a boxed `Int` keeps its identity, and each use unboxes it. An
+    /// inlined read of a property at such a parameter answers the same erased reference.
+    pub fn erased_inline_declaration_type(&self, declaration: ExprId) -> Option<Ty> {
+        self.inline_declared_type(declaration)
+            .filter(|declared| declared.non_null().is_ty_param())
+    }
+
+    /// The slot of every inlined declaration in `root`'s value namespace that keeps a type
+    /// parameter's erasure ([`Self::erased_inline_declaration_type`]), at that type. A backend
+    /// reading such a slot before it lowers the declaration knows the value is stored erased.
+    pub fn erased_inline_value_slot_types(&self, root: ExprId) -> HashMap<u32, Ty> {
+        super::value_namespace_expressions(self, root)
+            .into_iter()
+            .filter_map(|expression| match self.expr(expression) {
+                IrExpr::Variable { index, .. } => self
+                    .erased_inline_declaration_type(expression)
+                    .map(|erased| (*index, erased)),
+                _ => None,
+            })
+            .collect()
+    }
+
     pub(crate) fn inline_declared_types(&self) -> impl Iterator<Item = Ty> + '_ {
         self.inline_expansions
             .declared_inline_types
@@ -191,6 +215,43 @@ impl IrFile {
         self.inline_expansions
             .declared_inline_types
             .get_mut(&declaration)
+    }
+
+    /// Mark `binding`, which copies a local nothing writes during an inline call into a parameter
+    /// declared as `parameter`, as that call's local operand. `cause` is the checked origin the
+    /// argument was lowered from.
+    pub(crate) fn mark_inline_local_operand(
+        &mut self,
+        binding: ExprId,
+        cause: crate::fir::OriginId,
+        parameter: Ty,
+    ) {
+        self.fir_origins.insert(
+            binding,
+            IrNodeOrigin::Synthetic {
+                cause,
+                kind: crate::fir::SyntheticOriginKind::InlineLocalOperand,
+            },
+        );
+        self.record_inline_declared_type(binding, parameter);
+    }
+
+    /// `binding` is also the store of the parameter it binds, so it keeps storage of its own.
+    pub(crate) fn unmark_inline_local_operand(&mut self, binding: ExprId) {
+        if self.is_inline_local_operand(binding) {
+            self.fir_origins.remove(&binding);
+        }
+    }
+
+    /// Whether `binding` is an inline call's local operand (see [`Self::mark_inline_local_operand`]).
+    pub fn is_inline_local_operand(&self, binding: ExprId) -> bool {
+        matches!(
+            self.fir_origins.get(&binding),
+            Some(IrNodeOrigin::Synthetic {
+                kind: crate::fir::SyntheticOriginKind::InlineLocalOperand,
+                ..
+            })
+        )
     }
 
     pub(crate) fn mark_inline_result_boundary(&mut self, expression: ExprId) {

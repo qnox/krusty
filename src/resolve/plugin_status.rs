@@ -35,7 +35,7 @@ impl OpenByDefault {
     ) -> OpenByDefault {
         let annotations = table
             .native_plugins
-            .host("main")
+            .host(table.session.module_name())
             .open_by_default_annotations();
         if annotations.is_empty() {
             return OpenByDefault::default();

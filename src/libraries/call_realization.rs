@@ -29,6 +29,27 @@ pub struct KlibDependencyCallable {
 pub struct DirectCFunction {
     symbol: Box<str>,
     abi: CFunctionAbi,
+    variadic: bool,
+}
+
+/// A member accessor of a C struct class an interop library declares. The accessor reads or
+/// writes the member in place: the struct instance is the address of the C struct, and the member
+/// is `offset` bytes after it. Like [`DirectCFunction`], this is physical provider data a Native
+/// backend consumes after the checker selected the declaration.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CStructMember {
+    offset: u64,
+}
+
+impl CStructMember {
+    pub(crate) fn new(offset: u64) -> Self {
+        Self { offset }
+    }
+
+    /// The member's distance from the start of its struct, in bytes.
+    pub fn offset(&self) -> u64 {
+        self.offset
+    }
 }
 
 /// Which side of the Native boundary defines the C function, and so what may cross it.
@@ -52,7 +73,20 @@ impl DirectCFunction {
         Self {
             symbol: symbol.into(),
             abi,
+            variadic: false,
         }
+    }
+
+    /// The C function takes a variable argument list (`...`), which the declaration spells as a
+    /// trailing `vararg` parameter. Its C calling convention differs from a fixed-arity call's, so
+    /// a backend that cannot pass the variable part must say so rather than pass an array.
+    pub(crate) fn variadic(mut self) -> Self {
+        self.variadic = true;
+        self
+    }
+
+    pub fn is_variadic(&self) -> bool {
+        self.variadic
     }
 
     pub fn symbol(&self) -> &str {
@@ -268,6 +302,51 @@ impl<'a> KlibBodyCallable<'a> {
         self.semantic_role
     }
 
+    /// The serialized enum declaration whose instances this implicit enum member reads.
+    pub(crate) fn implicit_enum_instance_class(
+        self,
+        source: &dyn crate::symbol_source::SymbolSource,
+    ) -> Option<super::KlibBodyClassContract> {
+        let Some(SemanticCallableOwner::Classifier(owner)) = self.declaration_owner() else {
+            return None;
+        };
+        if self.kind != ExternalCallableKind::TopLevel
+            || self.context_count != 0
+            || self.generic_signature.is_some()
+        {
+            return None;
+        }
+        let enum_type = Ty::obj_name(owner);
+        let class_signature =
+            crate::metadata::id_signature::KlibPublicIdSignature::classifier(owner);
+        let owner_path = Some(class_signature.declaration_path());
+        let exact = match (self.name, self.params, self.signature()) {
+            ("values", [], KlibDeclarationSignature::Public(signature)) => {
+                signature.owner_path() == owner_path && self.ret == Ty::array(enum_type)
+            }
+            ("valueOf", [name], KlibDeclarationSignature::Public(signature)) => {
+                signature.owner_path() == owner_path && *name == Ty::String && self.ret == enum_type
+            }
+            ("<get-entries>", [], KlibDeclarationSignature::Accessor(signature)) => {
+                let property = signature.property();
+                property.owner_path() == owner_path
+                    && property
+                        .declaration()
+                        .segments()
+                        .last()
+                        .is_some_and(|name| name == "entries")
+                    && self.ret == Ty::obj_args("kotlin/enums/EnumEntries", &[enum_type])
+            }
+            _ => false,
+        };
+        if !exact {
+            return None;
+        }
+        source.klib_body_class_contract(owner).filter(|class| {
+            class.kind == super::TypeKind::Enum && class.module == self.identity.module
+        })
+    }
+
     pub(crate) fn params(self) -> &'a [Ty] {
         self.params
     }
@@ -407,6 +486,18 @@ impl<'a> KlibBodyCallable<'a> {
         self.companion_receiver
     }
 
+    /// The declared signature a target recognizes its own runtime's declarations by.
+    pub(crate) fn declared_signature(self) -> Option<super::DependencyCallableSignature<'a>> {
+        Some(super::DependencyCallableSignature {
+            owner: self.declaration_owner?,
+            name: self.name,
+            kind: self.kind,
+            parameters: self.params,
+            result: self.ret,
+            declaration: Some(self.signature()),
+        })
+    }
+
     pub(crate) fn declaration_owner(self) -> Option<crate::types::SemanticCallableOwner> {
         self.declaration_owner
     }
@@ -442,6 +533,9 @@ pub struct ExternalCallableRealization {
     /// Exact Native C entry authenticated while the provider still owned the interop archive,
     /// qualified annotation application, and declaration shape.
     pub direct_c_function: Option<DirectCFunction>,
+    /// Where an interop struct's member lives in the struct, authenticated while the provider
+    /// still owned the interop archive and the accessor's qualified `@CStruct.MemberAt`.
+    pub struct_member: Option<CStructMember>,
     /// KLIB-only serialized receiver contract for a classifier-associated companion extension.
     /// It is separate from source parameters because source lookup names the declaration through
     /// the classifier without a value receiver.
@@ -457,8 +551,14 @@ pub struct ExternalCallableRealization {
     pub klib_body_parameter_defaults: Option<crate::libraries::ParamFlags>,
     /// Whether a source parameter declares a default value, as the provider's declaration says.
     pub declares_parameter_defaults: bool,
+    /// Per logical parameter, whether it declares a default value, as the provider's declaration says.
+    pub default_parameters: crate::libraries::ParamFlags,
     /// Per logical parameter, whether its declared type is a function type annotated `@Composable`.
     pub composable_parameters: crate::libraries::ParamFlags,
+    /// The applier scheme a Compose compiler recorded on the compiled declaration
+    /// (`@ComposableInferredTarget`'s scheme, or `@ComposableTarget`'s applier as a one-applier
+    /// scheme), which a caller's applier inference reads. `None` when it recorded none.
+    pub target_scheme: Option<Box<str>>,
 }
 
 impl ExternalCallableRealization {
@@ -580,6 +680,7 @@ impl LibraryCallable {
             deprecation: None,
             external_identity: None,
             annotations: Vec::new(),
+            annotation_applications: Vec::new(),
             signature_polymorphic: false,
             external_default_provider: None,
             external_property_identity: None,

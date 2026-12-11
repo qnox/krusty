@@ -1,5 +1,6 @@
 //! Elvis-expression typing, sibling completion, and checked result-value publication.
 
+use super::receiver_flow::CompletedFlow;
 use super::*;
 use crate::types::TyKind;
 
@@ -30,6 +31,13 @@ impl Checker<'_> {
             // The right operand runs only when the left is null, so a cast or assignment it proves
             // must not become a fact of the value that took the left operand.
             let rhs_scope = scope.child(ScopeKind::Block);
+            // The right operand runs only when the left one produced null, so a stable left
+            // operand is known to hold null there (`x ?: x!!` asserts a value that is null).
+            if let Some(path) = self.expr_access_path(lhs) {
+                if self.stable_path_ty(scope, &path, self.span(lhs)).is_some() {
+                    self.apply_narrowing_unchecked(&rhs_scope, &path, Ty::nullable(Ty::Nothing));
+                }
+            }
             let rt = match conditional_expected {
                 Some(ty) => self.expr_expected(&rhs_scope, rhs, ty),
                 // The bottom type contributes no constraint to the other branch. In particular,
@@ -46,11 +54,15 @@ impl Checker<'_> {
             let lt0 = self.rebind_conditional_branch(lhs, rhs_evidence, lt0, fixed, |c, exp| {
                 c.expr_expected(scope, lhs, exp)
             });
+            // Each branch is an argument of the elvis operator's own generic call, so a projected
+            // value it yields is captured where that branch is evaluated.
+            let lt0 = self.capture_value(scope, lhs, lt0);
             lt = lt0.not_null_operator_result(self.file.language.reference);
             let lhs_evidence = self.branch_sibling_type(lhs, lt);
             let rt = self.rebind_conditional_branch(rhs, lhs_evidence, rt, fixed, |c, exp| {
                 c.expr_expected(&rhs_scope, rhs, exp)
             });
+            let rt = self.capture_value(scope, rhs, rt);
             // The elvis value when lhs is non-null: a nullable-primitive lhs (`Int?`) unwraps to its
             // unboxed primitive, while an ordinary nullable reference `T?` unwraps to `T`.
             crate::trace_compiler!(
@@ -65,13 +77,11 @@ impl Checker<'_> {
                 // SAFE-CALL left sides (`u?.f ?: return` proves the root `u` non-null).
                 // Unsigned stays unnarrowed because its value-box unbox to `kotlin.UInt` is
                 // not modeled.
-                let mut proven = Vec::new();
-                let mut declined = Vec::new();
-                self.null_check_narrowings(scope, lhs, &mut proven, &mut declined);
-                proven.retain(|(_, ty)| !ty.is_unsigned());
-                self.apply_narrowings(scope, &proven, &declined, false);
+                self.apply_non_null_left_operand(scope, scope, lhs);
+                // A nullable type parameter's value is `T & Any`, not the parameter whose bound
+                // admits null, so a generic call needing a non-null argument accepts it.
                 let result = match lt0.kind() {
-                    TyKind::Nullable(inner) => inner,
+                    TyKind::Nullable(inner) if !inner.is_ty_param() => inner,
                     _ => lt,
                 };
                 self.record_flexible_alias(e, lhs, true);
@@ -84,6 +94,19 @@ impl Checker<'_> {
                 self.publish_conditional_intersection(e, [(rhs, rt)], rt);
                 rt
             } else {
+                // Both operands are edges into the continuation: the left one when its value was
+                // non-null, the right one after the operand ran. What they both prove holds after
+                // the elvis (`x ?: x!!` leaves `x` non-null on either edge).
+                let lhs_flow = {
+                    let lhs_scope = scope.child(ScopeKind::Block);
+                    self.apply_non_null_left_operand(scope, &lhs_scope, lhs);
+                    CompletedFlow::capture(self, &lhs_scope)
+                };
+                let mut flows = vec![lhs_flow];
+                if self.completed_normally(rhs) {
+                    flows.push(CompletedFlow::capture(self, &rhs_scope));
+                }
+                CompletedFlow::publish_common(self, scope, &flows);
                 let joined =
                     conditional_branch::join_types(self, scope, conditional_expected, lt, rt, e);
                 self.record_flexible_join(e, [lhs, rhs], joined, true);
@@ -100,5 +123,21 @@ impl Checker<'_> {
             result
         };
         self.set(e, t)
+    }
+
+    /// What a non-null value of the left operand proves, recorded on `target`: a stable `x` is
+    /// non-null for the code that runs with the left operand's value. Unsigned stays unnarrowed
+    /// because its value-box unbox to `kotlin.UInt` is not modeled.
+    fn apply_non_null_left_operand(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        target: &CheckerScope<'_>,
+        lhs: ExprId,
+    ) {
+        let mut proven = Vec::new();
+        let mut declined = Vec::new();
+        self.null_check_narrowings(scope, lhs, &mut proven, &mut declined);
+        proven.retain(|(_, ty)| !ty.is_unsigned());
+        self.apply_narrowings(target, &proven, &declined, false);
     }
 }

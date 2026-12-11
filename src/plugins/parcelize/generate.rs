@@ -21,7 +21,7 @@ use crate::plugins::runtime_declarations::BoundRuntimeFunction;
 use crate::types::{Ty, TypeName, Visibility};
 
 use super::facts::{ParcelizeFileFacts, ParcelizedClass, GENERATED_BODY};
-use super::serializers::{ParcelContext, ParcelTarget};
+use super::serializers::{ParcelContext, ParcelSerializer, ParcelTarget, ParcelValue};
 
 /// Complete every parcelized class of the file.
 pub(super) fn complete(ir: &mut IrFile, facts: &ParcelizeFileFacts) {
@@ -67,6 +67,7 @@ fn reserve_target(ir: &mut IrFile, class: &ParcelizedClass) -> ParcelTarget {
         source_order: u32::MAX,
         property_delegate: false,
         deferred: false,
+        phase: crate::ir::IrStaticPhases::default(),
     });
     ParcelTarget {
         name,
@@ -122,7 +123,29 @@ fn write_to_parcel(
     };
     // `this`, `dest` and `flags` come first; each null-aware write keeps its value in a temporary.
     let mut temporary = 3;
-    let mut stmts = Vec::with_capacity(class.properties.len());
+    let mut stmts = Vec::with_capacity(class.properties.len().max(1));
+    if class.is_object {
+        // `dest.writeInt(1)`: an object has no state, only the marker.
+        let marker = facts.runtime.write_marker(ir, &context);
+        stmts.push(marker);
+    }
+    if class.is_enum {
+        // `dest.writeString(this.name)`.
+        let this = ir.add_expr(IrExpr::GetValue(0));
+        let name = ir.classes[class.class as usize].fq_name_id();
+        let serializer = ParcelSerializer {
+            value: ParcelValue::Enum(name),
+            null_aware: false,
+        };
+        stmts.push(facts.runtime.write(
+            ir,
+            serializer,
+            &context,
+            this,
+            Ty::obj_name(name),
+            temporary,
+        ));
+    }
     for property in &class.properties {
         let this = ir.add_expr(IrExpr::GetValue(0));
         let value = ir.add_expr(IrExpr::GetField {
@@ -143,7 +166,7 @@ fn write_to_parcel(
     let body = ir.add_expr(IrExpr::Block { stmts, value: None });
     let function = class.write_to_parcel;
     ir.function_position_mut(function).decl_line = None;
-    ir.fn_debug_locals.insert(function);
+    ir.facts_mut(function).debug_locals = true;
     let (_, end) = class_lines(ir, class);
     if end != 0 {
         ir.function_position_mut(function).close_line = Some(end);
@@ -253,6 +276,9 @@ fn creator(
         .expect("every parcelized class has a reserved CREATOR slot")
         .creator;
     ir.statics[slot as usize].init = Some(init);
+    // kotlinc 2.5's `ParcelizeIrTransformer` inserts `CREATOR` before every declaration of the
+    // class; earlier releases append it. The IR applies the release's placement.
+    ir.place_static_before_owner_declarations(slot);
 }
 
 /// `createFromParcel(parcel)`: the primary constructor called with each property read back.
@@ -270,6 +296,48 @@ fn create_from_parcel(
         owner: ir.classes[class.class as usize].fq_name_id(),
         targets,
     };
+    if class.is_object {
+        // `parcel.readInt(); return Object`.
+        let marker = facts.runtime.read_marker(ir, &context);
+        let instance = ir.add_expr(IrExpr::SingletonValue {
+            classifier: ir.classes[class.class as usize].fq_name_id(),
+        });
+        let returned = ir.add_expr(IrExpr::Return(Some(instance)));
+        let body = ir.add_expr(IrExpr::Block {
+            stmts: vec![marker, returned],
+            value: None,
+        });
+        return ir.add_fun(IrFunction {
+            name: "createFromParcel".to_string(),
+            params: vec![Ty::obj(super::PARCEL)],
+            ret: parcelized,
+            body: Some(body),
+            is_static: false,
+            dispatch_receiver: Some(owner),
+            param_checks: vec![Some(IrParameterCheck::NonNull)],
+        });
+    }
+    if class.is_enum {
+        // `return Enum.valueOf(parcel.readString())`.
+        let name = ir.classes[class.class as usize].fq_name_id();
+        let serializer = ParcelSerializer {
+            value: ParcelValue::Enum(name),
+            null_aware: false,
+        };
+        let read = facts
+            .runtime
+            .read(ir, serializer, &context, Ty::obj_name(name));
+        let body = returning(ir, read);
+        return ir.add_fun(IrFunction {
+            name: "createFromParcel".to_string(),
+            params: vec![Ty::obj(super::PARCEL)],
+            ret: parcelized,
+            body: Some(body),
+            is_static: false,
+            dispatch_receiver: Some(owner),
+            param_checks: vec![Some(IrParameterCheck::NonNull)],
+        });
+    }
     let args = class
         .properties
         .iter()

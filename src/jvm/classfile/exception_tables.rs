@@ -15,6 +15,26 @@ impl CodeBuilder {
         self.exceptions.push((start, end, handler, catch_type));
     }
 
+    /// The `(start, end, handler)` offsets of each range whose `start` label was bound after the
+    /// line number marked at its offset: a `try` that marked its keyword's line before opening its
+    /// region, as kotlinc's code generator does (`visitTry` marks the line, then `markNewLabel`).
+    pub(super) fn ranges_opened_after_line(&self) -> Vec<(usize, usize, usize)> {
+        self.exceptions
+            .iter()
+            .filter_map(|&(start, end, handler, _)| {
+                let [start_at, end_at, handler_at] =
+                    [start, end, handler].map(|label| self.labels[self.label_index(label)]);
+                let opened_after_line = u16::try_from(start_at)
+                    .is_ok_and(|pc| self.bound_after_line(self.label_index(start), pc));
+                let bound = [start_at, end_at, handler_at]
+                    .iter()
+                    .all(|&at| at != usize::MAX);
+                (bound && start_at < end_at && opened_after_line)
+                    .then_some((start_at, end_at, handler_at))
+            })
+            .collect()
+    }
+
     /// Resolve the exception table to byte offsets after all labels are bound. Degenerate ranges
     /// protect nothing and are illegal in a class file, so they are omitted.
     pub fn resolved_exceptions(&self) -> Vec<(u16, u16, u16, u16)> {

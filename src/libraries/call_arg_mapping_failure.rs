@@ -3,16 +3,39 @@
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CallArgMappingFailure {
     pub errors: Vec<CallArgMappingError>,
+    /// First positional argument rejected after named arguments.
+    pub recovery_argument: Option<usize>,
+    /// Source arguments that did land on a parameter, as `(argument index, parameter index)`.
+    /// Later diagnostics read this instead of mapping the call again.
+    pub placed: Vec<(usize, usize)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CallArgMappingError {
-    NoParameterNamed { name: String, argument: usize },
-    AlreadyPassed { argument: usize },
-    PositionalAfterNamed { argument: usize },
-    TooManyArguments { argument: usize, expected: usize },
-    TrailingLambdaOnVararg { argument: usize },
-    MissingRequired { name: String },
+    NoParameterNamed {
+        name: String,
+        argument: usize,
+    },
+    AlreadyPassed {
+        argument: usize,
+    },
+    PositionalAfterNamed {
+        argument: usize,
+    },
+    TooManyArguments {
+        argument: usize,
+        expected: usize,
+    },
+    TrailingLambdaOnVararg {
+        argument: usize,
+    },
+    MissingRequired {
+        name: String,
+    },
+    /// A named argument to a callee whose parameter names are not stable.
+    NamedArgumentNotAllowed {
+        argument: usize,
+    },
 }
 
 impl CallArgMappingError {
@@ -43,6 +66,9 @@ impl CallArgMappingError {
                 "passing value as a vararg is allowed only inside a parenthesized argument list."
                     .to_string()
                     .into()
+            }
+            Self::NamedArgumentNotAllowed { .. } => {
+                "named arguments are prohibited for non-Kotlin functions.".to_string().into()
             }
             Self::MissingRequired { name } => {
                 crate::diagnostic_wording::no_value_for_parameter(name).into()

@@ -6,6 +6,7 @@ mod array_factories;
 pub(crate) mod builtin_declaration;
 pub mod builtin_member_realization;
 pub(crate) mod builtin_top_level_realization;
+mod call_arg_mapping;
 mod call_arg_mapping_failure;
 mod call_realization;
 mod call_sig;
@@ -21,21 +22,26 @@ mod compiler_intrinsic;
 mod core_builtins;
 mod core_identities;
 mod declaration_header;
+mod declared_callable_table;
 mod declared_members;
 mod declared_result_alias;
 mod default_value;
 mod dependency_access_policy;
 mod dependency_body_contract;
 mod dependency_body_modifiers;
+mod dependency_callable_signature;
 pub mod function_classifiers;
 mod generic_signature;
 mod inline_body;
 mod inline_kind;
+pub(crate) mod intrinsic_const_character;
 pub(crate) mod intrinsic_const_numeric;
+pub(crate) mod intrinsic_const_string;
 mod klib_body_accessor;
 mod klib_body_class;
 mod linear_memory;
 mod member_flags;
+mod member_handle;
 mod member_records;
 mod metadata_normalization;
 mod param_flags;
@@ -45,7 +51,10 @@ mod platform_contract;
 mod property_accessor_role;
 mod property_producer;
 mod provider_override;
+mod resolved_symbols;
 mod result_nullability;
+pub use declared_callable_table::DeclaredCallableTable;
+pub use resolved_symbols::{Callables, ClassifierFacet, ResolvedSymbols};
 mod runtime_exception;
 mod sam_application;
 mod scalar_instruction;
@@ -57,18 +66,19 @@ pub use annotation_application::{
     AnnotationPositionalPolicy,
 };
 pub use annotation_argument_provenance::AnnotationArgumentProvenance;
+pub use call_arg_mapping::{map_call_args, ParameterSlots};
 pub use call_arg_mapping_failure::{CallArgMappingError, CallArgMappingFailure};
 pub(crate) use call_realization::KlibBodyCallableShape;
 pub use call_realization::KlibBodyCompanionReceiver;
 pub use call_realization::{
-    CFunctionAbi, DefaultCallRealization, DirectCFunction, ExternalCallableKind,
+    CFunctionAbi, CStructMember, DefaultCallRealization, DirectCFunction, ExternalCallableKind,
     ExternalCallableRealization, ExternalPropertyRealization, KlibBodyCallable,
     KlibDeclarationSignature, KlibDependencyCallable, NonvirtualCallRealization,
     OverriddenCallKind, OverriddenCallRealization,
 };
-pub use call_sig::required_arity;
+pub use call_sig::{map_call_sig_args, required_arity};
 pub use callable_scope_rung::CallableScopeRung;
-pub use class_identity::KlibClassIdentity;
+pub use class_identity::{KlibClassIdentity, KlibEnumMemberSignatures};
 pub(crate) use classifier_application::{
     application_arguments_with_star_bounds, classifier_bindings, classifier_type_parameter_bounds,
     has_placeholder_star,
@@ -98,6 +108,7 @@ pub(crate) use dependency_body_contract::{
     DependencyBodyProviderRole, DependencyBodyProviderSnapshot, DependencyBodySnapshot,
 };
 pub(crate) use dependency_body_modifiers::KlibBodyDeclarationModifiers;
+pub use dependency_callable_signature::DependencyCallableSignature;
 pub use inline_kind::InlineKind;
 pub use klib_body_accessor::DependencyGetterSignature;
 pub(crate) use klib_body_accessor::{KlibAccessorRole, KlibBodyAccessor};
@@ -112,7 +123,9 @@ pub use property_accessor_role::{PropertyAccessorCandidate, PropertyAccessorRole
 pub use property_producer::PropertyProducer;
 pub use provider_override::ProviderOverrideSlot;
 pub use result_nullability::{ResultEnhancement, ReturnInfo};
-pub use runtime_exception::{RuntimeExceptionKind, RuntimeExceptionLayout};
+pub use runtime_exception::{
+    null_assertion_message_is_absent, RuntimeExceptionKind, RuntimeExceptionLayout,
+};
 pub(crate) use sam_application::{sam_application_bindings, sam_substitute};
 pub use singleton_dispatch::SingletonDispatch;
 pub(crate) use source_inputs::{ReceiverInputBounds, SourceInputDeclaration};
@@ -122,7 +135,9 @@ use crate::fx_hash::{HashMap, HashSet};
 use crate::types::InlineParameterModifier;
 pub use crate::types::Visibility;
 use crate::types::{SemanticCallRole, SemanticCallableOwner, Ty, TyKind, TypeName, TypeNameList};
-pub(crate) use array_factories::kotlin_array_factory_kind;
+pub(crate) use array_factories::{
+    klib_array_factory_signature, kotlin_array_factory_kind, primitive_klib_array_factory_signature,
+};
 pub(crate) use class_name_property::{realize_class_is_instance, realize_class_name_property};
 pub use compiler_intrinsic::{
     AdjacentDirection, AtomicOperation, CharArrayRange, ClassNameKind, CompilerIntrinsic,
@@ -332,6 +347,8 @@ pub struct LibraryMember {
     /// Annotation class identities declared on this member. Consumers decide which annotations affect
     /// resolution/emission; the library layer only records their qualified identities.
     pub annotations: Vec<crate::types::TypeName>,
+    /// See [`LibraryCallable::annotation_applications`].
+    pub annotation_applications: Vec<crate::types::ResolvedAnnotation>,
     /// See [`LibraryCallable::deprecation`].
     pub deprecation: Option<std::sync::Arc<crate::types::DeprecatedDeclaration>>,
     /// Declared contract effects from metadata.
@@ -463,7 +480,42 @@ pub struct PluginExpressionDeclaration {
     pub operation: &'static str,
 }
 
-pub trait SemanticPlatform: crate::symbol_source::SymbolSource {
+/// Checked top-level constant declarations and file annotations available in a source constant
+/// publication round. A platform may use the checked annotations to locate its physical owner.
+pub struct SourceConstantFile<'a> {
+    pub file_stem: &'a str,
+    pub package: Option<&'a str>,
+    pub annotations: Box<[crate::types::ResolvedAnnotation]>,
+    pub pending_annotations: Box<[TypeName]>,
+    pub properties: Vec<(&'a str, Visibility, Option<LibraryConst>)>,
+}
+
+/// Checked `const val` declarations of one source classifier that a platform exposes as static
+/// fields: the members of an `object`, or of a `companion object`, whose host the platform picks.
+pub struct SourceConstantClass<'a> {
+    /// The singleton that declares the constants.
+    pub singleton: TypeName,
+    /// The classifier whose companion `singleton` is, when it is one.
+    pub companion_of: Option<TypeName>,
+    pub properties: Vec<(&'a str, Visibility, Option<LibraryConst>)>,
+}
+
+/// The worker threads of one compilation query one platform, so a platform is shareable.
+pub trait SemanticPlatform: crate::symbol_source::SymbolSource + Send + Sync {
+    /// Whether this platform has source initializers depending on the shared constant publication.
+    fn has_pending_source_constants(&self) -> bool {
+        false
+    }
+
+    /// Publish any foreign source constant whose initializer now has a proved value.
+    fn advance_source_constants(
+        &self,
+        _files: &[SourceConstantFile<'_>],
+        _classes: &[SourceConstantClass<'_>],
+    ) -> bool {
+        false
+    }
+
     fn klib_dependency_body_facts(&self) -> Option<DependencyBodyFacts<'_>> {
         None
     }
@@ -471,6 +523,11 @@ pub trait SemanticPlatform: crate::symbol_source::SymbolSource {
     /// Provider-owned policy for exact friend-module access to compiled declarations.
     fn dependency_access_policy(&self) -> &dyn DependencyAccessPolicy {
         dependency_access_policy::closed_dependency_access()
+    }
+
+    /// Stability of an already selected member read in the current source's module scope.
+    fn member_read_stability(&self, _file: u32, property: &PropertyInfo) -> PropertyReadStability {
+        property.read_stability
     }
 
     /// Confirm that every selected dependency was ingested completely before declaration lookup.
@@ -601,6 +658,12 @@ pub trait SemanticPlatform: crate::symbol_source::SymbolSource {
     /// Whether a suspension point inside a `synchronized` or `withLock` block is an error on this
     /// platform: the JVM releases a monitor only on the thread that acquired it.
     fn rejects_suspension_in_critical_sections(&self) -> bool {
+        false
+    }
+
+    /// Whether this platform's kotlinc publishes the false edge of a `while` that exits through
+    /// `break`. Kotlin/Native does; the JVM does not.
+    fn while_break_publishes_false_edge(&self) -> bool {
         false
     }
 
@@ -816,6 +879,7 @@ impl LibraryMember {
             call_sig,
             context_count: 0,
             annotations: Vec::new(),
+            annotation_applications: Vec::new(),
             contract: None,
             equality_bound: None,
             return_value_status: None,
@@ -1005,6 +1069,10 @@ pub struct LibraryCallable {
     /// Annotation class identities declared on this callable. Consumers decide which annotations
     /// affect resolution/emission; the library layer only records their qualified identities.
     pub annotations: Vec<crate::types::TypeName>,
+    /// The same annotations as typed applications, arguments included, for the providers that
+    /// decode them. A declaration that is copied rather than inherited (a delegation forwarder)
+    /// carries these; empty where the provider records identities only.
+    pub annotation_applications: Vec<crate::types::ResolvedAnnotation>,
     /// See [`LibraryMember::is_signature_polymorphic`]: the JVM resolves a call to this declaration
     /// against the call site's descriptor.
     pub signature_polymorphic: bool,
@@ -1159,6 +1227,8 @@ pub struct CallSig {
     /// Per logical Java parameter, whether it was flexible and an overridden declaration fixed it
     /// not-null, so it is read as rigid and keeps the enhancement mark a forwarder checks.
     pub enhanced_params: ParamFlags,
+    /// Per logical parameter, whether its Java declaration enhances its head to non-null.
+    pub java_declared_nonnull_params: ParamFlags,
     /// Java signature enhancement of the declared result's nullability.
     pub result_enhancement: ResultEnhancement,
     /// Minimum arguments a caller must supply (params beyond this have defaults). 0 by default.
@@ -1166,14 +1236,17 @@ pub struct CallSig {
     /// True if a logical param is `vararg` (callers pack values into its array).
     pub vararg: bool,
     pub vararg_index: Option<usize>,
+    /// A callable-reference specialization's note that the result is the callable's own type parameter.
+    pub result_is_own_type_parameter: bool,
     /// A callable-reference specialization's reading of the vararg, never published by a provider:
-    /// kotlinc mapped the reference's last input onto the vararg as its whole array, and then bound
-    /// the vararg's element type to that input
-    /// ([`Quirk::VarargReferenceTakesTypeVariableInputAsElement`], KT-90169). The adapter still
+    /// kotlinc mapped the last input onto the vararg as its whole array, then bound the element type
+    /// to it (`Quirk::VarargReferenceTakesTypeVariableInputAsElement`, KT-90169). The adapter still
     /// collects the input as one element, but the reference reports no vararg conversion.
-    ///
-    /// [`Quirk::VarargReferenceTakesTypeVariableInputAsElement`]: crate::kotlin_version::Quirk::VarargReferenceTakesTypeVariableInputAsElement
     pub vararg_element_mapped_whole: bool,
+    /// The declaration's parameter names are not stable, so a call cannot pass an argument by
+    /// name (kotlinc's `hasStableParameterNames == false`): every Java declaration. Providers
+    /// publish it at their boundary; consumers never ask where a callable came from.
+    pub non_stable_parameter_names: bool,
 }
 
 #[derive(Clone, Default, Debug, PartialEq, Eq)]
@@ -1194,172 +1267,6 @@ pub struct ParamList {
     /// constructor parameter list. The checker consumes the policy without asking whether the
     /// declaration came from source, Kotlin metadata, or a Java classfile.
     pub annotation: Option<AnnotationParameterPolicy>,
-}
-
-// Call and parameter metadata are independent inputs to slot assignment.
-#[allow(clippy::too_many_arguments)]
-pub fn map_call_args<T: Copy>(
-    args: &[T],
-    names: Option<&[Option<String>]>,
-    param_names: &[String],
-    parameter_count: usize,
-    required: usize,
-    param_defaults: &[bool],
-    vararg: Option<usize>,
-    trailing_lambda: bool,
-) -> Result<Vec<Option<T>>, CallArgMappingFailure> {
-    let mut slots = vec![None; parameter_count];
-    let mut positional = 0usize;
-    let mut seen_named = false;
-    let mut vararg_named = false;
-    // Once a positional argument starts an unbound vararg, following positional arguments remain
-    // elements of that same parameter. A later parameter can only be supplied by name; advancing
-    // by source argument index would incorrectly occupy it and make the later named argument look
-    // duplicated (`f(first = 1, "a", "b", tail = 2)`).
-    let mut positional_vararg_active = false;
-    let mut named_order_matches = true;
-    let mut errors = Vec::new();
-    let mut recovery_argument = None;
-
-    for (argument_index, &argument) in args.iter().enumerate() {
-        match names
-            .and_then(|names| names.get(argument_index))
-            .and_then(Option::as_ref)
-        {
-            Some(name) => {
-                seen_named = true;
-                let Some(parameter_index) = param_names
-                    .iter()
-                    .take(parameter_count)
-                    .position(|parameter| parameter == name)
-                else {
-                    errors.push(CallArgMappingError::NoParameterNamed {
-                        name: name.clone(),
-                        argument: argument_index,
-                    });
-                    continue;
-                };
-                named_order_matches &= parameter_index == argument_index;
-                if slots[parameter_index].is_some() {
-                    errors.push(CallArgMappingError::AlreadyPassed {
-                        argument: argument_index,
-                    });
-                    continue;
-                }
-                if vararg == Some(parameter_index) {
-                    vararg_named = true;
-                }
-                slots[parameter_index] = Some(argument);
-            }
-            None => {
-                let is_trailing_lambda = trailing_lambda && argument_index + 1 == args.len();
-                if is_trailing_lambda {
-                    let last = parameter_count.checked_sub(1);
-                    if vararg == last {
-                        errors.push(CallArgMappingError::TrailingLambdaOnVararg {
-                            argument: argument_index,
-                        });
-                    } else if let Some(parameter_index) =
-                        last.filter(|&index| slots[index].is_none())
-                    {
-                        slots[parameter_index] = Some(argument);
-                    } else {
-                        errors.push(CallArgMappingError::TooManyArguments {
-                            argument: argument_index,
-                            expected: parameter_count,
-                        });
-                    }
-                    continue;
-                }
-
-                if seen_named {
-                    if positional_vararg_active {
-                        continue;
-                    }
-                    if named_order_matches && argument_index >= parameter_count {
-                        // Overflow past the parameter list is legal when a vararg absorbs it
-                        // (`f(a = 1, "x", "y")` — the extras are its elements, reconstructed by
-                        // the slot-map contract), unless the vararg was already bound BY NAME.
-                        if vararg.is_some() && !vararg_named {
-                            continue;
-                        }
-                        errors.push(CallArgMappingError::TooManyArguments {
-                            argument: argument_index,
-                            expected: parameter_count,
-                        });
-                        continue;
-                    }
-                    let slot = if named_order_matches
-                        && argument_index < parameter_count
-                        && slots[argument_index].is_none()
-                    {
-                        Some(argument_index)
-                    } else {
-                        None
-                    };
-                    if let Some(parameter_index) = slot {
-                        slots[parameter_index] = Some(argument);
-                        positional_vararg_active = vararg == Some(parameter_index) && !vararg_named;
-                        named_order_matches &= parameter_index == argument_index;
-                    } else {
-                        recovery_argument.get_or_insert(argument_index);
-                        errors.push(CallArgMappingError::PositionalAfterNamed {
-                            argument: argument_index,
-                        });
-                    }
-                } else {
-                    if vararg == Some(positional) {
-                        if slots[positional].is_none() {
-                            slots[positional] = Some(argument);
-                        }
-                        continue;
-                    }
-                    if positional >= parameter_count {
-                        errors.push(CallArgMappingError::TooManyArguments {
-                            argument: argument_index,
-                            expected: parameter_count,
-                        });
-                        continue;
-                    }
-                    slots[positional] = Some(argument);
-                    positional += 1;
-                }
-            }
-        }
-    }
-
-    if errors.is_empty()
-        || (recovery_argument.is_some()
-            && errors
-                .iter()
-                .all(|error| matches!(error, CallArgMappingError::PositionalAfterNamed { .. })))
-    {
-        for (parameter_index, slot) in slots.iter().enumerate() {
-            let has_default = vararg == Some(parameter_index)
-                || if param_defaults.is_empty() {
-                    parameter_index >= required
-                } else {
-                    param_defaults
-                        .get(parameter_index)
-                        .copied()
-                        .unwrap_or(false)
-                };
-            if slot.is_none() && !has_default {
-                errors.push(CallArgMappingError::MissingRequired {
-                    name: param_names
-                        .get(parameter_index)
-                        .cloned()
-                        .unwrap_or_else(|| format!("p{parameter_index}")),
-                });
-            }
-        }
-    }
-
-    if errors.is_empty() {
-        Ok(slots)
-    } else {
-        Err(CallArgMappingFailure { errors })
-    }
 }
 
 /// One overload in a [`FunctionSet`]: the full platform-neutral shape of a single function the front end
@@ -1595,13 +1502,7 @@ impl FunctionInfo {
                         .collect::<Vec<_>>();
                     let ret = merge_method_arguments(function.ret, selected_function.ret, formals);
                     if params.as_slice() != function.params || ret != function.ret {
-                        Ty::fun_with_shape(
-                            params,
-                            ret,
-                            function.context_count,
-                            function.has_receiver,
-                            function.suspend,
-                        )
+                        function.with_components(params, ret)
                     } else {
                         declared
                     }
@@ -1705,82 +1606,6 @@ impl FunctionInfo {
     pub fn public(&self) -> bool {
         self.visibility.is_public()
     }
-
-    /// Materialize this selected overload as an instance-member emit handle with a caller-chosen logical
-    /// return. Metadata flags that affect emission stay coupled to the selected overload.
-    pub fn member_with_return(&self, ret: Ty) -> LibraryMember {
-        let mut member = LibraryMember::new(
-            self.callable.name.clone(),
-            // Selection has already applied receiver and method type arguments to this Kotlin
-            // parameter shape. The ABI shape remains independently available below.
-            self.selected_semantic_params(),
-            ret,
-            self.callable.descriptor.clone(),
-        );
-        member.physical_params = self.callable.physical_params.clone();
-        member.physical_name = self.callable.physical_name.clone();
-        member.physical_parameter_plan = self.callable.physical_parameter_plan.clone();
-        member.owner = Some(self.callable.owner);
-        member.declaration_owner = self.callable.declaration_owner;
-        member.physical_ret = self.callable.physical_ret;
-        // Preserve the selected declaration's pre-substitution results when a generic `FunctionInfo`
-        // is materialized as an instance-member emit handle. The logical `ret` above is deliberately
-        // caller-specialized: `Factory.invoke(): TokenBox<String>` and `List<TokenBox<String>>.get()`
-        // both specialize to `TokenBox<String>` and physically return `Object`, and only the
-        // declarations say the former hands back an unboxed carrier. Without them every consumer,
-        // the operator-invoke path included, would unbox a real carrier as though it were a box.
-        member.declared_ret = self.callable.declared_ret;
-        member.result_alias = self.callable.result_alias;
-        member.overridden_results = self.callable.overridden_results.clone();
-        member.enhanced_result = self.callable.enhanced_result.clone();
-        member.signature = self.callable.signature.clone();
-        member.default_values = self.default_values.clone();
-        member.default_realization = self.callable.default_realization.clone();
-        member.external_default_provider = self.callable.external_default_provider;
-        member.nonvirtual_realization = self.callable.nonvirtual_realization.clone();
-        member.generic_sig = self.generic_sig.clone();
-        member.declared_params = self.callable.declared_params.clone();
-        member.projected_return_hazard = self.projected_return_hazard;
-        member.inline = self.flags.inline;
-        member.inline_body_plan = self.callable.inline_body_plan.clone();
-        member.reified = self.flags.reified;
-        member.annotations = self.callable.annotations.clone();
-        member.deprecation = self.callable.deprecation.clone();
-        member.visibility = self.visibility;
-        member.set_suspend(self.flags.suspend);
-        member.set_is_operator(self.flags.operator);
-        member.set_is_infix(self.flags.infix);
-        member.set_is_abstract(self.flags.is_abstract);
-        member.set_is_final(self.flags.is_final);
-        member.set_deprecated_hidden(self.flags.deprecated_hidden);
-        member.set_signature_polymorphic(self.flags.signature_polymorphic);
-        member.set_is_classifier_static(self.classifier_static);
-        member.return_value_status = self.flags.return_value_status;
-        // Interface-ness travels with the selected overload for the same reason `suspend` does: it is a
-        // fact about the DECLARATION, and the emit site may have no way to re-derive it (a mapped
-        // builtin's JVM owner has no class file on a JDK-less classpath). Round-tripping the member
-        // through `FunctionInfo` must not lose it, or the call emits `invokevirtual` on an interface.
-        member.set_is_interface(self.callable.owner_is_interface);
-        member.realization = self
-            .callable
-            .compiler_intrinsic
-            .map(MemberRealization::Intrinsic)
-            .unwrap_or(self.callable.member_realization);
-        // Keep source call shape coupled to the selected overload.
-        member.call_sig = self.call_sig.clone();
-        member.context_count = self.context_count;
-        member.contract = self.callable.contract.clone();
-        member.implicit_classifier_callable = self.implicit_classifier_callable;
-        member.plugin_expression = self.callable.plugin_expression;
-        member.external_identity = self.callable.external_identity;
-        member.external_property_identity = self.callable.external_property_identity;
-        member.semantic_role = self.callable.semantic_role;
-        member.overridden_declarations = self.callable.overridden_declarations.clone();
-        member.singleton_dispatch = self.callable.singleton_dispatch.clone();
-        member.stable_declaration = self.stable_declaration;
-        member.source_member = self.source_member;
-        member
-    }
 }
 
 /// Function metadata flags, decoded once from `@Metadata`.
@@ -1818,6 +1643,10 @@ pub struct FnFlags {
     /// See [`LibraryMember::return_value_status`]. A current-module declaration leaves this `None`:
     /// its status is derived from its override edges after they are frozen.
     pub return_value_status: Option<crate::types::ReturnValueStatus>,
+    /// The JVM provider recorded that this member function is the realizing method of the Kotlin
+    /// property published under the same source name. Common candidate selection reads the flag.
+    /// It does not rediscover the link from a platform name or descriptor.
+    pub realizes_kotlin_property: bool,
 }
 
 /// All overloads of one function name applicable to a call — members AND extensions AND top-level, in one
@@ -2064,6 +1893,9 @@ pub struct PropertyInfo {
     pub producer: PropertyProducer,
     /// Semantic repeat-read stability, normalized by the declaration provider.
     pub read_stability: PropertyReadStability,
+    /// Whether the declaration stores a backing field of its own. A Java field a Kotlin property
+    /// shadows clashes with it only then (KT-56386). Providers normalize this from the declaration.
+    pub stores_backing_field: bool,
     /// See [`LibraryMember::return_value_status`]; `None` for a Java or current-module property.
     pub return_value_status: Option<crate::types::ReturnValueStatus>,
 }
@@ -2099,103 +1931,6 @@ pub struct PropertySet {
     pub overloads: Vec<PropertyInfo>,
 }
 
-/// The callable half of a [`ResolvedSymbols`].
-#[derive(Clone, Default)]
-pub enum Callables {
-    #[default]
-    None,
-    Functions(FunctionSet),
-    Properties(PropertySet),
-    Both {
-        functions: FunctionSet,
-        properties: PropertySet,
-    },
-}
-
-impl Callables {
-    pub fn from_parts(functions: FunctionSet, properties: PropertySet) -> Self {
-        match (
-            functions.overloads.is_empty(),
-            properties.overloads.is_empty(),
-        ) {
-            (true, true) => Self::None,
-            (false, true) => Self::Functions(functions),
-            (true, false) => Self::Properties(properties),
-            (false, false) => Self::Both {
-                functions,
-                properties,
-            },
-        }
-    }
-
-    pub fn into_parts(self) -> (FunctionSet, PropertySet) {
-        match self {
-            Self::None => (FunctionSet::default(), PropertySet::default()),
-            Self::Functions(functions) => (functions, PropertySet::default()),
-            Self::Properties(properties) => (FunctionSet::default(), properties),
-            Self::Both {
-                functions,
-                properties,
-            } => (functions, properties),
-        }
-    }
-
-    pub fn functions(&self) -> &[FunctionInfo] {
-        match self {
-            Self::Functions(functions) | Self::Both { functions, .. } => &functions.overloads,
-            Self::None | Self::Properties(_) => &[],
-        }
-    }
-
-    pub fn properties(&self) -> &[PropertyInfo] {
-        match self {
-            Self::Properties(properties) | Self::Both { properties, .. } => &properties.overloads,
-            Self::None | Self::Functions(_) => &[],
-        }
-    }
-}
-
-/// What a fully-qualified name resolves to in a [`crate::symbol_source::SymbolSource`] — the
-/// platform-neutral namespace record (the spec's top-level memo value). Kotlin has TWO namespaces
-/// (classifier vs callable) and one name can occupy both at once, so this is a RECORD: the `classifier`
-/// (at most one) AND the `callables`. The resolver forms candidate FQNs from the import scope, queries
-/// `resolve_symbols` per fqn, and selects by syntactic position (type → classifier; call → callables ∪
-/// the classifier's constructors, then property-`invoke` fallback; value → property / object).
-#[derive(Clone, Default)]
-pub struct ResolvedSymbols {
-    /// Resolved classifier identity. This is carried by the record instead of reconstructed from the
-    /// queried spelling: a lexical scope may expose `Local` whose declaration identity is
-    /// `pkg/Owner$Local`, and a typealias spelling denotes its target. Providers and scopes therefore
-    /// return exactly the same record and the selection loop does not need an origin-specific branch.
-    pub classifier_name: Option<TypeName>,
-    /// Exact declaration that supplied `classifier_name`, including a typealias's already-decoded
-    /// expansion. Providers record whether the declaration was ordinary or an alias; consumers do
-    /// not infer that semantic fact from identity equality or perform another lookup after
-    /// selection.
-    pub classifier_declaration: Option<ClassifierDeclaration>,
-    /// Shared with the type-name memo, so cloning a record never deep-clones the classifier.
-    pub classifier: Option<std::sync::Arc<LibraryType>>,
-    /// The winning classifier was declared in a `.kotlin_builtins` fragment.
-    ///
-    /// This is part of the classifier facet. A composite keeps the flag of the child that supplied
-    /// the classifier; a later child's builtins declaration does not mark an earlier one.
-    pub builtin_classifier: bool,
-    pub callables: Callables,
-    /// A declaration that is importable but has no classifier or callable candidate, such as a
-    /// primitive typealias or enum entry.
-    pub importable_declaration: bool,
-}
-
-impl ResolvedSymbols {
-    /// Nothing resolves this name (both namespaces empty).
-    pub fn is_empty(&self) -> bool {
-        self.classifier_name.is_none()
-            && self.classifier.is_none()
-            && matches!(self.callables, Callables::None)
-            && !self.importable_declaration
-    }
-}
-
 /// The shape of a library type: enough for the front end to resolve member accesses against it
 /// (publicness, kind, supertypes, constructors, instance members, and companion members) without
 /// knowing the target ABI.
@@ -2217,6 +1952,8 @@ pub struct LibraryType {
     pub is_kotlin: bool,
     /// A Kotlin `data class`, from its declaration or its metadata `IS_DATA` flag.
     pub is_data: bool,
+    /// A boxed Kotlin value class, including boxed value objects.
+    pub is_full_value: bool,
     /// Source file that declares this classifier in the current compilation module. Dependency and
     /// platform classifiers leave it unset. Core accessibility uses this for top-level `private`.
     pub source_file: Option<u32>,
@@ -2248,7 +1985,7 @@ pub struct LibraryType {
     pub hidden_deprecated_callables: HashSet<String>,
     /// Exact source-level callable/property declarations keyed by source name. Providers populate this
     /// once with the classifier signature; core applies receiver type arguments and walks inheritance.
-    pub declared_callables: HashMap<String, Callables>,
+    pub declared_callables: DeclaredCallableTable,
     /// Source order for [`Self::declared_callables`], used where interface delegation or metadata
     /// emission materializes the full declaration surface.
     pub declared_callable_order: Vec<String>,
@@ -2441,6 +2178,7 @@ impl LibraryType {
             // declaration facts, this one included.
             is_kotlin: false,
             is_data: false,
+            is_full_value: false,
             access: ClassifierAccess::Public,
             source_file: None,
             stable_declaration: None,
@@ -2453,7 +2191,7 @@ impl LibraryType {
             constructors: Vec::new(),
             hidden_member_properties: HashSet::default(),
             hidden_deprecated_callables: HashSet::default(),
-            declared_callables: HashMap::default(),
+            declared_callables: Default::default(),
             declared_callable_order: Vec::new(),
             members: Vec::new(),
             methods_as_declarations: false,
@@ -2798,6 +2536,7 @@ mod tests {
             declaration_name: None,
             is_kotlin: true,
             is_data: false,
+            is_full_value: false,
             access: super::ClassifierAccess::Public,
             source_file: None,
             stable_declaration: None,
@@ -2810,7 +2549,7 @@ mod tests {
             constructors: vec![],
             hidden_member_properties: HashSet::default(),
             hidden_deprecated_callables: HashSet::default(),
-            declared_callables: crate::fx_hash::HashMap::default(),
+            declared_callables: Default::default(),
             declared_callable_order: Vec::new(),
             members: vec![],
             methods_as_declarations: false,
@@ -2938,7 +2677,18 @@ mod tests {
         let arguments = [7u8];
 
         assert_eq!(
-            map_call_args(&arguments, None, &[], 1, 1, &[], None, false),
+            map_call_args(
+                &arguments,
+                None,
+                crate::libraries::ParameterSlots {
+                    names: &[],
+                    count: 1,
+                    required: 1,
+                    defaults: &[],
+                    vararg: None
+                },
+                false
+            ),
             Ok(vec![Some(arguments[0])])
         );
     }
@@ -2958,12 +2708,14 @@ mod tests {
             map_call_args(
                 &arguments,
                 Some(&names),
-                &parameters,
-                parameters.len(),
-                3,
-                &[],
-                Some(1),
-                false,
+                crate::libraries::ParameterSlots {
+                    names: &parameters,
+                    count: parameters.len(),
+                    required: 3,
+                    defaults: &[],
+                    vararg: Some(1)
+                },
+                false
             ),
             Ok(vec![Some(10), Some(20), Some(40)])
         );

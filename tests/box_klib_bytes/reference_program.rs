@@ -290,6 +290,13 @@ fn native_program(
         arguments.push(library.into());
     }
     arguments.extend(settings.arguments.iter().map(OsString::from));
+    arguments.extend(
+        krusty::conformance::reference_jvm_properties(
+            settings.arguments.iter().map(String::as_str),
+        )
+        .into_iter()
+        .map(OsString::from),
+    );
     arguments.push(runner.into());
     let compile = super::super::common::kotlin_native_server::kotlinc_native(&root, &arguments);
     if compile.status != 0 {
@@ -429,6 +436,26 @@ pub(crate) fn assert_reference_program_answers(target: TestTarget) {
     assert_eq!(
         super::super::common::reference_diagnostics::reference_error_blocks_from(&report),
         ["Case.kt:1:13: unresolved reference 'missing'."]
+    );
+}
+
+/// The platform kotlinc compiles and runs a real Compose composition against the runtime KLIBs
+/// the compose corpus provisions: `Recomposer` and `Composition` drive a composable with an
+/// `if`/`else`, and a state write recomposes it. Compose publishes no `wasm-wasi` runtime.
+pub(crate) fn assert_reference_composes(target: TestTarget) {
+    assert_ne!(
+        target,
+        TestTarget::WasmWasi,
+        "the Compose runtime has no wasm-wasi KLIB"
+    );
+    assert_eq!(
+        answer(
+            target,
+            Path::new("compositionRecomposes.kt"),
+            include_str!("../fixtures/compose_runtime_klib/compositionRecomposes.kt"),
+        ),
+        Ok(ReferenceAnswer::Returned("OK".to_owned())),
+        "{target:?}"
     );
 }
 

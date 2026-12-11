@@ -44,6 +44,14 @@ fn wasm_official_dependency_file_private_interface_dispatches_through_its_instal
 }
 
 #[test]
+fn wasm_official_dependency_star_projected_cast_fits_a_generic_constructor_parameter() {
+    run_against_official_producer(
+        include_str!("box_regressions/multimodule/starProjectedCastConstructorArgument.kt"),
+        "StarProjectedCastConstructorArgument",
+    );
+}
+
+#[test]
 fn wasm_official_dependency_nested_classes_lower_from_their_bodies() {
     run_against_official_producer(
         include_str!("box_regressions/multimodule/dependencyNestedClasses.kt"),
@@ -102,42 +110,14 @@ fn wasm_official_dependency_generic_members_of_library_classes_bind_every_type_p
     );
 }
 
-/// A library interface's member-extension default called through the interface: the product
-/// producer exports an entry dispatching on the receiver, so the shared program passes; the
-/// official producer exports none, so the consumer refuses the call before it could run the
-/// published default in place of an override.
+/// The official producer serializes the default member-extension body. The caller must pass the
+/// extension argument while dispatching on the instance, for both inherited and overridden slots.
 #[test]
-fn wasm_official_dependency_interface_member_extension_without_dispatch_entry_is_refused() {
-    let source = include_str!("box_regressions/libraryInterfaceMemberExtensionDefaults.kt");
-    for target in WasmTarget::ALL {
-        let consumer =
-            compile_against_official_producer(source, "InterfaceMemberExtensionDefaults", target);
-        let diagnostics = consumer
-            .diags
-            .diags
-            .iter()
-            .map(|diag| {
-                (
-                    diag.severity,
-                    format!("{:?}", diag.kind),
-                    (diag.file, diag.span.lo, diag.span.hi),
-                    diag.msg.as_str(),
-                )
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(
-            diagnostics,
-            [(
-                krusty::diag::Severity::Error,
-                "Compiler".to_owned(),
-                (0, 0, 0),
-                "krusty: the wasm backend does not support a call through the dependency \
-                 interface member extension `word` without an entry dispatching on its receiver yet",
-            )],
-            "{target:?}"
-        );
-        std::fs::remove_dir_all(consumer.work).unwrap();
-    }
+fn wasm_official_dependency_interface_member_extension_dispatches_on_its_receiver() {
+    run_against_official_producer(
+        include_str!("box_regressions/libraryInterfaceMemberExtensionDefaults.kt"),
+        "InterfaceMemberExtensionDefaults",
+    );
 }
 
 /// A library body calls a member an abstract class inherits from several interfaces without a
@@ -279,11 +259,28 @@ fn wasm_official_dependency_interfaces_installed_by_two_files_keep_distinct_numb
     );
 }
 
+/// Both the private class and the distinct local SAM implement the same inherited diamond.
+/// The original whole program also retains null, unrelated-object and evaluation-order checks.
+#[test]
+fn wasm_official_inherited_module_sam_members_reach_their_own_implementation() {
+    run_against_official_producer(
+        include_str!("box_regressions/multimodule/selectedDependencyInterfaceCasts.kt"),
+        "SelectedDependencyInterfaceCasts",
+    );
+}
+
 /// Run the shared two-module program through the product producer, then compile its consumer
 /// against the library the exact official Wasm compiler produces and run it, on every target.
 fn run_against_official_producer(source: &str, name: &str) {
+    run_against_official_producer_with(source, name, &[]);
+}
+
+/// The shared program's consumer against an official producer invoked with `producer_arguments`
+/// beyond the module graph's own reference arguments.
+fn run_against_official_producer_with(source: &str, name: &str, producer_arguments: &[&str]) {
     for target in WasmTarget::ALL {
-        let consumer = compile_against_official_producer(source, name, target);
+        let consumer =
+            compile_against_official_producer_with(source, name, target, producer_arguments);
         assert!(
             consumer.diags.diags.is_empty(),
             "{:#?}",
@@ -313,10 +310,11 @@ struct OfficialConsumer {
     artifacts: Vec<krusty::compiler::Artifact>,
 }
 
-fn compile_against_official_producer(
+fn compile_against_official_producer_with(
     source: &str,
     name: &str,
     target: WasmTarget,
+    producer_arguments: &[&str],
 ) -> OfficialConsumer {
     let options = krusty::conformance::WasmCompilerOptions::from_source(source)
         .expect("the original module graph's compilation options");
@@ -350,6 +348,7 @@ fn compile_against_official_producer(
     let reference_arguments = options
         .reference_arguments(compilation_target)
         .iter()
+        .chain(producer_arguments)
         .map(|argument| (*argument).to_owned())
         .collect::<Vec<_>>();
     let (produced, library) = crate::reference_invocation_support::run_reference(
@@ -400,6 +399,28 @@ fn compile_against_official_producer(
     }
 }
 
+/// A producer before Kotlin 2.4.20 serialized a suspend inline function's body without a prepared
+/// copy, as `-Xklib-ir-inliner=disabled` still does: the consumer expands the calls from that body.
+#[test]
+fn wasm_official_dependency_suspend_inline_calls_expand_without_a_prepared_copy() {
+    run_against_official_producer_with(
+        include_str!("box_regressions/multimodule/dependencySuspendInlineWithoutPreparedCopy.kt"),
+        "SuspendInlineWithoutPreparedCopy",
+        &["-Xklib-ir-inliner=disabled"],
+    );
+}
+
+/// An official producer's suspend functions run in the consumer: their continuation classes are
+/// printable classes of the dependency, and their resume check calls the stdlib's
+/// `throwOnFailure` the same unit emits.
+#[test]
+fn wasm_official_dependency_suspend_functions_suspend_and_resume() {
+    run_against_official_producer(
+        include_str!("box_regressions/multimodule/dependencySuspendInlineWithoutPreparedCopy.kt"),
+        "SuspendInlineWithPreparedCopy",
+    );
+}
+
 /// An official producer that declares no package writes the root package as one empty segment;
 /// the consumer still finds the bodies its calls select.
 #[test]
@@ -417,6 +438,16 @@ fn wasm_official_dependency_anonymous_object_runs_its_inherited_interface_defaul
     run_against_official_producer(
         include_str!("box_regressions/libraryAnonymousObjectInheritedDefault.kt"),
         "AnonymousObjectInheritedDefault",
+    );
+}
+
+/// An official producer's object extends a sealed class and overrides an interface member: the
+/// consumer names the declarations the override implements with the object.
+#[test]
+fn wasm_official_dependency_object_names_the_declarations_its_overrides_implement() {
+    run_against_official_producer(
+        include_str!("box_regressions/libraryObjectOverridesThroughSealedSuperclass.kt"),
+        "ObjectOverridesThroughSealedSuperclass",
     );
 }
 

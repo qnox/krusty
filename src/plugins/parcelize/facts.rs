@@ -21,6 +21,11 @@ pub struct ParcelizeFileFacts {
 /// A class the transform completes.
 pub(super) struct ParcelizedClass {
     pub(super) class: ClassId,
+    /// An `object`, which has no properties to parcel: it is written as the `Int` 1 and read back
+    /// as its single instance.
+    pub(super) is_object: bool,
+    /// An `enum class`, which is written as its constant's name and read back through `valueOf`.
+    pub(super) is_enum: bool,
     pub(super) describe_contents: FunId,
     pub(super) write_to_parcel: FunId,
     /// The primary-constructor properties, in parameter order.
@@ -36,6 +41,7 @@ pub(super) struct ParcelableProperty {
 }
 
 const PARCELABLE: &str = "android/os/Parcelable";
+const PARCELER: &str = "kotlinx/parcelize/Parceler";
 
 /// The plugin-owned body a generated member holds until [`super::generate`] completes it.
 pub(super) const GENERATED_BODY: &str = "generated-body";
@@ -61,13 +67,16 @@ pub(super) fn record(
         .map(|class| class.fq_name_id())
         .collect::<Vec<_>>();
     let shape = |classifier: TypeName| match runtime.classifier(classifier) {
-        Some(fact) if fact.kind == ClassifierDeclarationKind::Enum => ClassifierShape::Enum,
+        // kotlinc asks for a Parcelable subclass before an enum, so a final parcelized enum of
+        // this module takes the serializer of its own `writeToParcel` and `CREATOR`.
         Some(fact) if fact.in_module && fact.is_final && parcelized_here.contains(&classifier) => {
             ClassifierShape::FileParcelize
         }
+        Some(fact) if fact.kind == ClassifierDeclarationKind::Enum => ClassifierShape::Enum,
         _ if classifier.matches(super::PARCELABLE) => ClassifierShape::Parcelable,
         _ => ClassifierShape::Other,
     };
+    let inherited = |classifier: TypeName, target: &str| inherits(runtime, classifier, target);
     for (index, class) in ir.classes.iter().enumerate() {
         let parcelized = class
             .applied_annotations
@@ -76,7 +85,7 @@ pub(super) fn record(
         if !parcelized {
             continue;
         }
-        match parcelized_class(ir, index as ClassId, &shape) {
+        match parcelized_class(ir, index as ClassId, &shape, &inherited) {
             Ok(class) => classes.push(class),
             Err(what) => rejections.push(rejection(source, class, what)),
         }
@@ -84,11 +93,21 @@ pub(super) fn record(
     if classes.is_empty() || !rejections.is_empty() {
         return;
     }
-    let used = classes
+    let mut used = classes
         .iter()
         .flat_map(|class| &class.properties)
         .map(|property| property.serializer.value)
         .collect::<Vec<_>>();
+    if classes.iter().any(|class| class.is_object) {
+        // An object is written and read as an `Int` marker.
+        used.push(ParcelValue::Int);
+    }
+    for class in classes.iter().filter(|class| class.is_enum) {
+        // An enum is written and read as its name.
+        used.push(ParcelValue::Enum(
+            ir.classes[class.class as usize].fq_name_id(),
+        ));
+    }
     let runtime = match ParcelRuntime::bind(runtime, &used) {
         Ok(runtime) => runtime,
         Err(missing) => {
@@ -140,20 +159,35 @@ fn generated_body_placeholder(ir: &mut IrFile) -> ExprId {
     })
 }
 
+/// Whether `classifier` is, or inherits, `target`, through the supertypes the runtime reports.
+fn inherits(runtime: &dyn PluginRuntime, classifier: TypeName, target: &str) -> bool {
+    let mut pending = vec![classifier];
+    let mut seen = Vec::new();
+    while let Some(next) = pending.pop() {
+        if next.matches(target) {
+            return true;
+        }
+        if seen.contains(&next) {
+            continue;
+        }
+        seen.push(next);
+        if let Some(fact) = runtime.classifier(next) {
+            pending.extend(fact.supertypes);
+        }
+    }
+    false
+}
+
 /// The facts of a parcelized class, or the construct the port does not cover yet.
 fn parcelized_class(
     ir: &IrFile,
     index: ClassId,
     shape: &dyn Fn(TypeName) -> ClassifierShape,
+    inherited: &dyn Fn(TypeName, &str) -> bool,
 ) -> Result<ParcelizedClass, &'static str> {
     let class = &ir.classes[index as usize];
-    if class.is_object
-        || class.is_enum
-        || class.is_interface
-        || class.is_annotation
-        || class.is_value
-    {
-        return Err("a parcelized object, enum, interface or value class");
+    if class.is_interface || class.is_annotation || class.is_value {
+        return Err("a parcelized interface, annotation or value class");
     }
     if class.is_abstract || class.is_sealed || class.is_open {
         return Err("a parcelized class that is not final");
@@ -161,18 +195,21 @@ fn parcelized_class(
     if class.is_inner_class || class.is_local_class {
         return Err("a parcelized inner or local class");
     }
-    if !class.superclass.matches("kotlin/Any") {
+    if !class.is_enum && !class.superclass.matches("kotlin/Any") {
         return Err("a parcelized class with a superclass");
     }
-    if class.companion_class.is_some() {
-        return Err("a parcelized class with a companion object");
+    let has_parceler_companion = class
+        .companion_class
+        .is_some_and(|companion| inherited(companion, PARCELER));
+    if has_parceler_companion {
+        return Err("a parcelized class whose companion object is a custom Parceler");
     }
     if !class
         .interfaces
         .iter()
-        .any(|interface| interface.matches(PARCELABLE))
+        .any(|interface| inherited(interface, PARCELABLE))
     {
-        return Err("a parcelized class that does not implement Parcelable itself");
+        return Err("a parcelized class that is not Parcelable");
     }
     if !class.type_params.is_empty() {
         return Err("a generic parcelized class");
@@ -196,11 +233,14 @@ fn parcelized_class(
     else {
         return Err("a parcelized class that declares describeContents or writeToParcel");
     };
-    if class.ctor_args.is_empty() {
+    // An object or an enum has no primary-constructor properties to parcel: an enum's own
+    // constructor parameters are its entries' arguments, not state.
+    let stateless = class.is_object || class.is_enum;
+    if class.ctor_args.is_empty() && !stateless {
         return Err("a parcelized class without primary-constructor properties");
     }
     let mut properties = Vec::with_capacity(class.ctor_args.len());
-    for parameter in &class.ctor_args {
+    for parameter in class.ctor_args.iter().filter(|_| !class.is_enum) {
         let (true, Some(name), Some(field)) =
             (parameter.is_field, &parameter.name, parameter.field_index)
         else {
@@ -227,18 +267,21 @@ fn parcelized_class(
             serializer: ParcelSerializer { value, null_aware },
         });
     }
-    let stored_in_body = class.properties.iter().any(|property| {
-        property.backing_field.is_some()
-            && !class
-                .ctor_args
-                .iter()
-                .any(|parameter| parameter.name.as_deref() == Some(property.name.as_str()))
-    });
+    let stored_in_body = !class.is_enum
+        && class.properties.iter().any(|property| {
+            property.backing_field.is_some()
+                && !class
+                    .ctor_args
+                    .iter()
+                    .any(|parameter| parameter.name.as_deref() == Some(property.name.as_str()))
+        });
     if stored_in_body {
         return Err("a parcelized class with a property declared in its body");
     }
     Ok(ParcelizedClass {
         class: index,
+        is_object: class.is_object,
+        is_enum: class.is_enum,
         describe_contents,
         write_to_parcel,
         properties,

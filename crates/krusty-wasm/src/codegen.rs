@@ -68,10 +68,14 @@ impl WasmBackend {
 #[derive(Default)]
 pub struct WasmModule {
     started: Option<Started>,
+    library_floating_point_text: bool,
     /// A file was declined, so the module is incomplete and is never encoded.
     declined: bool,
     /// The function the program starts in, and the file that declares it, once one has.
     entry: Option<(u32, String)>,
+    /// The function that initializes the file declaring the entry, which the program touches
+    /// first, when that file initializes lazily.
+    entry_file_initialization: Option<u32>,
     /// The interface member numbers of the source module being lowered, by its name.
     slot_plan: Option<(
         String,
@@ -80,11 +84,13 @@ pub struct WasmModule {
     /// What the files lowered so far contribute to whether a call through `kotlin.Any`'s slots
     /// reaches another file's slot with no body.
     reach: any_member_reach::ModuleReach,
-    /// Each file's top-level property initializer, in file order. They all run before the entry,
-    /// as the native target runs them at program start: a program's first touch of a file is
-    /// through its entry or a call that follows it, so starting with every initializer is the same
-    /// order the JVM's lazy facade initialization observes for a program declared in one file.
+    /// The top-level property initializer of each file that initializes eagerly, in file order:
+    /// they all run before the entry. A source file initializes lazily instead, on its first
+    /// top-level property access, as kotlinc does; a dependency's file has no such access path
+    /// from another dependency's.
     initializers: Vec<u32>,
+    /// Support initializers run before eager source initializers, including deferred support.
+    support_initializers: Vec<u32>,
 }
 
 struct Started {
@@ -102,9 +108,9 @@ impl Started {
     fn new(target: WasmTarget, library: crate::runtime::LibraryBehavior) -> Self {
         let mut module = Module::default();
         // The object model's types come first, so their indices are the ones `lower` names.
-        Runtime::declare_types(&mut module);
-        let mut host = Host::import(&mut module, target);
-        host.declare(&mut module);
+        let strings = Runtime::declare_types(&mut module);
+        let mut host = Host::import(&mut module, target, strings.1);
+        host.declare(&mut module, strings);
         let runtime = Runtime::start(&mut module, &host, library);
         Self {
             module,
@@ -168,8 +174,8 @@ impl Backend for WasmBackend {
 
     fn dependency_classifier_representation(
         &self,
-    ) -> std::rc::Rc<dyn Fn(krusty::backend::DependencyClassifier) -> bool> {
-        std::rc::Rc::new(represents_dependency_classifier)
+    ) -> std::sync::Arc<dyn Fn(krusty::backend::DependencyClassifier) -> bool + Send + Sync> {
+        std::sync::Arc::new(represents_dependency_classifier)
     }
 
     /// The runtime's `StringBuilder` answers the `Appendable` and `CharSequence` members it
@@ -185,7 +191,60 @@ impl Backend for WasmBackend {
         true
     }
 
+    fn supports_library_floating_point_text(&self) -> bool {
+        true
+    }
+
+    fn enable_library_floating_point_text(&self, state: &mut Self::State) {
+        state.library_floating_point_text = true;
+    }
+
+    fn needs_library_floating_point_text(&self, state: &Self::State) -> bool {
+        state
+            .started
+            .as_ref()
+            .is_some_and(|started| started.runtime.needs_library_floating_point_text())
+    }
+
+    fn bind_library_floating_point_text(
+        &self,
+        state: &mut Self::State,
+        text: &krusty::backend::FloatingPointText,
+        diags: &mut krusty::diag::DiagSink,
+    ) {
+        let Some(started) = &mut state.started else {
+            return;
+        };
+        if !started.runtime.needs_library_floating_point_text() {
+            return;
+        }
+        let result = started
+            .callables
+            .dependency_object(text.companion)
+            .ok_or("the selected floating-point formatter did not publish its companion instance")
+            .and_then(|owner| {
+                started.runtime.bind_library_floating_point_text(
+                    &mut started.module,
+                    owner,
+                    started.callables.dependency(&text.float),
+                    started.callables.dependency(&text.double),
+                )
+            });
+        if let Err(message) = result {
+            diags.error(
+                krusty::diag::Span::new(0, 0),
+                format!("internal error: {message}"),
+            );
+        }
+    }
+
     fn imports_wasm_functions(&self) -> bool {
+        true
+    }
+
+    /// An unsigned array's runtime object is the record of its library class, so its `Collection`
+    /// and `Iterable` members are the class's own overrides.
+    fn boxes_array_value_classes_by_overrides(&self) -> bool {
         true
     }
 
@@ -196,6 +255,18 @@ impl Backend for WasmBackend {
         lower::is_direct_operation(operation)
             || (operation == krusty::backend::BackendCompilerIntrinsic::JsCode
                 && self.target == WasmTarget::Js)
+    }
+
+    /// The stdlib's GC array classes and its `String` seam over them are this target's own array
+    /// and string representation, recognized by their exact declared signatures.
+    fn realizes_dependency_callable(
+        &self,
+        signature: krusty::backend::DependencyCallableSignature<'_>,
+    ) -> bool {
+        lower::array_storage::calls::recognize(signature).is_some()
+            || krusty::backend::throwable_storage::SuppressionAccessor::from_declaration(signature)
+                .is_some()
+            || krusty::backend::throwable_storage::is_stack_getter(signature)
     }
 
     /// An array classifier's `storage` property is this target's own array storage, and an
@@ -290,9 +361,14 @@ impl Backend for WasmBackend {
         // checks on them.
         file.ir.record_klib_checks();
         let library = library_behavior::of(file.ir.reference);
-        let started = state
-            .started
-            .get_or_insert_with(|| Started::new(self.target, library));
+        let library_floating_point_text = state.library_floating_point_text;
+        let started = state.started.get_or_insert_with(|| {
+            let mut started = Started::new(self.target, library);
+            if library_floating_point_text {
+                started.runtime.enable_library_floating_point_text();
+            }
+            started
+        });
         if started.runtime.library() != library {
             decline(
                 state,
@@ -358,6 +434,23 @@ impl Backend for WasmBackend {
                 dependency_exports: &file.dependency_exports,
                 module_name: file.module_name,
                 plan,
+                initialization: match file.kind {
+                    krusty::backend::CheckedIrUnitKind::Source
+                        if !file
+                            .classifiers
+                            .module()
+                            .eager_initialization_files()
+                            .contains(&file.source) =>
+                    {
+                        lower::FileInitialization::Lazy(file.source)
+                    }
+                    krusty::backend::CheckedIrUnitKind::Source => {
+                        lower::FileInitialization::EagerEntry(file.source)
+                    }
+                    krusty::backend::CheckedIrUnitKind::DependencySupport => {
+                        lower::FileInitialization::Eager
+                    }
+                },
             },
             lower::ModuleState {
                 module: &mut started.module,
@@ -378,7 +471,14 @@ impl Backend for WasmBackend {
             decline(state, construct);
             return Vec::new();
         }
-        state.initializers.extend(lowered.initializer);
+        match file.kind {
+            krusty::backend::CheckedIrUnitKind::Source => {
+                state.initializers.extend(lowered.initializer);
+            }
+            krusty::backend::CheckedIrUnitKind::DependencySupport => {
+                state.support_initializers.extend(lowered.initializer);
+            }
+        }
         if let Some((function, _)) = selected {
             let entry = match lowered.functions.get(function as usize).copied() {
                 Some(Some(entry)) => entry,
@@ -400,7 +500,10 @@ impl Backend for WasmBackend {
                         self.entry.kind.declaration()
                     ),
                 ),
-                None => state.entry = Some((entry, stem)),
+                None => {
+                    state.entry = Some((entry, stem));
+                    state.entry_file_initialization = lowered.file_initialization;
+                }
             }
         }
         Vec::new()
@@ -451,8 +554,11 @@ impl Backend for WasmBackend {
         let ty = started.module.func_type(Vec::new(), Vec::new());
         let mut code = Code::default();
         let mut locals = Vec::new();
-        for initializer in &state.initializers {
+        for initializer in state.support_initializers.iter().chain(&state.initializers) {
             code.call(*initializer);
+        }
+        if let Some(file) = state.entry_file_initialization {
+            code.call(file);
         }
         match self.entry.kind {
             Entry::Main => {
@@ -518,7 +624,6 @@ mod tests {
     use super::{WasmBackend, WasmTarget};
     use krusty::backend::{Artifact, Backend, CommonIrPreparationError, Entry};
     use krusty::diag::DiagSink;
-    use krusty::libraries::EmptySymbolSource;
     use krusty::source::SourceInput;
 
     /// A suspend shape common preparation cannot lower is this backend's capability decline,
@@ -551,27 +656,23 @@ mod tests {
         entry: Entry,
         sources: &[&str],
     ) -> (Vec<Artifact>, Vec<String>) {
-        compile_program_with_provider(target, entry, sources, Box::new(EmptySymbolSource))
+        compile_program_with_provider(target, entry, sources, reference_stdlib(target))
     }
 
-    /// [`compile_program`] against the exact target stdlib, which declares the runtime
-    /// exceptions a checked cast throws.
-    fn compile_program_with_stdlib(
-        target: WasmTarget,
-        entry: Entry,
-        sources: &[&str],
-    ) -> (Vec<Artifact>, Vec<String>) {
+    /// The pinned target stdlib supplies the runtime declarations needed by code generation.
+    fn reference_stdlib(target: WasmTarget) -> Box<dyn krusty::libraries::SemanticPlatform> {
         use krusty::klib_libraries::{KlibLibraries, KlibLibraryInput, KlibStdlibSemantics};
         let path = krusty::toolchain::kotlin_stdlib_klib_or_reason(
             krusty::backend::Backend::compilation_target(&WasmBackend::new(target)),
         )
         .unwrap_or_else(|reason| panic!("the exact target stdlib must be provisioned: {reason}"));
-        let libraries = KlibLibraries::open(&[KlibLibraryInput::platform_stdlib(
-            path,
-            KlibStdlibSemantics::Wasm,
-        )])
-        .unwrap();
-        compile_program_with_provider(target, entry, sources, Box::new(libraries))
+        Box::new(
+            KlibLibraries::open(&[KlibLibraryInput::platform_stdlib(
+                path,
+                KlibStdlibSemantics::Wasm,
+            )])
+            .unwrap(),
+        )
     }
 
     fn compile_program_with_provider(
@@ -674,6 +775,111 @@ mod tests {
         }
     }
 
+    /// `object : Super(this)` passes the enclosing instance. The anonymous class does not capture
+    /// a local in its place.
+    #[test]
+    fn anonymous_object_enclosing_this_box_runs() {
+        let source = include_str!("../../../tests/box_regressions/anonymousObjectEnclosingThis.kt");
+        for target in WasmTarget::ALL {
+            let (artifacts, diagnostics) = compile_program(target, Entry::Box, &[source]);
+            assert_eq!(diagnostics, Vec::<String>::new(), "{target:?}");
+            let directory = std::env::temp_dir().join(format!(
+                "anonymous-enclosing-this-{}-{}",
+                target.name(),
+                std::process::id()
+            ));
+            std::fs::create_dir_all(&directory).unwrap();
+            for (name, bytes) in &artifacts {
+                std::fs::write(directory.join(name), bytes).unwrap();
+            }
+            let loader = artifacts
+                .iter()
+                .find(|(name, _)| name.ends_with(".mjs"))
+                .expect("wasm loader")
+                .0
+                .as_str();
+            let output = std::process::Command::new("node")
+                .arg("--no-warnings")
+                .arg(directory.join(loader))
+                .output()
+                .expect("node runs the wasm box");
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                output.status.success(),
+                "{target:?} exit {:?}\n{stdout}{stderr}",
+                output.status.code()
+            );
+            assert_eq!(
+                stdout,
+                format!("{}OK", krusty::backend::BOX_RESULT_FRAME),
+                "{target:?} complete framed box result"
+            );
+            assert!(stderr.is_empty(), "{target:?} box stderr: {stderr:?}");
+            let _ = std::fs::remove_dir_all(&directory);
+        }
+    }
+
+    /// Shape tie-break and numeric preference, including `Nothing` witnesses. A `Nothing` argument
+    /// is `null!!`, so the file does not construct `NotImplementedError`.
+    #[test]
+    fn equally_specific_shape_and_numeric_preference_runs() {
+        use krusty::klib_libraries::{KlibLibraries, KlibLibraryInput, KlibStdlibSemantics};
+        let source = include_str!(
+            "../../../tests/box_regressions/equallySpecificShapeAndNumericPreference.kt"
+        );
+        for target in WasmTarget::ALL {
+            let path = krusty::toolchain::kotlin_stdlib_klib_or_reason(
+                krusty::backend::Backend::compilation_target(&WasmBackend::new(target)),
+            )
+            .unwrap_or_else(|reason| {
+                panic!("the exact target stdlib must be provisioned: {reason}")
+            });
+            let libraries = KlibLibraries::open(&[KlibLibraryInput::platform_stdlib(
+                path,
+                KlibStdlibSemantics::Wasm,
+            )])
+            .unwrap();
+            let (artifacts, diagnostics) =
+                compile_program_with_provider(target, Entry::Box, &[source], Box::new(libraries));
+            assert_eq!(diagnostics, Vec::<String>::new(), "{target:?}");
+            let directory = std::env::temp_dir().join(format!(
+                "shape-preference-{}-{}",
+                target.name(),
+                std::process::id()
+            ));
+            std::fs::create_dir_all(&directory).unwrap();
+            for (name, bytes) in &artifacts {
+                std::fs::write(directory.join(name), bytes).unwrap();
+            }
+            let loader = artifacts
+                .iter()
+                .find(|(name, _)| name.ends_with(".mjs"))
+                .expect("wasm loader")
+                .0
+                .as_str();
+            let output = std::process::Command::new("node")
+                .arg("--no-warnings")
+                .arg(directory.join(loader))
+                .output()
+                .expect("node runs the wasm box");
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                output.status.success(),
+                "{target:?} exit {:?}\n{stdout}{stderr}",
+                output.status.code()
+            );
+            assert_eq!(
+                stdout,
+                format!("{}OK", krusty::backend::BOX_RESULT_FRAME),
+                "{target:?} complete framed box result"
+            );
+            assert!(stderr.is_empty(), "{target:?} box stderr: {stderr:?}");
+            let _ = std::fs::remove_dir_all(&directory);
+        }
+    }
+
     /// A file dispatching `toString` on an erased receiver, and another file creating a value
     /// whose `toString` this target has no body for, decline together, whichever file comes first.
     /// A lambda converted to a `fun interface` inside a local class is such a value: kotlinc-wasm
@@ -719,7 +925,7 @@ mod tests {
     }
 
     /// A floating box prints its value, so another file boxing one leaves an erased `toString`
-    /// compilable.
+    /// compilable with the standard library that supplies its text formatter.
     #[test]
     fn an_erased_to_string_prints_another_files_floating_box() {
         let show = "fun show(value: Any?): String = value.toString()\n\
@@ -747,8 +953,7 @@ mod tests {
             krusty::conformance::TestTarget::WasmJs,
         );
         for target in WasmTarget::ALL {
-            let (outputs, diagnostics) =
-                compile_program_with_stdlib(target, Entry::Box, &[&source]);
+            let (outputs, diagnostics) = compile_program(target, Entry::Box, &[&source]);
             assert_eq!(diagnostics, Vec::<String>::new(), "{target:?}");
             assert!(!outputs.is_empty(), "{target:?}");
         }
@@ -882,7 +1087,7 @@ mod tests {
         // `read()` answers a `T` read as `String`, which kotlinc-wasm checks as a cast
         // (`NullCastToNonNullTypeIsClassCast`), so the stdlib declares the exception it throws.
         for target in WasmTarget::ALL {
-            let (outputs, diagnostics) = compile_program_with_stdlib(target, Entry::Box, &[source]);
+            let (outputs, diagnostics) = compile_program(target, Entry::Box, &[source]);
             assert_eq!(diagnostics, Vec::<String>::new());
             assert_eq!(outputs.len(), 2);
         }
@@ -973,7 +1178,7 @@ mod tests {
     fn a_class_implementing_an_interface_of_another_file_is_dispatched_and_tested() {
         // Backend contract: interface members are numbered per module, not per file.
         for target in WasmTarget::ALL {
-            let (outputs, diagnostics) = compile_program_with_stdlib(
+            let (outputs, diagnostics) = compile_program(
                 target,
                 Entry::Box,
                 &[
@@ -994,7 +1199,7 @@ mod tests {
     #[test]
     fn an_interface_member_with_two_implementations_compiles_to_one_module() {
         for target in WasmTarget::ALL {
-            let (outputs, diagnostics) = compile_program_with_stdlib(
+            let (outputs, diagnostics) = compile_program(
                 target,
                 Entry::Box,
                 &[
@@ -1029,16 +1234,27 @@ mod tests {
     }
 
     #[test]
-    fn an_unsupported_construct_declines_the_whole_compilation_by_name() {
-        let (outputs, diagnostics) = compile(
-            WasmTarget::Js,
-            "fun box(): String { var s = 0.0f; s %= 2f; return \"OK\" }",
-        );
-        assert_eq!(outputs, Vec::<Artifact>::new());
-        assert_eq!(
-            diagnostics,
-            ["krusty: the wasm backend does not support the operator Rem on `kotlin.Float` yet"]
-        );
+    fn unsigned_compound_division_uses_the_target_stdlib_operator() {
+        let source =
+            include_str!("../../../tests/box_regressions/unsignedCompoundDivisionHighBit.kt");
+        for target in WasmTarget::ALL {
+            let (outputs, diagnostics) = compile(target, source);
+            assert_eq!(diagnostics, Vec::<String>::new(), "{target:?}");
+            assert_eq!(outputs.len(), 2, "{target:?}");
+        }
+    }
+
+    #[test]
+    fn a_floating_remainder_compiles_on_both_targets() {
+        for target in WasmTarget::ALL {
+            let (outputs, diagnostics) = compile(
+                target,
+                "fun box(): String { var f = 5.5f; f %= 2f; var d = 5.5; d %= 2.0; \
+                 return if (f == 1.5f && d == 1.5) \"OK\" else \"fail\" }",
+            );
+            assert_eq!(diagnostics, Vec::<String>::new());
+            assert!(!outputs.is_empty());
+        }
     }
 
     #[test]
@@ -1071,7 +1287,7 @@ mod tests {
     #[test]
     fn a_class_compiles_to_one_module_on_both_targets() {
         for target in WasmTarget::ALL {
-            let (outputs, diagnostics) = compile_program_with_stdlib(
+            let (outputs, diagnostics) = compile_program(
                 target,
                 Entry::Box,
                 &[
@@ -1304,7 +1520,7 @@ mod tests {
                 &inputs,
                 krusty::frontend::PlatformProvider::new(
                     krusty::compiler::Backend::compilation_target(&backend),
-                    Box::new(EmptySymbolSource),
+                    reference_stdlib(target),
                 ),
                 &krusty::features::Session::new(krusty::features::LangFeatures::new(), name),
                 &mut diags,

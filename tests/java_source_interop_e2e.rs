@@ -2,7 +2,7 @@
 //! krusty's classpath, and run the Java and Kotlin outputs together.
 
 use super::common;
-use super::diagnostics_parity_support::{errors, ObservedError};
+use super::diagnostics_parity_support::{errors, expected_unsafe_call, ObservedError};
 
 /// javac_compile alone: one Java class in, its `.class` bytes out.
 #[test]
@@ -113,10 +113,7 @@ fun box(): String {
     cleanup(&java_dir);
 
     assert_eq!(result.as_deref(), Some("OKnull"));
-    assert_eq!(
-        nullable_diagnostics,
-        ["only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'Box<String>?'."]
-    );
+    assert_eq!(nullable_diagnostics, [expected_unsafe_call("Box<String>?")]);
 }
 
 /// Public and protected Java fields remain writable when a superclass also exposes bean accessors.
@@ -374,7 +371,7 @@ fn run_kotlin_first(kotlin: &str, java: &[(&str, &str)]) -> String {
     let jars = common::classpath_jars_for(kotlin);
     let mut cp_paths = jars.clone();
     cp_paths.push(jdk.clone());
-    let classpath = std::rc::Rc::new(krusty::jvm::classpath::Classpath::new(cp_paths));
+    let classpath = std::sync::Arc::new(krusty::jvm::classpath::Classpath::new(cp_paths));
     let mut inputs = vec![krusty::source::SourceInput::kotlin(kotlin).with_file_stem("Main")];
     let mut stems = vec!["Main".to_string()];
     for (stem, source) in java {
@@ -442,6 +439,309 @@ fn run_kotlin_first(kotlin: &str, java: &[(&str, &str)]) -> String {
     classes.extend(java_classes);
     let box_class = common::find_box_class(&classes).expect("box() class");
     common::run_box(&classes, &box_class, &jars).expect("box run")
+}
+
+#[test]
+fn java_source_constants_resolve_across_kotlin_file_class_names() {
+    let sources = [
+        (
+            "Main.kt",
+            r#"@file:Label(Names.FACADE)
+
+package p
+
+@Target(AnnotationTarget.FILE)
+annotation class Label(val value: String)
+
+const val START = 3
+const val FINISH = Edges.FROM_RENAMED_FACADE + Edges.SIMPLE_CHAIN + Edges.EXPLICIT_JAVA
+
+fun readRuntime(): Int = Edges.RUNTIME
+fun readShadowed(): Int = Shadowed.RUNTIME
+fun readInherited(): Int = Inherited.RUNTIME
+fun readEnclosing(): Int = Shadowed.Nested.RUNTIME
+fun readImported(): Int = Imported.RUNTIME
+fun readWildcardImported(): Int = WildcardImported.RUNTIME
+"#,
+        ),
+        (
+            "Renamed.kt",
+            r#"@file:JvmName("Custom")
+
+package p
+
+const val MID = Edges.FROM_DEFAULT_FACADE + 4
+"#,
+        ),
+        (
+            "p/Edges.java",
+            r#"package p;
+
+import q.*;
+
+public class Edges {
+    public static final int FROM_DEFAULT_FACADE = MainKt.START;
+    public static final int SIMPLE_CHAIN = FROM_DEFAULT_FACADE;
+    public static final int EXPLICIT_JAVA = q.MainKt.START;
+    public static final int FROM_RENAMED_FACADE = Custom.MID;
+    public static int MUTABLE = 17;
+    public static final int RUNTIME = MUTABLE;
+}
+"#,
+        ),
+        (
+            "q/MainKt.java",
+            r#"package q;
+
+public class MainKt {
+    public static final int START = 99;
+}
+"#,
+        ),
+        (
+            "p/Names.java",
+            r#"package p;
+
+public class Names {
+    public static final String NAME = "MainKt";
+    public static final String FACADE = NAME;
+}
+"#,
+        ),
+        (
+            "p/Shadowed.java",
+            r#"package p;
+
+public class Shadowed {
+    public static final class Holder {
+        public final int MID = 19;
+    }
+    public static final Holder Custom = new Holder();
+    public static final int RUNTIME = Custom.MID;
+    public static final class Nested {
+        public static final int RUNTIME = Custom.MID;
+    }
+}
+"#,
+        ),
+        (
+            "p/Inherited.java",
+            r#"package p;
+
+public class Inherited extends Shadowed {
+    public static final int RUNTIME = Custom.MID;
+}
+"#,
+        ),
+        (
+            "p/Imported.java",
+            r#"package p;
+
+import static p.Shadowed.Custom;
+
+public class Imported {
+    public static final int RUNTIME = Custom.MID;
+}
+"#,
+        ),
+        (
+            "p/WildcardImported.java",
+            r#"package p;
+
+import static p.Shadowed.*;
+
+public class WildcardImported {
+    public static final int RUNTIME = Custom.MID;
+}
+"#,
+        ),
+        ("Root.kt", "const val START = 5"),
+        ("ReadRoot.kt", "const val RESULT = RootEdges.VALUE"),
+        (
+            "RootEdges.java",
+            r#"import q.*;
+
+public class RootEdges {
+    public static final int VALUE = RootKt.START;
+}
+"#,
+        ),
+        (
+            "q/RootKt.java",
+            r#"package q;
+
+public class RootKt {
+    public static final int START = 99;
+}
+"#,
+        ),
+    ];
+    let classes = common::classes_against_kotlinc_module(&sources);
+    let differences = classes.differences();
+    assert!(differences.is_empty(), "{}", differences.join("\n\n"));
+}
+
+/// Same-package Kotlin classifiers and Kotlin file facade names reserve their simple names
+/// against Java wildcard and `java.lang.*` imports during Java constant-link resolution, while
+/// a Java-constant-backed `@file:JvmName` in a file with zero Kotlin `const val`s still lets
+/// non-shadowed wildcard Java constant links finish.
+#[test]
+fn java_source_constants_respect_classifier_shadowing_empty_facades_and_deferred_jvm_name() {
+    let sources = [
+        (
+            "Classifiers.kt",
+            r#"package p
+
+object Foo {
+    @JvmField
+    val X = 1
+}
+
+object Integer {
+    @JvmField
+    val MAX_VALUE = 1
+}
+"#,
+        ),
+        (
+            "EmptyFacade.kt",
+            r#"package p
+
+class EmptyFacade
+"#,
+        ),
+        (
+            "DeferredLayout.kt",
+            r#"@file:JvmName(Names.FACADE)
+
+package p
+
+fun readWildcard(): Int = Edges.WILDCARD
+fun readFromEmptyFacade(): Int = Edges.FROM_EMPTY_FACADE
+fun readFoo(): Int = Edges.FROM_FOO
+fun readInteger(): Int = Edges.FROM_INTEGER
+"#,
+        ),
+        (
+            "p/Names.java",
+            r#"package p;
+
+public class Names {
+    public static final String NAME = "CustomLayout";
+    public static final String FACADE = NAME;
+}
+"#,
+        ),
+        (
+            "p/Edges.java",
+            r#"package p;
+
+import q.*;
+
+public class Edges {
+    public static final int FROM_FOO = Foo.X;
+    public static final int FROM_INTEGER = Integer.MAX_VALUE;
+    public static final int FROM_EMPTY_FACADE = EmptyFacadeKt.Z;
+    public static final int WILDCARD = Other.Y;
+}
+"#,
+        ),
+        (
+            "q/Foo.java",
+            r#"package q;
+
+public class Foo {
+    public static final int X = 2;
+}
+"#,
+        ),
+        (
+            "q/EmptyFacadeKt.java",
+            r#"package q;
+
+public class EmptyFacadeKt {
+    public static final int Z = 7;
+}
+"#,
+        ),
+        (
+            "q/Other.java",
+            r#"package q;
+
+public class Other {
+    public static final int Y = 42;
+}
+"#,
+        ),
+    ];
+    let classes = common::classes_against_kotlinc_module(&sources);
+    let differences = classes.differences();
+    assert!(differences.is_empty(), "{}", differences.join("\n\n"));
+}
+
+/// A Java `static final` initializer is a constant expression (JLS §15.29), not only a literal or a
+/// field name: operators, casts, string concatenation and conditionals over Java fields and Kotlin
+/// object, companion and top-level constants fold into the field's `ConstantValue`, and Kotlin reads
+/// of the field inline the folded value exactly as kotlinc does.
+#[test]
+fn java_source_constant_expressions_fold_over_java_and_kotlin_constants() {
+    let sources = [
+        (
+            "Main.kt",
+            r#"package p
+
+class Foo { companion object { const val FOO = 1 } }
+object Holder { const val H = 6 }
+const val TOP = 5
+
+const val BAZ = Bar.BAR + 1
+const val MASKED: Int = Bar.MASKED
+const val WIDE: Long = Bar.WIDE
+const val FLAG: Boolean = Bar.FLAG
+const val LETTER: Char = Bar.LETTER
+const val HALF: Double = Bar.HALF
+const val SHIFTED: Int = Bar.SHIFTED
+const val SELECTED: Byte = Bar.SELECTED
+const val STRING_EQ: Boolean = Bar.STRING_EQ
+const val STRING_NE: Boolean = Bar.STRING_NE
+const val STRING_EQ_FALSE: Boolean = Bar.STRING_EQ_FALSE
+const val STRING_JOINED_EQ: Boolean = Bar.STRING_JOINED_EQ
+
+fun readRuntime(): Int = Bar.NOT_CONSTANT
+fun text(): String = Bar.TEXT
+fun joined(): String = Bar.JOINED
+fun plain(): String = Bar.PLAIN
+"#,
+        ),
+        (
+            "p/Bar.java",
+            r#"package p;
+
+public class Bar {
+    public static final int BAR = Foo.FOO + 1;
+    public static final String PLAIN = "plain";
+    public static final int MASKED = (BAR << 3) | 0x7;
+    public static final long WIDE = (long) BAR * 1_000_000_000L;
+    public static final String TEXT = "n=" + BAR + ',' + (BAR > 1 ? "big" : "small") + 1.5f;
+    public static final boolean FLAG = BAR >= 2 && !(Holder.H == 7) && p.MainKt.TOP != 0;
+    public static final char LETTER = (char) ('a' + BAR);
+    public static final double HALF = BAR / 4.0;
+    public static final int SHIFTED = -1 >>> 28;
+    public static final String JOINED = "a" + "b" + (1 + 2);
+    public static final byte SELECTED = (byte) (BAR == 2 ? 200 : 100);
+    public static final boolean STRING_EQ = "a" == "a";
+    public static final boolean STRING_NE = "a" != "b";
+    public static final boolean STRING_EQ_FALSE = "a" == "b";
+    public static final boolean STRING_JOINED_EQ = ("a" + "b") == "ab";
+    public static int RUNTIME = 3;
+    public static final int NOT_CONSTANT = RUNTIME + 1;
+}
+"#,
+        ),
+    ];
+    let classes = common::classes_against_kotlinc_module(&sources);
+    let differences = classes.differences();
+    assert!(differences.is_empty(), "{}", differences.join("\n\n"));
 }
 
 /// One Java source naming a type absent from the classpath (an unbuilt dependency module, a library
@@ -526,7 +826,8 @@ const UNRESOLVED_JAVA_USES: &str = "package p\n\n\
 /// A Kotlin use of a Java source declaration that names an unresolved type reports exactly what
 /// kotlinc reports: the missing class at a return, parameter, type argument, field, index, or
 /// rejected argument, nothing at a type-parameter bound, and the missing supertype through and
-/// below a class that inherits it. `bounded(Any())` keeps the ordinary inference diagnostics.
+/// below a class that inherits it. The constructor diagnostic follows the default eager check.
+/// `bounded(Any())` keeps the ordinary inference diagnostics.
 /// Healthy members of the same classes stay usable.
 #[test]
 fn uses_of_unresolved_java_source_types_report_kotlincs_diagnostics() {
@@ -582,7 +883,10 @@ fn unresolved_java_use_ledger(class: &str) -> Vec<String> {
         )
     };
     let at = |line, column, message: &str| format!("Main.kt:{line}:{column}: error: {message}");
-    vec![
+    let release = krusty::kotlin_version::environment_release();
+    let eager_check = krusty::features::LangFeatures::for_release_default(release)
+        .has("AllowEagerSupertypeAccessibilityChecks");
+    let mut expected = vec![
         at(4, 26, &missing),
         at(5, 27, &missing),
         at(7, 26, &missing),
@@ -609,7 +913,11 @@ fn unresolved_java_use_ledger(class: &str) -> Vec<String> {
             35,
             &format!("too many arguments for 'static fun <T : {class}!> bounded(): T!'."),
         ),
-    ]
+    ];
+    if eager_check {
+        expected.insert(5, at(10, 21, &supertype("p.Derived")));
+    }
+    expected
 }
 
 fn assert_same_diagnostic_ledger(

@@ -23,7 +23,11 @@ pub enum ReferenceFailure {
     /// kotlinc exited with `COMPILATION_ERROR` before reading a source: it refused the command line
     /// the case selects (`error: <message>` lines, none anchored at a source position).
     /// `diagnostics` is its complete output.
-    CommandLineRefused { module: String, diagnostics: String },
+    CommandLineRefused {
+        module: String,
+        code: i32,
+        diagnostics: String,
+    },
     /// kotlinc finished without a verdict: an internal error or crash status, or a compilation
     /// error that is neither anchored at a source position nor a command-line refusal.
     /// `diagnostics` is its complete output.
@@ -53,6 +57,7 @@ impl fmt::Display for ReferenceFailure {
             ReferenceFailure::CommandLineRefused {
                 module,
                 diagnostics,
+                ..
             } => write!(
                 formatter,
                 "reference module {module}: command line refused: {}",
@@ -129,6 +134,7 @@ pub(super) fn kotlinc_outcome(
         COMPILATION_ERROR if !refusals(&diagnostics).is_empty() => {
             Err(ReferenceFailure::CommandLineRefused {
                 module,
+                code,
                 diagnostics,
             })
         }
@@ -242,6 +248,7 @@ mod tests {
             failure,
             ReferenceFailure::CommandLineRefused {
                 module: "main".to_string(),
+                code: 1,
                 diagnostics: diagnostics.to_string(),
             }
         );

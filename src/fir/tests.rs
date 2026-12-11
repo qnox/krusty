@@ -2185,13 +2185,6 @@ impl TestSignatureSemantics {
         }
     }
 
-    fn with_call_abbreviation(origin: OriginId, abbreviation: ResolvedTypeAbbreviation) -> Self {
-        Self {
-            call_abbreviation: Some((origin, abbreviation)),
-            ..Self::new()
-        }
-    }
-
     pub(super) fn with_call_publication(origin: OriginId, publication: Ty) -> Self {
         Self {
             call_publication: Some((origin, ResolvedTy::new(publication).unwrap())),
@@ -2214,11 +2207,16 @@ impl TestSignatureSemantics {
 impl PostponedArgumentTransaction for TestSignatureSemantics {}
 
 impl SelectedResultPublicationSemantics for TestSignatureSemantics {
-    fn call_result_abbreviation(&self, origin: OriginId) -> Option<ResolvedTypeAbbreviation> {
+    fn call_result_abbreviations(
+        &self,
+        origin: OriginId,
+        _published: Option<ResolvedTy>,
+        _written: &[Option<ResolvedTypeAbbreviation>],
+    ) -> Option<ResolvedTypeAbbreviations> {
         self.call_abbreviation
             .as_ref()
             .filter(|(selected, _)| *selected == origin)
-            .map(|(_, abbreviation)| abbreviation.clone())
+            .map(|(_, abbreviation)| abbreviation.clone().into())
     }
 
     fn call_result_publication(
@@ -2783,6 +2781,17 @@ fn a_namespace_bound_qualified_call_stays_a_namespace_at_final_selection() {
     );
 }
 
+fn plain_argument(value: SigExprId, origin: OriginId) -> SigCallArgument {
+    SigCallArgument {
+        value,
+        origin,
+        name: None,
+        spread: false,
+        lambda: false,
+        trailing_lambda: false,
+    }
+}
+
 #[test]
 fn compact_graph_walker_delegates_every_semantic_operation() {
     let declaration = DeclarationId::from_raw(20);
@@ -2805,13 +2814,7 @@ fn compact_graph_walker_delegates_every_semantic_operation() {
         type_arguments: OperandRange::default(),
         trailing_lambda: false,
     });
-    let call_arguments = graph.add_call_arguments([SigCallArgument {
-        value: int,
-        origin,
-        name: None,
-        spread: false,
-        lambda: false,
-    }]);
+    let call_arguments = graph.add_call_arguments([plain_argument(int, origin)]);
     let call = graph.add_expr(SigExpr::Call {
         target: call_selection,
         arguments: call_arguments,
@@ -2830,26 +2833,14 @@ fn compact_graph_walker_delegates_every_semantic_operation() {
         lookup: member_selection,
         origin,
     });
-    let member_call_arguments = graph.add_call_arguments([SigCallArgument {
-        value: string,
-        origin,
-        name: None,
-        spread: false,
-        lambda: false,
-    }]);
+    let member_call_arguments = graph.add_call_arguments([plain_argument(string, origin)]);
     let member_call = graph.add_expr(SigExpr::MemberCall {
         receiver: string,
         target: member_selection,
         arguments: member_call_arguments,
         origin,
     });
-    let invoke_arguments = graph.add_call_arguments([SigCallArgument {
-        value: int,
-        origin,
-        name: None,
-        spread: false,
-        lambda: false,
-    }]);
+    let invoke_arguments = graph.add_call_arguments([plain_argument(int, origin)]);
     let invoke = graph.add_expr(SigExpr::Invoke {
         callee: member,
         arguments: invoke_arguments,
@@ -3055,15 +3046,17 @@ fn mutable_local_publication_keeps_the_declared_value_abbreviation() {
         OriginId::from_raw(0),
     );
 
-    let semantics =
-        TestSignatureSemantics::with_call_abbreviation(declared_origin, abbreviation.clone());
+    let semantics = TestSignatureSemantics {
+        call_abbreviation: Some((declared_origin, abbreviation.clone())),
+        ..TestSignatureSemantics::new()
+    };
     let index = SignatureSolver::new(graph, [declaration])
         .finalize(&ResolverBackedSignatureEvaluator::new(&semantics))
         .unwrap();
     let signature = index.signature(declaration).unwrap();
 
     assert_eq!(signature.result.get(), declared_ty);
-    assert_eq!(signature.result_abbreviation, Some(abbreviation));
+    assert_eq!(signature.result_abbreviation, Some(abbreviation.into()));
 }
 
 #[test]

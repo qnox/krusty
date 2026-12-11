@@ -4,5 +4,14 @@ use super::common;
 
 #[path = "native_c_e2e/abi.rs"]
 mod abi;
+#[path = "native_c_e2e/dependency_bodies.rs"]
+mod dependency_bodies;
 #[path = "native_c_e2e/interop.rs"]
 mod interop;
+#[path = "native_c_e2e/target_c_library.rs"]
+mod target_c_library;
+
+#[path = "native_c_e2e/integer_conversion.rs"]
+mod integer_conversion;
+#[path = "native_c_e2e/platform_posix.rs"]
+mod platform_posix;

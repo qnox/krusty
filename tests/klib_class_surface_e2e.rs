@@ -37,6 +37,49 @@ class `Lone$Name`
     );
 }
 
+#[test]
+fn nested_alias_parameters_follow_the_enclosing_class_in_klib_metadata() {
+    let source = r#"// LANGUAGE: +NestedTypeAliases
+package aliases
+
+class Outer<OuterFirst, OuterSecond> {
+    inner class Inner<Value>(val value: Value)
+    typealias Nested<Local> = Outer<Int, String>.Inner<Local>
+}
+
+typealias TopLevel<Local> = Outer<Int, String>.Inner<Local>
+"#;
+    let (messages, packages) = written_packages(&[("Aliases", source)])
+        .expect("KLIB class metadata requires the provisioned Native toolchain");
+    assert!(messages.is_empty(), "{messages:?}");
+    let [package] = packages.as_slice() else {
+        panic!("expected one fragment for the alias declarations");
+    };
+    let [nested] = package.classes["aliases/Outer"].type_aliases.as_slice() else {
+        panic!("expected the nested alias in its declaring class");
+    };
+    let [top_level] = package.type_aliases.as_slice() else {
+        panic!("expected the top-level alias in its package");
+    };
+    assert_eq!(nested.name, "Nested");
+    assert_eq!(top_level.name, "TopLevel");
+    assert_eq!(nested.expansion.render(), top_level.expansion.render());
+    for (alias, expected_id) in [(nested, 2), (top_level, 0)] {
+        let [formal] = alias.formals.as_slice() else {
+            panic!("expected one type parameter on {}", alias.name);
+        };
+        assert_eq!(formal.name, "Local");
+        assert_eq!(formal.id.0, expected_id);
+        let KotlinType::Class { args, .. } = &alias.expansion else {
+            panic!("expected {} to expand to its target class", alias.name);
+        };
+        assert!(args.iter().any(|arg| matches!(
+            arg,
+            KotlinType::Param { id, .. } if *id == formal.id
+        )));
+    }
+}
+
 const CLASSES: &str = r#"package shapes
 
 annotation class Marker
@@ -92,7 +135,7 @@ object Registry {
 /// fragment decoded in the archive's order. `None` when this build has no stdlib to analyze against.
 fn written_packages(sources: &[(&str, &str)]) -> Option<(Vec<String>, Vec<KotlinPackage>)> {
     let mut diags = DiagSink::new();
-    let (analysis, stems) = common::native_analysis(sources, "lib", &mut diags)?;
+    let (analysis, stems) = common::native_analysis(sources, None, "lib", &mut diags)?;
     let (messages, fragments) = written_fragments(analysis, &stems, diags);
     let packages = fragments
         .iter()
@@ -185,9 +228,9 @@ fn written_fragments(
 /// private annotated IR copy an `@InlineOnly` public metadata declaration requires.
 #[test]
 fn kotlinc_native_consumes_a_krusty_reified_inline_body() {
-    let Some(native_root) = kotlin_native_root() else {
+    if kotlin_native_root().is_none() {
         return;
-    };
+    }
     let library_source = "package fixture\n@Suppress(\"INVISIBLE_REFERENCE\", \"INVISIBLE_MEMBER\")\n@kotlin.internal.InlineOnly\ninline fun <reified T> probe(value: Any? = null): Boolean = value is T\n";
     let stdlib = krusty::toolchain::kotlin_stdlib_klib(
         krusty::compilation_target::CompilationTarget::Native,
@@ -254,37 +297,11 @@ fn kotlinc_native_consumes_a_krusty_reified_inline_body() {
             .expect("create KLIB entry directory");
         std::fs::write(path, bytes).expect("write KLIB entry");
     }
-    let consumer = work.join("Consumer.kt");
-    std::fs::write(
-        &consumer,
+    let stdout = common::kotlinc_native_program_against(
+        &[&library],
         "import fixture.probe\nfun box() = if (probe<String>(\"OK\") && !probe<String>()) \"OK\" else \"fail\"\nfun main() { print(box()) }\n",
-    )
-    .expect("write official consumer source");
-    let output = std::process::Command::new(native_root.join("bin/kotlinc-native"))
-        .arg(&consumer)
-        .arg("-library")
-        .arg(&library)
-        .args(["-produce", "program", "-output"])
-        .arg(work.join("consumer"))
-        .output()
-        .expect("launch the pinned kotlinc-native consumer");
-    assert!(
-        output.status.success(),
-        "kotlinc-native rejected Krusty's prepared inline KLIB (status {}):\n{}",
-        output.status,
-        String::from_utf8_lossy(&output.stderr)
     );
-    let run = std::process::Command::new(work.join("consumer.kexe"))
-        .output()
-        .expect("run the official consumer");
-    assert!(
-        run.status.success(),
-        "official consumer exited {}:\nstdout:\n{}\nstderr:\n{}",
-        run.status,
-        String::from_utf8_lossy(&run.stdout),
-        String::from_utf8_lossy(&run.stderr)
-    );
-    assert_eq!(run.stdout, b"OK");
+    assert_eq!(stdout, "OK");
     std::fs::remove_dir_all(work).expect("remove the official consumer directory");
 }
 
@@ -394,7 +411,7 @@ fn official_inline_expansions(
         &mut diags,
     );
 
-    struct ExpansionProbe(std::rc::Rc<std::cell::Cell<usize>>);
+    struct ExpansionProbe(std::sync::Arc<std::sync::atomic::AtomicUsize>);
 
     impl krusty::compiler::Backend for ExpansionProbe {
         type State = ();
@@ -412,8 +429,10 @@ fn official_inline_expansions(
             for expansion in &file.ir.external_inline_expansions {
                 assert!(file.ir.inline_regions.contains(expansion));
             }
-            self.0
-                .set(self.0.get() + file.ir.external_inline_expansions.len());
+            self.0.fetch_add(
+                file.ir.external_inline_expansions.len(),
+                std::sync::atomic::Ordering::Relaxed,
+            );
             Vec::new()
         }
 
@@ -426,7 +445,7 @@ fn official_inline_expansions(
         }
     }
 
-    let expanded = std::rc::Rc::new(std::cell::Cell::new(0));
+    let expanded = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let stems = ["Consumer".to_owned()];
     let artifacts = krusty::compiler::emit_analyzed(
         analysis,
@@ -441,7 +460,10 @@ fn official_inline_expansions(
         .map(|diagnostic| diagnostic.msg.clone())
         .collect();
     std::fs::remove_dir_all(work).expect("remove the official producer directory");
-    Some((diagnostics, expanded.get()))
+    Some((
+        diagnostics,
+        expanded.load(std::sync::atomic::Ordering::Relaxed),
+    ))
 }
 
 /// A decoded type as Kotlin spells it, with the internal (`/`-separated) class name.
@@ -708,6 +730,63 @@ fn executable_dependency_support_does_not_become_a_klib_fragment() {
     );
 }
 
+#[test]
+fn annotation_fields_match_kotlinc_native_and_round_trip() {
+    if kotlin_native_root().is_none() {
+        return;
+    }
+    const SOURCE: &str = include_str!("box_regressions/KlibAnnotationFields.kt");
+    let work = common::scratch_dir().expect("allocate an annotation oracle directory");
+    let source = work.join("KlibAnnotationFields.kt");
+    std::fs::write(&source, SOURCE).expect("write the shared annotation fixture");
+    let library = common::kotlinc_native_library(&[&source], &[], &work.join("lib"));
+    let archive = KlibArchive::open(&library).expect("open the kotlinc-native library");
+    let reference = archive
+        .package_fragments()
+        .iter()
+        .map(|fragment| {
+            archive
+                .read(&fragment.entry)
+                .expect("read the reference metadata")
+        })
+        .collect::<Vec<_>>();
+
+    let mut diags = DiagSink::new();
+    let (analysis, stems) =
+        common::native_analysis(&[("KlibAnnotationFields", SOURCE)], None, "lib", &mut diags)
+            .expect("analyze the annotation fixture with the selected Native toolchain");
+    let (messages, fragments) = written_fragments(analysis, &stems, diags);
+    assert_eq!(messages, Vec::<String>::new());
+    assert_eq!(fragments.len(), 1);
+    assert_eq!(fragments, reference);
+
+    let package = parse_package_fragment_checked(&fragments[0]).expect("read the written metadata");
+    let mark = krusty::types::type_name("annotationwire/Mark");
+    let result = &package.classes["annotationwire/Result"];
+    assert_eq!(
+        result.annotations,
+        [krusty::metadata::semantic::AnnotationApplication {
+            identity: mark,
+            arguments: Vec::new(),
+        }]
+    );
+    let [property] = result.properties.as_slice() else {
+        panic!("one annotated property was expected");
+    };
+    assert_eq!(property.name, "value");
+    assert_eq!(property.annotations, [mark]);
+    assert_eq!(property.getter_modifiers.annotations, [mark]);
+    assert_eq!(property.setter_modifiers.annotations, [mark]);
+    let [function, entry] = package.functions.as_slice() else {
+        panic!("the annotated function and box entry were expected");
+    };
+    assert_eq!(function.name, "result");
+    assert_eq!(function.annotations, [mark]);
+    assert_eq!(entry.name, "box");
+    assert!(entry.annotations.is_empty());
+    std::fs::remove_dir_all(&work).expect("remove the annotation oracle directory");
+}
+
 /// A `@Serializable` class's library declarations are what kotlinx.serialization's frontend
 /// generates, exactly as kotlinc-native writes them: the serializer object and the companion with
 /// their members and no source file, and the class's deserialization constructor. `write$Self`
@@ -775,7 +854,7 @@ fn klib_serialization_plugin_declarations_match_kotlinc_native() {
     let mut diags = DiagSink::new();
     let (analysis, stems) = common::native_analysis_with_plugins(
         &[("Foo", &source)],
-        &crate::serialization_runtime_support::runtime_libraries(),
+        std::slice::from_ref(&runtime),
         "lib",
         &mut diags,
     )
@@ -956,7 +1035,8 @@ fn written_ordinary_ir_constants() -> Option<Vec<String>> {
 
     let source = "package bodies\nfun answer(): Int { return 42 }\nfun keep(value: String): String { return value }\n";
     let mut diags = DiagSink::new();
-    let (analysis, stems) = common::native_analysis(&[("Bodies", source)], "lib", &mut diags)?;
+    let (analysis, stems) =
+        common::native_analysis(&[("Bodies", source)], None, "lib", &mut diags)?;
     let backend = KlibBackend::new(
         KlibPlatform::Native,
         common::lane_klib_stamp(krusty::language_version::LanguageVersion::V2_4),
@@ -1017,4 +1097,130 @@ fn ordinary_function_bodies_are_written_into_the_library() {
         return;
     };
     assert_eq!(returned, ["int 42", "parameter"]);
+}
+
+/// The members of each class `source` writes as ordinary IR, read back through the KLIB IR
+/// decoder, as `Class: kind name(parameters)` lines in declaration order. `None` when this build
+/// has no stdlib to analyze against.
+fn written_class_ir(source: &str) -> Option<Vec<String>> {
+    use krusty::metadata::klib_ir::read_declaration_trees;
+    use krusty::metadata::klib_ir::tree::KlibIrMember;
+
+    let mut diags = DiagSink::new();
+    let (analysis, stems) =
+        common::native_analysis(&[("Classes", source)], None, "lib", &mut diags)?;
+    let backend = KlibBackend::new(
+        KlibPlatform::Native,
+        common::lane_klib_stamp(krusty::language_version::LanguageVersion::V2_4),
+    );
+    let entries = krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diags);
+    assert_eq!(
+        diags
+            .diags
+            .iter()
+            .map(|diagnostic| diagnostic.msg.as_str())
+            .collect::<Vec<_>>(),
+        Vec::<&str>::new()
+    );
+    let root = common::scratch_dir().expect("allocate an independent written KLIB directory");
+    for (entry, bytes) in &entries {
+        let path = root.join(entry);
+        std::fs::create_dir_all(path.parent().expect("an entry has a directory"))
+            .expect("create the entry's directory");
+        std::fs::write(&path, bytes).expect("write the entry");
+    }
+    let archive = KlibArchive::open(&root).expect("open the written library");
+    let mut lines = Vec::new();
+    if entries
+        .iter()
+        .any(|(entry, _)| entry.starts_with("default/ir/"))
+    {
+        let trees = read_declaration_trees(&archive).expect("decode the ordinary IR");
+        for tree in trees.trees() {
+            let arena = &tree.arena;
+            let KlibIrMember::Class(id) = tree.declaration else {
+                continue;
+            };
+            let class = arena.class(id);
+            for member in &class.members {
+                lines.push(match member {
+                    KlibIrMember::Function(function) => {
+                        let function = arena.function(*function);
+                        format!(
+                            "{}: {} {}({})",
+                            class.name,
+                            if function.constructor {
+                                "constructor"
+                            } else {
+                                "fun"
+                            },
+                            function.name,
+                            function
+                                .regular_parameters
+                                .iter()
+                                .map(|parameter| parameter.name.as_str())
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        )
+                    }
+                    KlibIrMember::Property(property) => {
+                        format!("{}: property {}", class.name, property.name)
+                    }
+                    KlibIrMember::AnonymousInitializer { .. } => {
+                        format!("{}: init", class.name)
+                    }
+                    _ => format!("{}: other", class.name),
+                });
+            }
+        }
+    }
+    std::fs::remove_dir_all(&root).expect("remove the library");
+    Some(lines)
+}
+
+#[test]
+fn constructor_parameters_that_are_not_properties_are_written_with_their_class() {
+    let Some(lines) = written_class_ir(
+        r#"package plain
+class Counter(start: Int, label: String, val step: Int) {
+    private var count = start
+    val shown: String = label + step
+    init { count += step }
+    fun next(): Int { count += step; return count }
+}
+"#,
+    ) else {
+        return;
+    };
+    assert_eq!(
+        lines,
+        [
+            "Counter: constructor <init>(start, label, step)",
+            "Counter: property step",
+            "Counter: property count",
+            "Counter: property shown",
+            "Counter: init",
+            "Counter: fun next()",
+        ]
+    );
+}
+
+#[test]
+fn a_value_class_is_written_with_the_members_kotlinc_generates() {
+    let Some(written) = written_class_ir(
+        "package p\nvalue class Meters(val amount: Int) {\n    fun doubled(): Meters = Meters(amount * 2)\n}\n",
+    ) else {
+        return;
+    };
+    assert_eq!(
+        written,
+        [
+            "Meters: constructor <init>(amount)",
+            "Meters: property amount",
+            "Meters: fun doubled()",
+            "Meters: fun toString()",
+            "Meters: fun hashCode()",
+            "Meters: fun equals(other)",
+        ]
+    );
 }

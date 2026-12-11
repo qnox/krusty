@@ -141,7 +141,7 @@ pub(super) fn written_signature(
         .collect::<Vec<_>>();
     super::method_signatures::written_signature(
         access,
-        false,
+        super::method_signatures::SignatureKeeping::default(),
         &method_descriptor(&unprefixed, Ty::Unit),
         Some(signature),
     )
@@ -201,7 +201,6 @@ impl SecondaryConstructorEmitter<'_, '_, '_> {
         } = SecondaryDeclaration::of(ir, c, secondary_ordinal, sc, !owner_prefix_tys.is_empty());
         let generated =
             ir.is_generated_secondary_constructor(c.fq_name_id(), secondary_ordinal as u32);
-        let nullability_types = nullability.iter().flatten().copied().collect::<Vec<_>>();
         let sc_desc = method_descriptor(&sc_param_tys, Ty::Unit);
         // A constructor whose OWNER prepends parameters has a descriptor its declaration did not
         // write, so kotlinc records the source shape in a generic `Signature` — `()V` for an enum's
@@ -223,19 +222,31 @@ impl SecondaryConstructorEmitter<'_, '_, '_> {
         };
         // Reserve this constructor's header — its declared annotations included — before its body
         // interns anything, matching the order kotlinc's writer produces.
-        let reserved_annotations =
-            if super::constructor_accessors::secondary_annotations_ride_accessor(c, sc) {
-                krusty::ir::DeclarationAnnotations::default()
-            } else {
-                sc.annotations.clone()
-            };
+        let annotations_ride_accessor =
+            super::constructor_accessors::secondary_annotations_ride_accessor(c, sc);
+        let reserved_annotations = if annotations_ride_accessor {
+            krusty::ir::DeclarationAnnotations::default()
+        } else {
+            sc.annotations.clone()
+        };
+        let parameter_annotations = if annotations_ride_accessor {
+            &[]
+        } else {
+            sc.parameter_annotations.as_slice()
+        };
         cw.reserve_method_pool_with_annotations(
             "<init>",
             &sc_desc,
             sc_signature.as_deref(),
-            &nullability_types,
+            &[],
             &reserved_annotations,
             &method_parameters,
+        );
+        cw.reserve_method_parameter_annotation_pool(
+            None,
+            parameter_annotations,
+            &nullability,
+            true,
         );
         let sc_words: u16 = sc_param_tys.iter().map(|t| slot_words(*t)).sum();
         let mut sctor = CodeBuilder::new(1 + sc_words);
@@ -401,8 +412,7 @@ impl SecondaryConstructorEmitter<'_, '_, '_> {
                     sctor.putfield(reference, slot_words(field.ty) as i32);
                 }
             }
-            // A declared constructor's table opens after whatever prologue precedes its delegation,
-            // at the delegation's line, or at the `constructor` keyword when it is implicit.
+            // A declared constructor's table opens after the prologue on the delegation's line.
             let delegation_line = sc.lines.delegation_call_line().filter(|_| !generated);
             if let Some(line) = delegation_line {
                 sctor.mark_line(line);
@@ -621,6 +631,7 @@ impl SecondaryConstructorEmitter<'_, '_, '_> {
         if nullability.iter().any(Option::is_some) {
             cw.set_method_nullability("<init>", &sc_desc, None, &nullability);
         }
+        cw.set_annotable_method_param_annotations("<init>", &sc_desc, parameter_annotations);
         cw.set_method_parameters("<init>", &sc_desc, &method_parameters);
         if let Some(locals) = &debug_locals {
             cw.set_method_debug(
@@ -679,7 +690,7 @@ impl SecondaryConstructorEmitter<'_, '_, '_> {
         }
         // Declared constructor annotations, with the same `Deprecated` / `ACC_SYNTHETIC` companions
         // a function's carry (see the method emitter).
-        if !super::constructor_accessors::secondary_annotations_ride_accessor(c, sc) {
+        if !annotations_ride_accessor {
             super::function_annotations::emit_constructor_declared(cw, &sc.annotations, &sc_desc);
         }
         if let Some(defaults) = crate::default_wrappers::secondary_constructor(sc) {

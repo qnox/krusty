@@ -30,7 +30,7 @@ mod operators;
 mod property_initializers;
 mod property_shape;
 mod type_refs;
-pub use language_policy::FileLanguagePolicy;
+pub use language_policy::{FeatureDeprecation, FileLanguagePolicy};
 pub use type_refs::{QualifierArgumentLists, QualifierSegmentArguments, TrFlags, TypeRef};
 mod use_site_annotations;
 mod value_class_syntax;
@@ -252,6 +252,8 @@ pub enum Expr {
     When {
         subject: Option<ExprId>,
         arms: Vec<WhenArm>,
+        /// Span of the `when` token, independent of the expression range.
+        keyword_span: Span,
     },
     /// `receiver::name` or `::name` (top-level) — a callable reference or class literal.
     /// krusty parses these to avoid cascade errors but does not implement them at runtime.
@@ -477,6 +479,8 @@ pub struct DestructureEntry {
 #[derive(Clone, Debug)]
 pub struct TypeAliasDecl {
     pub name: String,
+    pub annotations: Vec<AnnotationRef>,
+    pub annotation_args: Vec<Vec<ExprId>>,
     pub type_params: Vec<String>,
     /// The span of each upper bound written on a type parameter, which a type alias may not have.
     pub type_param_bound_spans: Vec<Span>,
@@ -486,6 +490,8 @@ pub struct TypeAliasDecl {
     pub name_span: Span,
     /// The whole declaration, from its first annotation or modifier through its target.
     pub declaration_span: Span,
+    /// Declared visibility. A nested alias records it in `@Metadata`; a local alias does not.
+    pub visibility: Visibility,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -526,6 +532,8 @@ pub struct AnnotationRef {
     pub at: u32,
     /// The end of the written classifier, including all qualifier segments.
     pub name_end: u32,
+    /// The end of the application, including its argument list when written.
+    pub application_end: u32,
     /// The leading classifier token; resolved identities are keyed by this occurrence.
     pub span: Span,
     /// An explicit property use-site target retained with the semantic annotation occurrence.
@@ -547,6 +555,8 @@ pub struct AnnotatedTypeParameter {
 #[derive(Clone, Debug)]
 pub struct Param {
     pub name: String,
+    /// The token naming this parameter, when written.
+    pub name_span: Option<Span>,
     pub ty: TypeRef,
     /// The whole parameter as written: its annotations and modifiers, name, type and default. This
     /// is the range kotlinc gives the parameter's IR.
@@ -709,6 +719,8 @@ pub struct FunDecl {
     pub body: FunBody,
     /// Generic type-parameter names (`fun <T, U> …`), erased to `Any`/`Object`.
     pub type_params: Vec<String>,
+    /// The complete written `<...>` type-parameter list, including its delimiters.
+    pub type_parameter_list_span: Option<Span>,
     /// Declared non-`Any` upper bounds (`fun <T: Int> …` → `("T", Int)`). A PRIMITIVE bound makes the
     /// parameter specialized to that primitive (kotlinc emits `(I)I`, not `(Object)Object`), like a
     /// value class's underlying type — see `ClassDecl::type_param_bounds`.
@@ -771,6 +783,13 @@ pub struct FunDecl {
 }
 
 impl FunDecl {
+    /// The parameters in the order a contract's `value_parameter_reference` numbers them: the
+    /// value parameters, then the context parameters.
+    pub(crate) fn contract_params(&self) -> impl Iterator<Item = &Param> {
+        let (context, value) = self.params.split_at(self.context_count);
+        value.iter().chain(context)
+    }
+
     /// Number of leading context parameters that have source-level value names. Legacy
     /// `context(A, B)` receivers are represented by leading `_` parameters in the transient AST,
     /// but they remain receiver slots rather than lexical values. The distinction is finalized in
@@ -1118,6 +1137,8 @@ pub struct CompanionBlockMember {
     /// The member's own `private` modifier: kotlinc reports there a private member its classifier
     /// cannot declare.
     pub private_modifier: Option<Span>,
+    /// The property modifier rejected on interface companion block members.
+    pub lateinit_modifier: Option<Span>,
 }
 
 #[derive(Clone, Debug)]
@@ -1347,6 +1368,8 @@ pub struct PropDecl {
     pub init: Option<ExprId>,
     /// `true` if declared `lateinit`.
     pub is_lateinit: bool,
+    /// The written `lateinit` modifier, when this property came from source.
+    pub lateinit_span: Option<Span>,
     /// `true` if the source declaration carried the `external` modifier.
     pub is_external: bool,
     /// `true` if the source declaration carried the `expect` modifier.
@@ -1406,6 +1429,15 @@ pub struct PropDecl {
 }
 
 impl PropDecl {
+    /// The setter parameter a signature can publish. Invalid written setters remain in the
+    /// syntax tree so declaration checking can diagnose them at their source ranges.
+    pub(crate) fn legal_setter_parameter(&self) -> Option<&str> {
+        self.setter
+            .as_ref()
+            .filter(|_| self.is_var)
+            .and_then(|setter| setter.param.as_deref())
+    }
+
     /// Named context values are a prefix in the callable ABI; legacy context receivers use the
     /// parser-only `_` spelling and are materialized from receiver slots instead.
     pub(crate) fn context_value_count(&self) -> usize {
@@ -1433,6 +1465,10 @@ pub struct PropAccessor {
     /// Byte offset of the first annotation, modifier, or keyword in this accessor declaration.
     /// [`Self::span`] deliberately remains the keyword-based diagnostic span.
     pub declaration_start: u32,
+    /// The entire accessor, including its body, when it has one.
+    pub declaration_span: Span,
+    /// Exact token of the written visibility, when present.
+    pub visibility_span: Option<Span>,
     /// `None` = default accessor body (just a visibility change); `Some` = explicit body.
     pub body: Option<FunBody>,
     /// The visibility modifier written on the accessor (`private set`, `protected set`); `None`
@@ -1579,6 +1615,8 @@ pub struct File {
     /// The language-feature decisions the parser derives for this file.
     pub language: FileLanguagePolicy,
     pub package: Option<String>,
+    /// The package directive's keyword, when the file writes a package.
+    pub package_keyword_span: Option<Span>,
     pub is_script: bool,
     /// Common-source role supplied by the source-set driver, not parsed from Kotlin syntax.
     pub is_common: bool,
@@ -1694,7 +1732,9 @@ pub struct File {
     /// Sparse: a positional argument has no entry. Annotation elements have defaults and may be
     /// written in any order, so folding an applied annotation must bind by NAME where one is
     /// given — a positional zip would attach the value to the wrong element.
-    pub annotation_arg_names: crate::fx_hash::HashMap<u32, String>,
+    /// Each name is kept with the source span of its label, where kotlinc reports a name no
+    /// element declares.
+    pub annotation_arg_names: crate::fx_hash::HashMap<u32, (String, Span)>,
     /// Per-`Expr::Call` argument names: keyed by the call's `ExprId`, parallel to its `args`
     /// (`None` = positional, `Some(name)` = `name = expr`). Absent ⇒ all positional.
     pub call_arg_names: crate::fx_hash::HashMap<u32, Vec<Option<String>>>,
@@ -1905,6 +1945,11 @@ pub struct File {
     /// segment, keyed by that reference's type span. Diagnostics about the written arguments report
     /// at the list itself, which the reference's span does not cover.
     pub type_argument_list_spans: crate::fx_hash::HashMap<Span, Span>,
+    /// The full source range of a written type, keyed by its shorter classifier anchor.
+    /// A type whose anchor already covers the full range needs no entry.
+    pub written_type_spans: crate::fx_hash::HashMap<Span, Span>,
+    /// Complete written supertype list, keyed by its first type reference.
+    pub written_supertype_lists: crate::fx_hash::HashMap<u32, Span>,
     /// Every `typealias Name<T…> = Target`: the alias name, its declared type-parameter names, and
     /// the complete source target shape. Resolution binds this once for semantic use and metadata.
     pub type_alias_fun: Vec<(String, Vec<String>, TypeRef)>,
@@ -2043,6 +2088,38 @@ impl File {
             .get(id.0 as usize)
             .copied()
             .or_else(|| self.retained_expr_spans.get(&id).copied())
+    }
+
+    /// The span the frontend assigns to a call or property read for emitted source positions.
+    pub(crate) fn expression_source_span(&self, expression: ExprId) -> Span {
+        let index = expression.0 as usize;
+        let expr = self.expr(expression);
+        let member_name_span = |index: usize, name: &str| {
+            self.exact_member_name_spans
+                .get(&(index as u32))
+                .copied()
+                .unwrap_or_else(|| {
+                    let span = self.expr_spans[index];
+                    Span::new(span.hi.saturating_sub(name.len() as u32), span.hi)
+                })
+        };
+        match expr {
+            // kotlinc anchors a binary-operator form `a foo b` at its left operand, like `a + b`,
+            // even when the name starts the next line inside parentheses.
+            Expr::Call { .. } if self.infix_calls.contains(&(index as u32)) => {
+                self.expr_spans[index]
+            }
+            Expr::Call { callee, .. } => match &self.expr_arena[callee.0 as usize] {
+                Expr::Member { name, .. } | Expr::SafeCall { name, .. } => {
+                    member_name_span(callee.0 as usize, name)
+                }
+                _ => self.expr_spans[callee.0 as usize],
+            },
+            Expr::Member { name, .. } | Expr::SafeCall { name, .. } => {
+                member_name_span(index, name)
+            }
+            _ => self.expr_spans[index],
+        }
     }
 
     /// The span of the name the member access `member` (`receiver.name`, or a safe call
@@ -2270,7 +2347,7 @@ impl File {
                 catches,
                 finally,
             } => fe(*body) || catches.iter().any(|c| fe(c.body)) || finally.is_some_and(&mut *fe),
-            Expr::When { subject, arms } => {
+            Expr::When { subject, arms, .. } => {
                 subject.is_some_and(&mut *fe)
                     || arms.iter().any(|a| {
                         a.conditions.iter().any(|c| fe(c.expression()))
@@ -2418,6 +2495,15 @@ fn expr_refs_name_inner(
 // ---- S-expression debug printer (used by parser tests) ---------------------------------------
 
 impl File {
+    /// The whole written type that begins at `anchor` (its type arguments and nullability
+    /// included), or `anchor` itself when the type is written as that one token.
+    pub fn written_type_span(&self, anchor: Span) -> Span {
+        self.written_type_spans
+            .get(&anchor)
+            .copied()
+            .unwrap_or(anchor)
+    }
+
     pub fn debug_tree(&self) -> String {
         let mut s = String::new();
         for &d in &self.decls {
@@ -2817,7 +2903,7 @@ impl File {
                 }
                 out.push(')');
             }
-            Expr::When { subject, arms } => {
+            Expr::When { subject, arms, .. } => {
                 out.push_str("(when");
                 if let Some(s) = subject {
                     out.push(' ');

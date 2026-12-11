@@ -182,6 +182,7 @@ pub struct CtorMeta<'a> {
     pub param_spellings: &'a [crate::spelling::Spelled],
     /// Per-parameter `DECLARES_DEFAULT_VALUE` flags in the same source order as `params`.
     pub param_defaults: &'a [bool],
+    pub parameter_annotations: &'a [crate::metadata::MetadataAnnotations],
     /// Index into `params` of a `vararg` parameter — emits `ValueParameter.vararg_element_type`
     /// (f4), the record a consumer needs to admit `C(a, b, c)` against `vararg` (without it the
     /// parameter reads as a plain array and the call resolves to nothing).
@@ -200,7 +201,6 @@ pub struct CtorMeta<'a> {
 pub enum ClassMemberOrder {
     Property(usize),
     Function(usize),
-    TypeAlias(usize),
     EnumEntry(usize),
 }
 
@@ -222,6 +222,7 @@ impl Default for CapturedTypeParameters<'_> {
 }
 
 pub struct ClassTail<'a> {
+    pub reference: crate::kotlin_version::ReferenceProfile,
     /// Checked approximation of a non-denotable intersection at the metadata boundary. The
     /// serializer has no declaration source and must never guess a classifier's variance.
     pub intersection_approximation: Option<&'a dyn Fn(Ty) -> Option<Ty>>,
@@ -238,9 +239,11 @@ pub struct ClassTail<'a> {
     pub flags: u64,
     pub companion: Option<&'a str>,
     pub nested: &'a [&'a str],
+    /// The source order of each `nested` name, when known; a typealias interns among them by it.
+    pub nested_source_orders: &'a [Option<u32>],
     pub member_order: &'a [ClassMemberOrder],
-    /// Type aliases declared directly in this classifier. They share source-order string interning
-    /// with functions and properties, then serialize as `Class.type_alias` (field 11).
+    /// Type aliases declared directly in this classifier. Their records are visited with the nested
+    /// classifiers in declaration order, then serialize as `Class.type_alias` (field 11).
     pub type_aliases: &'a [crate::metadata::builder::TypeAliasMeta],
     /// Secondary constructors (after the primary), each `Class.constructor` (f8). They intern their
     /// strings right after the primary ctor, before properties/functions.
@@ -316,6 +319,9 @@ pub struct ClassTail<'a> {
     /// `Constructor.annotation`, `Property.annotation`, `Function.annotation`, the value-parameter
     /// and enum-entry records). Selected from the finalized source-language feature set.
     pub annotations_in_metadata: bool,
+    /// Declaration names used to encode a nested type alias as `LOwner$Alias;` rather than the
+    /// slash identity metadata would otherwise render.
+    pub declaration_names: Option<crate::metadata::type_encoder::DeclarationNameLookup<'a>>,
 }
 
 static NO_LOCAL_CLASSIFIERS: std::sync::LazyLock<crate::fx_hash::HashSet<TypeName>> =
@@ -324,6 +330,7 @@ static NO_LOCAL_CLASSIFIERS: std::sync::LazyLock<crate::fx_hash::HashSet<TypeNam
 impl Default for ClassTail<'_> {
     fn default() -> Self {
         ClassTail {
+            reference: crate::kotlin_version::ReferenceProfile::default(),
             intersection_approximation: None,
             classifier_applications: crate::metadata::MetadataTypeLookups::default()
                 .classifier_applications,
@@ -332,6 +339,7 @@ impl Default for ClassTail<'_> {
             flags: DEFAULT_CLASS_FLAGS,
             companion: None,
             nested: &[],
+            nested_source_orders: &[],
             member_order: &[],
             type_aliases: &[],
             secondary_ctors: &[],
@@ -358,6 +366,7 @@ impl Default for ClassTail<'_> {
             is_enum: false,
             is_script: false,
             annotations_in_metadata: true,
+            declaration_names: None,
         }
     }
 }

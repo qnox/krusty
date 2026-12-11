@@ -19,9 +19,7 @@ pub(super) fn plan_plugin_expressions(
     if plugins.is_empty() {
         return;
     }
-    // No frontend hook reads the module name (only backend output is module-mangled), and the
-    // backend builds its own host with the real one.
-    let host = plugins.host("main");
+    let host = plugins.host(checker.session.module_name());
     let calls = checker
         .resolved_calls
         .iter()
@@ -176,11 +174,7 @@ impl crate::plugins::FrontendCallResolver for Checker<'_> {
         let slots = crate::libraries::map_call_args(
             &source_arguments,
             None,
-            &call.member.call_sig.param_names,
-            call.member.params.len(),
-            call.member.call_sig.required,
-            &call.member.call_sig.param_defaults,
-            call.member.call_sig.vararg_index,
+            crate::libraries::ParameterSlots::of(&call.member.call_sig, call.member.params.len()),
             false,
         )
         .ok()?;

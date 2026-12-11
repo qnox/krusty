@@ -7,6 +7,21 @@ use crate::fx_hash::{HashMap, HashSet};
 use super::expression_copy::InheritedFacts;
 use super::{ExprId, IrExpr, IrFile, IrTypeOp};
 
+/// A line of an external inline declaration's own body, attributed at a lowered expression: the
+/// dependency's source file and the path its lines map under, the line there, and the call-site
+/// line the expansion answers to. A target maps it through the class's source map (the JVM
+/// records a JSR-045 range) rather than writing the raw number.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IrExternalFrameLine {
+    pub file: Box<str>,
+    pub path: Box<str>,
+    pub line: u32,
+    pub call_line: u32,
+    /// A line of the same body its table opens again where this declaration stores its value
+    /// (kotlinc restated it there after an inlined call), copied as the inliner copies it.
+    pub store_line: Option<u32>,
+}
+
 /// Where the `return` a `Unit` body is completed with takes its source line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum UnitBodyExit {
@@ -139,10 +154,10 @@ impl IrFile {
         self.generated_lines.positionless.contains(&expression)
     }
 
-    /// Build the leading operand `operand` an operation generated without a position of its own
-    /// (an implicit context argument) at the operation's start, on `line`: fir2ir builds the
-    /// arguments it adds to a call at the call's offsets, so the operand marks that line where its
-    /// code starts. Every node of the operand that has no line yet takes it.
+    /// Build the leading receiver `operand` an operation generated without a position of its own
+    /// at the operation's start, on `line`. A positionless dispatch receiver is that start.
+    /// A context argument is not: it keeps no offsets, and a later operand marks the line.
+    /// Every node of `operand` that has no line yet takes `line`.
     pub(crate) fn build_operand_at_operation_start(&mut self, operand: ExprId, line: u32) {
         let mut pending = vec![operand];
         while let Some(expression) = pending.pop() {

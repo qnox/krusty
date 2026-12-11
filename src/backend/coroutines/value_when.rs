@@ -9,13 +9,13 @@ use crate::types::Ty;
 use super::block_splicing::value_block;
 use super::control_flow::expr_contains_owned_loop_jump;
 use super::suspension_points::expr_calls_suspend;
-use super::value_namespace::{max_value_index, zero_value};
+use super::value_namespace::{max_value_index, temporary_initializer};
 use super::value_try::{assign_branch_to_tmp, ValueBranchWrap};
 use super::CoroutineRepresentation;
 
 /// Desugar a VALUE-position `when`/`if` in `return` position whose BRANCH VALUES suspend (but whose
 /// CONDITIONS do not — a suspending condition is hoisted earlier) into a STATEMENT-position `when` binding
-/// a temp: `return when (x) { a -> v0; else -> v1 }` becomes `var tmp = <default>; when (x) { a -> { …
+/// a temp: `return when (x) { a -> v0; else -> v1 }` becomes `var tmp; when (x) { a -> { …
 /// tmp = v0 }; else -> { … tmp = v1 } }; return tmp`. The flattener models a `when` STATEMENT with
 /// suspending branch bodies (`emit_when_stmt`), so each branch's suspension surfaces there.
 pub fn desugar_value_when(
@@ -107,11 +107,11 @@ pub(super) fn bind_value_when_to_fresh_local(
         return None;
     };
     let tmp = max_value_index(ir) + 1;
-    let dflt = zero_value(ir, representation, ty);
+    let init = temporary_initializer(ir, representation, ty);
     let declaration = ir.add_expr(IrExpr::Variable {
         index: tmp,
         ty: *ty,
-        init: Some(dflt),
+        init,
         named: false,
     });
     let branches = branches

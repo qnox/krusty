@@ -152,7 +152,7 @@ fn a_renamed_anonymous_context_parameter_bridge_keeps_the_overridden_label() {
 }
 
 /// Property bridges do not delegate through an `IrFunction`, so their setter parameter cannot get
-/// a source name from `fn_params`. It still has kotlinc's generated accessor spelling rather than a
+/// a source name from the function's `FunctionFacts::params`. It still has kotlinc's generated accessor spelling rather than a
 /// positional fallback.
 #[test]
 fn a_property_setter_bridge_uses_its_generated_parameter_name() {
@@ -187,8 +187,8 @@ fn a_custom_property_setter_keeps_its_source_parameter_name() {
 fn extension_property_accessors_use_the_property_source_identity() {
     let src = "var String.payload: String\n\
                \x20   get() = this\n\
-               \x20   set(replacement) { replacement.length }\n";
-    let classpath = std::rc::Rc::new(krusty::jvm::classpath::Classpath::new(vec![
+               \x20   set(replacement) { require(replacement.length == this.length) }\n";
+    let classpath = std::sync::Arc::new(krusty::jvm::classpath::Classpath::new(vec![
         common::stdlib_jar(),
         common::jdk_modules(),
     ]));
@@ -204,8 +204,9 @@ fn extension_property_accessors_use_the_property_source_identity() {
     let [ir] = files.as_slice() else {
         panic!("expected one common-IR file, got {}", files.len());
     };
-    assert_eq!(ir.fn_source_names.len(), 2);
-    assert!(ir.fn_source_names.values().all(|name| name == "payload"));
+    let named = ir.source_named_functions().collect::<Vec<_>>();
+    assert_eq!(named.len(), 2);
+    assert!(named.iter().all(|(_, name)| *name == "payload"));
     assert_code_and_debug_identical(
         "ExtensionPropertyReceiver",
         src,

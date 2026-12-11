@@ -33,6 +33,11 @@ pub(crate) struct AnnotationArgumentValue {
     pub(crate) flags: u64,
 }
 
+/// Parse one `Annotation` message, every id still unresolved.
+pub(crate) fn parse_annotation(body: &[u8]) -> Option<TypeAnnotation> {
+    parse_type_annotation(body)
+}
+
 impl TypeAnnotation {
     pub(crate) fn class_id(&self) -> Option<u64> {
         self.class_id

@@ -3,3 +3,4 @@
 # current	older
 CompanionBlocks	CompanionBlocksAndExtensions
 CompanionExtensions	CompanionBlocksAndExtensions
+ForbidUselessTypeArgumentsIn26	ForbidUselessTypeArgumentsIn25

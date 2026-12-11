@@ -22,6 +22,23 @@ use krusty::features::Session;
 /// Time spent compiling single-source cases (ns, accumulated across all files and threads).
 pub(super) static T_EMIT: AtomicU64 = AtomicU64::new(0);
 
+/// A refused command line as the driver reports it: the messages and the exit status.
+#[derive(Debug)]
+pub(super) struct CommandLineRefusal {
+    pub messages: Vec<String>,
+    pub status: i32,
+}
+
+impl CommandLineRefusal {
+    /// A refusal the driver ends with exit status 1, as kotlinc's `COMPILATION_ERROR`.
+    fn exiting_1(messages: Vec<String>) -> Self {
+        Self {
+            messages,
+            status: 1,
+        }
+    }
+}
+
 /// Why krusty compiled a case to no classes.
 #[derive(Debug)]
 pub(super) enum CompileFailure {
@@ -29,8 +46,9 @@ pub(super) enum CompileFailure {
     /// rendered report of every diagnostic.
     Rejected { errors: Vec<String>, report: String },
     /// krusty refused the command line the case selects before reading a source: its messages, in
-    /// the order it reported them, as kotlinc's `error: <message>` lines.
-    CommandLineRefused(Vec<String>),
+    /// the order it reported them, as kotlinc's `error: <message>` lines, and the exit status the
+    /// driver ends with.
+    CommandLineRefused(CommandLineRefusal),
     /// The harness could not set up or finish the compilation: a command line krusty refuses, a
     /// `// MODULE:` shape it cannot split, javac refusing the case's Java, or a scratch write.
     Harness(String),
@@ -148,7 +166,7 @@ thread_local! {
     /// Stable jar/jimage classpaths reused per rayon thread. Module and javac scratch directories are
     /// deliberately excluded: their unique paths would retain one complete `Classpath` per corpus case
     /// after the directory was deleted, eventually reducing signature collection to swap-bound work.
-    static CP_CACHE: std::cell::RefCell<std::collections::HashMap<Vec<std::path::PathBuf>, std::rc::Rc<Classpath>>>
+    static CP_CACHE: std::cell::RefCell<std::collections::HashMap<Vec<std::path::PathBuf>, std::sync::Arc<Classpath>>>
         = std::cell::RefCell::new(std::collections::HashMap::new());
 }
 
@@ -156,15 +174,15 @@ fn classpath_paths_are_cacheable(paths: &[PathBuf]) -> bool {
     paths.iter().all(|path| path.is_file())
 }
 
-fn harness_classpath(paths: Vec<PathBuf>) -> std::rc::Rc<Classpath> {
+fn harness_classpath(paths: Vec<PathBuf>) -> std::sync::Arc<Classpath> {
     if !classpath_paths_are_cacheable(&paths) {
-        return std::rc::Rc::new(Classpath::new(paths));
+        return std::sync::Arc::new(Classpath::new(paths));
     }
     CP_CACHE.with(|cache| {
         cache
             .borrow_mut()
             .entry(paths.clone())
-            .or_insert_with(|| std::rc::Rc::new(Classpath::new(paths)))
+            .or_insert_with(|| std::sync::Arc::new(Classpath::new(paths)))
             .clone()
     })
 }
@@ -172,11 +190,11 @@ fn harness_classpath(paths: Vec<PathBuf>) -> std::rc::Rc<Classpath> {
 fn harness_classpath_with_friends(
     paths: Vec<PathBuf>,
     friend_paths: Vec<PathBuf>,
-) -> std::rc::Rc<Classpath> {
+) -> std::sync::Arc<Classpath> {
     if friend_paths.is_empty() {
         harness_classpath(paths)
     } else {
-        std::rc::Rc::new(Classpath::new_with_friend_paths(paths, friend_paths))
+        std::sync::Arc::new(Classpath::new_with_friend_paths(paths, friend_paths))
     }
 }
 
@@ -186,10 +204,10 @@ fn harness_classpath_with_friends(
 /// (instead of a scratch directory on the classpath) keeps the classpath entry set all-files, so
 /// the per-thread instance — and its composed package tree — is reused instead of being rebuilt
 /// per case, which profiling showed was ~a third of harness CPU.
-struct OverlayGuard(std::rc::Rc<Classpath>);
+struct OverlayGuard(std::sync::Arc<Classpath>);
 
 impl OverlayGuard {
-    fn set(cp: &std::rc::Rc<Classpath>, classes: &[(String, Vec<u8>)]) -> Option<OverlayGuard> {
+    fn set(cp: &std::sync::Arc<Classpath>, classes: &[(String, Vec<u8>)]) -> Option<OverlayGuard> {
         if classes.is_empty() {
             return None;
         }
@@ -214,7 +232,7 @@ pub(super) fn unit_options<'a>(
     unit: impl IntoIterator<Item = &'a str>,
 ) -> Result<krusty_cli::cli::Options, String> {
     command_line(case, unit).map_err(|failure| match failure {
-        CompileFailure::CommandLineRefused(refusals) => refusals.join("\n"),
+        CompileFailure::CommandLineRefused(refusal) => refusal.messages.join("\n"),
         CompileFailure::Harness(reason) => reason,
         CompileFailure::Rejected { report, .. } => report,
     })
@@ -229,20 +247,27 @@ fn command_line<'a>(
     let configuration =
         krusty::conformance::unit_compiler_configuration(case, unit).map_err(harness)?;
     let mut options = krusty_cli::cli::parse(configuration.arguments.clone());
-    let refusals: Vec<&str> = options
+    let refusals: Vec<String> = options
         .argument_errors
         .iter()
         .chain(&options.errors)
-        .map(String::as_str)
+        .cloned()
         .collect();
     if !refusals.is_empty() {
-        return Err(CompileFailure::CommandLineRefused(
-            refusals.into_iter().map(str::to_string).collect(),
-        ));
+        return Err(CompileFailure::CommandLineRefused(CommandLineRefusal {
+            messages: refusals,
+            status: options.refusal_exit_status(),
+        }));
     }
-    if !options.configuration_errors.is_empty() {
+    let configuration_errors: Vec<String> = options
+        .configuration_errors
+        .iter()
+        .chain(&options.retired_version_error)
+        .cloned()
+        .collect();
+    if !configuration_errors.is_empty() {
         return Err(CompileFailure::CommandLineRefused(
-            options.configuration_errors.clone(),
+            CommandLineRefusal::exiting_1(configuration_errors),
         ));
     }
     options.inline_scopes_numbers = configuration.inline_scopes_numbers;
@@ -260,9 +285,49 @@ fn command_line<'a>(
         let feature_settings = options.language_settings.feature_settings();
         options
             .override_language_versions(language_version, api_version, &feature_settings)
-            .map_err(|refusal| CompileFailure::CommandLineRefused(vec![refusal]))?;
+            .map_err(|refusal| {
+                CompileFailure::CommandLineRefused(CommandLineRefusal::exiting_1(vec![refusal]))
+            })?;
     }
     Ok(options)
+}
+
+#[test]
+fn jvm_fixtures_keep_the_cli_verdict_for_kotlin_2_language_and_api_levels() {
+    let release = krusty::kotlin_version::environment_release();
+    let policy = krusty::features::LanguageVersionPolicy::for_release(release).unwrap();
+    for (directive, level, label) in [
+        ("LANGUAGE_VERSION", "2.0", "language"),
+        ("API_VERSION", "2.1", "API"),
+    ] {
+        let version = krusty::language_version::LanguageVersion::from_major_minor_text(level)
+            .expect("fixture level");
+        let status = if directive == "LANGUAGE_VERSION" {
+            policy.language(version)
+        } else {
+            policy.api(version)
+        };
+        let source = format!("// {directive}: {level}\nfun box() = \"OK\"\n");
+        let result = command_line(&source, [source.as_str()]);
+        if status.is_some_and(|status| status.unsupported) {
+            let Err(CompileFailure::CommandLineRefused(refusal)) = result else {
+                panic!("Kotlin {release} refuses {directive} {level}");
+            };
+            assert_eq!(refusal.status, 1);
+            assert_eq!(
+                refusal.messages,
+                [format!(
+                    "{label} version {level} is no longer supported; use version {} or greater instead.",
+                    policy.supported()[0]
+                )]
+            );
+        } else {
+            assert!(
+                result.is_ok(),
+                "Kotlin {release} accepts {directive} {level}"
+            );
+        }
+    }
 }
 
 /// What a unit analyzes against: its JVM libraries, with the native compiler plugins its command
@@ -281,7 +346,7 @@ fn plugin_provider(
 
 /// The JVM library provider a unit analyzes against, at the API version its command line selects.
 fn jvm_libraries(
-    cp: &std::rc::Rc<Classpath>,
+    cp: &std::sync::Arc<Classpath>,
     options: &krusty_cli::cli::Options,
 ) -> krusty::jvm::jvm_libraries::JvmLibraries {
     krusty::jvm::jvm_libraries::JvmLibraries::new(cp.clone())
@@ -312,7 +377,9 @@ fn compile_source(
     let mut options = command_line(src, [src])?;
     options.jdk_home = jdk_modules.and_then(jdk_home_of).map(Path::to_path_buf);
     options.check_jdk_release().map_err(|errors| {
-        CompileFailure::CommandLineRefused(errors.iter().map(ToString::to_string).collect())
+        CompileFailure::CommandLineRefused(CommandLineRefusal::exiting_1(
+            errors.iter().map(ToString::to_string).collect(),
+        ))
     })?;
     // The stdlib is on krusty's classpath only for `// WITH_STDLIB` tests — the caller passes the
     // located jar (or `None`), exactly as a drop-in `kotlinc` user supplies `-classpath`.
@@ -421,6 +488,7 @@ pub(super) fn compile_multifile(
                     module: box_reference_classes::MAIN_MODULE,
                     kotlin: &blocks,
                     common: 0,
+                    fragments: &[],
                     java: &java_blocks,
                     compiled_java: &[],
                 };
@@ -435,6 +503,7 @@ pub(super) fn compile_multifile(
         module: box_reference_classes::MAIN_MODULE,
         kotlin: &blocks,
         common: 0,
+        fragments: &[],
         java: &[],
         compiled_java: &java_blocks,
     };
@@ -550,6 +619,7 @@ pub(super) fn compile_blocks(
             module: box_reference_classes::MAIN_MODULE,
             kotlin: blocks,
             common: 0,
+            fragments: &[],
             java: &[],
             compiled_java: &[],
         },
@@ -570,6 +640,7 @@ struct UnitSources<'a> {
     module: &'a str,
     kotlin: &'a [(String, String)],
     common: usize,
+    fragments: &'a [krusty::source::SourceFragment],
     java: &'a [(String, String)],
     /// The unit's Java sources javac already compiled: not compiler inputs, but the module's
     /// leading directives may travel with one of them, and they still configure the unit.
@@ -590,6 +661,7 @@ fn compile_blocks_mixed(
         module,
         kotlin: blocks,
         common,
+        fragments,
         java: java_blocks,
         compiled_java,
     } = sources;
@@ -607,7 +679,9 @@ fn compile_blocks_mixed(
     let mut options = command_line(case, unit)?;
     options.jdk_home = jdk_modules.and_then(jdk_home_of).map(Path::to_path_buf);
     options.check_jdk_release().map_err(|errors| {
-        CompileFailure::CommandLineRefused(errors.iter().map(ToString::to_string).collect())
+        CompileFailure::CommandLineRefused(CommandLineRefusal::exiting_1(
+            errors.iter().map(ToString::to_string).collect(),
+        ))
     })?;
     // A folded `dependsOn` chain is a multiplatform compilation even when the fixture does not
     // repeat the feature as a `// LANGUAGE:` directive. The common/platform source roles already
@@ -640,7 +714,11 @@ fn compile_blocks_mixed(
         .enumerate()
         .map(|(index, (stem, content))| {
             let input = krusty::source::SourceInput::kotlin(content).with_file_stem(stem);
-            if index < sources.common {
+            let input = match fragments.get(index) {
+                Some(fragment) => input.with_fragment(*fragment),
+                None => input,
+            };
+            if index < common {
                 input.common()
             } else {
                 input
@@ -793,12 +871,13 @@ fn compile_module_units(
             }
         }
         let (files, java_files) = (&m.files, &m.java_files);
-        // The unit's `dependsOn` chain sources come first and are common sources, as in kotlinc's
-        // `-Xcommon-sources` compilation of one platform module.
+        // Both compiler invocations see the folded `dependsOn` chain as an HMPP fragment graph.
+        let fragments = m.source_memberships().map_err(harness)?;
         let kotlin_only = UnitSources {
             module: &m.name,
             kotlin: files,
             common: m.common_file_count,
+            fragments: &fragments,
             java: &[],
             compiled_java: &[],
         };
@@ -987,5 +1066,84 @@ fn a_reused_classpath_reads_each_overlay_class_s_own_constants() {
     assert_eq!(
         constant(&case("public static final String X = null;")),
         Vec::<&str>::new()
+    );
+}
+
+/// `static final String X = null` is not a non-null constant, so kotlinc leaves it flexible and the
+/// elvis smart-cast makes `return x` legal. On a reused classpath the field must not keep another
+/// `JavaClass.X`: a previous constant freezes as an invalid property constant and the case reports
+/// a diagnostic kotlinc does not.
+#[test]
+fn a_null_final_static_string_matches_kotlinc_after_another_java_class() {
+    const KOTLIN: &str = "fun test(x1: String?): String {\n    \
+        val x: String?\n    \
+        x = x1 ?: JavaClass.X\n    \
+        return x\n}\n";
+    let source = |field: &str| {
+        format!(
+            "// FILE: JavaClass.java\npublic class JavaClass {{\n    {field}\n}}\n\n\
+             // FILE: main.kt\n{KOTLIN}"
+        )
+    };
+    let classpath = [common::stdlib_jar()];
+    let jdk = common::jdk_modules();
+    for field in [
+        "public static final String X = \"previousCase\";",
+        "public static final int X = 1;",
+        "public static final Object X = null;",
+        "public static String X = null;",
+    ] {
+        let _ = compile_box_case(&source(field), "main", &classpath, Some(&jdk), &|_| {});
+    }
+    let null_field = source("public static final String X = null;");
+    let (compiled, files) = recording_diagnostics(|| {
+        compile_box_case(&null_field, "main", &classpath, Some(&jdk), &|_| {})
+    });
+    let diagnostics = files
+        .iter()
+        .flat_map(|file| file.diagnostics.iter())
+        .map(|diagnostic| {
+            diagnostic
+                .name
+                .map(|name| name.as_str().to_string())
+                .unwrap_or_else(|| "<unnamed>".to_string())
+        })
+        .collect::<Vec<_>>();
+    let failure = match &compiled {
+        Ok(_) => String::new(),
+        Err(CompileFailure::Rejected { report, .. }) => report.clone(),
+        Err(CompileFailure::CommandLineRefused(refusal)) => refusal.messages.join("\n"),
+        Err(CompileFailure::Harness(reason)) => reason.clone(),
+    };
+    assert!(
+        compiled.is_ok() && diagnostics.is_empty(),
+        "reused classpath reported {diagnostics:?}\n{failure}"
+    );
+
+    let scratch = common::scratch_dir().expect("scratch directory");
+    let java = scratch.join("JavaClass.java");
+    let kotlin = scratch.join("main.kt");
+    let output = scratch.join("out");
+    std::fs::write(
+        &java,
+        "public class JavaClass {\n    public static final String X = null;\n}\n",
+    )
+    .expect("write Java");
+    std::fs::write(&kotlin, KOTLIN).expect("write Kotlin");
+    std::fs::create_dir_all(&output).expect("create kotlinc output");
+    let (code, stderr) = common::kotlinc_compile(&[
+        "-d".to_string(),
+        output.to_string_lossy().into_owned(),
+        "-cp".to_string(),
+        common::stdlib_jar().to_string_lossy().into_owned(),
+        java.to_string_lossy().into_owned(),
+        kotlin.to_string_lossy().into_owned(),
+    ])
+    .expect("reference kotlinc available");
+    let _ = std::fs::remove_dir_all(scratch);
+    assert_eq!(
+        (code, stderr.trim()),
+        (0, ""),
+        "kotlinc does not accept the null final field"
     );
 }

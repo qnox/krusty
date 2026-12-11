@@ -118,6 +118,9 @@ fn map_symbol(
         {
             ("kt_map_set", vec![any(), any(), any()], Ty::Unit)
         }
+        ("putAll", [entries], Ty::Unit) if mutates && entries.is_reference() => {
+            ("kt_map_put_all", vec![any(), any()], Ty::Unit)
+        }
         ("remove", [key], ret) if mutates && key.is_reference() && ret.is_reference() => {
             ("kt_map_remove", vec![any(), any()], any())
         }

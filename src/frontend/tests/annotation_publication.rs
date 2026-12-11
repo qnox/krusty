@@ -23,7 +23,7 @@ class Subject(
 )
 "#;
     for sources in [[USE, POLICY], [POLICY, USE]] {
-        let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(
+        let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(
             crate::toolchain::jvm_classpath_jars_for(POLICY),
         ));
         let mut diagnostics = DiagSink::new();
@@ -102,7 +102,7 @@ class Subject(
         let analysis = analyze_source_set_in(
             &[SourceInput::kotlin(source).with_file_stem("DefaultTargetMode")],
             crate::frontend::PlatformProvider::jvm(Box::new(
-                crate::jvm::jvm_libraries::JvmLibraries::new(std::rc::Rc::new(
+                crate::jvm::jvm_libraries::JvmLibraries::new(std::sync::Arc::new(
                     crate::jvm::classpath::Classpath::new(
                         crate::toolchain::jvm_classpath_jars_for(source),
                     ),
@@ -172,7 +172,7 @@ class Subject(
     @property:Other("property") val third: Int
 )
 "#;
-    let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(
+    let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(
         crate::toolchain::jvm_classpath_jars_for(source),
     ));
     let mut diagnostics = DiagSink::new();
@@ -300,7 +300,7 @@ fun build() {
     }
 }
 "#;
-    let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(
+    let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(
         crate::toolchain::jvm_classpath_jars_for(source),
     ));
     let mut diagnostics = DiagSink::new();
@@ -365,13 +365,14 @@ fun build() {
 /// recovery from the entry it selected.
 #[test]
 fn checked_target_applications_publish_valid_policies_and_isolate_invalid_recovery() {
+    let session = Session::default();
     let source = "import kotlin.annotation.AnnotationTarget.PROPERTY_GETTER\n\
                   enum class MyTarget { PROPERTY_GETTER }\n\
                   @Target(PROPERTY_GETTER) annotation class Imported\n\
                   @Target(MyTarget.PROPERTY_GETTER) annotation class Foreign\n";
     let mut diagnostics = DiagSink::new();
     let platform = Box::new(
-        crate::jvm::jvm_libraries::JvmLibraries::new(std::rc::Rc::new(
+        crate::jvm::jvm_libraries::JvmLibraries::new(std::sync::Arc::new(
             crate::jvm::classpath::Classpath::new(crate::toolchain::jvm_classpath_jars_for("")),
         ))
         .expect("JVM provider initialization"),
@@ -379,16 +380,30 @@ fn checked_target_applications_publish_valid_policies_and_isolate_invalid_recove
     let analysis = analyze_source_set_in(
         &[SourceInput::kotlin(source).with_file_stem("Targets")],
         crate::frontend::PlatformProvider::jvm(platform),
-        &Session::default(),
+        &session,
         &mut diagnostics,
     );
+    let mut expected = vec![
+        "Argument type mismatch: actual type is 'MyTarget', but 'AnnotationTarget' was expected.",
+    ];
+    if session
+        .reference()
+        .at_least(crate::kotlin_version::KotlinVersion::V2_5_0)
+    {
+        expected.push(
+            "Resolution of the annotation argument is ambiguous between the following candidates:\n\
+             enum entry PROPERTY_GETTER: AnnotationTarget\n\
+             enum entry PROPERTY_GETTER: MyTarget\n\
+             Use a fully qualified name as argument.",
+        );
+    }
     assert_eq!(
         diagnostics
             .diags
             .iter()
             .map(|diagnostic| diagnostic.msg.as_str())
             .collect::<Vec<_>>(),
-        ["Argument type mismatch: actual type is 'MyTarget', but 'AnnotationTarget' was expected."]
+        expected
     );
     let policies = analysis
         .streamed
@@ -410,7 +425,7 @@ fn checked_target_applications_publish_valid_policies_and_isolate_invalid_recove
 fn jvm_analysis(source: &str, stem: &str) -> SourceSetAnalysis {
     let mut diagnostics = DiagSink::new();
     let platform = Box::new(
-        crate::jvm::jvm_libraries::JvmLibraries::new(std::rc::Rc::new(
+        crate::jvm::jvm_libraries::JvmLibraries::new(std::sync::Arc::new(
             crate::jvm::classpath::Classpath::new(crate::toolchain::jvm_classpath_jars_for(source)),
         ))
         .expect("JVM provider initialization"),

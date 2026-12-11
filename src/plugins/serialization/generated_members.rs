@@ -95,7 +95,7 @@ pub(super) fn record_inherited_statuses(
         ),
     ] {
         if status != ReturnValueStatus::Unspecified {
-            ir.fn_return_value_statuses.insert(function, status);
+            ir.facts_mut(function).return_value_status = Some(status);
         }
     }
 }
@@ -214,6 +214,7 @@ pub(super) fn descriptor_property(
     IrProperty {
         origin: crate::ir::IrPropertyOrigin::Declaration,
         name: "descriptor".to_string(),
+        declaration_span: None,
         diagnostic_span: None,
         getter_diagnostic_span: None,
         setter_diagnostic_span: None,
@@ -231,6 +232,7 @@ pub(super) fn descriptor_property(
         backing_field: Some(backing_field),
         is_var: false,
         is_open: false,
+        dispatched: false,
         modifiers: Default::default(),
         delegate_field: None,
         has_constant_initializer: false,

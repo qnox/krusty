@@ -128,7 +128,7 @@ impl IrFile {
             IrExpr::Equality { .. } => Ty::Boolean,
             IrExpr::PrimitiveNeg { ty, .. } | IrExpr::AbsentArgument { ty } => *ty,
             IrExpr::StringConcat(..) => Ty::String,
-            IrExpr::UnitInstance => Ty::Unit,
+            IrExpr::UnitInstance | IrExpr::RunClassActivation(_) => Ty::Unit,
             // A construction, a singleton and an enum constant name their class; an array
             // construction and a callable reference name their whole type.
             IrExpr::New { internal, .. } => Ty::obj_name(*internal),

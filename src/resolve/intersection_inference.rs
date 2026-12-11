@@ -8,6 +8,9 @@
 use super::*;
 use crate::types::TyKind;
 
+mod sam_arguments;
+pub(in crate::resolve) use sam_arguments::completed;
+
 pub(super) fn record_direct_lower_input(
     signature: Option<&crate::libraries::GenericSig>,
     declared: Ty,
@@ -53,6 +56,9 @@ pub(super) struct SelectedGenericCall {
     /// [`Checker::approximated_intersection_arguments`]). The substitution stays the intersection;
     /// a parameter type checked FIR publishes carries the approximation in its place.
     published_intersections: HashMap<usize, Ty>,
+    /// The call's arguments converted to a functional interface whose converted type applies an
+    /// intersection type (see `sam_intersection_arguments`).
+    pub(super) intersection_sam_arguments: Vec<ExprId>,
 }
 
 impl SelectedGenericCall {
@@ -509,6 +515,39 @@ impl Checker<'_> {
             record_direct_lower_input(Some(signature), declared, actual, &mut inputs);
         }
         inputs
+    }
+
+    /// A top-level SAM-converted pick as a selected callable. It keeps the intersections the
+    /// call's positional arguments infer: `both(1, "s") { }` joins `Int` and `String` to
+    /// `Comparable<*> & Serializable`, which the bindings alone can only carry as their denotable
+    /// supertype, so the formal is normalized to the intersection's primary part as in FIR.
+    pub(super) fn picked_sam_callable(
+        &self,
+        info: crate::libraries::FunctionInfo,
+        mut bindings: crate::symbol_resolver::GSigBinds,
+        arg_tys: &[Ty],
+    ) -> CallableCandidateSelection {
+        let signature = info.semantic_signature();
+        let lower_inputs = self.positional_lower_inputs(&signature, arg_tys);
+        let intersection_bindings = self.intersection_bindings_from_lower_inputs(&lower_inputs);
+        for (formal, parts) in &intersection_bindings {
+            if let Some(declared) = signature
+                .formals
+                .iter()
+                .find(|declared| *declared == formal)
+            {
+                bindings.insert(*declared, parts[0]);
+            }
+        }
+        drop(signature);
+        CallableCandidateSelection::Selected(Box::new(SelectedCallable {
+            call_site_params: info.callable.params.clone(),
+            info,
+            bindings,
+            intersection_bindings,
+            candidate_index: None,
+            ambiguous_literals: Vec::new(),
+        }))
     }
 
     pub(super) fn intersection_bindings_from_lower_inputs(
@@ -1101,8 +1140,15 @@ impl Checker<'_> {
         let reified_runtimes = reified_parameters
             .iter()
             .filter_map(|(ordinal, _)| {
-                let intersection = intersections.get(ordinal)?;
-                Some((*ordinal, self.reified_intersection_runtime(intersection)))
+                if let Some(intersection) = intersections.get(ordinal) {
+                    return Some((*ordinal, self.reified_intersection_runtime(intersection)));
+                }
+                // An intersection nested in the argument (`List<A & B>`) approximates by the
+                // declared variance of the classifier holding it, which this oracle reads for
+                // every classifier, a dependency's included.
+                let argument = (*arguments.get(*ordinal)?)?;
+                let runtime = self.intersection_runtime_type(argument);
+                (runtime != argument).then_some((*ordinal, runtime))
             })
             .collect();
         let published_intersections =
@@ -1117,8 +1163,10 @@ impl Checker<'_> {
                 intersections,
                 reified_runtimes,
                 published_intersections,
+                intersection_sam_arguments: Vec::new(),
             },
         );
+        self.record_intersection_sam_arguments(call, signature, call_sig);
 
         let result_formal = match signature.ret.kind() {
             TyKind::TyParam(formal, _) | TyKind::Var(formal, _) => Some(formal.as_str()),
@@ -1242,6 +1290,7 @@ mod tests {
             intersections,
             reified_runtimes: HashMap::default(),
             published_intersections: HashMap::default(),
+            intersection_sam_arguments: Vec::new(),
         };
         let signature = crate::libraries::GenericSig {
             formals: vec![formal, crate::types::TyParamName::new("sample:produce:U")],

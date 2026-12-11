@@ -227,19 +227,16 @@ impl BodyFirChecker<'_> {
                     .into_boxed_slice(),
                 semantic_role: selected.member.semantic_role,
                 intrinsic_const: super::calls::is_intrinsic_const(&selected.member.annotations),
+                numeric_unary: crate::libraries::intrinsic_const_numeric::selected_member_unary(
+                    &selected.member,
+                ),
                 overridden_declarations: selected.member.overridden_declarations.clone(),
                 suspend: selected.suspend,
                 inline: selected.member.inline,
                 inline_plan: super::inline_body_plan::publish(
                     selected.member.inline_body_plan.as_deref(),
                     None,
-                    super::inline_body_plan::type_parameter_receiver(
-                        selected
-                            .member
-                            .generic_sig
-                            .as_ref()
-                            .and_then(|signature| signature.receiver),
-                    ),
+                    selected.member.generic_sig.as_ref(),
                 )
                 .map_err(|_| {
                     self.failure(Some(span), BodyCheckFailureKind::UnsupportedCallShape)

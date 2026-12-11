@@ -73,6 +73,7 @@ impl ExistingLibrary {
                     "marker".to_string(),
                     Callables::Properties(PropertySet {
                         overloads: vec![PropertyInfo {
+                            stores_backing_field: false,
                             return_value_status: None,
                             name: "marker".to_string(),
                             kind: PropKind::Member,
@@ -179,6 +180,7 @@ impl ExistingLibrary {
                 declaration_name: None,
                 is_kotlin: true,
                 is_data: false,
+                is_full_value: false,
                 access: crate::libraries::ClassifierAccess::Public,
                 source_file: None,
                 stable_declaration: None,
@@ -195,7 +197,7 @@ impl ExistingLibrary {
                 constructors: Vec::new(),
                 hidden_member_properties: Default::default(),
                 hidden_deprecated_callables: Default::default(),
-                declared_callables,
+                declared_callables: declared_callables.into(),
                 declared_callable_order: Vec::new(),
                 members: Vec::new(),
                 methods_as_declarations: false,
@@ -232,13 +234,13 @@ impl crate::symbol_source::SymbolSource for ExistingLibrary {
         &self,
         namespace: crate::symbol_source::SymbolNamespace,
         name: &str,
-    ) -> std::rc::Rc<ResolvedSymbols> {
+    ) -> std::sync::Arc<ResolvedSymbols> {
         let classifier_name =
             Self::classifier_internal(namespace, name).map(crate::types::type_name);
         let classifier = classifier_name.and_then(|internal| self.classifier_record(internal));
         if let crate::symbol_source::SymbolNamespace::Classifier(owner) = namespace {
             if let Some(property) = Self::associated_property(owner, name) {
-                return std::rc::Rc::new(ResolvedSymbols {
+                return std::sync::Arc::new(ResolvedSymbols {
                     callables: Callables::Properties(PropertySet {
                         overloads: vec![property],
                     }),
@@ -258,9 +260,10 @@ impl crate::symbol_source::SymbolSource for ExistingLibrary {
                 Ty::Int,
                 "()I",
             );
-            return std::rc::Rc::new(ResolvedSymbols {
+            return std::sync::Arc::new(ResolvedSymbols {
                 callables: Callables::Properties(PropertySet {
                     overloads: vec![PropertyInfo {
+                        stores_backing_field: false,
                         return_value_status: None,
                         name: name.to_string(),
                         kind: PropKind::TopLevel,
@@ -305,7 +308,7 @@ impl crate::symbol_source::SymbolSource for ExistingLibrary {
             == crate::symbol_source::SymbolNamespace::Package(crate::types::type_name("support")))
         .then_some(name)
         .filter(|name| matches!(*name, "adjust" | "configure" | "transform")) else {
-            return std::rc::Rc::new(ResolvedSymbols {
+            return std::sync::Arc::new(ResolvedSymbols {
                 classifier_declaration: classifier
                     .as_ref()
                     .and(classifier_name)
@@ -359,7 +362,8 @@ impl crate::symbol_source::SymbolSource for ExistingLibrary {
             ret: Ty::Unit,
             return_policy: Default::default(),
         });
-        std::rc::Rc::new(ResolvedSymbols {
+        std::sync::Arc::new(ResolvedSymbols {
+            companion_extensions: crate::libraries::Callables::None,
             builtin_classifier: false,
             classifier_declaration: classifier
                 .as_ref()
@@ -390,6 +394,7 @@ impl ExistingLibrary {
         (internal.matches("fixture/CollisionEnum") && name == "ANY").then(|| {
             let ty = Ty::obj_name(internal);
             crate::libraries::PropertyInfo {
+                stores_backing_field: false,
                 return_value_status: None,
                 name: name.to_string(),
                 kind: crate::libraries::PropKind::TopLevel,
@@ -483,8 +488,8 @@ fn standalone_analysis_preserves_parse_and_signature_failure_results() {
             .collect::<Vec<_>>(),
         [
             "expected extension function name",
-            "syntax error: Expecting '('.",
-            "syntax error: Expecting ')'.",
+            "Syntax error: Expecting '('.",
+            "Syntax error: Expecting ')'.",
         ]
     );
     assert!(symbols.is_none());
@@ -2054,7 +2059,7 @@ fn invalid_dependency_metadata_is_one_terminal_frontend_diagnostic() {
     )
     .expect("write shadowed valid class");
 
-    let classpath = std::rc::Rc::new(Classpath::new(vec![
+    let classpath = std::sync::Arc::new(Classpath::new(vec![
         root.join("earlier"),
         root.join("later"),
     ]));

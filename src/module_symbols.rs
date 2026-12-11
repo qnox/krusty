@@ -8,11 +8,11 @@
 //! lowerer can pick the same-file / cross-file / library emit form from resolution alone.
 
 mod classifier_member_signatures;
+mod extension_candidates;
 
 use std::borrow::Cow;
 
 use crate::frontend::{FrontendClassSig, FrontendDeclaredPropertySig, FrontendSymbols, Signature};
-use crate::fx_hash::HashMap;
 use crate::libraries::{
     CallSig, FnFlags, FnKind, FunctionInfo, FunctionSet, GenericReturnPolicy, GenericSig,
     InlineKind, LibraryCallable, LibraryMember, LibraryType, Origin, ParamList, PropKind,
@@ -22,6 +22,8 @@ use crate::symbol_source::{SymbolNamespace, SymbolSource};
 #[cfg(test)]
 use crate::types::Visibility;
 use crate::types::{stored_value_ty, type_name, Ty, TyKind, TypeName};
+
+mod declared_inference_policy;
 
 use classifier_member_signatures::{
     classifier_member_generic_signature, normalize_classifier_property_generic_signature,
@@ -46,6 +48,20 @@ impl<'a> ModuleSymbols<'a> {
             syms,
             source_file: Some(source_file),
         }
+    }
+
+    /// The `actual typealias` of the `expect` classifier `internal`, whichever source sees the
+    /// alias: a common source types the `expect` classifier as its own, yet every target realizes
+    /// what the alias names.
+    pub(crate) fn expect_actual_alias(
+        &self,
+        internal: TypeName,
+    ) -> Option<crate::libraries::AliasExpansion> {
+        self.syms
+            .source_fragments
+            .is_aliased_expect(internal)
+            .then(|| self.type_alias_binding(internal))
+            .flatten()
     }
 
     pub(crate) fn type_alias_binding(
@@ -135,7 +151,12 @@ impl<'a> ModuleSymbols<'a> {
     /// Build the classifier half of this provider's single symbol record. Kept private so callers
     /// cannot publish a classifier shape independently of its declaration record.
     fn classifier_record(&self, internal: TypeName) -> Option<std::sync::Arc<LibraryType>> {
-        if self.syms.module_cache_enabled() {
+        let use_cache = self.syms.module_cache_enabled()
+            && !self.syms.has_retained_expect(internal)
+            && !self
+                .source_file
+                .is_some_and(|source| self.syms.source_fragments.has_fragment(source));
+        if use_cache {
             if let Some(shape) = self.syms.module_shape_cache.borrow().get(&internal) {
                 return shape.clone();
             }
@@ -144,6 +165,13 @@ impl<'a> ModuleSymbols<'a> {
             .class_by_type_name(internal)
             .map(|c| std::sync::Arc::new(self.type_shape_for(c)))
             .or_else(|| {
+                if !self
+                    .syms
+                    .source_fragments
+                    .sees_alias(self.source_file, internal)
+                {
+                    return None;
+                }
                 let target = *self.syms.source_alias_fqns.get(&internal)?;
                 let mut shape = self.type_shape_for(self.class_by_type_name(target)?);
                 shape.alias_target = Some(target);
@@ -156,10 +184,10 @@ impl<'a> ModuleSymbols<'a> {
             // inference, so this temporary header cannot outlive the immutable table snapshot.
             .or_else(|| {
                 self.syms
-                    .source_class_header_shape(internal)
+                    .source_class_header_shape(internal, self.source_file)
                     .map(std::sync::Arc::new)
             });
-        if self.syms.module_cache_enabled() {
+        if use_cache {
             self.syms
                 .module_shape_cache
                 .borrow_mut()
@@ -169,7 +197,7 @@ impl<'a> ModuleSymbols<'a> {
     }
 
     fn class_by_type_name(&self, internal: TypeName) -> Option<&'a FrontendClassSig> {
-        self.syms.class_by_type_name(internal)
+        self.syms.class_in_source(internal, self.source_file)
     }
 
     fn type_shape_for(&self, c: &'a FrontendClassSig) -> LibraryType {
@@ -449,6 +477,7 @@ impl<'a> ModuleSymbols<'a> {
             // A current-module classifier is by definition a Kotlin declaration.
             is_kotlin: true,
             is_data: c.is_data(),
+            is_full_value: c.full_value,
             access: c.visibility.into(),
             source_file: Some(c.source_file),
             stable_declaration: c.stable_declaration,
@@ -465,7 +494,7 @@ impl<'a> ModuleSymbols<'a> {
             constructors,
             hidden_member_properties: Default::default(),
             hidden_deprecated_callables: Default::default(),
-            declared_callables: HashMap::default(),
+            declared_callables: Default::default(),
             declared_callable_order: Vec::new(),
             members,
             methods_as_declarations: true,
@@ -684,7 +713,7 @@ impl<'a> ModuleSymbols<'a> {
             for sig in sigs {
                 let owner = self.facade_of_sig(name, sig);
                 let origin = Origin::Module { facade: owner };
-                overloads.push(fn_info(
+                let mut function = self.with_declared_inference_policy(fn_info(
                     FnKind::TopLevel,
                     sig,
                     None,
@@ -696,6 +725,9 @@ impl<'a> ModuleSymbols<'a> {
                     0,
                     origin.clone(),
                 ));
+                function.callable.declaration_owner =
+                    Some(crate::types::SemanticCallableOwner::Package(sig.package));
+                overloads.push(function);
             }
         }
         overloads
@@ -711,7 +743,7 @@ impl<'a> ModuleSymbols<'a> {
             .methods_named(name)
             .iter()
             .map(|signature| {
-                let mut function = fn_info(
+                let mut function = self.with_declared_inference_policy(fn_info(
                     FnKind::Member,
                     signature,
                     None,
@@ -722,7 +754,7 @@ impl<'a> ModuleSymbols<'a> {
                     name,
                     0,
                     Origin::Module { facade: internal },
-                );
+                ));
                 function.generic_sig = classifier_member_generic_signature(
                     class,
                     function.generic_sig.take(),
@@ -737,7 +769,7 @@ impl<'a> ModuleSymbols<'a> {
             })
             .collect::<Vec<_>>();
         functions.extend(class.member_ext_funs(name).iter().map(|declaration| {
-            let mut function = fn_info(
+            let mut function = self.with_declared_inference_policy(fn_info(
                 FnKind::Extension,
                 declaration.signature(),
                 Some(declaration.receiver_ty()),
@@ -748,7 +780,7 @@ impl<'a> ModuleSymbols<'a> {
                 name,
                 0,
                 Origin::Module { facade: internal },
-            );
+            ));
             if function.generic_sig.is_none() {
                 let signature = declaration.signature();
                 function.generic_sig = classifier_member_generic_signature(
@@ -886,6 +918,7 @@ impl<'a> ModuleSymbols<'a> {
                 }
             }
             PropertyInfo {
+                stores_backing_field: false,
                 return_value_status: None,
                 name: name.to_string(),
                 kind: PropKind::MemberExtension,
@@ -1027,6 +1060,7 @@ fn fn_info(
         return_value_status: None,
         deprecation: None,
         annotations: sig.annotations.clone(),
+        annotation_applications: Vec::new(),
         signature_polymorphic: false,
         external_identity: None,
         external_default_provider: None,
@@ -1120,6 +1154,7 @@ fn fn_info(
             inherited_by_delegation: false,
             signature_polymorphic: false,
             return_value_status: None,
+            realizes_kotlin_property: false,
         },
         visibility: sig.visibility,
         ..FunctionInfo::plain(kind, receiver, callable)
@@ -1168,6 +1203,7 @@ fn source_callable(
         deprecation: None,
         external_identity: None,
         annotations: Vec::new(),
+        annotation_applications: Vec::new(),
         signature_polymorphic: false,
         external_default_provider: None,
         external_property_identity: None,
@@ -1261,6 +1297,7 @@ fn source_property(
         setter
     });
     PropertyInfo {
+        stores_backing_field: property.stores_backing_field,
         return_value_status: None,
         name: name.to_string(),
         kind: PropKind::Member,
@@ -1324,7 +1361,7 @@ impl SymbolSource for ModuleSymbols<'_> {
                 .map(|class| class.declaration_name.clone())
                 .or_else(|| {
                     self.syms
-                        .source_class_header_shape(identity)
+                        .source_class_header_shape(identity, self.source_file)
                         .map(|shape| shape.declaration_name)
                 }),
         }
@@ -1337,6 +1374,10 @@ impl SymbolSource for ModuleSymbols<'_> {
             .then(|| self.type_alias_binding(internal))
             .flatten()
             .map(|alias| alias.target)
+    }
+
+    fn classifier_for_hierarchy(&self, internal: TypeName) -> Option<std::sync::Arc<LibraryType>> {
+        self.classifier_record(internal)
     }
 
     fn sees_function(&self, function: &FunctionInfo) -> bool {
@@ -1358,8 +1399,9 @@ impl SymbolSource for ModuleSymbols<'_> {
         )
     }
 
-    fn type_variable_bounds(&self, name: &str) -> Vec<Ty> {
-        self.type_parameter_bounds(name)
+    fn type_variable_bounds(&self, name: &str) -> Option<Vec<Ty>> {
+        // This table records only a parameter that declares several bounds.
+        Some(self.type_parameter_bounds(name)).filter(|bounds| !bounds.is_empty())
     }
 
     fn annotation_conventions(&self) -> &crate::symbol_source::AnnotationConventions {
@@ -1375,7 +1417,7 @@ impl SymbolSource for ModuleSymbols<'_> {
         &self,
         namespace: SymbolNamespace,
         name: &str,
-    ) -> std::rc::Rc<crate::libraries::ResolvedSymbols> {
+    ) -> std::sync::Arc<crate::libraries::ResolvedSymbols> {
         use crate::libraries::{Callables, ResolvedSymbols};
         if self.syms.module_cache_enabled() {
             if let Some(record) = self
@@ -1407,10 +1449,6 @@ impl SymbolSource for ModuleSymbols<'_> {
                 })
             });
         let name = name.to_string();
-        let associated_owner = match namespace {
-            SymbolNamespace::Classifier(owner) => Some(owner),
-            SymbolNamespace::Package(_) => None,
-        };
         let package = match namespace {
             SymbolNamespace::Package(package) => Some(package),
             SymbolNamespace::Classifier(_) => None,
@@ -1437,63 +1475,8 @@ impl SymbolSource for ModuleSymbols<'_> {
         } else {
             Vec::new()
         };
-        // Receiver applicability is selected above this package-scoped source boundary.
-        let any = Ty::obj("kotlin/Any");
-        if let Some(families) = self.syms.ext_funs.get(&name) {
-            // `ext_funs` groups overloads by receiver in a hash map; surface them in DECLARATION
-            // order — kotlinc's first-declared rule at one scope level — not hash order.
-            let mut declared: Vec<(&Ty, &Signature)> = families
-                .iter()
-                .flat_map(|(recv, sigs)| sigs.iter().map(move |sig| (recv, sig)))
-                .collect();
-            declared.sort_by_key(|(_, signature)| {
-                (
-                    signature.source_file.unwrap_or(u32::MAX),
-                    signature
-                        .source_decl
-                        .map_or(u32::MAX, |declaration| declaration.0),
-                )
-            });
-            for (recv, sig) in declared {
-                let owner = CallableOwner {
-                    internal: crate::types::type_name(""),
-                    is_interface: false,
-                };
-                let origin = Origin::Module {
-                    facade: type_name(""),
-                };
-                // A companion-associated declaration belongs to its classifier's namespace only: it
-                // is never an extension of a value of that classifier.
-                if sig.is_companion_extension() {
-                    if let Some(classifier) = associated_owner
-                        .filter(|owner| recv.non_null().obj_internal() == Some(*owner))
-                    {
-                        overloads.push(associated_fn_info(sig, classifier, owner, &name, origin));
-                    }
-                    continue;
-                }
-                let rank = if recv.non_null().is_ty_param() || recv.non_null() == any {
-                    1
-                } else {
-                    0
-                };
-                // Surface EVERY overload registered for this (receiver, name) so the resolver's
-                // overload picker can choose by arity/argument types (`fun R.f()` vs `fun R.f(x)`).
-                if !package.is_some_and(|package| package == sig.package) {
-                    continue;
-                }
-                // `ext_funs` is keyed by the erased receiver; the candidate carries the declared one.
-                overloads.push(fn_info(
-                    FnKind::Extension,
-                    sig,
-                    Some(sig.source_receiver.unwrap_or(*recv)),
-                    owner,
-                    &name,
-                    rank,
-                    origin,
-                ));
-            }
-        }
+        let extension_candidates = self.extension_candidates(namespace, &name);
+        overloads.extend(extension_candidates.functions);
         let mut properties = Vec::new();
         // `import Owner.member` makes an object's ordinary member a receiver-less callable in the
         // import scope; dispatch still targets the singleton. Normalize it here, at the provider
@@ -1547,23 +1530,28 @@ impl SymbolSource for ModuleSymbols<'_> {
                 .get(&source)
                 .copied()
                 .unwrap_or_else(|| type_name(""));
-            let getter = source_property_getter(
+            let mut getter = source_property_getter(
                 owner,
                 crate::names::property_getter_name(&name),
                 property.context_params.clone(),
                 property.ty,
                 false,
             );
+            getter.declaration_owner = Some(crate::types::SemanticCallableOwner::Package(
+                property.package,
+            ));
             let setter = property.is_var.then(|| {
                 let mut params = property.context_params.clone();
                 params.push(stored_value_ty(property.ty));
-                source_callable(
+                let mut setter = source_callable(
                     owner,
                     crate::names::property_setter_name(&name),
                     params,
                     Ty::Unit,
                     false,
-                )
+                );
+                setter.declaration_owner = getter.declaration_owner;
+                setter
             });
             // An explicit backing field is a stable source-level smart-cast only while this
             // compilation can see the final property's declaration. The accessor ABI and metadata
@@ -1575,6 +1563,7 @@ impl SymbolSource for ModuleSymbols<'_> {
                 .filter(|ty| !ty.mentions_pending() && !ty.mentions_error())
                 .unwrap_or(property.ty);
             properties.push(PropertyInfo {
+                stores_backing_field: false,
                 return_value_status: None,
                 name: name.clone(),
                 kind: PropKind::TopLevel,
@@ -1611,104 +1600,7 @@ impl SymbolSource for ModuleSymbols<'_> {
                 read_stability: property.read_stability,
             });
         }
-        for ((_, property_name), signatures) in &self.syms.ext_props {
-            if property_name != &name {
-                continue;
-            }
-            for property in signatures {
-                // A companion-associated property belongs to its classifier's namespace only.
-                let associated_classifier = if property.is_companion_extension {
-                    let Some(classifier) = associated_owner.filter(|owner| {
-                        property.receiver.non_null().obj_internal() == Some(*owner)
-                    }) else {
-                        continue;
-                    };
-                    Some(classifier)
-                } else {
-                    None
-                };
-                if (associated_classifier.is_none()
-                    && !package.is_some_and(|package| package == property.package))
-                    || (property.visibility.is_private()
-                        && self.source_file != Some(property.source.0))
-                {
-                    continue;
-                }
-                let owner = self
-                    .syms
-                    .ext_prop_facades_by_decl
-                    .get(&property.source)
-                    .copied()
-                    .unwrap_or_else(|| type_name(""));
-                // An associated property's accessors take no classifier parameter.
-                let receiver = associated_classifier.is_none().then_some(property.receiver);
-                let mut getter_params = receiver.into_iter().collect::<Vec<_>>();
-                getter_params.extend(property.context_params.iter().copied());
-                let mut getter = source_property_getter(
-                    owner,
-                    property.getter_name.clone(),
-                    getter_params.clone(),
-                    property.ty,
-                    false,
-                );
-                let mut setter = property.setter_name.as_ref().map(|setter_name| {
-                    let mut params = getter_params.clone();
-                    params.push(stored_value_ty(property.ty));
-                    source_callable(owner, setter_name.clone(), params, Ty::Unit, false)
-                });
-                if let Some(mut generic) = property.generic_signature() {
-                    generic.receiver = receiver;
-                    getter.generic_sig = Some(Box::new(generic.clone()));
-                    if let Some(setter) = &mut setter {
-                        let mut setter_generic = generic;
-                        setter_generic.params.push(property.ty);
-                        setter_generic.ret = Ty::Unit;
-                        setter.generic_sig = Some(Box::new(setter_generic));
-                    }
-                }
-                properties.push(PropertyInfo {
-                    return_value_status: None,
-                    name: property_name.clone(),
-                    kind: if associated_classifier.is_some() {
-                        PropKind::TopLevel
-                    } else {
-                        PropKind::Extension
-                    },
-                    receiver,
-                    associated_classifier,
-                    associated_access_owner: associated_classifier
-                        .filter(|_| property.is_companion_block_member),
-                    companion_associated: associated_classifier.is_some(),
-                    formals: crate::types::TyParamName::all(&property.formals),
-                    ty: property.ty,
-                    context_count: property.context_params.len(),
-                    context_param_names: Vec::new(),
-                    context_parameter_identities: Vec::new(),
-                    getter,
-                    setter: setter.map(Box::new),
-                    setter_visibility: property.visibility,
-                    setter_parameter_name: None,
-                    is_const: false,
-                    implicit_integer_coercion: false,
-                    compile_time_constant: None,
-                    metadata_constant_read: false,
-                    deprecated_hidden: false,
-                    accessor_availability: Default::default(),
-                    is_final: false,
-                    visibility: property.visibility,
-                    owner,
-                    receiver_rank: 0,
-                    source_key: Some(property.source),
-                    stable_declaration: property.stable_declaration,
-                    source_visible: true,
-                    getter_declaration: None,
-                    setter_declaration: None,
-                    source_member: None,
-                    producer: crate::libraries::PropertyProducer::KotlinAccessor,
-                    read_stability: crate::libraries::PropertyReadStability::Unstable,
-                });
-            }
-        }
+        properties.extend(extension_candidates.properties);
         // A refined common fragment sees only its own declarations and those of the fragments it
         // refines: the platform declarations that refine it are no candidates there.
         let classifier_hidden = classifier.as_ref().is_some_and(|classifier| {
@@ -1754,12 +1646,13 @@ impl SymbolSource for ModuleSymbols<'_> {
                 })
             }
         };
-        let record = std::rc::Rc::new(ResolvedSymbols {
+        let record = std::sync::Arc::new(ResolvedSymbols {
             builtin_classifier: false,
             classifier_name,
             classifier_declaration,
             classifier,
             callables,
+            companion_extensions: extension_candidates.companions,
             importable_declaration,
         });
         if self.syms.module_cache_enabled() {
@@ -1987,6 +1880,7 @@ mod tests {
         holder.declared_props.insert(
             "value".to_string(),
             crate::resolve::DeclaredPropertySig {
+                stores_backing_field: false,
                 ty: Ty::Int,
                 storage_ty: None,
                 visibility: Visibility::Public,
@@ -2036,6 +1930,7 @@ mod tests {
         companion.declared_props.insert(
             "maxValue".to_string(),
             crate::resolve::DeclaredPropertySig {
+                stores_backing_field: false,
                 ty: Ty::Int,
                 storage_ty: None,
                 visibility: Visibility::Public,
@@ -2133,7 +2028,7 @@ mod tests {
             "the test must exercise a positive memo entry"
         );
         assert!(
-            std::rc::Rc::ptr_eq(&first, &second),
+            std::sync::Arc::ptr_eq(&first, &second),
             "repeated queries must not rebuild the namespace record"
         );
     }
@@ -2369,6 +2264,7 @@ mod tests {
         base.declared_props.insert(
             "state".into(),
             FrontendDeclaredPropertySig {
+                stores_backing_field: false,
                 ty: Ty::String,
                 storage_ty: None,
                 visibility: Visibility::Protected,
@@ -2443,6 +2339,7 @@ mod tests {
         base.declared_props.insert(
             "state".into(),
             FrontendDeclaredPropertySig {
+                stores_backing_field: false,
                 ty: Ty::String,
                 storage_ty: None,
                 visibility: Visibility::Public,

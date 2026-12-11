@@ -1,5 +1,3 @@
-use std::rc::Rc;
-
 mod accessor_modifiers;
 mod declaration_names;
 
@@ -52,6 +50,7 @@ fn function(name: &str, receiver: Option<KotlinType>, params: Vec<KotlinType>) -
         annotation_applications: Vec::new(),
         return_value_status: Default::default(),
         contract: None,
+        equality_bound: None,
     }
 }
 
@@ -204,6 +203,7 @@ fn a_package_type_alias_is_published_from_its_metadata_declaration() {
                 visibility: Visibility::Public,
                 expansion_spelling: Default::default(),
                 decl_order: 0,
+                nested: false,
             }],
         },
         &[],
@@ -296,7 +296,7 @@ fn a_friend_top_level_alias_is_not_hidden_by_an_equal_nonfriend_identity() {
         ),
     ])
     .expect("equal aliases from distinct modules remain signable");
-    let libraries = KlibLibraries::over(Rc::new(inventory));
+    let libraries = KlibLibraries::over(std::sync::Arc::new(inventory));
 
     assert_eq!(
         <KlibLibraries as crate::libraries::SemanticPlatform>::type_alias_expansion(
@@ -521,7 +521,7 @@ fn internal_friend_access_follows_the_selected_archive_not_the_package() {
         ),
     ])
     .expect("both package fragments are signable");
-    let libraries = KlibLibraries::over(Rc::new(inventory));
+    let libraries = KlibLibraries::over(std::sync::Arc::new(inventory));
 
     let friend = single_function(&libraries, "shared", "friendOnly");
     let ordinary = single_function(&libraries, "shared", "ordinaryOnly");
@@ -643,7 +643,7 @@ fn a_repeated_lookup_returns_the_same_identity() {
     let key = SymbolNamespace::Package(type_name("kotlin/io"));
     let first = libraries.symbols(key, "println");
     let second = libraries.symbols(key, "println");
-    assert!(Rc::ptr_eq(&first, &second));
+    assert!(std::sync::Arc::ptr_eq(&first, &second));
     let identity = |symbols: &crate::libraries::ResolvedSymbols| {
         symbols
             .callables
@@ -1363,6 +1363,8 @@ fn same_spelled_function_and_property_type_parameters_keep_distinct_identities()
         context_kinds: Vec::new(),
         constant: None,
         annotations: Vec::new(),
+        since_kotlin: None,
+        hidden_since: None,
         return_value_status: Default::default(),
         read_stability: Default::default(),
     };
@@ -1539,11 +1541,13 @@ fn a_declaration_without_a_role_per_context_parameter_is_rejected() {
 mod analysis;
 mod builtin_operations;
 mod classes;
+mod file_private_intrinsics;
 mod implementation_coverage;
 mod implementation_inventory;
 mod properties;
 mod serialized_references;
 mod shared_inline_trees;
+mod shared_libraries;
 mod top_level_storage;
 
 /// Kotlin/Wasm imports `kotlin.js.*` into every file on both targets, so `JsAny` resolves

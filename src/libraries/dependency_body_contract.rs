@@ -7,7 +7,7 @@
 use std::path::PathBuf;
 
 /// Compilation-assigned authority of one archive in the dependency-body producer graph.
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub(crate) enum DependencyBodyProviderRole {
     Dependency,
     Friend,
@@ -23,7 +23,7 @@ pub(crate) enum DependencyBodyProviderRole {
 /// distinguishes an archive rebuilt at that path, and the version stamps retain the toolchain
 /// identity in the explicit contract. Metadata-only archives are included because their producer
 /// edges can change which body provider is reachable.
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub(crate) struct DependencyBodyProviderSnapshot {
     archive: PathBuf,
     unique_name: String,
@@ -109,6 +109,35 @@ impl<'a> DependencyBodyFacts<'a> {
     /// The prepared-inline copies, the only bodies a call of an inline function expands from.
     pub(crate) fn inline_bodies(self) -> &'a crate::klib_libraries::KlibDeclarationBodies {
         self.inline_bodies
+    }
+
+    pub(crate) fn first_stage_inline_source(
+        self,
+        identity: &super::KlibDependencyCallable,
+    ) -> Option<(
+        &'a crate::klib_libraries::KlibDeclarationBodies,
+        crate::metadata::klib_ir::tree::KlibIrFileEntry,
+    )> {
+        use crate::metadata::klib_ir::KlibIrSignature;
+        let (_, declaration) = self.bodies.function(identity)?;
+        if declaration.constructor
+            || declaration.base.flags & crate::metadata::function_flags::IS_INLINE == 0
+            || declaration.base.annotations.iter().any(|annotation| {
+                matches!(
+                    &annotation.access.symbol.signature,
+                    KlibIrSignature::Public(signature)
+                        if signature.package().segments() == ["kotlin", "internal"]
+                            && signature.declaration().segments() == ["DoNotInlineOnFirstStage", "<init>"]
+                )
+            })
+        {
+            return None;
+        }
+        let source = self
+            .inline_bodies
+            .inline_source_file(identity)
+            .or_else(|| self.bodies.inline_source_file(identity))?;
+        Some((self.inline_bodies, source.clone()))
     }
 
     pub(crate) fn references(self) -> &'a crate::klib_libraries::KlibReferenceBindings {

@@ -46,6 +46,22 @@ pub(super) fn emitted_dependency_targets(
                         targets.push((expression, callable, false));
                     }
                 }
+                IrCheckedOperation::PropertyReference {
+                    target: crate::fir::FirPropertyReferenceTarget::External { getter, setter, .. },
+                    ..
+                } => {
+                    let accessors = std::iter::once((getter, false))
+                        .chain(setter.iter().map(|setter| (setter, true)));
+                    for (accessor, write) in accessors {
+                        let crate::fir::FirPropertyTarget::External { property, .. } = &**accessor
+                        else {
+                            continue;
+                        };
+                        if let Some(callable) = property_accessor(*property, write)? {
+                            targets.push((expression, callable, false));
+                        }
+                    }
+                }
                 _ => {}
             },
             _ => {}
@@ -55,7 +71,7 @@ pub(super) fn emitted_dependency_targets(
 }
 
 /// The exact external callables `source` emits a use of, its property reads and writes through
-/// their selected accessors.
+/// their selected accessors, and its property references through the accessors they call.
 fn emitted_file_targets(
     source: &CheckedIrFile<'_>,
 ) -> Result<Vec<(crate::ir::ExprId, crate::fir::ExternalCallableId, bool)>, String> {
@@ -141,6 +157,9 @@ pub(super) struct FrozenClosure {
 pub(super) struct ClosureRoots<'r, 'a> {
     pub(super) callables: &'r [KlibBodyCallable<'a>],
     pub(super) objects: &'r [crate::libraries::KlibBodyClassContract],
+    /// The unsigned array classes the emitted source holds a value of, whose overrides the unit
+    /// emits for a target that dispatches a boxed array to them.
+    pub(super) boxed_arrays: &'r [crate::types::TypeName],
     /// The dependency members the emitted source calls through dispatch, which release the
     /// inherited defaults implementing them as a walked body's call does.
     pub(super) dispatched_calls: &'r HashSet<KlibDependencyCallable>,
@@ -201,6 +220,11 @@ pub(super) fn declarations(
             &mut state,
         )?;
     }
+    if capabilities.target_boxes_arrays_by_overrides {
+        for &classifier in roots.boxed_arrays {
+            walk_array_class_overrides(platform, bodies, classifier, &mut state)?;
+        }
+    }
     while let Some((identity, member_class)) = next_pending(&mut state, &mut visited) {
         if !visited.insert(identity.clone()) {
             continue;
@@ -208,6 +232,7 @@ pub(super) fn declarations(
         // A private member of a materialized class has no provider declaration; the member calling it
         // authenticates its class, and it is emitted as that member is.
         if let Some(class) = member_class
+            .clone()
             .filter(|_| {
                 platform
                     .external_callable_by_dependency(&identity)
@@ -231,7 +256,8 @@ pub(super) fn declarations(
             state.pending.extend(
                 emitted
                     .callables
-                    .into_iter()
+                    .iter()
+                    .cloned()
                     .map(|callee| (callee, Some(class.clone()))),
             );
             read_values(
@@ -241,7 +267,7 @@ pub(super) fn declarations(
                 &emitted.objects,
                 &mut state,
             )?;
-            hold_local_class_defaults(&mut state, emitted.inherited_defaults);
+            hold_local_class_defaults(&mut state, &emitted.inherited_defaults);
             continue;
         }
         // A top-level function private to its file, or a member of a class private to its
@@ -257,9 +283,13 @@ pub(super) fn declarations(
             && !externals.contains_key(&identity)
         {
             let emitted = crate::klib_lowering::emitted_body(bodies, &identity);
-            state
-                .pending
-                .extend(emitted.callables.into_iter().map(|callee| (callee, None)));
+            state.pending.extend(
+                emitted
+                    .callables
+                    .iter()
+                    .cloned()
+                    .map(|callee| (callee, None)),
+            );
             read_values(
                 platform,
                 bodies,
@@ -267,7 +297,7 @@ pub(super) fn declarations(
                 &emitted.objects,
                 &mut state,
             )?;
-            hold_local_class_defaults(&mut state, emitted.inherited_defaults);
+            hold_local_class_defaults(&mut state, &emitted.inherited_defaults);
             continue;
         }
         // Positive common-lowering capability, never a missing-provider fallback. Earlier emitted
@@ -290,14 +320,22 @@ pub(super) fn declarations(
             .callees
             .target_intrinsic(&identity, bodies, capabilities.target_realizes_intrinsic)
             .map_err(|reason| format!("an invalid target declaration: {reason:?}"))?;
+        let known_callable = capabilities
+            .callees
+            .target_callable(&identity, bodies, capabilities.target_realizes_callable)
+            .map_err(|reason| format!("an invalid target declaration: {reason:?}"))?;
         let (declaration_target, realization) =
             match platform.external_callable_by_dependency(&identity) {
                 Some(declaration) => declaration,
-                None if raw_header_capability && known_target.is_none() => {
+                None if raw_header_capability && known_target.is_none() && !known_callable => {
                     let emitted = crate::klib_lowering::emitted_body(bodies, &identity);
-                    state
-                        .pending
-                        .extend(emitted.callables.into_iter().map(|callee| (callee, None)));
+                    state.pending.extend(
+                        emitted
+                            .callables
+                            .iter()
+                            .cloned()
+                            .map(|callee| (callee, None)),
+                    );
                     read_values(
                         platform,
                         bodies,
@@ -305,7 +343,7 @@ pub(super) fn declarations(
                         &emitted.objects,
                         &mut state,
                     )?;
-                    hold_local_class_defaults(&mut state, emitted.inherited_defaults);
+                    hold_local_class_defaults(&mut state, &emitted.inherited_defaults);
                     continue;
                 }
                 None => {
@@ -376,8 +414,11 @@ pub(super) fn declarations(
             .authenticates_constructor(&identity, bodies)
             .map_err(|reason| format!("an invalid constructor declaration: {reason:?}"))?;
         if constructor {
-            if let Some(callees) = facts
-                .constructor_initialization_callees(&identity, bodies)
+            let initialization = facts
+                .constructor_initialization(&identity, bodies)
+                .map_err(|reason| format!("an invalid class initialization: {reason:?}"))?;
+            if let Some(callees) = initialization
+                .callees()
                 .map_err(|reason| format!("an invalid class initialization: {reason:?}"))?
             {
                 // The initialization reads the class's private members as its members do.
@@ -391,13 +432,22 @@ pub(super) fn declarations(
                         .map(|callee| (callee, member_class.clone())),
                 );
                 // And the objects it reads are materialized with the class.
-                let objects = facts
-                    .constructor_initialization_objects(&identity, bodies)
+                let objects = initialization
+                    .objects()
                     .map_err(|reason| format!("an invalid class initialization: {reason:?}"))?;
                 read_values(platform, bodies, &facts, &objects, &mut state)?;
+            } else if let Some(callees) = facts
+                .target_class_constructor_callees(&identity, bodies)
+                .map_err(|reason| format!("an invalid target class constructor: {reason:?}"))?
+            {
+                // A class the target lays out runs this constructor's own statements at each
+                // caller, which reach their callees as a body's calls do.
+                state
+                    .pending
+                    .extend(callees.into_iter().map(|callee| (callee, None)));
             }
-            let dispatched = facts
-                .constructor_dispatched_members(&identity, bodies)
+            let dispatched = initialization
+                .dispatched_members()
                 .map_err(|reason| format!("an invalid class member: {reason:?}"))?;
             // Each is emitted with the class: a member the class inherits implements interface
             // declarations only dispatch reaches, and no body calls it.
@@ -405,23 +455,18 @@ pub(super) fn declarations(
                 .class_contract()
                 .filter(|class| class.emits_members())
                 .cloned();
-            state.pending.extend(
-                dispatched
-                    .iter()
-                    .map(|member| (member.clone(), member_class.clone())),
-            );
-            state.dispatched.extend(dispatched);
+            state.enqueue_dispatched(dispatched, member_class.as_ref());
             // Its inherited interface defaults wait, as an object's do, for a walked body to call
             // a declaration one implements.
-            for default in facts
-                .constructor_inherited_defaults(&identity, bodies)
+            for default in initialization
+                .inherited_defaults()
                 .map_err(|reason| format!("an invalid class member: {reason:?}"))?
             {
                 hold_inherited_default(&mut state, default, member_class.clone());
             }
             // The declarations the class's initialization names without emitting them.
-            for declaration in facts
-                .constructor_declaration_evidence(&identity, bodies)
+            for declaration in initialization
+                .declaration_evidence()
                 .map_err(|reason| format!("an invalid class declaration: {reason:?}"))?
             {
                 if state.declared.insert(declaration.clone()) {
@@ -439,11 +484,19 @@ pub(super) fn declarations(
         }
         // So does a construction of one, whose box the unit's entry for the constructor builds.
         if constructor
-            && selected
-                .class_contract()
-                .is_some_and(crate::libraries::KlibBodyClassContract::has_unit_box)
+            && selected.class_contract().is_some_and(|class| {
+                class.has_unit_box()
+                    || (state.capabilities.target_boxes_arrays_by_overrides
+                        && class.is_array_value_class())
+            })
         {
-            walk_value_class_overrides(platform, bodies, selected, &mut state)?;
+            walk_value_class_overrides(
+                platform,
+                bodies,
+                selected,
+                &mut state,
+                ArrayEdges::IfFrozen,
+            )?;
         }
         let primitive = facts
             .common_primitive(&identity, bodies)
@@ -451,9 +504,13 @@ pub(super) fn declarations(
         let target = facts
             .target_intrinsic(&identity, bodies, capabilities.target_realizes_intrinsic)
             .map_err(|reason| format!("an invalid target declaration: {reason:?}"))?;
+        let callable = facts
+            .target_callable(&identity, bodies, capabilities.target_realizes_callable)
+            .map_err(|reason| format!("an invalid target declaration: {reason:?}"))?;
         let getter = !externals.contains_key(&identity)
             && primitive.is_none()
             && target.is_none()
+            && !callable
             && intrinsics.get(&identity).is_none()
             && facts
                 .target_getter(&identity, bodies, capabilities.target_realizes_getter)
@@ -488,12 +545,19 @@ pub(super) fn declarations(
         if let Some(edge) = outside_edge.filter(|_| external_member) {
             authorized_member_edges.insert(identity.clone(), edge);
         }
+        // A final member of a class the target lays out is emitted from its body as a function of
+        // its receiver; the target realizes only what has no body of its own to emit.
+        let represented_final_member = member
+            && selected.class_contract().is_some_and(|class| {
+                crate::klib_lowering::emits_represented_final_member(selected, class, bodies)
+            });
         let emits_body = !externals.contains_key(&identity)
-            && !member
-            && (!external_member || object_default)
+            && (!member || represented_final_member)
+            && (!external_member || object_default || represented_final_member)
             && !constructor
             && (dispatched_member || primitive.is_none())
             && target.is_none()
+            && !callable
             && !getter
             && intrinsics.get(&identity).is_none()
             && bodies.function_has_body(&identity) == Some(true);
@@ -519,6 +583,7 @@ pub(super) fn declarations(
                 !class.is_value
                     && !class.declares_instances()
                     && selected.kind() == ExternalCallableKind::Member
+                    && !represented_final_member
             }) {
                 state.pending.extend(
                     ordinary_class_constructors(platform, bodies, &facts, class)?
@@ -528,12 +593,19 @@ pub(super) fn declarations(
             }
             // A member of a value class materializes the class, whose boxed instances dispatch to
             // its overrides.
-            if selected
-                .class_contract()
-                .is_some_and(crate::libraries::KlibBodyClassContract::has_unit_box)
-                && selected.kind() == ExternalCallableKind::Member
+            if selected.class_contract().is_some_and(|class| {
+                class.has_unit_box()
+                    || (state.capabilities.target_boxes_arrays_by_overrides
+                        && class.is_array_value_class())
+            }) && selected.kind() == ExternalCallableKind::Member
             {
-                walk_value_class_overrides(platform, bodies, selected, &mut state)?;
+                walk_value_class_overrides(
+                    platform,
+                    bodies,
+                    selected,
+                    &mut state,
+                    ArrayEdges::IfFrozen,
+                )?;
             }
             // A member of an object reads the instance the object's own initialization created,
             // which materializes the object once with every member dispatch reaches. So does a
@@ -542,6 +614,13 @@ pub(super) fn declarations(
                 walk_declared_instances(platform, bodies, &facts, class, &mut state)?;
             }
             let emitted = crate::klib_lowering::emitted_body(bodies, &identity);
+            // A local class's superclass delegation links its constructor in the delegation role,
+            // which the closure decides as the unit's linker does.
+            for delegation in &emitted.superclass_delegations {
+                facts
+                    .check_superclass_delegation(delegation, bodies)
+                    .map_err(|reason| format!("an invalid superclass delegation: {reason:?}"))?;
+            }
             read_values(platform, bodies, &facts, &emitted.objects, &mut state)?;
             // A `super` call runs the interface body it names without dispatch, so the unit
             // emits that body as a callable entry even where no class inherits it.
@@ -556,7 +635,7 @@ pub(super) fn declarations(
                     state.pending.push_back((target.clone(), None));
                 }
             }
-            hold_local_class_defaults(&mut state, emitted.inherited_defaults);
+            hold_local_class_defaults(&mut state, &emitted.inherited_defaults);
             let member_class = selected
                 .class_contract()
                 .filter(|class| class.emits_members())
@@ -564,8 +643,26 @@ pub(super) fn declarations(
             state.pending.extend(
                 emitted
                     .callables
-                    .into_iter()
+                    .iter()
+                    .cloned()
                     .map(|callee| (callee, member_class.clone())),
+            );
+        }
+        // An abstract member a materialized class dispatches to is a slot without a body, but its
+        // parameter defaults are emitted with the class, for the entry a call leaving them out
+        // goes through: the callables they call are reached as a body's are.
+        else if let (Some(class), true) = (
+            member_class.as_ref().filter(|class| class.emits_members()),
+            selected.kind() == ExternalCallableKind::Member
+                && bodies.function_has_body(&identity) == Some(false),
+        ) {
+            let emitted = crate::klib_lowering::emitted_body(bodies, &identity);
+            state.pending.extend(
+                emitted
+                    .callables
+                    .iter()
+                    .cloned()
+                    .map(|callee| (callee, Some(class.clone()))),
             );
         }
         if !state
@@ -589,6 +686,8 @@ pub(super) fn declarations(
 
 pub(super) struct OrdinaryRootCapabilities<'a> {
     pub(super) realizes_intrinsic: &'a dyn Fn(crate::libraries::CompilerIntrinsic) -> bool,
+    pub(super) realizes_callable:
+        &'a dyn Fn(crate::libraries::DependencyCallableSignature<'_>) -> bool,
     pub(super) realizes_getter: &'a dyn Fn(crate::backend::DependencyGetterSignature<'_>) -> bool,
     pub(super) represents_classifier: &'a dyn Fn(crate::types::TypeName) -> bool,
     pub(super) retains_initializer: &'a dyn Fn(KlibBodyCallable<'_>) -> Result<bool, &'static str>,
@@ -629,6 +728,23 @@ struct ClosureState<'c, 'u> {
     /// The dependency members the emitted source calls through dispatch.
     dispatched_calls: &'c HashSet<KlibDependencyCallable>,
     capabilities: &'c super::DependencyLeafCapabilities<'u>,
+}
+
+impl ClosureState<'_, '_> {
+    /// Queue bodies reached through the materialized class's dispatch table. An inherited body
+    /// need not be called by the class's initialization or by any of its own methods.
+    fn enqueue_dispatched(
+        &mut self,
+        members: Vec<KlibDependencyCallable>,
+        class: Option<&crate::libraries::KlibBodyClassContract>,
+    ) {
+        self.pending.extend(
+            members
+                .iter()
+                .map(|member| (member.clone(), class.cloned())),
+        );
+        self.dispatched.extend(members);
+    }
 }
 
 /// Record the library objects `objects` a walked body or initialization reads as values, and walk
@@ -762,9 +878,9 @@ fn next_pending(
 /// released is held once: a default constructing a class that inherits it reaches itself.
 fn hold_local_class_defaults(
     state: &mut ClosureState<'_, '_>,
-    defaults: Vec<(KlibDependencyCallable, Vec<KlibDependencyCallable>)>,
+    defaults: &[(KlibDependencyCallable, Vec<KlibDependencyCallable>)],
 ) {
-    for (body, implemented) in defaults {
+    for (body, implemented) in defaults.iter().cloned() {
         hold_inherited_default(
             state,
             crate::klib_lowering::InheritedDefault { body, implemented },
@@ -801,8 +917,11 @@ fn walk_declared_instances(
     if !walk.objects.insert(class.classifier) {
         return Ok(());
     }
-    let Some(initialization) = declared_instances_initialization(platform, bodies, facts, &class)?
-    else {
+    // The class is admitted against its superclass's constructor declaration, which the walk's own
+    // facts do not select; every fact read of the admitted class below shares that admission.
+    let superclasses = object_superclasses(platform, bodies, &class);
+    let facts = &with_realized_declarations(facts.clone(), &superclasses);
+    let Some(initialization) = admitted_initialization(bodies, facts, &class)? else {
         return Ok(());
     };
     walk.pending.extend(
@@ -811,11 +930,10 @@ fn walk_declared_instances(
             .into_iter()
             .map(|callee| (callee, Some(class.clone()))),
     );
-    walk.dispatched.extend(
-        facts
-            .declared_instances_dispatched_members(&class, bodies)
-            .map_err(|reason| format!("an invalid object member: {reason:?}"))?,
-    );
+    let dispatched = facts
+        .declared_instances_dispatched_members(&class, bodies)
+        .map_err(|reason| format!("an invalid object member: {reason:?}"))?;
+    walk.enqueue_dispatched(dispatched, Some(&class));
     walk.inherited_defaults.extend(
         facts
             .object_inherited_defaults(&class, bodies)
@@ -857,10 +975,9 @@ pub(super) fn ordinary_root_objects(
         .into_iter()
         .flat_map(|root| crate::ir::value_namespace_expressions(&source.ir, root))
     {
-        let IrExpr::SingletonValue { classifier } = source.ir.expr(expression) else {
+        let Some(classifier) = crate::ir::instances_read(&source.ir, expression) else {
             continue;
         };
-        let classifier = *classifier;
         if source.ir.class_id_by_name(classifier).is_some()
             || target_represents_classifier(classifier)
             || objects.iter().any(|object| object.classifier == classifier)
@@ -962,7 +1079,11 @@ pub(super) fn ordinary_roots<'a>(
         // one the target lays out itself (an array's `IntIterator`), which only a class the target
         // represents has; every instance of any other class is built by a constructor of the
         // program.
+        let represented_final = selected.class_contract().is_some_and(|class| {
+            crate::klib_lowering::emits_represented_final_member(selected, class, bodies)
+        });
         if !callable.is_top_level()
+            && !represented_final
             && selected.class_contract().is_some_and(|class| {
                 !class.is_value
                     && class.modality != crate::metadata::semantic::KotlinModality::Final
@@ -974,10 +1095,12 @@ pub(super) fn ordinary_roots<'a>(
         {
             continue;
         }
-        // A member of a classifier the target represents itself is the target's to realize.
-        if callees
-            .target_member(selected.identity(), target_represents_classifier)
-            .map_err(|reason| format!("an invalid target member declaration: {reason:?}"))?
+        // A member of a classifier the target represents itself is the target's to realize, unless
+        // it is a final one whose body the unit emits as a function of its receiver.
+        if !represented_final
+            && callees
+                .target_member(selected.identity(), target_represents_classifier)
+                .map_err(|reason| format!("an invalid target member declaration: {reason:?}"))?
         {
             continue;
         }
@@ -985,6 +1108,12 @@ pub(super) fn ordinary_roots<'a>(
             .target_intrinsic(selected.identity(), bodies, target_realizes_intrinsic)
             .map_err(|reason| format!("an invalid target declaration: {reason:?}"))?
             .is_some()
+        {
+            continue;
+        }
+        if callees
+            .target_callable(selected.identity(), bodies, capabilities.realizes_callable)
+            .map_err(|reason| format!("an invalid target declaration: {reason:?}"))?
         {
             continue;
         }
@@ -1122,15 +1251,41 @@ fn declared_instances_initialization(
     callees: &crate::klib_lowering::KlibCalleeFacts<'_>,
     class: &crate::libraries::KlibBodyClassContract,
 ) -> Result<Option<DeclaredInstancesInitialization>, String> {
-    let Some(primary) = class.primary_constructor.clone() else {
-        return Ok(None);
-    };
-    let identity = KlibDependencyCallable {
-        module: class.module.clone(),
-        declaration: crate::libraries::KlibDeclarationSignature::Public(primary),
-    };
-    let superclasses = superclass_realizations(platform, bodies, &identity);
+    let superclasses = object_superclasses(platform, bodies, class);
     let facts = with_realized_declarations(callees.clone(), &superclasses);
+    admitted_initialization(bodies, &facts, class)
+}
+
+/// The declarations of the superclass constructors the object `class` delegates to, which its
+/// admission needs selected. Empty for a class without a primary constructor.
+fn object_superclasses(
+    platform: &dyn SemanticPlatform,
+    bodies: &KlibDeclarationBodies,
+    class: &crate::libraries::KlibBodyClassContract,
+) -> Vec<crate::libraries::ExternalCallableRealization> {
+    let Some(primary) = class.primary_constructor.clone() else {
+        return Vec::new();
+    };
+    superclass_realizations(
+        platform,
+        bodies,
+        &KlibDependencyCallable {
+            module: class.module.clone(),
+            declaration: crate::libraries::KlibDeclarationSignature::Public(primary),
+        },
+    )
+}
+
+/// [`declared_instances_initialization`] over facts that already select the superclass
+/// declarations of `class`.
+fn admitted_initialization(
+    bodies: &KlibDeclarationBodies,
+    facts: &crate::klib_lowering::KlibCalleeFacts<'_>,
+    class: &crate::libraries::KlibBodyClassContract,
+) -> Result<Option<DeclaredInstancesInitialization>, String> {
+    if class.primary_constructor.is_none() {
+        return Ok(None);
+    }
     let Some(callees) = facts
         .declared_instances_callees(class, bodies)
         .map_err(|reason| format!("an invalid object initialization: {reason:?}"))?
@@ -1173,25 +1328,7 @@ fn implicit_enum_member_class(
     platform: &dyn SemanticPlatform,
     selected: KlibBodyCallable<'_>,
 ) -> Option<crate::libraries::KlibBodyClassContract> {
-    use crate::types::SemanticCallRole;
-    if !matches!(
-        selected.semantic_role(),
-        Some(
-            SemanticCallRole::KotlinEnumValues
-                | SemanticCallRole::KotlinEnumValueOf
-                | SemanticCallRole::KotlinEnumEntries
-        )
-    ) {
-        return None;
-    }
-    let Some(crate::types::SemanticCallableOwner::Classifier(classifier)) =
-        selected.declaration_owner()
-    else {
-        return None;
-    };
-    platform
-        .klib_body_class_contract(classifier)
-        .filter(|class| class.kind == crate::libraries::TypeKind::Enum)
+    selected.implicit_enum_instance_class(platform)
 }
 
 /// The object declaring the member `identity`, when a support unit materializes it.
@@ -1390,6 +1527,28 @@ fn member_edge(
         })
 }
 
+/// Whether `identity` is a final member with a body of a class the target lays out, which a unit
+/// emits from that body as a function of its receiver instead of leaving it to the target.
+pub(super) fn is_emitted_represented_member(
+    platform: &dyn SemanticPlatform,
+    bodies: &KlibDeclarationBodies,
+    identity: &KlibDependencyCallable,
+) -> bool {
+    platform
+        .external_callable_by_dependency(identity)
+        .is_some_and(|(_, realization)| {
+            realization.klib_body_callable().is_some_and(|selected| {
+                selected.kind() == ExternalCallableKind::Member
+                    && selected.class_contract().is_some_and(|class| {
+                        crate::klib_lowering::emits_represented_final_member(
+                            selected, class, bodies,
+                        )
+                    })
+            })
+        })
+        && bodies.function_has_body(identity) == Some(true)
+}
+
 /// Whether `identity` is a member of a class no support unit materializes. Support bodies call it
 /// through its declaration, or decline the call, so its body is never walked.
 pub(super) fn is_external_member(
@@ -1420,6 +1579,52 @@ fn is_outside_units(
         && !is_materialized_class_member(platform, bodies, callees, callable)?)
 }
 
+/// The primary constructor of the unsigned array class `classifier`, by which the unit selects
+/// the class: the source has no construction or member of the class of its own to select it by.
+pub(super) fn array_class_primary_constructor(
+    platform: &dyn SemanticPlatform,
+    classifier: crate::types::TypeName,
+) -> Option<(crate::fir::ExternalCallableId, ExternalCallableRealization)> {
+    let class = platform
+        .klib_body_class_contract(classifier)
+        .filter(crate::libraries::KlibBodyClassContract::is_array_value_class)?;
+    platform.external_callable_by_dependency(&class.primary_constructor_dependency()?)
+}
+
+/// Walk the overrides the unsigned array class `classifier` dispatches to, for a source that holds
+/// a value of the class.
+fn walk_array_class_overrides(
+    platform: &dyn SemanticPlatform,
+    bodies: &KlibDeclarationBodies,
+    classifier: crate::types::TypeName,
+    state: &mut ClosureState<'_, '_>,
+) -> Result<(), String> {
+    let Some((_, realization)) = array_class_primary_constructor(platform, classifier) else {
+        return Err(format!(
+            "the unsigned array class {} has no primary constructor to select its overrides by",
+            classifier.render()
+        ));
+    };
+    let Some(selected) = realization.klib_body_callable() else {
+        return Err(format!(
+            "the primary constructor of the unsigned array class {} has no library body",
+            classifier.render()
+        ));
+    };
+    walk_value_class_overrides(platform, bodies, selected, state, ArrayEdges::Required)
+}
+
+/// Whether the checker must have frozen an unsigned array class's override edges for a walk.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ArrayEdges {
+    /// The source holds a value of the class: its overrides dispatch from it, so the checker
+    /// froze their edges, and a class without them is an invariant failure.
+    Required,
+    /// A body only names the class (a construction, a member, a signature): the checker froze
+    /// edges for it only if a checked body reached a value of it, and none is nothing to walk.
+    IfFrozen,
+}
+
 /// Walk the overrides a boxed instance of the value class `selected` belongs to dispatches to:
 /// each one with an exact provider declaration, as are the declarations it overrides, is walked
 /// with the class. The unit leaves any other slot unrealized.
@@ -1428,9 +1633,31 @@ fn walk_value_class_overrides(
     bodies: &KlibDeclarationBodies,
     selected: crate::libraries::KlibBodyCallable<'_>,
     state: &mut ClosureState<'_, '_>,
+    array_edges: ArrayEdges,
 ) -> Result<(), String> {
     let overrides = crate::klib_lowering::value_class_overrides(selected, bodies)
         .map_err(|reason| format!("an invalid value class member: {reason:?}"))?;
+    if let Some(class) = selected
+        .class_contract()
+        .filter(|class| class.is_array_value_class())
+    {
+        let frozen = overrides.iter().any(|value| {
+            state
+                .capabilities
+                .callees
+                .member_edge(&value.identity)
+                .is_some()
+        });
+        if !frozen {
+            return match array_edges {
+                ArrayEdges::IfFrozen => Ok(()),
+                ArrayEdges::Required => Err(format!(
+                    "the checker froze no override edge of the unsigned array class {} that the source holds",
+                    class.classifier.render()
+                )),
+            };
+        }
+    }
     let provided =
         |identity: &KlibDependencyCallable| platform.external_callable_by_dependency(identity);
     for value_override in overrides {
@@ -1479,7 +1706,7 @@ mod tests {
                     substitutions: Vec::new(),
                     defaults: Vec::new(),
                     extension_receiver_parameter: None,
-                    relational_operator: false,
+                    operator: None,
                 }),
                 dispatch_receiver: None,
                 args: Vec::new(),

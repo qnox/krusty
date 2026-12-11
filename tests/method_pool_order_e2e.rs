@@ -68,12 +68,23 @@ fn build_both(
     std::fs::create_dir_all(&reference_dir).expect("reference output directory");
     let source = dir.join(format!("{stem}.kt"));
     std::fs::write(&source, src).expect("write fixture");
-    let (code, stderr) = common::kotlinc_compile(&[
+    let mut arguments = vec![
         "-d".to_string(),
         reference_dir.to_string_lossy().into_owned(),
-        source.to_string_lossy().into_owned(),
-    ])
-    .expect("reference kotlinc is provisioned");
+    ];
+    if !classpath.is_empty() {
+        arguments.push("-classpath".to_string());
+        arguments.push(
+            classpath
+                .iter()
+                .map(|entry| entry.to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join(":"),
+        );
+    }
+    arguments.push(source.to_string_lossy().into_owned());
+    let (code, stderr) =
+        common::kotlinc_compile(&arguments).expect("reference kotlinc is provisioned");
     assert_eq!(code, 0, "kotlinc failed: {stderr}");
     let krusty =
         common::compile_in_process_metadata_cp_module_target(src, stem, classpath, "main", None)
@@ -113,6 +124,28 @@ fn assert_identical_against(
 ) {
     for (class, reference, krusty) in build_both(stem, src, classes, classpath) {
         assert!(reference == krusty, "{class} differs from kotlinc's build");
+    }
+}
+
+/// The methods of a class in the order its class file lists them, by name and descriptor.
+fn method_sequence(class: &[u8]) -> Vec<(String, String)> {
+    krusty::jvm::classreader::parse_class(class)
+        .expect("a well-formed class file")
+        .methods
+        .into_iter()
+        .map(|method| (method.name.to_string(), method.descriptor.to_string()))
+        .collect()
+}
+
+/// The members of each class in the same order as kotlinc writes them. For a face whose forwarders
+/// also differ by annotations, which are pinned elsewhere, only the order is compared.
+fn assert_same_member_order(stem: &str, src: &str, classes: &[&str]) {
+    for (class, reference, krusty) in build_both(stem, src, classes, &[common::stdlib_jar()]) {
+        assert_eq!(
+            method_sequence(&krusty),
+            method_sequence(&reference),
+            "{class} lists its members in another order than kotlinc"
+        );
     }
 }
 
@@ -667,6 +700,25 @@ fun test() {
     );
 }
 
+/// The no-argument constructor of an all-default primary constructor precedes the lambdas the
+/// class lifts, which a later lowering appends.
+#[test]
+fn a_no_argument_constructor_precedes_the_lifted_lambdas() {
+    assert_identical_with_stdlib(
+        "DefaultCtorLambdas",
+        r#"class A(val a: String = "d ") {
+    fun use(): String {
+        var temp = ""
+        val set = { temp = a + a }
+        set()
+        return temp
+    }
+}
+"#,
+        &["A"],
+    );
+}
+
 /// A lifted local function's continuation re-enters through an `access$` bridge that kotlinc
 /// writes in the order it lifts the functions: the deepest local function first.
 #[test]
@@ -762,5 +814,244 @@ fn a_sam_adapter_in_a_parameter_default_follows_the_default_order() {
 ): String = "x"
 "#,
         &["DefaultSamAdapterKt"],
+    );
+}
+
+/// A class's initializers are lowered into its constructor, which kotlinc visits before the
+/// class's member functions, so their private accessors come first whatever the source order.
+#[test]
+fn an_initializer_accessor_precedes_the_members_accessors_of_its_class() {
+    assert_identical(
+        "InitializerAccessorOrder",
+        r#"private var state = 0
+private fun check(value: Int) {}
+
+class Holder {
+    fun run() {
+        check(0)
+    }
+
+    init {
+        state = 1
+    }
+}
+
+fun box(): String {
+    Holder().run()
+    return "OK"
+}
+"#,
+        &["InitializerAccessorOrderKt"],
+    );
+}
+
+/// A class with only secondary constructors has no primary constructor to visit first: its
+/// initializers run in each constructor, which keeps its declaration position, so their accessors
+/// stay in source order.
+#[test]
+fn a_secondary_constructor_only_class_keeps_its_accessors_in_source_order() {
+    assert_identical(
+        "SecondaryOnlyAccessorOrder",
+        r#"private fun first() {}
+private fun second() {}
+
+class Holder {
+    fun run() {
+        first()
+    }
+
+    init {
+        second()
+    }
+
+    constructor()
+}
+
+fun box(): String {
+    Holder().run()
+    return "OK"
+}
+"#,
+        &["SecondaryOnlyAccessorOrderKt"],
+    );
+}
+
+/// A delegation to a mutable mapped collection interface writes the members the interface
+/// declares first, then the ones it inherits in the order of the mapped Java class: an iterator's
+/// `hasNext` leads `next`. A read-only face keeps the Kotlin order.
+#[test]
+fn a_mutable_mapped_delegation_orders_inherited_members_like_the_java_class() {
+    assert_identical_with_stdlib(
+        "MappedDelegationOrder",
+        r#"class Cursor(source: MutableIterator<String>) : MutableIterator<String> by source
+class View(source: Collection<String>) : Collection<String> by source
+class Window(source: ListIterator<String>) : ListIterator<String> by source
+"#,
+        &["Cursor", "View", "Window"],
+    );
+}
+
+/// The members a delegation to `MutableCollection`, `MutableList`, `MutableSet` or `MutableMap`
+/// forwards are listed in kotlinc's order: the interface's own, then the inherited ones in the Java
+/// class's order, each bridge after its forwarder.
+#[test]
+fn a_mutable_collection_delegation_lists_its_members_in_the_java_order() {
+    assert_same_member_order(
+        "MutableCollectionDelegationOrder",
+        r#"class Bag(source: MutableCollection<String>) : MutableCollection<String> by source
+class Distinct(source: MutableSet<String>) : MutableSet<String> by source
+class Table(source: MutableMap<String, Int>) : MutableMap<String, Int> by source
+"#,
+        &["Bag", "Distinct", "Table"],
+    );
+}
+
+/// The inherited run is ordered by the Java class's own methods, joined by name and erased
+/// descriptor: `previous` returns `String` here but `Object` in `ListIterator`, and its bridge follows
+/// it. A `MutableCollection`, `MutableList` or `MutableMap` face also carries the annotations of the
+/// members it forwards, so those faces are pinned with the annotation carry-over.
+#[test]
+fn a_mutable_list_iterator_delegation_joins_the_java_class_by_signature() {
+    assert_identical_with_stdlib(
+        "MappedCollectionDelegationOrder",
+        r#"class Walker(source: MutableListIterator<String>) : MutableListIterator<String> by source
+"#,
+        &["Walker"],
+    );
+}
+
+/// kotlinc copies the annotations of the overridden declaration onto a delegation forwarder: the
+/// builtin `@IgnorableReturnValue` of `MutableCollection.add` and a source annotation alike.
+#[test]
+fn a_delegation_forwarder_carries_the_overridden_declarations_annotations() {
+    assert_identical_with_stdlib(
+        "DelegatedAnnotations",
+        r#"class Bag(source: MutableCollection<String>) : MutableCollection<String> by source
+"#,
+        &["Bag"],
+    );
+}
+
+/// The annotations of an interface member declared in the same module reach the forwarder too.
+#[test]
+fn a_delegation_forwarder_carries_a_source_interface_members_annotations() {
+    assert_identical(
+        "SourceDelegatedAnnotations",
+        r#"@Target(AnnotationTarget.FUNCTION)
+@Retention(AnnotationRetention.RUNTIME)
+annotation class Marker
+interface Greeter {
+    @Marker fun greet(name: String): String
+    fun plain(): Int
+}
+class Delegating(greeter: Greeter) : Greeter by greeter
+"#,
+        &["Delegating"],
+    );
+}
+
+/// The annotations of a member of an interface read from a compiled Kotlin library reach the
+/// forwarder too.
+#[test]
+fn a_delegation_forwarder_carries_a_library_interface_members_annotations() {
+    let library = common::compile_libs(
+        "DelegatedLibraryAnnotations",
+        &[(
+            "Greeter.kt",
+            r#"package lib
+@Target(AnnotationTarget.FUNCTION)
+@Retention(AnnotationRetention.RUNTIME)
+annotation class Marker(val note: String)
+interface Greeter {
+    @Marker("kept") fun greet(name: String): String
+    fun plain(): Int
+}
+"#,
+        )],
+    )
+    .expect("the library compiles");
+    assert_identical_against(
+        "LibraryDelegatedAnnotations",
+        r#"import lib.Greeter
+class Delegating(greeter: Greeter) : Greeter by greeter
+"#,
+        &["Delegating"],
+        &[common::stdlib_jar(), library],
+    );
+}
+
+/// A compile-only annotation on a dependency interface member whose class is absent from the
+/// consumer classpath is omitted from the delegation forwarder, while present annotations remain.
+#[test]
+fn a_delegation_forwarder_omits_absent_classpath_annotations() {
+    let present = common::compile_libs(
+        "DelegatedPresentAnnotation",
+        &[(
+            "PresentMark.kt",
+            r#"package present
+@Target(AnnotationTarget.FUNCTION)
+@Retention(AnnotationRetention.RUNTIME)
+annotation class PresentMark
+"#,
+        )],
+    )
+    .expect("the present annotation library compiles");
+    let absent = common::compile_libs(
+        "DelegatedAbsentAnnotation",
+        &[(
+            "AbsentMark.kt",
+            r#"package absent
+@Target(AnnotationTarget.FUNCTION)
+@Retention(AnnotationRetention.RUNTIME)
+annotation class AbsentMark
+"#,
+        )],
+    )
+    .expect("the absent annotation library compiles");
+    let service_classes = common::compile_in_process_metadata_cp(
+        r#"package lib
+interface Service {
+    @present.PresentMark
+    @absent.AbsentMark
+    fun work(name: String): String
+}
+"#,
+        "Service",
+        &[common::stdlib_jar(), present.clone(), absent],
+    )
+    .expect("the service library compiles");
+    let service_dir = common::scratch_dir()
+        .expect("scratch directory")
+        .join("service_lib");
+    for (internal, bytes) in service_classes {
+        let path = service_dir.join(format!("{internal}.class"));
+        std::fs::create_dir_all(path.parent().unwrap()).expect("create package directory");
+        std::fs::write(&path, bytes).expect("write service classfile");
+    }
+    assert_identical_against(
+        "LibraryDelegatedAbsentAnnotation",
+        r#"import lib.Service
+class Delegating(service: Service) : Service by service
+"#,
+        &["Delegating"],
+        &[common::stdlib_jar(), service_dir.clone(), present],
+    );
+    let _ = std::fs::remove_dir_all(&service_dir);
+}
+
+/// kotlinc writes the annotations of a declaration on the bridge that forwards to it as well.
+#[test]
+fn a_bridge_carries_its_target_declarations_annotations() {
+    assert_identical_with_stdlib(
+        "BridgedAnnotation",
+        r#"@Target(AnnotationTarget.FUNCTION)
+@Retention(AnnotationRetention.RUNTIME)
+annotation class Marker
+interface Source<T> { fun take(value: T): T }
+class Holder : Source<String> {
+    @Marker override fun take(value: String): String = value
+}
+"#,
+        &["Holder"],
     );
 }

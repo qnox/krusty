@@ -137,7 +137,12 @@ impl Checker<'_> {
             ordinal += 1;
         }
         let formal_count = u32::try_from(formals.len()).ok()?;
-        let normalize = |ty: Ty| crate::types::ty_canonicalize_params(ty, &formals);
+        // Type-use annotations do not distinguish overloads.
+        let normalize = |ty: Ty| {
+            crate::types::ty_without_type_use_annotations(crate::types::ty_canonicalize_params(
+                ty, &formals,
+            ))
+        };
         let raw_receiver = callable
             .shape
             .extension_receiver

@@ -1,15 +1,14 @@
 //! How a read or write of a class's own property is carried out, for every target that lays its
 //! classes out itself.
 //!
-//! The rule is the one the tables already encode: a property that dispatches (it is `open`,
-//! overrides one, or implements an interface's) goes through its accessor slot; any other one
-//! calls its declared accessor directly, and one without a declared accessor reads or writes its
-//! backing field. A value class's properties are final: they never dispatch, whatever slot an
-//! interface it implements gave them. What a slot physically is stays the target's, which is why
-//! the slot lookup is the caller's.
+//! Whether an access dispatches is the checker's decision, recorded on the declaration
+//! ([`crate::ir::IrProperty::dispatched`], and on a member extension's layout): such an access
+//! goes through its accessor slot; any other one calls its declared accessor directly, and one
+//! without a declared accessor reads or writes its backing field. What a slot physically is stays
+//! the target's, which is why the slot lookup is the caller's.
 
 use crate::fir::ResolvedPropertyOverrideTarget;
-use crate::ir::{ClassId, FunId, IrFile};
+use crate::ir::{ClassId, FunId, IrFile, IrLocalPropertyLayout};
 
 use super::{local_property_target, SlotKey};
 
@@ -18,6 +17,16 @@ use super::{local_property_target, SlotKey};
 pub enum AccessorRole {
     Getter,
     Setter,
+}
+
+impl AccessorRole {
+    /// The table key of this accessor of `target`.
+    pub fn key(self, target: ResolvedPropertyOverrideTarget) -> SlotKey {
+        match self {
+            Self::Getter => SlotKey::Getter(target),
+            Self::Setter => SlotKey::Setter(target),
+        }
+    }
 }
 
 /// How one access to a class's property is carried out. `D` is the target's dispatch record.
@@ -32,8 +41,8 @@ pub enum MemberPropertyAccess<D> {
 }
 
 /// How an access of `role` to property `index` of `class` is carried out, or `None` for a
-/// property with neither a dispatched or declared accessor nor storage for it. `slot` answers
-/// which table entry, if any, a key dispatches through.
+/// dispatched property the target's table has no slot for, or one with neither a declared
+/// accessor nor storage. `slot` answers which table entry a key dispatches through.
 pub fn member_property_access<D>(
     ir: &IrFile,
     class: ClassId,
@@ -42,10 +51,9 @@ pub fn member_property_access<D>(
     slot: impl FnOnce(&SlotKey) -> Option<D>,
 ) -> Option<MemberPropertyAccess<D>> {
     let property = ir.classes[class as usize].properties.get(index)?;
-    let dispatched = local_property_target(ir, class, index)
-        .and_then(|target| dispatched_accessor(ir, class, target, role, slot));
-    if let Some(dispatch) = dispatched {
-        return Some(MemberPropertyAccess::Dispatch(dispatch));
+    if property.dispatched {
+        let target = local_property_target(ir, class, index)?;
+        return slot(&role.key(target)).map(MemberPropertyAccess::Dispatch);
     }
     let accessor = match role {
         AccessorRole::Getter => property.getter,
@@ -57,39 +65,33 @@ pub fn member_property_access<D>(
     property.backing_field.map(MemberPropertyAccess::Field)
 }
 
-/// The slot an access of `role` to property `target`, on a receiver of `class`, dispatches
-/// through, or `None` when it calls the accessor directly. A value class's properties are final, so
-/// they never dispatch. This is the one place that decides it, for a class's own properties
-/// ([`member_property_access`]) and for its member extension and context-parameter properties
-/// alike.
-pub fn dispatched_accessor<D>(
-    ir: &IrFile,
-    class: ClassId,
-    target: ResolvedPropertyOverrideTarget,
-    role: AccessorRole,
-    slot: impl FnOnce(&SlotKey) -> Option<D>,
-) -> Option<D> {
-    if ir.classes[class as usize].is_value {
-        return None;
+/// Whether an access to the receiver property `layout` describes (a member extension, or a
+/// member with context parameters) dispatches, as the checker recorded it.
+pub fn receiver_property_dispatches(ir: &IrFile, layout: &IrLocalPropertyLayout) -> bool {
+    match layout {
+        IrLocalPropertyLayout::MemberExtension { dispatched, .. } => *dispatched,
+        IrLocalPropertyLayout::Member {
+            class, property, ..
+        } => ir.classes[*class as usize]
+            .properties
+            .get(*property as usize)
+            .is_some_and(|property| property.dispatched),
+        IrLocalPropertyLayout::TopLevelStorage { .. }
+        | IrLocalPropertyLayout::TopLevelAccessor { .. } => false,
     }
-    slot(&match role {
-        AccessorRole::Getter => SlotKey::Getter(target),
-        AccessorRole::Setter => SlotKey::Setter(target),
-    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::fir::PropertyId;
-    use crate::ir::IrLocalPropertyLayout;
     use crate::types::Ty;
 
     use super::super::fixtures::{add_method, class, field, function, stored_property};
 
-    /// A class `Box` with one `Int` property backed by field 0, optionally with a declared getter
-    /// and a layout identity that makes it dispatch.
-    fn boxed(getter: bool, dispatches: bool) -> (IrFile, ClassId, Option<FunId>) {
+    /// A class `Box` with one `Int` property backed by field 0, optionally with a declared getter,
+    /// that the checker recorded as dispatching or not.
+    fn boxed(getter: bool, dispatched: bool) -> (IrFile, ClassId, Option<FunId>) {
         let mut ir = IrFile::default();
         let owner = class(&mut ir, "Box", "kotlin/Any", 0);
         ir.classes[owner as usize].fields = vec![field("value", Ty::Int)];
@@ -102,26 +104,25 @@ mod tests {
             )
         });
         property.getter = accessor;
+        property.dispatched = dispatched;
         ir.classes[owner as usize].properties.push(property);
-        if dispatches {
-            ir.local_property_layouts.insert(
-                PropertyId::from_raw(7),
-                IrLocalPropertyLayout::Member {
-                    class: owner,
-                    owner: crate::types::type_name("Box"),
-                    backing_field: Some(0),
-                    getter: accessor,
-                    setter: None,
-                    interface: false,
-                    name: "value".to_string(),
-                    ty: Ty::Int,
-                    mutable: false,
-                    private: false,
-                    context_parameters: Vec::new(),
-                    property: 0,
-                },
-            );
-        }
+        ir.local_property_layouts.insert(
+            PropertyId::from_raw(7),
+            IrLocalPropertyLayout::Member {
+                class: owner,
+                owner: crate::types::type_name("Box"),
+                backing_field: Some(0),
+                getter: accessor,
+                setter: None,
+                interface: false,
+                name: "value".to_string(),
+                ty: Ty::Int,
+                mutable: false,
+                private: false,
+                context_parameters: Vec::new(),
+                property: 0,
+            },
+        );
         (ir, owner, accessor)
     }
 
@@ -130,7 +131,7 @@ mod tests {
     }
 
     #[test]
-    fn a_property_with_a_slot_dispatches_through_its_accessor_slot() {
+    fn a_dispatched_property_goes_through_its_accessor_slot() {
         let (ir, owner, _) = boxed(true, true);
         let target = local_property_target(&ir, owner, 0).expect("a dispatch target");
         assert_eq!(
@@ -140,30 +141,29 @@ mod tests {
     }
 
     #[test]
-    fn a_property_without_a_slot_calls_its_declared_accessor() {
-        let (ir, owner, getter) = boxed(true, true);
+    fn a_dispatched_property_the_table_has_no_slot_for_has_no_access() {
+        let (ir, owner, _) = boxed(true, true);
         assert_eq!(
             member_property_access(&ir, owner, 0, AccessorRole::Getter, |_| None::<()>),
+            None
+        );
+    }
+
+    #[test]
+    fn a_final_property_calls_its_declared_accessor_whatever_slot_it_has() {
+        let (ir, owner, getter) = boxed(true, false);
+        assert_eq!(
+            member_property_access(&ir, owner, 0, AccessorRole::Getter, slot),
             Some(MemberPropertyAccess::Accessor(getter.expect("a getter")))
         );
     }
 
     #[test]
-    fn a_property_without_an_accessor_uses_its_backing_field() {
+    fn a_final_property_without_an_accessor_uses_its_backing_field() {
         let (ir, owner, _) = boxed(false, false);
         assert_eq!(
             member_property_access(&ir, owner, 0, AccessorRole::Setter, slot),
             Some(MemberPropertyAccess::Field(0))
-        );
-    }
-
-    #[test]
-    fn a_value_classs_property_never_dispatches() {
-        let (mut ir, owner, getter) = boxed(true, true);
-        ir.classes[owner as usize].is_value = true;
-        assert_eq!(
-            member_property_access(&ir, owner, 0, AccessorRole::Getter, slot),
-            Some(MemberPropertyAccess::Accessor(getter.expect("a getter")))
         );
     }
 
@@ -174,5 +174,14 @@ mod tests {
             member_property_access(&ir, owner, 1, AccessorRole::Getter, slot),
             None
         );
+    }
+
+    #[test]
+    fn a_receiver_property_dispatches_as_its_declaration_recorded() {
+        let (mut ir, owner, _) = boxed(true, true);
+        let layout = ir.local_property_layouts[&PropertyId::from_raw(7)].clone();
+        assert!(receiver_property_dispatches(&ir, &layout));
+        ir.classes[owner as usize].properties[0].dispatched = false;
+        assert!(!receiver_property_dispatches(&ir, &layout));
     }
 }

@@ -162,29 +162,34 @@ fn a_bare_return_leaves_a_unit_returning_suspend_function() {
 }
 
 #[test]
-fn a_non_local_return_crossing_finally_keeps_the_exact_fail_closed_diagnostic() {
+fn a_non_local_return_crossing_finally_runs_the_finally_on_both_paths() {
+    // The lambda's suspension and its `finally` are placed in `guarded`'s frame, where kotlinc's
+    // transformer builds the one machine over them. The `return` leaves through the `finally`.
     const MAIN: &str = "import lib.*\n\
-        suspend fun one(): String? = null\n\
-        fun consume(value: Int) {}\n\
-        suspend fun guarded(): String? {\n\
-            visit(1) {\n\
+        import kotlinx.coroutines.runBlocking\n\
+        import kotlinx.coroutines.yield\n\
+        var finals = 0\n\
+        suspend fun one(at: Int, index: Int): String? {\n\
+            yield()\n\
+            return if (index == at) \"hit\" else null\n\
+        }\n\
+        fun consume(value: Int) { finals = finals + value }\n\
+        suspend fun guarded(at: Int): String? {\n\
+            visit(3) {\n\
                 try {\n\
-                    val value = one()\n\
+                    val value = one(at, it)\n\
                     if (value != null) return value\n\
                 } finally {\n\
                     consume(1)\n\
                 }\n\
             }\n\
             return null\n\
+        }\n\
+        fun box(): String {\n\
+            val hit = runBlocking { guarded(1) }\n\
+            if (hit != \"hit\" || finals != 2) return \"F: \" + hit + \" \" + finals\n\
+            val miss = runBlocking { guarded(5) }\n\
+            return if (miss == null && finals == 5) \"OK\" else \"F: \" + miss + \" \" + finals\n\
         }\n";
-    let (cp, jdk) = classpath();
-    let outcome = common::backend_outcome_in_process(MAIN, "Main", &cp, Some(jdk.as_path()))
-        .expect("the unsupported shape is frontend-valid");
-    assert_eq!(
-        outcome,
-        common::BackendOutcome::Rejected(vec![
-            "krusty: this suspend-function shape is not yet supported by the IR backend"
-                .to_string()
-        ])
-    );
+    assert_eq!(run("nonlocal_finally", MAIN), "OK");
 }

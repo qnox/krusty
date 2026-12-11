@@ -44,16 +44,29 @@ const SOURCE_DIRECTIVES: [&str; 5] = [
     RETURN_VALUE_CHECKER_MODE_DIRECTIVE,
     OPT_IN_DIRECTIVE,
 ];
+
+/// A file-leading U+FEFF is not part of the first directive line. A mark on a later line stays.
+fn directive_source_line(index: usize, line: &str) -> &str {
+    if index == 0 {
+        line.strip_prefix('\u{feff}').unwrap_or(line)
+    } else {
+        line
+    }
+}
+
 mod deprecation_migrations;
 mod language_versions;
 mod session;
 mod table;
 
+pub use crate::compilation_target::CompilationTarget;
 pub use deprecation_migrations::DeprecationMigration;
 pub use deprecation_migrations::DeprecationMigrations;
 pub use language_versions::{vendored_language_versions, LanguageVersionPolicy, VersionStatus};
 pub use session::Session;
-pub use table::{vendored_table, BehaviorAfterSinceVersion, FeatureTable, LanguageFeature};
+pub use table::{
+    vendored_table, BehaviorAfterSinceVersion, DeprecationLinkStyle, FeatureTable, LanguageFeature,
+};
 
 /// One explicit language-feature state, as kotlinc's `specificFeatures` map holds it: the effect of
 /// an `@Enables`/`@Disables` argument, a `-XXLanguage:` argument, or a `// LANGUAGE:` directive.
@@ -134,6 +147,8 @@ pub struct LangFeatures {
     /// defaults, and whether it keeps that release's defects.
     reference: ReferenceProfile,
     language_version: LanguageVersion,
+    /// `-api-version`: declarations whose `@SinceKotlin` is newer cannot be used.
+    api_version: LanguageVersion,
     enabled: HashSet<String>,
     /// The explicitly set features and their states, in kotlinc's `specificFeatures` sense. These
     /// decide whether the output is pre-release ([`Self::is_pre_release`]).
@@ -166,10 +181,13 @@ impl LangFeatures {
     /// ([`crate::kotlin_version::environment_release`]), for a test harness or tool that mirrors a
     /// provisioned kotlinc. A compilation never calls this: it carries its own features.
     pub fn from_environment() -> Self {
-        Self::for_language_version_in_release(
-            crate::kotlin_version::environment_release(),
-            LanguageVersion::default(),
-        )
+        Self::for_release_default(crate::kotlin_version::environment_release())
+    }
+
+    /// The default features of one reference release at that release's own default language level
+    /// (its `LanguageVersion.LATEST_STABLE`), not the newest stable release's.
+    pub fn for_release_default(release: KotlinVersion) -> Self {
+        Self::for_language_version_in_release(release, LanguageVersion::default_for(release))
     }
 
     fn for_language_version_in_release(
@@ -196,6 +214,7 @@ impl LangFeatures {
         Self {
             reference: ReferenceProfile::of_release(release),
             language_version,
+            api_version,
             enabled,
             specific: BTreeMap::new(),
             opted_in: BTreeSet::new(),
@@ -214,7 +233,11 @@ impl LangFeatures {
         self.specific.iter().any(|(name, &enabled)| {
             enabled
                 && table.get(name).is_some_and(|feature| {
-                    feature.forces_pre_release_binaries_if_enabled(versions, self.language_version)
+                    feature.forces_pre_release_binaries_if_enabled(
+                        versions,
+                        self.reference,
+                        self.language_version,
+                    )
                 })
         })
     }
@@ -230,6 +253,7 @@ const MODELED_FEATURES: &[&str] = &[
     "BareArrayClassLiteral",
     "CallableReferencesToContextual",
     "CheckOptInOnPureEnumEntries",
+    "ConcurrentMapPurelyImplemented",
     "ContextParameters",
     "ContextReceivers",
     "ContextSensitiveResolutionUsingExpectedType",
@@ -237,6 +261,7 @@ const MODELED_FEATURES: &[&str] = &[
     "DataClassCopyRespectsConstructorVisibility",
     "EagerLambdaAnalysis",
     "EnableNameBasedDestructuringShortForm",
+    "EnforceMissingNamedArgumentsOnJavaAnnotation",
     "EnumEntries",
     "ErrorAboutDataClassCopyVisibilityChange",
     "ExplicitBackingFields",
@@ -244,12 +269,18 @@ const MODELED_FEATURES: &[&str] = &[
     "ForbidAnnotationsTypeArgumentsAndParenthesesForPackageQualifier",
     "ForbidArrayOfNothingInLhsOfClassLiteral",
     "ForbidExternalEnumEntriesAndPrimaryConstructorProperties",
+    "ForbidJavaClassPropertyReferences",
+    "ForbidNonTopLevelEagerInitialization",
     "ForbidOperatorEqualsInEnumEntriesAndAnonymousObjects",
+    "ForbidSamConstructorCallsWithMissingDependencySupertype",
     "ForbidUpperBoundsViolationOnTypeOperatorAndParameterBounds",
     "ForbidUselessTypeArgumentsIn25",
+    "ForbidUselessTypeArgumentsIn26",
     "ForbidValueClassRecursionViaTypeParameters",
     "FullValueClasses",
     "ImplicitSignedToUnsignedIntegerConversion",
+    "ImprovedCapturedTypeApproximationInInference",
+    "JvmInlineScopesNumbers",
     "JvmSupportRecursiveTypeOf",
     "MultiDollarInterpolation",
     "MultiPlatformProjects",
@@ -257,16 +288,20 @@ const MODELED_FEATURES: &[&str] = &[
     "NestedTypeAliases",
     "NormalizeNaNValuesInConstContext",
     "NullableNothingInReifiedPosition",
+    "PreciseSimplificationToFlexibleLowerConstraint",
     "PrioritizedEnumEntries",
     "ProhibitIntersectionReifiedTypeParameter",
+    "ProhibitVarInJsModuleFile",
     "PropertyParamAnnotationDefaultTargetMode",
     "ReportDeprecatedCompanionInDelegation",
     "ReportDeprecationsOfClassifiersInImplicitInvokes",
     "ReportDeprecationsOfOuterImportedClasses",
     "ReportReificationProblemsInDnnAndFlexible",
+    "ReportSubclassCantCallCompanionProtectedNonStaticWithGenerics",
     "ReportTypeVarianceConflictsInDnnAndFlexible",
     "UnitConversionsOnArbitraryExpressions",
     "WhenGuards",
+    "WrapContinuationForTailCallFunctions",
 ];
 
 /// Features kotlinc consults only while the second feature is disabled, so they have no effect
@@ -297,10 +332,15 @@ impl LangFeatures {
         MODELED_FEATURES.binary_search(&name).is_ok()
     }
 
-    /// Whether enabling `name` under these settings changes nothing krusty does not model: the
-    /// feature is modeled, or every effect it has is gated off by a feature these settings enable.
-    pub fn models_enabled(&self, name: &str) -> bool {
+    /// Whether enabling `name` in a compilation for `target` changes nothing krusty does not model:
+    /// the feature is modeled, only other platforms' checkers consult it, or every effect it has is
+    /// gated off by a feature these settings enable.
+    pub fn models_enabled(&self, name: &str, target: CompilationTarget) -> bool {
         Self::models(name)
+            || self
+                .table()
+                .get(name)
+                .is_some_and(|feature| feature.is_inert_for(target))
             || SUBSUMED_FEATURES
                 .iter()
                 .any(|&(feature, by)| feature == name && self.has(by))
@@ -312,6 +352,11 @@ impl LangFeatures {
         self.table().get(name).is_some_and(|feature| {
             feature.is_enabled_by_default(self.language_version, api_version)
         })
+    }
+
+    /// `-api-version`: the newest `@SinceKotlin` level a declaration may require.
+    pub const fn api_version(&self) -> LanguageVersion {
+        self.api_version
     }
 
     /// The public source-language level from which this feature baseline was derived.
@@ -348,6 +393,9 @@ impl LangFeatures {
             .find_map(|table| table.get(name))
             .unwrap_or_else(|| panic!("no supported kotlinc has the language feature {name}"));
         let presentable = &feature.presentable_name;
+        if feature.test_only {
+            return Some(format!("The feature \"{presentable}\" is unsupported."));
+        }
         let message = match feature.since_version {
             None => {
                 let default_flag = format!("-XXLanguage:+{name}");
@@ -411,9 +459,17 @@ impl LangFeatures {
     /// The release-owned formatting policy for a deprecation diagnostic whose leading message is
     /// only known when the checker has selected the declaration involved.
     pub fn deprecation_warning_format(&self, feature: &str) -> Option<DeprecationWarningFormat> {
+        let link = if self
+            .reference
+            .has(crate::kotlin_version::Quirk::DeprecationWarningLinkEndsTheSentence)
+        {
+            DeprecationLinkStyle::Sentence
+        } else {
+            DeprecationLinkStyle::Labelled
+        };
         self.table()
             .get(feature)
-            .map(LanguageFeature::deprecation_warning_format)
+            .map(|feature| feature.deprecation_warning_format(link))
     }
 
     /// The explicitly set features and their states, by name.
@@ -470,10 +526,12 @@ impl LangFeatures {
     /// by kotlinc's rules in the command line's `language_settings`, never here.
     pub fn apply_directive(&mut self, payload: &str) {
         for tok in payload.split([' ', ',', '\t']).filter(|s| !s.is_empty()) {
-            if let Some(name) = tok.strip_prefix('+') {
-                self.enable(name);
-            } else if let Some(name) = tok.strip_prefix('-') {
-                self.disable(name);
+            let (sign, name) = match tok.as_bytes().first() {
+                Some(b'+' | b'-') => tok.split_at(1),
+                _ => continue,
+            };
+            for spelling in self.table().spellings_in_release(name) {
+                self.set(spelling, sign == "+");
             }
         }
     }
@@ -481,8 +539,8 @@ impl LangFeatures {
     /// The features `src` compiles under: these, with its directives applied. A source without
     /// directives borrows these instead of copying them.
     pub fn for_source(&self, src: &str) -> std::borrow::Cow<'_, LangFeatures> {
-        let has_directive = src.lines().any(|line| {
-            let line = line.trim_start();
+        let has_directive = src.lines().enumerate().any(|(index, line)| {
+            let line = directive_source_line(index, line).trim_start();
             SOURCE_DIRECTIVES
                 .iter()
                 .any(|directive| line.starts_with(directive))
@@ -498,8 +556,8 @@ impl LangFeatures {
     /// Collect every `// LANGUAGE:` directive in a source file. This is how the kotlinc test
     /// infrastructure (and thus our conformance harness) specifies the flags a test compiles under.
     pub fn apply_source_directives(&mut self, src: &str) {
-        for line in src.lines() {
-            let l = line.trim_start();
+        for (index, line) in src.lines().enumerate() {
+            let l = directive_source_line(index, line).trim_start();
             if let Some(rest) = l.strip_prefix(LANGUAGE_DIRECTIVE) {
                 self.apply_directive(rest);
             }
@@ -658,6 +716,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn source_directives_follow_the_selected_release_feature_names() {
+        let mut current = LangFeatures::for_release_default(KotlinVersion::V2_5_0);
+        current.apply_directive("+CompanionBlocksAndExtensions -CompanionBlocks");
+        assert!(current.has("CompanionExtensions"));
+        assert!(!current.has("CompanionBlocks"));
+
+        let mut older = LangFeatures::for_release_default(KotlinVersion::V2_4_21);
+        older.apply_directive("+CompanionBlocks");
+        assert!(older.has("CompanionBlocksAndExtensions"));
+        older.apply_directive("-CompanionExtensions");
+        assert!(!older.has("CompanionBlocksAndExtensions"));
+    }
+
+    #[test]
+    fn a_release_default_uses_that_releases_latest_stable_language_level() {
+        // `UnnamedLocalVariables` is stable since 2.5: a 2.5.0 compiler enables it by default,
+        // a 2.4 one does not.
+        assert!(
+            LangFeatures::for_release_default(KotlinVersion::V2_5_0).has("UnnamedLocalVariables")
+        );
+        assert!(
+            !LangFeatures::for_release_default(KotlinVersion::V2_4_21).has("UnnamedLocalVariables")
+        );
+    }
+
+    #[test]
     fn a_return_value_checker_directive_selects_the_checker_mode() {
         for (spelling, mode) in [
             ("FULL", ReturnValueCheckerMode::Full),
@@ -671,6 +755,18 @@ mod tests {
                 .into_owned();
             assert_eq!(features.return_value_checker_mode(), mode, "{spelling}");
         }
+    }
+
+    #[test]
+    fn a_leading_byte_order_mark_does_not_hide_a_language_directive() {
+        let module = LangFeatures::for_release_default(KotlinVersion::V2_4_21);
+        let marked =
+            module.for_source("\u{feff}// LANGUAGE: +NameBasedDestructuring\nfun f() {}\n");
+        assert!(marked.has("NameBasedDestructuring"));
+        let program = module.for_source("\u{feff}fun box() = \"OK\"\n");
+        assert!(!program.has("NameBasedDestructuring"));
+        let later = module.for_source("fun f() {}\n\u{feff}// LANGUAGE: +NameBasedDestructuring\n");
+        assert!(!later.has("NameBasedDestructuring"));
     }
 
     #[test]
@@ -730,12 +826,12 @@ mod tests {
     /// Modeled before any supported release defines them: kotlinc added the feature in a release
     /// krusty does not support yet. An entry leaves this list when a supported release's table
     /// gains the feature, and the test below fails until it does.
-    const AHEAD_OF_SUPPORTED_RELEASES: &[&str] = &["NormalizeNaNValuesInConstContext"];
+    const AHEAD_OF_SUPPORTED_RELEASES: &[&str] = &[];
 
     #[test]
     fn modeled_features_are_sorted_kotlinc_features() {
         assert!(MODELED_FEATURES.windows(2).all(|pair| pair[0] < pair[1]));
-        let tables: Vec<_> = crate::kotlin_version::KotlinVersion::supported()
+        let tables: Vec<_> = crate::kotlin_version::KotlinVersion::modeled()
             .into_iter()
             .map(|version| FeatureTable::for_version(version).unwrap())
             .collect();
@@ -771,7 +867,7 @@ mod tests {
 
     #[test]
     fn language_level_enables_features_stable_in_2_4() {
-        let features = LangFeatures::new();
+        let features = LangFeatures::for_release_default(KotlinVersion::V2_4_21);
         for name in [
             "AllowAccessToProtectedFieldFromSuperCompanion",
             "BareArrayClassLiteral",
@@ -819,10 +915,22 @@ mod tests {
 
     #[test]
     fn experimental_language_levels_enable_their_standard_feature_baseline() {
-        let features = LangFeatures::for_language_version(LanguageVersion::V2_5);
-        assert!(features.has("ExplicitContextArguments"));
-        assert!(features.has("NameBasedDestructuring"));
-        assert!(features.has("ContextParameters"));
+        let experimental_in_24 = LangFeatures::for_language_version_in_release(
+            KotlinVersion::V2_4_21,
+            LanguageVersion::V2_5,
+        );
+        let experimental_in_25 = LangFeatures::for_language_version_in_release(
+            KotlinVersion::V2_5_0,
+            LanguageVersion::V2_6,
+        );
+        for features in [experimental_in_24, experimental_in_25] {
+            assert!(features.has("ExplicitContextArguments"));
+            assert!(features.has("NameBasedDestructuring"));
+            assert!(features.has("ContextParameters"));
+        }
+        let stable_in_25 = LangFeatures::for_release_default(KotlinVersion::V2_5_0);
+        assert!(stable_in_25.has("NameBasedDestructuring"));
+        assert!(!stable_in_25.has("ExplicitContextArguments"));
     }
 
     #[test]
@@ -848,33 +956,54 @@ mod tests {
 
     #[test]
     fn pre_release_follows_the_language_version_and_explicit_unreleased_features() {
-        assert!(!LangFeatures::for_language_version(LanguageVersion::V2_4).is_pre_release());
-        assert!(LangFeatures::for_language_version(LanguageVersion::V2_5).is_pre_release());
-        let mut features = LangFeatures::new();
-        features.apply_directive("+NameBasedDestructuring");
-        assert!(!features.is_pre_release(), "no pre-release marker");
-        features.apply_directive("+CompanionBlocksAndExtensions");
-        assert!(features.is_pre_release());
-        features.apply_directive("-CompanionBlocksAndExtensions");
-        assert!(
-            !features.is_pre_release(),
-            "a disabled feature forces nothing"
-        );
+        for (release, experimental, companion_feature) in [
+            (
+                KotlinVersion::V2_4_21,
+                LanguageVersion::V2_5,
+                "CompanionBlocksAndExtensions",
+            ),
+            (
+                KotlinVersion::V2_5_0,
+                LanguageVersion::V2_6,
+                "CompanionExtensions",
+            ),
+        ] {
+            assert!(
+                LangFeatures::for_language_version_in_release(release, experimental)
+                    .is_pre_release()
+            );
+            let mut features = LangFeatures::for_release_default(release);
+            assert!(!features.is_pre_release());
+            features.enable("NameBasedDestructuring");
+            assert!(!features.is_pre_release(), "no pre-release marker");
+            features.enable(companion_feature);
+            assert!(features.is_pre_release());
+            features.disable(companion_feature);
+            assert!(
+                !features.is_pre_release(),
+                "a disabled feature forces nothing"
+            );
+        }
     }
 
     #[test]
     fn value_class_recursion_deprecation_is_reported() {
         const FEATURE: &str = "ForbidValueClassRecursionViaTypeParameters";
         const MESSAGE: &str = "value class cannot be recursive.";
-        for release in KotlinVersion::supported() {
+        for release in KotlinVersion::modeled() {
+            // The link ends the sentence until 2.5.0, which labels it and drops the period.
+            let link = if release >= KotlinVersion::V2_5_0 {
+                "See: https://youtrack.jetbrains.com/issue/KT-85848"
+            } else {
+                "See https://youtrack.jetbrains.com/issue/KT-85848."
+            };
             assert_eq!(
                 LangFeatures::for_release(release, LanguageVersion::V2_4, LanguageVersion::V2_4)
                     .deprecation_warning_message(FEATURE, MESSAGE),
-                Some(
+                Some(format!(
                     "value class cannot be recursive. This will become an error in language \
-                     version 2.5. See https://youtrack.jetbrains.com/issue/KT-85848."
-                        .to_string()
-                ),
+                     version 2.5. {link}"
+                )),
                 "{release}"
             );
         }
@@ -884,6 +1013,15 @@ mod tests {
     fn unsupported_features_are_worded_like_kotlincs_renderer() {
         let mut features = LangFeatures::for_language_version(LanguageVersion::V2_4);
         let message = |features: &LangFeatures, name| features.unsupported_message(name);
+        for release in KotlinVersion::modeled() {
+            let features =
+                LangFeatures::for_release(release, LanguageVersion::V2_4, LanguageVersion::V2_4);
+            assert_eq!(
+                message(&features, "StrictEquals").as_deref(),
+                Some("The feature \"strict equals\" is unsupported."),
+                "{release}"
+            );
+        }
         assert_eq!(message(&features, "MultiDollarInterpolation"), None);
         features.disable("MultiDollarInterpolation");
         assert_eq!(

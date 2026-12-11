@@ -90,7 +90,7 @@ impl Parser<'_> {
                         init_order.push(ClassInit::PropInit(body_props.len()));
                         body_props.push(property);
                     }
-                    _ => type_aliases.push(self.parse_type_alias_syntax()),
+                    _ => type_aliases.push(self.parse_type_alias_syntax(visibility_of(&modifiers))),
                 }
                 continue;
             }
@@ -252,6 +252,7 @@ fn script_result_property(initializer: ExprId, span: Span) -> PropDecl {
         override_span: None,
         init: Some(initializer),
         is_lateinit: false,
+        lateinit_span: None,
         is_external: false,
         is_expect: false,
         is_actual: false,
@@ -279,6 +280,7 @@ fn script_result_property(initializer: ExprId, span: Span) -> PropDecl {
 /// whose members its body reaches like those of a context receiver, after its own.
 fn script_implicit_receiver(classifier: &str, at: Span) -> Param {
     Param {
+        name_span: None,
         name: String::new(),
         ty: simple_type_ref(classifier, at),
         span: at,

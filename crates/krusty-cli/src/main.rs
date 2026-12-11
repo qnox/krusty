@@ -7,6 +7,7 @@ use std::path::Path;
 use krusty::diag::DiagSink;
 use krusty::jvm::classpath::Classpath;
 use krusty::jvm::jvm_libraries::JvmLibraries;
+use krusty_cli::command_server::Printed;
 use krusty_cli::staged_output::StagedOutput;
 use krusty_cli::worker::{FailureKind, WorkFailure};
 use krusty_cli::{cli, kotlinc_arguments, verify};
@@ -15,6 +16,23 @@ use krusty_cli::{cli, kotlinc_arguments, verify};
 /// mimalloc than on the platform allocator; see the dependency's note in `Cargo.toml`.
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+/// What a thread of a krusty process that serves requests does when no request is running:
+/// give the system back the memory its heap holds free. The allocator keeps a thread's freed
+/// pages with that thread for its next allocation, and returns unused memory only as later
+/// allocations come by, so a process that goes quiet after a compilation would stay as large as
+/// that compilation made it.
+fn give_back_free_memory() -> krusty::worker_pool::AtRest {
+    extern "C" {
+        /// mimalloc's `mi_collect`: free what the calling thread's heap holds unused, and with
+        /// `force` return it to the system at once.
+        fn mi_collect(force: bool);
+    }
+    // SAFETY: `mi_collect` belongs to the allocator this binary links as `ALLOCATOR`. It takes
+    // no pointer, may be called from any thread at any time, and frees only memory that no
+    // allocation holds.
+    std::sync::Arc::new(|| unsafe { mi_collect(true) })
+}
 
 fn main() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
@@ -32,19 +50,12 @@ fn main() {
         run_kotlinc_native(&argv[1..]);
         return;
     }
-    // `krusty compilation-fingerprint <kotlinc arguments>` prints the digest of everything that
-    // compilation reads; a build tool keeps the previous output while it is unchanged.
+    // `krusty command-server` runs the command lines a build tool sends it, all in this process.
     if argv
         .first()
-        .is_some_and(|command| command == "compilation-fingerprint")
+        .is_some_and(|command| command == "command-server")
     {
-        match krusty_cli::compilation_fingerprint::fingerprint(argv[1..].to_vec()) {
-            Ok(fingerprint) => println!("{fingerprint}"),
-            Err(error) => {
-                eprintln!("error: {error}");
-                std::process::exit(1);
-            }
-        }
+        run_command_server();
         return;
     }
     // `krusty classpath-fingerprint [--view-cache <dir>] <kotlinc arguments>` prints the digest of
@@ -107,43 +118,115 @@ fn main() {
         run_persistent_worker(&argv);
         return;
     }
+    let status = run_command_line(argv, &mut |text| print!("{text}"), &mut |text| {
+        eprint!("{text}")
+    });
+    if status != 0 {
+        std::process::exit(status);
+    }
+}
+
+/// Serve command lines from standard input until it ends (`krusty_cli::command_server`). This
+/// thread and the pool's run them; a thread of its own waits for the requests.
+fn run_command_server() {
+    let output = std::sync::Arc::new(std::sync::Mutex::new(std::io::stdout()));
+    let fed = std::sync::Mutex::new(Ok(()));
+    krusty::worker_pool::Pool::of_process().run_submitted(&give_back_free_memory(), |submit| {
+        let served = krusty_cli::request_stream::serve(
+            &mut std::io::stdin().lock(),
+            &output,
+            &|line| {
+                krusty_cli::command_server::accept(line, run_command_line, |path| {
+                    krusty::jvm::classpath::forget_entries(&[path.to_path_buf()]);
+                    // What was just dropped is free memory in the threads that allocated it.
+                    krusty::worker_pool::Pool::of_process().rest();
+                })
+            },
+            submit,
+        );
+        *fed.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = served;
+    });
+    let fed = fed
+        .into_inner()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Err(error) = fed {
+        eprintln!("krusty: command-server: {error}");
+        std::process::exit(2);
+    }
+}
+
+/// Run one command line a build tool has for krusty and return its exit status: a compilation,
+/// or `compilation-fingerprint <kotlinc arguments>`, which prints the digest of everything that
+/// compilation reads so that a build tool keeps the previous output while it is unchanged.
+pub fn run_command_line(argv: Vec<String>, stdout: Printed<'_>, stderr: Printed<'_>) -> i32 {
+    if argv
+        .first()
+        .is_some_and(|command| command == "compilation-fingerprint")
+    {
+        return match krusty_cli::compilation_fingerprint::fingerprint(argv[1..].to_vec()) {
+            Ok(fingerprint) => {
+                stdout(format_args!("{fingerprint}\n"));
+                0
+            }
+            Err(error) => {
+                stderr(format_args!("error: {error}\n"));
+                1
+            }
+        };
+    }
+    run_compiler(argv, stdout, stderr)
+}
+
+/// Run the compiler as its command line `argv` asks and return the exit status. Everything it
+/// has to say goes to `stdout` and `stderr`, and nothing ends the process, so one process can
+/// run many command lines.
+pub fn run_compiler(argv: Vec<String>, stdout: Printed<'_>, stderr: Printed<'_>) -> i32 {
     let opts = cli::parse(argv);
 
     // kotlinc rejects a malformed command line before anything else, in these words.
     if let Some(report) = argument_error_report(&opts) {
-        eprint!("{report}");
-        std::process::exit(1);
+        stderr(format_args!("{report}"));
+        return 1;
     }
     if opts.print_version {
-        println!("{}", cli::version_line());
-        return;
+        stdout(format_args!("{}\n", cli::version_line()));
+        return 0;
     }
     if opts.print_help {
-        println!("{}", cli::HELP);
-        return;
+        stdout(format_args!("{}\n", cli::HELP));
+        return 0;
     }
     if let Some(report) = error_report(&opts) {
-        eprint!("{report}");
-        std::process::exit(if fails_kotlinc_too(&opts) { 1 } else { 2 });
+        stderr(format_args!("{report}"));
+        return opts.error_exit_status();
     }
-    eprint!("{}", parse_report(&opts));
-    if opts.sources.is_empty() && !opts.allow_no_source_files {
-        eprintln!("krusty: no source files. Use -help for usage.");
-        std::process::exit(2);
+    stderr(format_args!("{}", parse_report(&opts)));
+    if opts.sources.is_empty()
+        && !opts.allow_no_source_files
+        && opts.retired_version_error.is_none()
+    {
+        stderr(format_args!(
+            "krusty: no source files. Use -help for usage.\n"
+        ));
+        return 2;
     }
 
-    match compile(&opts) {
-        Ok(emitted) => println!(
-            "ok: emitted {emitted} class file(s) to {}",
-            opts.dest.display()
-        ),
+    match compile(&opts, stderr) {
+        Ok(emitted) => {
+            stdout(format_args!(
+                "ok: emitted {emitted} class file(s) to {}\n",
+                opts.dest.display()
+            ));
+            0
+        }
         Err(error) => {
-            eprint!("{error}");
-            std::process::exit(if error.plugin_refusal {
+            stderr(format_args!("{error}"));
+            if error.plugin_refusal {
                 EXIT_PLUGIN_REFUSAL
             } else {
                 1
-            });
+            }
         }
     }
 }
@@ -246,7 +329,7 @@ fn run_refusals(argv: Vec<String>) {
 fn refusals(opts: &cli::Options) -> Result<Vec<String>, String> {
     let invalid = argument_error_report(opts)
         .or_else(|| {
-            fails_kotlinc_too(opts)
+            opts.fails_kotlinc_too()
                 .then(|| error_report(opts))
                 .flatten()
         })
@@ -324,14 +407,15 @@ fn run_verify_compile(argv: &[String]) {
                 eprint!("{}", parse_report(&opts));
                 // A panic is one more way krusty fails this compilation, not a reason to lose the
                 // record of the build's other compilations.
-                let compiled =
-                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| compile(&opts)))
-                        .unwrap_or_else(|payload| {
-                            Err(CompileError::from(format!(
-                                "error: internal compiler panic: {}\n",
-                                panic_text(&*payload)
-                            )))
-                        });
+                let compiled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    compile(&opts, &mut |text| eprint!("{text}"))
+                }))
+                .unwrap_or_else(|payload| {
+                    Err(CompileError::from(format!(
+                        "error: internal compiler panic: {}\n",
+                        panic_text(&*payload)
+                    )))
+                });
                 record.krusty_millis = Some(started.elapsed().as_millis() as u64);
                 record.krusty_peak_rss_bytes = verify::peak_rss_bytes();
                 match compiled {
@@ -491,31 +575,47 @@ fn run_persistent_worker(startup: &[String]) {
             std::process::exit(2);
         }
     };
-    let stdin = std::io::stdin();
-    let stdout = std::io::stdout();
-    let mut input = stdin.lock();
-    let mut output = stdout.lock();
-    // A panic inside the compiler must fail ONE request, not the worker process: bazel would
-    // otherwise lose the worker mid-build and report it as a crash rather than as this target's
-    // failure. `compile` has `expect`s, and a compiler does panic in the field.
-    let serve = |unit: krusty_cli::worker::WorkUnit| {
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| compile_work_unit(unit)))
-            .unwrap_or_else(|payload| {
-                let detail = payload
-                    .downcast_ref::<&str>()
-                    .map(|s| s.to_string())
-                    .or_else(|| payload.downcast_ref::<String>().cloned())
-                    .unwrap_or_else(|| "panic".to_string());
-                Err(WorkFailure::new(
-                    FailureKind::Internal,
-                    format!("krusty: internal compiler panic: {detail}\n"),
-                ))
-            })
-    };
-    if let Err(error) = krusty_cli::worker::run(&mut input, &mut output, &setup, &serve) {
+    let serving = krusty_cli::worker::Serving::new(setup, std::sync::Arc::new(serve_work_unit));
+    let output = std::sync::Arc::new(std::sync::Mutex::new(std::io::stdout()));
+    let served = std::sync::Mutex::new(Ok(()));
+    // The requests are jobs on the process's pool: this thread and the pool's run them, and a
+    // thread of its own waits for bazel's next request.
+    krusty::worker_pool::Pool::of_process().run_submitted(&give_back_free_memory(), |submit| {
+        let ended = krusty_cli::request_stream::serve(
+            &mut std::io::stdin().lock(),
+            &output,
+            &|line| Ok(serving.accept(line)),
+            submit,
+        );
+        *served
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = ended;
+    });
+    let served = served
+        .into_inner()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Err(error) = served {
         eprintln!("krusty: worker: {error}");
         std::process::exit(1);
     }
+}
+
+/// Compile one work request. A panic inside the compiler must fail ONE request, not the worker
+/// process: bazel would otherwise lose the worker mid-build and report it as a crash rather than
+/// as this target's failure. `compile` has `expect`s, and a compiler does panic in the field.
+fn serve_work_unit(unit: krusty_cli::worker::WorkUnit) -> Result<(), WorkFailure> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| compile_work_unit(unit)))
+        .unwrap_or_else(|payload| {
+            let detail = payload
+                .downcast_ref::<&str>()
+                .map(|s| s.to_string())
+                .or_else(|| payload.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "panic".to_string());
+            Err(WorkFailure::new(
+                FailureKind::Internal,
+                format!("krusty: internal compiler panic: {detail}\n"),
+            ))
+        })
 }
 
 /// Run one translated work request: compile, then satisfy the outputs bazel declared for the action.
@@ -541,6 +641,7 @@ fn compile_work_unit(unit: krusty_cli::worker::WorkUnit) -> Result<(), WorkFailu
             .argument_errors
             .iter()
             .chain(&opts.errors)
+            .chain(&opts.retired_version_error)
             .map(String::as_str)
             .collect();
         if !errors.is_empty() {
@@ -549,7 +650,7 @@ fn compile_work_unit(unit: krusty_cli::worker::WorkUnit) -> Result<(), WorkFailu
                 format!("krusty: {}\n", errors.join("; ")),
             ));
         }
-        compile(&opts).map_err(|error| {
+        compile(&opts, &mut |text| eprint!("{text}")).map_err(|error| {
             let kind = if error.plugin_refusal {
                 FailureKind::Unimplemented
             } else {
@@ -559,7 +660,7 @@ fn compile_work_unit(unit: krusty_cli::worker::WorkUnit) -> Result<(), WorkFailu
         })?;
     }
     // A mixed target's Java compiles against the Kotlin classes just written, into the same jar.
-    if !unit.java.sources.is_empty() {
+    let java_entries = if !unit.java.sources.is_empty() {
         let java_home = std::env::var_os("JAVA_HOME")
             .filter(|home| !home.is_empty())
             .map(std::path::PathBuf::from)
@@ -571,20 +672,23 @@ fn compile_work_unit(unit: krusty_cli::worker::WorkUnit) -> Result<(), WorkFailu
             })?;
         unit.java
             .compile_into(&java_home, &unit.classpath, &unit.output_jar)
-            .map_err(|error| failed(format!("krusty: {error}\n")))?;
-    }
+            .map_err(|error| failed(format!("krusty: {error}\n")))?
+    } else {
+        Vec::new()
+    };
     krusty_cli::worker::package_resources(&unit.output_jar, &unit.resources)
         .map_err(|error| failed(format!("krusty: {error}\n")))?;
 
-    // Bazel fails an action whose DECLARED outputs are missing, so both must exist even though
-    // krusty has nothing distinct to put in them.
+    // Bazel fails an action whose DECLARED outputs are missing, so both must exist.
     if let Some(abi_jar) = &unit.abi_jar {
-        std::fs::copy(&unit.output_jar, abi_jar).map_err(|error| {
-            failed(format!(
-                "krusty: cannot write {}: {error}\n",
-                abi_jar.display()
-            ))
-        })?;
+        krusty_cli::worker::write_abi_jar(&unit.output_jar, abi_jar, &java_entries).map_err(
+            |error| {
+                failed(format!(
+                    "krusty: cannot write {}: {error}\n",
+                    abi_jar.display()
+                ))
+            },
+        )?;
     }
     if let Some(cri_file) = &unit.cri_file {
         std::fs::write(cri_file, b"").map_err(|error| {
@@ -613,15 +717,6 @@ fn argument_error_report(opts: &cli::Options) -> Option<String> {
     Some(report)
 }
 
-/// Whether an option error is kotlinc's own rather than a refusal of something kotlinc compiles.
-/// kotlinc exits with `COMPILATION_ERROR` (1) once its configuration reports any error, so such a
-/// command line exits 1 here too; one whose every error is a refusal exits 2.
-fn fails_kotlinc_too(opts: &cli::Options) -> bool {
-    opts.errors
-        .iter()
-        .any(|error| !opts.refusals.contains(error))
-}
-
 /// The options krusty reports and exits on before compiling: invalid ones, as kotlinc's `error:`
 /// lines, and ones krusty refuses, as `krusty: error:` lines.
 fn error_report(opts: &cli::Options) -> Option<String> {
@@ -638,6 +733,11 @@ fn error_report(opts: &cli::Options) -> Option<String> {
                     format!("error: {error}\n")
                 }
             })
+            .chain(
+                opts.retired_version_error
+                    .iter()
+                    .map(|error| format!("error: {error}\n")),
+            )
             .collect(),
     )
 }
@@ -701,6 +801,10 @@ fn configuration_report(opts: &cli::Options) -> Result<String, String> {
             }
         }
     }
+    if let Some(error) = &opts.retired_version_error {
+        report.push_str(&format!("error: {error}\n"));
+        failed = true;
+    }
     if failed {
         return Err(report);
     }
@@ -714,11 +818,16 @@ fn configuration_report(opts: &cli::Options) -> Result<String, String> {
 /// Extracted from `main` so the Bazel persistent worker can run a compilation and REPORT its failure
 /// instead of terminating: a worker that exits on a broken source takes the whole build's worker
 /// process down with it.
-pub fn compile(opts: &cli::Options) -> Result<usize, CompileError> {
+pub fn compile(opts: &cli::Options, stderr: Printed<'_>) -> Result<usize, CompileError> {
     let report = configuration_report(opts)?;
-    eprint!("{report}");
-    for note in &opts.fragment_library_notes {
-        eprintln!("info: {note}");
+    stderr(format_args!("{report}"));
+    let report_fragment_notes = |stderr: Printed<'_>| {
+        for note in &opts.fragment_library_notes {
+            stderr(format_args!("info: {note}\n"));
+        }
+    };
+    if opts.report_all_warnings {
+        report_fragment_notes(stderr);
     }
 
     let version = match opts.kotlin_reference_version {
@@ -741,7 +850,7 @@ pub fn compile(opts: &cli::Options) -> Result<usize, CompileError> {
     // Say so BEFORE an entry is silently dropped by the reader: a missing or unopenable jar
     // otherwise surfaces only as unresolved references with nothing pointing at the jar.
     for problem in cli::classpath_entry_problems(&opts.classpath) {
-        eprintln!("{problem}");
+        stderr(format_args!("{problem}\n"));
     }
     opts.check_jdk_release().map_err(|errors| {
         errors
@@ -755,11 +864,11 @@ pub fn compile(opts: &cli::Options) -> Result<usize, CompileError> {
     let effective_classpath = inputs.effective_classpath().to_vec();
     let plugins = opts.resolve_plugins(&effective_classpath);
     for note in &plugins.notes {
-        eprintln!("info: {note}");
+        stderr(format_args!("info: {note}\n"));
     }
     // kotlinc announces the argument before it compiles anything.
     if opts.jvm_enable_preview {
-        eprintln!("info: using preview Java language features");
+        stderr(format_args!("info: using preview Java language features\n"));
     }
     if !plugins.errors.is_empty() {
         return Err(plugins
@@ -769,15 +878,34 @@ pub fn compile(opts: &cli::Options) -> Result<usize, CompileError> {
             .collect::<String>()
             .into());
     }
-    let cp = std::rc::Rc::new(Classpath::new_with_friend_paths_and_jdk_release(
-        effective_classpath,
-        opts.friend_paths.clone(),
-        inputs.ct_sym_release(),
-    ));
+    let source_friend_paths = opts
+        .sources
+        .iter()
+        .enumerate()
+        .filter_map(|(index, source)| {
+            opts.source_friend_paths
+                .get(source)
+                .map(|paths| (index as u32, paths.clone()))
+        });
+    let cp = std::sync::Arc::new(
+        Classpath::new_with_friend_paths_and_jdk_release(
+            effective_classpath,
+            opts.friend_paths.clone(),
+            inputs.ct_sym_release(),
+        )
+        .with_source_friend_paths(source_friend_paths),
+    );
     // Construction is fallible: a corrupt selected dependency remains a terminal frontend
     // diagnostic and never becomes a queryable provider with an empty symbol index.
-    let libraries = JvmLibraries::new(cp.clone())
-        .map(|libraries| libraries.with_api_version(opts.language_settings.api_version));
+    let libraries = JvmLibraries::new(cp.clone()).map(|libraries| {
+        libraries
+            .with_api_version(opts.language_settings.api_version)
+            .with_concurrent_map_purely_implemented(
+                opts.language_settings
+                    .features
+                    .has("ConcurrentMapPurelyImplemented"),
+            )
+    });
     let platform =
         krusty::frontend::PlatformProvider::jvm(libraries).with_native_plugins(plugins.native);
     let source_inputs = opts
@@ -807,6 +935,10 @@ pub fn compile(opts: &cli::Options) -> Result<usize, CompileError> {
     // module it looked in), never resolution.
     let session =
         krusty::features::Session::new(opts.language_settings.features.clone(), &opts.module_name);
+    let session = match opts.worker_threads {
+        Some(threads) => session.with_worker_threads(threads),
+        None => session,
+    };
     let analysis = krusty::frontend::analyze_source_set_streaming(
         &source_inputs,
         platform,
@@ -908,7 +1040,13 @@ pub fn compile(opts: &cli::Options) -> Result<usize, CompileError> {
         report.push_str(&diags.render_all(&rendered, opts.diagnostic_names));
         return Err(report.into());
     }
-    eprint!("{}", diags.render_all(&rendered, opts.diagnostic_names));
+    if !opts.report_all_warnings {
+        report_fragment_notes(stderr);
+    }
+    stderr(format_args!(
+        "{}",
+        diags.render_all(&rendered, opts.diagnostic_names)
+    ));
 
     output.commit().map_err(|error| {
         format!(
@@ -995,5 +1133,53 @@ mod tests {
         ] {
             assert_eq!(report(&arguments), expected, "{arguments:?}");
         }
+    }
+
+    /// What a command line printed on each stream, and its exit status.
+    fn ran(arguments: &[&str]) -> (String, String, i32) {
+        let (mut stdout, mut stderr) = (String::new(), String::new());
+        let status = run_compiler(
+            arguments
+                .iter()
+                .map(|&argument| argument.to_owned())
+                .collect(),
+            &mut |text| stdout.push_str(&text.to_string()),
+            &mut |text| stderr.push_str(&text.to_string()),
+        );
+        (stdout, stderr, status)
+    }
+
+    #[test]
+    fn a_command_line_reports_to_its_caller_and_returns_its_exit_status() {
+        assert_eq!(
+            ran(&["-version"]),
+            (format!("{}\n", cli::version_line()), String::new(), 0)
+        );
+        assert_eq!(
+            ran(&[]),
+            (
+                String::new(),
+                "krusty: no source files. Use -help for usage.\n".to_owned(),
+                2
+            )
+        );
+        assert_eq!(
+            ran(&["-Xbackend-threads=-1", "A.kt"]),
+            (
+                String::new(),
+                "error: -Xbackend-threads value cannot be negative\n".to_owned(),
+                1
+            )
+        );
+        let missing = "/krusty-no-such-directory/Missing.kt";
+        let unreadable = std::fs::read_to_string(missing).expect_err("no such file");
+        assert_eq!(
+            ran(&[missing, "-no-stdlib", "-no-jdk"]),
+            (
+                String::new(),
+                format!("krusty: cannot read {missing}: {unreadable}\n"),
+                1
+            )
+        );
     }
 }

@@ -98,7 +98,7 @@ impl Checker<'_> {
         };
         for diagnostic in self
             .native_plugins
-            .host("main")
+            .host(self.session.module_name())
             .check_frontend_class(&context)
         {
             self.diags.frontend_plugin_diagnostic(diagnostic);

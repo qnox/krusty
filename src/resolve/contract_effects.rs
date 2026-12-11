@@ -81,7 +81,8 @@ impl Checker<'_> {
 
     /// The argument a contract [`crate::contracts::ParamRef`] refers to at selected call `call`,
     /// from the mapping its selection committed. `Param(i)` indexes the declaration's logical
-    /// parameters, leading context parameters first. A context parameter is supplied by the
+    /// parameters, value parameters first and context parameters after them, as kotlinc numbers
+    /// them. A context parameter is supplied by the
     /// context source selection chose or, when written at the call site, by its argument; a value
     /// parameter by the argument its committed slot holds. A parameter the mapping leaves without
     /// an argument (a default, an empty vararg) has none.
@@ -103,17 +104,22 @@ impl Checker<'_> {
         let slots = self.resolved_call_arg_slots.get(&call);
         // Explicit context arguments follow the value arguments in the committed slots.
         let explicit_contexts = contexts.iter().filter(|source| source.is_none()).count();
-        let ordinary = slots.map(|slots| slots.len().checked_sub(explicit_contexts));
-        let slot = match contexts.get(index) {
-            Some(Some(source)) => return Some(ContractArgument::Context(source)),
-            Some(None) => {
-                let explicit = contexts[..index]
-                    .iter()
-                    .filter(|source| source.is_none())
-                    .count();
-                ordinary??.checked_add(explicit)?
-            }
-            None => index - contexts.len(),
+        let value_count = match slots {
+            Some(slots) => slots.len().checked_sub(explicit_contexts)?,
+            None => 0,
+        };
+        let slot = match index.checked_sub(value_count) {
+            None => index,
+            Some(context) => match contexts.get(context)? {
+                Some(source) => return Some(ContractArgument::Context(source)),
+                None => {
+                    let explicit = contexts[..context]
+                        .iter()
+                        .filter(|source| source.is_none())
+                        .count();
+                    value_count + explicit
+                }
+            },
         };
         slots?
             .get(slot)
@@ -173,7 +179,7 @@ impl Checker<'_> {
         call: ExprId,
         conclusion: &crate::contracts::Condition,
         out: &mut Vec<(NarrowPath, Ty)>,
-        declined: &mut Vec<(String, Ty)>,
+        declined: &mut Vec<DeclinedFlowNarrowing>,
     ) {
         use crate::contracts::{Condition, ConditionType};
         match conclusion {
@@ -344,7 +350,7 @@ impl Checker<'_> {
         cond: ExprId,
         truth: bool,
         out: &mut Vec<(NarrowPath, Ty)>,
-        declined: &mut Vec<(String, Ty)>,
+        declined: &mut Vec<DeclinedFlowNarrowing>,
     ) {
         // A call compared with `null` proves its `returnsNotNull()`/`returns(null)` effects through
         // the null proof of its value (`null_check_narrowings`, `null_branch_narrowings`).
@@ -360,7 +366,7 @@ impl Checker<'_> {
         call: ExprId,
         result: crate::contracts::ReturnsValue,
         out: &mut Vec<(NarrowPath, Ty)>,
-        declined: &mut Vec<(String, Ty)>,
+        declined: &mut Vec<DeclinedFlowNarrowing>,
     ) {
         let Some(contract) = self.contract_for_call(call) else {
             return;

@@ -20,6 +20,13 @@
 //! after its sleep and exits with status 4. `KRUSTY_RECORDER_FAILURE_COMPANION` names a module
 //! whose start the failing module waits for, and which waits for the failure's end before continuing.
 //! Both waits are bounded; event markers are published after the corresponding event is recorded.
+//! It is run as krusty-toolchain runs krusty: as `command-server`, it reads `run` requests from
+//! its standard input and answers each as `krusty command-server` does, running itself with the
+//! request's arguments for what the command line prints and how it exits, the requests it has
+//! together. When `KRUSTY_RECORDER_PROCESSES` names a file, it appends `server` to it when it
+//! starts as a command server, and `process` when it is run for a command line of its own.
+//! When `KRUSTY_RECORDER_FORGOTTEN` names a file, the server appends to it the path of each `forget`
+//! request, in the order it reads them.
 //! It records no `compilation-fingerprint` request: it
 //! answers one with the contents of the file named for the module in the directory
 //! `KRUSTY_RECORDER_FINGERPRINTS` names, and fails one when there is none.
@@ -120,6 +127,29 @@ fi
 ";
 
 const TOOLCHAIN_RECORDER: &str = "
+if [ \"${1:-}\" = command-server ]; then
+  if [ -n \"${KRUSTY_RECORDER_PROCESSES:-}\" ]; then echo server >> \"$KRUSTY_RECORDER_PROCESSES\"; fi
+  tab=$(printf '\\t')
+  while IFS=$tab read -r verb id arguments stdout stderr; do
+    if [ \"$verb\" = forget ]; then
+      if [ -n \"${KRUSTY_RECORDER_FORGOTTEN:-}\" ]; then printf '%s\\n' \"$id\" >> \"$KRUSTY_RECORDER_FORGOTTEN\"; fi
+      continue
+    fi
+    (
+      set --
+      while IFS= read -r argument; do
+        set -- \"$@\" \"$(printf '%s\\n' \"$argument\" | sed -e 's/^\"//' -e 's/\"$//' -e 's/\\\\\\(.\\)/\\1/g')\"
+      done < \"$arguments\"
+      KRUSTY_RECORDER_SERVED=1 \"$0\" \"$@\" > \"$stdout\" 2> \"$stderr\"
+      printf '%s\\t%s\\n' \"$id\" \"$?\"
+    ) &
+  done
+  wait
+  exit 0
+fi
+if [ -n \"${KRUSTY_RECORDER_PROCESSES:-}\" ] && [ -z \"${KRUSTY_RECORDER_SERVED:-}\" ]; then
+  echo process >> \"$KRUSTY_RECORDER_PROCESSES\"
+fi
 for argument in \"$@\"; do
   case $argument in -module-name=*) module=${argument#-module-name=} ;; esac
 done
@@ -312,6 +342,10 @@ fn implementation_jar() -> &'static Path {
             });
         command
             .args(["./gradlew", "-q", "jar"])
+            .arg(format!(
+                "-PkotlinVersion={}",
+                crate::support::kotlin_version()
+            ))
             .current_dir(&copy)
             .env("GRADLE_USER_HOME", gradle_user_home);
         if let Some(java_home) = std::env::var_os("KRUSTY_BUILD_TOOLS_JAVA_HOME") {
@@ -340,6 +374,10 @@ pub struct RecordingKrusty;
 impl Compiler for RecordingKrusty {
     fn identity(&self) -> Vec<(String, Vec<u8>)> {
         let mut identity = vec![
+            (
+                "reference release".to_string(),
+                crate::support::kotlin_version().as_bytes().to_vec(),
+            ),
             (
                 "recorder".to_string(),
                 recording_script(RECORDER).into_bytes(),
@@ -414,19 +452,14 @@ fn stdlib_jar() -> String {
 
 impl Compiler for RecordingKrustyCompilingPlugin<'_> {
     fn identity(&self) -> Vec<(String, Vec<u8>)> {
-        let mut identity = vec![
+        let mut identity = RecordingKrusty.identity();
+        identity.extend([
+            ("plugin".to_string(), self.plugin.as_bytes().to_vec()),
             (
-                "recorder".to_string(),
+                "plugin recorder".to_string(),
                 plugin_compiling_recorder().into_bytes(),
             ),
-            ("plugin".to_string(), self.plugin.as_bytes().to_vec()),
-            ("outputs".to_string(), OUTPUTS.as_bytes().to_vec()),
-            (
-                "java recorder".to_string(),
-                recording_script(JAVA_RECORDER).into_bytes(),
-            ),
-        ];
-        identity.extend(implementation_sources());
+        ]);
         identity
     }
 

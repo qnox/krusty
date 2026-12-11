@@ -102,14 +102,16 @@ pub(super) fn function_value_types_with(
     out
 }
 
-/// The default a fresh temporary of `ty` starts from. Every such temporary is assigned before it is
-/// read; the target decides how the placeholder is represented.
-pub fn zero_value(
+/// A temporary is assigned by its selected branch before it is read. An explicit placeholder is
+/// needed only when its storage starts uninitialized.
+pub(super) fn temporary_initializer(
     ir: &mut IrFile,
     representation: &dyn CoroutineRepresentation,
     ty: &Ty,
-) -> ExprId {
-    ir.add_expr(IrExpr::Const(representation.zero(ty)))
+) -> Option<ExprId> {
+    representation
+        .temporary_initializer(ty)
+        .map(|value| ir.add_expr(IrExpr::Const(value)))
 }
 
 /// A local of the bottom type (`var x = null` — `Ty::Null`) has exactly one possible value, so

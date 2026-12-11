@@ -251,30 +251,26 @@ impl Checker<'_> {
             {
                 self.report_nullable_receiver(self.assignment_member_dot_span(s), rt);
             }
-            ExplicitPropertyWrite::None => match rt.kind() {
-                TyKind::Error => {}
-                TyKind::Obj(..) => {
-                    let hidden_deprecated = self
-                        .resolver()
-                        .receiver_has_hidden_deprecated_property_accessor(
-                            rt,
-                            name,
-                            crate::symbol_resolver::PropertyAccess::Write,
-                        );
-                    self.diags.report_error(
-                        self.assignment_member_name_span(s, name),
-                        super::diagnostic_selection::unresolved_member_message(
-                            name,
-                            rt,
-                            hidden_deprecated,
-                        ),
-                    )
-                }
-                _ => self.diags.error(
-                    span,
-                    format!("cannot assign to a member of '{}'", rt.source_name()),
-                ),
-            },
+            ExplicitPropertyWrite::None
+                if matches!(rt.kind(), TyKind::Obj(..))
+                    || super::diagnostic_selection::receiver_type_parameter(rt).is_some() =>
+            {
+                let hidden_deprecated = self
+                    .resolver()
+                    .receiver_has_hidden_deprecated_property_accessor(
+                        rt,
+                        name,
+                        crate::symbol_resolver::PropertyAccess::Write,
+                    );
+                let report = self.unresolved_member_on_type(scope, name, rt, hidden_deprecated);
+                self.diags
+                    .report_error(self.assignment_member_name_span(s, name), report);
+            }
+            ExplicitPropertyWrite::None if rt == Ty::Error => {}
+            ExplicitPropertyWrite::None => self.diags.error(
+                span,
+                format!("cannot assign to a member of '{}'", rt.source_name()),
+            ),
         }
     }
 
@@ -313,6 +309,34 @@ impl Checker<'_> {
             "assignment",
         );
         if is_var || deferred_constructor_write {
+            // A body-local property with context parameters takes the values this site selects
+            // for them, exactly as its read does.
+            let local = self
+                .checked_body_local_property_for_write(site.receiver_ty, site.name)
+                .filter(|local| local.stable_declaration == stable_declaration)
+                .cloned();
+            let context_access = match local.map(|local| {
+                self.body_local_property_context_access(scope, site.receiver_ty, site.name, &local)
+            }) {
+                None => None,
+                Some(Ok(access)) => access,
+                Some(Err(PropertyReadAmbiguity::UnpublishedLocalProperty)) => {
+                    self.diags.error(
+                        target_span,
+                        body_local_property_selection::unpublished_local_property_message(
+                            site.name,
+                        ),
+                    );
+                    return;
+                }
+                Some(Err(_)) => {
+                    self.diags.error(
+                        target_span,
+                        format!("No context argument for '{}' found.", site.name),
+                    );
+                    return;
+                }
+            };
             let lowering = StmtLowering::MemberPropertyWrite {
                 stable_declaration,
                 backing_field: deferred_constructor_write,
@@ -321,7 +345,7 @@ impl Checker<'_> {
                 owner,
                 ty,
                 interface: self.resolved_owner_is_interface(owner),
-                context_access: None,
+                context_access,
             };
             self.stmt_lowers.insert(site.stmt, lowering);
         }
@@ -424,7 +448,7 @@ impl Checker<'_> {
             let Some(context_args) = property
                 .getter
                 .params
-                .get(1..1 + property.context_count)
+                .get(..property.context_count)
                 .and_then(|context_types| self.select_context_arguments(scope, context_types))
             else {
                 self.diags.error(

@@ -9,10 +9,10 @@ use super::super::{HeaderSyntaxArena, HeaderTypeId, ResolvedTy};
 use super::{
     DeclarationId, ResolvedClassifierContextParameter, ResolvedModuleIndex, UnpublishableType,
 };
-use crate::fir::ResolvedInterfaceDelegation;
+use crate::fir::{DeclarationFlags, DeclarationKind, ResolvedInterfaceDelegation};
 use crate::types::{Ty, TypeName};
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ResolvedClassifierHeader {
     pub declaration_name: Option<crate::types::ClassifierDeclarationName>,
     pub declaration: DeclarationId,
@@ -46,9 +46,36 @@ impl DeclaredSuperclass {
     }
 }
 
+/// Keep the resolved, validated written parents in declaration order. The superclass slot
+/// counts only surviving interfaces before it, even when validation removed a source parent.
+pub(crate) fn written_classifier_parents(
+    syntax: &HeaderSyntaxArena,
+    supertypes: &[HeaderTypeId],
+    resolved: &[Ty],
+    base: Option<HeaderTypeId>,
+    explicit: Option<Ty>,
+    listed: Option<usize>,
+    retained: impl Fn(Ty) -> bool,
+) -> Option<(Option<DeclaredSuperclass>, Vec<Ty>)> {
+    let slot = superclass_slot(syntax, supertypes, base, listed)?;
+    let mut before = 0;
+    let mut interfaces = Vec::new();
+    for (ordinal, &parent) in resolved.iter().enumerate() {
+        if Some(ordinal) != listed && retained(parent) {
+            before += usize::from(ordinal < slot);
+            interfaces.push(parent);
+        }
+    }
+    let superclass = explicit
+        .or_else(|| listed.map(|ordinal| resolved[ordinal]))
+        .filter(|&parent| retained(parent))
+        .map(|ty| DeclaredSuperclass::after(ty, before));
+    Some((superclass, interfaces))
+}
+
 /// How many of `supertypes` are written before the superclass: `base` when it is written with a
 /// constructor call, else the one at ordinal `listed`. An implicit superclass comes first.
-pub(crate) fn superclass_slot(
+fn superclass_slot(
     syntax: &HeaderSyntaxArena,
     supertypes: &[HeaderTypeId],
     base: Option<HeaderTypeId>,
@@ -84,6 +111,85 @@ impl ResolvedClassifierHeader {
 }
 
 impl ResolvedModuleIndex {
+    /// Select the source fragment's classifier declaration. An expect and its actual share the
+    /// classifier name, while their members and bounds belong to distinct declarations.
+    pub(crate) fn classifier_in_source(
+        &self,
+        classifier: TypeName,
+        source: Option<u32>,
+    ) -> Option<DeclarationId> {
+        self.retained_expect_classifiers
+            .get(&classifier)
+            .and_then(|declarations| {
+                self.source_fragments.visible_expect(
+                    source,
+                    declarations.iter().filter_map(|&declaration| {
+                        let anchor = self.declaration_anchor(declaration)?;
+                        Some((declaration, anchor.source.raw(), declaration))
+                    }),
+                )
+            })
+            .or_else(|| {
+                self.classifier_declaration(classifier)
+                    .filter(|&declaration| {
+                        let declared_in = self
+                            .declaration_anchor(declaration)
+                            .map(|anchor| anchor.source.raw());
+                        self.source_fragments
+                            .sees(source, declared_in, Some(declaration))
+                    })
+            })
+    }
+
+    /// Publish only a classifier's stable semantic identity. Ordinary body-local parent types may
+    /// depend on statement-local aliases and are completed by `publish_classifier_header` after the
+    /// authoritative Pass-2 lexical check; no provisional parent edge is stored here.
+    pub(crate) fn publish_classifier_identity(
+        &mut self,
+        declaration: DeclarationId,
+        classifier: TypeName,
+    ) {
+        if let Some(existing) = self.classifier_identities.insert(declaration, classifier) {
+            assert_eq!(
+                existing, classifier,
+                "a stable classifier declaration cannot change semantic identity"
+            );
+        }
+        if self.source_fragments.is_replaced_expect(declaration) {
+            let views = self
+                .retained_expect_classifiers
+                .entry(classifier)
+                .or_default();
+            if !views.contains(&declaration) {
+                views.push(declaration);
+            }
+            return;
+        }
+        match self.classifier_declarations.get(&classifier).copied() {
+            None => {
+                self.classifier_declarations
+                    .insert(classifier, Some(declaration));
+            }
+            Some(Some(existing)) if existing == declaration => {}
+            Some(Some(existing)) => {
+                let is_source_classifier = |declaration| {
+                    self.declaration_headers
+                        .get(declaration)
+                        .is_some_and(|header| {
+                            header.kind == DeclarationKind::Classifier
+                                && !header.flags.has(DeclarationFlags::COMPILER_GENERATED)
+                        })
+                };
+                assert!(
+                    is_source_classifier(existing) && is_source_classifier(declaration),
+                    "distinct generated classifiers cannot share one stable semantic identity"
+                );
+                self.classifier_declarations.insert(classifier, None);
+            }
+            Some(None) => {}
+        }
+    }
+
     /// Direct supertypes already recorded for `classifier`. `None` means this index has no
     /// hierarchy for that classifier; an empty list means the recorded hierarchy has no parent
     /// other than the implicit `Any`.

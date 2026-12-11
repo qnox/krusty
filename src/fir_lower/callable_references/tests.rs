@@ -368,7 +368,7 @@ fn function_invoke_reference_becomes_a_capturing_suspend_forwarder() {
 #[test]
 fn reflective_function_invoke_reference_marks_its_forwarder() {
     let platform: Box<dyn crate::libraries::SemanticPlatform> = Box::new(
-        crate::jvm::jvm_libraries::JvmLibraries::new(std::rc::Rc::new(
+        crate::jvm::jvm_libraries::JvmLibraries::new(std::sync::Arc::new(
             crate::jvm::classpath::Classpath::new(crate::toolchain::jvm_classpath_jars_for(
                 "// WITH_STDLIB",
             )),
@@ -866,7 +866,7 @@ fn adapted_generic_extension_reference_consumes_published_substitution() {
 #[test]
 fn size_only_primitive_array_constructor_reference_lowers_mechanically() {
     let platform: Box<dyn crate::libraries::SemanticPlatform> = Box::new(
-        crate::jvm::jvm_libraries::JvmLibraries::new(std::rc::Rc::new(
+        crate::jvm::jvm_libraries::JvmLibraries::new(std::sync::Arc::new(
             crate::jvm::classpath::Classpath::new(crate::toolchain::jvm_classpath_jars_for(
                 "// WITH_STDLIB",
             )),
@@ -893,7 +893,7 @@ fn size_only_primitive_array_constructor_reference_lowers_mechanically() {
 #[test]
 fn inline_array_initializer_is_spliced_before_common_ir_escapes() {
     let platform: Box<dyn crate::libraries::SemanticPlatform> = Box::new(
-        crate::jvm::jvm_libraries::JvmLibraries::new(std::rc::Rc::new(
+        crate::jvm::jvm_libraries::JvmLibraries::new(std::sync::Arc::new(
             crate::jvm::classpath::Classpath::new(crate::toolchain::jvm_classpath_jars_for(
                 "// WITH_STDLIB",
             )),
@@ -932,7 +932,7 @@ fn suspending_collection_map_is_structural_before_common_ir_escapes() {
             .expect("suspending collection-map lowering test requires the repository JDK modules"),
     );
     let platform: Box<dyn crate::libraries::SemanticPlatform> = Box::new(
-        crate::jvm::jvm_libraries::JvmLibraries::new(std::rc::Rc::new(
+        crate::jvm::jvm_libraries::JvmLibraries::new(std::sync::Arc::new(
             crate::jvm::classpath::Classpath::new(classpath),
         ))
         .expect("JVM provider initialization"),
@@ -1074,7 +1074,7 @@ fn suspend_inline_call_keeps_source_extent_and_semantic_inline_region() {
         source,
         "SuspendInlineRegion",
         Box::new(
-            crate::jvm::jvm_libraries::JvmLibraries::new(std::rc::Rc::new(
+            crate::jvm::jvm_libraries::JvmLibraries::new(std::sync::Arc::new(
                 crate::jvm::classpath::Classpath::new(classpath),
             ))
             .expect("JVM provider initialization"),
@@ -1128,7 +1128,7 @@ fn block_trailing_expression_keeps_its_checked_statement_line() {
 #[test]
 fn companion_extension_references_lower_as_receiverless_static_values() {
     let platform: Box<dyn crate::libraries::SemanticPlatform> = Box::new(
-        crate::jvm::jvm_libraries::JvmLibraries::new(std::rc::Rc::new(
+        crate::jvm::jvm_libraries::JvmLibraries::new(std::sync::Arc::new(
             crate::jvm::classpath::Classpath::new(crate::toolchain::jvm_classpath_jars_for(
                 "// WITH_REFLECT",
             )),
@@ -1136,7 +1136,8 @@ fn companion_extension_references_lower_as_receiverless_static_values() {
         .expect("JVM provider initialization"),
     );
     let ir = lower_single_source_with_platform(
-        "class C\n\
+        "// LANGUAGE: +CompanionBlocksAndExtensions\n\
+         class C\n\
          companion fun C.function(): String = \"OK\"\n\
          companion val C.property: String = \"OK\"\n\
          fun references() {\n\
@@ -1175,7 +1176,8 @@ fn companion_extension_references_lower_as_receiverless_static_values() {
 #[test]
 fn companion_associated_function_body_and_call_have_no_runtime_receiver_slot() {
     let ir = lower_single_source(
-        "class C\n\
+        "// LANGUAGE: +CompanionBlocksAndExtensions\n\
+         class C\n\
          companion fun C.echo(value: String): String = value\n\
          fun box(): String = C.echo(\"OK\")\n",
         "CompanionAssociatedCall",
@@ -1561,7 +1563,7 @@ fn unbound_inner_constructor_reference_maps_outer_and_vararg_parameters() {
 #[test]
 fn reflective_unbound_inner_constructor_reference_keeps_structural_identity() {
     let platform: Box<dyn crate::libraries::SemanticPlatform> = Box::new(
-        crate::jvm::jvm_libraries::JvmLibraries::new(std::rc::Rc::new(
+        crate::jvm::jvm_libraries::JvmLibraries::new(std::sync::Arc::new(
             crate::jvm::classpath::Classpath::new(crate::toolchain::jvm_classpath_jars_for(
                 "// WITH_REFLECT",
             )),

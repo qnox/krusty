@@ -63,6 +63,11 @@ fn receiver_type_args_match(
     }
     let erased_top = |t: Ty| {
         let t = t.projection_inner().unwrap_or(t);
+        // A capture of a projection reads as the projection: its bound decides.
+        let t = match t.kind() {
+            TyKind::Captured(_, bounds) => bounds.upper,
+            _ => t,
+        };
         matches!(t.non_null().kind(), TyKind::Obj(n, _)
             if crate::types::same(n, crate::types::wk::any())
                 || crate::types::same(n, crate::types::wk::java_object()))
@@ -85,7 +90,7 @@ fn receiver_type_args_match(
         .iter()
         .zip(recv.type_args().iter())
         .all(|(&d, &r)| {
-            if declared_wildcard(d) || nullable_declared_wildcard(d) || erased_top(r) {
+            if declared_wildcard(d) || nullable_declared_wildcard(d) || r.is_raw_projection() {
                 return true;
             }
             match d.kind() {
@@ -276,10 +281,14 @@ impl ReceiverMro {
             && (applied_args.is_empty()
                 || (recv_args.len() == applied_args.len()
                     && applied_args.iter().all(|arg| {
-                        if arg.is_ty_param() {
-                            !recv_args.contains(arg)
+                        // A Java element `A!` is the receiver's own `A` just as a Kotlin one.
+                        let argument = arg.non_null();
+                        if argument.is_ty_param() {
+                            !recv_args
+                                .iter()
+                                .any(|supplied| supplied.non_null() == argument)
                         } else {
-                            arg.is_erased_top()
+                            argument.is_erased_top()
                         }
                     })))
         {
@@ -301,6 +310,11 @@ impl ReceiverMro {
         // The null literal has no classifier hierarchy of its own, but it is a valid receiver for
         // every nullable extension receiver. Candidate specificity is decided after this applicability
         // rung; inventing a class key for `Null` would incorrectly make it a member of `Any`'s MRO.
+        // `Nothing` is a subtype of every type, so it fits any declared extension receiver; which
+        // candidate wins is decided by the specificity pass after applicability, as for any tie.
+        if self.recv == Ty::Nothing {
+            return Some((0, self.recv));
+        }
         if self.recv == Ty::Null || (self.recv.is_nullable() && self.recv.non_null() == Ty::Nothing)
         {
             return accepts_nullable.then_some((0, self.recv));
@@ -357,13 +371,26 @@ impl ReceiverMro {
             .kotlin_class_internal()
             .map(|want| src.actualized_expect(want).unwrap_or(want));
         if let Some(want) = want {
-            if let Some(&(applied, rung)) = self.ranks.iter().find(|(applied, _)| {
+            let mut matching = self.ranks.iter().filter(|(applied, _)| {
                 if applied.kotlin_class_internal() != Some(want) {
                     return false;
                 }
                 let binding_receiver = self.binding_receiver_for(*applied);
                 receiver_type_args_match(src, decl_recv, binding_receiver, &self.type_variables)
-            }) {
+            });
+            if let Some(&(first, rung)) = matching.next() {
+                // A value proved to be several types is each of them, so a constituent that
+                // applies the supertype without a projection (`A<X>`) says more than one that
+                // projects it (`A<*>`): every `A<X>` is an `A<*>`, never the reverse.
+                let applied = if matches!(self.recv.non_null().kind(), TyKind::Intersection(_)) {
+                    std::iter::once(&(first, rung))
+                        .chain(matching)
+                        .map(|&(applied, _)| applied)
+                        .find(|applied| !applied.mentions_projection())
+                        .unwrap_or(first)
+                } else {
+                    first
+                };
                 let binding_receiver = if decl_recv.is_ty_param() || decl_recv.is_erased_top() {
                     self.recv
                 } else {

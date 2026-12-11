@@ -73,6 +73,15 @@ impl ClassFlags {
     pub const fn with_enum(self, on: bool) -> Self {
         self.with(Self::ENUM, on)
     }
+
+    /// An open member of this classifier cannot be overridden further.
+    ///
+    /// A final class closes its members. An enum class does not: its entries are subclasses and
+    /// can override an open member even though the enum class itself is final.
+    #[inline]
+    pub(super) const fn open_member_is_effectively_final(self) -> bool {
+        self.has(Self::FINAL) && !self.has(Self::ENUM)
+    }
 }
 
 /// The compiler-built array operation a call checks as, and the label of its initializer lambda
@@ -101,6 +110,8 @@ impl ArrayBuiltin {
 
 #[derive(Clone, Debug)]
 pub(super) struct SourceClassHeader {
+    pub(super) source: u32,
+    pub(super) declaration: Option<crate::fir::DeclarationId>,
     pub(super) flags: ClassFlags,
     pub(super) direct_supertypes: crate::types::TypeNameList,
 }
@@ -291,6 +302,8 @@ pub struct DeclaredPropertySig {
     /// different value than an earlier proof, so flow narrowing (smart casts) must skip it
     /// (kotlinc: "smart cast is impossible, because the property has a custom getter").
     pub has_custom_getter: bool,
+    /// The declaration stores a backing field of its own, decided once from declaration flags.
+    pub stores_backing_field: bool,
     /// The property declares no accessor implementation. Providers carry this semantic modality
     /// beside the accessor handles so consumers never infer a body from source/classpath origin.
     pub is_abstract: bool,
@@ -640,35 +653,38 @@ pub(super) fn generic_member_lambda_params(
     source: &dyn SymbolSource,
     plan: &GenericMemberPlan,
     parameter: usize,
+    packed_vararg: bool,
 ) -> Option<Vec<Ty>> {
     let shape = *plan.method.signature.params.get(parameter)?;
     let target = apply_inference_bindings(shape, &plan.call_bindings);
-    match target.non_null().kind() {
-        TyKind::Fun(signature) => Some(signature.params.clone()),
-        _ => crate::symbol_resolver::semantic_sam_signature(source, target).map(|sam| sam.params),
-    }
+    let target = packed_vararg_element(target, packed_vararg);
+    crate::symbol_resolver::function_shape(source, target)
+        .and_then(Ty::fun_params)
+        .map(<[Ty]>::to_vec)
 }
 
 pub(super) fn module_member_lambda_params(
     source: &dyn SymbolSource,
     member: &crate::libraries::LibraryMember,
     parameter: usize,
+    packed_vararg: bool,
 ) -> Option<Vec<Ty>> {
     let param = *member.params.get(parameter)?;
-    match param.kind() {
-        TyKind::Fun(function) => Some(
-            member
-                .call_sig
-                .lambda_param_types
-                .get(parameter)
-                .cloned()
-                .unwrap_or_else(|| function.params.clone()),
-        ),
-        // A functional-interface parameter contributes its single abstract method's value-parameter
-        // shape. `LibraryMember` is already the federated semantic form, so declaration origin does
-        // not enter this fallback.
-        _ => crate::symbol_resolver::semantic_sam_signature(source, param).map(|sam| sam.params),
-    }
+    let param = packed_vararg_element(param, packed_vararg);
+    let params = crate::symbol_resolver::function_shape(source, param)?
+        .fun_params()?
+        .to_vec();
+    // A function-type parameter keeps the decoded lambda inputs when the library recorded them;
+    // a functional interface's method shape is already the federated semantic form.
+    Some(
+        member
+            .call_sig
+            .lambda_param_types
+            .get(parameter)
+            .filter(|_| param.non_null().is_fun())
+            .cloned()
+            .unwrap_or(params),
+    )
 }
 
 impl ClassSig {
@@ -971,3 +987,13 @@ impl ClassSig {
 /// Per-name overload lists (declaration order within a name). One `Vec` per name keeps the common
 /// single-overload case cheap while letting member overloading resolve by argument types.
 pub type MethodMap = HashMap<String, Vec<Signature>>;
+
+/// Whether a member property declared with `flags` in a classifier that is (or is not) an
+/// `interface` stores a backing field of its own.
+pub(super) fn stored_in(interface: bool, flags: crate::fir::DeclarationFlags) -> bool {
+    use crate::fir::DeclarationFlags;
+    crate::fir::property_stores_field(
+        DeclarationFlags::default().with(DeclarationFlags::INTERFACE, interface),
+        flags,
+    )
+}

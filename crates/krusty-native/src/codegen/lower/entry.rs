@@ -5,23 +5,7 @@
 //! exits through the runtime ABI.
 
 use super::*;
-use krusty::kotlin_version::{Quirk, ReferenceProfile};
-
-/// The runtime's bit for each library behaviour of kotlinc-native that differs from the JVM's,
-/// as `krusty_rt.h` numbers them (`KT_LIBRARY_*`).
-const LIBRARY_QUIRKS: [(Quirk, i64); 3] = [
-    (Quirk::StringCompareToAnswersOnlyTheSign, 1),
-    (Quirk::StringBuilderReversedRangeIsIllegalArgument, 2),
-    (Quirk::FunctionReferenceEqualityAsksItsReceiver, 4),
-];
-
-/// The runtime library behaviours a program reproduces, as `kt_runtime_library_quirks` takes them.
-fn library_quirks(profile: ReferenceProfile) -> i64 {
-    LIBRARY_QUIRKS
-        .iter()
-        .filter(|(quirk, _)| profile.has(*quirk))
-        .fold(0, |bits, (_, bit)| bits | bit)
-}
+use crate::runtime_quirks::library_quirks;
 
 impl<'a> FileLowering<'a> {
     /// `kt_program_entry`: what the runtime's `_start` calls. Records the stack bottom for the
@@ -41,7 +25,7 @@ impl<'a> FileLowering<'a> {
         statics_may_throw: bool,
         takes_arguments: bool,
     ) -> Result<(), Unsupported> {
-        let void = Signature::new(CallConv::SystemV);
+        let void = self.module.make_signature();
         let entry_id = self
             .module
             .declare_function(PROGRAM_ENTRY, Linkage::Export, &void)
@@ -71,6 +55,17 @@ impl<'a> FileLowering<'a> {
         } else {
             None
         };
+        // The files whose `@EagerInitialization` property starts with the program, other than
+        // this one, which initializes below: each is initialized through the once-only function
+        // its own object defines.
+        let mut eager_files = Vec::new();
+        for eager in self.module_facts.eager_initialization_files() {
+            if *eager != self.source {
+                let symbol =
+                    super::super::super::symbols::file_init_symbol(self.module_name, *eager);
+                eager_files.push(self.import(&symbol, &[], Ty::Unit)?);
+            }
+        }
         let main = self.functions[main_index].expect("the entry function has a body");
         let frontend_config = self.module.target_config();
 
@@ -101,6 +96,13 @@ impl<'a> FileLowering<'a> {
             // once-only function a cross-file call uses. A second call, from another file, is a
             // return.
             let uncaught_ref = self.module.declare_func_in_func(uncaught, builder.func);
+            // An initializer that threw has left its exception pending: the program ends here,
+            // reporting it, before any later initializer or the entry runs.
+            for eager in &eager_files {
+                let eager_ref = self.module.declare_func_in_func(*eager, builder.func);
+                builder.ins().call(eager_ref, &[]);
+                builder.ins().call(uncaught_ref, &[]);
+            }
             let file_init_ref = self.module.declare_func_in_func(file_init, builder.func);
             builder.ins().call(file_init_ref, &[]);
             if statics_may_throw {
@@ -164,8 +166,8 @@ mod tests {
 
     #[test]
     fn a_program_reproduces_kotlinc_natives_library_unless_it_fixes_its_defects() {
-        use krusty::kotlin_version::{QuirkFixes, QuirkKind};
-        let reproduced = ReferenceProfile::default();
+        use krusty::kotlin_version::{KotlinVersion, QuirkFixes, QuirkKind, ReferenceProfile};
+        let reproduced = ReferenceProfile::of_release(KotlinVersion::V2_4_21);
         assert_eq!(library_quirks(reproduced), 7);
         let jvm = reproduced.with_fixes(QuirkFixes::all(QuirkKind::PlatformBehavior));
         assert_eq!(library_quirks(jvm), 0);
@@ -176,5 +178,14 @@ mod tests {
         .expect("a fix argument")
         .expect("platform behaviors");
         assert_eq!(library_quirks(reproduced.with_fixes(fixes)), 2);
+    }
+
+    #[test]
+    fn kotlin_2_5_range_members_follow_the_release_with_or_without_platform_fixes() {
+        use krusty::kotlin_version::{KotlinVersion, QuirkFixes, QuirkKind, ReferenceProfile};
+        let reproduced = ReferenceProfile::of_release(KotlinVersion::V2_5_0);
+        assert_eq!(library_quirks(reproduced), 15);
+        let fixes = QuirkFixes::all(QuirkKind::PlatformBehavior);
+        assert_eq!(library_quirks(reproduced.with_fixes(fixes)), 8);
     }
 }

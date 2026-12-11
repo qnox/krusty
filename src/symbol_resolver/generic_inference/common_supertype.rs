@@ -595,7 +595,6 @@ mod tests {
     use crate::libraries::{Callables, ClassifierDeclaration, LibraryType, ResolvedSymbols};
     use crate::symbol_source::{SymbolNamespace, SymbolSource};
     use crate::types::{type_name, Ty, TypeParameters, TypeVariance};
-    use std::rc::Rc;
     use std::sync::Arc;
 
     /// The two-bound join the solver answers for a pair of lower bounds.
@@ -612,7 +611,11 @@ mod tests {
     }
 
     impl SymbolSource for GenericSource {
-        fn symbols(&self, namespace: SymbolNamespace, name: &str) -> Rc<ResolvedSymbols> {
+        fn symbols(
+            &self,
+            namespace: SymbolNamespace,
+            name: &str,
+        ) -> std::sync::Arc<ResolvedSymbols> {
             let identity = namespace.existing_classifier(name);
             let classifier = identity.and_then(|identity| {
                 let mut classifier = LibraryType::declaration_header();
@@ -635,7 +638,8 @@ mod tests {
                 }
                 Some(Arc::new(classifier))
             });
-            Rc::new(ResolvedSymbols {
+            std::sync::Arc::new(ResolvedSymbols {
+                companion_extensions: crate::libraries::Callables::None,
                 builtin_classifier: false,
                 classifier_name: classifier.as_ref().and(identity),
                 classifier_declaration: classifier

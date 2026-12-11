@@ -213,6 +213,24 @@ fn java_string_hash(text: &str) -> i32 {
     })
 }
 
+/// Declare `class`'s `Companion` field among its instance fields, where its `companion object` is
+/// declared: kotlinc's field table from 2.5.
+pub(super) fn declare_companion_field(
+    ir: &IrFile,
+    class: &IrClass,
+    companion: TypeName,
+    cw: &mut ClassWriter,
+) {
+    cw.add_field_late_sig(
+        companion_field_access(ir, class, companion),
+        crate::companion_storage::field_name(class.fq_name, companion),
+        &format!("L{};", companion.render()),
+        None,
+        None,
+        Some("Lorg/jetbrains/annotations/NotNull;"),
+    );
+}
+
 pub(super) fn add_companion_field(ir: &IrFile, cw: &mut ClassWriter, class: &IrClass) {
     let Some(companion) = class.companion_class else {
         return;
