@@ -363,8 +363,7 @@ pub(super) fn emit_default_static_accessor(
     // it there published a non-null `String` setter for a `var x: Label?` and refused the null
     // the property accepts, so the declaration's own recorded type answers instead.
     let accessor_ty = s.erased_declared_ty.unwrap_or(s.ty);
-    let nullability = field_nullability_kind(accessor_ty);
-    let acc_ann = super::nullability_annotation(nullability);
+    let acc_ann = crate::declared_type_nullability::declared_annotation(accessor_ty, jt);
     // The accessors erase the property's type arguments in their descriptors, so each carries the
     // same generic `Signature` its backing field does — kotlinc signs `getXs()` as
     // `()Ljava/util/List<Ljava/lang/String;>;` and `setXs(List)` as `(Ljava/util/List<…>;)V`.
@@ -390,7 +389,10 @@ pub(super) fn emit_default_static_accessor(
             },
             // The guard checks the stored value: a non-null `N` over a `String?` carrier admits
             // null there, so kotlinc emits none.
-            param_assertions && nullability == 1 && field_nullability_kind(s.ty) == 1,
+            param_assertions
+                && crate::declared_type_nullability::declared_reference_nullability(accessor_ty)
+                    == 1
+                && field_nullability_kind(s.ty) == 1,
         );
         return;
     }
@@ -1891,15 +1893,10 @@ pub(super) fn declare_interface_statics(ir: &IrFile, c: &IrClass, cw: &mut Class
             && !ir.is_jvm_field_static(*index as u32)
             && !companion_blocks::in_interface_storage_class(ir, *index as u32)
     }) {
-        let descriptor = ir_type_desc(&property.ty);
+        let jt = jvm_declared_ty(&property.ty);
+        let descriptor = type_descriptor(jt);
         let value = property.init.and_then(|init| constant_value(ir, init));
-        let nullability = (descriptor.starts_with('L') || descriptor.starts_with('[')).then(|| {
-            if property.ty.is_nullable() {
-                "Lorg/jetbrains/annotations/Nullable;"
-            } else {
-                "Lorg/jetbrains/annotations/NotNull;"
-            }
-        });
+        let nullability = crate::declared_type_nullability::declared_annotation(property.ty, jt);
         // An interface field is public, static, and final. A companion-block property still
         // publishes its accessor; this field is what that accessor reads, under the same
         // physical name. A private field is not a legal interface member. Companion constants
@@ -1938,14 +1935,9 @@ pub(super) fn declare_interface_statics(ir: &IrFile, c: &IrClass, cw: &mut Class
         .enumerate()
         .filter(|(index, s)| s.owner_matches(&fq_name) && ir.is_jvm_field_static(*index as u32))
     {
-        let descriptor = ir_type_desc(&s.ty);
-        let nullability = (descriptor.starts_with('L') || descriptor.starts_with('[')).then(|| {
-            if s.ty.is_nullable() {
-                "Lorg/jetbrains/annotations/Nullable;"
-            } else {
-                "Lorg/jetbrains/annotations/NotNull;"
-            }
-        });
+        let jt = jvm_declared_ty(&s.ty);
+        let descriptor = type_descriptor(jt);
+        let nullability = crate::declared_type_nullability::declared_annotation(s.ty, jt);
         cw.add_field_late(0x0019, &s.name, &descriptor, None, nullability);
         deprecate_moved_interface_field(ir, c, static_index, cw);
         let static_index =
