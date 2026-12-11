@@ -114,6 +114,13 @@ pub(crate) fn check_finalized_top_level_type_alias_bounds(
                     .is_some_and(|declaration| {
                         declaration.flags.has(crate::fir::DeclarationFlags::ACTUAL)
                     });
+            if actual_alias && !directly_names_target {
+                checker.diags.error_named(
+                    syntax.declaration_span,
+                    crate::diag::names::ACTUAL_TYPE_ALIAS_NOT_TO_CLASS,
+                    "Right-hand side of 'actual' type alias must be a class, not another type alias.",
+                );
+            }
             if actual_alias
                 && directly_names_target
                 && checker
