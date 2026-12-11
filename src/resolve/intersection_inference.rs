@@ -517,20 +517,20 @@ impl Checker<'_> {
         inputs
     }
 
-    /// The intersections a top-level SAM-converted pick infers from its positional arguments:
-    /// `both(1, "s") { }` joins `Int` and `String` to `Comparable<*> & Serializable`, which the
-    /// bindings alone can only carry as their denotable supertype.
-    pub(super) fn picked_sam_intersection_bindings(
+    /// A top-level SAM-converted pick as a selected callable. It keeps the intersections the
+    /// call's positional arguments infer: `both(1, "s") { }` joins `Int` and `String` to
+    /// `Comparable<*> & Serializable`, which the bindings alone can only carry as their denotable
+    /// supertype, so the formal is normalized to the intersection's primary part as in FIR.
+    pub(super) fn picked_sam_callable(
         &self,
-        callable: &crate::libraries::FunctionInfo,
+        info: crate::libraries::FunctionInfo,
+        mut bindings: crate::symbol_resolver::GSigBinds,
         arg_tys: &[Ty],
-        bindings: &mut crate::symbol_resolver::GSigBinds,
-    ) -> HashMap<String, Vec<Ty>> {
-        let signature = callable.semantic_signature();
+    ) -> CallableCandidateSelection {
+        let signature = info.semantic_signature();
         let lower_inputs = self.positional_lower_inputs(&signature, arg_tys);
-        let intersections = self.intersection_bindings_from_lower_inputs(&lower_inputs);
-        // The formal is normalized to the intersection's primary constituent, as in FIR.
-        for (formal, parts) in &intersections {
+        let intersection_bindings = self.intersection_bindings_from_lower_inputs(&lower_inputs);
+        for (formal, parts) in &intersection_bindings {
             if let Some(declared) = signature
                 .formals
                 .iter()
@@ -539,7 +539,15 @@ impl Checker<'_> {
                 bindings.insert(*declared, parts[0]);
             }
         }
-        intersections
+        drop(signature);
+        CallableCandidateSelection::Selected(Box::new(SelectedCallable {
+            call_site_params: info.callable.params.clone(),
+            info,
+            bindings,
+            intersection_bindings,
+            candidate_index: None,
+            ambiguous_literals: Vec::new(),
+        }))
     }
 
     pub(super) fn intersection_bindings_from_lower_inputs(
@@ -1282,6 +1290,7 @@ mod tests {
             intersections,
             reified_runtimes: HashMap::default(),
             published_intersections: HashMap::default(),
+            intersection_sam_arguments: Vec::new(),
         };
         let signature = crate::libraries::GenericSig {
             formals: vec![formal, crate::types::TyParamName::new("sample:produce:U")],
