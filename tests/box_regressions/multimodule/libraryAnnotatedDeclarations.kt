@@ -56,6 +56,10 @@ class Holder(base: Int) {
     @setparam:Suppress("UNUSED")
     var level: Int = base + 1
 
+    @get:Suppress("UNUSED")
+    val derived: Int
+        get() = size * 2
+
     @Suppress("X", "Y", "Z")
     fun describe(): String = "holder" + size
 
@@ -88,6 +92,7 @@ fun box(): String {
     if (viaField != 6) return "viaField"
     if (viaSetter != 4) return "viaSetter"
     val holder = Holder(2)
+    if (holder.derived != 6) return "derived: ${holder.derived}"
     holder.level = holder.level + 1
     if (holder.level != 4) return "level"
     if (holder.size != 3) return "size: ${holder.size}"
