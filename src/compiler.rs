@@ -205,7 +205,6 @@ fn emit_analyzed_into<B: Backend>(
         mut checked_bodies,
         artifacts,
     } = hooks;
-    let _supertype_projection = crate::resolve::SupertypeProjectionCache::enter();
     let StreamingSourceSetAnalysis {
         target,
         symbols,

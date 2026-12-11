@@ -341,6 +341,11 @@ fn ensure_invoke(
     for member in &mut shape.members {
         if member.name == "invoke" && member.params == parameters && member.ret == result {
             member.semantic_role = role;
+            if suspend {
+                // The applied result can have a different carrier. An overriding dependency
+                // still inherits the synthetic member's own generic declared result.
+                member.declared_ret = Some(result);
+            }
         }
     }
 }
@@ -503,6 +508,20 @@ mod tests {
                 .semantic_role,
             Some(crate::types::SemanticCallRole::KotlinFunctionInvoke)
         );
+    }
+
+    #[test]
+    fn synthetic_suspend_invoke_preserves_the_declared_result_type() {
+        let function = classifier(type_name("kotlin/coroutines/SuspendFunction1")).unwrap();
+        let shape = synthetic(function);
+        let invoke = shape
+            .members
+            .iter()
+            .find(|member| member.name == "invoke")
+            .expect("suspend invoke member");
+        assert!(invoke.ret.is_ty_param());
+        assert_eq!(invoke.declared_ret, Some(invoke.ret));
+        assert_eq!(invoke.physical_ret, Ty::obj("kotlin/Any"));
     }
 
     #[test]

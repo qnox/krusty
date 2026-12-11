@@ -21,12 +21,26 @@ pub struct ResolvedClassifierHeader {
     /// How many of [`Self::interfaces`] the declaration lists before its superclass.
     interfaces_before_superclass: u32,
     pub interfaces: Box<[ResolvedTy]>,
+    /// Resolutions of written parent occurrences for checking their type uses.
+    pub(crate) checked_parents: Option<CheckedClassifierParents>,
     pub interface_delegations: Box<[ResolvedInterfaceDelegation]>,
     /// Constructor-supplied implicit receivers available to every instance body, in source order.
     pub context_parameters: Box<[ResolvedClassifierContextParameter]>,
     /// Closed direct subclass identities for a sealed classifier. Pass 1 computes this from stable
     /// declarations; common-IR lowering copies it without reopening a symbol table.
     pub sealed_subclasses: Box<[TypeName]>,
+}
+
+/// Parent types checked at their original source ordinals. Hierarchy normalization may drop a
+/// written edge or add an implicit one, so the final inheritance slots cannot identify type uses.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct CheckedClassifierParents {
+    /// The separately parsed parent written with constructor arguments.
+    pub(crate) explicit_superclass: Option<ResolvedTy>,
+    /// The superclass written without a constructor call, when it owns the superclass spelling.
+    pub(crate) listed_superclass: Option<usize>,
+    /// One slot per other written parent, including failed type resolutions.
+    pub(crate) supertypes: Box<[Option<ResolvedTy>]>,
 }
 
 /// A classifier's resolved superclass and how many declared interfaces precede it.
@@ -232,6 +246,83 @@ impl ResolvedModuleIndex {
         );
     }
 
+    /// Publish the written parents of a body-local classifier at their source ordinals, as the
+    /// streamed path does for every other classifier, when its header does not carry them yet.
+    /// The checked supertypes follow the header's declared order, superclass included: a
+    /// superclass written with a constructor call is the separate explicit parent, and a listed
+    /// one owns its slot among the other parents. `false` when a written parent was not checked.
+    pub(crate) fn publish_local_written_parents(
+        &mut self,
+        declaration: DeclarationId,
+        checked: Option<&[Ty]>,
+        class: &crate::ast::ClassDecl,
+        platform: &dyn crate::libraries::SemanticPlatform,
+    ) -> bool {
+        if self
+            .classifier_header(declaration)
+            .is_none_or(|header| header.checked_parents.is_some())
+        {
+            return true;
+        }
+        let checked = match checked {
+            Some(supertypes) => supertypes,
+            None if class.base_class.is_some() || !class.supertypes.is_empty() => return false,
+            None => &[],
+        };
+        let is_interface = |ty: Ty| {
+            let Some(owner) = ty.non_null().kotlin_class_internal() else {
+                return false;
+            };
+            self.classifier_declaration(owner)
+                .and_then(|declaration| self.declaration_header(declaration))
+                .is_some_and(|header| header.flags.has(DeclarationFlags::INTERFACE))
+                || platform
+                    .classifier(owner)
+                    .is_some_and(|classifier| classifier.is_interface())
+        };
+        let superclass_slot = (!class.is_interface())
+            .then(|| checked.iter().position(|ty| !is_interface(*ty)))
+            .flatten();
+        let (explicit, listed, supertypes) = if class.base_class.is_some() {
+            let rest = checked
+                .iter()
+                .enumerate()
+                .filter(|(slot, _)| Some(*slot) != superclass_slot)
+                .map(|(_, ty)| *ty)
+                .collect::<Vec<_>>();
+            (superclass_slot.map(|slot| checked[slot]), None, rest)
+        } else {
+            (None, superclass_slot, checked.to_vec())
+        };
+        self.publish_checked_classifier_parents(declaration, explicit, listed, &supertypes);
+        true
+    }
+
+    pub(crate) fn publish_checked_classifier_parents(
+        &mut self,
+        declaration: DeclarationId,
+        explicit_superclass: Option<Ty>,
+        listed_superclass: Option<usize>,
+        supertypes: &[Ty],
+    ) {
+        let header = self
+            .classifiers
+            .get_mut(&declaration)
+            .expect("written parents belong to a published classifier header");
+        let parents = CheckedClassifierParents {
+            explicit_superclass: explicit_superclass.and_then(|ty| ResolvedTy::new(ty).ok()),
+            listed_superclass,
+            supertypes: supertypes
+                .iter()
+                .map(|&ty| ResolvedTy::new(ty).ok())
+                .collect(),
+        };
+        assert!(
+            header.checked_parents.replace(parents).is_none(),
+            "a classifier may publish its checked parent occurrences only once"
+        );
+    }
+
     pub(crate) fn publish_classifier_header(
         &mut self,
         declaration: DeclarationId,
@@ -288,6 +379,7 @@ impl ResolvedModuleIndex {
                         superclass,
                         interfaces_before_superclass,
                         interfaces,
+                        checked_parents: None,
                         interface_delegations,
                         context_parameters,
                         sealed_subclasses,

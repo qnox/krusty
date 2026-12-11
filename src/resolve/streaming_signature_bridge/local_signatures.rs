@@ -825,6 +825,15 @@ fn publish_checked_local_signatures_selected(
             failed.push(declaration);
             continue;
         };
+        let publish_parents = |index: &mut crate::fir::ResolvedModuleIndex| {
+            let checked = info.checked_local_supertypes.get(&declaration);
+            index.publish_local_written_parents(
+                declaration,
+                checked.map(|parents| &parents[..]),
+                class_decl,
+                platform,
+            )
+        };
         let finalized_header = pass_one_finalized_headers.contains(&declaration);
         if finalized_header
             && info
@@ -923,6 +932,10 @@ fn publish_checked_local_signatures_selected(
                 failed.push(declaration);
                 continue;
             }
+            if !publish_parents(index) {
+                failed.push(declaration);
+                continue;
+            }
             let Some(interface_delegations) =
                 local_interface_delegations(file, info, index, declaration, transient, class_decl)
             else {
@@ -999,6 +1012,10 @@ fn publish_checked_local_signatures_selected(
                 failed.push(declaration);
                 continue;
             }
+        }
+        if !publish_parents(index) {
+            failed.push(declaration);
+            continue;
         }
         let Some(interface_delegations) =
             local_interface_delegations(file, info, index, declaration, transient, class_decl)

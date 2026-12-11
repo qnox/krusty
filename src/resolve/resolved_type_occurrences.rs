@@ -1,7 +1,6 @@
 //! Rebinding reparsed declaration annotations to finalized semantic types.
 
 use crate::ast::TypeRef;
-use crate::diag::Span;
 use crate::symbol_source::SymbolSource as _;
 use crate::types::Ty;
 
@@ -324,14 +323,6 @@ impl Checker<'_> {
             self.resolved_unsafe_variance_occurrences
                 .insert((reference.span.lo, reference.span.hi));
         }
-    }
-
-    /// Publish the superclass occurrence from the classifier header Pass 1 already finalized.
-    /// The detached parser copy is not resolved again: doing so would lose the declaration's
-    /// lexical visibility policy, while editor navigation still needs the selected identity at
-    /// the written source span.
-    pub(super) fn record_finalized_superclass_type(&mut self, span: Span, semantic: Ty) {
-        self.resolved_type_tys.insert((span.lo, span.hi), semantic);
     }
 
     /// Rebind a reparsed value-parameter annotation to the semantic type finalized in Pass 1.
