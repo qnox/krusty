@@ -46,7 +46,9 @@ pub(crate) use call_site_variables::{CallSiteVariableMap, CallSiteVariables};
 pub(crate) use conditional_result::{
     generic_return_expectation_from_sibling, has_result_only_formal,
 };
-pub(crate) use constructor_result_seed::seed_unbound_constructor_result_from_symbols;
+pub(crate) use constructor_result_seed::{
+    classifier_result_signature, seed_unbound_constructor_result_from_symbols,
+};
 pub(crate) use postponed_result::{
     completed_constructor_result_arguments, instantiate_unconstrained_result,
     nested_result_from_concrete_parameter, solved_constructor_type_arguments,
