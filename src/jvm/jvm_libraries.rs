@@ -376,6 +376,17 @@ impl JvmLibraries {
                 false,
                 &|name| self.metadata_value_class_underlying(name),
             );
+            // Kotlin metadata is authoritative for Kotlin file/multifile facades. Bytecode-only
+            // statics with no metadata declaration (such as Java-facing `@JvmOverloads` bridges)
+            // are not Kotlin overloads and must not shadow the real declaration's `$default` call.
+            if meta.source_name.is_none()
+                && self
+                    .cp
+                    .find_name(c.owner)
+                    .is_some_and(|ci| ci.meta.is_present())
+            {
+                continue;
+            }
             if self.hides_callable(meta.deprecated_hidden, meta.hidden_since, meta.since_kotlin) {
                 continue;
             }
@@ -411,7 +422,6 @@ impl JvmLibraries {
             let call_sig = meta.call_sig;
             let contract = meta.contract.clone();
             let context_count = meta.context_count;
-            let declared_params = meta.declared_params.clone().map(Vec::into_boxed_slice);
             // Context parameters' metadata nullability rides `platform_nullable_params`; matching
             // applies it arg-driven (Java semantics), but the checker ALSO needs it on the stored
             // callable (context source resolution reads the callable's context param types
@@ -458,6 +468,12 @@ impl JvmLibraries {
                     *parameter = *declared;
                 }
             }
+            let declared_params = Some(
+                meta.declared_params
+                    .clone()
+                    .unwrap_or_else(|| params.clone())
+                    .into_boxed_slice(),
+            );
             let inline_kind = metadata_inline(inline, meta.has_reified_type_params, c.public);
             let generic_sig_for_callable = meta.generic_sig.clone().or_else(|| {
                 self.callable_generic_sig(
