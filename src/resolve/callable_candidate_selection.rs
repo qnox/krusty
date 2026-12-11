@@ -94,6 +94,7 @@ impl Checker<'_> {
         let mut sam_converted = crate::fx_hash::HashSet::default();
         let mut misfits = crate::fx_hash::HashSet::default();
         let mut unreachable_results = crate::fx_hash::HashSet::default();
+        let mut discarded_reference_results = crate::fx_hash::HashSet::default();
         let mut empty_intersection_diagnostics = HashMap::default();
         for (index, mut candidate) in overloads.iter().cloned().enumerate() {
             // Inference inputs belong to this call, not to the declaration selection publishes.
@@ -1498,6 +1499,9 @@ impl Checker<'_> {
             if score.unreachable_result {
                 unreachable_results.insert(index);
             }
+            if score.discards_reference_result {
+                discarded_reference_results.insert(index);
+            }
             applicable.push((
                 score.rank,
                 generic,
@@ -1540,6 +1544,14 @@ impl Checker<'_> {
             .any(|candidate| !unreachable_results.contains(&candidate.2))
         {
             applicable.retain(|candidate| !unreachable_results.contains(&candidate.2));
+        }
+        // kotlinc ranks a candidate that takes a callable reference only by discarding its
+        // result (Unit adaptation) below one that takes the reference as it is.
+        if applicable
+            .iter()
+            .any(|candidate| !discarded_reference_results.contains(&candidate.2))
+        {
+            applicable.retain(|candidate| !discarded_reference_results.contains(&candidate.2));
         }
         // kotlinc ranks a visibility error below every resolved candidate, on any tower rung: an
         // invisible candidate leaves the call to a visible one and is reported, or silenced by a
