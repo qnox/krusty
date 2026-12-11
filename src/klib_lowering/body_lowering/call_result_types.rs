@@ -34,8 +34,9 @@ fn names_formal_of(arena: &KlibIrArena, ty: KlibIrTypeId, callee: &KlibPublicIdS
 
 impl BodyLowering<'_> {
     /// The semantic type of a call of `access` serialized with the type `ty`. Each type parameter
-    /// of the callee that `ty` names is read as the argument the call applies to it, as the
-    /// substituted type is; every other type is read as serialized.
+    /// of the callee that `ty` names, and that the body does not declare itself, is read as the
+    /// argument the call applies to it, as the substituted type is; every other type is read as
+    /// serialized.
     pub(super) fn call_result_semantic(
         &self,
         arena: &KlibIrArena,
@@ -60,6 +61,11 @@ impl BodyLowering<'_> {
                     index,
                 },
             };
+            // A formal the body declares is the argument's own name for it: a call of the body
+            // itself names its formals unchanged, and the argument is already in terms of them.
+            if types.binds(&formal) && !types.binds_erasure(&formal) {
+                continue;
+            }
             types.bind(&formal, self.semantic(*argument)?);
         }
         super::super::klib_types::semantic_type_in(arena, &types, ty, &|signature| {

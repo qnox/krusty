@@ -8,8 +8,8 @@ use super::super::DependencyBodyUnit;
 use super::demo_package::{demo, Demo, T};
 use super::{lowered_body, validated};
 use crate::metadata::klib_ir::tree::{
-    KlibIrArguments, KlibIrExprKind, KlibIrMemberAccess, KlibIrNullability, KlibIrType,
-    KlibIrTypeArgument,
+    KlibIrArguments, KlibIrExprKind, KlibIrMemberAccess, KlibIrNullability, KlibIrStatement,
+    KlibIrType, KlibIrTypeArgument, KlibIrTypeOperator,
 };
 use crate::metadata::klib_ir::{KlibIrSignature, KlibIrSymbol, KlibIrSymbolKind};
 
@@ -193,5 +193,54 @@ fn a_callee_type_parameter_the_call_does_not_apply_declines() {
         Err("the KLIB body of `demo.caller` \
              (it uses a type parameter its declaration does not bind)"
             .to_owned())
+    );
+}
+
+/// `fun <P> again(value: Any?): List<P>` calling itself as `again<List<P>>(value)`, serialized as a
+/// current producer writes it: typed `List<List<P>>`, the callee's result with `P` substituted.
+/// The call names the body's own `P`, which the argument already speaks in.
+fn self_call() -> Demo {
+    demo(&[("again", &[T::NullableAny], T::ListP)], |_, body| {
+        let argument = body.param(0);
+        let signature = body.signatures["again"].clone();
+        let list = body.ty(T::ListP);
+        let result = body
+            .arena
+            .push_type(T::ListP.klib_applied(vec![KlibIrTypeArgument::Type {
+                variance: T::ListP.variance(),
+                ty: list,
+            }]));
+        let call = body.arena.push_expr(
+            Some(result),
+            KlibIrExprKind::Call {
+                access: KlibIrMemberAccess {
+                    symbol: KlibIrSymbol {
+                        kind: KlibIrSymbolKind::Function,
+                        signature: KlibIrSignature::Public(signature),
+                    },
+                    arguments: KlibIrArguments::Flat(vec![Some(argument)]),
+                    type_arguments: vec![Some(list)],
+                    origin: None,
+                },
+                super_qualifier: None,
+            },
+        );
+        let argument = body.param(0);
+        let value = body.type_operator(KlibIrTypeOperator::Cast, argument, T::ListP);
+        Some(vec![KlibIrStatement::Expression(call), body.ret(value)])
+    })
+}
+
+#[test]
+fn a_call_of_the_body_itself_keeps_its_own_type_parameter() {
+    let demo = self_call();
+    let mut unit = DependencyBodyUnit::default();
+    let function = demo
+        .lower(&mut unit, "again", &["again"])
+        .unwrap_or_else(|_| panic!("{}", demo.declined("again", &["again"])));
+    validated(unit.ir());
+    assert_eq!(
+        lowered_body(&unit, function),
+        "scope {scope {ImplicitCoercion<Obj(TypeName(\"kotlin/collections/List\"), [Obj(TypeName(\"kotlin/collections/List\"), [TyParam(\"\\0metadata-tp:2\", Nullable(Obj(TypeName(\"kotlin/Any\"), [])))])])>(call again(v0!: kotlin/Any?)): Obj(TypeName(\"kotlin/collections/List\"), [Obj(TypeName(\"kotlin/collections/List\"), [TyParam(\"\\0metadata-tp:2\", Nullable(Obj(TypeName(\"kotlin/Any\"), [])))])]); return@Some(0) written CastNonNull<Obj(TypeName(\"kotlin/collections/List\"), [TyParam(\"\\0metadata-tp:2\", Nullable(Obj(TypeName(\"kotlin/Any\"), [])))])>(v0!: kotlin/Any?): Obj(TypeName(\"kotlin/collections/List\"), [TyParam(\"\\0metadata-tp:2\", Nullable(Obj(TypeName(\"kotlin/Any\"), [])))]): Nothing}: Nothing}"
     );
 }
