@@ -36,7 +36,7 @@ use crate::java_source::parse_source_file;
 mod constant_links;
 mod member_types;
 
-pub(crate) use constant_links::JavaSourceConstantLink;
+pub(crate) use constant_links::{JavaConstantReference, JavaSourceConstantLink};
 
 pub use member_types::{
     EmittedClassesHeaderWorld, JavaHeaderWorld, JavaMemberType, SourceModuleHeaderWorld,
@@ -983,14 +983,13 @@ impl Resolver<'_> {
                 } else {
                     0
                 };
-            let constant = match initializer {
-                Some(JavaFieldInitializer::Literal(constant))
-                    if acc & (ACC_STATIC | ACC_FINAL) == (ACC_STATIC | ACC_FINAL) =>
-                {
-                    constant.field_constant(&desc)
-                }
-                _ => None,
-            };
+            // A name-free initializer is evaluated here; one that reads other fields becomes a
+            // constant link, evaluated once every field it reads has a value.
+            let constant = initializer
+                .as_ref()
+                .filter(|_| acc & (ACC_STATIC | ACC_FINAL) == (ACC_STATIC | ACC_FINAL))
+                .and_then(|JavaFieldInitializer(expression)| expression.evaluate(&mut |_| None))
+                .and_then(|constant| constant.field_constant(&desc));
             let nullability = self.nullability_annotation(ty);
             w.add_field_late_sig(
                 acc,
