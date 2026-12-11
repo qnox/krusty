@@ -1141,6 +1141,57 @@ fn the_real_krusty_compiles_a_library_and_the_application_that_uses_it() {
     );
 }
 
+/// The plan's compiler keeps what it has read of a classpath entry for the next module that lists
+/// it, and only the plan knows when no module still to compile does. So the plan tells the
+/// compiler, once for each entry, as soon as the last module listing it has finished.
+#[test]
+fn the_compiler_is_told_to_forget_each_entry_no_module_still_reads() {
+    compiling::recorder();
+    let case = diamond();
+    let temp = support::TempDir::new("compile-forgets");
+    let forgotten = temp.0.join("forgotten");
+    let ran = krusty_toolchain_in(temp, &case, &[":app:compileJvm"], |command| {
+        command.env("KRUSTY_RECORDER_FORGOTTEN", &forgotten);
+    });
+    assert_eq!(
+        ran.output.code,
+        0,
+        "{}",
+        String::from_utf8_lossy(&ran.output.stderr)
+    );
+    // Every entry a module's classpath lists, as the recorded arguments name them.
+    let mut listed: Vec<String> = ran
+        .record
+        .lines()
+        .filter_map(|line| line.strip_prefix("-classpath="))
+        .flat_map(|classpath| classpath.split(':'))
+        .filter(|entry| !entry.is_empty())
+        .map(str::to_string)
+        .collect();
+    listed.sort();
+    listed.dedup();
+    assert!(!listed.is_empty(), "{}", ran.record);
+    let forgotten = std::fs::read_to_string(&forgotten).expect("the recorder wrote what it forgot");
+    let forgotten = forgotten.replace(&ran.directory.display().to_string(), PLACEHOLDER);
+    let order: Vec<&str> = forgotten.lines().collect();
+    let mut once = order.clone();
+    once.sort_unstable();
+    assert_eq!(once, listed, "each listed entry is forgotten, once");
+    // `left` and `right` read the output of `base`, and `app` does not: it is forgotten when
+    // both have finished, before `app` has. What `app` lists is forgotten when it has finished,
+    // in its classpath's order.
+    let of_app: Vec<&str> = ran
+        .record
+        .lines()
+        .filter_map(|line| line.strip_prefix("-classpath="))
+        .map(|classpath| classpath.split(':').collect::<Vec<_>>())
+        .max_by_key(Vec::len)
+        .expect("a module lists a classpath");
+    let of_base = "<directory>/project/build/artifacts/CompiledJvmArtifact/basejvm/kotlin-output";
+    let expected: Vec<&str> = std::iter::once(of_base).chain(of_app).collect();
+    assert_eq!(order, expected);
+}
+
 /// A plan has one compiler: every module that compiles together is sent to the same krusty
 /// process, which shares its threads and what it has read between them, and no module is given
 /// a process of its own.

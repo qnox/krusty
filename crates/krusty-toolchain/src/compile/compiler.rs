@@ -9,6 +9,9 @@
 //! A request names three files in a directory of this plan's own: the arguments, in kotlinc's
 //! argfile syntax, and where the command line's standard output and standard error go. The
 //! server answers each request with its exit status when it has finished, in any order.
+//!
+//! The compiler keeps what it has read of a classpath entry for the next command line that lists
+//! it. The plan tells it when no step still to finish does (`readers.rs`), and it drops that.
 
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -203,6 +206,21 @@ impl Compiler {
             let _ = std::fs::remove_file(file(kind));
         }
         Ok(ran)
+    }
+
+    /// Tell the compiler that no command line still to come lists the classpath entry at `path`,
+    /// so it drops what it has cached of it. Nothing is said to a compiler that was never
+    /// started, which has read nothing, or about a path a request cannot name, which stays
+    /// cached until the plan ends.
+    pub(super) fn forget(&self, path: &Path) {
+        let Some(path) = path.to_str().filter(|path| !path.contains(['\t', '\n'])) else {
+            return;
+        };
+        let mut server = locked(&self.server);
+        if let Some(requests) = server.as_mut().and_then(|server| server.requests.as_mut()) {
+            // A compiler that cannot be told has ended; the next command line reports that.
+            let _ = writeln!(requests, "forget\t{path}").and_then(|()| requests.flush());
+        }
     }
 }
 

@@ -232,7 +232,7 @@ fn the_server_stops_with_a_report_at_a_request_it_cannot_read() {
         (
             Some(2),
             "",
-            "krusty: command-server: unreadable request `compile\tA.kt`: expected `run`, an id, and the arguments, stdout and stderr files, separated by tabs\n"
+            "krusty: command-server: unreadable request `compile\tA.kt`: expected `run`, an id, and the arguments, stdout and stderr files, or `forget` and a path, separated by tabs\n"
         )
     );
 }

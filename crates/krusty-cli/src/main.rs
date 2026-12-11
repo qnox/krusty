@@ -118,7 +118,11 @@ fn run_command_server() {
         let served = krusty_cli::request_stream::serve(
             &mut std::io::stdin().lock(),
             &output,
-            &|line| krusty_cli::command_server::accept(line, run_command_line).map(Some),
+            &|line| {
+                krusty_cli::command_server::accept(line, run_command_line, |path| {
+                    krusty::jvm::classpath::forget_entries(&[path.to_path_buf()])
+                })
+            },
             submit,
         );
         *fed.lock()

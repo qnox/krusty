@@ -16,6 +16,7 @@ use super::avoidance;
 use super::compiler::Compiler;
 use super::ksp;
 use super::plan::{Plan, Step};
+use super::readers::Readers;
 use super::schedule::schedule;
 use super::sources;
 
@@ -62,6 +63,15 @@ pub fn run(
     let mut next = 0;
     // Every step's command lines go to the one compiler process of this plan.
     let compiler = Compiler::new(krusty);
+    let mut readers = Readers::new(
+        plan.steps
+            .iter()
+            .map(|step| match &step.compilation {
+                Some(compilation) => compilation.classpath.as_slice(),
+                None => &[],
+            })
+            .collect(),
+    );
     schedule(
         &waits,
         jobs,
@@ -78,6 +88,10 @@ pub fn run(
             Some((output, result))
         },
         |index, done| {
+            // What only this step read, the compiler has no more use for.
+            for unread in readers.finished(index) {
+                compiler.forget(unread);
+            }
             results[index] = Some(done);
             while let Some(Some((output, _))) = results.get(next) {
                 printed(&plan.steps[next], output);
