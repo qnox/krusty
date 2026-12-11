@@ -9,7 +9,11 @@ use super::*;
 /// as one bounded declaration fragment, its AST-local decisions are immediately discarded, and only
 /// the compact [`LibraryConst`](crate::libraries::LibraryConst) survives. Repeating to a fixpoint lets
 /// a forward constant read consume the declaration-owned payload published by a later source file.
-pub(crate) fn publish_checked_compile_time_constants(files: &[File], table: &mut SymbolTable) {
+pub(crate) fn publish_checked_compile_time_constants(
+    files: &[File],
+    sources: &[crate::frontend::SourceInput<'_>],
+    table: &mut SymbolTable,
+) {
     // Explicitly typed and already-inferred singleton constants do not necessarily pass through
     // the deferred-property publication loop. Publish their literal payloads unconditionally from
     // the bounded declaration fragment before stable metadata is projected. This stores only the
@@ -71,7 +75,11 @@ pub(crate) fn publish_checked_compile_time_constants(files: &[File], table: &mut
     // declaration payload instead of a snapshot from before the preceding publication.
     // A singleton constant may read a top-level constant, and a top-level constant may read a
     // singleton constant. Repeat both publications until neither can fold another payload.
-    let rounds = declarations.len().saturating_add(member_literals.len());
+    let rounds = declarations
+        .len()
+        .saturating_add(member_literals.len())
+        .saturating_add(files.len())
+        .saturating_add(1);
     for _ in 0..rounds {
         let mut changed = false;
         for &(file_index, declaration, initializer) in &declarations {
@@ -106,11 +114,91 @@ pub(crate) fn publish_checked_compile_time_constants(files: &[File], table: &mut
         if publish_pending_member_constants(files, table, &member_literals) {
             changed = true;
         }
+        if table.libraries.has_pending_source_constants() {
+            changed |= publish_platform_source_constants(files, sources, table);
+        }
         if !changed {
             break;
         }
     }
     table.finish_module_mutation();
+}
+
+fn publish_platform_source_constants(
+    files: &[File],
+    sources: &[crate::frontend::SourceInput<'_>],
+    table: &SymbolTable,
+) -> bool {
+    let source_constants = files
+        .iter()
+        .zip(sources)
+        .enumerate()
+        .filter_map(|(file_index, (file, source))| {
+            if source.kind != crate::frontend::SourceKind::Kotlin {
+                return None;
+            }
+            let file_stem = source.file_stem?;
+            let properties = file
+                .decls
+                .iter()
+                .filter_map(|&declaration| {
+                    let Decl::Property(property) = file.decl(declaration) else {
+                        return None;
+                    };
+                    (property.is_const && !property.is_expect && property.receiver.is_none()).then(
+                        || {
+                            (
+                                property.name.as_str(),
+                                property.visibility,
+                                table
+                                    .source_props
+                                    .get(&(file_index as u32, declaration.0))
+                                    .and_then(|property| property.compile_time_constant.clone()),
+                            )
+                        },
+                    )
+                })
+                .collect::<Vec<_>>();
+            let (annotations, pending_annotations) = if file.file_annotations.is_empty() {
+                (Box::new([]) as Box<[_]>, Box::new([]) as Box<[_]>)
+            } else {
+                let mut diagnostics = DiagSink::new();
+                let mut checker = make_checker(
+                    file,
+                    file_index as u32,
+                    Some(files),
+                    table,
+                    &mut diagnostics,
+                );
+                let scope = CheckerScope::root();
+                let _ = checker.file_annotation_policies(&scope);
+                let annotations = super::lexical_policies::checked_file_applications(&checker);
+                let pending = file
+                    .file_annotations
+                    .iter()
+                    .filter_map(|(annotation, _)| {
+                        let key = (annotation.span.lo, annotation.span.hi);
+                        if checker.applied_annotations.get(&key).is_some() {
+                            return None;
+                        }
+                        checker
+                            .select_type_classifier_binding(&scope, &annotation.name)
+                            .0
+                            .found()
+                    })
+                    .collect();
+                (annotations, pending)
+            };
+            Some(crate::libraries::SourceConstantFile {
+                file_stem,
+                package: file.package.as_deref(),
+                annotations,
+                pending_annotations,
+                properties,
+            })
+        })
+        .collect::<Vec<_>>();
+    table.libraries.advance_source_constants(&source_constants)
 }
 
 /// Fold object and companion `const val` initializers that are not bare literals.
