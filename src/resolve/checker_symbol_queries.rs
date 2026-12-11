@@ -28,6 +28,7 @@ impl Checker<'_> {
             self.file_index,
             self.access_context_class_names(),
         )
+        .with_numeric_classes(self.numeric_classes_convert())
         .with_eager_lambda_results(self.file.language.eager_lambda_analysis)
         .with_companion_extensions(self.file.language.companion_extensions)
         .with_visibility_suppression(self.visibility_access_suppressed())
@@ -98,6 +99,7 @@ impl Checker<'_> {
                 .language
                 .precise_simplification_to_flexible_lower_constraint,
         )
+        .with_numeric_classes(self.numeric_classes_convert())
     }
 
     /// The member family of `receiver.name` among the current module's own declarations only: a

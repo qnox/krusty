@@ -636,6 +636,7 @@ fn conversion_kind(kind: &FirConversionKind) -> &'static str {
     match kind {
         FirConversionKind::NumericWidening { .. } => "numeric widening",
         FirConversionKind::NumericConversion { .. } => "numeric conversion",
+        FirConversionKind::NumericClassConversion { .. } => "numeric class conversion",
         FirConversionKind::NullabilityWidening { .. } => "nullability widening",
         FirConversionKind::SmartCast { .. } => "smart cast",
         FirConversionKind::BoundView { .. } => "type-parameter bound view",
