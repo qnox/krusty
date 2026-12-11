@@ -219,6 +219,9 @@ pub(super) fn finalize_enum_entries(ir: &mut IrFile) -> Result<(), FirFileLoweri
                 return Err(FirFileLoweringFailure::MissingCallable(entry.declaration));
             }
             let class = &mut ir.classes[subclass as usize];
+            if entry_line != 0 && class.decl_line == 0 {
+                class.decl_line = entry_line;
+            }
             class.super_arg_prelude = argument_prelude;
             class.super_args = super_args;
             class.super_ctor_params = constructor_parameters;
