@@ -14,6 +14,9 @@ val viaGetter: Int = 7
 @set:Suppress("UNUSED_PARAMETER")
 var viaSetter: Int = 3
 
+@field:Suppress("UNUSED_VARIABLE")
+var viaField: Int = 5
+
 @Suppress("A", "B")
 fun twice(value: Int): Int = value * 2
 
@@ -44,6 +47,7 @@ class Holder(base: Int) {
     @Suppress("UNUSED")
     val size: Int = base + 1
 
+    @field:Suppress("UNUSED")
     @get:Suppress("UNUSED_PARAMETER")
     @set:Suppress("UNUSED_PARAMETER")
     var level: Int = base + 1
@@ -74,6 +78,8 @@ fun box(): String {
     if (Marked("m").tag != "m") return "marked"
     if (@Suppress("DEPRECATION") Retired().name() != "retired") return "retired class"
     viaSetter = 4
+    viaField = viaField + 1
+    if (viaField != 6) return "viaField"
     if (viaSetter != 4) return "viaSetter"
     val holder = Holder(2)
     holder.level = holder.level + 1

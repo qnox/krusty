@@ -852,7 +852,15 @@ fn prepared_property(
     } else {
         None
     };
-    let annotations = member_annotations(ir, class, property, id, facts)?;
+    let annotations = member_annotations(ir, class, property, id, true, facts)?;
+    let field_annotations = super::annotation_ir::prepare_field(
+        class
+            .field_annotations
+            .iter()
+            .find(|annotations| annotations.field == property.name)
+            .map(|field| &field.annotations),
+        facts,
+    )?;
     let (getter_annotations, setter_annotations) = super::annotation_ir::prepare_accessors(
         ir.accessor_annotations.get(&id),
         property.is_var,
@@ -875,17 +883,20 @@ fn prepared_property(
         property.source_order,
     );
     prepared.annotations = annotations;
+    prepared.set_field_annotations(field_annotations);
     prepared.set_accessor_annotations(getter_annotations, setter_annotations);
     Some(prepared)
 }
 
 /// The applications of annotations a member property's own declaration states. One that landed on
-/// its field is not written yet.
+/// its field is written there when the property stores one (`field_written`), and otherwise keeps
+/// the property from being written.
 fn member_annotations(
     ir: &IrFile,
     class: &IrClass,
     property: &IrProperty,
     id: crate::fir::PropertyId,
+    field_written: bool,
     facts: &BodyFacts<'_>,
 ) -> Option<Vec<super::annotation_ir::PreparedAnnotation>> {
     let own = class.property_annotations.iter().find(|annotations| {
@@ -898,11 +909,15 @@ fn member_annotations(
     super::annotation_ir::prepare_property(
         &property.annotations,
         own.map(|own| &own.annotations),
-        &[field.map(|field| &field.annotations)],
+        &[field
+            .filter(|_| !field_written)
+            .map(|field| &field.annotations)],
         ir.accessor_annotations.get(&id).map_or(0, |accessors| {
             accessors.getter.declared_applications().len()
                 + accessors.setter.declared_applications().len()
-        }),
+        }) + field
+            .filter(|_| field_written)
+            .map_or(0, |field| field.annotations.declared_applications().len()),
         facts,
     )
 }
@@ -1034,7 +1049,7 @@ fn prepared_getter_only_property(
     {
         return None;
     }
-    let annotations = member_annotations(ir, class, property, id, facts)?;
+    let annotations = member_annotations(ir, class, property, id, false, facts)?;
     let mut prepared = getter_only_property(
         property_signature,
         &property.name,

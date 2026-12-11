@@ -41,6 +41,15 @@ pub(super) struct PreparedProperty {
 
 impl PreparedProperty {
     /// The applications written on the getter and on the setter, when it has one.
+    pub(super) fn set_field_annotations(
+        &mut self,
+        annotations: Vec<super::annotation_ir::PreparedAnnotation>,
+    ) {
+        if let Some(field) = &mut self.field {
+            field.annotations = annotations;
+        }
+    }
+
     pub(super) fn set_accessor_annotations(
         &mut self,
         getter: Vec<super::annotation_ir::PreparedAnnotation>,
@@ -55,6 +64,8 @@ impl PreparedProperty {
 
 struct PreparedField {
     flags: u64,
+    /// The applications of annotations the field's declaration states.
+    annotations: Vec<super::annotation_ir::PreparedAnnotation>,
     initializer: FieldInitializer,
 }
 
@@ -195,6 +206,7 @@ pub(super) fn default_property(
         ty,
         field: Some(PreparedField {
             flags: (1 << 1) | ((1 - is_var) << 4) | static_field,
+            annotations: Vec::new(),
             initializer,
         }),
         getter,
@@ -379,17 +391,25 @@ fn package_property(
     } else {
         None
     };
+    let field_site = ir
+        .package_property_annotations
+        .get(&property.property)
+        .map(|annotations| &annotations.field);
+    let accessor_sites = ir.accessor_annotations.get(&property.property);
     let annotations = super::annotation_ir::prepare_property(
         &property.annotations,
         ir.package_property_annotations
             .get(&property.property)
             .map(|annotations| &annotations.property),
-        &[ir.package_property_annotations
-            .get(&property.property)
-            .map(|annotations| &annotations.field)],
-        0,
+        &[],
+        field_site.map_or(0, |site| site.declared_applications().len())
+            + accessor_sites.map_or(0, |sites| {
+                sites.getter.declared_applications().len()
+                    + sites.setter.declared_applications().len()
+            }),
         facts,
     )?;
+    let field_annotations = super::annotation_ir::prepare_field(field_site, facts)?;
     let (getter_annotations, setter_annotations) = super::annotation_ir::prepare_accessors(
         ir.accessor_annotations.get(&property.property),
         property.mutable,
@@ -412,6 +432,7 @@ fn package_property(
         property.source_order,
     );
     prepared.annotations = annotations;
+    prepared.set_field_annotations(field_annotations);
     prepared.set_accessor_annotations(getter_annotations, setter_annotations);
     Some(prepared)
 }
@@ -463,6 +484,11 @@ pub(super) fn write_property(
         field_base.field_varint(1, field_symbol);
         field_base.field_varint(2, u64::from(tables.string("PROPERTY_BACKING_FIELD")));
         field_base.field_varint(4, stored.flags);
+        for annotation in &stored.annotations {
+            let encoded =
+                BodyEncoder::new(tables, 0, &[], &[]).annotation(&annotation.body, annotation.call);
+            field_base.repeated_message(5, &encoded);
+        }
         let ty = tables.ty(property.ty, &[]);
         let initializer = match (&stored.initializer, class) {
             (FieldInitializer::Parameter(parameter), Some(class)) => {
