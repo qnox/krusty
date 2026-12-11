@@ -17,7 +17,6 @@ basics/kt7972.kt
 basics/superGetterCall.kt
 basics/superSetterCall.kt
 basics/unchecked_cast11.kt
-basics/unchecked_cast12.kt
 basics/unchecked_cast5.kt
 basics/unchecked_cast6x.kt
 binaryOp/eqNullableDoublesWithTP.kt
@@ -66,7 +65,6 @@ closures/closuresAsSingleton.kt
 collections/clashWithInternalMapMethod.kt
 constants/kt9532.kt
 contracts/referenceToGenericInDeserializedContract.kt
-controlStructures/breakContinueInExpressions/breakInLoopConditions.kt
 controlStructures/kt416.kt
 coroutines/asyncIteratorNullMerge_1_3.kt
 coroutines/asyncIteratorToList_1_3.kt
@@ -83,7 +81,6 @@ coroutines/controlFlow_tryCatch5.kt
 coroutines/controlFlow_while1.kt
 coroutines/defaultParameterLambdaInSuspend.kt
 coroutines/deserializedSuspendFunctionProperty.kt
-coroutines/doubleColonExpressionsGenerationInBuilderInference.kt
 coroutines/featureIntersection/breakWithNonEmptyStack.kt
 coroutines/featureIntersection/safeCallOnTwoReceivers.kt
 coroutines/featureIntersection/safeCallOnTwoReceiversLong.kt
@@ -138,9 +135,6 @@ delegation/delegationDifferentModule.kt
 delegation/kt30102_comparable.kt
 elvis/primitive.kt
 enum/defaultCtor/noPrimaryConstructor.kt
-enum/sortEnumEntries.kt
-evaluate/ubyteOperations.kt
-evaluate/ushortOperations.kt
 extensionFunctions/extensionFunctionDifferentReceivers.kt
 extensionFunctions/thisMethodInObjectLiteral.kt
 extensionProperties/extensionPropertyDifferentReceiver.kt
@@ -154,7 +148,6 @@ function/eqeq.kt
 functions/bigArity/subclass.kt
 functions/kt1199.kt
 ieee754/equalsNaN_properIeeeComparisons.kt
-ieee754/inline.kt
 inference/builderInferenceLeakingVariable.kt
 inference/overrideDefaultProperty.kt
 inference/pcla/memberScope.kt
@@ -245,9 +238,6 @@ reflection/typeOf/nonReifiedTypeParameters/innerGeneric.kt
 reflection/typeOf/nonReifiedTypeParameters/typeParameterFlags.kt
 reflection/typeOf/nonReifiedTypeParameters/upperBoundUsesOuterClassParameter.kt
 reflection/typeOf/nonReifiedTypeParameters/upperBounds.kt
-regressions/kt2017.kt
-regressions/kt5056.kt
-regressions/kt6434.kt
 reified/callableReferenceInlinedFunFromOtherModule.kt
 reified/reifiedIntersectionTypeArgumentCrossModule.kt
 safeCall/kt3430.kt

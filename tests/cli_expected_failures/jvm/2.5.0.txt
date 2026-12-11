@@ -100,12 +100,8 @@ headerMode.args
 help.args
 hmpp/successfulCompilation.args
 hmpp/successfulCompilation2.args
-internalArgCommonChecks/internalArgEmptyFeatureName.args
 internalArgCommonChecks/internalArgEnableLanguageFeature.args
-internalArgCommonChecks/internalArgMissingModificator.args
 internalArgCommonChecks/internalArgPassValue.args
-internalArgCommonChecks/internalArgUnrecognizedFeature.args
-internalArgCommonChecks/internalArgWrongPrefix.args
 invalidMetadataVersion.args
 jdkHome/invalidMultipleJdkHome.args
 jdkHome/jdkPathDoesNotExist.args
@@ -117,14 +113,9 @@ jvmRecordWrongTarget.args
 k2SimpleMultiplatformGenericClass.args
 kmpDifferentAnnotationsSuppressed.args
 kotlinHomeWithoutStdlib.args
-kt51846_backendThreadsValidation1.args
-kt51846_backendThreadsValidation2.args
-kt51846_backendThreadsValidation3.args
-legacySmartCastsAfterTry.args
 localTypeAliasesEnabled.args
 localTypeAliasesError.args
 modulesWithDependencyCycle.args
-multipleBackendThreads.args
 noStdlibK2.args
 nonLocalDisabled.args
 nullabilityAnnotations.args
@@ -147,7 +138,6 @@ plugins/multiplePlugins.args
 plugins/multiplePluginsInSameArg.args
 plugins/noPluginInClasspath.args
 reportAllWarnings.args
-reportInternalDiagnosticNames.args
 reportPerf.args
 reportPerfJson.args
 reportPerfJson_detailedPerf.args
