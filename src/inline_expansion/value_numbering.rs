@@ -91,6 +91,7 @@ mod value_rebasing_tests {
         let mut expression = IrExpr::Checked(Box::new(IrCheckedOperation::RangeLoop {
             variable: 4,
             variable_name: Some("element".into()),
+            destructuring_container: false,
             counter: Ty::Int,
             source: crate::ir::IrProgressionSource::Literal {
                 operation: FirRangeOperation::Until,

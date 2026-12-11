@@ -99,6 +99,7 @@ pub fn realize(
         let IrCheckedOperation::RangeLoop {
             variable,
             variable_name,
+            destructuring_container,
             counter,
             source,
             unsigned_compare,
@@ -124,6 +125,7 @@ pub fn realize(
         let replacement = realizer.progression_loop(CountedLoop {
             variable,
             variable_name,
+            destructuring_container,
             counter,
             source,
             body,
@@ -291,6 +293,7 @@ fn finish_membership(
 struct CountedLoop {
     variable: u32,
     variable_name: Option<Box<str>>,
+    destructuring_container: bool,
     counter: Ty,
     source: IrProgressionSource,
     body: ExprId,
@@ -420,19 +423,20 @@ impl Realizer<'_> {
         (Some(slot), read)
     }
 
-    /// The loop variable's declaration, carrying its source name.
+    /// The loop variable's declaration, carrying its source name when it is named.
     fn loop_variable_declaration(
         &mut self,
         variable: u32,
         name: Option<&str>,
         ty: Ty,
         initializer: ExprId,
+        named: bool,
     ) -> ExprId {
         let declaration = self.add(IrExpr::Variable {
             index: variable,
             ty,
             init: Some(initializer),
-            named: true,
+            named,
         });
         if let Some(name) = name {
             self.ir.value_names.insert(declaration, name.to_owned());

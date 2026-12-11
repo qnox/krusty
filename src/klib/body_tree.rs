@@ -1810,6 +1810,7 @@ impl Translation<'_> {
             IrCheckedOperation::RangeLoop {
                 variable,
                 variable_name,
+                destructuring_container: false,
                 counter,
                 source,
                 unsigned_compare: None,

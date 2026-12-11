@@ -13,6 +13,7 @@ impl Realizer<'_> {
         let CountedLoop {
             variable,
             variable_name,
+            destructuring_container,
             counter: ty,
             source,
             body,
@@ -25,10 +26,11 @@ impl Realizer<'_> {
         let java_like = self.style == CounterLoopStyle::JavaLike && !header.last_is_inclusive;
         // The guarded do-while steps the induction variable before the body, so the loop variable is
         // a copy of it. The other shapes step after the body and use the induction variable as the
-        // loop variable, except over unsigned elements and the element of a `withIndex()` loop,
-        // which kotlinc always copies.
+        // loop variable, except over unsigned elements, the element of a `withIndex()` loop, and
+        // destructuring-container loops, which kotlinc always copies.
         let steps_first = self.style == CounterLoopStyle::JavaLike && !can_overflow && !java_like;
-        let separate_loop_variable = steps_first || is_unsigned(ty) || with_index.is_some();
+        let separate_loop_variable =
+            steps_first || is_unsigned(ty) || with_index.is_some() || destructuring_container;
         let index = with_index
             .as_ref()
             .map(|with_index| self.loop_index(with_index, &header, ty, first_constant));
@@ -47,8 +49,13 @@ impl Realizer<'_> {
             });
             (slot, declaration)
         } else {
-            let declaration =
-                self.loop_variable_declaration(variable, variable_name.as_deref(), ty, first);
+            let declaration = self.loop_variable_declaration(
+                variable,
+                variable_name.as_deref(),
+                ty,
+                first,
+                !destructuring_container,
+            );
             (variable, declaration)
         };
         // The loop reads an unsigned `last` through a representation coercion, and a `Char` one
@@ -91,8 +98,13 @@ impl Realizer<'_> {
             ),
             None if separate_loop_variable => {
                 let current = self.add(IrExpr::GetValue(induction));
-                let declaration =
-                    self.loop_variable_declaration(variable, variable_name.as_deref(), ty, current);
+                let declaration = self.loop_variable_declaration(
+                    variable,
+                    variable_name.as_deref(),
+                    ty,
+                    current,
+                    !destructuring_container,
+                );
                 (variable, vec![declaration])
             }
             None => (induction, Vec::new()),

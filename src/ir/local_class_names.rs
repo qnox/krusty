@@ -2246,6 +2246,7 @@ mod tests {
         let mut range = IrCheckedOperation::RangeLoop {
             variable: 0,
             variable_name: None,
+            destructuring_container: false,
             counter: source_ty,
             source: IrProgressionSource::Step {
                 nested: Box::new(IrProgressionSource::Literal {
