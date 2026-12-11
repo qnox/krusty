@@ -2546,7 +2546,6 @@ compiler/testData/diagnostics/tests/inference/fixationOrder/inputTypesFirstSimpl
 compiler/testData/diagnostics/tests/inference/fixationOrder/onesForOutputTypesPostponed.kt
 compiler/testData/diagnostics/tests/inference/fixationOrder/revisableAtomVsPCLA.kt
 compiler/testData/diagnostics/tests/inference/flexibleConstraints.kt
-compiler/testData/diagnostics/tests/inference/flexibleTypeAtRightSideOfElvis.kt
 compiler/testData/diagnostics/tests/inference/forks/failForkPointWhenNoneOfThemSuccessful.kt
 compiler/testData/diagnostics/tests/inference/forks/failForkPointWhenNoneOfThemSuccessfulFeatureDisabled.kt
 compiler/testData/diagnostics/tests/inference/forks/forkInWhen.kt
