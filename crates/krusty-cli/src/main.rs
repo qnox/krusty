@@ -17,6 +17,23 @@ use krusty_cli::{cli, kotlinc_arguments, verify};
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+/// What a thread of a krusty process that serves requests does when no request is running:
+/// give the system back the memory its heap holds free. The allocator keeps a thread's freed
+/// pages with that thread for its next allocation, and returns unused memory only as later
+/// allocations come by, so a process that goes quiet after a compilation would stay as large as
+/// that compilation made it.
+fn give_back_free_memory() -> krusty::worker_pool::AtRest {
+    extern "C" {
+        /// mimalloc's `mi_collect`: free what the calling thread's heap holds unused, and with
+        /// `force` return it to the system at once.
+        fn mi_collect(force: bool);
+    }
+    // SAFETY: `mi_collect` belongs to the allocator this binary links as `ALLOCATOR`. It takes
+    // no pointer, may be called from any thread at any time, and frees only memory that no
+    // allocation holds.
+    std::sync::Arc::new(|| unsafe { mi_collect(true) })
+}
+
 fn main() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     // `krusty cinterop …` is Kotlin/Native's `cinterop` tool: a `.def` file to an interop library.
@@ -114,13 +131,15 @@ fn main() {
 fn run_command_server() {
     let output = std::sync::Arc::new(std::sync::Mutex::new(std::io::stdout()));
     let fed = std::sync::Mutex::new(Ok(()));
-    krusty::worker_pool::Pool::of_process().run_submitted(|submit| {
+    krusty::worker_pool::Pool::of_process().run_submitted(&give_back_free_memory(), |submit| {
         let served = krusty_cli::request_stream::serve(
             &mut std::io::stdin().lock(),
             &output,
             &|line| {
                 krusty_cli::command_server::accept(line, run_command_line, |path| {
-                    krusty::jvm::classpath::forget_entries(&[path.to_path_buf()])
+                    krusty::jvm::classpath::forget_entries(&[path.to_path_buf()]);
+                    // What was just dropped is free memory in the threads that allocated it.
+                    krusty::worker_pool::Pool::of_process().rest();
                 })
             },
             submit,
@@ -561,7 +580,7 @@ fn run_persistent_worker(startup: &[String]) {
     let served = std::sync::Mutex::new(Ok(()));
     // The requests are jobs on the process's pool: this thread and the pool's run them, and a
     // thread of its own waits for bazel's next request.
-    krusty::worker_pool::Pool::of_process().run_submitted(|submit| {
+    krusty::worker_pool::Pool::of_process().run_submitted(&give_back_free_memory(), |submit| {
         let ended = krusty_cli::request_stream::serve(
             &mut std::io::stdin().lock(),
             &output,
