@@ -7,6 +7,7 @@ use std::path::Path;
 use krusty::diag::DiagSink;
 use krusty::jvm::classpath::Classpath;
 use krusty::jvm::jvm_libraries::JvmLibraries;
+use krusty_cli::command_server::Printed;
 use krusty_cli::staged_output::StagedOutput;
 use krusty_cli::worker::{FailureKind, WorkFailure};
 use krusty_cli::{cli, kotlinc_arguments, verify};
@@ -32,19 +33,12 @@ fn main() {
         run_kotlinc_native(&argv[1..]);
         return;
     }
-    // `krusty compilation-fingerprint <kotlinc arguments>` prints the digest of everything that
-    // compilation reads; a build tool keeps the previous output while it is unchanged.
+    // `krusty command-server` runs the command lines a build tool sends it, all in this process.
     if argv
         .first()
-        .is_some_and(|command| command == "compilation-fingerprint")
+        .is_some_and(|command| command == "command-server")
     {
-        match krusty_cli::compilation_fingerprint::fingerprint(argv[1..].to_vec()) {
-            Ok(fingerprint) => println!("{fingerprint}"),
-            Err(error) => {
-                eprintln!("error: {error}");
-                std::process::exit(1);
-            }
-        }
+        run_command_server();
         return;
     }
     // `krusty classpath-fingerprint [--view-cache <dir>] <kotlinc arguments>` prints the digest of
@@ -107,7 +101,7 @@ fn main() {
         run_persistent_worker(&argv);
         return;
     }
-    let status = run_compiler(argv, &mut |text| print!("{text}"), &mut |text| {
+    let status = run_command_line(argv, &mut |text| print!("{text}"), &mut |text| {
         eprint!("{text}")
     });
     if status != 0 {
@@ -115,8 +109,51 @@ fn main() {
     }
 }
 
-/// Where a compilation's standard output or standard error goes.
-pub type Printed<'a> = &'a mut dyn FnMut(std::fmt::Arguments<'_>);
+/// Serve command lines from standard input until it ends (`krusty_cli::command_server`). This
+/// thread and the pool's run them; a thread of its own waits for the requests.
+fn run_command_server() {
+    let output = std::sync::Arc::new(std::sync::Mutex::new(std::io::stdout()));
+    let fed = std::sync::Mutex::new(Ok(()));
+    krusty::worker_pool::Pool::of_process().run_submitted(|submit| {
+        let served = krusty_cli::request_stream::serve(
+            &mut std::io::stdin().lock(),
+            &output,
+            &|line| krusty_cli::command_server::accept(line, run_command_line),
+            submit,
+        );
+        *fed.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = served;
+    });
+    let fed = fed
+        .into_inner()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Err(error) = fed {
+        eprintln!("krusty: command-server: {error}");
+        std::process::exit(2);
+    }
+}
+
+/// Run one command line a build tool has for krusty and return its exit status: a compilation,
+/// or `compilation-fingerprint <kotlinc arguments>`, which prints the digest of everything that
+/// compilation reads so that a build tool keeps the previous output while it is unchanged.
+pub fn run_command_line(argv: Vec<String>, stdout: Printed<'_>, stderr: Printed<'_>) -> i32 {
+    if argv
+        .first()
+        .is_some_and(|command| command == "compilation-fingerprint")
+    {
+        return match krusty_cli::compilation_fingerprint::fingerprint(argv[1..].to_vec()) {
+            Ok(fingerprint) => {
+                stdout(format_args!("{fingerprint}\n"));
+                0
+            }
+            Err(error) => {
+                stderr(format_args!("error: {error}\n"));
+                1
+            }
+        };
+    }
+    run_compiler(argv, stdout, stderr)
+}
 
 /// Run the compiler as its command line `argv` asks and return the exit status. Everything it
 /// has to say goes to `stdout` and `stderr`, and nothing ends the process, so one process can
