@@ -11,9 +11,11 @@ use crate::libraries::{declared_type_alias, AliasExpansion};
 use crate::metadata::id_signature::KlibPublicIdSignature;
 use crate::types::{type_name_child, TypeName, Visibility};
 
-use super::super::classifier_signatures::{sign_package_classes, SignedClassifier};
+use super::super::classifier_signatures::{sign_package_classes, ClassOrigin, SignedClassifier};
+use super::super::compiled_entries::CompiledEntry;
 use super::super::declaration_signatures::{
-    sign_package_function, sign_package_property, KlibLibraryError, SignedFunction, SignedProperty,
+    pair_package_functions, sign_package_function, sign_package_property, KlibLibraryError,
+    SignedFunction, SignedProperty,
 };
 use super::super::target_intrinsics::TargetIntrinsicPlatform;
 use super::ArchivePackageInput;
@@ -75,6 +77,7 @@ fn sign_package(
         module,
         intrinsic_platform,
         native_interop_library,
+        compiled,
     } = input;
     let identity = package_identity(&segments);
     let mut type_aliases = Vec::new();
@@ -104,6 +107,7 @@ fn sign_package(
         let signed = authenticated_function(
             &segments,
             function,
+            None,
             crate::libraries::CallablePlacement::Package(identity),
             &AuthorityOf {
                 internal_friend,
@@ -127,10 +131,12 @@ fn sign_package(
         native_interop_library,
     };
     let mut signed_functions = Vec::new();
-    for function in functions {
+    let entries = pair_package_functions(&segments, native_interop_library, &functions, &compiled)?;
+    for (function, entry) in functions.into_iter().zip(entries) {
         let function = authenticated_function(
             &segments,
             function,
+            entry,
             crate::libraries::CallablePlacement::Package(identity),
             &authority,
         )?;
@@ -165,8 +171,11 @@ fn sign_package(
         declared,
         internal_friend,
         compiler_builtin_owner,
-        module.as_deref(),
-        native_interop_library,
+        ClassOrigin {
+            module: module.as_deref(),
+            native_interop_library,
+            compiled: &compiled,
+        },
     )?;
     for (classifier, signed) in &mut classes {
         let member = crate::libraries::CallablePlacement::Member {
@@ -209,6 +218,7 @@ struct AuthorityOf<'a> {
 fn authenticated_function(
     segments: &[String],
     function: crate::metadata::semantic::KotlinFunction,
+    compiled: Option<CompiledEntry>,
     placement: crate::libraries::CallablePlacement,
     authority: &AuthorityOf<'_>,
 ) -> Result<SignedFunction, KlibLibraryError> {
@@ -218,6 +228,7 @@ fn authenticated_function(
         authority.internal_friend,
         authority.module,
         authority.native_interop_library,
+        compiled,
     )?;
     signed.compiler_builtin_owner = authority.compiler_builtin_owner;
     authenticate_in_place(segments, &mut signed, placement, authority)?;

@@ -10,6 +10,7 @@ use super::decode::{field, require_wire, Cursor, PackageFragmentDecodeError};
 mod city_hash;
 mod mangling;
 mod metadata_declarations;
+mod signature_tree;
 
 pub use mangling::{
     accessor_mangled, accessor_signature, callable_mangled, callable_signature, class_signature,
@@ -18,11 +19,13 @@ pub use mangling::{
     Placement, PropertyShape, SignatureType, TypeParameterShape, TypeView,
 };
 pub use metadata_declarations::{
-    constructor_signature, enum_class_member_signatures, member_property_accessor_signature,
-    member_signature, metadata_class_signature, metadata_enum_entry_signature,
-    package_function_signature, package_property_accessor_signature, package_property_signature,
-    EnumClassMemberSignatures, MetadataAccessor, MetadataClass, MetadataContainer,
+    compiled_function_signature, constructor_signature, enum_class_member_signatures,
+    member_property_accessor_signature, member_signature, metadata_class_signature,
+    metadata_enum_entry_signature, package_function_signature, package_property_accessor_signature,
+    package_property_signature, CompiledSignatureTypes, EnumClassMemberSignatures,
+    MetadataAccessor, MetadataClass, MetadataContainer,
 };
+pub use signature_tree::SignatureTree;
 
 /// One exact qualified path in a public KLIB signature.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
