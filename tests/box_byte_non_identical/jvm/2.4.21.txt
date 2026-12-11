@@ -724,7 +724,6 @@ enum/loop.kt
 enum/ordinalsWithEnumEntitiesOverrides.kt
 enum/refToThis.kt
 enum/superCallInEnumLiteral.kt
-evaluate/charOperations.kt
 evaluate/doubleOperations.kt
 evaluate/floatOperations.kt
 evaluate/intrinsicConst/bitwiseOperations.kt

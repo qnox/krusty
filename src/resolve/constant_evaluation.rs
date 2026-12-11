@@ -123,6 +123,23 @@ pub(crate) struct CheckedConstantExpression<'a> {
     pub expr_lowers: &'a HashMap<ExprId, ExprLowering>,
 }
 
+/// The receiver of a `Char.code` read whose selected getter is the character-code intrinsic.
+pub(super) fn selected_character_code_receiver(
+    context: CheckedConstantExpression<'_>,
+    expression: ExprId,
+) -> Option<ExprId> {
+    let Some(ExprLowering::ExtensionPropertyGet { access }) = context.expr_lowers.get(&expression)
+    else {
+        return None;
+    };
+    crate::libraries::intrinsic_const_character::is_selected_character_code(&access.property)
+        .then_some(())?;
+    let Expr::Member { receiver, .. } = context.file.expr(expression) else {
+        return None;
+    };
+    Some(*receiver)
+}
+
 impl super::Checker<'_> {
     pub(super) fn evaluate_property_constant(
         &mut self,
@@ -155,9 +172,6 @@ impl super::Checker<'_> {
             .and_then(|declaration| self.source_property_flags(declaration));
         if !ty.can_be_used_for_const_val()
             || (!precise && failure.kind == ConstantFailureKind::StringIndexOutOfBounds)
-            || (failure.kind == ConstantFailureKind::PropertyRead
-                && property_flags
-                    .is_some_and(|flags| flags.has(crate::fir::DeclarationFlags::CONST)))
         {
             return;
         }
@@ -287,6 +301,10 @@ impl<'a> Evaluator<'a> {
         (!ty.mentions_error() && !ty.mentions_pending()).then(|| ty.canonical_semantic())
     }
 
+    fn selected_character_code_receiver(&self, expression: ExprId) -> Option<ExprId> {
+        selected_character_code_receiver(self.context, expression)
+    }
+
     fn selected_role(&self, expression: ExprId) -> Option<SemanticCallRole> {
         match self.context.resolved_calls.get(&expression)? {
             ResolvedCall::Member(member) => member.member.semantic_role,
@@ -339,6 +357,14 @@ impl<'a> Evaluator<'a> {
         }
         if let Some(literal) = source_literal_constant(self.context.file, expression, ty) {
             return Some(literal);
+        }
+        if let Some(operand) = self.selected_character_code_receiver(expression) {
+            // `Char.code` is an `Int` that no literal adaptation can narrow or widen.
+            if ty.non_null() != Ty::Int {
+                return None;
+            }
+            let operand = self.evaluate(operand, None)?;
+            return evaluate_numeric_conversion(operand, ty);
         }
         if self
             .context
@@ -747,7 +773,9 @@ impl<'a> Evaluator<'a> {
 }
 
 /// The source declaration, if available, behind a selected ordinary property access.
-/// Intrinsic properties are evaluated by their selected accessor instead.
+/// Intrinsic properties are evaluated by their selected accessor instead. Java field metadata can
+/// mark a read without a compile-time value. A usable value was already recorded by the checker
+/// and consumed before classifying a read as ordinary.
 pub(super) fn ordinary_property_declaration(
     lowering: &ExprLowering,
 ) -> Option<Option<crate::fir::DeclarationId>> {
@@ -755,23 +783,13 @@ pub(super) fn ordinary_property_declaration(
         ExprLowering::TopLevelPropertyGet(access)
         | ExprLowering::ExtensionPropertyGet { access } => {
             let property = &access.property;
-            (!property.is_const
-                && !property.metadata_constant_read
-                && !is_intrinsic_const(&property.getter.annotations))
-            .then_some(property.stable_declaration)
+            (!is_intrinsic_const(&property.getter.annotations))
+                .then_some(property.stable_declaration)
         }
         ExprLowering::MemberPropertyRead {
             accessor: Some(accessor),
             ..
         } if is_intrinsic_const(&accessor.annotations) => None,
-        ExprLowering::MemberPropertyRead {
-            metadata_constant_read: true,
-            ..
-        }
-        | ExprLowering::AssociatedPropertyRead {
-            metadata_constant_read: true,
-            ..
-        } => None,
         ExprLowering::MemberPropertyRead {
             stable_declaration, ..
         }
@@ -787,22 +805,7 @@ pub(super) fn ordinary_property_declaration(
 }
 
 fn is_character_factory(call: &super::ResolvedTopLevelCall) -> bool {
-    let callable = &call.callable;
-    callable.declaration_owner
-        == Some(SemanticCallableOwner::Package(
-            crate::types::wk::kotlin_package(),
-        ))
-        && callable.name == "Char"
-        && callable.params == [Ty::Int]
-        && callable.ret == Ty::Char
-        && callable.context_count == 0
-        && callable.source_receiver.is_none()
-        && callable.vararg_index.is_none()
-        && !callable.suspend
-        && callable
-            .generic_sig
-            .as_ref()
-            .is_none_or(|sig| sig.formals.is_empty())
+    crate::libraries::intrinsic_const_character::is_selected_character_factory(&call.callable)
 }
 
 /// The selected getter must be annotated and match the builtin's exact declaration signature.
