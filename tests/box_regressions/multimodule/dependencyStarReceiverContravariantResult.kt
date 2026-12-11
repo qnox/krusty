@@ -9,7 +9,7 @@ interface Sink<in T> {
     fun put(value: T)
 }
 
-class Job<T>(val sink: Sink<T>)
+class Job<in T>(val sink: Sink<T>)
 
 internal fun <T> Job<T>.deliver(sink: Sink<T>, count: Int): Int = count
 
