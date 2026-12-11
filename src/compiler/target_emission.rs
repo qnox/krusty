@@ -99,11 +99,19 @@ impl CheckedModule {
         if diags.has_errors() {
             return;
         }
-        let represented = crate::resolve::RepresentedOverrides::new(
-            self.state.symbols.semantic_platform(),
-            dispatched_classes,
-        );
+        let platform = self.state.symbols.semantic_platform();
+        let represented = crate::resolve::RepresentedOverrides::new(platform, dispatched_classes);
         for file in &mut self.files {
+            if let Err(error) = super::backend_handoff::record_checked_klib_dependency_facts(
+                &mut file.callables,
+                platform,
+                dispatched_classes,
+                &super::backend_handoff::source_read_objects(&file.ir),
+            ) {
+                diags.set_file(file.raw_source as u32);
+                diags.error(Span::new(0, 0), format!("internal error: {error}"));
+                return;
+            }
             if let Err(identity) = super::builtin_implementations::record_checked(
                 &mut file.callables,
                 &file.ir,

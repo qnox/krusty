@@ -1318,6 +1318,7 @@ mod tests {
             "types",
         ];
         assert_allowed_crate_modules("src/plugin_ir_apply.rs", &allowed);
+        assert_allowed_crate_modules_in_tree("src/plugin_ir_apply", &allowed);
     }
 
     #[test]

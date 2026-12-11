@@ -68,7 +68,25 @@ pub(super) fn identity(ty: Ty, parameters: TypeParameters<'_>) -> Result<TypeIde
         TyKind::PlatformNullable(_) | TyKind::MutabilityFlexible(_) => {
             return Err("a platform type".into())
         }
-        TyKind::Fun(_) => return Err("a function type".into()),
+        TyKind::Fun(signature) => {
+            if signature.has_receiver || signature.context_count != 0 {
+                return Err("a function type with receivers".into());
+            }
+            let name = crate::libraries::function_classifiers::function_classifier_identity(
+                signature.params.len(),
+                signature.suspend,
+            );
+            let mut arguments = signature
+                .params
+                .iter()
+                .map(|param| type_argument(*param, parameters))
+                .collect::<Result<Vec<_>, _>>()?;
+            arguments.push(type_argument(signature.ret, parameters)?);
+            Classifier::Class {
+                class: class_name(name),
+                arguments,
+            }
+        }
         TyKind::DefinitelyNotNull(_) => return Err("a definitely non-null type".into()),
         TyKind::Intersection(_) => return Err("an intersection type".into()),
         TyKind::Captured(..) => return Err("a captured type".into()),
@@ -169,7 +187,27 @@ pub(crate) fn ty_from_identity(
     let base = match &identity.classifier {
         Classifier::Class { class, arguments } => {
             let name = classifier_type_name(class)?;
-            if let Some(builtin) = builtin_semantic(name) {
+            if let Some(function_classifier) =
+                crate::libraries::function_classifiers::classifier(name)
+            {
+                if !function_classifier.is_reflective()
+                    && arguments.len() == function_classifier.arity() + 1
+                {
+                    let mut decoded = Vec::with_capacity(arguments.len());
+                    for argument in arguments {
+                        match argument {
+                            TypeArgument::Invariant(inner) => {
+                                decoded.push(ty_from_identity(inner, platform)?)
+                            }
+                            _ => return Err("a projected function type argument".into()),
+                        }
+                    }
+                    let ret = decoded.pop().expect("arity + 1 elements");
+                    Ty::fun_with_shape(decoded, ret, 0, false, function_classifier.is_suspend())
+                } else {
+                    return Err("an unsupported function classifier shape".into());
+                }
+            } else if let Some(builtin) = builtin_semantic(name) {
                 if !arguments.is_empty() {
                     return Err("a type argument on a non-generic builtin class".into());
                 }

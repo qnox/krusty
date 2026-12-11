@@ -38,6 +38,7 @@ pub(crate) struct ModuleIrEncoder<'p> {
 struct FileState {
     source: SourceFileId,
     ir: FileIr,
+    raw_text: String,
     offsets: Utf16Offsets,
     /// Each function's name, its IR once its body is checked, and its checked callable id.
     functions: Vec<(String, Option<FunctionIr>, Option<CallableId>)>,
@@ -144,6 +145,7 @@ impl CheckedBodyObserver for ModuleIrEncoder<'_> {
                     text: kotlinc_text(source.text),
                     functions: Vec::new(),
                 },
+                raw_text: source.text.to_string(),
                 offsets: Utf16Offsets::new(source.text),
                 functions,
             });
@@ -179,6 +181,7 @@ impl CheckedBodyObserver for ModuleIrEncoder<'_> {
         match encode_function(
             &observed,
             declaration,
+            &state.raw_text,
             &state.offsets,
             &calls,
             &self.positions,
