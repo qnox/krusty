@@ -563,7 +563,7 @@ fn compile_work_unit(unit: krusty_cli::worker::WorkUnit) -> Result<(), WorkFailu
         })?;
     }
     // A mixed target's Java compiles against the Kotlin classes just written, into the same jar.
-    if !unit.java.sources.is_empty() {
+    let java_entries = if !unit.java.sources.is_empty() {
         let java_home = std::env::var_os("JAVA_HOME")
             .filter(|home| !home.is_empty())
             .map(std::path::PathBuf::from)
@@ -575,20 +575,23 @@ fn compile_work_unit(unit: krusty_cli::worker::WorkUnit) -> Result<(), WorkFailu
             })?;
         unit.java
             .compile_into(&java_home, &unit.classpath, &unit.output_jar)
-            .map_err(|error| failed(format!("krusty: {error}\n")))?;
-    }
+            .map_err(|error| failed(format!("krusty: {error}\n")))?
+    } else {
+        Vec::new()
+    };
     krusty_cli::worker::package_resources(&unit.output_jar, &unit.resources)
         .map_err(|error| failed(format!("krusty: {error}\n")))?;
 
-    // Bazel fails an action whose DECLARED outputs are missing, so both must exist even though
-    // krusty has nothing distinct to put in them.
+    // Bazel fails an action whose DECLARED outputs are missing, so both must exist.
     if let Some(abi_jar) = &unit.abi_jar {
-        std::fs::copy(&unit.output_jar, abi_jar).map_err(|error| {
-            failed(format!(
-                "krusty: cannot write {}: {error}\n",
-                abi_jar.display()
-            ))
-        })?;
+        krusty_cli::worker::write_abi_jar(&unit.output_jar, abi_jar, &java_entries).map_err(
+            |error| {
+                failed(format!(
+                    "krusty: cannot write {}: {error}\n",
+                    abi_jar.display()
+                ))
+            },
+        )?;
     }
     if let Some(cri_file) = &unit.cri_file {
         std::fs::write(cri_file, b"").map_err(|error| {
