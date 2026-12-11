@@ -346,6 +346,8 @@ expect class Projected<T>
 expect class Nullable<T>
 expect class Star<T>
 expect class NonNull<T>
+expect class Concrete<T>
+expect class Nested<T>
 "#;
     let platform_source = r#"class Parcel<T>
 actual typealias Plain<T> = Parcel<T>
@@ -353,6 +355,8 @@ actual typealias Projected<T> = Parcel<out T>
 actual typealias Nullable<T> = Parcel<T?>
 actual typealias Star<T> = Parcel<*>
 actual typealias NonNull<T> = Parcel<T & Any>
+actual typealias Concrete<T> = Parcel<Int>
+actual typealias Nested<T> = Parcel<List<T>>
 "#;
     let compiled = compile_sources(common_source, platform_source, |common, platform| {
         let mut arguments = common_and_jvm(common, platform);
@@ -371,14 +375,28 @@ actual typealias NonNull<T> = Parcel<T & Any>
     let (code, stderr, output) = &compiled.kotlinc;
     assert_eq!(*code, 1, "kotlinc: {stderr}");
     assert!(output.is_empty(), "kotlinc emitted {output:?}");
-    // `Plain`, `Nullable` and `NonNull` are the accepted controls; only the projected and the star
-    // forms are reported, both as use-site variance rather than a complex substitution.
+    // `Plain`, `Nullable`, `NonNull` and the closed `Concrete` are the accepted controls. The
+    // projected and star forms are use-site variance; an argument that wraps a type parameter, as
+    // `List<T>` does in `Nested`, is a complex substitution.
     let errors = common::compiler_errors(stderr);
-    assert_eq!(errors.len(), 2, "kotlinc: {stderr}");
-    assert!(
-        errors.iter().all(|error| error
-            .message
-            .starts_with("[ACTUAL_TYPE_ALIAS_WITH_USE_SITE_VARIANCE]")),
+    let codes = errors
+        .iter()
+        .map(|error| {
+            error
+                .message
+                .split(']')
+                .next()
+                .unwrap_or_default()
+                .to_string()
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        codes,
+        [
+            "[ACTUAL_TYPE_ALIAS_WITH_USE_SITE_VARIANCE",
+            "[ACTUAL_TYPE_ALIAS_WITH_USE_SITE_VARIANCE",
+            "[ACTUAL_TYPE_ALIAS_WITH_COMPLEX_SUBSTITUTION",
+        ],
         "kotlinc: {stderr}"
     );
     assert_eq!(compiled.krusty, compiled.kotlinc);
