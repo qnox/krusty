@@ -37249,16 +37249,15 @@ impl<'a> Checker<'a> {
                 IntegerConstant::Signed(value) => {
                     self.contextual_signed_integer_literal_type(i64::from(value), Some(expected))
                 }
-                IntegerConstant::Unsigned(value) => {
-                    let Some(value) = i64::try_from(value).ok() else {
-                        return Ty::ULong;
-                    };
-                    self.contextual_unsigned_integer_literal_type(value, Some(expected))
-                }
-                IntegerConstant::DivisionByZero => self.contextual_integer_literal_type(
-                    Some(expected),
-                    IntegerConstant::division_by_zero_type,
-                ),
+                IntegerConstant::Unsigned(value) => i64::try_from(value)
+                    .map_or(Ty::ULong, |value| {
+                        self.contextual_unsigned_integer_literal_type(value, Some(expected))
+                    }),
+                IntegerConstant::DivisionByZero | IntegerConstant::ExplicitCall => self
+                    .contextual_integer_literal_type(
+                        Some(expected),
+                        IntegerConstant::division_by_zero_type,
+                    ),
             }
         } else if expected.non_null().is_fun() {
             self.expression_function_types(scope, expression, nominal)

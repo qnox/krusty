@@ -17,6 +17,11 @@ pub enum IntegerConstant {
     /// There is no magnitude. Every `Int` still adapts to `Long`, and this does not narrow.
     /// Executing the expression throws; a `const val` cannot publish it.
     DivisionByZero,
+    /// An `Int` computed by an explicit call of a builtin arithmetic member (`1.plus(1)`).
+    ///
+    /// Unlike the operator `1 + 1` it keeps no literal magnitude: kotlinc widens it to `Long` but
+    /// never narrows it to `Byte` or `Short`. It is a value that `const val` can still publish.
+    ExplicitCall,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -72,7 +77,7 @@ impl IntegerConstant {
                 _ => false,
             },
             // No magnitude is available, so a narrower integer cannot be proven to fit.
-            Self::DivisionByZero => matches!(target, Ty::Int | Ty::Long),
+            Self::DivisionByZero | Self::ExplicitCall => matches!(target, Ty::Int | Ty::Long),
             Self::Unsigned(value) => match target {
                 Ty::UByte => u8::try_from(value).is_ok(),
                 Ty::UShort => u16::try_from(value).is_ok(),
@@ -90,8 +95,12 @@ impl IntegerConstant {
     /// `-1` keeps the wrapped minimum value and its remainder is zero, as on the JVM.
     pub(crate) fn fold(self, operation: IntegerConstantOp, right: Self) -> Option<Self> {
         match (self, right) {
-            (Self::DivisionByZero, Self::Signed(_) | Self::DivisionByZero)
-            | (Self::Signed(_), Self::DivisionByZero) => Some(Self::DivisionByZero),
+            (Self::DivisionByZero, Self::Signed(_) | Self::DivisionByZero | Self::ExplicitCall)
+            | (Self::Signed(_) | Self::ExplicitCall, Self::DivisionByZero) => {
+                Some(Self::DivisionByZero)
+            }
+            (Self::ExplicitCall, Self::Signed(_) | Self::ExplicitCall)
+            | (Self::Signed(_), Self::ExplicitCall) => Some(Self::ExplicitCall),
             (Self::Signed(left), Self::Signed(right)) => {
                 if matches!(
                     operation,
