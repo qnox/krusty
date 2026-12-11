@@ -220,6 +220,26 @@ fn put_constant(payload: &mut Vec<u8>, constant: &Constant) {
             payload.push(4);
             put_type(payload, ty);
         }
+        Constant::Byte(value) => {
+            payload.push(5);
+            payload.push(*value as u8);
+        }
+        Constant::Short(value) => {
+            payload.push(6);
+            payload.extend_from_slice(&value.to_be_bytes());
+        }
+        Constant::Char(value) => {
+            payload.push(7);
+            payload.extend_from_slice(&value.to_be_bytes());
+        }
+        Constant::FloatBits(bits) => {
+            payload.push(8);
+            payload.extend_from_slice(&bits.to_be_bytes());
+        }
+        Constant::DoubleBits(bits) => {
+            payload.push(9);
+            payload.extend_from_slice(&bits.to_be_bytes());
+        }
     }
 }
 
@@ -406,6 +426,11 @@ fn read_constant(payload: &mut Payload) -> io::Result<Constant> {
         2 => Constant::Long(payload.i64()?),
         3 => Constant::String(payload.string()?),
         4 => Constant::Null(read_type(payload)?),
+        5 => Constant::Byte(payload.byte()? as i8),
+        6 => Constant::Short(payload.i16()?),
+        7 => Constant::Char(payload.u16()?),
+        8 => Constant::FloatBits(payload.u32()?),
+        9 => Constant::DoubleBits(payload.u64()?),
         tag => return Err(malformed(format!("unknown constant kind {tag}"))),
     })
 }
@@ -628,5 +653,28 @@ mod tests {
         let mut payload = Payload(&framed);
         assert_eq!(read_module(&mut payload).unwrap(), module);
         assert!(payload.0.is_empty());
+    }
+
+    #[test]
+    fn primitive_scalar_constants_round_trip_exact_values_and_bits() {
+        let constants = [
+            Constant::Byte(-128),
+            Constant::Byte(127),
+            Constant::Short(-32768),
+            Constant::Short(32767),
+            Constant::Char(b'Z' as u16),
+            Constant::Char(0xD800),
+            Constant::FloatBits((-0.0f32).to_bits()),
+            Constant::FloatBits(f32::NAN.to_bits()),
+            Constant::DoubleBits((-0.0f64).to_bits()),
+            Constant::DoubleBits(f64::NAN.to_bits()),
+        ];
+        for constant in constants {
+            let mut framed = Vec::new();
+            put_constant(&mut framed, &constant);
+            let mut payload = Payload(&framed);
+            assert_eq!(read_constant(&mut payload).unwrap(), constant);
+            assert!(payload.0.is_empty());
+        }
     }
 }
