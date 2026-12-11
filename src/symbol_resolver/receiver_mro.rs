@@ -164,32 +164,33 @@ fn bind_receiver_type_variables(
     ty_subst_keep_unbound(recv, &bindings)
 }
 
-/// Whether two semantic function shapes form an applicable extension-receiver match. Declared
-/// type parameters are bound from the actual callable shape; erased tops remain wildcards. Kotlin
-/// receiver-function notation shares the same value representation and parameter list, so the
-/// `has_receiver` marker does not participate here.
+/// Whether `actual` matches `declared` as a semantic function shape: same arity and suspend
+/// kind, with any declared type parameters bound from `actual` and then checked under Kotlin's
+/// function-type variance (contravariant parameters, covariant return) through
+/// [`crate::assignable::is_subtype`]. Receiver-function notation shares the same parameter
+/// list, so `has_receiver` does not participate.
 pub(crate) fn function_shape_matches(src: &dyn SymbolSource, actual: Ty, declared: Ty) -> bool {
-    let (TyKind::Fun(actual), TyKind::Fun(declared)) =
-        (actual.non_null().kind(), declared.non_null().kind())
+    let actual = actual.non_null();
+    let declared = declared.non_null();
+    let (TyKind::Fun(actual_fun), TyKind::Fun(declared_fun)) = (actual.kind(), declared.kind())
     else {
         return false;
     };
-    let mut bindings = GSigBinds::default();
-    let component_matches = |declared: Ty, actual: Ty, bindings: &mut GSigBinds| {
-        if declared.is_erased_top() {
-            return true;
-        }
-        unify_ty_from_symbols(src, declared, actual, bindings);
-        ty_subst_keep_unbound(declared, bindings) == actual
+    if actual_fun.params.len() != declared_fun.params.len()
+        || actual_fun.suspend != declared_fun.suspend
+    {
+        return false;
+    }
+    let specialized = if declared.mentions_ty_param() {
+        let mut bindings = GSigBinds::default();
+        unify_ty_from_symbols(src, declared, actual, &mut bindings);
+        ty_subst_keep_unbound(declared, &bindings)
+    } else {
+        declared
     };
-    actual.params.len() == declared.params.len()
-        && actual.suspend == declared.suspend
-        && declared
-            .params
-            .iter()
-            .zip(&actual.params)
-            .all(|(&declared, &actual)| component_matches(declared, actual, &mut bindings))
-        && component_matches(declared.ret, actual.ret, &mut bindings)
+    let cx = crate::assignable::TyCtx::new();
+    let oracle = SourceOracle(src);
+    crate::assignable::is_subtype(&cx, &oracle, actual, specialized)
 }
 
 /// The supertype closure of a classifier receiver, each applied supertype at its rung.
@@ -452,5 +453,162 @@ mod tests {
         ));
         assert_eq!(non_null_caller.ty_param_bound(), Some(any));
         assert_eq!(nullable_caller.ty_param_bound(), Some(Ty::nullable(any)));
+    }
+
+    #[test]
+    fn function_shape_matches_uses_function_type_variance() {
+        use crate::libraries::{Callables, LibraryType, ResolvedSymbols, TypeKind};
+        use crate::symbol_source::{SymbolNamespace, SymbolSource};
+        use crate::types::{type_name, TypeName, TypeNameList};
+
+        struct Hierarchy(Vec<(TypeName, std::sync::Arc<LibraryType>)>);
+
+        impl SymbolSource for Hierarchy {
+            fn symbols(
+                &self,
+                namespace: SymbolNamespace,
+                name: &str,
+            ) -> std::sync::Arc<ResolvedSymbols> {
+                let identity = namespace.existing_classifier(name);
+                let classifier = identity.and_then(|id| {
+                    self.0
+                        .iter()
+                        .find(|(candidate, _)| *candidate == id)
+                        .map(|(_, declaration)| declaration.clone())
+                });
+                std::sync::Arc::new(ResolvedSymbols {
+                    companion_extensions: Callables::None,
+                    builtin_classifier: false,
+                    classifier_name: classifier.as_ref().and(identity),
+                    classifier_declaration: classifier
+                        .as_ref()
+                        .and(identity)
+                        .map(crate::libraries::ClassifierDeclaration::Ordinary),
+                    classifier,
+                    callables: Callables::None,
+                    importable_declaration: false,
+                })
+            }
+        }
+
+        fn class_with_super(super_name: Option<TypeName>) -> std::sync::Arc<LibraryType> {
+            std::sync::Arc::new(LibraryType {
+                klib_identity: None,
+                runtime_exception: None,
+                declaration_name: None,
+                is_kotlin: true,
+                is_data: false,
+                is_full_value: false,
+                access: crate::libraries::ClassifierAccess::Public,
+                source_file: None,
+                stable_declaration: None,
+                is_nested: false,
+                outer_instance: None,
+                kind: TypeKind::Class,
+                inheritance: Default::default(),
+                supertypes: super_name.into_iter().collect::<Vec<_>>().into(),
+                supertype_templates: Vec::new(),
+                constructors: Vec::new(),
+                hidden_member_properties: Default::default(),
+                hidden_deprecated_callables: Default::default(),
+                declared_callables: Default::default(),
+                declared_callable_order: Vec::new(),
+                members: Vec::new(),
+                methods_as_declarations: false,
+                companion: Vec::new(),
+                constants: Default::default(),
+                sam_eligible: false,
+                callable_signature: None,
+                callable_signatures: Vec::new(),
+                companion_object: None,
+                qualified_name: None,
+                value_underlying: None,
+                value_declaration: None,
+                alias_target: None,
+                type_parameters: Default::default(),
+                own_type_parameter_count: 0,
+                sealed_subclasses: TypeNameList::new(),
+                enum_entries: Vec::new(),
+                enum_entries_accessor: None,
+                named_parameter_lists: Vec::new(),
+                annotations: Vec::new(),
+                retention: None,
+                annotation_targets: None,
+                mapped_collection: None,
+                mapped_builtin: false,
+                annotation_element_defaults: Vec::new(),
+                deprecation: None,
+            })
+        }
+
+        let any = type_name("kotlin/Any");
+        let base_a = type_name("fixture/BaseA");
+        let sub_a = type_name("fixture/SubA");
+        let base_b = type_name("fixture/BaseB");
+        let session = Ty::obj("fixture/Session");
+        let base_a_ty = Ty::obj_name(base_a);
+        let sub_a_ty = Ty::obj_name(sub_a);
+        let base_b_ty = Ty::obj_name(base_b);
+        let source = Hierarchy(vec![
+            (any, class_with_super(None)),
+            (base_a, class_with_super(Some(any))),
+            (sub_a, class_with_super(Some(base_a))),
+            (base_b, class_with_super(Some(any))),
+        ]);
+
+        // Covariant return: (Session) -> SubA matches (Session) -> BaseA, not (Session) -> BaseB.
+        let sub_factory = Ty::fun(vec![session], sub_a_ty);
+        assert!(super::function_shape_matches(
+            &source,
+            sub_factory,
+            Ty::fun(vec![session], base_a_ty)
+        ));
+        assert!(!super::function_shape_matches(
+            &source,
+            sub_factory,
+            Ty::fun(vec![session], base_b_ty)
+        ));
+
+        // Contravariant parameter: (BaseA) -> Int matches (SubA) -> Int, not vice versa.
+        assert!(super::function_shape_matches(
+            &source,
+            Ty::fun(vec![base_a_ty], Ty::Int),
+            Ty::fun(vec![sub_a_ty], Ty::Int)
+        ));
+        assert!(!super::function_shape_matches(
+            &source,
+            Ty::fun(vec![sub_a_ty], Ty::Int),
+            Ty::fun(vec![base_a_ty], Ty::Int)
+        ));
+
+        // Generic formal binding respects function variance too.
+        let t_param = Ty::ty_param("fixture:T", Ty::obj_name(any));
+        assert!(super::function_shape_matches(
+            &source,
+            sub_factory,
+            Ty::fun(vec![session], t_param)
+        ));
+        assert!(super::function_shape_matches(
+            &source,
+            Ty::fun(vec![base_a_ty], sub_a_ty),
+            Ty::fun(vec![t_param], t_param)
+        ));
+        assert!(!super::function_shape_matches(
+            &source,
+            Ty::fun(vec![sub_a_ty], base_a_ty),
+            Ty::fun(vec![t_param], t_param)
+        ));
+
+        // Suspend mismatch (direct or nested) is rejected even when parameter/return variance aligns.
+        assert!(!super::function_shape_matches(
+            &source,
+            sub_factory,
+            Ty::fun_suspend(vec![session], base_a_ty)
+        ));
+        assert!(!super::function_shape_matches(
+            &source,
+            Ty::fun(vec![], Ty::fun(vec![], Ty::Unit)),
+            Ty::fun(vec![], Ty::fun_suspend(vec![], Ty::Unit))
+        ));
     }
 }

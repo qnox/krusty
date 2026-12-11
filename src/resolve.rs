@@ -14809,6 +14809,7 @@ mod tests {
 
     mod annotation_identity;
     mod explicit_backing_fields;
+    mod function_receiver_variance;
     mod range_membership;
     mod unknown_named_argument;
 
