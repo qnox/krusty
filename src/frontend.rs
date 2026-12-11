@@ -458,10 +458,12 @@ fn actualize_headers_and_collect_inherited_defaults(
         unactualized_members,
         incompatible_members,
         incompatible_actuals,
+        incompatible_classifiers,
         lexical_classifiers,
     } = actualization;
     let matched = pairs
         .iter()
+        .chain(&incompatible_classifiers)
         .filter_map(|pair| {
             headers
                 .declarations
@@ -1499,6 +1501,11 @@ where
     } else {
         crate::fx_hash::HashMap::default()
     };
+    let expect_classifiers = if multiplatform {
+        no_expect_for_actual::expect_classifiers(&files, &pass1_headers)
+    } else {
+        crate::fx_hash::HashMap::default()
+    };
     let source_classifiers = pass1_headers.source_classifiers();
     let platform_sources = sources
         .iter()
@@ -1834,6 +1841,7 @@ where
                 written: &expected_members,
                 inferred_returns: &inferred_returns,
                 expect_members: &expect_members,
+                expect_classifiers: &expect_classifiers,
             };
             no_expect_for_actual::report(
                 &unmatched_actuals,

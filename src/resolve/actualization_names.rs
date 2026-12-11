@@ -386,6 +386,9 @@ fn bind_inherited_dependency_members(
         // Constructors keep the target's declaration-owned class formals. Inherited member
         // projection needs the applied receiver, which this header pass supplies only for
         // non-generic dependency scopes.
+        if let Some(class) = crate::symbol_source::SymbolSource::classifier(platform, target) {
+            bindings.bind_dependency_target_arity(stub.id, class.type_params.len());
+        }
         let mut constructors = dependency_constructors(platform, target);
         if !generic {
             bindings.publish_dependency_scope(stub.id);

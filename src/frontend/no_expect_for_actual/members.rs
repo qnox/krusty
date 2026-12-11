@@ -280,10 +280,10 @@ pub(super) fn report_members(
                 match rendered {
                     Ok((expect, actual)) => diags.error(
                         member.name,
-                        format!(
-                            "the 'expect' and the 'actual' declarations are incompatible.\n  \
-                             expect: {expect}\n  actual: {actual}\n  \
-                             reason: the names of type parameters are different"
+                        crate::diagnostic_wording::expect_actual_incompatible(
+                            &expect,
+                            &actual,
+                            "the names of type parameters are different",
                         ),
                     ),
                     Err(unreachable) => diags.error(
