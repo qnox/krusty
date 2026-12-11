@@ -939,6 +939,10 @@ pub enum FirAdaptedReferenceArgument {
         /// before binding the vararg's element type to it (KT-90169). The input is still
         /// collected, but the reference reports no vararg conversion.
         mapped_whole: bool,
+        /// Whether any target parameter up to and including this vararg parameter declares a default
+        /// argument: kotlinc 2.4 (`!ConstructorReferenceReportsVarargConversion`) stops checking for
+        /// vararg conversion once it encounters a defaulted parameter.
+        default_at_or_before: bool,
         /// The declaration's vararg parameter type under the reference's specialization, which a
         /// collected vararg is built as.
         array_type: ResolvedTy,
@@ -975,17 +979,20 @@ impl FirReferenceAdaptation {
             || (self.result_type.get() == Ty::Unit && declaration_result != Ty::Unit)
     }
 
-    /// Whether the reference reports a vararg conversion: it collects inputs into a vararg that
-    /// kotlinc's argument mapping did not take as the whole array.
-    pub fn vararg_conversion(&self) -> bool {
+    /// Whether the reference reports a vararg conversion: it collects non-empty inputs into a
+    /// vararg that kotlinc's argument mapping did not take as the whole array (and, prior to
+    /// `allow_after_default`, was not preceded by or on a parameter with a default value).
+    pub fn vararg_conversion(&self, allow_after_default: bool) -> bool {
         self.arguments.iter().any(|argument| {
             matches!(
                 argument,
                 FirAdaptedReferenceArgument::Vararg {
+                    values,
                     whole_array: false,
                     mapped_whole: false,
+                    default_at_or_before,
                     ..
-                }
+                } if !values.is_empty() && (allow_after_default || !*default_at_or_before)
             )
         })
     }

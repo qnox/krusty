@@ -1427,6 +1427,7 @@ fn adapted_vararg_reference_keeps_collected_value_ordinals() {
             values: vec![0, 1].into_boxed_slice(),
             whole_array: false,
             mapped_whole: false,
+            default_at_or_before: false,
             array_type: string_vararg(),
         }]
     );
@@ -1467,6 +1468,7 @@ fn imported_object_reference_keeps_selected_singleton_classifier_and_vararg_plan
             values: vec![0].into_boxed_slice(),
             whole_array: false,
             mapped_whole: false,
+            default_at_or_before: false,
             array_type: string_vararg(),
         }]
     );
@@ -1582,6 +1584,7 @@ fn adapted_unbound_member_reference_keeps_receiver_outside_the_target_argument_p
                 values: Box::new([]),
                 whole_array: false,
                 mapped_whole: false,
+                default_at_or_before: false,
                 array_type: string_vararg(),
             },
         ]

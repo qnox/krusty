@@ -1579,6 +1579,7 @@ impl BodyFirChecker<'_> {
                     values,
                     whole_array,
                     mapped_whole,
+                    default_at_or_before,
                     array,
                 } => {
                     let array_type = ResolvedTy::new(array).map_err(|error| {
@@ -1596,6 +1597,7 @@ impl BodyFirChecker<'_> {
                             values: values.into_boxed_slice(),
                             whole_array,
                             mapped_whole,
+                            default_at_or_before,
                             array_type,
                         })
                 }
