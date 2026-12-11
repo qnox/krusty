@@ -92,16 +92,9 @@ fn assert_same(stem: &str, source: &str, expected_count: usize) {
 
 #[test]
 fn sequence_literals_use_the_factory_selected_by_companion_blocks() {
-    let source = r#"fun empty(): Sequence<Nothing> = []
-fun one(): Sequence<String> = ["one"]
-fun many(): Sequence<Long> = [1L, 2L]
-fun list(): List<String> = ["one"]
-fun set(): Set<String> = ["one"]
-class Custom(val words: Array<out String>) {
-    companion object { operator fun of(vararg words: String) = Custom(words) }
-}
-fun custom(): Custom = ["one"]
-"#;
+    let body = include_str!("box_regressions/collectionLiteralFactories.kt")
+        .strip_prefix("// LANGUAGE: +CollectionLiterals -CompanionBlocks\n")
+        .expect("shared regression begins with its language directive");
     let settings: &[&str] = if krusty::kotlin_version::environment_release()
         >= krusty::kotlin_version::KotlinVersion::V2_5_0
     {
@@ -110,7 +103,10 @@ fun custom(): Custom = ["one"]
         &["-CompanionBlocksAndExtensions"]
     };
     for setting in settings {
-        let source = format!("// LANGUAGE: +CollectionLiterals {setting}\n{source}");
+        let source = format!("// LANGUAGE: +CollectionLiterals {setting}\n{body}");
+        // PLATFORM-SPECIFIC: JVM class-byte identity against kotlinc verifies the selected
+        // `Sequence` factory (`sequenceOf` vs `Sequence.Companion.of`); portable execution of the
+        // same declarations runs through `tests/box_regressions/collectionLiteralFactories.kt`.
         let class = "CollectionLiteralFactoriesKt";
         let comparison =
             common::assert_class_code_matches_kotlinc("CollectionLiteralFactories", &source, class);
