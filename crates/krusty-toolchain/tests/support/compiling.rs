@@ -20,6 +20,11 @@
 //! after its sleep and exits with status 4. `KRUSTY_RECORDER_FAILURE_COMPANION` names a module
 //! whose start the failing module waits for, and which waits for the failure's end before continuing.
 //! Both waits are bounded; event markers are published after the corresponding event is recorded.
+//! It is run as krusty-toolchain runs krusty: as `command-server`, it reads `run` requests from
+//! its standard input and answers each as `krusty command-server` does, running itself with the
+//! request's arguments for what the command line prints and how it exits, the requests it has
+//! together. When `KRUSTY_RECORDER_PROCESSES` names a file, it appends `server` to it when it
+//! starts as a command server, and `process` when it is run for a command line of its own.
 //! It records no `compilation-fingerprint` request: it
 //! answers one with the contents of the file named for the module in the directory
 //! `KRUSTY_RECORDER_FINGERPRINTS` names, and fails one when there is none.
@@ -120,6 +125,25 @@ fi
 ";
 
 const TOOLCHAIN_RECORDER: &str = "
+if [ \"${1:-}\" = command-server ]; then
+  if [ -n \"${KRUSTY_RECORDER_PROCESSES:-}\" ]; then echo server >> \"$KRUSTY_RECORDER_PROCESSES\"; fi
+  tab=$(printf '\\t')
+  while IFS=$tab read -r verb id arguments stdout stderr; do
+    (
+      set --
+      while IFS= read -r argument; do
+        set -- \"$@\" \"$(printf '%s\\n' \"$argument\" | sed -e 's/^\"//' -e 's/\"$//' -e 's/\\\\\\(.\\)/\\1/g')\"
+      done < \"$arguments\"
+      KRUSTY_RECORDER_SERVED=1 \"$0\" \"$@\" > \"$stdout\" 2> \"$stderr\"
+      printf '%s\\t%s\\n' \"$id\" \"$?\"
+    ) &
+  done
+  wait
+  exit 0
+fi
+if [ -n \"${KRUSTY_RECORDER_PROCESSES:-}\" ] && [ -z \"${KRUSTY_RECORDER_SERVED:-}\" ]; then
+  echo process >> \"$KRUSTY_RECORDER_PROCESSES\"
+fi
 for argument in \"$@\"; do
   case $argument in -module-name=*) module=${argument#-module-name=} ;; esac
 done

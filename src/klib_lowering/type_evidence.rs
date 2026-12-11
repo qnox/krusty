@@ -81,7 +81,9 @@ pub(super) fn classifier_parameter_bounds(
 /// Whether `left` and `right` are one type once every projection that only restates its
 /// parameter's declaration-site variance is dropped: `Iterator<out T>` is `Iterator<T>` because
 /// `Iterator` declares its parameter `out`. A star in that covariant slot likewise reads its
-/// checked upper bound; invariant and contravariant slots retain the existential projection.
+/// checked upper bound, and one in a contravariant slot reads `Nothing`, the lower bound it admits
+/// (`Continuation<in T>` through a `Task<*>` is `Continuation<Nothing>`); an invariant slot retains
+/// the existential projection.
 /// Without the class model only identity is proven.
 pub(super) fn same_type(classes: Option<&dyn TypeOracle>, left: Ty, right: Ty) -> bool {
     left == right
@@ -109,6 +111,10 @@ fn without_restated_variance(classes: &dyn TypeOracle, ty: Ty) -> Ty {
                                 TypeVariance::Out,
                             )
                             | (TyKind::InProjection(inner), TypeVariance::In) => inner,
+                            (
+                                TyKind::OutProjection(_) | TyKind::StarProjection(_),
+                                TypeVariance::In,
+                            ) => argument.contributed_to_in_projection(),
                             // An invariant slot's star reads its bound as `out` does, so the
                             // two spellings of that one projection are one type.
                             (TyKind::StarProjection(inner), TypeVariance::Invariant) => {
@@ -180,6 +186,30 @@ mod tests {
             projected,
             Ty::obj_args("fixture/Other", &[any]),
         ));
+    }
+
+    #[test]
+    fn a_contravariant_slots_star_reads_as_nothing() {
+        struct Classes;
+        impl TypeOracle for Classes {
+            fn direct_supertypes(&self, _ty: Ty) -> Vec<Ty> {
+                Vec::new()
+            }
+            fn type_param_variance(&self, _owner: TypeName, _index: usize) -> TypeVariance {
+                TypeVariance::In
+            }
+        }
+        let any = Ty::nullable(Ty::obj("kotlin/Any"));
+        let star = Ty::obj_args("fixture/Sink", &[Ty::star_projection(any)]);
+        let nothing = Ty::obj_args("fixture/Sink", &[Ty::Nothing]);
+        assert!(same_type(Some(&Classes), star, nothing));
+        assert!(same_type(Some(&Classes), nothing, star));
+        assert!(!same_type(
+            Some(&Classes),
+            star,
+            Ty::obj_args("fixture/Sink", &[any]),
+        ));
+        assert!(!same_type(None, star, nothing));
     }
 
     #[test]

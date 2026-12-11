@@ -1948,7 +1948,8 @@ impl BodyLowering<'_> {
                         Some(IrExpr::Lambda { .. })
                     )
                 {
-                    let class_realization = self.ir.sam_projection_is_class(&conversion);
+                    let class_realization = conversion.intersection_argument
+                        || self.ir.sam_projection_is_class(&conversion);
                     let IrExpr::Lambda { impl_fn, sam, .. } =
                         &mut self.ir.exprs[expression as usize]
                     else {

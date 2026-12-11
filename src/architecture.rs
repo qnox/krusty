@@ -202,6 +202,9 @@ mod tests {
         // `language_version` and `language_settings` are the public language and API version
         // surface, the same kind of boundary as `kotlin_version`. `native` is in budget as `jvm`
         // is: `krusty cinterop` builds a Native interop library through `native::cinterop`.
+        // `worker_pool` is the process's one pool of threads. A krusty process that serves
+        // requests runs them on it, so that requests and the batches inside each compilation
+        // share the same fixed threads.
         assert_allowed_external_crate_modules_in_tree(
             "crates/krusty-cli/src",
             &[
@@ -216,6 +219,7 @@ mod tests {
                 "native",
                 "plugins",
                 "source",
+                "worker_pool",
             ],
         );
     }

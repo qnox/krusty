@@ -175,7 +175,6 @@ callableReference/genericConstructorReference.kt
 callableReference/generticReferences.kt
 callableReference/kt47988.kt
 callableReference/kt49526.kt
-callableReference/kt49526_sam.kt
 callableReference/kt49526a.kt
 callableReference/property/extensionPropertyInDelegatedSam.kt
 callableReference/property/extensionPropertyInSamInterface.kt

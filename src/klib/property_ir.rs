@@ -39,6 +39,20 @@ pub(super) struct PreparedProperty {
     pub(super) annotations: Vec<super::annotation_ir::PreparedAnnotation>,
 }
 
+impl PreparedProperty {
+    /// The applications written on the getter and on the setter, when it has one.
+    pub(super) fn set_accessor_annotations(
+        &mut self,
+        getter: Vec<super::annotation_ir::PreparedAnnotation>,
+        setter: Vec<super::annotation_ir::PreparedAnnotation>,
+    ) {
+        self.getter.annotations = getter;
+        if let Some(own) = &mut self.setter {
+            own.annotations = setter;
+        }
+    }
+}
+
 struct PreparedField {
     flags: u64,
     initializer: FieldInitializer,
@@ -373,6 +387,7 @@ fn package_property(
         &[ir.package_property_annotations
             .get(&property.property)
             .map(|annotations| &annotations.field)],
+        0,
         facts,
     )?;
     let (getter_annotations, setter_annotations) = super::annotation_ir::prepare_accessors(
@@ -397,10 +412,7 @@ fn package_property(
         property.source_order,
     );
     prepared.annotations = annotations;
-    prepared.getter.annotations = getter_annotations;
-    if let Some(setter) = &mut prepared.setter {
-        setter.annotations = setter_annotations;
-    }
+    prepared.set_accessor_annotations(getter_annotations, setter_annotations);
     Some(prepared)
 }
 
