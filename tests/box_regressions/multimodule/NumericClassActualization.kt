@@ -22,6 +22,7 @@ expect class Amount {
 @NumericClass(Int::class)
 expect class Count {
     fun toInt(): Int
+    fun toLong(): Long
 }
 
 expect fun expectedAmount(): Amount

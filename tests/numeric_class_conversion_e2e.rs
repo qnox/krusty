@@ -30,6 +30,7 @@ const DECLARATIONS: &str = "@kotlin.NumericClass(Long::class)\n\
     @kotlin.NumericClass(Int::class)\n\
     expect class SizeT {\n\
         fun toInt(): Int\n\
+        fun toLong(): Long\n\
     }\n\
     expect fun getSize(): SizeT\n";
 
@@ -272,9 +273,9 @@ fn mixed_if_branches_are_rejected_without_individual_conversion() {
     assert_eq!(
         errors,
         vec![
-            "Common.kt:11:41: error: return type mismatch: expected 'Long', actual 'Any'.",
-            "Common.kt:12:48: error: return type mismatch: expected 'NSInteger', actual 'Any'.",
+            "Common.kt:12:41: error: return type mismatch: expected 'Long', actual 'Any'.",
             "Common.kt:13:48: error: return type mismatch: expected 'NSInteger', actual 'Any'.",
+            "Common.kt:14:48: error: return type mismatch: expected 'NSInteger', actual 'Any'.",
         ]
     );
 }
