@@ -198,6 +198,11 @@ pub(super) enum BodyKind {
     },
     /// The value of the singleton class (`kotlin.Unit`).
     GetObject(crate::types::TypeName),
+    /// `class::class` of the class `class`, `IrClassReference`, whose type is `class_type`.
+    ClassReference {
+        class: crate::types::TypeName,
+        class_type: Ty,
+    },
     /// The constant `name` of the enum class `classifier`, `IrGetEnumValue`.
     GetEnumValue {
         classifier: crate::types::TypeName,
