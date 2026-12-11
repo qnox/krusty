@@ -19,11 +19,11 @@ pub use mangling::{
     Placement, PropertyShape, SignatureType, TypeParameterShape, TypeView,
 };
 pub use metadata_declarations::{
-    compiled_function_signature, constructor_signature, enum_class_member_signatures,
-    member_property_accessor_signature, member_signature, metadata_class_signature,
-    metadata_enum_entry_signature, package_function_signature, package_property_accessor_signature,
-    package_property_signature, CompiledSignatureTypes, EnumClassMemberSignatures,
-    MetadataAccessor, MetadataClass, MetadataContainer,
+    compiled_constructor_signature, compiled_function_signature, constructor_signature,
+    enum_class_member_signatures, member_property_accessor_signature, member_signature,
+    metadata_class_signature, metadata_enum_entry_signature, package_function_signature,
+    package_property_accessor_signature, package_property_signature, CompiledSignatureTypes,
+    EnumClassMemberSignatures, MetadataAccessor, MetadataClass, MetadataContainer,
 };
 pub use signature_tree::SignatureTree;
 
