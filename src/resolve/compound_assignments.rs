@@ -57,16 +57,18 @@ impl Checker<'_> {
             "resolve",
             "in-place operator name={name} receiver={receiver_ty:?} argument={argument_ty:?}"
         );
-        let Some((result, call)) = self.operator_call_ret(super::operator_calls::OperatorCall {
-            scope,
-            site: receiver,
-            receiver: receiver_ty,
-            name,
-            arg_tys: &[argument_ty],
-            arg_exprs: &[argument],
-            span,
-            expected_result: None,
-        }) else {
+        let Some((result, target)) =
+            self.resolve_operator_call(super::operator_calls::OperatorCall {
+                scope,
+                site: receiver,
+                receiver: receiver_ty,
+                name,
+                arg_tys: &[argument_ty],
+                arg_exprs: &[argument],
+                span,
+                expected_result: None,
+            })
+        else {
             crate::trace_compiler!(
                 "resolve",
                 "in-place operator name={name} receiver={receiver_ty:?} no target"
@@ -75,7 +77,8 @@ impl Checker<'_> {
         };
         crate::trace_compiler!(
             "resolve",
-            "in-place operator name={name} receiver={receiver_ty:?} selected={call:?} ret={result:?}"
+            "in-place operator name={name} receiver={receiver_ty:?} selected={:?} ret={result:?}",
+            target.call
         );
         if result == Ty::Error {
             return true;
@@ -84,7 +87,7 @@ impl Checker<'_> {
             return false;
         }
         if !matches!(
-            call,
+            target.call.as_ref(),
             ResolvedCall::Member(_)
                 | ResolvedCall::Extension(_)
                 | ResolvedCall::MemberExtension { .. }
@@ -92,13 +95,9 @@ impl Checker<'_> {
         ) {
             return false;
         }
-        self.narrow_operator_receiver(receiver, &call);
-        self.stmt_lowers.insert(
-            statement,
-            StmtLowering::PlusAssign(CompoundAssignmentTarget {
-                call: Box::new(call),
-            }),
-        );
+        self.narrow_operator_receiver(receiver, &target.call);
+        self.stmt_lowers
+            .insert(statement, StmtLowering::PlusAssign(target));
         true
     }
 }

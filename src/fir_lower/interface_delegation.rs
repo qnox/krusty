@@ -670,7 +670,7 @@ pub(super) fn add_function_forwarder(
         return Err(FirFileLoweringFailure::MissingClassifier(declaration));
     }
     ir.facts_mut(function).params = Some(crate::ir::FnParamInfo::identities(parameter_identities));
-    if let Some(spellings) = member.enhanced_parameter_spellings() {
+    if let Some(spellings) = member.forwarder_spellings(index) {
         ir.facts_mut(function).declared_spellings = Some(spellings);
     }
     if !member.type_parameters.is_empty() {

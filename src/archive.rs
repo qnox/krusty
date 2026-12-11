@@ -1,7 +1,7 @@
 //! Opening the zip archives the compiler reads: classpath jars, KLIBs, compiler plugins.
 
 use std::fs::File;
-use std::io::{self, Cursor, Read, Seek, SeekFrom};
+use std::io::{self, BufReader, Cursor, Read, Seek, SeekFrom};
 
 use zip::read::{ArchiveOffset, Config};
 use zip::result::ZipResult;
@@ -17,9 +17,23 @@ const END_RECORD_LEN: usize = 22;
 /// archive is first read at offset 0 and kept only when it is the one detection would select.
 /// Anything else, such as a self-executing jar with prepended data or a file holding several
 /// archives, is read by detection, as the JVM's own zip reader accepts it.
-pub fn open_file(file: File) -> ZipResult<ZipArchive<File>> {
+///
+/// The file is read through a buffer: see [`FileArchive`].
+pub fn open_file(file: File) -> ZipResult<FileArchive> {
     let detect = file.try_clone()?;
-    open(file, detect)
+    open_buffered(file, detect)
+}
+
+/// A zip archive read from a file through a buffer. The zip reader takes every central directory
+/// header, and every entry's local header, with a read of its own, so an unbuffered file pays one
+/// system call per header: 6,650 `read`s to open `kotlin-stdlib.jar`, and 21,000 to compile one
+/// function against the distribution's libraries.
+pub type FileArchive = ZipArchive<BufReader<File>>;
+
+/// [`open`] with both readers buffered. The readers may share one file position, as a file and its
+/// clone do: `open` finishes with the first before it rewinds the second.
+fn open_buffered<R: Read + Seek>(reader: R, detect: R) -> ZipResult<ZipArchive<BufReader<R>>> {
+    open(BufReader::new(reader), BufReader::new(detect))
 }
 
 /// [`open_file`] for an archive already read into memory: a reader that also digests the archive
@@ -166,6 +180,67 @@ mod tests {
         let in_memory = entries(super::open_bytes(bytes).expect("read archive bytes"));
         assert_eq!(in_memory, read);
         read
+    }
+
+    /// A reader that counts the reads made of it, as a file would count system calls.
+    struct CountedReads<'a> {
+        bytes: std::io::Cursor<&'a [u8]>,
+        reads: &'a std::cell::Cell<usize>,
+    }
+
+    impl Read for CountedReads<'_> {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            self.reads.set(self.reads.get() + 1);
+            self.bytes.read(buffer)
+        }
+    }
+
+    impl std::io::Seek for CountedReads<'_> {
+        fn seek(&mut self, position: std::io::SeekFrom) -> std::io::Result<u64> {
+            self.bytes.seek(position)
+        }
+    }
+
+    #[test]
+    fn a_file_archive_is_opened_with_far_fewer_reads_than_it_has_entries() {
+        const ENTRIES: usize = 500;
+        let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        for index in 0..ENTRIES {
+            writer
+                .start_file(format!("pkg/Class{index}.class"), options)
+                .expect("start entry");
+            writer.write_all(b"class bytes").expect("write entry");
+        }
+        let bytes = writer.finish().expect("finish archive").into_inner();
+        let reads = std::cell::Cell::new(0);
+        let reader = || CountedReads {
+            bytes: std::io::Cursor::new(bytes.as_slice()),
+            reads: &reads,
+        };
+
+        let mut archive = super::open_buffered(reader(), reader()).expect("read archive");
+        assert_eq!(archive.len(), ENTRIES);
+        // The directory is some 30 KB: a handful of buffers, where an unbuffered reader makes at
+        // least one read per entry.
+        assert!(
+            reads.get() < ENTRIES / 10,
+            "opening {ENTRIES} entries took {} reads",
+            reads.get()
+        );
+
+        let opened = reads.get();
+        let mut text = String::new();
+        archive
+            .by_name("pkg/Class250.class")
+            .expect("entry")
+            .read_to_string(&mut text)
+            .expect("read entry");
+        assert_eq!(text, "class bytes");
+        // The reader seeks between an entry's local header and its bytes, so each fills the buffer
+        // once.
+        assert_eq!(reads.get() - opened, 2);
     }
 
     fn class_entry() -> Vec<(String, String)> {

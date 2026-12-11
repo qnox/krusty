@@ -277,6 +277,12 @@ impl DecodeMode {
     fn reads_defaults(self) -> bool {
         self != Self::PublicSignaturesOnly
     }
+
+    /// Whether this mode interprets `bodies.knb`. Defaults and inline bodies both live there; a
+    /// declaration's identity does not, so the identity inventory leaves the table unread.
+    fn reads_body_table(self) -> bool {
+        self.reads_defaults() || self.reads_inline()
+    }
 }
 
 fn read_bodies(archive: &KlibArchive, mode: DecodeMode) -> Result<KlibIrBodies, KlibIrDecodeError> {
@@ -284,26 +290,28 @@ fn read_bodies(archive: &KlibArchive, mode: DecodeMode) -> Result<KlibIrBodies, 
     let strings = read_per_file_table(archive, "strings.knt")?;
     let signatures = read_per_file_table(archive, "signatures.knt")?;
     let declarations = read_per_file_table(archive, "irDeclarations.knd")?;
-    let bodies = read_per_file_table(archive, "bodies.knb")?;
+    let bodies = mode
+        .reads_body_table()
+        .then(|| read_per_file_table(archive, "bodies.knb"))
+        .transpose()?;
     let expected = files.len();
-    if [
-        strings.len(),
-        signatures.len(),
-        declarations.len(),
-        bodies.len(),
-    ]
-    .into_iter()
-    .any(|actual| actual != expected)
+    let body_files = bodies.as_ref().map(Vec::len);
+    if [strings.len(), signatures.len(), declarations.len()]
+        .into_iter()
+        .chain(body_files)
+        .any(|actual| actual != expected)
     {
+        let body_files = body_files
+            .map(|count| format!(", bodies={count}"))
+            .unwrap_or_default();
         return Err(KlibIrDecodeError::malformed(
             "default/ir",
             0,
             format!(
-                "per-file table counts disagree: files={expected}, strings={}, signatures={}, declarations={}, bodies={}",
+                "per-file table counts disagree: files={expected}, strings={}, signatures={}, declarations={}{body_files}",
                 strings.len(),
                 signatures.len(),
                 declarations.len(),
-                bodies.len()
             ),
         ));
     }
@@ -312,7 +320,10 @@ fn read_bodies(archive: &KlibArchive, mode: DecodeMode) -> Result<KlibIrBodies, 
     for index in 0..expected {
         let strings = file_strings(&strings[index])?;
         let signatures = entries(&signatures[index], "signatures.knt")?;
-        let bodies = entries(&bodies[index], "bodies.knb")?;
+        let bodies = match &bodies {
+            Some(bodies) => entries(&bodies[index], "bodies.knb")?,
+            None => Vec::new(),
+        };
         let declarations = declaration_index(&declarations[index])?;
         let file = IrFile {
             strings: &strings,
@@ -1073,6 +1084,104 @@ mod tests {
         );
         assert!(exact.matches_exact(&["fixture"], &["rangeTo"], 41, 0));
         assert!(!exact.matches_exact(&["fixture"], &["rangeTo"], 42, 0));
+    }
+
+    /// A per-file table: the file count, one size per file, then the files (`u32`s big-endian).
+    fn per_file_table(files: &[Vec<u8>]) -> Vec<u8> {
+        let mut table = (files.len() as u32).to_be_bytes().to_vec();
+        for file in files {
+            table.extend((file.len() as u32).to_be_bytes());
+        }
+        files.iter().for_each(|file| table.extend(file));
+        table
+    }
+
+    /// One file's entry table in the fixed-width layout: the count, one size per entry, the entries.
+    fn entry_table(entries: &[Vec<u8>]) -> Vec<u8> {
+        per_file_table(entries)
+    }
+
+    /// One file's declaration index: the count, then `(id, offset, size)` per declaration, then
+    /// the declarations at those offsets.
+    fn declaration_table(declarations: &[(u32, Vec<u8>)]) -> Vec<u8> {
+        let mut offset = 4 + declarations.len() * 12;
+        let mut table = (declarations.len() as u32).to_be_bytes().to_vec();
+        for (id, declaration) in declarations {
+            table.extend(id.to_be_bytes());
+            table.extend((offset as u32).to_be_bytes());
+            table.extend((declaration.len() as u32).to_be_bytes());
+            offset += declaration.len();
+        }
+        declarations
+            .iter()
+            .for_each(|(_, declaration)| table.extend(declaration));
+        table
+    }
+
+    #[test]
+    fn the_public_inventory_leaves_the_body_table_unread() {
+        let root = std::env::temp_dir().join(format!(
+            "krusty-klib-ir-inventory-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("the clock is past the epoch")
+                .as_nanos()
+        ));
+        let write = |entry: &str, contents: &[u8]| {
+            let path = root.join(entry);
+            std::fs::create_dir_all(path.parent().expect("entry has a parent"))
+                .expect("create entry directory");
+            std::fs::write(path, contents).expect("write entry");
+        };
+        let strings = ["fixture".to_string(), "rangeTo".to_string()];
+        let signature = public_signature(0, &[1], 41);
+        write("default/manifest", b"unique_name=fixture\n");
+        write("default/linkdata/module", b"module-header");
+        write(
+            "default/ir/files.knf",
+            &per_file_table(&[varint_field(1, 7)]),
+        );
+        write(
+            "default/ir/strings.knt",
+            &per_file_table(&[entry_table(
+                &strings
+                    .iter()
+                    .map(|string| string.as_bytes().to_vec())
+                    .collect::<Vec<_>>(),
+            )]),
+        );
+        write(
+            "default/ir/signatures.knt",
+            &per_file_table(&[entry_table(std::slice::from_ref(&signature))]),
+        );
+        write(
+            "default/ir/irDeclarations.knd",
+            &per_file_table(&[declaration_table(&[(
+                7,
+                function_with_inline_body(0, None, &[], 99),
+            )])]),
+        );
+        let archive = KlibArchive::open(&root).expect("open the unpacked KLIB");
+
+        // The function names body 99 and the library ships no `bodies.knb` at all: its identity is
+        // published all the same, because the inventory never opens that table.
+        let exact = decode_public_id_signature(&signature, &strings)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            read_public_declaration_signatures(&archive).unwrap(),
+            HashSet::from_iter([exact])
+        );
+        // The modes that interpret bodies still require the table.
+        for mode in [DecodeMode::DefaultsOnly, DecodeMode::AllBodies] {
+            let error = read_bodies(&archive, mode).map(|_| ()).unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                "the KLIB has no serialized IR at default/ir/bodies.knb"
+            );
+        }
+        std::fs::remove_dir_all(&root).expect("remove the fixture");
     }
 
     #[test]

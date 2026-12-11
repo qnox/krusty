@@ -729,11 +729,12 @@ impl BodyLowering<'_> {
                     else {
                         return Ok(None);
                     };
-                    IrCallableReference::apply_adapter_target_type(
+                    IrCallableReference::apply_vararg_adapter_target_type(
                         &mut adapter_input_types[*source as usize],
                         adaptation
                             .and_then(|adaptation| adaptation.parameter_types.get(declaration))
                             .map_or(declared, |parameter| parameter.get()),
+                        vararg_parameter == Some(parameter),
                     );
                     let value = self.ir.add_expr(IrExpr::GetValue(
                         own_start
@@ -785,9 +786,10 @@ impl BodyLowering<'_> {
                         let Some(actual) = reference.params.get(source as usize).copied() else {
                             return Ok(None);
                         };
-                        IrCallableReference::apply_adapter_target_type(
+                        IrCallableReference::apply_vararg_adapter_target_type(
                             &mut adapter_input_types[source as usize],
                             declared,
+                            *whole_array,
                         );
                         let value = self.ir.add_expr(IrExpr::GetValue(
                             own_start

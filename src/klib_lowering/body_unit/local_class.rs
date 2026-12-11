@@ -32,10 +32,11 @@ impl<'s> Linker<'_, 's> {
         // constructor parameters its delegation names.
         let superclass = match &prepared.superclass {
             Some(superclass) => {
-                let declaration = match superclass.constructor {
-                    super::super::same_library_class::SuperclassConstructor::Local(signature) => {
-                        self.link_local_constructor(ir, signature)?.declaration
-                    }
+                let (declaration, target) = match superclass.constructor {
+                    super::super::same_library_class::SuperclassConstructor::Local(signature) => (
+                        self.link_local_constructor(ir, signature)?.declaration,
+                        None,
+                    ),
                     super::super::same_library_class::SuperclassConstructor::Library {
                         signature,
                         classifier,
@@ -56,7 +57,7 @@ impl<'s> Linker<'_, 's> {
                                 "a superclass this unit does not materialize",
                             ));
                         }
-                        linked.declaration
+                        (linked.declaration, linked.materialized)
                     }
                 };
                 let params = declaration.declared_parameters().to_vec();
@@ -65,7 +66,7 @@ impl<'s> Linker<'_, 's> {
                         "a superclass delegation passes another number of arguments".to_owned(),
                     ));
                 }
-                Some((declaration.classifier, params))
+                Some((declaration.classifier, params, target))
             }
             None => None,
         };
@@ -76,10 +77,23 @@ impl<'s> Linker<'_, 's> {
         }
         let mut class = super::super::same_library_class::installed_class(&prepared);
         // The initializer lowers the arguments the constructor passes, as its body reads them.
-        if let Some((name, params)) = superclass {
+        if let Some((name, params, target)) = superclass {
             class.superclass = name;
             class.super_ctor_params = params;
+            if let Some(target) = target {
+                class.super_ctor = target;
+            } else if ir
+                .class_id_by_name(name)
+                .is_some_and(|id| !ir.classes[id as usize].has_primary_ctor)
+            {
+                return Err(KlibBodyDeclineReason::SignatureMismatch(
+                    "a delegation to a superclass without a primary constructor names no selected \
+                     constructor"
+                        .to_owned(),
+                ));
+            }
         }
+        let class_id = ir.add_class(class);
         if prepared
             .members
             .iter()
@@ -88,11 +102,10 @@ impl<'s> Linker<'_, 's> {
             self.publish_continuation_owner(
                 ir,
                 &prepared.key.module,
-                &class,
+                prepared.classifier,
                 prepared.init_header.type_parameters(),
             )?;
         }
-        let class_id = ir.add_class(class);
         if let Some(naming) = prepared.naming.clone() {
             ir.local_class_name_provenance.insert(class_id, naming);
         }
@@ -154,6 +167,7 @@ impl<'s> Linker<'_, 's> {
             )),
             static_initialization: None,
             constructor_instance: None,
+            abstract_slot: false,
         });
         if let Some(constructor) = constructor {
             self.classes.insert(constructor.clone(), class_id);
@@ -223,10 +237,11 @@ impl<'s> Linker<'_, 's> {
             if let Some(binding) = &member.runtime_binding {
                 ir.runtime_bindings.insert(function, binding.clone());
             }
-            let bodyless = matches!(
-                member.runtime_binding,
-                Some(crate::ir::RuntimeBinding::Entry(_))
-            );
+            let bodyless = member.is_abstract
+                || matches!(
+                    member.runtime_binding,
+                    Some(crate::ir::RuntimeBinding::Entry(_))
+                );
             if !bodyless {
                 self.pending.push_back(PendingBody {
                     identity: identity.clone(),
@@ -245,10 +260,21 @@ impl<'s> Linker<'_, 's> {
                             fields: prepared.stored.clone(),
                             properties: prepared.properties.clone(),
                             outer: prepared.outer,
+                            enclosing: prepared.enclosing.and_then(
+                                |(classifier, declaration, receiver)| {
+                                    super::super::body_lowering::EnclosingStorage::of(
+                                        ir,
+                                        classifier,
+                                        declaration,
+                                        receiver,
+                                    )
+                                },
+                            ),
                         },
                     )),
                     static_initialization: None,
                     constructor_instance: None,
+                    abstract_slot: false,
                 });
             }
             publish_overrides(
@@ -449,14 +475,19 @@ impl<'s> Linker<'_, 's> {
             ));
         }
         let class = super::super::same_library_class::installed_interface(&prepared);
+        let class_id = ir.add_class(class);
         if prepared
             .members
             .iter()
             .any(|member| member.header.suspends())
         {
-            self.publish_continuation_owner(ir, &prepared.key.module, &class, &prepared.types)?;
+            self.publish_continuation_owner(
+                ir,
+                &prepared.key.module,
+                prepared.classifier,
+                &prepared.types,
+            )?;
         }
-        let class_id = ir.add_class(class);
         ir.record_declared_class_self_type(prepared.classifier, prepared.self_type);
         for member in prepared.members {
             let function = declare_function(ir, &member.header);
@@ -498,35 +529,41 @@ impl<'s> Linker<'_, 's> {
         Ok(())
     }
 
-    fn publish_continuation_owner(
+    /// Publish the generic signature a generated continuation of a member of `class` declares its
+    /// frame's formals from. A class that declares no formal has none to publish.
+    pub(super) fn publish_continuation_owner(
         &self,
         ir: &mut IrFile,
         module: &str,
-        class: &crate::ir::IrClass,
+        class: crate::types::TypeName,
         types: &super::super::klib_types::KlibTypeParameters,
     ) -> Result<(), KlibBodyDeclineReason> {
-        if !class.type_params.is_empty() {
-            let type_params = class
-                .type_params
-                .iter()
-                .map(|name| {
-                    super::super::function_lowering::continuation_type_parameter(
-                        types,
-                        name,
-                        |bound| self.continuation_bound_is_interface(module, types, bound),
-                    )
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            ir.insert_class_signature_name(
-                class.fq_name_id(),
-                crate::ir::IrGenericSig {
-                    type_params,
-                    params: Vec::new(),
-                    ret: None,
-                    supers: class.supertypes.clone(),
-                },
-            );
+        let Some(declared) = ir.class_id_by_name(class) else {
+            return Ok(());
+        };
+        let declared = &ir.classes[declared as usize];
+        if declared.type_params.is_empty() {
+            return Ok(());
         }
+        let type_params = declared
+            .type_params
+            .iter()
+            .map(|name| {
+                super::super::function_lowering::continuation_type_parameter(types, name, |bound| {
+                    self.continuation_bound_is_interface(module, types, bound)
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let supers = declared.supertypes.clone();
+        ir.insert_class_signature_name(
+            class,
+            crate::ir::IrGenericSig {
+                type_params,
+                params: Vec::new(),
+                ret: None,
+                supers,
+            },
+        );
         Ok(())
     }
 
@@ -602,6 +639,13 @@ impl<'s> Linker<'_, 's> {
         signature: &KlibIrSignature,
     ) -> Result<LinkedCallee, KlibBodyDeclineReason> {
         let module = self.active_module.clone();
+        // A call of a fake override of a member of a class private to its file names a
+        // signature no declaration has; it stands for the declaration it inherits.
+        let inherited = self
+            .sources
+            .bodies
+            .module_inherited_file_private_function(&module, signature);
+        let signature = inherited.as_ref().unwrap_or(signature);
         let key = super::super::same_library_class::LocalIdentity {
             module: module.clone(),
             signature: signature.clone(),
@@ -609,11 +653,11 @@ impl<'s> Linker<'_, 's> {
         if self.local_functions.contains_key(&key) {
             return self.linked_local_member(ir, &key);
         }
-        let Some((arena, function)) = self
+        let serialized = self
             .sources
             .bodies
-            .module_local_function(&module, signature)
-        else {
+            .module_local_function(&module, signature);
+        let Some((arena, function)) = serialized else {
             return Err(KlibBodyDeclineReason::UnsupportedOperation(
                 "a call of a file-private declaration",
             ));

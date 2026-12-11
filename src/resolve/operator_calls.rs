@@ -12,6 +12,60 @@
 
 use super::*;
 
+pub type CompoundAssignmentTarget = ResolvedOperatorCall;
+
+#[derive(Clone, Debug)]
+pub struct ResolvedOperatorCall {
+    /// The exact declaration selected for this convention.
+    pub call: Box<ResolvedCall>,
+    /// Generic facts for this call alone. A synthetic call never owns an operand's expression key.
+    pub(crate) generic: Option<Box<SelectedGenericCall>>,
+    pub(crate) arguments: Option<Box<SelectedArgumentCommitment>>,
+}
+
+impl std::ops::Deref for ResolvedOperatorCall {
+    type Target = ResolvedCall;
+
+    fn deref(&self) -> &ResolvedCall {
+        &self.call
+    }
+}
+
+impl ResolvedOperatorCall {
+    pub(super) fn new(call: ResolvedCall, generic: Option<Box<SelectedGenericCall>>) -> Self {
+        Self {
+            call: Box::new(call),
+            generic,
+            arguments: None,
+        }
+    }
+
+    pub fn is_extension(&self) -> bool {
+        self.call.is_extension()
+    }
+
+    pub fn origin(&self) -> Option<&Origin> {
+        match self.call.as_ref() {
+            ResolvedCall::Member(member) => Some(&member.origin),
+            ResolvedCall::Extension(extension) => Some(&extension.callable.origin),
+            _ => None,
+        }
+    }
+
+    /// Whether the operator this compound assignment desugars to is a `suspend` function — i.e.
+    /// whether the statement is a SUSPENSION POINT. A compound assignment never appears as an
+    /// `Expr::Call`, so a call-shaped scan cannot see this; the coroutine classification asks here.
+    pub(crate) fn suspends(&self) -> bool {
+        self.call.suspends()
+    }
+}
+
+/// The name and kind of one operator candidate family.
+struct OperatorCallableKind<'a> {
+    name: &'a str,
+    kind: crate::libraries::FnKind,
+}
+
 /// Exact classifier roles selected for a builtin operator that has no retained [`ResolvedCall`].
 /// Builtin scalar arithmetic and increment/decrement lower directly, but their semantic access still
 /// belongs to checking; diagnostic consumers must not reconstruct it from syntax or result types.
@@ -104,6 +158,7 @@ struct SolvedOperatorTypeArguments {
 /// builder of an `in` range) does not own that key's single generic-call record.
 enum OperatorTypeArguments {
     Solved(Box<SolvedOperatorTypeArguments>),
+    Local(Option<Box<SelectedGenericCall>>),
     NotGeneric,
     /// The selection path committed its own generic facts (member extensions) or has none to
     /// commit here (local extensions and indexed `set`, which their own paths record).
@@ -132,12 +187,106 @@ pub(super) struct OperatorOperand {
 }
 
 impl<'a> Checker<'a> {
-    pub(super) fn operator_call_ret(
+    pub(super) fn resolve_operator_call(
         &mut self,
-        call: OperatorCall<'_, '_>,
-    ) -> Option<(Ty, ResolvedCall)> {
-        self.select_operator(call, None)
-            .map(|selected| (selected.ret, selected.call))
+        request: OperatorCall<'_, '_>,
+    ) -> Option<(Ty, ResolvedOperatorCall)> {
+        let anchor = request.site;
+        // A member-extension selection currently uses the ordinary expression commitment seam.
+        // Transfer its result into this convention's payload and restore the operand's own facts.
+        let prior_arguments = self.resolved_call_arg_slots.remove(&anchor);
+        let prior = self.selected_generic_calls.remove(&anchor);
+        let prior_intersection = self.inferred_expression_intersections.remove(&anchor);
+        let selected = self.select_operator(request, None);
+        let committed = self.selected_generic_calls.remove(&anchor);
+        let arguments = self.resolved_call_arg_slots.remove(&anchor);
+        if let Some(prior) = prior_arguments {
+            self.resolved_call_arg_slots.insert(anchor, prior);
+        }
+        self.inferred_expression_intersections.remove(&anchor);
+        if let Some(prior) = prior {
+            self.selected_generic_calls.insert(anchor, prior);
+        }
+        if let Some(prior) = prior_intersection {
+            self.inferred_expression_intersections.insert(anchor, prior);
+        }
+        let selected = selected?;
+        let generic = match selected.type_arguments {
+            OperatorTypeArguments::Solved(solved) => Some(self.selected_generic_call_facts(
+                arguments.as_ref(),
+                &solved.signature,
+                &solved.call_sig,
+                solved.arguments,
+            )),
+            OperatorTypeArguments::CommittedBySelection => committed,
+            OperatorTypeArguments::Local(generic) => generic.map(|facts| *facts),
+            OperatorTypeArguments::NotGeneric => None,
+        };
+        Some((
+            selected.ret,
+            ResolvedOperatorCall {
+                call: Box::new(selected.call),
+                generic: generic.map(Box::new),
+                arguments: arguments.map(Box::new),
+            },
+        ))
+    }
+
+    fn zero_arg_operator_generic_facts(
+        &self,
+        selected: &crate::libraries::FunctionInfo,
+        bindings: &crate::symbol_resolver::GSigBinds,
+    ) -> Option<Box<SelectedGenericCall>> {
+        let signature = selected.generic_sig.as_ref()?;
+        let arguments = signature
+            .formals
+            .iter()
+            .map(|formal| bindings.get(formal.as_str()).copied())
+            .collect();
+        Some(Box::new(self.selected_generic_call_facts(
+            None,
+            signature,
+            &selected.call_sig,
+            arguments,
+        )))
+    }
+
+    fn local_operator_generic_facts(
+        &self,
+        selected: &SelectedLocalExtension,
+    ) -> Option<Box<SelectedGenericCall>> {
+        let signature = selected.signature.generic_sig.as_ref()?;
+        let arguments = signature
+            .formals
+            .iter()
+            .map(|formal| selected.bindings.get(formal.as_str()).copied())
+            .collect();
+        Some(Box::new(self.selected_generic_call_facts(
+            None,
+            signature,
+            &selected.signature.call_sig(),
+            arguments,
+        )))
+    }
+
+    pub(super) fn committed_operator_call(
+        &self,
+        anchor: ExprId,
+        call: ResolvedCall,
+    ) -> ResolvedOperatorCall {
+        ResolvedOperatorCall {
+            call: Box::new(call),
+            generic: self
+                .selected_generic_calls
+                .get(&anchor)
+                .cloned()
+                .map(Box::new),
+            arguments: self
+                .resolved_call_arg_slots
+                .get(&anchor)
+                .cloned()
+                .map(Box::new),
+        }
     }
 
     /// Select the convention `name` that the binary expression `expression` denotes (`a + b`,
@@ -172,7 +321,9 @@ impl<'a> Checker<'a> {
         {
             self.narrow_operator_receiver(*receiver, &call);
         }
-        self.resolved_operator_calls.insert((expression, key), call);
+        let selection = self.committed_operator_call(expression, call);
+        self.resolved_operator_calls
+            .insert((expression, key), selection);
         Some(ret)
     }
 
@@ -195,8 +346,9 @@ impl<'a> Checker<'a> {
             None,
         ) {
             Some((Ty::Int, call)) => {
+                let selection = self.committed_operator_call(expression, call);
                 self.resolved_operator_calls
-                    .insert((expression, SyntheticOperatorCall::CompareTo), call);
+                    .insert((expression, SyntheticOperatorCall::CompareTo), selection);
                 true
             }
             Some(_) | None => false,
@@ -247,6 +399,12 @@ impl<'a> Checker<'a> {
                     arguments,
                 } = *solved;
                 self.replace_selected_generic_call(expression, &signature, &call_sig, arguments)
+            }
+            Some(OperatorTypeArguments::Local(generic)) => {
+                self.clear_selected_generic_call(expression);
+                if let Some(generic) = generic {
+                    self.selected_generic_calls.insert(expression, *generic);
+                }
             }
             Some(OperatorTypeArguments::NotGeneric) => self.clear_selected_generic_call(expression),
             Some(OperatorTypeArguments::CommittedBySelection) | None => {}
@@ -306,7 +464,7 @@ impl<'a> Checker<'a> {
                 &callables,
             );
             drop(resolver);
-            let (selected, params, ret) = match indexed {
+            let (selected, params, ret, bindings) = match indexed {
                 crate::symbol_resolver::CandidateSelection::Selected(selected) => selected,
                 crate::symbol_resolver::CandidateSelection::Ambiguous => {
                     self.indexed_operator_ambiguous = true;
@@ -384,10 +542,30 @@ impl<'a> Checker<'a> {
                 );
                 return None;
             }
+            let defaults = self.require_value_parameter_defaults(
+                site,
+                &selected.call_sig.param_defaults,
+                context_count,
+                params.len(),
+            )?;
+            if !self.commit_indexed_write_arguments(
+                scope,
+                CallArgs {
+                    call: site,
+                    args: arg_exprs,
+                    arg_tys,
+                },
+                &params,
+                vararg,
+                defaults,
+            ) {
+                return None;
+            }
             let target = if selected.kind == crate::libraries::FnKind::Member {
                 let mut member = selected.member_with_return(ret);
                 member.params = params;
                 ResolvedCall::Member(crate::symbol_resolver::ResolvedMember {
+                    actualized_expect_member: false,
                     receiver,
                     declaring_receiver: None,
                     physical_params: selected.callable.physical_params.clone(),
@@ -421,7 +599,7 @@ impl<'a> Checker<'a> {
             return Some(SelectedOperator {
                 ret,
                 call: target,
-                type_arguments: OperatorTypeArguments::CommittedBySelection,
+                type_arguments: Self::solved_operator_type_arguments(&selected, &bindings),
             });
         }
         let arg_kinds =
@@ -503,6 +681,7 @@ impl<'a> Checker<'a> {
                         arg_tys,
                     );
                     let ret = selected.signature.ret;
+                    let generic = self.local_operator_generic_facts(&selected);
                     return Some(SelectedOperator {
                         ret,
                         call: ResolvedCall::LocalFunction(Box::new(ResolvedLocalFunctionCall {
@@ -512,7 +691,7 @@ impl<'a> Checker<'a> {
                             context_args: selected.context_args,
                             receiver: None,
                         })),
-                        type_arguments: OperatorTypeArguments::CommittedBySelection,
+                        type_arguments: OperatorTypeArguments::Local(generic),
                     });
                 }
                 LocalExtensionSelection::Selected(_)
@@ -646,7 +825,19 @@ impl<'a> Checker<'a> {
                     .to_vec(),
             })
         };
-        let type_arguments = match selected.generic_sig.as_ref() {
+        let type_arguments = Self::solved_operator_type_arguments(&selected, &bindings);
+        Some(SelectedOperator {
+            ret,
+            call: target,
+            type_arguments,
+        })
+    }
+
+    fn solved_operator_type_arguments(
+        selected: &crate::libraries::FunctionInfo,
+        bindings: &crate::symbol_resolver::GSigBinds,
+    ) -> OperatorTypeArguments {
+        match selected.generic_sig.as_ref() {
             Some(signature) => {
                 OperatorTypeArguments::Solved(Box::new(SolvedOperatorTypeArguments {
                     arguments: signature
@@ -659,12 +850,7 @@ impl<'a> Checker<'a> {
                 }))
             }
             None => OperatorTypeArguments::NotGeneric,
-        };
-        Some(SelectedOperator {
-            ret,
-            call: target,
-            type_arguments,
-        })
+        }
     }
 
     /// Parameter types of the one applicable operator overload, before any postponed argument body is
@@ -696,7 +882,7 @@ impl<'a> Checker<'a> {
                 &[],
                 &callables,
             ) {
-                crate::symbol_resolver::CandidateSelection::Selected((_, params, _)) => {
+                crate::symbol_resolver::CandidateSelection::Selected((_, params, _, _)) => {
                     Some(params)
                 }
                 crate::symbol_resolver::CandidateSelection::None
@@ -739,7 +925,7 @@ impl<'a> Checker<'a> {
                 kind,
                 value_ty: vt,
             };
-            let Some((range_ty, range_call)) = self.operator_call_ret(OperatorCall {
+            let Some((range_ty, range_call)) = self.resolve_operator_call(OperatorCall {
                 scope,
                 site: e,
                 receiver: st,
@@ -766,20 +952,11 @@ impl<'a> Checker<'a> {
             // bounds of a range literal only after inlining. Common counted-loop realization does
             // the same from the selected declarations, so resolution selects both calls here.
             let contains = self.range_contains_call(scope, e, range_ty, vt, value);
-            let (contains, type_arguments) = match contains {
-                Some(selected) => (
-                    Some((selected.ret, selected.call)),
-                    Some(selected.type_arguments),
-                ),
-                None => (None, None),
-            };
-            let ty = self.finish_range_contains(&operands, range_ty, range_call, contains);
-            // The expression IS the `contains` call, so it owns the expression's generic-call
-            // record: a generic `Iterable<T>.contains` reaches a target with the `T` it solved.
-            if ty == Ty::Boolean {
-                self.publish_operator_type_arguments(e, type_arguments);
-            }
-            ty
+            let contains = contains.map(|selected| {
+                self.publish_operator_type_arguments(e, Some(selected.type_arguments));
+                (selected.ret, self.committed_operator_call(e, selected.call))
+            });
+            self.finish_range_contains(&operands, range_ty, range_call, contains)
         };
         self.set(e, t)
     }
@@ -812,8 +989,8 @@ impl<'a> Checker<'a> {
         &mut self,
         operands: &InRangeOperands,
         range_ty: Ty,
-        range_call: ResolvedCall,
-        contains: Option<(Ty, ResolvedCall)>,
+        range_call: ResolvedOperatorCall,
+        contains: Option<(Ty, ResolvedOperatorCall)>,
     ) -> Ty {
         let Some((Ty::Boolean, contains_call)) = contains else {
             self.diags.error(
@@ -848,6 +1025,7 @@ fn selected_member_call(
     let mut member = selected.member_with_return(ret);
     member.params = params;
     ResolvedCall::Member(crate::symbol_resolver::ResolvedMember {
+        actualized_expect_member: false,
         receiver,
         declaring_receiver: None,
         physical_params: selected.callable.physical_params.clone(),
@@ -914,4 +1092,381 @@ pub(super) fn builtin_unary_result(
 
 pub(super) fn builtin_inc_dec_result(operand: Ty) -> Option<Ty> {
     operand.is_numeric_or_char().then_some(operand)
+}
+
+impl Checker<'_> {
+    fn selected_zero_arg_operator_from_callables(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        site: Option<IncDecSite>,
+        recv: Ty,
+        operator: OperatorCallableKind<'_>,
+        diagnostic_spans: Option<(Span, Span)>,
+        callables: &crate::libraries::Callables,
+    ) -> Result<Option<ResolvedOperatorCall>, ()> {
+        let OperatorCallableKind { name, kind } = operator;
+        let selected = {
+            let resolver = self.resolver();
+            let (mut functions, _) = callables.clone().into_parts();
+            // The member rung resolves only with a member this site can see. One it cannot see
+            // competes on the last rung, ranked under every accessible candidate there.
+            functions.overloads.retain(|candidate| {
+                let member = candidate.kind == crate::libraries::FnKind::Member;
+                match kind {
+                    crate::libraries::FnKind::Member => {
+                        member && self.member_candidate_accessible(candidate, Some(recv))
+                    }
+                    _ if member => !self.member_candidate_accessible(candidate, Some(recv)),
+                    _ => candidate.kind == kind && self.source_callable_visible(candidate),
+                }
+            });
+            let callables = crate::libraries::Callables::Functions(functions);
+            resolver.select_receiver_function_with_applied_receiver_tracking(
+                recv,
+                name,
+                crate::symbol_resolver::FamilyArguments::Shared(&[]),
+                &[],
+                &callables,
+                None,
+            )
+        };
+        let crate::symbol_resolver::SelectedReceiverFunction {
+            function: selected,
+            params,
+            ret,
+            bindings,
+            ..
+        } = match selected {
+            crate::symbol_resolver::ReceiverFunctionSelection::Selected(selected) => selected,
+            crate::symbol_resolver::ReceiverFunctionSelection::None => return Ok(None),
+            crate::symbol_resolver::ReceiverFunctionSelection::Ambiguous(_) => {
+                if let Some((span, _)) = diagnostic_spans {
+                    self.diags.error(
+                        span,
+                        format!("overload resolution ambiguity for operator '{name}'"),
+                    );
+                }
+                return Err(());
+            }
+        };
+        let anchor = match site {
+            Some(IncDecSite::Expression(expression)) => Some(expression),
+            _ => None,
+        };
+        let generic = self.zero_arg_operator_generic_facts(&selected, &bindings);
+        let value_context_count = selected
+            .context_count
+            .min(selected.call_sig.param_names.len());
+        let value_call_sig = selected.call_sig.suffix(value_context_count);
+        if (0..params.len()).any(|parameter| {
+            value_call_sig.vararg_index != Some(parameter)
+                && !value_call_sig.param_has_default(parameter)
+        }) {
+            return Ok(None);
+        }
+        let value_parameter_count = params.len();
+        let make_target = |checker: &Self, call, generic| {
+            let arguments = (value_parameter_count != 0)
+                .then(|| anchor.and_then(|anchor| checker.resolved_call_arg_slots.get(&anchor)))
+                .flatten()
+                .cloned()
+                .map(Box::new);
+            ResolvedOperatorCall {
+                call: Box::new(call),
+                generic,
+                arguments,
+            }
+        };
+        if !selected.flags.operator {
+            if let Some((span, _)) = diagnostic_spans {
+                if !self.report_required_operator_modifier(scope, recv, name, &[], span) {
+                    self.diags.error(
+                        span,
+                        format!("'operator' modifier is required on '{name}'."),
+                    );
+                }
+            }
+            return Err(());
+        }
+        let semantic = selected.semantic_signature();
+        let context_count = selected.context_count.min(semantic.params.len());
+        let context_args = if context_count == 0 {
+            Vec::new()
+        } else if let Some(context) =
+            self.select_context_arguments(scope, &semantic.params[..context_count])
+        {
+            context
+        } else {
+            if let Some((span, _)) = diagnostic_spans {
+                self.diags.error(
+                    span,
+                    "no implicit value is available for the context parameters".to_string(),
+                );
+            }
+            return Err(());
+        };
+        if selected.kind == crate::libraries::FnKind::Member {
+            if context_count != 0 {
+                if let Some((_, span)) = diagnostic_spans {
+                    self.diags.error(
+                        span,
+                        format!(
+                            "krusty: context-parameter operator convention '{name}' is not supported"
+                        ),
+                    );
+                }
+                return Err(());
+            }
+            let mut member = selected.member_with_return(ret);
+            member.params = params;
+            let resolved =
+                crate::symbol_resolver::ResolvedMember::from_function(recv, &selected, member, ret);
+            let owner = resolved
+                .member
+                .owner
+                .expect("a selected convention member has a declaring classifier");
+            if !self.selected_member_accessible(&resolved, owner)
+                && !diagnostic_spans
+                    .is_some_and(|_| self.suppresses_diagnostic("INVISIBLE_REFERENCE"))
+            {
+                if let Some((_, span)) = diagnostic_spans {
+                    let visibility = match selected.visibility {
+                        Visibility::Private => "private",
+                        Visibility::Protected => "protected",
+                        Visibility::Internal => "internal",
+                        Visibility::PackagePrivate => "package-private",
+                        Visibility::Public => "public",
+                    };
+                    self.diags.error(
+                        span,
+                        format!(
+                            "cannot access '{name}': it is {visibility} in '{}'",
+                            owner.render()
+                        ),
+                    );
+                }
+                return Err(());
+            }
+            if !self.record_zero_arg_operator_slots(
+                site,
+                name,
+                value_parameter_count,
+                &selected.call_sig.param_defaults,
+                value_context_count,
+            ) {
+                return Err(());
+            }
+            return Ok(Some(make_target(
+                self,
+                ResolvedCall::Member(resolved),
+                generic,
+            )));
+        }
+        let mut callable = selected.callable.clone();
+        callable.ret = ret;
+        if !self.record_zero_arg_operator_slots(
+            site,
+            name,
+            value_parameter_count,
+            &selected.call_sig.param_defaults,
+            value_context_count,
+        ) {
+            return Err(());
+        }
+        let call = ResolvedCall::source_extension(ResolvedSourceExtensionCall {
+            callable,
+            receiver: recv,
+            params,
+            context_args: context_args.into_iter().map(Some).collect(),
+            ret,
+            source: selected.source_key,
+            stable_declaration: selected.stable_declaration,
+            vararg: false,
+            vararg_index: None,
+            param_default_values: Vec::new(),
+        });
+        Ok(Some(make_target(self, call, generic)))
+    }
+
+    pub(super) fn zero_arg_operator_call(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        site: Option<IncDecSite>,
+        recv: Ty,
+        name: &str,
+        span: Span,
+        operator_span: Option<Span>,
+    ) -> Result<Option<ResolvedOperatorCall>, ()> {
+        // Collect the semantic family once. Member and extension overload selection are distinct
+        // precedence rungs around member extensions, but neither may repeat hierarchy/import walks.
+        let callables = self.stable_receiver_callables(recv, name);
+        let diagnostic_spans = operator_span.map(|operator| (operator, span));
+        if let Some(target) = self.selected_zero_arg_operator_from_callables(
+            scope,
+            site,
+            recv,
+            OperatorCallableKind {
+                name,
+                kind: crate::libraries::FnKind::Member,
+            },
+            diagnostic_spans,
+            &callables,
+        )? {
+            return Ok(Some(target));
+        }
+        match self.select_local_extension_candidate(
+            scope,
+            name,
+            LocalExtensionSelectionRequest {
+                receiver: recv,
+                args: &[],
+                arg_tys: &[],
+                argument_names: None,
+                trailing_lambda: false,
+                supplied_type_arguments: None,
+            },
+        ) {
+            LocalExtensionSelection::Selected(selected) => {
+                if !selected.signature.is_operator() {
+                    if let Some(operator_span) = operator_span {
+                        self.diags.error(
+                            operator_span,
+                            format!("'operator' modifier is required on '{name}'."),
+                        );
+                    }
+                    return Err(());
+                }
+                let generic = self.local_operator_generic_facts(&selected);
+                return Ok(Some(ResolvedOperatorCall::new(
+                    ResolvedCall::LocalFunction(Box::new(ResolvedLocalFunctionCall {
+                        stmt_id: selected.statement,
+                        sig: selected.signature,
+                        provided_arg_count: 0,
+                        context_args: selected.context_args,
+                        receiver: None,
+                    })),
+                    generic,
+                )));
+            }
+            LocalExtensionSelection::Ambiguous => {
+                if let Some(operator_span) = operator_span {
+                    self.diags.error(
+                        operator_span,
+                        format!("overload resolution ambiguity for operator '{name}'"),
+                    );
+                }
+                return Err(());
+            }
+            LocalExtensionSelection::None => {}
+        }
+        let member_extension = match site {
+            Some(IncDecSite::Expression(expression)) => self
+                .member_extension_operator_call(
+                    scope,
+                    CallArgs {
+                        call: expression,
+                        args: &[],
+                        arg_tys: &[],
+                    },
+                    recv,
+                    name,
+                    span,
+                )?
+                .map(|(_, target)| self.committed_operator_call(expression, target)),
+            Some(IncDecSite::Statement(statement)) => {
+                self.member_extension_zero_arg_operator(scope, statement, recv, name, span)?
+            }
+            None => None,
+        };
+        if member_extension.is_some() {
+            return Ok(member_extension);
+        }
+        self.selected_zero_arg_operator_from_callables(
+            scope,
+            site,
+            recv,
+            OperatorCallableKind {
+                name,
+                kind: crate::libraries::FnKind::Extension,
+            },
+            diagnostic_spans,
+            &callables,
+        )
+    }
+
+    fn member_extension_zero_arg_operator(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        statement: StmtId,
+        recv: Ty,
+        name: &str,
+        span: Span,
+    ) -> Result<Option<ResolvedOperatorCall>, ()> {
+        let candidate = match self.member_extension_function(
+            scope,
+            MemberExtensionFunctionCall {
+                extension_receiver: recv,
+                result_constraint: CallResultConstraint::direct(None),
+                name,
+                args: &[],
+                arg_tys: &[],
+                arg_names: None,
+                explicit_type_args: &[],
+                trailing_lambda: false,
+                inference_bindings: None,
+            },
+            MemberExtensionSelection::All,
+        ) {
+            MemberExtensionFunctionSelection::Selected(candidate) => *candidate,
+            MemberExtensionFunctionSelection::None(_) => return Ok(None),
+            MemberExtensionFunctionSelection::Ambiguous(_) => {
+                self.diags.error(
+                    span,
+                    format!("overload resolution ambiguity for member '{name}'"),
+                );
+                return Err(());
+            }
+        };
+        if !candidate.visible_params.is_empty() {
+            return Ok(None);
+        }
+        if !candidate.params.is_empty() {
+            self.diags.error(
+                span,
+                format!("krusty: context-parameter operator convention '{name}' is not supported"),
+            );
+            return Err(());
+        }
+        if !candidate.is_operator {
+            self.diags.error(
+                span,
+                format!("'operator' modifier is required on '{name}'."),
+            );
+            return Err(());
+        }
+        if !self.callable_accessible(
+            candidate.visibility,
+            candidate.owner,
+            candidate.external_identity,
+        ) {
+            self.reject_function_if_inaccessible(
+                &candidate.diagnostic_candidate,
+                candidate.owner,
+                span,
+            );
+            return Err(());
+        }
+        let interface = self
+            .resolver()
+            .classifier(candidate.owner)
+            .is_some_and(|shape| shape.is_interface());
+        self.mark_extension_receiver_stmt_used(statement, candidate.dispatch_receiver);
+        let dispatch_receiver = self.implicit_receiver_selection(candidate.dispatch_receiver);
+        let generic = self
+            .zero_arg_operator_generic_facts(&candidate.diagnostic_candidate, &candidate.bindings);
+        Ok(Some(ResolvedOperatorCall::new(
+            candidate.resolved_call(dispatch_receiver, interface),
+            generic,
+        )))
+    }
 }

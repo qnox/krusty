@@ -37,9 +37,19 @@ pub(super) fn emit_lambda_class(
     // The class's generic header: `Object`, then the function type it implements — except when
     // kotlinc's `hasNothingInNonContravariantPosition` leaves that supertype raw (no `Signature`).
     let formatter = JvmSignatureFormatter::new(ir, env);
+    // Outside `-Xlambdas=class`, a function type wider than `Function22` is a `FunctionN`:
+    // kotlinc's lambda class for it extends `Object`, not `Lambda`, and writes no reflection record.
+    let extends_lambda = crate::lambda_classes::extends_kotlin_lambda(
+        lambda.lambda_origin.is_some(),
+        lambda.sam.is_some(),
+        usize::from(arity),
+        opts.lambda_modes.lambdas == crate::ir_emit::LambdaMode::Class,
+    );
     // A source lambda class carries kotlinc's reflection record. It extends `Lambda` only for
     // `-Xlambdas=class`; a SAM class uses the source record while extending `Object`.
+    let wide_function_lambda = lambda.sam.is_none() && !extends_lambda;
     let reflection = match &lambda.lambda_origin {
+        Some(_) if wide_function_lambda => None,
         Some(origin) => {
             // A SAM lambda's class is typed by the SAM interface at its source expression, so
             // `lambda.function_type` is the interface type rather than a function type. The
@@ -76,11 +86,7 @@ pub(super) fn emit_lambda_class(
         }
         None => None,
     };
-    let superclass = if lambda.lambda_origin.is_some() && lambda.sam.is_none() {
-        LAMBDA
-    } else {
-        OBJECT
-    };
+    let superclass = if extends_lambda { LAMBDA } else { OBJECT };
     let signature = match &lambda.sam {
         Some(_) if lambda.sam_reference => None,
         Some(target) => sam_class_signature(&formatter, target),
@@ -207,7 +213,7 @@ pub(super) fn emit_lambda_class(
         slot += slot_words(capture.ty);
     }
     code.aload(0);
-    if lambda.lambda_origin.is_some() && lambda.sam.is_none() {
+    if extends_lambda {
         // `Lambda(arity)`: the source arity the lambda's function type declares.
         code.push_int(i32::from(arity), &mut cw);
         let lambda_init = cw.methodref(LAMBDA, "<init>", "(I)V");

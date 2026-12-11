@@ -1,4 +1,5 @@
 use super::*;
+use std::sync::atomic::Ordering::Relaxed;
 
 mod plugin_runtime;
 pub(crate) use plugin_runtime::PluginRuntimeInventory;
@@ -165,7 +166,7 @@ pub(super) enum PropertyReadSelection {
 
 type ModuleSymbolCache = HashMap<
     (Option<u32>, crate::symbol_source::SymbolNamespace),
-    HashMap<String, std::rc::Rc<crate::libraries::ResolvedSymbols>>,
+    HashMap<String, std::sync::Arc<crate::libraries::ResolvedSymbols>>,
 >;
 
 #[derive(Clone)]
@@ -202,14 +203,14 @@ pub struct SymbolTable {
     /// Module-owned declaration-query cache. It is never shared with another compilation session;
     /// dependency providers own their caches separately. The optional file component preserves
     /// private top-level visibility.
-    pub(crate) module_symbol_cache: std::cell::RefCell<ModuleSymbolCache>,
+    pub(crate) module_symbol_cache: crate::worker_cells::SharedCell<ModuleSymbolCache>,
     pub(crate) source_fragments: crate::source::SourceFragments,
-    pub(crate) module_shape_cache: std::cell::RefCell<
+    pub(crate) module_shape_cache: crate::worker_cells::SharedCell<
         HashMap<TypeName, Option<std::sync::Arc<crate::libraries::LibraryType>>>,
     >,
-    pub(super) module_cache_enabled: std::cell::Cell<bool>,
+    pub(super) module_cache_enabled: std::sync::atomic::AtomicBool,
     /// How many mutation brackets are open — see [`SymbolTable::begin_module_mutation`].
-    pub(super) module_mutation_depth: std::cell::Cell<usize>,
+    pub(super) module_mutation_depth: std::sync::atomic::AtomicUsize,
     pub funs: HashMap<String, Vec<Signature>>,
     pub(super) conflicting_top_level_keys: crate::fx_hash::HashSet<TopLevelFunctionConflictKey>,
     pub(super) conflicting_top_level_key_by_source:
@@ -394,7 +395,7 @@ pub struct SymbolTable {
 pub(crate) struct PassTwoSymbols {
     pub(super) compilation_id: u64,
     pub(super) compilation_target: crate::compilation_target::CompilationTarget,
-    pub(super) libraries: std::rc::Rc<dyn SemanticPlatform>,
+    pub(super) libraries: std::sync::Arc<dyn SemanticPlatform>,
     coroutine_runtime: Option<crate::ir::IrCoroutineRuntime>,
     range_runtime: crate::ir::IrRangeRuntime,
     plugin_runtime: PluginRuntimeInventory,
@@ -411,8 +412,8 @@ impl PassTwoSymbols {
     }
 
     /// A shared handle on the platform, for a consumer that outlives one borrow of these symbols.
-    pub(crate) fn shared_semantic_platform(&self) -> std::rc::Rc<dyn SemanticPlatform> {
-        std::rc::Rc::clone(&self.libraries)
+    pub(crate) fn shared_semantic_platform(&self) -> std::sync::Arc<dyn SemanticPlatform> {
+        std::sync::Arc::clone(&self.libraries)
     }
 
     /// The runtime functions the enabled plugins declared, frozen with their provider declarations.
@@ -550,7 +551,7 @@ impl SymbolTable {
         PassTwoSymbols {
             compilation_id: self.compilation_id,
             compilation_target: target,
-            libraries: std::rc::Rc::from(self.libraries),
+            libraries: std::sync::Arc::from(self.libraries),
             coroutine_runtime,
             range_runtime,
             plugin_runtime,
@@ -568,13 +569,13 @@ impl Default for SymbolTable {
         static NEXT_COMPILATION_ID: std::sync::atomic::AtomicU64 =
             std::sync::atomic::AtomicU64::new(1);
         SymbolTable {
-            compilation_id: NEXT_COMPILATION_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            compilation_id: NEXT_COMPILATION_ID.fetch_add(1, Relaxed),
             compilation_target: crate::compilation_target::CompilationTarget::Jvm,
             module_symbol_cache: Default::default(),
             source_fragments: Default::default(),
             module_shape_cache: Default::default(),
-            module_cache_enabled: std::cell::Cell::new(false),
-            module_mutation_depth: std::cell::Cell::new(0),
+            module_cache_enabled: false.into(),
+            module_mutation_depth: 0.into(),
             funs: HashMap::default(),
             conflicting_top_level_keys: crate::fx_hash::HashSet::default(),
             conflicting_top_level_key_by_source: HashMap::default(),
@@ -646,7 +647,7 @@ impl SymbolTable {
     }
 
     pub(crate) fn module_cache_enabled(&self) -> bool {
-        self.module_cache_enabled.get()
+        self.module_cache_enabled.load(Relaxed)
     }
 
     /// Signature collection mutates the module while querying provisional declarations, so caching
@@ -655,20 +656,19 @@ impl SymbolTable {
     /// its own, and the inner `finish` must not re-enable the cache while the outer pass is still
     /// writing. The depth counter is what makes the pair safe to compose; a bare flag turned the
     /// inner `finish` into an outer one and let the second half of the outer pass read a stale
-    /// module cache.
+    /// module cache. Only the one thread that collects signatures opens and closes a bracket.
     pub(super) fn begin_module_mutation(&self) {
-        self.module_mutation_depth
-            .set(self.module_mutation_depth.get() + 1);
-        self.module_cache_enabled.set(false);
+        self.module_mutation_depth.fetch_add(1, Relaxed);
+        self.module_cache_enabled.store(false, Relaxed);
         self.clear_module_symbol_cache();
     }
 
     pub(crate) fn finish_module_mutation(&self) {
-        let depth = self.module_mutation_depth.get().saturating_sub(1);
-        self.module_mutation_depth.set(depth);
+        let depth = self.module_mutation_depth.load(Relaxed).saturating_sub(1);
+        self.module_mutation_depth.store(depth, Relaxed);
         self.clear_module_symbol_cache();
         if depth == 0 {
-            self.module_cache_enabled.set(true);
+            self.module_cache_enabled.store(true, Relaxed);
         }
     }
 
@@ -1001,6 +1001,21 @@ impl SymbolTable {
             })
     }
 
+    /// The interface flag of the classifier selected in this source fragment.
+    pub(super) fn classifier_interface_in_source(
+        &self,
+        classifier: TypeName,
+        source: crate::fir::SourceFileId,
+    ) -> Option<bool> {
+        self.class_in_source(classifier, Some(source.raw()))
+            .map(ClassSig::is_interface)
+            .or_else(|| {
+                self.libraries
+                    .classifier(classifier)
+                    .map(|declaration| declaration.is_interface())
+            })
+    }
+
     pub(super) fn class_with_declaration(
         &self,
         internal: TypeName,
@@ -1011,6 +1026,19 @@ impl SymbolTable {
             .into_iter()
             .flatten()
             .chain(self.class_by_type_name(internal))
+            .find(|class| class.stable_declaration == Some(declaration))
+    }
+
+    pub(super) fn class_with_declaration_mut(
+        &mut self,
+        internal: TypeName,
+        declaration: crate::fir::DeclarationId,
+    ) -> Option<&mut ClassSig> {
+        self.retained_expect_classes
+            .get_mut(&internal)
+            .into_iter()
+            .flatten()
+            .chain(self.classes.get_mut(&internal))
             .find(|class| class.stable_declaration == Some(declaration))
     }
 
@@ -1507,12 +1535,26 @@ impl SymbolTable {
         // Direct subtypes: a subclass names the sealed base in `super_internal` (`class B : S()`),
         // but an implementer of a sealed INTERFACE names it in `interfaces` (`class B : S`) — cover
         // both, so a `when` over a sealed interface is proven exhaustive like a sealed class.
+        // A common subclass names the `expect` classifier. When an `actual typealias` actualizes it
+        // as `internal`, that subclass is a direct subtype of `internal` on every target.
+        let names_internal = |name: TypeName| {
+            name == internal
+                || (self.source_fragments.is_aliased_expect(name)
+                    && self.source_alias_fqns.get(&name) == Some(&internal))
+        };
         self.classes
             .values()
             .filter(|c| {
-                c.super_internal == Some(internal) || c.interfaces.iter_ids().any(|i| i == internal)
+                c.super_internal.is_some_and(names_internal)
+                    || c.interfaces.iter_ids().any(names_internal)
             })
             .map(ClassSig::internal_name)
             .collect()
     }
 }
+
+/// Every file of a module is checked against the one frozen set of symbols.
+const _: fn() = || {
+    fn shared_between_threads<T: Sync>() {}
+    shared_between_threads::<PassTwoSymbols>();
+};

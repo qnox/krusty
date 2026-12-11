@@ -8,7 +8,7 @@ use crate::types::Ty;
 
 use super::{
     checked_constant_expression, BuiltinUnaryOperation, CallArgKind, CheckedConstantExpression,
-    ResolvedCall, SyntheticOperatorCall,
+    SyntheticOperatorCall,
 };
 
 impl super::Checker<'_> {
@@ -228,7 +228,7 @@ fn primitive_int_arithmetic(
     match context
         .resolved_operator_calls
         .get(&(expression, operator))
-        .map(ResolvedCall::compiler_intrinsic)
+        .map(|target| target.compiler_intrinsic())
     {
         None => true,
         Some(Some(CompilerIntrinsic::PrimitiveBinary(intrinsic, _))) => intrinsic == expected,
@@ -613,6 +613,7 @@ mod tests {
             file: &file,
             expression_types: &info.expr_types,
             resolved_constants: &info.resolved_constants,
+            resolved_constant_receivers: &info.resolved_constant_receivers,
             resolved_calls: &info.resolved_calls,
             resolved_operator_calls: &info.resolved_operator_calls,
             resolved_enum_entries: &info.resolved_enum_entries,

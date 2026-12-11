@@ -421,7 +421,7 @@ pub(crate) fn publish_stable_declaration_metadata(
         index.publish_classifier_hierarchy(declaration, hierarchy);
     }
     publish_declared_spellings(index, table);
-    for class in table.classes.values() {
+    for class in table.class_declarations() {
         if class.stable_declaration.is_some() && class.is_annotation() {
             let constructor = class
                 .primary_constructor_declaration
@@ -433,6 +433,8 @@ pub(crate) fn publish_stable_declaration_metadata(
                 );
             }
         }
+    }
+    for class in table.classes.values() {
         let (Some(declaration), Some(companion)) =
             (class.stable_declaration, class.companion_internal)
         else {
@@ -525,11 +527,32 @@ fn abbreviation_spelling(
     result: crate::types::Ty,
     abbreviations: &crate::fir::ResolvedTypeAbbreviations,
 ) -> Spelled {
-    abbreviations
+    let mut spelling = abbreviations
         .iter()
         .map(|abbreviation| single_abbreviation_spelling(table, result, abbreviation))
         .reduce(merge_spellings)
-        .expect("a result's abbreviations are never empty")
+        .unwrap_or_default();
+    if let Some(names) = abbreviations.parameter_names() {
+        apply_parameter_names(&mut spelling, names);
+    }
+    spelling
+}
+
+/// Name the function-type parameter occurrences of `spelling` as the written type named them. An
+/// occurrence the spelling already names keeps its own name.
+fn apply_parameter_names(spelling: &mut Spelled, names: &crate::ir::CastParameterNames) {
+    if spelling.parameter_name.is_none() {
+        spelling.parameter_name = names.name.clone();
+    }
+    if spelling.args.len() < names.args.len() {
+        spelling.args.resize(names.args.len(), Spelled::default());
+    }
+    for (argument, names) in spelling.args.iter_mut().zip(&names.args) {
+        apply_parameter_names(argument, names);
+    }
+    for ((_, argument), names) in spelling.alias_args.iter_mut().zip(&names.alias_args) {
+        apply_parameter_names(argument, names);
+    }
 }
 
 /// Two spellings of one result, each carrying alias applications at its own nodes, as one: a node

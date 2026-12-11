@@ -415,7 +415,18 @@ fn generic_extension_plus_assign_keeps_argument_inference_in_checked_fir() {
         "update",
     );
     let call = first_statement_call(&body);
-    assert!(index.callable(call.target.module().unwrap()).is_some());
+    let declaration = index
+        .callable(call.target.module().unwrap())
+        .unwrap()
+        .declaration;
+    let [substitution] = call.substitutions.as_ref() else {
+        panic!("plusAssign must keep the declaration's inferred type argument");
+    };
+    assert_eq!(
+        substitution.parameter,
+        index.type_parameter(declaration, 0).unwrap().into()
+    );
+    assert_eq!(substitution.value, ResolvedTy::new(Ty::String).unwrap());
     assert!(call.extension_receiver.is_some());
     assert_eq!(call.arguments.len(), 1);
     let FirCallArgument::Expression { conversion, .. } = call.arguments[0] else {

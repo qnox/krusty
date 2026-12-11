@@ -60,10 +60,6 @@ pub(super) fn standard_collection_implementation(
     )
 }
 
-pub(super) fn is_lazy(internal: TypeName) -> bool {
-    is_identity(internal, &["kotlin/Lazy"])
-}
-
 pub(super) fn is_read_only_property(internal: TypeName) -> bool {
     is_identity(internal, &["kotlin/properties/ReadOnlyProperty"])
 }
@@ -917,6 +913,7 @@ mod tests {
             role,
             companion: None,
             enum_entries_accessor: None,
+            annotation_constructor: None,
         })
     }
 

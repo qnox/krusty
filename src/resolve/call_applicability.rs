@@ -25,6 +25,10 @@ pub(super) struct CallCandidateScore {
     /// parameter's class. The candidate stays for a lone-candidate report, but an overload the
     /// result does reach replaces it.
     pub(super) unreachable_result: bool,
+    /// A callable-reference argument reaches a `Unit`-returning function parameter only because
+    /// that parameter discards the reference's own non-`Unit` result. kotlinc ranks such an
+    /// adapted candidate below one that takes the reference as it is.
+    pub(super) discards_reference_result: bool,
 }
 
 /// Receiver application and argument mapping keep separate declaration coordinates. Only source
@@ -74,12 +78,26 @@ impl CallCandidateScore {
             sam_signatures: Vec::new(),
             lambda_result_fits: true,
             unreachable_result: false,
+            discards_reference_result: false,
         }
     }
 
     pub(super) fn uses_sam_conversion(&self) -> bool {
         self.sam_signatures.iter().any(Option::is_some)
     }
+}
+
+/// The integer conversions Kotlin permits at an argument boundary. A typed nonliteral is
+/// never interchangeable with another numeric type merely because both have scalar carriers.
+pub(super) fn integer_argument_adapts(
+    checker: &Checker<'_>,
+    argument: ExprId,
+    expected: Ty,
+    actual: Ty,
+    implicit_coercion: bool,
+) -> bool {
+    call_arg_kind(checker.file, argument, actual).adapts_integer_literal_to(expected)
+        || checker.implicit_integer_coercion_applies(argument, expected, implicit_coercion)
 }
 
 /// Score one semantic call shape against syntax-aware partial arguments.
@@ -121,6 +139,7 @@ pub(super) fn score_with_declaration(
     let sam_signatures = std::cell::RefCell::new(vec![None; args.len()]);
     let lambda_result_mismatch = std::cell::Cell::new(false);
     let unreachable_result_seen = std::cell::Cell::new(false);
+    let discards_reference_result = std::cell::Cell::new(false);
     let record_sam = |source: usize, expected: Ty| {
         let signature = checker.semantic_sam_signature(expected)?;
         *sam_signatures.borrow_mut().get_mut(source)? = Some(signature);
@@ -214,14 +233,14 @@ pub(super) fn score_with_declaration(
                 && checker.collection_literal_target_available(expected);
         let contextual_name = checker.context_sensitive_argument_matches(scope, argument, expected);
         crate::trace_compiler!(
-                "expected_call",
-                "score argument={argument:?} parameter={parameter} expected={expected:?} actual={semantic_actual:?} exact={}",
-                call_sig
-                    .exact_params
-                    .get(parameter)
-                    .copied()
-                    .unwrap_or(false),
-            );
+            "expected_call",
+            "score argument={argument:?} parameter={parameter} expected={expected:?} actual={semantic_actual:?} exact={}",
+            call_sig
+                .exact_params
+                .get(parameter)
+                .copied()
+                .unwrap_or(false),
+        );
         if (checker.postponed_call_mentions(expected)
             || checker.postponed_call_mentions(semantic_actual))
             && !call_constraints::postponed_argument_constraint_is_satisfiable(
@@ -295,6 +314,9 @@ pub(super) fn score_with_declaration(
                 .flatten()
         };
         if sam_conversion.is_some() {
+            if checker.sam_discards_reference_result(scope, expected, argument) {
+                discards_reference_result.set(true);
+            }
             return Some(0);
         }
         // A lambda literal with declared parameter types still postpones its body, so only its
@@ -385,22 +407,18 @@ pub(super) fn score_with_declaration(
                     .flatten()
             })
             .or_else(|| {
-                call_arg_kind(checker.file, argument, semantic_actual)
-                    .adapts_integer_literal_to(expected)
-                    .then_some(1)
-            })
-            .or_else(|| {
-                checker
-                    .implicit_integer_coercion_applies(
-                        argument,
-                        expected,
-                        call_sig
-                            .implicit_integer_coercion
-                            .get(parameter)
-                            .copied()
-                            .unwrap_or(false),
-                    )
-                    .then_some(1)
+                integer_argument_adapts(
+                    checker,
+                    argument,
+                    expected,
+                    semantic_actual,
+                    call_sig
+                        .implicit_integer_coercion
+                        .get(parameter)
+                        .copied()
+                        .unwrap_or(false),
+                )
+                .then_some(1)
             })
     };
     // A not-yet-checked lambda slot (a plan's partial pass leaves it untyped): a function-type
@@ -439,7 +457,12 @@ pub(super) fn score_with_declaration(
                     note_reference_result(argument, expected);
                     Some(2)
                 }
-                _ => Some(0),
+                _ => {
+                    if checker.sam_discards_reference_result(scope, expected, argument) {
+                        discards_reference_result.set(true);
+                    }
+                    Some(0)
+                }
             };
         }
         if let TyKind::Fun(function) = expected.non_null().kind() {
@@ -537,6 +560,7 @@ pub(super) fn score_with_declaration(
             ),
             sam_signatures: sam_signatures.into_inner(),
             lambda_result_fits: !lambda_result_mismatch.get(),
+            discards_reference_result: discards_reference_result.get(),
             unreachable_result: unreachable_result_seen.get(),
         });
     }
@@ -567,6 +591,7 @@ pub(super) fn score_with_declaration(
             ),
             sam_signatures: sam_signatures.into_inner(),
             lambda_result_fits: !lambda_result_mismatch.get(),
+            discards_reference_result: discards_reference_result.get(),
             unreachable_result: unreachable_result_seen.get(),
         });
     }
@@ -605,6 +630,7 @@ pub(super) fn score_with_declaration(
         ),
         sam_signatures: sam_signatures.into_inner(),
         lambda_result_fits: !lambda_result_mismatch.get(),
+        discards_reference_result: discards_reference_result.get(),
         unreachable_result: unreachable_result_seen.get(),
     })
 }

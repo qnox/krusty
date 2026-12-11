@@ -173,6 +173,7 @@ mod tests {
             role: None,
             companion: None,
             enum_entries_accessor: None,
+            annotation_constructor: None,
         })
     }
 

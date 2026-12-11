@@ -28,7 +28,7 @@ struct SubstitutionRestore {
 struct BoundOperand {
     key: ExprId,
     previous: Option<FirExprId>,
-    statement: FirStatementId,
+    statement: Option<FirStatementId>,
 }
 
 impl BodyFirChecker<'_> {
@@ -131,6 +131,20 @@ impl BodyFirChecker<'_> {
         origin: OriginId,
     ) -> Result<BoundOperand, BodyCheckFailure> {
         let initializer = self.expression(operand)?;
+        // A checked constant is already a reusable value. Bind its expression identity without
+        // allocating a local or introducing a runtime store and reload.
+        if self
+            .body
+            .expr(initializer)
+            .is_some_and(|expression| matches!(expression.kind, FirExprKind::Constant(_)))
+        {
+            let previous = self.expression_substitutions.insert(operand, initializer);
+            return Ok(BoundOperand {
+                key: operand,
+                previous,
+                statement: None,
+            });
+        }
         let ty = self.expression_type(operand)?;
         let local = self.allocate_local();
         let statement = self.body.add_statement(FirStatement {
@@ -154,7 +168,7 @@ impl BodyFirChecker<'_> {
         Ok(BoundOperand {
             key: operand,
             previous,
-            statement,
+            statement: Some(statement),
         })
     }
 
@@ -265,18 +279,18 @@ impl BodyFirChecker<'_> {
             let write = checker.safe_index_set(statement, origin, access, indices, value);
             checker.restore_bound(&bound);
             let write = write?;
-            if bound.is_empty() {
+            let statements = bound
+                .iter()
+                .filter_map(|entry| entry.statement)
+                .collect::<Vec<_>>();
+            if statements.is_empty() {
                 Ok(write)
             } else {
                 Ok(checker.body.add_expr(FirExpr {
                     origin,
                     ty: unit,
                     kind: FirExprKind::Block {
-                        statements: bound
-                            .iter()
-                            .map(|entry| entry.statement)
-                            .collect::<Vec<_>>()
-                            .into_boxed_slice(),
+                        statements: statements.into_boxed_slice(),
                         result: Some(write),
                     },
                 }))
@@ -434,7 +448,7 @@ impl BodyFirChecker<'_> {
         let old = self.allocate_local();
         let mut statements = bound
             .iter()
-            .map(|entry| entry.statement)
+            .filter_map(|entry| entry.statement)
             .collect::<Vec<_>>();
         statements.push(self.body.add_statement(FirStatement {
             origin,
@@ -462,8 +476,21 @@ impl BodyFirChecker<'_> {
             }
         };
         let updated_kind = if self.selected_operator(expression, convention) {
-            match self.source_member_operator_call_on_value(expression, convention, old_read, &[]) {
-                Ok(call) => FirExprKind::Call(call),
+            let kind = match self.info.resolved_operator_call(expression, convention) {
+                Some(crate::resolve::ResolvedCall::LocalFunction(selected)) => self
+                    .local_operator_call_on_value(
+                        self.file.expr_span(expression),
+                        origin,
+                        selected,
+                        old_read,
+                        &[],
+                    ),
+                _ => self
+                    .source_member_operator_call_on_value(expression, convention, old_read, &[])
+                    .map(FirExprKind::Call),
+            };
+            match kind {
+                Ok(kind) => kind,
                 Err(err) => {
                     self.restore_bound(&bound);
                     return Err(err);
@@ -557,18 +584,32 @@ mod tests {
         }
         // Operator selection stays on the literal's `Int` type. Argument slots still name that
         // literal, so point them at the subject node the update now shares.
-        for commitment in types.resolved_call_arg_slots.values_mut() {
+        let remap_slot = |slot: &mut Option<ExprId>| {
+            if slot.is_some_and(|argument| previous.contains(&argument)) {
+                *slot = Some(subject);
+            }
+        };
+        let operator_arguments = types
+            .resolved_operator_calls
+            .values_mut()
+            .filter_map(|operator| operator.arguments.as_deref_mut());
+        for commitment in types
+            .resolved_call_arg_slots
+            .values_mut()
+            .chain(operator_arguments)
+        {
             for slot in &mut commitment.slots {
-                if slot.is_some_and(|argument| previous.contains(&argument)) {
-                    *slot = Some(subject);
+                remap_slot(slot);
+            }
+            for binding in &mut commitment.argument_bindings {
+                if previous.contains(&binding.argument) {
+                    binding.argument = subject;
                 }
             }
         }
         for slots in types.resolved_stmt_operator_arg_slots.values_mut() {
             for slot in slots {
-                if slot.is_some_and(|argument| previous.contains(&argument)) {
-                    *slot = Some(subject);
-                }
+                remap_slot(slot);
             }
         }
     }

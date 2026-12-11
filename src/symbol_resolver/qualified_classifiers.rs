@@ -70,7 +70,9 @@ impl SymbolResolver<'_> {
         for (index, segment) in segments.iter().enumerate() {
             let (classifier, declaration) = match prefix {
                 ClassifierPathPrefix::Package(package) => {
-                    let symbols = self.src.symbols(SymbolNamespace::Package(package), segment);
+                    let symbols = self
+                        .src
+                        .classifier_symbols(SymbolNamespace::Package(package), segment);
                     if let Some(classifier) = symbols.classifier_name {
                         classifier_segment.get_or_insert(
                             first_segment
@@ -90,7 +92,7 @@ impl SymbolResolver<'_> {
                 ClassifierPathPrefix::Classifier(owner) => {
                     let symbols = self
                         .src
-                        .symbols(SymbolNamespace::Classifier(owner), segment);
+                        .classifier_symbols(SymbolNamespace::Classifier(owner), segment);
                     let Some(classifier) = symbols.classifier_name else {
                         return Err((index + 1, (*segment).to_string()));
                     };
@@ -151,7 +153,9 @@ impl SymbolResolver<'_> {
         name: &str,
         rest: &[&str],
     ) -> Option<Result<CompletedClassifierPath, String>> {
-        let symbols = self.src.symbols(SymbolNamespace::Classifier(owner), name);
+        let symbols = self
+            .src
+            .classifier_symbols(SymbolNamespace::Classifier(owner), name);
         let classifier = symbols.classifier_name?;
         let alias =
             alias_on_selected_classifier(classifier, symbols.classifier_declaration.as_ref())?;
@@ -176,7 +180,7 @@ impl SymbolResolver<'_> {
         for segment in segments {
             let symbols = self
                 .src
-                .symbols(SymbolNamespace::Classifier(classifier), segment);
+                .classifier_symbols(SymbolNamespace::Classifier(classifier), segment);
             let Some(nested) = symbols.classifier_name else {
                 return (None, Some((*segment).to_string()));
             };
@@ -242,20 +246,6 @@ impl SymbolResolver<'_> {
             }
         }
         (CandidateSelection::None, Some(first.to_string()))
-    }
-
-    /// The typealias on the same winning type path as
-    /// [`Self::qualified_type_classifier_binding_in_scope`]. An ordinary classifier completion
-    /// returns `None`; the caller then builds that classifier. A disputed alias on one classifier
-    /// is also `None`, so a later phase does not apply one provider's template to another's class.
-    pub(crate) fn qualified_type_alias_expansion(
-        &self,
-        spelling: &str,
-    ) -> Option<crate::libraries::AliasExpansion> {
-        match self.qualified_type_classifier_binding_in_scope(spelling).0 {
-            CandidateSelectionWithTies::Selected(path) => path.selected.alias,
-            CandidateSelectionWithTies::Ambiguous(_) | CandidateSelectionWithTies::None => None,
-        }
     }
 
     /// Bind a type path by testing complete candidates at each classifier-scope rung. Selection

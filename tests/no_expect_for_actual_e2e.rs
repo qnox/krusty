@@ -197,42 +197,6 @@ fn split_reports(
     )
 }
 
-/// Assert that krusty's report is the reference compiler's except for an exact, version-recorded
-/// list of diagnostics krusty does not implement. The implemented ledger must remain an ordered
-/// subsequence, and both the number and complete text of the gaps are pinned.
-fn assert_identical_except(source: &str, stem: &str, unimplemented_count: usize) {
-    let (reference, krusty) = both(source, stem);
-    assert!(
-        !reference.is_empty(),
-        "the fixture must make the reference compiler report something"
-    );
-    let expected = reference
-        .iter()
-        .map(ToString::to_string)
-        .collect::<Vec<_>>();
-    let actual = krusty.iter().map(ToString::to_string).collect::<Vec<_>>();
-    let mut actual_at = 0;
-    let mut unimplemented = Vec::new();
-    for entry in &expected {
-        if actual.get(actual_at) == Some(entry) {
-            actual_at += 1;
-        } else {
-            unimplemented.push(entry.clone());
-        }
-    }
-    assert_eq!(
-        actual_at,
-        actual.len(),
-        "krusty's ledger is not a subsequence"
-    );
-    assert_eq!(unimplemented.len(), unimplemented_count, "unexpected gaps");
-    assert_eq!(
-        actual.len() + unimplemented.len(),
-        expected.len(),
-        "krusty's complete ledger plus the named gaps must be the reference compiler's"
-    );
-}
-
 /// Assert the selected reference compiler reports exactly `count` entries.
 fn assert_recorded_reference(reference: Vec<String>, count: usize, what: &str) {
     assert_eq!(reference.len(), count, "{what}: {reference:#?}");
@@ -385,18 +349,17 @@ fn a_classifier_is_rendered_as_the_reference_compiler_renders_it() {
 /// type.
 #[test]
 fn a_type_alias_is_rendered_as_the_reference_compiler_renders_it() {
-    assert_identical_except(
+    assert_identical(
         "package plib\n\
          \n\
          class Parcel<T>\n\
          \n\
          actual typealias Alias = String\n\
          actual typealias GenericAlias<T> = Parcel<T>\n\
+         actual typealias ConcreteAlias = Parcel<String>\n\
+         actual typealias ReorderedAlias<A, B> = Pair<B, A>\n\
          actual typealias FunAlias = (Int) -> String\n",
         "Aliases",
-        // A function type is a classifier with declaration-site variance, so no function-type
-        // alias can avoid these two diagnostics. Their complete versioned lines are recorded.
-        2,
     );
 }
 

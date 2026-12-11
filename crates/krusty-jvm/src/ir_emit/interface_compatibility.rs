@@ -307,11 +307,18 @@ pub(super) fn emit_own_member_forward(
     );
     // Annotation selection reads the SEMANTIC member types when recorded — `f.ret` is
     // already erased, and an erased `T` return must not read as `@NotNull Object`.
-    let (semantic_params, semantic_ret) = match ir.member_semantic_sigs.get(&fid) {
+    let (mut semantic_params, semantic_ret) = match ir.member_semantic_sigs.get(&fid) {
         Some((params, ret)) => (params.clone(), *ret),
         None => (jd_declared_param_tys(ir, fid), f.ret),
     };
     let physical_params = jvm_function_params(ir, fid);
+    // A suspend member's trailing `$completion` is a physical parameter the declaration's semantic
+    // types do not list; kotlinc annotates it `@NotNull` like any other continuation parameter.
+    if ir.suspend_declared_sigs.contains_key(&fid)
+        && semantic_params.len() + 1 == physical_params.len()
+    {
+        semantic_params.push(Ty::obj("kotlin/coroutines/Continuation"));
+    }
     let placed = |names| crate::parameter_names::placed(ir, fid, Some(c.fq_name), names);
     let assertion_names = placed(crate::parameter_names::function_assertions(
         ir,

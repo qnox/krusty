@@ -2,10 +2,47 @@
 
 use super::abstract_obligations::UnimplementedDeclaration;
 use super::{class_declaration_label, declaration_rendering, Checker};
-use crate::ast::{ClassDecl, Decl, DeclId};
+use crate::ast::{ClassDecl, Decl, DeclId, File};
+use crate::diag::Span;
 use crate::types::TypeName;
 
+const SUPERTYPE_WITHOUT_PRIMARY: &str =
+    "supertype initialization is impossible without a primary constructor.";
+
 impl Checker<'_> {
+    /// Report mixed function supertypes from the checked types of the written parent references.
+    pub(super) fn check_class_function_supertypes(&mut self, class: &ClassDecl) {
+        if self.discover_anonymous_captures || self.signature_defaults_only {
+            return;
+        }
+        let written = class
+            .supertypes
+            .iter()
+            .map(|reference| reference.span)
+            .chain(class.base_class_span);
+        let Some(span) = written
+            .clone()
+            .map(|span| span.lo)
+            .min()
+            .and_then(|anchor| self.file.written_supertype_lists.get(&anchor))
+            .copied()
+        else {
+            return;
+        };
+        let parents = written.filter_map(|span| {
+            let key = (span.lo, span.hi);
+            let ty = self.resolved_type_tys.get(&key).copied()?;
+            (!ty.mentions_error()).then_some(ty)
+        });
+        if mixes_function_supertypes(self, parents) {
+            self.diags.error_named(
+                span,
+                crate::diag::names::MIXING_SUSPEND_AND_NON_SUSPEND_SUPERTYPES,
+                "Mixing suspend and non-suspend supertypes is not allowed.",
+            );
+        }
+    }
+
     /// The class's own identity, its selected superclass, and whether that superclass is emitted
     /// in another unit than this file.
     fn selected_superclass(
@@ -137,9 +174,14 @@ impl Checker<'_> {
             .collect::<Vec<_>>();
         drop(source);
         let label = self.abstract_obligation_label(declaration, class);
+        let span = if self.file.is_anonymous_object_class(declaration) {
+            class.span
+        } else {
+            self.classifier_signature_span(class)
+        };
         for (kind, members) in rendered {
             self.diags.error(
-                class.span,
+                span,
                 format!(
                     "class '{label}' is not abstract and does not implement {kind}{}:\n{}",
                     if members.len() == 1 {
@@ -199,4 +241,177 @@ impl Checker<'_> {
             .collect::<Vec<_>>()
             .join(".")
     }
+
+    /// A secondary `this` or `super` call on a class whose header already invoked a constructor
+    /// without declaring a primary. That diagnostic is emitted when the header is collected, before
+    /// the unresolved supertype. Kotlinc does not also diagnose the delegation.
+    pub(super) fn note_supertype_initialization_without_primary(&mut self, class: DeclId) -> bool {
+        let Decl::Class(classifier) = self.file.decl(class) else {
+            return false;
+        };
+        header_constructor_call_without_primary(self.file, classifier).is_some()
+    }
+
+    /// An omitted superclass call selected the error constructor an illegal header introduces.
+    /// That conflict replaces the delegation, so the caller does not record one.
+    pub(super) fn omitted_superclass_selects_error_constructor(
+        &mut self,
+        class: DeclId,
+        secondary: usize,
+    ) -> bool {
+        if !self.header_introduced_error_constructor(class) {
+            return false;
+        }
+        self.report_zero_arg_error_constructor_conflict(class, secondary);
+        true
+    }
+
+    /// The header wrote a superclass constructor call and declared no primary constructor.
+    fn header_introduced_error_constructor(&self, class: DeclId) -> bool {
+        let key = match self.file.decl(class) {
+            Decl::Class(classifier) => header_constructor_call_key(classifier),
+            _ => None,
+        };
+        key.is_some_and(|key| self.file.base_class_callee_spans.contains_key(&key))
+    }
+
+    /// A zero-argument secondary conflicts with the error constructor of an illegal header call.
+    /// kotlinc lists that error constructor, then every other zero-argument secondary.
+    pub(super) fn report_zero_arg_error_constructor_conflict(
+        &mut self,
+        class: DeclId,
+        secondary: usize,
+    ) {
+        if !self.header_introduced_error_constructor(class) {
+            return;
+        }
+        let report = match self.file.decl(class) {
+            Decl::Class(classifier) => zero_arg_error_constructor_conflict(classifier, secondary),
+            _ => None,
+        };
+        if let Some((span, message)) = report {
+            self.diags.report_error(span, message);
+        }
+    }
+}
+
+/// Report a header constructor call on a class that has a secondary constructor and no primary.
+/// Kotlinc reports this only once a secondary constructor exists, at the callee, and an unresolved
+/// callee name follows it. A header with no secondary constructor is only the unresolved name.
+pub(in crate::resolve) fn report_header_constructor_without_primary(
+    file: &File,
+    class: &ClassDecl,
+    diags: &mut crate::diag::DiagSink,
+) {
+    if class.secondary_ctors.is_empty() {
+        return;
+    }
+    let Some(span) = header_constructor_call_without_primary(file, class) else {
+        return;
+    };
+    if let Some((name, message)) = class_name_error_constructor_conflict(class) {
+        diags.report_error(name, message);
+    }
+    diags.error(span, SUPERTYPE_WITHOUT_PRIMARY);
+}
+
+/// The callee of a written superclass constructor call (`: Missing()`) when the class has no
+/// primary constructor. A parenless supertype is not a constructor call.
+fn header_constructor_call_without_primary(file: &File, class: &ClassDecl) -> Option<Span> {
+    let header = header_constructor_call_key(class)?;
+    file.base_class_callee_spans.get(&header).copied()
+}
+
+fn header_constructor_call_key(class: &ClassDecl) -> Option<u32> {
+    if class.primary_ctor_annotations.is_some() {
+        return None;
+    }
+    Some(class.base_class_span?.lo)
+}
+
+/// The error constructor is anchored at the class name and lists every zero-argument secondary.
+fn class_name_error_constructor_conflict(
+    class: &ClassDecl,
+) -> Option<(Span, crate::diag::NamedMessage)> {
+    let secondaries = class
+        .secondary_ctors
+        .iter()
+        .filter(|constructor| constructor.params.is_empty())
+        .count();
+    if secondaries == 0 {
+        return None;
+    }
+    let displays = (0..secondaries).map(|_| constructor_conflict_display(class, "constructor"));
+    Some((
+        class.name_span,
+        crate::diagnostic_wording::conflicting_overloads(displays),
+    ))
+}
+
+/// One zero-argument secondary, listing the error constructor and the other zero-argument
+/// secondaries.
+fn zero_arg_error_constructor_conflict(
+    class: &ClassDecl,
+    secondary: usize,
+) -> Option<(Span, crate::diag::NamedMessage)> {
+    let constructor = class.secondary_ctors.get(secondary)?;
+    if !constructor.params.is_empty() {
+        return None;
+    }
+    let mut displays = vec![constructor_conflict_display(class, "error_constructor")];
+    displays.extend(
+        class
+            .secondary_ctors
+            .iter()
+            .enumerate()
+            .filter(|(index, constructor)| *index != secondary && constructor.params.is_empty())
+            .map(|_| constructor_conflict_display(class, "constructor")),
+    );
+    Some((
+        constructor.signature_span,
+        crate::diagnostic_wording::conflicting_overloads(displays),
+    ))
+}
+
+/// `constructor(): Child`, `error_constructor<T>(): Box<T>`, or `Outer.constructor(): Outer.Inner`.
+fn constructor_conflict_display(class: &ClassDecl, keyword: &str) -> String {
+    let names = class.type_parameters.type_params();
+    let type_parameters = if names.is_empty() {
+        String::new()
+    } else {
+        format!("<{}>", names.join(", "))
+    };
+    let (receiver, rendered) = match class.inner_of.as_deref() {
+        Some(outer) => (
+            format!("{outer}."),
+            format!("{outer}.{}{type_parameters}", class.name),
+        ),
+        None => (String::new(), format!("{}{type_parameters}", class.name)),
+    };
+    format!("{receiver}{keyword}{type_parameters}(): {rendered}")
+}
+
+/// Whether the checked supertypes inherit both suspend and non-suspend function classifiers.
+/// Nominal parents and expanded type aliases contribute through the same hierarchy.
+fn mixes_function_supertypes(
+    oracle: &dyn crate::assignable::TypeOracle,
+    parents: impl Iterator<Item = crate::types::Ty>,
+) -> bool {
+    use crate::libraries::function_classifiers::{classifier, supertype_classifier};
+
+    let mut kinds = [false; 2];
+    for parent in parents {
+        let root = supertype_classifier(parent.non_null());
+        for (identity, _, _) in crate::assignable::applied_hierarchy_through(root, |_, applied| {
+            oracle.direct_supertypes(applied)
+        }) {
+            if let Some(function) = classifier(identity) {
+                kinds[usize::from(function.is_suspend())] = true;
+                if kinds == [true, true] {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }

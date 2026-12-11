@@ -101,7 +101,6 @@ jvm8/defaults/enable/deprecationWithDefault.kt
 jvm8/defaults/enable/generatedBridgeGenericSpecializedInline.kt
 jvm8/defaults/enable/specialization/primitiveAndAny.kt
 jvm8/defaults/enable/specialization/primitiveAndNullable.kt
-jvmOverloadsAndParametersAnnotations.kt
 jvmOverloadsExternal.kt
 jvmStatic/jvmStaticExternal.kt
 kt45853.kt
@@ -114,8 +113,6 @@ multiplatform/optionalExpectation.kt
 privateCompanionFields.kt
 sam/callableRefGenericFunInterface.kt
 sam/indySamConversionViaProxyFun.kt
-sam/nonApproxToValidSupertype.kt
-sam/nonApproxToValidSupertype2.kt
 sam/reusedSamWrapperClasses.kt
 sam/samWithContravariantProjection.kt
 sam/severalProxyFunsInInit.kt

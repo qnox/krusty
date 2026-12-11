@@ -539,6 +539,12 @@ fn bind_parameters_and_check_defaults(
     Ok(())
 }
 
+struct CheckedOperatorSelection {
+    expression: ExprId,
+    generic: Option<Box<crate::resolve::SelectedGenericCall>>,
+    arguments: Option<Box<crate::resolve::SelectedArgumentCommitment>>,
+}
+
 struct BodyFirChecker<'a> {
     file: &'a File,
     info: &'a TypeInfo,
@@ -597,10 +603,7 @@ struct BodyFirChecker<'a> {
     /// Whether an anonymous-super argument is being evaluated in its enclosing scope.
     hoist_anonymous_super_argument: bool,
     construction_site_receiver_frames: Vec<crate::ast::DeclId>,
-    /// The `in` expression whose range builder is being constructed. Its published type-argument
-    /// record belongs to the `contains` call that shares the expression key, so the range call
-    /// must not read it.
-    range_builder_expression: Option<ExprId>,
+    operator_selection: Option<CheckedOperatorSelection>,
 }
 
 impl BodyFirChecker<'_> {
@@ -635,11 +638,20 @@ impl BodyFirChecker<'_> {
     }
 
     fn safe_call_guard_receiver(&self, mut receiver: FirReceiver) -> FirReceiver {
-        while let Some(FirExprKind::ImplicitConversion { value, .. }) = self
+        while let Some(FirExprKind::ImplicitConversion { value, conversion }) = self
             .body
             .expr(receiver.value)
             .map(|expression| &expression.kind)
         {
+            // A checked nullable reference refinement is part of the receiver expression.
+            // Its cast preserves null. Operand conversions that need a present value remain
+            // on the selector so they are evaluated after the guard.
+            if let FirConversionKind::SmartCast { to, .. } = conversion.kind {
+                let target = to.get();
+                if target.is_nullable() && target.non_null().is_reference() {
+                    break;
+                }
+            }
             receiver.value = *value;
         }
         receiver.conversion = None;
@@ -977,7 +989,7 @@ impl BodyFirChecker<'_> {
             constructor_prefix_capture_access: false,
             hoist_anonymous_super_argument: false,
             construction_site_receiver_frames: Vec::new(),
-            range_builder_expression: None,
+            operator_selection: None,
         }
     }
 
@@ -1215,7 +1227,7 @@ impl BodyFirChecker<'_> {
                     | ExprLowering::PluginExpression(_)
                     | ExprLowering::ClassStorageRead(_)
                     | ExprLowering::EnumEntryStorageRead { .. }
-                    | ExprLowering::BackingFieldRead
+                    | ExprLowering::BackingFieldRead { .. }
                     | ExprLowering::ImplicitPropertyIncDec(_)
                     | ExprLowering::LateinitInitialized { .. }
                     | ExprLowering::LocalFunction { .. }
@@ -1403,21 +1415,29 @@ impl BodyFirChecker<'_> {
                                     BodyCheckFailureKind::UnknownLocal,
                                 )
                             });
-                    } else if matches!(
-                        self.info.expr_lowers.get(&expression),
-                        Some(ExprLowering::BackingFieldRead)
-                    ) {
+                    } else if let Some(ExprLowering::BackingFieldRead { storage }) =
+                        self.info.expr_lowers.get(&expression)
+                    {
+                        let storage = *storage;
                         let target = self.enclosing_property(expression)?;
                         let cause = self.expression_origin(expression)?;
-                        let dispatch_receiver = self.backing_field_dispatch_receiver(
-                            target,
-                            cause,
-                            self.file.expr_span(expression),
+                        let span = self.file.expr_span(expression);
+                        let dispatch_receiver =
+                            self.backing_field_dispatch_receiver(target, cause, span)?;
+                        let storage_ty = self.resolved_type(
+                            span.ok_or_else(|| {
+                                self.failure(None, BodyCheckFailureKind::MissingSourceSpan)
+                            })?,
+                            storage,
                         )?;
-                        FirExprKind::BackingFieldRead {
-                            target,
-                            dispatch_receiver,
-                        }
+                        return self.checked_storage_read(
+                            expression,
+                            storage_ty,
+                            FirExprKind::BackingFieldRead {
+                                target,
+                                dispatch_receiver,
+                            },
+                        );
                     } else if let Some(binding) = self.active_class_storage_read(expression)? {
                         self.capture_read_kind(expression, binding)?
                     } else if let Some(ExprLowering::SingletonValue(singleton)) =
@@ -1592,10 +1612,17 @@ impl BodyFirChecker<'_> {
                     let plan = match self.info.expr_lowers.get(&expression) {
                         Some(ExprLowering::RuntimeCast {
                             erased,
+                            trusts_smart_cast,
                             same_erased_upper_bound,
+                            parameter_names,
                         }) => FirCastPlan {
                             erased: *erased,
+                            trusts_smart_cast: *trusts_smart_cast,
                             same_erased_upper_bound: *same_erased_upper_bound,
+                            parameter_names: parameter_names
+                                .as_deref()
+                                .cloned()
+                                .map(|names| self.body.add_cast_parameter_names(names)),
                         },
                         _ => FirCastPlan::default(),
                     };
@@ -1671,7 +1698,7 @@ impl BodyFirChecker<'_> {
                                 declaration: self.selected_range_declaration(expression, operator),
                             }
                         } else {
-                            self.source_range_operator_call(expression, operator, *start, &[*end])?
+                            self.source_member_operator_call(expression, operator, *start, &[*end])?
                         };
                         let range_ty = self
                             .info

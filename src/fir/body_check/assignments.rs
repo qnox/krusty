@@ -134,12 +134,15 @@ impl BodyFirChecker<'_> {
             target.call.as_ref(),
             crate::resolve::ResolvedCall::MemberExtension { .. }
         ) {
-            let mut call = self.member_extension_operator_call_on_value(
-                receiver_source,
-                target.call.as_ref(),
-                receiver,
-                std::slice::from_ref(&argument_source),
-            )?;
+            let mut call =
+                self.with_operator_selection(receiver_source, Some(&target), |checker| {
+                    checker.member_extension_operator_call_on_value(
+                        receiver_source,
+                        target.call.as_ref(),
+                        receiver,
+                        std::slice::from_ref(&argument_source),
+                    )
+                })?;
             self.guard_operator_extension_receiver(receiver_source, &mut call)?;
             return Ok(self.body.add_expr(FirExpr {
                 origin,
@@ -195,13 +198,14 @@ impl BodyFirChecker<'_> {
             value: receiver,
             conversion: None,
         };
+        let substitutions = self.operator_substitutions(span, &selected.target, &target)?;
         let mut call = FirCall {
             target: selected.target,
             dispatch_receiver: (!selected.extension).then_some(bound),
             extension_receiver: selected.extension.then_some(bound),
             parameter_types,
             arguments: arguments.into_boxed_slice(),
-            substitutions: Box::new([]),
+            substitutions,
         };
         self.guard_operator_extension_receiver(receiver_source, &mut call)?;
         Ok(self.body.add_expr(FirExpr {

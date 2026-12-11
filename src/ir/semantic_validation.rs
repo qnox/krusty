@@ -945,6 +945,7 @@ mod tests {
             suspend: false,
             source_suspend: false,
             requires_object_dispatch: false,
+            class_realization: false,
             overridden_results: Vec::new(),
             dispatch_methods: Vec::new(),
             default_methods: Vec::new(),
@@ -1144,6 +1145,7 @@ mod tests {
         let mut class = crate::ir::IrClass::synthetic(crate::types::type_name("Child"));
         class.secondary_ctors.push(crate::ir::IrSecondaryCtor {
             annotations: crate::ir::DeclarationAnnotations::default(),
+            parameter_annotations: Vec::new(),
             source_order: u32::MAX,
             lines: crate::ir::IrSecondaryCtorLines::default(),
             prefix_params: Vec::new(),

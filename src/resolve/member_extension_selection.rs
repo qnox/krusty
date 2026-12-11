@@ -5,7 +5,29 @@ use crate::types::TyKind;
 pub(super) enum MemberExtensionSelection {
     All,
     Operators,
+    IndexedSet,
     DelegateConventions,
+}
+
+impl MemberExtensionSelection {
+    fn admits_only_operators(self) -> bool {
+        matches!(self, Self::Operators | Self::IndexedSet)
+    }
+}
+
+/// Indexed stores supply the final value slot independently of the index arguments. Expose that
+/// declaration-owned slot to the ordinary applicability mapper as a named final operand.
+pub(super) fn indexed_set_argument_names(
+    signature: &CallSig,
+    argument_count: usize,
+) -> Option<Vec<Option<String>>> {
+    let value = signature.param_names.last()?.clone();
+    if value.is_empty() || argument_count == 0 {
+        return None;
+    }
+    let mut names = vec![None; argument_count];
+    names[argument_count - 1] = Some(value);
+    Some(names)
 }
 
 /// Where a member-extension call is searched, and what happens when every candidate there rejects
@@ -133,7 +155,7 @@ pub(super) fn retain_selected(
     candidates: &mut Vec<MemberExtensionFunctionCandidate>,
     selection: MemberExtensionSelection,
 ) {
-    if selection == MemberExtensionSelection::Operators {
+    if selection.admits_only_operators() {
         candidates.retain(|candidate| candidate.is_operator);
     }
 }
@@ -163,7 +185,7 @@ pub(super) fn mapped_rejected_candidate(
     crate::libraries::FunctionInfo,
     bool,
 )> {
-    if selection == MemberExtensionSelection::Operators && !shape.is_operator {
+    if selection.admits_only_operators() && !shape.is_operator {
         return None;
     }
     let candidate = shape.diagnostic_candidate.clone();
@@ -365,6 +387,14 @@ pub(super) fn maximal_member_extensions<T>(
         .collect()
 }
 
+/// How the member extension inlines, which its candidate and its lambda shapes share.
+fn inline_kind(shape: &MemberExtensionFunctionShape) -> InlineKind {
+    InlineKind::from_flags(
+        shape.function.signature.is_inline(),
+        shape.function.signature.requires_splice(),
+    )
+}
+
 pub(super) fn candidate(
     shape: &MemberExtensionFunctionShape,
     instantiated: InstantiatedMemberExtension,
@@ -393,10 +423,7 @@ pub(super) fn candidate(
         visibility: shape.function.signature.visibility,
         is_operator: shape.is_operator,
         deprecation: shape.diagnostic_candidate.callable.deprecation.clone(),
-        inline: InlineKind::from_flags(
-            shape.function.signature.is_inline(),
-            shape.function.signature.requires_splice(),
-        ),
+        inline: inline_kind(shape),
         inline_body_plan: shape.function.inline_body_plan.clone(),
         suspend: shape.function.signature.is_suspend(),
         generic_sig: shape
@@ -541,7 +568,11 @@ impl Checker<'_> {
         let mut candidate = match self.member_extension_function(
             scope,
             request,
-            MemberExtensionSelection::Operators,
+            if name == "set" {
+                MemberExtensionSelection::IndexedSet
+            } else {
+                MemberExtensionSelection::Operators
+            },
         ) {
             MemberExtensionFunctionSelection::Selected(candidate) => *candidate,
             MemberExtensionFunctionSelection::None(_) => return Ok(None),
@@ -568,7 +599,28 @@ impl Checker<'_> {
                 *element = Ty::array(*element);
             }
         }
-        if !self.expect_selected_call_args(
+        if name == "set" {
+            let vararg = candidate.call_sig.vararg_index;
+            if !self.expect_indexed_operator_params(
+                scope,
+                &validation_params,
+                vararg,
+                true,
+                args,
+                arg_tys,
+            ) {
+                return Err(());
+            }
+            if !self.commit_indexed_write_arguments(
+                scope,
+                call,
+                &validation_params,
+                vararg,
+                &candidate.call_sig.param_defaults,
+            ) {
+                return Err(());
+            }
+        } else if !self.expect_selected_call_args(
             scope,
             CallArgs {
                 call: expression,
@@ -642,6 +694,8 @@ pub(super) fn member_extension_lambda_shape_with(
         let mut expected_types = vec![None; arguments];
         let mut lambda_receivers = vec![None; arguments];
         let mut context_counts = vec![0; arguments];
+        let inline = inline_kind(&shape).can_inline();
+        let mut boxes_captures = vec![None; arguments];
         // The evaluator's final fixed-point round retains every argument as typed. It still owns
         // the original postponed-callable provenance, so recompute the selected parameter vector
         // even though this boundary can no longer identify a postponed source form from `call`.
@@ -661,6 +715,11 @@ pub(super) fn member_extension_lambda_shape_with(
             param_types[source_index] = signature.params.clone();
             expected_types[source_index] = Some(parameter);
             context_counts[source_index] = signature.context_count;
+            boxes_captures[source_index] =
+                crate::types::InlineParameterModifier::parameter_boxes_captures(
+                    &instantiated.call_sig.inline_modifiers,
+                    parameter_index,
+                );
             if instantiated
                 .call_sig
                 .lambda_receiver_params
@@ -675,6 +734,8 @@ pub(super) fn member_extension_lambda_shape_with(
         if !shapes_postponed_argument {
             continue;
         }
+        lambda_shape.inline = inline;
+        lambda_shape.boxes_captures = Some(boxes_captures);
         lambda_shape.param_types = Some(param_types);
         lambda_shape.expected_types = Some(expected_types);
         lambda_shape.receivers = lambda_receivers

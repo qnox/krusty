@@ -784,7 +784,7 @@ fn jvm_calls_a_constructor_with_actualized_unsigned_parameters() {
     let jdk = common::jdk_modules();
     let mut language = krusty::language_settings::LanguageSettings::from_environment();
     language.features = krusty::features::LangFeatures::from_source_in_environment(source);
-    let classes = super::box_lane::with_two_source_fragments(source, |inputs| {
+    let classes = super::box_lane::with_source_fragments(source, |inputs| {
         let stems = inputs
             .iter()
             .map(|input| {
@@ -957,6 +957,17 @@ fn atomicfu_field_updaters_are_byte_identical_to_kotlinc() {
     assert_plugin_case_matches_kotlinc(
         include_str!("box_regressions/atomicfu/fieldUpdaters.kt"),
         "fieldUpdaters",
+    );
+}
+
+/// The shared atomic-array regression's JVM classes are kotlinc's and its atomicfu plugin's, byte
+/// for byte: `java.util.concurrent.atomic` arrays, their getters, and the element operations, update
+/// functions and extension calls that use them.
+#[test]
+fn atomicfu_atomic_arrays_are_byte_identical_to_kotlinc() {
+    assert_plugin_case_matches_kotlinc(
+        include_str!("box_regressions/atomicfu/atomicArrays.kt"),
+        "atomicArrays",
     );
 }
 
@@ -1182,6 +1193,11 @@ fn compose_call_initializers_are_byte_identical_to_kotlinc() {
 #[test]
 fn compose_call_arguments_are_byte_identical_to_kotlinc() {
     assert_compose_fixture_matches_kotlinc("callArguments");
+}
+
+#[test]
+fn compose_root_package_keys_are_byte_identical_to_kotlinc() {
+    assert_compose_fixture_matches_kotlinc("rootPackageKeys");
 }
 
 #[test]
@@ -1723,7 +1739,12 @@ fn kotlin_codegen_box_conformance() {
                     if !gate_applicable(&src, no_run) {
                         return (
                             file.clone(),
-                            TestResult::NotApplicable,
+                            TestResult::NotApplicable {
+                                excluded_by_target: !krusty::conformance::target_backend_applicable(
+                                    &src,
+                                    krusty::conformance::BACKENDS,
+                                ),
+                            },
                             box_byte_score::CaseScore::NotScored,
                         );
                     }
@@ -2044,7 +2065,7 @@ fn kotlin_codegen_box_conformance() {
     let mut listing: Vec<String> = Vec::new();
     for (file, r, score) in &results {
         match r {
-            TestResult::NotApplicable => not_applicable += 1,
+            TestResult::NotApplicable { .. } => not_applicable += 1,
             TestResult::Pass => {
                 compiled += 1;
                 passed += 1;
@@ -2056,7 +2077,7 @@ fn kotlin_codegen_box_conformance() {
         }
         match score {
             box_byte_score::CaseScore::NotScored => {
-                if score_on && !matches!(r, TestResult::NotApplicable) {
+                if score_on && !matches!(r, TestResult::NotApplicable { .. }) {
                     unscored_applicable.push(file.display().to_string());
                 }
             }
@@ -2070,7 +2091,7 @@ fn kotlin_codegen_box_conformance() {
         }
         if env("KRUSTY_BOX_LIST").is_some() {
             let tag = match r {
-                TestResult::NotApplicable => "NOT-APPLICABLE",
+                TestResult::NotApplicable { .. } => "NOT-APPLICABLE",
                 TestResult::Pass => "PASS",
                 TestResult::Fail(_) => "FAIL",
             };
@@ -2187,7 +2208,7 @@ fn kotlin_codegen_box_conformance() {
     if env("KRUSTY_BOX_LIST").is_some() {
         for (file, r, _) in &results {
             let tag = match r {
-                TestResult::NotApplicable => "NOT-APPLICABLE",
+                TestResult::NotApplicable { .. } => "NOT-APPLICABLE",
                 TestResult::Pass => "PASS",
                 TestResult::Fail(_) => "FAIL",
             };
@@ -2254,11 +2275,11 @@ fn check_jvm_outcomes(
                 "{}: {reason}",
                 box_ratchet::corpus_key(box_dir, file)
             )),
-            TestResult::NotApplicable if super::box_inventory::owned(file) => Some(format!(
+            TestResult::NotApplicable { .. } if super::box_inventory::owned(file) => Some(format!(
                 "{}: owned portable box case may not be not-applicable",
                 box_ratchet::corpus_key(box_dir, file)
             )),
-            TestResult::Pass | TestResult::NotApplicable => None,
+            TestResult::Pass | TestResult::NotApplicable { .. } => None,
         })
         .collect();
     assert!(
@@ -2273,7 +2294,12 @@ fn check_jvm_outcomes(
             let outcome = match result {
                 TestResult::Pass => Outcome::Pass,
                 TestResult::Fail(_) => Outcome::Fail,
-                TestResult::NotApplicable => Outcome::NotApplicable,
+                TestResult::NotApplicable {
+                    excluded_by_target: true,
+                } => box_ratchet::source_exclusion(version, box_dir, file),
+                TestResult::NotApplicable {
+                    excluded_by_target: false,
+                } => Outcome::NotApplicable,
             };
             (box_ratchet::corpus_key(box_dir, file), outcome)
         })
@@ -2289,12 +2315,9 @@ fn check_jvm_outcomes(
             env("CI").is_none(),
             "KRUSTY_BLESS_BOX_EXPECTATIONS is refused under CI: expectations are blessed locally and reviewed"
         );
-        let not_applicable: BTreeSet<String> = outcomes
-            .iter()
-            .filter(|(_, outcome)| **outcome == Outcome::NotApplicable)
-            .map(|(path, _)| path.clone())
-            .collect();
         let not_applicable_path = box_ratchet::not_applicable_path(Platform::Jvm, version);
+        let existing = box_ratchet::load_path(&not_applicable_path, false);
+        let not_applicable = box_ratchet::recorded_exclusions(&existing, &outcomes);
         box_ratchet::write_not_applicable(Platform::Jvm, version, &not_applicable).unwrap_or_else(
             |err| panic!("failed to replace {}: {err}", not_applicable_path.display()),
         );
@@ -2362,7 +2385,7 @@ fn enforce_byte_identity(
 }
 
 enum TestResult {
-    NotApplicable,
+    NotApplicable { excluded_by_target: bool },
     Pass,
     Fail(String),
 }

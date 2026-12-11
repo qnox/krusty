@@ -83,7 +83,7 @@ pub struct CharSequenceIndexing {
 
 fn iterator_protocol_indexes_char_sequence(protocol: &IteratorProtocolTarget) -> bool {
     matches!(
-        protocol.iterator.as_ref(),
+        protocol.iterator.call.as_ref(),
         super::ResolvedCall::Extension(call)
             if call.callable.semantic_role
                 == Some(crate::types::SemanticCallRole::KotlinCharSequenceIterator)
@@ -258,7 +258,7 @@ impl Checker<'_> {
             // The loop counts over a range class's selected members and helpers.
             self.record_progression_plans();
             let span = self.file.stmt_spans[statement.0 as usize];
-            if let Some((_, selected)) = self.operator_call_ret(OperatorCall {
+            if let Some((_, selected)) = self.resolve_operator_call(OperatorCall {
                 scope,
                 site: range.start,
                 receiver: st,
@@ -276,7 +276,7 @@ impl Checker<'_> {
             counter
         } else {
             let span = self.file.stmt_spans[statement.0 as usize];
-            match self.operator_call_ret(OperatorCall {
+            match self.resolve_operator_call(OperatorCall {
                 scope,
                 site: range.start,
                 receiver: st,
@@ -719,6 +719,7 @@ impl Checker<'_> {
         member.params = params;
         Some(super::ResolvedCall::Member(
             crate::symbol_resolver::ResolvedMember {
+                actualized_expect_member: false,
                 receiver: char_sequence,
                 declaring_receiver: None,
                 physical_params: selected.callable.physical_params.clone(),
@@ -816,7 +817,7 @@ impl Checker<'_> {
         let (namespace, name) = crate::symbol_source::SymbolNamespace::classifier_key(
             crate::libraries::RuntimeExceptionKind::IllegalArgument.classifier(),
         );
-        let record = source.symbols(namespace, name);
+        let record = source.classifier_symbols(namespace, name);
         let (classifier_name, classifier) = (record.classifier_name?, record.classifier.clone()?);
         let selected = crate::symbol_resolver::select_constructor_declaration_from_type(
             self.libraries,
