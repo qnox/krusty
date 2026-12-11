@@ -375,9 +375,9 @@ actual typealias Nested<T> = Parcel<List<T>>
     let (code, stderr, output) = &compiled.kotlinc;
     assert_eq!(*code, 1, "kotlinc: {stderr}");
     assert!(output.is_empty(), "kotlinc emitted {output:?}");
-    // `Plain`, `Nullable` and `NonNull` are the accepted controls. The projected and star forms
-    // are use-site variance; a right-hand side argument that is not the alias's own parameter is a
-    // complex substitution.
+    // `Plain`, `Nullable`, `NonNull` and the closed `Concrete` are the accepted controls. The
+    // projected and star forms are use-site variance; an argument that wraps a type parameter, as
+    // `List<T>` does in `Nested`, is a complex substitution.
     let errors = common::compiler_errors(stderr);
     let codes = errors
         .iter()
