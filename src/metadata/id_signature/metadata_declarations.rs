@@ -12,6 +12,7 @@ use super::mangling::{
     property_signature, Accessor, CallableShape, ClassScope, DeclarationContainer, ManglingError,
     Placement, PropertyShape, SignatureType, TypeParameterShape, TypeView,
 };
+use super::signature_tree::SignatureTree;
 use super::{KlibAccessorIdSignature, KlibPublicIdSignature};
 use crate::metadata::semantic::{
     KotlinClass, KotlinConstructor, KotlinFunction, KotlinMember, KotlinProperty, KotlinType,
@@ -225,6 +226,106 @@ pub fn package_function_signature(
         placement,
     };
     with_container(container, |container| callable_signature(container, &shape))
+}
+
+/// The types a compiled function's signature is mangled from, where a compiler plugin changed them
+/// from the ones its metadata declares.
+pub struct CompiledSignatureTypes {
+    pub receiver: Option<SignatureTree<KotlinTypeParameterId>>,
+    /// The context parameters, then the value parameters, then the ones the plugin appended.
+    pub parameters: Vec<SignatureTree<KotlinTypeParameterId>>,
+}
+
+/// The identity of `function` once a plugin changed its parameter types to `types`. Everything
+/// else the signature writes (name, placement, type parameters, `expect`, vararg) is the
+/// metadata's.
+pub fn compiled_function_signature(
+    container: MetadataContainer<'_>,
+    function: &KotlinFunction,
+    types: &CompiledSignatureTypes,
+) -> Result<KlibPublicIdSignature, ManglingError> {
+    let (placement, _) = placement(
+        &function.name,
+        function.is_static,
+        function.receiver.as_ref(),
+    )?;
+    let (contexts, params) = types
+        .parameters
+        .split_at_checked(function.context_count)
+        .ok_or_else(|| {
+            ManglingError::new(format!(
+                "function {} has fewer parameters than context parameters",
+                function.name
+            ))
+        })?;
+    let vararg = function
+        .vararg
+        .map(|index| {
+            index.checked_sub(function.context_count).ok_or_else(|| {
+                ManglingError::new(format!(
+                    "function {} marks context parameter {index} as vararg",
+                    function.name
+                ))
+            })
+        })
+        .transpose()?;
+    let own_bounds = owned_bounds(&function.formals)?;
+    let class_bounds = container
+        .classes
+        .iter()
+        .map(|class| owned_bounds(class.type_params))
+        .collect::<Result<Vec<_>, _>>()?;
+    let classes: Vec<_> = container
+        .classes
+        .iter()
+        .zip(&class_bounds)
+        .map(|(class, bounds)| ClassScope {
+            name: class.name,
+            type_parameters: owned_type_parameters(class.type_params, bounds),
+            expect: class.expect,
+        })
+        .collect();
+    let shape = CallableShape {
+        name: &function.name,
+        contexts: contexts.iter().collect(),
+        receiver: types.receiver.as_ref(),
+        params: params.iter().collect(),
+        vararg,
+        type_parameters: owned_type_parameters(&function.formals, &own_bounds),
+        expect: function.is_expect,
+        placement,
+    };
+    callable_signature(
+        DeclarationContainer {
+            package: container.package,
+            classes: &classes,
+            native_interop_library: container.native_interop_library,
+        },
+        &shape,
+    )
+}
+
+type Bounds = Vec<Vec<SignatureTree<KotlinTypeParameterId>>>;
+
+fn owned_bounds(parameters: &[KotlinTypeParameter]) -> Result<Bounds, ManglingError> {
+    parameters
+        .iter()
+        .map(|parameter| parameter.bounds.iter().map(SignatureTree::of).collect())
+        .collect()
+}
+
+fn owned_type_parameters<'a>(
+    parameters: &[KotlinTypeParameter],
+    bounds: &'a Bounds,
+) -> Vec<TypeParameterShape<'a, SignatureTree<KotlinTypeParameterId>>> {
+    parameters
+        .iter()
+        .zip(bounds)
+        .map(|(parameter, bounds)| TypeParameterShape {
+            id: parameter.id,
+            bounds: bounds.iter().collect(),
+        })
+        .collect()
 }
 
 fn package_property_shape(
