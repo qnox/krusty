@@ -99,7 +99,7 @@ impl Emitter<'_> {
         result_ty: Ty,
         code: &mut CodeBuilder,
     ) -> bool {
-        if matches!(result_ty, Ty::Unit | Ty::Nothing) {
+        if matches!(result_ty, Ty::Unit | Ty::Nothing) || result_ty == Ty::obj("kotlin/Unit") {
             return false;
         }
         // The assignment's own statement block, `{ x += c }`, wraps the update, and a `Unit`
