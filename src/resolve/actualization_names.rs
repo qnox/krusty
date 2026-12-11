@@ -387,7 +387,18 @@ fn bind_inherited_dependency_members(
         // projection needs the applied receiver, which this header pass supplies only for
         // non-generic dependency scopes.
         if let Some(class) = crate::symbol_source::SymbolSource::classifier(platform, target) {
-            bindings.bind_dependency_target_arity(stub.id, class.type_params.len());
+            bindings.bind_dependency_target_variances(
+                stub.id,
+                (0..class.type_params.len())
+                    .map(|index| {
+                        class
+                            .type_param_variances
+                            .get(index)
+                            .copied()
+                            .unwrap_or_default()
+                    })
+                    .collect(),
+            );
         }
         let mut constructors = dependency_constructors(platform, target);
         if !generic {

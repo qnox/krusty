@@ -143,7 +143,7 @@ fn mismatch_reason(mismatch: ShapeMismatch) -> Result<&'static str, &'static str
         ShapeMismatch::ParameterTypes => Ok("parameter types are different"),
         ShapeMismatch::UpperBounds => Ok("the upper bounds of type parameters are different"),
         ShapeMismatch::ValueParameterCount => Ok("the number of value parameters is different"),
-        ShapeMismatch::TypeParameterCount => {
+        ShapeMismatch::TypeParameterCount | ShapeMismatch::TypeParameterVariance => {
             Err("has a classifier incompatibility, which is not listed beneath a callable")
         }
         ShapeMismatch::Unmeasured => Err("has an incompatibility whose wording is unmeasured"),
@@ -190,14 +190,20 @@ pub(super) fn expect_listing(
 }
 
 /// The `expect` classifier `actual` was compared with and rejected for declaring another number of
-/// type parameters. The reference compiler reports that as an incompatibility between the two
+/// type parameters or other declaration-site variances. The reference compiler reports that as an incompatibility between the two
 /// rather than as an implementation of nothing.
-pub(super) fn type_parameter_count_counterpart(
+pub(super) fn type_parameter_counterpart(
     actual: DeclarationId,
     rejected: &[IncompatibleActual],
-) -> Option<DeclarationId> {
+) -> Option<(DeclarationId, ShapeMismatch)> {
     rejected
         .iter()
-        .find(|entry| entry.actual == actual && entry.mismatch == ShapeMismatch::TypeParameterCount)
-        .map(|entry| entry.expect)
+        .find(|entry| {
+            entry.actual == actual
+                && matches!(
+                    entry.mismatch,
+                    ShapeMismatch::TypeParameterCount | ShapeMismatch::TypeParameterVariance
+                )
+        })
+        .map(|entry| (entry.expect, entry.mismatch))
 }

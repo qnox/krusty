@@ -2411,3 +2411,46 @@ fn an_expect_classifier_renders_its_bounds_variance_and_supertypes() {
         "each incompatible classifier is reported once",
     );
 }
+
+/// Two classifiers of the same arity whose type parameters differ in declaration-site variance
+/// are incompatible, whether the actual is a class, an interface, a nested class or an alias; a
+/// pair that differs in count and variance is named for its count, which kotlinc checks first.
+#[test]
+fn a_classifier_with_other_type_parameter_variances_is_incompatible() {
+    let (reference, krusty) = both_split(
+        "TypeParameterVariances",
+        &[(
+            "TypeParameterVariancesCommon.kt",
+            "package plib\n\
+             \n\
+             expect interface Sub<in A>\n\
+             expect class Out<out T>\n\
+             expect class Mixed<in A, out B>\n\
+             expect class Aliased<out T>\n\
+             expect class Both<out T>\n\
+             expect class Owner {\n\
+                 class Nested<in U>\n\
+             }\n",
+        )],
+        &[(
+            "TypeParameterVariancesPlatform.kt",
+            "package plib\n\
+             \n\
+             actual interface Sub<out A>\n\
+             actual class Out<T>\n\
+             actual class Mixed<in A, in B>\n\
+             class Plain<T>\n\
+             actual typealias Aliased<T> = Plain<T>\n\
+             actual class Both<T, U>\n\
+             actual class Owner {\n\
+                 actual class Nested<U>\n\
+             }\n",
+        )],
+    );
+    assert_eq!(krusty, reference, "the complete ledgers must agree");
+    assert_recorded_reference(
+        reference.iter().map(ToString::to_string).collect(),
+        6,
+        "each incompatible classifier is reported once",
+    );
+}
