@@ -1,5 +1,5 @@
-//! Carrying out a plan: each module's output directory cleared, krusty run with the module's
-//! arguments, then its resources copied, unless its inputs and output are as its last successful
+//! Carrying out a plan: each module's output directory cleared, the plan's one krusty process
+//! (`compiler.rs`) asked to run the module's arguments, then its resources copied, unless its inputs and output are as its last successful
 //! compilation left them (`avoidance.rs`), modules running together as soon as the modules they
 //! compile against are done (`schedule.rs`). krusty's output is captured per module and handed on
 //! whole, in plan order, so one module's output stays together and the order is the same however
@@ -10,10 +10,10 @@
 use std::io;
 use std::num::NonZeroUsize;
 use std::path::Path;
-use std::process::Command;
 
 use super::arguments::arguments;
 use super::avoidance;
+use super::compiler::Compiler;
 use super::ksp;
 use super::plan::{Plan, Step};
 use super::schedule::schedule;
@@ -60,6 +60,8 @@ pub fn run(
         plan.steps.iter().map(|_| None).collect();
     // The first step whose output has not been handed on.
     let mut next = 0;
+    // Every step's command lines go to the one compiler process of this plan.
+    let compiler = Compiler::new(krusty);
     schedule(
         &waits,
         jobs,
@@ -69,7 +71,7 @@ pub fn run(
                 return None;
             }
             let mut output = Printed::default();
-            let result = run_step(&plan.steps[index], krusty, &mut output);
+            let result = run_step(&plan.steps[index], &compiler, &mut output);
             if result.is_err() {
                 gate.fail();
             }
@@ -102,7 +104,7 @@ pub fn run(
 }
 
 /// Carry out one module's step, keeping what krusty printed in `printed`.
-fn run_step(step: &Step, krusty: &Path, printed: &mut Printed) -> Result<(), RunFailure> {
+fn run_step(step: &Step, compiler: &Compiler, printed: &mut Printed) -> Result<(), RunFailure> {
     let output = |action: &str, directory: &Path, error: io::Error| {
         RunFailure::Io(format!(
             "cannot {action} {} for module `{}`: {error}",
@@ -124,7 +126,7 @@ fn run_step(step: &Step, krusty: &Path, printed: &mut Printed) -> Result<(), Run
     match &step.compilation {
         Some(compilation) => {
             let arguments = &arguments(compilation, &sources).map_err(RunFailure::Io)?;
-            let inputs = avoidance::inputs(krusty, arguments);
+            let inputs = avoidance::inputs(compiler, arguments);
             if inputs
                 .as_deref()
                 .is_some_and(|inputs| avoidance::up_to_date(&step.state, &step.output, inputs))
@@ -133,23 +135,19 @@ fn run_step(step: &Step, krusty: &Path, printed: &mut Printed) -> Result<(), Run
             }
             avoidance::forget(&step.state).map_err(|error| output("remove", &step.state, error))?;
             clear(&step.output).map_err(|error| output("clear", &step.output, error))?;
-            let ran = Command::new(krusty)
-                .args(arguments)
-                .output()
-                .map_err(|error| {
-                    RunFailure::Io(format!(
-                        "cannot run krusty ({}) for module `{}`: {error}",
-                        krusty.display(),
-                        step.module
-                    ))
-                })?;
+            let ran = compiler.run(arguments).map_err(|error| {
+                RunFailure::Io(format!(
+                    "cannot run krusty ({}) for module `{}`: {error}",
+                    compiler.binary().display(),
+                    step.module
+                ))
+            })?;
             printed.stdout.extend(ran.stdout);
             printed.stderr.extend(ran.stderr);
-            if !ran.status.success() {
+            if ran.status != 0 {
                 return Err(RunFailure::Compiler {
                     module: step.module.clone(),
-                    // A krusty killed by a signal has no exit code of its own.
-                    code: ran.status.code().unwrap_or(1),
+                    code: ran.status,
                 });
             }
             if let Some(inputs) = inputs {

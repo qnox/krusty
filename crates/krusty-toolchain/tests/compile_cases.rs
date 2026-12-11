@@ -177,13 +177,22 @@ fn a_malformed_record_reports_the_slot_bytes_and_completed_child_output() {
     std::fs::write(
         &recorder,
         r#"#!/bin/sh
-if [ "${1:-}" = compilation-fingerprint ]; then exit 1; fi
-mkdir "$KRUSTY_RECORD/0" || exit 9
-(set -C; : > "$KRUSTY_RECORD/0/owner") || exit 9
-printf 'broken\000' > "$KRUSTY_RECORD/0/arguments"
-printf 'producer stdout\n'
-printf 'producer stderr\n' >&2
-exit 7
+# A command server that takes no fingerprint and fails its one compilation with status 7.
+tab=$(printf '\t')
+while IFS=$tab read -r verb id arguments stdout stderr; do
+  : > "$stdout"
+  : > "$stderr"
+  if grep -q compilation-fingerprint "$arguments"; then
+    printf '%s\t1\n' "$id"
+    continue
+  fi
+  mkdir "$KRUSTY_RECORD/0" || exit 9
+  (set -C; : > "$KRUSTY_RECORD/0/owner") || exit 9
+  printf 'broken\000' > "$KRUSTY_RECORD/0/arguments"
+  printf 'producer stdout\n' > "$stdout"
+  printf 'producer stderr\n' > "$stderr"
+  printf '%s\t7\n' "$id"
+done
 "#,
     )
     .unwrap();
@@ -1129,6 +1138,40 @@ fn the_real_krusty_compiles_a_library_and_the_application_that_uses_it() {
         compile(),
         (0, emitted("app"), String::new()),
         "the application's missing class is compiled again"
+    );
+}
+
+/// A plan has one compiler: every module that compiles together is sent to the same krusty
+/// process, which shares its threads and what it has read between them, and no module is given
+/// a process of its own.
+#[test]
+fn every_module_of_a_plan_is_compiled_by_one_krusty_process() {
+    compiling::recorder();
+    let case = diamond();
+    let temp = support::TempDir::new("compile-one-process");
+    let processes = temp.0.join("processes");
+    let ran = krusty_toolchain_in(temp, &case, &[":app:compileJvm"], |command| {
+        command.env("KRUSTY_RECORDER_PROCESSES", &processes);
+    });
+    assert_eq!(
+        ran.output.code,
+        0,
+        "{}",
+        String::from_utf8_lossy(&ran.output.stderr)
+    );
+    let modules = |record: &str| {
+        let mut modules: Vec<String> = record
+            .lines()
+            .filter_map(|line| line.strip_prefix("-module-name="))
+            .map(str::to_string)
+            .collect();
+        modules.sort();
+        modules
+    };
+    assert_eq!(modules(&ran.record), ["app", "base", "left", "right"]);
+    assert_eq!(
+        std::fs::read_to_string(&processes).expect("the recorder wrote how it was run"),
+        "server\n"
     );
 }
 
