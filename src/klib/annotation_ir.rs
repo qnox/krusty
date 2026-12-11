@@ -58,26 +58,39 @@ pub(super) fn prepare_property(
     }
 }
 
-/// The applications a property's accessors state, getter then setter. A setter parameter's own
-/// annotations are not written yet, nor is a setter's on a property that has none: either leaves
-/// the property unwritten.
+/// What a property's accessors state: the getter's and the setter's own applications and those on
+/// the setter's value parameter.
+pub(super) struct PreparedAccessorAnnotations {
+    pub(super) getter: Vec<PreparedAnnotation>,
+    pub(super) setter: Vec<PreparedAnnotation>,
+    pub(super) setter_parameter: Vec<PreparedAnnotation>,
+}
+
+/// The applications a property's accessors state. A setter's, or its parameter's, on a property
+/// that has no setter leaves the property unwritten.
 pub(super) fn prepare_accessors(
     accessors: Option<&crate::ir::AccessorAnnotations>,
     has_setter: bool,
     facts: &BodyFacts<'_>,
-) -> Option<(Vec<PreparedAnnotation>, Vec<PreparedAnnotation>)> {
+) -> Option<PreparedAccessorAnnotations> {
     let Some(accessors) = accessors else {
-        return Some((Vec::new(), Vec::new()));
+        return Some(PreparedAccessorAnnotations {
+            getter: Vec::new(),
+            setter: Vec::new(),
+            setter_parameter: Vec::new(),
+        });
     };
-    if accessors.setter_parameter.declares_annotations()
-        || (!has_setter && accessors.setter.declares_annotations())
+    if !has_setter
+        && (accessors.setter.declares_annotations()
+            || accessors.setter_parameter.declares_annotations())
     {
         return None;
     }
-    Some((
-        prepare(&accessors.getter, facts)?,
-        prepare(&accessors.setter, facts)?,
-    ))
+    Some(PreparedAccessorAnnotations {
+        getter: prepare(&accessors.getter, facts)?,
+        setter: prepare(&accessors.setter, facts)?,
+        setter_parameter: prepare(&accessors.setter_parameter, facts)?,
+    })
 }
 
 /// The applications a property's backing field states.

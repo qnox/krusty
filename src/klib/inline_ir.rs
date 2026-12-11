@@ -161,6 +161,8 @@ pub(super) struct PreparedParameter {
     pub(super) default: Option<ParameterDefault>,
     /// The element type of a `vararg` parameter, whose own type is its array type.
     pub(super) vararg_element: Option<Ty>,
+    /// The applications of annotations the parameter's declaration states.
+    pub(super) annotations: Vec<super::annotation_ir::PreparedAnnotation>,
 }
 
 impl PreparedTypeParameter {
@@ -405,6 +407,7 @@ pub(super) fn prepared_function(
                 ty,
                 default,
                 vararg_element,
+                annotations: Vec::new(),
             })
         })
         .collect::<Option<Vec<_>>>()?;
@@ -1032,6 +1035,7 @@ impl FileWriter {
                 dispatch,
                 parameter_symbols[physical],
                 None,
+                &[],
                 &type_parameters,
             );
             if copy.is_some() {
@@ -1055,6 +1059,7 @@ impl FileWriter {
                 parameter.ty,
                 parameter_symbols[physical],
                 default,
+                &parameter.annotations,
                 &type_parameters,
             );
             if let Some(element) = parameter.vararg_element {
@@ -1107,11 +1112,16 @@ impl FileWriter {
         ty: Ty,
         symbol: u64,
         default: Option<u32>,
+        annotations: &[super::annotation_ir::PreparedAnnotation],
         parameters: &[(usize, &PreparedTypeParameter, u64)],
     ) -> Pb {
         let mut base = Pb::new();
         base.field_varint(1, symbol);
         base.field_varint(2, u64::from(self.tables.string("DEFINED")));
+        for annotation in annotations {
+            let encoded = self.annotation(annotation, symbol);
+            base.repeated_message(5, &encoded);
+        }
         let ty = self.ty(ty, parameters);
         let name = self.tables.string(name);
         let mut parameter = Pb::new();
@@ -1458,6 +1468,7 @@ mod tests {
                     ty: Ty::nullable(Ty::obj("kotlin/Any")),
                     default: Some(ParameterDefault::Null),
                     vararg_element: None,
+                    annotations: Vec::new(),
                 }],
                 context_count: 0,
                 extension_parameter: None,
