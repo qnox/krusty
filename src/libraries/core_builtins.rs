@@ -579,7 +579,7 @@ impl EmptySymbolSource {
             }
             "code" => {
                 let owner = crate::types::type_name("kotlin/CharKt");
-                let getter = LibraryCallable::library(
+                let mut getter = LibraryCallable::library(
                     owner,
                     "getCode",
                     vec![Ty::Char],
@@ -587,6 +587,9 @@ impl EmptySymbolSource {
                     Ty::Int,
                     "",
                 );
+                getter.declaration_owner = Some(crate::types::SemanticCallableOwner::Package(
+                    crate::types::type_name("kotlin"),
+                ));
                 let mut property = PropertyInfo {
                     stores_backing_field: false,
                     return_value_status: None,

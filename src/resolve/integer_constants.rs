@@ -130,9 +130,7 @@ pub(super) fn checked_integer_constant(
     }
 
     let ty = *context.expression_types.get(expression.0 as usize)?;
-    if contains_compare_member(context, expression)
-        || super::constant_evaluation::selected_character_code_receiver(context, expression)
-            .is_some()
+    if contains_compare_member(context, expression) || contains_character_code(context, expression)
     {
         // The `Int` result of `compareTo` or of `Char.code` is an ordinary value, not an integer
         // literal.
@@ -172,6 +170,35 @@ fn contains_compare_member(context: CheckedConstantExpression<'_>, expression: E
             ScalarMemberOperation::Compare | ScalarMemberOperation::StringCompare
         )
     })
+}
+
+/// Whether the expression tree under `expression` reads `kotlin.Char.code`.
+fn contains_character_code(context: CheckedConstantExpression<'_>, expression: ExprId) -> bool {
+    if super::constant_evaluation::selected_character_code_receiver(context, expression).is_some() {
+        return true;
+    }
+    match context.file.expr(expression) {
+        Expr::Member { receiver, .. } => contains_character_code(context, *receiver),
+        Expr::Call { callee, args } => {
+            let receiver_matches = matches!(
+                context.file.expr(*callee),
+                Expr::Member { receiver, .. } if contains_character_code(context, *receiver)
+            );
+            receiver_matches
+                || args
+                    .iter()
+                    .any(|&arg| contains_character_code(context, arg))
+        }
+        Expr::Unary { operand, .. } => contains_character_code(context, *operand),
+        Expr::Binary { lhs, rhs, .. } => {
+            contains_character_code(context, *lhs) || contains_character_code(context, *rhs)
+        }
+        _ => integer_constant_branches(context.file, expression).is_some_and(|branches| {
+            branches
+                .into_iter()
+                .any(|branch| contains_character_code(context, branch))
+        }),
+    }
 }
 
 /// Whether the operator/call tree under `expression` contains an explicit call of a builtin

@@ -805,11 +805,7 @@ pub(super) fn ordinary_property_declaration(
 }
 
 fn is_character_factory(call: &super::ResolvedTopLevelCall) -> bool {
-    call.source_decl.is_none()
-        && call.source_file.is_none()
-        && crate::libraries::intrinsic_const_character::is_selected_character_factory(
-            &call.callable,
-        )
+    crate::libraries::intrinsic_const_character::is_selected_character_factory(&call.callable)
 }
 
 /// The selected getter must be annotated and match the builtin's exact declaration signature.

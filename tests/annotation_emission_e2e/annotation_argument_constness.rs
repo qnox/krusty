@@ -724,11 +724,11 @@ annotation class Ordinary(val name: String)
     }
 }
 
-/// A source function that merely shares the signature of the stdlib `Char(Int)` factory is not
-/// the intrinsic one: its call is not a constant.
+/// A function named `Char(Int): Char` outside package `kotlin` is an ordinary function, not the
+/// `kotlin.Char(Int)` factory kotlinc's constant evaluator knows by callable identity.
 #[test]
-fn a_source_declared_character_factory_is_not_a_constant() {
-    let src = "package kotlin
+fn a_non_kotlin_character_factory_is_not_a_constant() {
+    let src = "package custom
 
 fun Char(code: Int): Char = 'a'
 
@@ -736,7 +736,7 @@ const val FROM_SOURCE = Char(65)
 ";
     common::assert_errors_match_kotlinc(
         &[("main.kt", src)],
-        &["-Xallow-kotlin-package".to_string()],
+        &["-XXLanguage:+IntrinsicConstEvaluation".to_string()],
     );
 }
 
@@ -749,6 +749,21 @@ fn a_non_kotlin_character_code_is_not_a_constant() {
 val Char.code: Int get() = 1
 
 const val FROM_SOURCE = 'a'.code
+";
+    common::assert_errors_match_kotlinc(&[("main.kt", src)], &[]);
+}
+
+/// Reading `Char.code` on a constant char in an annotation default folds silently, while reading
+/// it on a non-constant receiver reports the same constant-expression diagnostics as kotlinc.
+#[test]
+fn character_code_in_annotation_defaults_and_arguments_matches_kotlinc() {
+    let src = "val runtime = 'a'
+
+annotation class A(val x: Int = 'a'.code)
+annotation class B(val x: Int = runtime.code)
+
+@A(runtime.code)
+fun f() {}
 ";
     common::assert_errors_match_kotlinc(&[("main.kt", src)], &[]);
 }

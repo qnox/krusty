@@ -292,6 +292,17 @@ impl<'a> Checker<'a> {
                 }
                 _ => {}
             }
+            if constant_evaluation::selected_character_code_receiver(
+                self.checked_constant_context(),
+                leaf,
+            )
+            .is_some()
+            {
+                if self.annotation_scalar_folds(leaf) {
+                    return None;
+                }
+                return self.non_constant_argument_for(*receiver, ConstantUse::EmbeddedExpression);
+            }
         }
         self.non_constant_expression(leaf, constant_use)
             .map(|(at, kind)| (at, Self::kind_for_constant_use(kind, constant_use)))

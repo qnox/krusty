@@ -154,14 +154,76 @@ const val p2: Long = '\n'.code.toLong()
 const val e2: Long = '\n'.code
 const val e3: Byte = '\n'.code
 const val e4: Short = '\n'.code
+const val e5: Byte = '\n'.code + 1
+const val e6: Long = '\n'.code + 1
+const val e7: Short = -'\n'.code
 "#;
     let result = common::compiler_diagnostics_with_shared_args(
         &[("CharacterCodeConstantTypes.kt", source)],
         &[common::stdlib_jar()],
         &["-Xrender-internal-diagnostic-names".into()],
     );
-    assert_eq!(common::compiler_errors(&result.reference_stderr).len(), 3);
+    assert_eq!(common::compiler_errors(&result.reference_stderr).len(), 6);
     common::expect_identical_rejection(&result, "character code constant initializer types");
+}
+
+#[test]
+fn package_kotlin_source_character_factory_matches_kotlinc() {
+    let source = r#"package kotlin
+
+fun Char(code: Int): Char = 'b'
+
+const val CH = Char(65)
+
+fun runtimeChar(): Char = Char(65)
+"#;
+    let result = common::compiler_diagnostics_with_shared_args(
+        &[("PackageKotlinCharFactory.kt", source)],
+        &[common::stdlib_jar()],
+        &[
+            "-Xallow-kotlin-package".into(),
+            "-XXLanguage:+IntrinsicConstEvaluation".into(),
+        ],
+    );
+    assert_eq!(result.reference_code, 0, "{}", result.reference_stderr);
+    assert_eq!(result.krusty_code, 0, "{}", result.krusty_stderr);
+}
+
+#[test]
+fn no_stdlib_character_code_matches_kotlinc() {
+    let valid = r#"const val CODE = 'a'.code
+
+annotation class A(val x: Int = 'a'.code)
+"#;
+    let valid_result =
+        common::compiler_diagnostics_with_shared_args(&[("NoStdlibCharCode.kt", valid)], &[], &[]);
+    assert_eq!(
+        valid_result.reference_code, 0,
+        "{}",
+        valid_result.reference_stderr
+    );
+    assert_eq!(
+        valid_result.krusty_code, 0,
+        "{}",
+        valid_result.krusty_stderr
+    );
+
+    let invalid = r#"val runtime = 'a'
+annotation class B(val x: Int = runtime.code)
+
+@B(runtime.code)
+fun f() {}
+"#;
+    let invalid_result = common::compiler_diagnostics_with_shared_args(
+        &[("NoStdlibCharCodeErrors.kt", invalid)],
+        &[],
+        &[],
+    );
+    assert_eq!(
+        common::compiler_errors(&invalid_result.reference_stderr).len(),
+        2
+    );
+    common::expect_identical_rejection(&invalid_result, "no-stdlib Char.code constant errors");
 }
 
 #[test]
