@@ -1093,7 +1093,14 @@ mod tests {
             )
         );
         let missing = "/krusty-no-such-directory/Missing.kt";
-        let (stdout, stderr, status) = ran(&[missing, "-no-stdlib", "-no-jdk"]);
-        assert_eq!((stdout.as_str(), status), ("", 1), "{stderr}");
+        let unreadable = std::fs::read_to_string(missing).expect_err("no such file");
+        assert_eq!(
+            ran(&[missing, "-no-stdlib", "-no-jdk"]),
+            (
+                String::new(),
+                format!("krusty: cannot read {missing}: {unreadable}\n"),
+                1
+            )
+        );
     }
 }
