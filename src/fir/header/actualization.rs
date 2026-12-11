@@ -1859,6 +1859,9 @@ pub fn actualization(
             });
         }
     }
+    // An implementation that did not write `actual` is named for that, whatever its type
+    // parameters: the reference compiler does not compare it with the `expect` it was written for.
+    let unmarked = declaration_pairs::unmarked_actuals(headers, &pairs);
     pairs.retain(|pair| !incompatible_pairs.contains(pair));
     let incompatible_classifiers = incompatible_pairs;
     let expect_classifier_headers = incompatible_classifiers
@@ -1870,7 +1873,6 @@ pub fn actualization(
             ))
         })
         .collect();
-    let unmarked = declaration_pairs::unmarked_actuals(headers, &pairs);
     // A common reference needs the expect classifier's declared supertypes if the actual
     // declaration reaches them through a different graph. Use the same checked type-shape
     // comparison as member pairing, since an equal qualified name alone loses type arguments.
