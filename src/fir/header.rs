@@ -41,7 +41,7 @@ use type_use_annotations::HeaderTypeUseAnnotationArena;
 pub(crate) use visibility_suppressions::HeaderVisibilitySuppressionApplication;
 use visibility_suppressions::HeaderVisibilitySuppressionArena;
 
-pub(super) mod actualization;
+pub(crate) mod actualization;
 
 pub(crate) use actualization::AnnotationConstructorDefaults;
 pub use actualization::{
@@ -1509,7 +1509,7 @@ fn extract_file_stub_inventory(
         );
         declaration_blocks.push((*declaration, first_stub..stubs.len()));
     }
-    multiplatform_declarations::retain_expect_constructor_signatures(
+    multiplatform_declarations::retain_expect_initialization_signatures(
         &mut stubs,
         ids,
         &expect_keywords,

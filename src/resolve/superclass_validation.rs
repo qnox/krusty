@@ -10,6 +10,39 @@ const SUPERTYPE_WITHOUT_PRIMARY: &str =
     "supertype initialization is impossible without a primary constructor.";
 
 impl Checker<'_> {
+    /// Report mixed function supertypes from the checked types of the written parent references.
+    pub(super) fn check_class_function_supertypes(&mut self, class: &ClassDecl) {
+        if self.discover_anonymous_captures || self.signature_defaults_only {
+            return;
+        }
+        let written = class
+            .supertypes
+            .iter()
+            .map(|reference| reference.span)
+            .chain(class.base_class_span);
+        let Some(span) = written
+            .clone()
+            .map(|span| span.lo)
+            .min()
+            .and_then(|anchor| self.file.written_supertype_lists.get(&anchor))
+            .copied()
+        else {
+            return;
+        };
+        let parents = written.filter_map(|span| {
+            let key = (span.lo, span.hi);
+            let ty = self.resolved_type_tys.get(&key).copied()?;
+            (!ty.mentions_error()).then_some(ty)
+        });
+        if mixes_function_supertypes(self, parents) {
+            self.diags.error_named(
+                span,
+                crate::diag::names::MIXING_SUSPEND_AND_NON_SUSPEND_SUPERTYPES,
+                "Mixing suspend and non-suspend supertypes is not allowed.",
+            );
+        }
+    }
+
     /// The class's own identity, its selected superclass, and whether that superclass is emitted
     /// in another unit than this file.
     fn selected_superclass(
@@ -356,4 +389,29 @@ fn constructor_conflict_display(class: &ClassDecl, keyword: &str) -> String {
         None => (String::new(), format!("{}{type_parameters}", class.name)),
     };
     format!("{receiver}{keyword}{type_parameters}(): {rendered}")
+}
+
+/// Whether the checked supertypes inherit both suspend and non-suspend function classifiers.
+/// Nominal parents and expanded type aliases contribute through the same hierarchy.
+fn mixes_function_supertypes(
+    oracle: &dyn crate::assignable::TypeOracle,
+    parents: impl Iterator<Item = crate::types::Ty>,
+) -> bool {
+    use crate::libraries::function_classifiers::{classifier, supertype_classifier};
+
+    let mut kinds = [false; 2];
+    for parent in parents {
+        let root = supertype_classifier(parent.non_null());
+        for (identity, _, _) in crate::assignable::applied_hierarchy_through(root, |_, applied| {
+            oracle.direct_supertypes(applied)
+        }) {
+            if let Some(function) = classifier(identity) {
+                kinds[usize::from(function.is_suspend())] = true;
+                if kinds == [true, true] {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
