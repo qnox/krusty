@@ -1,11 +1,13 @@
-//! A fixed pool of threads that drain one queue of jobs.
+//! A fixed pool of threads that drain queues of jobs.
 //!
 //! Running work on several threads never makes a slow compiler fast; it spends the cores a
-//! machine has on work that is already independent. So the pool is deliberately plain: its size
-//! is fixed before the first job starts; every job waits in one queue; and no job ever gets a
-//! thread of its own.
-//! The thread that submits the jobs works on the queue too, so a pool of one runs every job on
-//! the caller, in order.
+//! machine has on work that is already independent. So the pool is deliberately plain: a process
+//! has one, its size is fixed when it starts, and no job ever gets a thread of its own.
+//! Every compilation in the process offers its jobs to that one pool. Nothing is divided between
+//! them in advance: a thread with nothing to do takes the next job of whichever compilation has
+//! one waiting, so the threads one compilation cannot use are working for another.
+//! The thread that submits a batch of jobs works on that batch too, so a batch nobody helps runs
+//! on its caller, in order.
 //!
 //! Results are handed to the caller in the order the jobs were submitted, each as soon as it and
 //! every job before it has finished. What the caller builds from them therefore does not depend
@@ -13,9 +15,9 @@
 
 use std::collections::VecDeque;
 use std::num::NonZeroUsize;
-use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 
-/// How many threads a pool runs, counting the caller's.
+/// A number of threads, counting the one that submits the jobs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PoolSize(NonZeroUsize);
 
@@ -32,7 +34,7 @@ impl PoolSize {
     }
 }
 
-/// The queue and the finished results the pool's threads share.
+/// The queue and the finished results the threads working on one batch share.
 struct Batch<I, R> {
     queue: VecDeque<(usize, I)>,
     /// By job position: a finished job's result until the caller takes it.
@@ -64,36 +66,239 @@ impl<I, R> Shared<I, R> {
     }
 }
 
-/// Run `run` on every input with a pool of `size` threads and give each result to `consume`, on
-/// the calling thread and in input order, as soon as it and every earlier result is ready.
-/// Every thread the pool starts holds what `on_thread` returns for as long as it runs jobs; the
-/// caller, which runs jobs too, is expected to hold its own already.
-///
-/// # Panics
-/// With a job's panic, when `consume` would have received that job's result.
-pub fn run_in_order<I: Send, R: Send, T>(
-    size: PoolSize,
-    inputs: Vec<I>,
-    on_thread: impl Fn() -> T + Sync,
-    run: impl Fn(usize, I) -> R + Sync,
-    mut consume: impl FnMut(usize, R),
-) {
-    let count = inputs.len();
-    let shared = Shared {
-        batch: Mutex::new(Batch {
-            queue: inputs.into_iter().enumerate().collect(),
-            finished: (0..count).map(|_| None).collect(),
-        }),
-        stored: Condvar::new(),
-    };
-    std::thread::scope(|threads| {
-        // The caller is one of the pool's threads, and no pool needs more threads than jobs.
-        for _ in 1..size.threads().min(count) {
-            threads.spawn(|| {
-                let _held = on_thread();
-                while shared.run_next(&run) {}
-            });
+/// Empties a batch's queue when its caller leaves, so that a caller leaving with a panic is not
+/// kept waiting by jobs nobody will read the result of.
+struct Abandoned<'batch, I, R>(&'batch Shared<I, R>);
+
+impl<I, R> Drop for Abandoned<'_, I, R> {
+    fn drop(&mut self) {
+        self.0.lock().queue.clear();
+    }
+}
+
+/// What a batch shows the pool's threads: whether a job waits in its queue, and how to work on
+/// that queue until it is empty.
+#[derive(Clone, Copy)]
+struct Offer<'batch> {
+    has_queued: &'batch (dyn Fn() -> bool + Sync),
+    drain: &'batch (dyn Fn() + Sync),
+}
+
+/// A batch the pool's threads may help with.
+struct Offered {
+    id: u64,
+    offer: Offer<'static>,
+    /// The pool's threads inside `offer.drain` now.
+    helpers: usize,
+    /// The most of them the batch takes at once.
+    most_helpers: usize,
+    /// Set by the caller when it leaves: no thread may start helping.
+    withdrawn: bool,
+    /// What a helper panicked with outside a job.
+    panic: Option<Box<dyn std::any::Any + Send>>,
+}
+
+#[derive(Default)]
+struct Offers {
+    /// Oldest first, which is the order threads look for work in.
+    offered: Vec<Offered>,
+    next_id: u64,
+    stopping: bool,
+}
+
+#[derive(Default)]
+struct Board {
+    offers: Mutex<Offers>,
+    /// Signalled when a batch is offered and when the pool stops.
+    offered: Condvar,
+    /// Signalled when a thread stops helping a batch.
+    left: Condvar,
+}
+
+impl Board {
+    fn lock(&self) -> MutexGuard<'_, Offers> {
+        self.offers.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// What one of the pool's threads does until the pool stops.
+    fn help(&self) {
+        loop {
+            let mut offers = self.lock();
+            let (id, offer) = loop {
+                if offers.stopping {
+                    return;
+                }
+                let wanting = offers.offered.iter_mut().find(|offered| {
+                    !offered.withdrawn
+                        && offered.helpers < offered.most_helpers
+                        && (offered.offer.has_queued)()
+                });
+                if let Some(offered) = wanting {
+                    offered.helpers += 1;
+                    break (offered.id, offered.offer);
+                }
+                offers = self
+                    .offered
+                    .wait(offers)
+                    .unwrap_or_else(PoisonError::into_inner);
+            };
+            drop(offers);
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(offer.drain));
+            let mut offers = self.lock();
+            let offered = offers
+                .offered
+                .iter_mut()
+                .find(|offered| offered.id == id)
+                .expect("a batch stays offered while a thread helps it");
+            offered.helpers -= 1;
+            if let Err(panic) = outcome {
+                offered.panic.get_or_insert(panic);
+            }
+            self.left.notify_all();
         }
+    }
+}
+
+/// Keeps a batch offered, and its borrows alive, until no pool thread is working on it.
+struct Offering<'pool, 'batch> {
+    board: &'pool Board,
+    id: u64,
+    batch: std::marker::PhantomData<Offer<'batch>>,
+}
+
+impl<'pool, 'batch> Offering<'pool, 'batch> {
+    fn new(board: &'pool Board, offer: Offer<'batch>, most_helpers: usize) -> Self {
+        // SAFETY: the pool's threads reach this reference only through the entry pushed below.
+        // They call it under the board's lock while the entry is not withdrawn, or after
+        // counting themselves as helpers under that lock. `withdraw`, which `Drop` runs on
+        // every way out of the batch's scope, marks the entry withdrawn, waits under the same
+        // lock until no helper is left, and removes it. So no call outlives `'batch`.
+        let erased = unsafe { std::mem::transmute::<Offer<'batch>, Offer<'static>>(offer) };
+        let mut offers = board.lock();
+        let id = offers.next_id;
+        offers.next_id += 1;
+        offers.offered.push(Offered {
+            id,
+            offer: erased,
+            helpers: 0,
+            most_helpers,
+            withdrawn: false,
+            panic: None,
+        });
+        drop(offers);
+        board.offered.notify_all();
+        Offering {
+            board,
+            id,
+            batch: std::marker::PhantomData,
+        }
+    }
+
+    /// Take the batch back from the pool. Returns once no pool thread works on it.
+    fn withdraw(&self) -> Option<Box<dyn std::any::Any + Send>> {
+        let mut offers = self.board.lock();
+        loop {
+            let position = offers
+                .offered
+                .iter()
+                .position(|offered| offered.id == self.id)?;
+            offers.offered[position].withdrawn = true;
+            if offers.offered[position].helpers == 0 {
+                return offers.offered.remove(position).panic;
+            }
+            offers = self
+                .board
+                .left
+                .wait(offers)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+}
+
+impl Drop for Offering<'_, '_> {
+    fn drop(&mut self) {
+        self.withdraw();
+    }
+}
+
+/// A fixed number of threads that work on whatever batches are offered to them.
+pub struct Pool {
+    board: Arc<Board>,
+    threads: Vec<std::thread::JoinHandle<()>>,
+}
+
+impl Pool {
+    /// A pool that runs `size` threads at once, one of them the thread that submits a batch.
+    fn start(size: PoolSize) -> Pool {
+        let board = Arc::new(Board::default());
+        let threads = (1..size.threads())
+            .map(|_| {
+                let board = Arc::clone(&board);
+                std::thread::Builder::new()
+                    .name("krusty-worker".to_owned())
+                    .spawn(move || board.help())
+                    .expect("the pool starts its threads")
+            })
+            .collect();
+        Pool { board, threads }
+    }
+
+    /// The pool every compilation in this process shares: one thread for each core the process
+    /// may use.
+    pub fn of_process() -> &'static Pool {
+        static POOL: OnceLock<Pool> = OnceLock::new();
+        POOL.get_or_init(|| {
+            Pool::start(PoolSize::new(
+                std::thread::available_parallelism().unwrap_or(NonZeroUsize::MIN),
+            ))
+        })
+    }
+
+    /// Run `run` on every input and give each result to `consume`, on the calling thread and in
+    /// input order, as soon as it and every earlier result is ready. The caller runs jobs, and
+    /// so do the pool's threads that have nothing older to do, never more than `most` threads
+    /// at once counting the caller.
+    /// A pool thread holds what `on_thread` returns for as long as it works on these jobs; the
+    /// caller is expected to hold its own already.
+    ///
+    /// # Panics
+    /// With a job's panic, when `consume` would have received that job's result.
+    pub fn run_in_order<I: Send, R: Send, T>(
+        &self,
+        most: PoolSize,
+        inputs: Vec<I>,
+        on_thread: impl Fn() -> T + Sync,
+        run: impl Fn(usize, I) -> R + Sync,
+        mut consume: impl FnMut(usize, R),
+    ) {
+        let count = inputs.len();
+        if count == 0 {
+            return;
+        }
+        let shared = Shared {
+            batch: Mutex::new(Batch {
+                queue: inputs.into_iter().enumerate().collect(),
+                finished: (0..count).map(|_| None).collect(),
+            }),
+            stored: Condvar::new(),
+        };
+        let has_queued = || !shared.lock().queue.is_empty();
+        let drain = || {
+            let _held = on_thread();
+            while shared.run_next(&run) {}
+        };
+        // No batch needs more threads than jobs, and the caller is one of them.
+        let most_helpers = most.threads().min(count).min(self.threads.len() + 1) - 1;
+        let offering = (most_helpers > 0).then(|| {
+            let offer = Offer {
+                has_queued: &has_queued,
+                drain: &drain,
+            };
+            Offering::new(&self.board, offer, most_helpers)
+        });
+        // Declared after the offering, so the queue is empty before the offering waits for the
+        // pool's threads to leave.
+        let _abandoned = Abandoned(&shared);
         for position in 0..count {
             let result = loop {
                 let mut batch = shared.lock();
@@ -115,14 +320,43 @@ pub fn run_in_order<I: Send, R: Send, T>(
             };
             match result {
                 Ok(result) => consume(position, result),
-                Err(panic) => {
-                    // Nothing else may start: the compilation is over.
-                    shared.lock().queue.clear();
-                    std::panic::resume_unwind(panic)
-                }
+                // Nothing else may start: the compilation is over.
+                Err(panic) => std::panic::resume_unwind(panic),
             }
         }
-    });
+        if let Some(panic) = offering.and_then(|offering| offering.withdraw()) {
+            std::panic::resume_unwind(panic)
+        }
+    }
+}
+
+impl Drop for Pool {
+    fn drop(&mut self) {
+        self.board.lock().stopping = true;
+        self.board.offered.notify_all();
+        for thread in self.threads.drain(..) {
+            // A pool thread catches what it runs, so it has nothing to report.
+            let _ = thread.join();
+        }
+    }
+}
+
+/// [`Pool::run_in_order`] on the pool of this process.
+pub fn run_in_order<I: Send, R: Send, T>(
+    most: PoolSize,
+    inputs: Vec<I>,
+    on_thread: impl Fn() -> T + Sync,
+    run: impl Fn(usize, I) -> R + Sync,
+    mut consume: impl FnMut(usize, R),
+) {
+    if most == PoolSize::ONE || inputs.len() < 2 {
+        // Nothing here can use a second thread, so the process needs no pool for it.
+        for (position, input) in inputs.into_iter().enumerate() {
+            consume(position, run(position, input));
+        }
+        return;
+    }
+    Pool::of_process().run_in_order(most, inputs, on_thread, run, consume);
 }
 
 #[cfg(test)]
@@ -132,6 +366,136 @@ mod tests {
 
     fn size(threads: usize) -> PoolSize {
         PoolSize::new(NonZeroUsize::new(threads).expect("a pool has a thread"))
+    }
+
+    /// Run a batch on a pool of its own with as many threads as the batch may use.
+    fn run_in_order<I: Send, R: Send, T>(
+        most: PoolSize,
+        inputs: Vec<I>,
+        on_thread: impl Fn() -> T + Sync,
+        run: impl Fn(usize, I) -> R + Sync,
+        consume: impl FnMut(usize, R),
+    ) {
+        Pool::start(most).run_in_order(most, inputs, on_thread, run, consume);
+    }
+
+    /// Tracks how many jobs run at once and which threads run them.
+    #[derive(Default)]
+    struct Observed {
+        running: AtomicUsize,
+        most: AtomicUsize,
+        threads: Mutex<Vec<std::thread::ThreadId>>,
+    }
+
+    impl Observed {
+        fn job(&self) {
+            let now = self.running.fetch_add(1, Ordering::SeqCst) + 1;
+            self.most.fetch_max(now, Ordering::SeqCst);
+            let thread = std::thread::current().id();
+            let mut threads = self.threads.lock().unwrap();
+            if !threads.contains(&thread) {
+                threads.push(thread);
+            }
+            drop(threads);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            self.running.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+
+    #[test]
+    fn every_caller_of_a_pool_is_helped_by_the_same_fixed_threads() {
+        let pool = Pool::start(size(3));
+        let observed = Observed::default();
+        let callers = std::thread::scope(|scope| {
+            let running = (0..4u64)
+                .map(|caller| {
+                    let (pool, observed) = (&pool, &observed);
+                    scope.spawn(move || {
+                        let mut seen = Vec::new();
+                        pool.run_in_order(
+                            size(3),
+                            (0..24u64).collect(),
+                            || (),
+                            |_, input| {
+                                observed.job();
+                                caller * 100 + input
+                            },
+                            |position, result| seen.push((position, result)),
+                        );
+                        let expected = (0..24).map(|input| (input as usize, caller * 100 + input));
+                        assert_eq!(seen, expected.collect::<Vec<_>>());
+                        std::thread::current().id()
+                    })
+                })
+                .collect::<Vec<_>>();
+            running
+                .into_iter()
+                .map(|caller| caller.join().expect("a caller finishes"))
+                .collect::<Vec<_>>()
+        });
+        let threads = observed.threads.into_inner().unwrap();
+        let helpers = threads.iter().filter(|thread| !callers.contains(thread));
+        // Four batches at once, and still only the pool's two threads beside the callers.
+        assert!(helpers.count() <= 2);
+        assert!(observed.most.load(Ordering::SeqCst) <= callers.len() + 2);
+    }
+
+    #[test]
+    fn a_batch_takes_no_more_of_the_pool_than_it_asked_for() {
+        let pool = Pool::start(size(8));
+        let observed = Observed::default();
+        pool.run_in_order(
+            size(2),
+            vec![(); 48],
+            || (),
+            |_, ()| observed.job(),
+            |_, ()| {},
+        );
+        assert!((1..=2).contains(&observed.most.load(Ordering::SeqCst)));
+    }
+
+    #[test]
+    fn the_pools_threads_outlive_a_batch_and_work_on_the_next() {
+        let pool = Pool::start(size(2));
+        let caller = std::thread::current().id();
+        // The pool's one thread, as a batch saw it. No job of the batch finishes before that
+        // thread has taken one, so every batch is helped whatever the threads' timing.
+        let helper_of_a_batch = || {
+            let helper = Mutex::new(None);
+            let seen = Condvar::new();
+            pool.run_in_order(
+                size(2),
+                vec![(); 8],
+                || (),
+                |_, ()| {
+                    let thread = std::thread::current().id();
+                    let mut helper = helper.lock().unwrap();
+                    if thread != caller {
+                        *helper = Some(thread);
+                        seen.notify_all();
+                    }
+                    while helper.is_none() {
+                        helper = seen.wait(helper).unwrap();
+                    }
+                },
+                |_, ()| {},
+            );
+            helper.into_inner().unwrap().expect("a job waited for it")
+        };
+        let first = helper_of_a_batch();
+        assert_eq!(helper_of_a_batch(), first);
+    }
+
+    #[test]
+    fn a_batch_of_one_thread_never_reaches_the_pool() {
+        let caller = std::thread::current().id();
+        super::run_in_order(
+            PoolSize::ONE,
+            vec![(); 8],
+            || panic!("no pool thread works on this batch"),
+            |_, ()| std::thread::current().id(),
+            |_, thread| assert_eq!(thread, caller),
+        );
     }
 
     #[test]
@@ -206,9 +570,37 @@ mod tests {
     }
 
     #[test]
+    fn a_caller_that_panics_leaves_no_job_of_its_batch_running() {
+        let pool = Pool::start(size(3));
+        let started = AtomicUsize::new(0);
+        let finished = AtomicUsize::new(0);
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            pool.run_in_order(
+                size(3),
+                vec![(); 256],
+                || (),
+                |_, ()| {
+                    started.fetch_add(1, Ordering::SeqCst);
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                    finished.fetch_add(1, Ordering::SeqCst);
+                },
+                |_, ()| panic!("the caller fails on the first result"),
+            );
+        }));
+        assert!(outcome.is_err());
+        // Every job that started has finished, and the rest never start.
+        let started = started.load(Ordering::SeqCst);
+        assert_eq!(started, finished.load(Ordering::SeqCst));
+        assert!(started < 256);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        assert_eq!(started, finished.load(Ordering::SeqCst));
+    }
+
+    #[test]
     fn each_started_thread_holds_its_own_value_while_it_runs_jobs() {
         let caller = std::thread::current().id();
         let entered = Mutex::new(Vec::new());
+        let both_entered = Condvar::new();
         struct Left<'a>(&'a AtomicUsize);
         impl Drop for Left<'_> {
             fn drop(&mut self) {
@@ -216,18 +608,28 @@ mod tests {
             }
         }
         let left = AtomicUsize::new(0);
-        run_in_order(
+        Pool::start(size(3)).run_in_order(
             size(3),
             vec![(); 12],
             || {
                 entered.lock().unwrap().push(std::thread::current().id());
+                both_entered.notify_all();
                 Left(&left)
             },
-            |_, ()| std::thread::sleep(std::time::Duration::from_millis(1)),
+            // No job finishes before both of the pool's threads work on the batch, so both do
+            // whatever the threads' timing.
+            |_, ()| {
+                let mut entered = entered.lock().unwrap();
+                while entered.len() < 2 {
+                    entered = both_entered.wait(entered).unwrap();
+                }
+            },
             |_, ()| {},
         );
+        // A thread enters once, however many jobs it runs, and has left when the batch is done.
         let entered = entered.into_inner().unwrap();
         assert_eq!(entered.len(), 2);
+        assert_ne!(entered[0], entered[1]);
         assert!(!entered.contains(&caller));
         assert_eq!(left.load(Ordering::SeqCst), 2);
     }

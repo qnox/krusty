@@ -16,8 +16,8 @@
 //! ([`java_compilation`]), and both land in the one jar.
 //!
 //! What krusty CANNOT do here is stated as a failed work response rather than a silently wrong jar:
-//! a target with source jars or a `module-info.java` is refused, and krusty produces no reduced ABI
-//! jar, so `--abi-out` receives a copy of the full jar.
+//! a target with source jars or a `module-info.java` is refused. `--abi-out` strips Java-compiled
+//! classes to their ABI surface (`java_abi`) while keeping Kotlin classes intact.
 //! `--resources` groups (`strip_prefix:add_prefix:file`) are copied into the output jar after the
 //! classes, under the same entry names the module jar uses.
 
@@ -27,9 +27,11 @@ use std::path::PathBuf;
 
 use krusty_jvm::ir_emit::JvmDefaultMode;
 
+pub mod java_abi;
 pub mod java_compilation;
 mod jps_handoff;
 
+pub use java_abi::write_abi_jar;
 pub use java_compilation::JavaCompilation;
 pub use jps_handoff::{FailureKind, Handoff, JpsBuilder, WorkFailure};
 
@@ -38,8 +40,8 @@ pub use jps_handoff::{FailureKind, Handoff, JpsBuilder, WorkFailure};
 pub struct WorkUnit {
     /// The jar to write (`--out`).
     pub output_jar: PathBuf,
-    /// A copy of the output jar (`--abi-out`). krusty emits no reduced ABI jar; a consumer that
-    /// compiles against this one therefore rebuilds on any change, not only on ABI changes.
+    /// The ABI jar to write (`--abi-out`). Java classes are filtered to their ABI surface while
+    /// Kotlin classes and metadata are kept intact.
     pub abi_jar: Option<PathBuf>,
     /// Incremental-compilation state file (`--kotlin-cri-out`). krusty keeps no such state, but the
     /// file is a declared action output, so it must exist or bazel fails the action.

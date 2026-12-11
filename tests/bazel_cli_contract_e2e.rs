@@ -518,3 +518,181 @@ fn the_persistent_worker_compiles_a_mixed_kotlin_and_java_target() {
         Some("OK")
     );
 }
+
+/// `--abi-out` filters Java classes to their ABI surface (`IJAR_COMPLIANT`) while keeping Kotlin
+/// classes intact, so a downstream consumer compiles without unexported private dependencies
+/// (for example `CollectionFactory.adaptStrategy` in `intellij-community`).
+#[test]
+fn the_persistent_worker_filters_java_classes_in_the_abi_jar() {
+    let dir = workspace("worker-java-abi");
+    let (ann_dir, _) = common::javac_compile(
+        &[(
+            "NotNull.java".to_string(),
+            concat!(
+                "package org.jetbrains.annotations;\n",
+                "import java.lang.annotation.*;\n",
+                "@Target({ElementType.METHOD, ElementType.FIELD, ElementType.PARAMETER, ElementType.TYPE_USE})\n",
+                "@Retention(RetentionPolicy.CLASS)\n",
+                "public @interface NotNull {}\n",
+            )
+            .to_string(),
+        )],
+        &[],
+    )
+    .expect("compile annotation dependency");
+    let (ext_dir, _) = common::javac_compile(
+        &[
+            (
+                "Hash.java".to_string(),
+                "package ext;\npublic interface Hash {\n  interface Strategy<K> {}\n}\n"
+                    .to_string(),
+            ),
+            (
+                "HashingStrategy.java".to_string(),
+                "package ext;\npublic interface HashingStrategy<K> {}\n".to_string(),
+            ),
+        ],
+        &[],
+    )
+    .expect("compile unexported dependency");
+
+    let kotlin = dir.join("Helper.kt");
+    std::fs::write(&kotlin, "package demo\nfun helper(): String = \"ok\"\n").expect("write kotlin");
+    let java = dir.join("CollectionFactory.java");
+    std::fs::write(
+        &java,
+        concat!(
+            "package demo;\n",
+            "import ext.Hash;\n",
+            "import ext.HashingStrategy;\n",
+            "import org.jetbrains.annotations.NotNull;\n",
+            "public class CollectionFactory {\n",
+            "  private static int secretField;\n",
+            "  static { secretField = 1; }\n",
+            "  private static @NotNull <K> Hash.Strategy<K> adaptStrategy(@NotNull HashingStrategy<? super K> s) {\n",
+            "    return new Hash.Strategy<K>() {};\n",
+            "  }\n",
+            "  public static void use() {}\n",
+            "}\n",
+        ),
+    )
+    .expect("write java");
+
+    let jar = dir.join("demo.jar");
+    let abi_jar = dir.join("demo.abi.jar");
+    let stdlib = common::stdlib_jar();
+    let request = format!(
+        concat!(
+            r#"{{"arguments":["--kotlin_module_name","intellij.demo","--jvm_target","17","#,
+            r#""--srcs","{kotlin}","{java}","#,
+            r#""--cp","{stdlib}","{ann}","{ext}","#,
+            r#""--out","{jar}","--abi-out","{abi}","--java-count","1"],"requestId":1}}"#,
+            "\n",
+        ),
+        kotlin = kotlin.display(),
+        java = java.display(),
+        stdlib = stdlib.display(),
+        ann = ann_dir.display(),
+        ext = ext_dir.display(),
+        jar = jar.display(),
+        abi = abi_jar.display(),
+    );
+
+    let mut child = std::process::Command::new(common::krusty_binary())
+        .arg("--persistent_worker")
+        .env("JAVA_HOME", common::java_home())
+        .env_remove("JAVA_TOOL_OPTIONS")
+        .env_remove("_JAVA_OPTIONS")
+        .env_remove("JDK_JAVA_OPTIONS")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("start worker");
+    use std::io::Write;
+    child
+        .stdin
+        .take()
+        .expect("worker stdin")
+        .write_all(request.as_bytes())
+        .expect("send request");
+    let output = child.wait_with_output().expect("worker exit");
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(
+        text.lines().filter(|l| !l.is_empty()).collect::<Vec<_>>(),
+        [r#"{"exitCode":0,"output":"","requestId":1}"#],
+        "unexpected worker response: {text}"
+    );
+
+    let mut full_entries = jar_entries(&jar);
+    full_entries.sort();
+    assert_eq!(
+        full_entries,
+        [
+            "META-INF/MANIFEST.MF",
+            "META-INF/intellij.demo.kotlin_module",
+            "demo/CollectionFactory$1.class",
+            "demo/CollectionFactory.class",
+            "demo/HelperKt.class",
+        ]
+    );
+    let mut abi_entries = jar_entries(&abi_jar);
+    abi_entries.sort();
+    assert_eq!(
+        abi_entries,
+        [
+            "META-INF/MANIFEST.MF",
+            "META-INF/intellij.demo.kotlin_module",
+            "demo/CollectionFactory.class",
+            "demo/HelperKt.class",
+        ]
+    );
+
+    let abi_javap = common::javap(&[
+        "-p",
+        "-v",
+        "-classpath",
+        &abi_jar.to_string_lossy(),
+        "demo.CollectionFactory",
+    ])
+    .expect("inspect filtered ABI class");
+    let (_, abi_members) = abi_javap
+        .split_once("\n{\n")
+        .unwrap_or_else(|| panic!("expected class body in javap output: {abi_javap}"));
+    assert!(!abi_members.contains("secretField"), "{abi_javap}");
+    assert!(!abi_members.contains("adaptStrategy"), "{abi_javap}");
+    assert!(!abi_members.contains("<clinit>"), "{abi_javap}");
+    assert!(!abi_members.contains("Code:"), "{abi_javap}");
+    assert!(
+        abi_members.contains("public static void use();"),
+        "{abi_javap}"
+    );
+
+    // Downstream javac (including JDK 25 when available) compiles against `demo.abi.jar` + `ann`
+    // without `ext` on the classpath; compiling against the unfiltered `jar` on JDK 25 fails with
+    // `Cannot attach type annotations ... to CollectionFactory.adaptStrategy`.
+    let jdks = common::jdk_homes::available_jdks(&[25]);
+    let target = common::JavacTarget {
+        home: jdks.get(&25).cloned(),
+        release: None,
+        preview: false,
+    };
+    let (consumer_dir, _) = common::javac_compile_on(
+        &target,
+        &[(
+            "Consumer.java".to_string(),
+            concat!(
+                "package consumer;\n",
+                "import static demo.CollectionFactory.*;\n",
+                "public class Consumer {\n",
+                "  void run() { use(); }\n",
+                "}\n",
+            )
+            .to_string(),
+        )],
+        &[abi_jar, ann_dir],
+        &[],
+        &[],
+    )
+    .expect("downstream javac compiles against filtered ABI jar without unexported ext deps");
+    let _ = std::fs::remove_dir_all(consumer_dir.parent().unwrap());
+}

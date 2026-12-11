@@ -81,9 +81,10 @@ pub struct IrSamTarget {
     pub source_suspend: bool,
     /// The selected declaration requires the object-method dispatch path, not an ordinary slot.
     pub requires_object_dispatch: bool,
-    /// kotlinc (before 2.5) compiles this conversion as a class of its own rather than through a
-    /// method handle or a function adapter: a contravariantly projected slot is declared with an
-    /// upper bound. Lowering decides it once from the checked slots.
+    /// kotlinc compiles this conversion as a class of its own rather than through a method handle
+    /// or a function adapter: the converted type applies an intersection argument, or (before 2.5)
+    /// a contravariantly projected slot is declared with an upper bound. Lowering decides it once
+    /// from the checked facts.
     pub class_realization: bool,
     /// The distinct own results of the declarations the method overrides, unspecialized. A target
     /// whose method result or bridges depend on the overridden results realizes them from these.
