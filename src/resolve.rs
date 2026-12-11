@@ -6828,21 +6828,7 @@ impl<'a> Checker<'a> {
         // declarations enter the same applicability and overload-selection engine as an ordinary
         // call; only declarations explicitly marked `operator` are eligible for this syntax.
         let companion_candidates = classifier
-            .map(|classifier| {
-                let mut candidates = self
-                    .resolver()
-                    .classifier_call_candidates(classifier, "of")
-                    .map(|(_, candidates)| candidates)
-                    .unwrap_or_default();
-                candidates.extend(
-                    self.resolver()
-                        .classifier_associated_callables(classifier, "of"),
-                );
-                candidates
-                    .into_iter()
-                    .filter(|candidate| candidate.flags.operator)
-                    .collect::<Vec<_>>()
-            })
+            .map(|classifier| self.collection_literal_operator_candidates(classifier))
             .unwrap_or_default();
         crate::trace_compiler!(
             "resolve",

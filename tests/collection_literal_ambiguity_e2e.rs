@@ -91,6 +91,38 @@ fn assert_same(stem: &str, source: &str, expected_count: usize) {
 }
 
 #[test]
+fn sequence_literals_use_the_factory_selected_by_companion_blocks() {
+    let body = include_str!("box_regressions/collectionLiteralFactories.kt")
+        .strip_prefix("// LANGUAGE: +CollectionLiterals -CompanionBlocks\n")
+        .expect("shared regression begins with its language directive");
+    let settings: &[&str] = if krusty::kotlin_version::environment_release()
+        >= krusty::kotlin_version::KotlinVersion::V2_5_0
+    {
+        &["", "-CompanionBlocks", "+CompanionBlocks"]
+    } else {
+        &["-CompanionBlocksAndExtensions"]
+    };
+    for setting in settings {
+        let source = format!("// LANGUAGE: +CollectionLiterals {setting}\n{body}");
+        // PLATFORM-SPECIFIC: JVM class-byte identity against kotlinc verifies the selected
+        // `Sequence` factory (`sequenceOf` vs `Sequence.Companion.of`); portable execution of the
+        // same declarations runs through `tests/box_regressions/collectionLiteralFactories.kt`.
+        let class = "CollectionLiteralFactoriesKt";
+        let comparison =
+            common::assert_class_code_matches_kotlinc("CollectionLiteralFactories", &source, class);
+        assert!(
+            comparison.reference_bytes == comparison.krusty_bytes,
+            "{}",
+            common::exact_class_difference(
+                class,
+                &comparison.reference_bytes,
+                &comparison.krusty_bytes,
+            )
+        );
+    }
+}
+
+#[test]
 fn lower_and_upper_bound_classifiers_leave_a_standard_literal_ambiguous() {
     // `MutableSet<E>` from the first argument and the expected `Set<*>` both declare a factory.
     assert_same(
