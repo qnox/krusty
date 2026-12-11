@@ -13,24 +13,32 @@ fn type_parameter_count(
     bindings: &ActualizationTypeBindings,
     declaration: DeclarationId,
 ) -> Option<usize> {
-    match headers.syntax.declaration(declaration)?.kind {
-        HeaderDeclarationKind::Classifier {
-            type_parameters, ..
-        } => Some(headers.syntax.type_parameters(type_parameters).len()),
-        HeaderDeclarationKind::TypeAlias { target, .. } => {
-            let source = headers.declarations.anchor(declaration)?.source;
-            let target = bindings.type_classifier(source, target)?;
-            let in_module = headers.stubs.iter().find(|stub| {
-                stub.kind == DeclarationKind::Classifier
-                    && bindings.declaration_classifier(stub.id) == Some(target)
-            });
-            match in_module {
-                Some(class) => type_parameter_count(headers, bindings, class.id),
-                None => bindings.dependency_target_arity(declaration),
+    // An alias of an alias stands for the class at the end of the chain. A chain longer than the
+    // module's aliases is a cycle, which stands for no class.
+    let mut current = declaration;
+    for _ in 0..=headers.stubs.len() {
+        match headers.syntax.declaration(current)?.kind {
+            HeaderDeclarationKind::Classifier {
+                type_parameters, ..
+            } => return Some(headers.syntax.type_parameters(type_parameters).len()),
+            HeaderDeclarationKind::TypeAlias { target, .. } => {
+                let source = headers.declarations.anchor(current)?.source;
+                let target = bindings.type_classifier(source, target)?;
+                let in_module = headers.stubs.iter().find(|stub| {
+                    matches!(
+                        stub.kind,
+                        DeclarationKind::Classifier | DeclarationKind::TypeAlias
+                    ) && bindings.declaration_classifier(stub.id) == Some(target)
+                });
+                match in_module {
+                    Some(next) => current = next.id,
+                    None => return bindings.dependency_target_arity(current),
+                }
             }
+            _ => return None,
         }
-        _ => None,
     }
+    None
 }
 
 /// `Err(TypeParameterCount)` when both counts are known and differ.

@@ -119,9 +119,11 @@ fn render_type(
                 .iter()
                 .map(|operand| render_type(headers, bindings, source, *operand))
                 .collect::<Option<Vec<_>>>()?;
-            let receiver = (ty.flags.function_receiver() && !operands.is_empty())
-                .then(|| format!("{}.", operands.remove(0)))
-                .unwrap_or_default();
+            let receiver = if ty.flags.function_receiver() && !operands.is_empty() {
+                format!("{}.", operands.remove(0))
+            } else {
+                String::new()
+            };
             let result = match result {
                 Some(result) => render_type(headers, bindings, source, result)?,
                 None => "Unit".to_string(),
