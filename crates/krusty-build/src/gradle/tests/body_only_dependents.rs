@@ -80,13 +80,20 @@ fn unused_classpath_fingerprint_is_skipped_without_resolving_dependencies() {
     );
     assert_eq!(
         outcome(&empty_output, ":empty:compileKotlinWithKrusty"),
-        Outcome::Executed,
+        Outcome::NoSource,
         "{empty_output}"
     );
     assert_eq!(
         outcome(&empty_output, ":empty:compileKotlin"),
         Outcome::Skipped,
         "{empty_output}"
+    );
+    assert!(
+        !fixture
+            .root
+            .join("empty/build/classes/kotlin/main")
+            .exists(),
+        "empty source set must not create build/classes/kotlin/main"
     );
 
     let refused_output = run(&[":refused:compileKotlinKrustyClasspath"]);
@@ -99,11 +106,70 @@ fn unused_classpath_fingerprint_is_skipped_without_resolving_dependencies() {
     let _ = std::fs::remove_dir_all(&fixture.root);
 }
 
+#[test]
+#[ignore = "downloads Gradle and the Kotlin Gradle plugin"]
+fn empty_compile_task_cleans_stale_outputs_when_last_source_is_removed() {
+    let fixture = IntegrationFixture::new("krusty-empty-compile-cleanup", write_two_projects);
+    let greeter = fixture.root.join("lib/src/main/kotlin/lib/Greeter.kt");
+    let shout = fixture.root.join("lib/src/main/kotlin/lib/Shout.kt");
+    let classes_dir = fixture.root.join("lib/build/classes/kotlin/main");
+    let greeter_class = classes_dir.join("lib/GreeterKt.class");
+    let run = || {
+        fixture
+            .build()
+            .tasks([":lib:compileKotlin"])
+            .run_output()
+            .unwrap_or_else(|error| panic!("{error}"))
+    };
+
+    let populated = run();
+    assert_eq!(
+        outcome(&populated, ":lib:compileKotlinWithKrusty"),
+        Outcome::Executed,
+        "{populated}"
+    );
+    assert!(greeter_class.is_file(), "expected compiled class");
+
+    std::fs::remove_file(&greeter).expect("remove Greeter.kt");
+    std::fs::remove_file(&shout).expect("remove Shout.kt");
+
+    // Removing the last source runs stale-output cleanup once so downstream tasks see the removal,
+    // then subsequent builds with no sources report NO-SOURCE without recreating the classes dir.
+    let cleaned = run();
+    assert_eq!(
+        outcome(&cleaned, ":lib:compileKotlinWithKrusty"),
+        Outcome::Executed,
+        "{cleaned}"
+    );
+    assert!(
+        !greeter_class.exists(),
+        "stale class must be removed when the last source is deleted"
+    );
+    assert!(
+        !classes_dir.exists(),
+        "classes dir must not be recreated after the last source is deleted"
+    );
+
+    let empty_again = run();
+    assert_eq!(
+        outcome(&empty_again, ":lib:compileKotlinWithKrusty"),
+        Outcome::NoSource,
+        "{empty_again}"
+    );
+    assert!(
+        !classes_dir.exists(),
+        "empty source set must keep classes dir absent on subsequent runs"
+    );
+
+    let _ = std::fs::remove_dir_all(&fixture.root);
+}
+
 #[derive(Debug, PartialEq)]
 enum Outcome {
     Executed,
     UpToDate,
     Skipped,
+    NoSource,
 }
 
 /// The outcome Gradle's plain console printed for `task`, which must run exactly once.
@@ -122,6 +188,7 @@ fn outcome(output: &str, task: &str) -> Outcome {
         [line] if *line == header => Outcome::Executed,
         [line] if line.strip_prefix(&header) == Some(" UP-TO-DATE") => Outcome::UpToDate,
         [line] if line.strip_prefix(&header) == Some(" SKIPPED") => Outcome::Skipped,
+        [line] if line.strip_prefix(&header) == Some(" NO-SOURCE") => Outcome::NoSource,
         _ => panic!("unexpected outcome of {task}: {lines:?}"),
     }
 }
