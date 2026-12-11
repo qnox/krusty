@@ -133,7 +133,18 @@ pub(crate) fn publish_checked_compile_time_constants(
                 continue;
             };
             if let Some(property) = table.source_props.get_mut(&source) {
-                property.compile_time_constant = Some(folded);
+                // See `ResolvedModuleIndex::publish_compile_time_constant`: a folded constant is
+                // never null.
+                if property.ty.is_platform_nullable() {
+                    property.ty = property.ty.non_null();
+                    if let Some(entry) = table.props.get_mut(&property.name) {
+                        entry.0 = entry.0.non_null();
+                    }
+                }
+                property.compile_time_constant = Some(crate::libraries::LibraryConst {
+                    ty: folded.ty.non_null(),
+                    ..folded
+                });
                 changed = true;
             } else if let Some(property) = table
                 .ext_props

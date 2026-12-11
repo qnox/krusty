@@ -1808,6 +1808,21 @@ impl ResolvedModuleIndex {
             !constant.ty.mentions_pending() && !constant.ty.mentions_error(),
             "a compile-time constant must carry a finalized semantic type"
         );
+        // A folded constant is never `null`, so a property whose type was inferred as a platform
+        // type from a Java field that only now has a value (`const val X = JavaClass.CONST`) is
+        // non-null, as kotlinc types it.
+        if let Some(signature) = self.signatures.get_mut(&declaration) {
+            let result = signature.result.get();
+            if result.is_platform_nullable() {
+                if let Ok(non_null) = ResolvedTy::new(result.non_null()) {
+                    signature.result = non_null;
+                }
+            }
+        }
+        let constant = crate::libraries::LibraryConst {
+            ty: constant.ty.non_null(),
+            ..constant
+        };
         assert!(
             self.compile_time_constants
                 .insert(declaration, constant)
