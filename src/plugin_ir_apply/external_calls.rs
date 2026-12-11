@@ -1,0 +1,962 @@
+//! Resolution and lowering of dependency and built-in internal calls in plugin IR.
+
+use krusty_plugin_api::ir::{
+    CallIr, CallableIdentity, CallableKind, ClassName, Classifier, TypeIdentity,
+};
+
+use crate::fir::{
+    ExternalCallableId, ExternalPropertyId, FirPropertyDispatch, FirTypeParameterRef,
+    FirTypeSubstitution, ResolvedTy, StreamedModuleSymbols,
+};
+use crate::fir_lower::{
+    lower_plugin_external_call, lower_plugin_external_property_access, DispatchOperand,
+    ExternalCallRequest, ExternalPropertyRequest,
+};
+use crate::fx_hash::HashMap;
+use crate::ir::{
+    Callee, ExprId, IrBinOp, IrCheckedArgument, IrExpr, IrIntrinsic, IrTypeOp, SameModuleInlining,
+};
+use crate::libraries::builtin_member_realization::primitive_compare_operand;
+use crate::libraries::{classifier_bindings, ExternalCallableRealization, SemanticPlatform};
+use crate::plugin_ir::{
+    classifier_type_name, external_callable_identity, package_type_name, ty_from_identity, Layout,
+};
+use crate::resolve::{record_builtin_default_provider, record_builtin_member};
+use crate::symbol_resolver::members_in_hierarchy;
+use crate::symbol_source::{CompositeSource, SymbolNamespace};
+use crate::types::{EqualityMode, SemanticCallableOwner, Ty, TyParamName, TypeName};
+
+use super::{format_ty, BodyDecoder};
+
+impl BodyDecoder<'_, '_> {
+    pub(super) fn external_call(
+        &mut self,
+        call: &CallIr,
+        call_ty: Ty,
+        identity: &CallableIdentity,
+    ) -> Result<(ExprId, Ty), String> {
+        if identity.package == "kotlin.internal.ir" && identity.classes.is_empty() {
+            return self.internal_ir_call(call, call_ty, identity);
+        }
+        if is_boolean_not_identity(identity) {
+            return self.boolean_not_call(call, call_ty);
+        }
+        if let Some((owner_ty, param_ty, operand)) = scalar_compare_to_identity(identity) {
+            return self.scalar_compare_to_call(call, call_ty, owner_ty, param_ty, operand);
+        }
+        if let Some((owner_ty, target_ty)) = scalar_numeric_conversion_identity(identity) {
+            return self.scalar_numeric_conversion_call(call, call_ty, owner_ty, target_ty);
+        }
+
+        let ResolvedExternalCallable {
+            ext_id,
+            realization,
+            overridden_declarations,
+            layout,
+            receiver_class,
+            property,
+        } = resolve_external_callable(self.platform, identity)?;
+
+        if realization.callable.suspend {
+            return Err(format!(
+                "plugin IR called suspend dependency `{}` from a non-suspend function",
+                realization.callable.name
+            ));
+        }
+        if realization.callable.vararg_index.is_some() {
+            return Err(format!(
+                "plugin IR called vararg dependency `{}`",
+                realization.callable.name
+            ));
+        }
+        if call.type_arguments.len() != layout.type_parameters {
+            return Err(format!(
+                "plugin IR passed {} type arguments to `{}` expecting {}",
+                call.type_arguments.len(),
+                realization.callable.name,
+                layout.type_parameters
+            ));
+        }
+        let type_args = call
+            .type_arguments
+            .iter()
+            .map(|ty| ty_from_identity(ty, self.platform))
+            .collect::<Result<Vec<_>, _>>()?;
+        let expected_args =
+            usize::from(layout.dispatch) + usize::from(layout.extension) + layout.values;
+        if call.arguments.len() != expected_args {
+            return Err(format!(
+                "plugin IR passed {} arguments to `{}` expecting {expected_args}",
+                call.arguments.len(),
+                realization.callable.name
+            ));
+        }
+
+        let mut arg_iter = call.arguments.iter();
+        let receiver = if layout.dispatch || layout.extension {
+            let Some(receiver) = arg_iter.next().expect("checked argument length").as_ref() else {
+                return Err(format!(
+                    "plugin IR omitted receiver on call to `{}`",
+                    realization.callable.name
+                ));
+            };
+            Some(self.expression(receiver)?)
+        } else {
+            None
+        };
+
+        let mut value_operands = Vec::with_capacity(layout.values);
+        for argument in arg_iter {
+            value_operands.push(
+                argument
+                    .as_ref()
+                    .map(|expr| self.expression(expr))
+                    .transpose()?,
+            );
+        }
+
+        let mut bindings: HashMap<TyParamName, Ty> = HashMap::default();
+        let declaring_receiver_ty = if let Some(class_tn) = receiver_class {
+            let (_, actual_recv_ty) = receiver.expect("member call has receiver");
+            let applied_receiver =
+                self.check_member_receiver(actual_recv_ty, class_tn, &realization.callable.name)?;
+            let receiver_classifier = self.platform.classifier(class_tn).ok_or_else(|| {
+                format!(
+                    "plugin IR named unknown dependency class `{}`",
+                    identity.classes.join(".")
+                )
+            })?;
+            if let Some(SemanticCallableOwner::Classifier(declaring_class)) =
+                realization.declaration_owner
+            {
+                if declaring_class == class_tn {
+                    for (formal, binding) in
+                        classifier_bindings(&receiver_classifier, applied_receiver)
+                    {
+                        bindings.insert(formal, binding);
+                    }
+                    Some(applied_receiver)
+                } else {
+                    let applied_declaring = self
+                        .applied_supertype_of(actual_recv_ty, declaring_class)
+                        .ok_or_else(|| {
+                            format!(
+                                "receiver `{actual_recv_ty:?}` does not conform to declaring class `{}`",
+                                realization.callable.name
+                            )
+                        })?;
+                    if let Some(declaring_classifier) = self.platform.classifier(declaring_class) {
+                        for (formal, binding) in
+                            classifier_bindings(&declaring_classifier, applied_declaring)
+                        {
+                            bindings.insert(formal, binding);
+                        }
+                    }
+                    for (formal, binding) in
+                        classifier_bindings(&receiver_classifier, applied_receiver)
+                    {
+                        bindings.insert(formal, binding);
+                    }
+                    Some(applied_declaring)
+                }
+            } else {
+                for (formal, binding) in classifier_bindings(&receiver_classifier, applied_receiver)
+                {
+                    bindings.insert(formal, binding);
+                }
+                None
+            }
+        } else {
+            None
+        };
+
+        let formals: &[TyParamName] = realization
+            .callable
+            .generic_sig
+            .as_ref()
+            .map_or(&[], |signature| &signature.formals);
+        for (&formal, &arg) in formals.iter().zip(&type_args) {
+            bindings.insert(formal, arg);
+        }
+
+        let declared = realization
+            .callable
+            .declared_params
+            .as_deref()
+            .ok_or_else(|| {
+                format!(
+                    "dependency callable `{}` has no declared parameters",
+                    realization.callable.name
+                )
+            })?;
+        let substituted_declared = declared
+            .iter()
+            .map(|ty| ty.substitute_erased(&bindings))
+            .collect::<Vec<_>>();
+        let (extension_receiver_ty, value_param_types) = if layout.extension {
+            let (recv, rest) = substituted_declared.split_first().ok_or_else(|| {
+                format!(
+                    "extension `{}` is missing declared receiver parameter",
+                    realization.callable.name
+                )
+            })?;
+            let (_, actual_recv_ty) = receiver.expect("extension call has receiver");
+            self.require_assignable(
+                actual_recv_ty,
+                *recv,
+                &format!(
+                    "passed extension receiver to `{}`",
+                    realization.callable.name
+                ),
+            )?;
+            (Some(*recv), rest)
+        } else {
+            (None, substituted_declared.as_slice())
+        };
+
+        if value_param_types.len() != layout.values {
+            return Err(format!(
+                "dependency callable `{}` parameter count {} disagrees with layout {}",
+                realization.callable.name,
+                value_param_types.len(),
+                layout.values
+            ));
+        }
+
+        let mut checked_args = Vec::with_capacity(layout.values);
+        let mut has_defaults = false;
+        for (ordinal, (operand, &param_ty)) in
+            value_operands.iter().zip(value_param_types).enumerate()
+        {
+            match operand {
+                Some((arg_id, arg_ty)) => {
+                    self.require_assignable(
+                        *arg_ty,
+                        param_ty,
+                        &format!(
+                            "passed argument {ordinal} to `{}`",
+                            realization.callable.name
+                        ),
+                    )?;
+                    checked_args.push(IrCheckedArgument::Expression {
+                        parameter: ordinal as u32,
+                        value: *arg_id,
+                        context: Default::default(),
+                    });
+                }
+                None => {
+                    has_defaults = true;
+                    if !supports_default_at(&realization, ordinal) {
+                        return Err(format!(
+                            "plugin IR omitted required argument {ordinal} on `{}`",
+                            realization.callable.name
+                        ));
+                    }
+                    checked_args.push(IrCheckedArgument::Default {
+                        parameter: ordinal as u32,
+                    });
+                }
+            }
+        }
+        if has_defaults
+            && realization.callable.default_realization.is_none()
+            && realization.callable.external_default_provider.is_none()
+            && !realization.declares_parameter_defaults
+        {
+            return Err(format!(
+                "plugin IR omitted default arguments on `{}` which has no default realization",
+                realization.callable.name
+            ));
+        }
+
+        let substituted_ret = if matches!(&identity.kind, CallableKind::PropertySetter { .. }) {
+            Ty::Unit
+        } else {
+            realization
+                .callable
+                .declared_ret
+                .or_else(|| realization.callable.generic_sig.as_ref().map(|s| s.ret))
+                .unwrap_or(realization.callable.ret)
+                .substitute_erased(&bindings)
+        };
+        self.require_assignable(
+            substituted_ret,
+            call_ty,
+            &format!("typed call to `{}`", realization.callable.name),
+        )?;
+
+        let param_resolved = value_param_types
+            .iter()
+            .copied()
+            .map(ResolvedTy::new)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| format!("unpublishable plugin parameter type: {error:?}"))?;
+        let result_resolved = ResolvedTy::new(substituted_ret)
+            .map_err(|error| format!("unpublishable plugin return type: {error:?}"))?;
+
+        if let Some(property_id) = property {
+            let write = matches!(&identity.kind, CallableKind::PropertySetter { .. });
+            let (getter, setter) = self
+                .callables
+                .freeze_plugin_external_property(property_id, self.platform)
+                .map_err(|error| {
+                    format!("cannot freeze external property {property_id:?}: {error:?}")
+                })?;
+            self.record_external_builtin_member(getter)?;
+            if let Some(setter) = setter {
+                self.record_external_builtin_member(setter)?;
+            }
+            let receiver_ty = receiver
+                .map(|(_, ty)| ResolvedTy::new(ty))
+                .transpose()
+                .map_err(|error| format!("unpublishable plugin receiver type: {error:?}"))?;
+            let expr = lower_plugin_external_property_access(
+                self.index,
+                &mut self.templates,
+                self.ir,
+                self.owner,
+                ExternalPropertyRequest {
+                    target: property_id,
+                    dispatch: FirPropertyDispatch::Ordinary,
+                    receiver_ty,
+                    parameters: &param_resolved,
+                    result: result_resolved,
+                    extension_receiver_parameter: None,
+                    dispatch_receiver: DispatchOperand {
+                        receiver: receiver.map(|(id, _)| id),
+                        class: receiver_class,
+                    },
+                    extension_receiver: None,
+                    arguments: &checked_args,
+                    substitutions: &[],
+                    write,
+                },
+            )
+            .ok_or_else(|| {
+                format!(
+                    "plugin IR cannot lower dependency property `{}`",
+                    realization.callable.name
+                )
+            })?;
+            self.ir.set_logical_type(expr, substituted_ret);
+            return Ok((expr, substituted_ret));
+        }
+
+        self.callables
+            .freeze_plugin_external_callable(ext_id, self.platform)
+            .map_err(|error| format!("cannot freeze external callable {ext_id:?}: {error:?}"))?;
+        self.record_external_builtin_member(ext_id)?;
+        if let Some(default_provider) = realization.callable.external_default_provider {
+            self.callables
+                .freeze_plugin_external_callable(default_provider, self.platform)
+                .map_err(|error| {
+                    format!(
+                        "cannot freeze external default provider {default_provider:?}: {error:?}"
+                    )
+                })?;
+            self.record_external_default_provider(default_provider);
+        }
+
+        let reified = &realization.callable.reified_type_parameter_ordinals;
+        let substitutions = type_args
+            .iter()
+            .enumerate()
+            .map(|(ordinal, &ty)| {
+                let ordinal = ordinal as u32;
+                let resolved = ResolvedTy::new(ty)
+                    .map_err(|error| format!("unpublishable plugin type argument: {error:?}"))?;
+                Ok(FirTypeSubstitution {
+                    parameter: FirTypeParameterRef::External {
+                        callable: ext_id,
+                        ordinal,
+                    },
+                    reified: reified.contains(&ordinal),
+                    value: resolved,
+                    reified_runtime: resolved,
+                    additional_bounds: Box::new([]),
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+
+        let (dispatch_receiver, extension_receiver, receiver_ty) = if layout.extension {
+            (
+                None,
+                receiver.map(|(id, _)| id),
+                extension_receiver_ty
+                    .map(ResolvedTy::new)
+                    .transpose()
+                    .map_err(|error| format!("unpublishable extension receiver type: {error:?}"))?,
+            )
+        } else {
+            (
+                receiver.map(|(id, _)| id),
+                None,
+                receiver
+                    .map(|(_, ty)| ResolvedTy::new(ty))
+                    .transpose()
+                    .map_err(|error| format!("unpublishable dispatch receiver type: {error:?}"))?,
+            )
+        };
+        let declared_receiver = realization
+            .callable
+            .source_receiver
+            .map(ResolvedTy::new)
+            .transpose()
+            .map_err(|error| format!("unpublishable declared receiver type: {error:?}"))?;
+        let declaring_receiver = declaring_receiver_ty
+            .map(ResolvedTy::new)
+            .transpose()
+            .map_err(|error| format!("unpublishable declaring receiver type: {error:?}"))?;
+        let declared_result = realization
+            .callable
+            .declared_ret
+            .map(ResolvedTy::new)
+            .transpose()
+            .map_err(|error| format!("unpublishable declared result type: {error:?}"))?;
+        let overridden_results = realization
+            .callable
+            .overridden_results
+            .iter()
+            .copied()
+            .map(ResolvedTy::new)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| format!("unpublishable overridden result type: {error:?}"))?;
+
+        let expr = lower_plugin_external_call(
+            self.index,
+            &mut self.templates,
+            self.ir,
+            self.owner,
+            ExternalCallRequest {
+                target: ext_id,
+                singleton_dispatch: realization
+                    .callable
+                    .singleton_dispatch
+                    .as_deref()
+                    .map(|singleton| singleton.classifier),
+                default_provider: realization.callable.external_default_provider,
+                receiver_ty,
+                declared_receiver,
+                declaring_receiver,
+                parameters: &param_resolved,
+                result: result_resolved,
+                declared_result,
+                overridden_results: &overridden_results,
+                semantic_role: None,
+                overridden_declarations: &overridden_declarations,
+                suspend: false,
+                inline: realization.callable.inline,
+                inline_plan: None,
+                substitutions: &substitutions,
+                extension_receiver_parameter: None,
+                dispatch_receiver,
+                dispatch_class: receiver_class,
+                extension_receiver,
+                arguments: &checked_args,
+                source_line: None,
+            },
+        )
+        .ok_or_else(|| {
+            format!(
+                "plugin IR cannot lower dependency call `{}`",
+                realization.callable.name
+            )
+        })?;
+        self.ir.set_logical_type(expr, substituted_ret);
+        if realization.callable.inline.can_inline()
+            && self.ir.same_module_inlining() == SameModuleInlining::ExpandInIr
+        {
+            let expanded_callables = self
+                .callables
+                .freeze_plugin_ir_dependencies(self.ir, self.platform)
+                .map_err(|error| {
+                    format!("cannot freeze expanded inline dependencies: {error:?}")
+                })?;
+            for identity in expanded_callables {
+                self.record_external_builtin_member(identity)?;
+            }
+        }
+        Ok((expr, substituted_ret))
+    }
+
+    fn internal_ir_call(
+        &mut self,
+        call: &CallIr,
+        call_ty: Ty,
+        identity: &CallableIdentity,
+    ) -> Result<(ExprId, Ty), String> {
+        let CallableKind::Function { name } = &identity.kind else {
+            return Err("plugin IR called non-function in `kotlin.internal.ir`".into());
+        };
+        if !identity.context_parameters.is_empty()
+            || identity.extension_receiver.is_some()
+            || identity.type_parameters != 0
+            || !call.type_arguments.is_empty()
+        {
+            return Err(format!(
+                "plugin IR passed unexpected receivers or type arguments to `kotlin.internal.ir.{name}`"
+            ));
+        }
+        let [param0, param1] = identity.value_parameters.as_slice() else {
+            return Err(format!(
+                "plugin IR called `kotlin.internal.ir.{name}` with {} parameters",
+                identity.value_parameters.len()
+            ));
+        };
+        let [Some(lhs_ir), Some(rhs_ir)] = call.arguments.as_slice() else {
+            return Err(format!(
+                "plugin IR called `kotlin.internal.ir.{name}` with invalid arguments"
+            ));
+        };
+        let p0 = ty_from_identity(param0, self.platform)?;
+        let p1 = ty_from_identity(param1, self.platform)?;
+        let (lhs, lhs_ty) = self.expression(lhs_ir)?;
+        let (rhs, rhs_ty) = self.expression(rhs_ir)?;
+        self.require_assignable(
+            lhs_ty,
+            p0,
+            &format!("passed lhs to `kotlin.internal.ir.{name}`"),
+        )?;
+        self.require_assignable(
+            rhs_ty,
+            p1,
+            &format!("passed rhs to `kotlin.internal.ir.{name}`"),
+        )?;
+        self.require_assignable(Ty::Boolean, call_ty, &format!("typed call to `{name}`"))?;
+
+        let ir_expr = match name.as_str() {
+            "EQEQ" => IrExpr::Equality {
+                op: IrBinOp::Eq,
+                mode: EqualityMode::of_source_operands(lhs_ty, rhs_ty),
+                lhs,
+                rhs,
+            },
+            "EQEQEQ" => IrExpr::primitive_bin_op(IrBinOp::RefEq, lhs, rhs),
+            "ieee754equals" => IrExpr::Equality {
+                op: IrBinOp::Eq,
+                mode: EqualityMode::Ieee754,
+                lhs,
+                rhs,
+            },
+            "less" => IrExpr::primitive_bin_op(IrBinOp::Lt, lhs, rhs),
+            "lessOrEqual" => IrExpr::primitive_bin_op(IrBinOp::Le, lhs, rhs),
+            "greater" => IrExpr::primitive_bin_op(IrBinOp::Gt, lhs, rhs),
+            "greaterOrEqual" => IrExpr::primitive_bin_op(IrBinOp::Ge, lhs, rhs),
+            _ => {
+                return Err(format!(
+                    "plugin IR called unsupported internal callable `kotlin.internal.ir.{name}`"
+                ));
+            }
+        };
+        let expr = self.ir.add_expr(ir_expr);
+        self.ir.set_logical_type(expr, Ty::Boolean);
+        Ok((expr, Ty::Boolean))
+    }
+
+    fn boolean_not_call(&mut self, call: &CallIr, call_ty: Ty) -> Result<(ExprId, Ty), String> {
+        if !call.type_arguments.is_empty() {
+            return Err("plugin IR passed type arguments to `kotlin.Boolean.not`".into());
+        }
+        let [Some(operand_ir)] = call.arguments.as_slice() else {
+            return Err("plugin IR passed unexpected arguments to `kotlin.Boolean.not`".into());
+        };
+        let (operand_id, operand_ty) = self.expression(operand_ir)?;
+        self.require_assignable(
+            operand_ty,
+            Ty::Boolean,
+            "passed receiver to `kotlin.Boolean.not`",
+        )?;
+        self.require_assignable(Ty::Boolean, call_ty, "typed call to `kotlin.Boolean.not`")?;
+        let expr = self.ir.add_negation(operand_id);
+        self.ir.set_logical_type(expr, Ty::Boolean);
+        Ok((expr, Ty::Boolean))
+    }
+
+    fn coerce_to(&mut self, expr: ExprId, from: Ty, to: Ty) -> ExprId {
+        if from == to {
+            return expr;
+        }
+        let coerced = self
+            .ir
+            .add_expr(IrExpr::type_op(IrTypeOp::ImplicitCoercion, expr, to));
+        self.ir.set_logical_type(coerced, to);
+        coerced
+    }
+
+    fn scalar_compare_to_call(
+        &mut self,
+        call: &CallIr,
+        call_ty: Ty,
+        owner_ty: Ty,
+        param_ty: Ty,
+        operand: Ty,
+    ) -> Result<(ExprId, Ty), String> {
+        if !call.type_arguments.is_empty() {
+            return Err("plugin IR passed type arguments to scalar `compareTo`".into());
+        }
+        let [Some(lhs_ir), Some(rhs_ir)] = call.arguments.as_slice() else {
+            return Err("plugin IR passed unexpected arguments to scalar `compareTo`".into());
+        };
+        let (lhs_id, lhs_ty) = self.expression(lhs_ir)?;
+        let (rhs_id, rhs_ty) = self.expression(rhs_ir)?;
+        self.require_assignable(lhs_ty, owner_ty, "passed receiver to scalar `compareTo`")?;
+        self.require_assignable(rhs_ty, param_ty, "passed argument to scalar `compareTo`")?;
+        self.require_assignable(Ty::Int, call_ty, "typed call to scalar `compareTo`")?;
+        let lhs = self.coerce_to(lhs_id, lhs_ty, operand);
+        let rhs = self.coerce_to(rhs_id, rhs_ty, operand);
+        let expr = self.ir.add_expr(IrExpr::Call {
+            callee: Box::new(Callee::Intrinsic {
+                operation: IrIntrinsic::PrimitiveCompare {
+                    operand,
+                    relational_operator: false,
+                },
+                ret: Ty::Int,
+            }),
+            dispatch_receiver: Some(lhs),
+            args: vec![rhs],
+        });
+        self.ir.set_logical_type(expr, Ty::Int);
+        Ok((expr, Ty::Int))
+    }
+
+    fn scalar_numeric_conversion_call(
+        &mut self,
+        call: &CallIr,
+        call_ty: Ty,
+        owner_ty: Ty,
+        target_ty: Ty,
+    ) -> Result<(ExprId, Ty), String> {
+        if !call.type_arguments.is_empty() {
+            return Err("plugin IR passed type arguments to scalar conversion".into());
+        }
+        let [Some(operand_ir)] = call.arguments.as_slice() else {
+            return Err("plugin IR passed unexpected arguments to scalar conversion".into());
+        };
+        let (operand_id, operand_ty) = self.expression(operand_ir)?;
+        self.require_assignable(operand_ty, owner_ty, "passed receiver to scalar conversion")?;
+        self.require_assignable(target_ty, call_ty, "typed call to scalar conversion")?;
+        let expr = self.ir.add_expr(IrExpr::type_op(
+            IrTypeOp::ImplicitCoercion,
+            operand_id,
+            target_ty,
+        ));
+        self.ir.set_logical_type(expr, target_ty);
+        Ok((expr, target_ty))
+    }
+
+    fn check_member_receiver(
+        &self,
+        actual_recv_ty: Ty,
+        class_tn: TypeName,
+        callable_name: &str,
+    ) -> Result<Ty, String> {
+        self.applied_supertype_of(actual_recv_ty, class_tn)
+            .ok_or_else(|| {
+                format!(
+                    "plugin IR passed receiver `{}` to member `{callable_name}`",
+                    format_ty(actual_recv_ty),
+                )
+            })
+    }
+
+    fn record_external_builtin_member(
+        &mut self,
+        identity: ExternalCallableId,
+    ) -> Result<(), String> {
+        let module_symbols = StreamedModuleSymbols::for_file(self.index, self.file_idx as u32);
+        let composite = CompositeSource::new(vec![&module_symbols, self.platform]);
+        record_builtin_member(
+            &mut self.ir.external_builtin_implementations,
+            &composite,
+            identity,
+        )
+        .map_err(|id| format!("missing builtin implementation facts for external member {id:?}"))
+    }
+
+    fn record_external_default_provider(&mut self, identity: ExternalCallableId) {
+        let module_symbols = StreamedModuleSymbols::for_file(self.index, self.file_idx as u32);
+        let composite = CompositeSource::new(vec![&module_symbols, self.platform]);
+        record_builtin_default_provider(
+            &mut self.ir.external_builtin_implementations,
+            &composite,
+            identity,
+        );
+    }
+}
+
+fn supports_default_at(realization: &ExternalCallableRealization, ordinal: usize) -> bool {
+    if !realization.default_parameters.is_empty() {
+        return realization
+            .default_parameters
+            .get(ordinal)
+            .copied()
+            .unwrap_or(false);
+    }
+    realization.callable.default_realization.is_some()
+        || realization.callable.external_default_provider.is_some()
+        || realization.declares_parameter_defaults
+}
+
+struct ResolvedExternalCallable {
+    ext_id: ExternalCallableId,
+    realization: ExternalCallableRealization,
+    overridden_declarations: Box<[crate::types::OverriddenDeclaration]>,
+    layout: Layout,
+    receiver_class: Option<TypeName>,
+    property: Option<ExternalPropertyId>,
+}
+
+struct CandidateExternal {
+    id: ExternalCallableId,
+    receiver_rank: u32,
+    overridden_declarations: Box<[crate::types::OverriddenDeclaration]>,
+}
+
+fn resolve_external_callable(
+    platform: &dyn SemanticPlatform,
+    identity: &CallableIdentity,
+) -> Result<ResolvedExternalCallable, String> {
+    let Some(member_name) = callable_kind_name(&identity.kind) else {
+        return Err(format!(
+            "plugin IR named unsupported external callable kind `{:?}`",
+            identity.kind
+        ));
+    };
+    if !identity.context_parameters.is_empty() {
+        return Err(format!(
+            "plugin IR named callable `{member_name}` with context parameters",
+        ));
+    }
+
+    let receiver_class = if identity.classes.is_empty() {
+        None
+    } else {
+        Some(classifier_type_name(&ClassName {
+            package: identity.package.clone(),
+            classes: identity.classes.clone(),
+        })?)
+    };
+
+    let candidates: Vec<CandidateExternal> = if let Some(class_tn) = receiver_class {
+        let Some(classifier) = platform.classifier(class_tn) else {
+            return Err(format!(
+                "plugin IR named unknown dependency class `{}` in `{}`",
+                identity.classes.join("."),
+                identity.package
+            ));
+        };
+        let receiver_self = classifier.declared_self_type(class_tn);
+        let family = members_in_hierarchy(platform, receiver_self, member_name);
+        candidate_ids_for_kind(&identity.kind, family.functions(), family.properties())
+    } else {
+        let package = package_type_name(&identity.package)?;
+        let resolved = platform.symbols(SymbolNamespace::Package(package), member_name);
+        candidate_ids_for_kind(
+            &identity.kind,
+            resolved.callables.functions(),
+            resolved.callables.properties(),
+        )
+    };
+
+    let mut matched: Vec<(u32, ResolvedExternalCallable)> = Vec::new();
+    for candidate in candidates {
+        let Some(realization) = platform.external_callable(candidate.id) else {
+            continue;
+        };
+        let Ok((candidate_identity, layout)) =
+            external_callable_identity(platform, &realization, receiver_class)
+        else {
+            continue;
+        };
+        if &candidate_identity == identity {
+            let property = realization.callable.external_property_identity;
+            let overridden_declarations = if candidate.overridden_declarations.is_empty() {
+                realization.callable.overridden_declarations.clone()
+            } else {
+                candidate.overridden_declarations
+            };
+            matched.push((
+                candidate.receiver_rank,
+                ResolvedExternalCallable {
+                    ext_id: candidate.id,
+                    realization,
+                    overridden_declarations,
+                    layout,
+                    receiver_class,
+                    property,
+                },
+            ));
+        }
+    }
+
+    let Some(min_rank) = matched.iter().map(|(rank, _)| *rank).min() else {
+        return Err(format!(
+            "plugin IR called unknown external callable `{}` in `{}`",
+            member_name, identity.package
+        ));
+    };
+    matched.retain(|(rank, _)| *rank == min_rank);
+    if matched.len() > 1 {
+        return Err(format!(
+            "plugin IR call to `{}.{member_name}` matched multiple dependency callables",
+            identity.package
+        ));
+    }
+    Ok(matched.pop().expect("non-empty nearest matches").1)
+}
+
+fn callable_kind_name(kind: &CallableKind) -> Option<&str> {
+    match kind {
+        CallableKind::Function { name }
+        | CallableKind::Property { name }
+        | CallableKind::PropertySetter { name } => Some(name),
+        CallableKind::Constructor => None,
+    }
+}
+
+fn candidate_ids_for_kind(
+    kind: &CallableKind,
+    functions: &[crate::libraries::FunctionInfo],
+    properties: &[crate::libraries::PropertyInfo],
+) -> Vec<CandidateExternal> {
+    match kind {
+        CallableKind::Function { .. } => {
+            collect_unique_candidates(functions.iter().filter_map(|func| {
+                Some(CandidateExternal {
+                    id: func.callable.external_identity?,
+                    receiver_rank: func.receiver_rank,
+                    overridden_declarations: func.callable.overridden_declarations.clone(),
+                })
+            }))
+        }
+        CallableKind::Property { .. } => {
+            collect_unique_candidates(properties.iter().filter_map(|prop| {
+                Some(CandidateExternal {
+                    id: prop.getter.external_identity?,
+                    receiver_rank: prop.receiver_rank,
+                    overridden_declarations: prop.getter.overridden_declarations.clone(),
+                })
+            }))
+        }
+        CallableKind::PropertySetter { .. } => {
+            collect_unique_candidates(properties.iter().filter_map(|prop| {
+                let setter = prop.setter.as_deref()?;
+                Some(CandidateExternal {
+                    id: setter.external_identity?,
+                    receiver_rank: prop.receiver_rank,
+                    overridden_declarations: setter.overridden_declarations.clone(),
+                })
+            }))
+        }
+        CallableKind::Constructor => Vec::new(),
+    }
+}
+
+fn collect_unique_candidates(
+    candidates: impl Iterator<Item = CandidateExternal>,
+) -> Vec<CandidateExternal> {
+    let mut seen: HashMap<ExternalCallableId, usize> = HashMap::default();
+    let mut unique: Vec<CandidateExternal> = Vec::new();
+    for candidate in candidates {
+        match seen.get(&candidate.id).copied() {
+            Some(idx) if candidate.receiver_rank < unique[idx].receiver_rank => {
+                unique[idx] = candidate;
+            }
+            Some(_) => {}
+            None => {
+                seen.insert(candidate.id, unique.len());
+                unique.push(candidate);
+            }
+        }
+    }
+    unique
+}
+
+fn is_boolean_not_identity(identity: &CallableIdentity) -> bool {
+    scalar_member_shape(identity).is_some_and(|(owner_ty, name)| {
+        owner_ty == Ty::Boolean && name == "not" && identity.value_parameters.is_empty()
+    })
+}
+
+fn scalar_member_shape(identity: &CallableIdentity) -> Option<(Ty, &str)> {
+    if identity.package != "kotlin"
+        || identity.type_parameters != 0
+        || !identity.context_parameters.is_empty()
+        || identity.extension_receiver.is_some()
+    {
+        return None;
+    }
+    let [owner_name] = identity.classes.as_slice() else {
+        return None;
+    };
+    let owner_ty = scalar_type_by_name(owner_name)?;
+    let CallableKind::Function { name } = &identity.kind else {
+        return None;
+    };
+    Some((owner_ty, name.as_str()))
+}
+
+fn scalar_compare_to_identity(identity: &CallableIdentity) -> Option<(Ty, Ty, Ty)> {
+    let (owner_ty, name) = scalar_member_shape(identity)?;
+    if name != "compareTo" {
+        return None;
+    }
+    let [param] = identity.value_parameters.as_slice() else {
+        return None;
+    };
+    let param_ty = scalar_type_from_identity(param)?;
+    let operand = primitive_compare_operand(owner_ty, param_ty)?;
+    Some((owner_ty, param_ty, operand))
+}
+
+fn scalar_numeric_conversion_identity(identity: &CallableIdentity) -> Option<(Ty, Ty)> {
+    let (owner_ty, name) = scalar_member_shape(identity)?;
+    if owner_ty == Ty::Boolean || !identity.value_parameters.is_empty() {
+        return None;
+    }
+    let target_ty = scalar_conversion_target(name)?;
+    Some((owner_ty, target_ty))
+}
+
+fn scalar_type_by_name(name: &str) -> Option<Ty> {
+    Some(match name {
+        "Boolean" => Ty::Boolean,
+        "Char" => Ty::Char,
+        "Byte" => Ty::Byte,
+        "Short" => Ty::Short,
+        "Int" => Ty::Int,
+        "Long" => Ty::Long,
+        "Float" => Ty::Float,
+        "Double" => Ty::Double,
+        _ => return None,
+    })
+}
+
+fn scalar_type_from_identity(identity: &TypeIdentity) -> Option<Ty> {
+    if identity.nullable || !identity.annotations.is_empty() {
+        return None;
+    }
+    let Classifier::Class { class, arguments } = &identity.classifier else {
+        return None;
+    };
+    if class.package != "kotlin" || !arguments.is_empty() {
+        return None;
+    }
+    let [name] = class.classes.as_slice() else {
+        return None;
+    };
+    scalar_type_by_name(name)
+}
+
+fn scalar_conversion_target(name: &str) -> Option<Ty> {
+    Some(match name {
+        "toByte" => Ty::Byte,
+        "toShort" => Ty::Short,
+        "toInt" => Ty::Int,
+        "toLong" => Ty::Long,
+        "toFloat" => Ty::Float,
+        "toDouble" => Ty::Double,
+        "toChar" => Ty::Char,
+        _ => return None,
+    })
+}

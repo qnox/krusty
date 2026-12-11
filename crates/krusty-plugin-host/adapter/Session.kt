@@ -1,6 +1,8 @@
 package krusty.pluginhost
 
+import org.jetbrains.kotlin.backend.common.extensions.DeclarationFinder
 import org.jetbrains.kotlin.backend.common.extensions.IrGenerationExtension
+import org.jetbrains.kotlin.backend.common.extensions.IrPluginContext
 import org.jetbrains.kotlin.cli.common.arguments.K2JVMCompilerArguments
 import org.jetbrains.kotlin.cli.common.messages.CompilerMessageSeverity
 import org.jetbrains.kotlin.cli.common.messages.CompilerMessageSourceLocation
@@ -22,11 +24,14 @@ import org.jetbrains.kotlin.fir.pipeline.Fir2IrActualizedResult
 import org.jetbrains.kotlin.ir.IrElement
 import org.jetbrains.kotlin.ir.declarations.IrClass
 import org.jetbrains.kotlin.ir.declarations.IrDeclarationWithName
+import org.jetbrains.kotlin.ir.declarations.IrFile
 import org.jetbrains.kotlin.ir.declarations.IrFunction
+import org.jetbrains.kotlin.ir.declarations.IrModuleFragment
 import org.jetbrains.kotlin.ir.declarations.IrProperty
 import org.jetbrains.kotlin.ir.declarations.IrSimpleFunction
 import org.jetbrains.kotlin.ir.declarations.IrParameterKind
 import org.jetbrains.kotlin.ir.symbols.IrClassSymbol
+import org.jetbrains.kotlin.ir.symbols.IrSimpleFunctionSymbol
 import org.jetbrains.kotlin.ir.symbols.IrTypeParameterSymbol
 import org.jetbrains.kotlin.ir.types.IrSimpleType
 import org.jetbrains.kotlin.ir.types.IrStarProjection
@@ -168,8 +173,36 @@ internal fun generate(input: DataInputStream, extensions: List<IrGenerationExten
     open.generated = true
     val module = open.ir.irModuleFragment
     module.files += files.keys
-    for (extension in extensions) extension.generate(module, open.ir.pluginContext)
+    val context = ModulePluginContext(open.ir.pluginContext, module)
+    for (extension in extensions) extension.generate(module, context)
     return ModuleWriter(files).write(module.files)
+}
+
+private class ModulePluginContext(
+    private val base: IrPluginContext,
+    private val module: IrModuleFragment,
+) : IrPluginContext by base {
+    private fun moduleFunctions(callableId: CallableId): List<IrSimpleFunctionSymbol> {
+        if (callableId.classId != null) return emptyList()
+        return module.files
+            .filter { it.packageFqName == callableId.packageName }
+            .flatMap { it.declarations }
+            .filterIsInstance<IrSimpleFunction>()
+            .filter { it.name == callableId.callableName }
+            .map { it.symbol }
+    }
+
+    private fun wrap(finder: DeclarationFinder): DeclarationFinder = object : DeclarationFinder by finder {
+        override fun findFunctions(callableId: CallableId): Collection<IrSimpleFunctionSymbol> {
+            val local = moduleFunctions(callableId)
+            if (local.isEmpty()) return finder.findFunctions(callableId)
+            return (finder.findFunctions(callableId) + local).distinct()
+        }
+    }
+
+    override fun finderForBuiltins(): DeclarationFinder = wrap(base.finderForBuiltins())
+
+    override fun finderForSource(fromFile: IrFile): DeclarationFinder = wrap(base.finderForSource(fromFile))
 }
 
 /** Ends the open session, if one is open. */
@@ -321,7 +354,12 @@ private fun match(ir: Fir2IrActualizedResult, identity: CallableIdentity): Pair<
         CallableKind.FUNCTION -> if (members != null) {
             members.filterIsInstance<IrSimpleFunction>().map { it to it }
         } else {
-            context.referenceFunctions(callableId()).map { it.owner to it.owner }
+            val found = context.referenceFunctions(callableId()).map { it.owner to it.owner }
+            if (found.isNotEmpty() || identity.packageName != "kotlin.internal.ir") {
+                found
+            } else {
+                builtInInternalFunctions(ir, identity.name).map { it to it }
+            }
         }
         CallableKind.CONSTRUCTOR -> context.referenceConstructors(
             owner ?: throw Refused("$identity: a constructor needs a class"),
@@ -344,6 +382,21 @@ private fun match(ir: Fir2IrActualizedResult, identity: CallableIdentity): Pair<
         1 -> matches.single()
         0 -> throw Refused("$identity names no declaration on the session's classpath")
         else -> throw Refused("$identity names ${matches.size} declarations on the session's classpath")
+    }
+}
+
+private fun builtInInternalFunctions(ir: Fir2IrActualizedResult, name: String): List<IrSimpleFunction> {
+    val builtIns = ir.irBuiltIns
+    return when (name) {
+        "EQEQ" -> listOf(builtIns.eqeqSymbol.owner)
+        "EQEQEQ" -> listOf(builtIns.eqeqeqSymbol.owner)
+        "less" -> builtIns.lessFunByOperandType.values.map { it.owner }
+        "lessOrEqual" -> builtIns.lessOrEqualFunByOperandType.values.map { it.owner }
+        "greater" -> builtIns.greaterFunByOperandType.values.map { it.owner }
+        "greaterOrEqual" -> builtIns.greaterOrEqualFunByOperandType.values.map { it.owner }
+        "ieee754equals" -> builtIns.ieee754equalsFunByOperandType.values.map { it.owner }
+        "checkNotNull" -> listOf(builtIns.checkNotNullSymbol.owner)
+        else -> emptyList()
     }
 }
 

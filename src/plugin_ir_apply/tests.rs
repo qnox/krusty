@@ -3,9 +3,10 @@ use crate::backend::{Artifact, Backend, CheckedIrFile};
 use crate::compilation_target::CompilationTarget;
 use crate::features::{LangFeatures, Session};
 use crate::fir::SourceFileId;
+use crate::fx_hash::HashMap;
 use crate::libraries::EmptySymbolSource;
 use crate::source::SourceInput;
-use krusty_plugin_api::ir::{ClassName, Classifier, Span as IrSpan, TypeIdentity};
+use krusty_plugin_api::ir::{CallOrigin, ClassName, Classifier, Span as IrSpan, TypeIdentity};
 
 struct NoopBackend;
 
@@ -71,24 +72,32 @@ impl CheckedModuleTransform for CheckRefusalsTransform {
                 file: 0,
                 function: 0,
             },
+            origin: CallOrigin::None,
             ty: int_ty.clone(),
             type_arguments: Vec::new(),
             arguments: args,
         };
         let mut templates = DependencyTemplateCache::default();
-        let mut values = Vec::new();
         let file = &mut files[0];
+        let module_source = crate::ir::IrModuleSource {
+            source: file.source,
+            package: index.source_package(file.source).expect("test package"),
+        };
         let mut decoder = BodyDecoder {
             ir: file.ir,
             callables: file.callables,
             file_idx: 0,
+            source: module_source,
             owner: host_decl,
+            enclosing_name: "host".to_string(),
+            parent_lambdas: 0,
             return_type: Ty::Int,
             platform,
             index,
             templates: std::mem::take(&mut templates),
             encoded: &dummy_encoded,
-            values: &mut values,
+            values: Vec::new(),
+            next_ir_slot: 0,
         };
 
         let (_, suspended) = by_name["suspended"];
