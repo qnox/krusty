@@ -2372,3 +2372,42 @@ fn nested_interface_and_dependency_alias_type_parameter_counts_are_incompatible(
         "each incompatible classifier is reported once, beside the alias's own error",
     );
 }
+
+/// The `expect` side is rendered from what it declares: bounds (including several, a function
+/// type, a platform class and a nullable one), variance on either side, and supertypes.
+#[test]
+fn an_expect_classifier_renders_its_bounds_variance_and_supertypes() {
+    let (reference, krusty) = both_split(
+        "ExpectHeaderRendering",
+        &[(
+            "ExpectHeaderRenderingCommon.kt",
+            "package plib\n\
+             \n\
+             interface Marker\n\
+             open class Base\n\
+             expect class Bounded<T : Comparable<T>, U : Marker>()\n\
+             expect class Variant<out T, in U>()\n\
+             expect class Derived<T> : Base, Marker\n\
+             expect class Multi<T> where T : Marker, T : Comparable<T>\n\
+             expect class Fun<T : (Int) -> T?, R : java.util.List<*>>\n\
+             expect class Nullable<T : Marker?>\n",
+        )],
+        &[(
+            "ExpectHeaderRenderingPlatform.kt",
+            "package plib\n\
+             \n\
+             actual class Bounded<T : Comparable<T>>()\n\
+             actual class Variant<out T>()\n\
+             actual class Derived : Base(), Marker\n\
+             actual class Multi\n\
+             actual class Fun\n\
+             actual class Nullable\n",
+        )],
+    );
+    assert_eq!(krusty, reference, "the complete ledgers must agree");
+    assert_recorded_reference(
+        reference.iter().map(ToString::to_string).collect(),
+        6,
+        "each incompatible classifier is reported once",
+    );
+}
