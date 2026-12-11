@@ -179,6 +179,8 @@ pub enum ShapeMismatch {
     ValueParameterCount,
     /// Two classifiers declare a different number of type parameters.
     TypeParameterCount,
+    /// Two classifiers declare type parameters with different declaration-site variances.
+    TypeParameterVariance,
     Unmeasured,
 }
 
@@ -236,8 +238,10 @@ pub struct ActualizationTypeBindings {
     /// headers belong to the alias's member scope.
     dependency_target_source_supertypes:
         crate::fx_hash::HashMap<DeclarationId, Vec<crate::types::TypeName>>,
-    /// Per such alias, the number of type parameters its dependency target class declares.
-    dependency_target_arities: crate::fx_hash::HashMap<DeclarationId, usize>,
+    /// Per such alias, the declaration-site variance of each type parameter its dependency target
+    /// class declares.
+    dependency_target_variances:
+        crate::fx_hash::HashMap<DeclarationId, Vec<crate::types::TypeVariance>>,
 }
 
 impl ActualizationTypeBindings {
@@ -362,12 +366,19 @@ impl ActualizationTypeBindings {
         self.by_type.get(&(source, syntax)).copied()
     }
 
-    pub(crate) fn bind_dependency_target_arity(&mut self, alias: DeclarationId, arity: usize) {
-        self.dependency_target_arities.insert(alias, arity);
+    pub(crate) fn bind_dependency_target_variances(
+        &mut self,
+        alias: DeclarationId,
+        variances: Vec<crate::types::TypeVariance>,
+    ) {
+        self.dependency_target_variances.insert(alias, variances);
     }
 
-    fn dependency_target_arity(&self, alias: DeclarationId) -> Option<usize> {
-        self.dependency_target_arities.get(&alias).copied()
+    fn dependency_target_variances(
+        &self,
+        alias: DeclarationId,
+    ) -> Option<Vec<crate::types::TypeVariance>> {
+        self.dependency_target_variances.get(&alias).cloned()
     }
 
     fn declaration_classifier(&self, declaration: DeclarationId) -> Option<crate::types::TypeName> {
@@ -731,11 +742,9 @@ pub fn actualization(
                 DeclarationKind::Constructor => {
                     constructor_shape_mismatch(headers, expect.id, candidate, aliases, bindings)
                 }
-                DeclarationKind::Classifier => {
-                    classifier_type_parameters::type_parameter_count_mismatch(
-                        headers, bindings, expect.id, candidate,
-                    )
-                }
+                DeclarationKind::Classifier => classifier_type_parameters::type_parameter_mismatch(
+                    headers, bindings, expect.id, candidate,
+                ),
                 _ => Err(ShapeMismatch::Unmeasured),
             };
             if let Err(mismatch) = mismatch {
@@ -1325,12 +1334,10 @@ pub fn actualization(
                     bindings,
                     type_parameters,
                 ),
-                DeclarationKind::Classifier => {
-                    classifier_type_parameters::type_parameter_count_mismatch(
-                        headers, bindings, expect.id, *candidate,
-                    )
-                    .is_ok()
-                }
+                DeclarationKind::Classifier => classifier_type_parameters::type_parameter_mismatch(
+                    headers, bindings, expect.id, *candidate,
+                )
+                .is_ok(),
                 DeclarationKind::TypeAlias
                 | DeclarationKind::Accessor
                 | DeclarationKind::Initializer
