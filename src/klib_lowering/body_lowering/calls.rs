@@ -195,6 +195,15 @@ impl BodyLowering<'_> {
         } else if !access.type_arguments.is_empty() {
             return Err(mismatch("a common primitive is called with type arguments"));
         }
+        // `arrayOf()` serializes its empty vararg as an omitted argument: an array of no elements.
+        if reference_literal && matches!(arguments(access).as_slice(), [None]) {
+            let size = self.ir.add_expr(IrExpr::Const(IrConst::Int(0)));
+            let array = self.ir.add_expr(IrExpr::NewArray {
+                array_type: ty,
+                size,
+            });
+            return Ok(self.typed(array, ty));
+        }
         // The packed array of a reference array literal is `Array<out E>` for the `Array<E>` the
         // call has, as the declaration's vararg parameter states it.
         let literal_params = [match ty.type_args() {
@@ -1638,7 +1647,10 @@ impl BodyLowering<'_> {
                         )
                     });
                     erased_receiver = read.is_some();
-                    let lowered = read.unwrap_or(lowered);
+                    let lowered = match read {
+                        Some(read) => read,
+                        None => self.smart_cast_receiver(lowered),
+                    };
                     let applied = self.class_arguments(lowered, declared)?;
                     let captured = self.star_captures(applied, callee.class_type_parameters);
                     bindings.extend(callee.class_type_parameters.iter().cloned().zip(captured));
@@ -1731,6 +1743,18 @@ impl BodyLowering<'_> {
             .collect::<Vec<_>>();
         let parameters = crate::types::TypeParameters::invariant(formals.to_vec(), bounds);
         crate::libraries::application_arguments_with_star_bounds(&parameters, applied.type_args())
+    }
+
+    /// The dispatch receiver `lowered` of a generic member call as a value of its non-null type.
+    /// A member is never called on a null receiver: the producing compilation proved the receiver
+    /// non-null by a smart cast, which it serializes as no conversion when the class is unchanged.
+    fn smart_cast_receiver(&mut self, lowered: ExprId) -> ExprId {
+        let actual = self.lowered_type(lowered);
+        if !actual.is_nullable() {
+            return lowered;
+        }
+        let coerced = self.coercion(lowered, actual.non_null());
+        self.typed(coerced, actual.non_null())
     }
 
     /// The generic class `declared` names, applied to the type arguments the dispatch receiver

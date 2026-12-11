@@ -473,6 +473,17 @@ pub(super) trait CallLinker {
         unsupported("a property reference without an exact provider property")
     }
 
+    /// The read-only property of a dependency class that the unit emits the getter of, which a
+    /// property reference names through its getter `callee`: the delegate handle of such a
+    /// property's own getter. `None` for a property the provider declares.
+    fn link_emitted_property(
+        &mut self,
+        _ir: &mut IrFile,
+        _callee: &KlibAccessorIdSignature,
+    ) -> Lowered<Option<EmittedProperty>> {
+        Ok(None)
+    }
+
     /// The static storage of the top-level property whose backing field is `field`, which a body
     /// of that property's own library reads or writes. `None` leaves the access to the body's
     /// instance storage frame. Template linkers materialize no storage.
@@ -584,6 +595,16 @@ pub(super) struct LinkedConstructor {
     /// constructor runs statements of its own after its delegation: the target's class has no
     /// place for them, as kotlinc's has.
     pub(super) body: Option<crate::ir::FunId>,
+}
+
+/// A read-only property of a dependency class whose getter the unit emits.
+pub(super) struct EmittedProperty {
+    /// The property's declared spelling.
+    pub(super) name: Box<str>,
+    /// The emitted getter, a member of `owner`.
+    pub(super) getter: crate::ir::FunId,
+    pub(super) owner: Ty,
+    pub(super) ret: Ty,
 }
 
 /// The dependency property a call of one of its accessors reads or writes, as a source access of
@@ -1285,6 +1306,9 @@ impl<'a> BodyLowering<'a> {
             return Ok(narrowed);
         }
         if let Some(narrowed) = self.type_parameter_smart_cast(lowered, actual, expected) {
+            return Ok(narrowed);
+        }
+        if let Some(narrowed) = self.nullable_smart_cast(lowered, actual, expected) {
             return Ok(narrowed);
         }
         if site.is_some_and(|site| captures_star_projection(actual, expected, site)) {
