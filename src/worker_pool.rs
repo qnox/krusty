@@ -272,6 +272,9 @@ impl Pool {
         mut consume: impl FnMut(usize, R),
     ) {
         let count = inputs.len();
+        if count == 0 {
+            return;
+        }
         let shared = Shared {
             batch: Mutex::new(Batch {
                 queue: inputs.into_iter().enumerate().collect(),
@@ -455,25 +458,32 @@ mod tests {
     fn the_pools_threads_outlive_a_batch_and_work_on_the_next() {
         let pool = Pool::start(size(2));
         let caller = std::thread::current().id();
-        let helper_of = |observed: Observed| {
-            let threads = observed.threads.into_inner().unwrap();
-            threads.into_iter().find(|thread| *thread != caller)
-        };
-        let run = |observed: &Observed| {
+        // The pool's one thread, as a batch saw it. No job of the batch finishes before that
+        // thread has taken one, so every batch is helped whatever the threads' timing.
+        let helper_of_a_batch = || {
+            let helper = Mutex::new(None);
+            let seen = Condvar::new();
             pool.run_in_order(
                 size(2),
-                vec![(); 32],
+                vec![(); 8],
                 || (),
-                |_, ()| observed.job(),
+                |_, ()| {
+                    let thread = std::thread::current().id();
+                    let mut helper = helper.lock().unwrap();
+                    if thread != caller {
+                        *helper = Some(thread);
+                        seen.notify_all();
+                    }
+                    while helper.is_none() {
+                        helper = seen.wait(helper).unwrap();
+                    }
+                },
                 |_, ()| {},
             );
+            helper.into_inner().unwrap().expect("a job waited for it")
         };
-        let (first, second) = (Observed::default(), Observed::default());
-        run(&first);
-        run(&second);
-        let (first, second) = (helper_of(first), helper_of(second));
-        assert!(first.is_some());
-        assert_eq!(first, second);
+        let first = helper_of_a_batch();
+        assert_eq!(helper_of_a_batch(), first);
     }
 
     #[test]
@@ -590,6 +600,7 @@ mod tests {
     fn each_started_thread_holds_its_own_value_while_it_runs_jobs() {
         let caller = std::thread::current().id();
         let entered = Mutex::new(Vec::new());
+        let both_entered = Condvar::new();
         struct Left<'a>(&'a AtomicUsize);
         impl Drop for Left<'_> {
             fn drop(&mut self) {
@@ -597,18 +608,28 @@ mod tests {
             }
         }
         let left = AtomicUsize::new(0);
-        run_in_order(
+        Pool::start(size(3)).run_in_order(
             size(3),
             vec![(); 12],
             || {
                 entered.lock().unwrap().push(std::thread::current().id());
+                both_entered.notify_all();
                 Left(&left)
             },
-            |_, ()| std::thread::sleep(std::time::Duration::from_millis(1)),
+            // No job finishes before both of the pool's threads work on the batch, so both do
+            // whatever the threads' timing.
+            |_, ()| {
+                let mut entered = entered.lock().unwrap();
+                while entered.len() < 2 {
+                    entered = both_entered.wait(entered).unwrap();
+                }
+            },
             |_, ()| {},
         );
+        // A thread enters once, however many jobs it runs, and has left when the batch is done.
         let entered = entered.into_inner().unwrap();
         assert_eq!(entered.len(), 2);
+        assert_ne!(entered[0], entered[1]);
         assert!(!entered.contains(&caller));
         assert_eq!(left.load(Ordering::SeqCst), 2);
     }
