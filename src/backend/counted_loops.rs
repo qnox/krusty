@@ -164,12 +164,23 @@ pub(crate) fn membership_dependencies(
     classifiers: &dyn super::BackendClassifierSource,
 ) -> MembershipDependencies {
     let mut dependencies = MembershipDependencies::default();
-    let calls = crate::ir::emitted_body_roots(ir)
+    let expressions: Vec<_> = crate::ir::emitted_body_roots(ir)
         .into_iter()
         .flat_map(|root| crate::ir::value_namespace_expressions(ir, root))
-        .filter_map(|expression| {
-            membership_calls::recognize(ir, callables, classifiers, expression)
-        });
+        .collect();
+    for &expression in &expressions {
+        if let IrExpr::Checked(checked_op) = ir.expr(expression) {
+            if let IrCheckedOperation::RangeLoop {
+                counter, source, ..
+            } = &**checked_op
+            {
+                range_loop_unsigned_widenings(ir, source, *counter, &mut dependencies.conversions);
+            }
+        }
+    }
+    let calls = expressions.into_iter().filter_map(|expression| {
+        membership_calls::recognize(ir, callables, classifiers, expression)
+    });
     for call in calls {
         match call.test {
             membership_calls::MembershipTest::Scalar(membership) => {
@@ -466,23 +477,48 @@ impl Realizer<'_> {
         ) {
             return expression;
         }
-        if !is_unsigned(target) {
-            if let Some(written) = constant_node(self.ir, expression) {
-                if let Some(constant) = constant_bound(self.ir, written)
-                    .filter(|constant| !matches!(constant, IrConst::UInt(_) | IrConst::ULong(_)))
-                {
-                    if let Some(converted) = converted_constant(&constant, target) {
-                        let converted = self.add_checked(IrExpr::Const(converted), target);
-                        return self.derived_constant(written, converted);
+        if let Some(written) = constant_node(self.ir, expression) {
+            if let Some(constant) = constant_bound(self.ir, written) {
+                let converted = if !is_unsigned(target) {
+                    Some(&constant)
+                        .filter(|c| !matches!(c, IrConst::UInt(_) | IrConst::ULong(_)))
+                        .and_then(|c| converted_constant(c, target))
+                } else if target == Ty::UInt {
+                    match constant {
+                        IrConst::UByte(value) => Some(IrConst::UInt(u32::from(value))),
+                        IrConst::UShort(value) => Some(IrConst::UInt(u32::from(value))),
+                        _ => None,
                     }
+                } else {
+                    None
+                };
+                if let Some(converted) = converted {
+                    let converted = self.add_checked(IrExpr::Const(converted), target);
+                    return self.derived_constant(written, converted);
                 }
             }
+        }
+        if let Some(widening) = unsigned_widening(self.ir, expression, target).cloned() {
+            return self.widen_unsigned_operand(expression, &widening);
         }
         self.add(IrExpr::type_op(
             IrTypeOp::ImplicitCoercion,
             expression,
             target,
         ))
+    }
+
+    pub(super) fn widen_unsigned_operand(
+        &mut self,
+        operand: ExprId,
+        widening: &IrRuntimeFunction,
+    ) -> ExprId {
+        // The selected member's receiver is the unsigned class itself, so a `T : UInt`
+        // operand is the member's receiver as that bound.
+        if let Some(bound) = self.ir.checked_type(operand).map(Ty::range_operand_bound) {
+            self.ir.set_logical_type(operand, bound);
+        }
+        self.runtime_member_call(widening, operand)
     }
 
     /// `asElementType` of an unsigned bound: kotlinc converts a `UInt`/`ULong` value to its
@@ -653,6 +689,43 @@ pub(super) fn converted_constant(constant: &IrConst, target: Ty) -> Option<IrCon
         Ty::Double => IrConst::Double(floating.or_else(|| integral.map(|v| v as f64))?),
         _ => return None,
     })
+}
+
+/// The member conversion `operand` takes to the wider unsigned `target`, as kotlinc's
+/// `castIfNecessary` converts it (`UByte.toUInt()`, `UInt.toULong()`).
+pub(super) fn unsigned_widening(
+    ir: &IrFile,
+    operand: ExprId,
+    target: Ty,
+) -> Option<&IrRuntimeFunction> {
+    let ty = ir.checked_type(operand)?.range_operand_bound();
+    if ty == target || !ty.is_unsigned() || !target.is_unsigned() {
+        return None;
+    }
+    ir.range_runtime.unsigned_widening(ty, target)
+}
+
+fn range_loop_unsigned_widenings(
+    ir: &IrFile,
+    source: &IrProgressionSource,
+    counter: Ty,
+    conversions: &mut Vec<crate::fir::ExternalCallableId>,
+) {
+    match source {
+        IrProgressionSource::Literal { start, end, .. } => {
+            for operand in [*start, *end] {
+                if constant_bound(ir, operand).is_none() {
+                    if let Some(widening) = unsigned_widening(ir, operand, counter) {
+                        conversions.push(widening.function);
+                    }
+                }
+            }
+        }
+        IrProgressionSource::Step { nested, .. } | IrProgressionSource::Reversed(nested) => {
+            range_loop_unsigned_widenings(ir, nested, counter, conversions);
+        }
+        IrProgressionSource::Value { .. } | IrProgressionSource::Indices { .. } => {}
+    }
 }
 
 /// The constant node an expression is, through implicit coercions.

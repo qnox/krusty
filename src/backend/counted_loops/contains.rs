@@ -26,7 +26,10 @@ use crate::types::Ty;
 
 use super::header::Direction;
 use super::membership_calls::{ComparableMembership, IndicesBound, IndicesMembership};
-use super::{constant_bound, converted_constant, CounterLoopStyle, HeaderInlining, Realizer};
+use super::{
+    constant_bound, converted_constant, unsigned_widening, CounterLoopStyle, HeaderInlining,
+    Realizer,
+};
 
 /// A checked membership test in a range literal, compared in `comparison`.
 pub(super) struct Membership {
@@ -448,12 +451,7 @@ impl Realizer<'_> {
             return operand;
         }
         if let Some(widening) = widening {
-            // The selected member's receiver is the unsigned class itself, so a `T : UInt`
-            // operand is the member's receiver as that bound.
-            if let Some(bound) = ty.map(Ty::range_operand_bound) {
-                self.ir.set_logical_type(operand, bound);
-            }
-            return self.runtime_member_call(&widening, operand);
+            return self.widen_unsigned_operand(operand, &widening);
         }
         self.add_checked(
             IrExpr::type_op(IrTypeOp::ImplicitCoercion, operand, target),
@@ -530,20 +528,6 @@ impl Realizer<'_> {
         self.ir.set_logical_type(rhs, ty);
         self.add_checked(IrExpr::primitive_bin_op(operation, lhs, rhs), Ty::Boolean)
     }
-}
-
-/// The member conversion `operand` takes to the wider unsigned `target`, as kotlinc's
-/// `castIfNecessary` converts it (`UByte.toUInt()`, `UInt.toULong()`), a constant included.
-fn unsigned_widening(
-    ir: &crate::ir::IrFile,
-    operand: ExprId,
-    target: Ty,
-) -> Option<&super::IrRuntimeFunction> {
-    let ty = ir.checked_type(operand)?.range_operand_bound();
-    if ty == target || !ty.is_unsigned() || !target.is_unsigned() {
-        return None;
-    }
-    ir.range_runtime.unsigned_widening(ty, target)
 }
 
 /// The conversions a scalar membership's operands take, in the order they are cast.
