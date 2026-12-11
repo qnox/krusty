@@ -1821,3 +1821,36 @@ actual typealias WrongArray = Library.ArrayValue
     assert_classifier_diagnostics(compile_sources(&common, &platform, arguments), &expected);
     assert_classifier_diagnostics(compile_sources(matching, actual_matching, arguments), &[]);
 }
+
+#[test]
+fn actual_typealias_to_another_alias_matches_the_reference_compiler() {
+    let common_source = "expect class Direct\nexpect class ViaAlias\n";
+    let platform_source = "class Plain\ntypealias PlainAlias = Plain\nactual typealias Direct = Plain\nactual typealias ViaAlias = PlainAlias\n";
+    let compiled = compile_sources(common_source, platform_source, |common, platform| {
+        let mut arguments = common_and_jvm(common, platform);
+        arguments.extend([
+            "-Xrender-internal-diagnostic-names".into(),
+            "-no-reflect".into(),
+            "-no-stdlib".into(),
+            "-classpath".into(),
+            common::stdlib_jar()
+                .into_os_string()
+                .into_string()
+                .expect("UTF-8 stdlib path"),
+        ]);
+        arguments
+    });
+    let (code, stderr, output) = &compiled.kotlinc;
+    assert_eq!(*code, 1, "kotlinc: {stderr}");
+    assert!(output.is_empty(), "kotlinc emitted {output:?}");
+    // `Direct` is the accepted control: only the alias-to-alias actual is reported.
+    let errors = common::compiler_errors(stderr);
+    assert_eq!(errors.len(), 1, "kotlinc: {stderr}");
+    assert!(
+        errors[0]
+            .message
+            .starts_with("[ACTUAL_TYPE_ALIAS_NOT_TO_CLASS]"),
+        "kotlinc: {stderr}"
+    );
+    assert_eq!(compiled.krusty, compiled.kotlinc);
+}
