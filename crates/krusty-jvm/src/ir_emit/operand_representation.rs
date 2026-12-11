@@ -280,7 +280,7 @@ impl Emitter<'_> {
     ) {
         self.mark_value_expression_start(coercion, code);
         self.emit_value(producer, code);
-        if !code.is_dead() {
+        if !code.is_dead() && self.omitted_evaluated_result_end != Some(coercion) {
             if let Some(line) = self.ir.evaluated_result_end_line(coercion) {
                 self.mark_expression_line(coercion, line, code);
                 code.nop();

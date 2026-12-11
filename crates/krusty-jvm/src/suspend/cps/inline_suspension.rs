@@ -353,10 +353,10 @@ fn is_suspend_literal(ir: &IrFile, expression: ExprId) -> bool {
 /// The suspensions of `body` that sit in the literal lambda of a call whose callee the method
 /// inliner places in this frame, in encounter order: a classpath inline function that does not
 /// suspend, or a classpath inline suspend function spliced from its `$$forInline` copy. kotlinc's
-/// coroutine transformer takes them once the method inliner has placed the lambda. A suspend
-/// callee's copy carries its own suspension markers, so the transformer takes the suspensions of
-/// the copy and of the lambda in one machine. `None` when a spliced body suspends anywhere else, or
-/// a placed lambda nests another spliced body, since those keep the emit-time machine.
+/// coroutine transformer takes them once the method inliner has placed the lambda, including
+/// nested placed lambdas. A suspend callee's copy carries its own suspension markers, so the
+/// transformer takes the suspensions of the copy and of the lambda in one machine. `None` when a
+/// non-placed spliced body suspends anywhere else, since those keep the emit-time machine.
 pub(crate) fn placed_lambda_suspensions(
     ir: &IrFile,
     body: ExprId,
@@ -426,7 +426,7 @@ impl HostedSearch<'_> {
                 self.walk(capture, frame, if placed { host } else { Host::None })?;
             }
             if let (true, Some(&body)) = (host != Host::None, inline_body.as_ref()) {
-                let placed = host == Host::Placed && frame == Frame::Own;
+                let placed = host == Host::Placed && frame != Frame::Spliced;
                 self.walk(
                     body,
                     if placed {
@@ -802,6 +802,24 @@ mod tests {
                 None
             );
         }
+    }
+
+    #[test]
+    fn nested_placed_inline_lambdas_place_their_suspensions() {
+        let mut ir = IrFile::default();
+        let inner_point = suspension(&mut ir);
+        let inner = lambda(&mut ir, Vec::new(), Some(inner_point));
+        let inner_call = inline_call(&mut ir, inner);
+        let outer = lambda(&mut ir, Vec::new(), Some(inner_call));
+        let call = inline_call(&mut ir, outer);
+        let body = ir.add_expr(IrExpr::Block {
+            stmts: vec![call],
+            value: None,
+        });
+        assert_eq!(
+            placed_lambda_suspensions(&ir, body, &HashSet::default()),
+            Some(vec![inner_point])
+        );
     }
 
     #[test]

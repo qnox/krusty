@@ -786,11 +786,6 @@ impl Emitter<'_> {
         let supplies = self
             .parameter_supplies(call, &physical, callee, &declared)
             .ok_or("a function-typed argument has no published crossinline/noinline modifier")?;
-        let callee_suspends = self.ir.suspend_calls.contains_key(&call_expression)
-            || self
-                .ir
-                .compiled_inline_call(call_expression)
-                .is_some_and(|function| self.ir.suspend_funs.contains(&function));
         let mut lambdas = Vec::new();
         let mut captured = Vec::new();
         let mut captures = Vec::new();
@@ -819,8 +814,7 @@ impl Emitter<'_> {
                     )
                 })
                 .ok_or("an inlined lambda's parameter published no modifier")?;
-            let argument =
-                self.inline_lambda_node(argument, target.name, callee_suspends, crossinline)?;
+            let argument = self.inline_lambda_node(argument, target.name, crossinline)?;
             let start = captured.len();
             for &(capture, ty) in &argument.captures {
                 captured.push(Parameter {
@@ -1182,10 +1176,11 @@ impl Emitter<'_> {
             lines
                 .emitter
                 .call_objects(call_expression, target.name, lambda_lines.clone());
-        let (classifiers, run, owner) = (
+        let (classifiers, run, owner, keep_finally_markers) = (
             lines.emitter.classifiers,
             lines.emitter.run,
             lines.emitter.owner.clone(),
+            lines.emitter.finally_markers,
         );
         let mut enum_entries = entries_mappings::CallEnumEntries {
             classifiers,
@@ -1205,6 +1200,7 @@ impl Emitter<'_> {
                 objects: &mut objects,
                 enum_entries: &mut enum_entries,
                 scopes: scopes.as_mut(),
+                keep_finally_markers,
             },
         );
         self.inline_scopes = scopes;
@@ -1822,8 +1818,13 @@ impl Emitter<'_> {
                     }
                     // In a method the coroutine transformer owns, a suspension's `mark` stays
                     // the stand-in instruction it was read from, without interning
-                    // `InlineMarker`. Any other machine reads the marker call itself.
-                    if self.transformer_owns_method() && is_inline_marker(node, Some("mark")) {
+                    // `InlineMarker`. A `kept_for_inlining` (`$$forInline` / inline-only) copy
+                    // is not transformed itself and borrows its caller's continuation, so its
+                    // spliced marker calls must stay real `InlineMarker.mark` invocations.
+                    if self.transformer_owns_method()
+                        && !self.borrows_caller_continuation()
+                        && is_inline_marker(node, Some("mark"))
+                    {
                         code.suspend_marker_call();
                         continue;
                     }

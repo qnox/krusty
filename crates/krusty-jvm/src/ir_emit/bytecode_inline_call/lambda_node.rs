@@ -694,7 +694,6 @@ impl Emitter<'_> {
         &mut self,
         argument: u32,
         callee: &str,
-        callee_suspends: bool,
         crossinline: bool,
     ) -> Result<LambdaArgument, &'static str> {
         let reference_line = matches!(self.ir.expr(argument), IrExpr::CallableReference(_))
@@ -723,10 +722,12 @@ impl Emitter<'_> {
         let declared_result = self.ir.functions[impl_fn as usize].ret;
         // A suspension in the body passes on the caller's continuation, which the lambda captures
         // as its last value, as kotlinc's lambda captures `$completion`. A suspend lambda passes on
-        // its own `$completion`, its last parameter. A lambda of a suspend inline function captures
-        // nothing for it: kotlinc writes its continuation reads as fake continuations, which the
-        // caller's coroutine transformer replaces with the machine's own.
-        let fake_continuations = if !suspend && callee_suspends && self.transformer_owns_method() {
+        // its own `$completion`, its last parameter. Any non-suspend inline lambda placed in a
+        // method the coroutine transformer owns (or a `kept_for_inlining` copy that borrows its
+        // caller's continuation) captures nothing for it: kotlinc writes its continuation reads as
+        // fake continuations, which the caller's coroutine transformer replaces with the
+        // machine's own.
+        let fake_continuations = if !suspend && self.transformer_owns_method() {
             self.continuation_reads_within(inline_body)
         } else {
             Vec::new()
@@ -809,9 +810,23 @@ impl Emitter<'_> {
         let caller_export = self.export_private_calls;
         self.crossinline_lambda_body |= crossinline;
         self.export_private_calls |= crossinline;
+        let mut tail = inline_body;
+        while let IrExpr::Block {
+            value: Some(value), ..
+        } = self.ir.expr(tail)
+        {
+            tail = *value;
+        }
+        let omit_end_line = (reference_line.is_none()
+            && declared_result != Ty::Unit
+            && self.ir.checked_type(tail) != Some(Ty::Unit))
+        .then_some(tail);
+        let caller_omitted_end =
+            std::mem::replace(&mut self.omitted_evaluated_result_end, omit_end_line);
         let result = self.in_lambda_body(LambdaBody::Method, |emitter| {
             emitter.emit_fn_body_inline(inline_body, &parameter_slots, &mut scratch)
         });
+        self.omitted_evaluated_result_end = caller_omitted_end;
         self.crossinline_lambda_body = caller_crossinline;
         self.leave_inline_lambda_body(caller_in_lambda);
         self.export_private_calls = caller_export;

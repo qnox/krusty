@@ -290,7 +290,7 @@ impl Emitter<'_> {
         self.probe_intrinsic_suspension(e, code);
         self.machine_after(suspension, code);
         self.close_declared_suspension(e, code);
-        if !code.is_dead() {
+        if !code.is_dead() && self.omitted_evaluated_result_end != Some(e) {
             if let Some(line) = self.ir.evaluated_result_end_line(e) {
                 self.mark_expression_line(e, line, code);
                 code.nop();
