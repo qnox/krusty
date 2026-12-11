@@ -1448,6 +1448,26 @@ impl CheckedBackendCallables {
         self.freeze_callables(identities, provider)
     }
 
+    /// Freeze one external callable selected by a module-IR plugin, optionally attaching its
+    /// completed builtin implementation overrides.
+    pub(crate) fn freeze_plugin_external_callable(
+        &mut self,
+        identity: ExternalCallableId,
+        provider: &dyn SymbolSource,
+        builtin_implementations: Option<Box<[BuiltinImplementation]>>,
+    ) -> Result<(), DependencyFactError> {
+        if self.callables.contains_key(&identity) {
+            return Ok(());
+        }
+        self.freeze_callable(identity, &mut |id| provider.external_callable(id))?;
+        if let Some(implementations) = builtin_implementations {
+            if let Some(fact) = self.callables.get_mut(&identity) {
+                fact.builtin_implementations = implementations;
+            }
+        }
+        Ok(())
+    }
+
     fn freeze_callables(
         &mut self,
         identities: impl IntoIterator<Item = ExternalCallableId>,

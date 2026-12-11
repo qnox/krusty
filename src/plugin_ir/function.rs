@@ -813,7 +813,6 @@ fn external_callable_identity(
             },
         ));
     }
-
     let declared = callable
         .declared_params
         .as_deref()

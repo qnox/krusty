@@ -69,6 +69,38 @@ impl CheckedModule {
             .collect::<Vec<_>>();
         transform.transform(&mut files, diags);
     }
+
+    /// Rewrite the checked files of this module using `transform`, before any target lowering.
+    pub(super) fn transform_with(
+        &mut self,
+        index: &crate::fir::ResolvedModuleIndex,
+        dispatched_classes: &[crate::types::TypeName],
+        transform: impl FnOnce(
+            &mut [super::ModuleFile<'_>],
+            &PassTwoSymbols,
+            &crate::fir::ResolvedModuleIndex,
+            &[crate::types::TypeName],
+            &mut DiagSink,
+        ),
+        diags: &mut DiagSink,
+    ) {
+        let mut files = self
+            .files
+            .iter_mut()
+            .map(|file| super::ModuleFile {
+                source: file.source,
+                ir: &mut file.ir,
+                callables: &mut file.callables,
+            })
+            .collect::<Vec<_>>();
+        transform(
+            &mut files,
+            &self.state.symbols,
+            index,
+            dispatched_classes,
+            diags,
+        );
+    }
 }
 
 /// The checked files of one module, in source order, as Pass 2 hands them off.

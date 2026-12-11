@@ -110,10 +110,79 @@ pub fn emit_analyzed_transforming<B: Backend>(
             artifacts: &mut *sink,
         },
     );
-    if let Some(mut module) = checked.filter(|_| !diags.has_errors()) {
+    if let Some((mut module, _)) = checked.filter(|_| !diags.has_errors()) {
         if let Some(transform) = transform {
             module.transform(transform, diags);
         }
+        if !diags.has_errors() {
+            target_emission::emit_program(vec![module], &mut target, diags, sink);
+        }
+    }
+    if !diags.has_errors() {
+        backend.check_module(&state, diags);
+    }
+    if !diags.has_errors() {
+        backend
+            .finalize(state, &module_name)
+            .into_iter()
+            .for_each(|artifact| sink(ArtifactOrigin::Module, artifact));
+    }
+}
+
+/// Observes Pass 2's checked bodies and transforms the retained checked module before target
+/// emission.
+pub(crate) trait ObservedModuleTransform: CheckedBodyObserver {
+    fn finish_and_transform(
+        self,
+        files: &mut [ModuleFile<'_>],
+        symbols: &crate::resolve::PassTwoSymbols,
+        index: &crate::fir::ResolvedModuleIndex,
+        dispatched_classes: &[crate::types::TypeName],
+        diags: &mut DiagSink,
+    );
+}
+
+/// [`emit_analyzed_with_origins_to`] running `transform` as both the Pass-2 checked-body observer
+/// and the pre-target whole-module IR transform.
+pub(crate) fn emit_analyzed_observing_and_transforming<B: Backend>(
+    analysis: impl Into<StreamingSourceSetAnalysis>,
+    stems: &[String],
+    backend: &B,
+    mut transform: impl ObservedModuleTransform,
+    diags: &mut DiagSink,
+    sink: &mut dyn FnMut(ArtifactOrigin, Artifact),
+) {
+    let analysis = analysis.into();
+    let module_name = analysis.session().module_name().to_owned();
+    let mut state = B::State::default();
+    let mut dependency_support = dependency_body_emission::DependencySupportState::default();
+    let mut target = TargetEmission {
+        backend,
+        state: &mut state,
+        dependency_support: &mut dependency_support,
+    };
+    let checked = emit_analyzed_into(
+        analysis,
+        stems,
+        &mut target,
+        diags,
+        PassTwoHooks {
+            writes_dependency_klib_ir: false,
+            retains_module: true,
+            before_target: None,
+            checked_bodies: Some(&mut transform),
+            artifacts: &mut *sink,
+        },
+    );
+    if let Some((mut module, index)) = checked.filter(|_| !diags.has_errors()) {
+        module.transform_with(
+            &index,
+            &backend.dispatched_dependency_classes(),
+            |files, symbols, index, dispatched, diags| {
+                transform.finish_and_transform(files, symbols, index, dispatched, diags)
+            },
+            diags,
+        );
         if !diags.has_errors() {
             target_emission::emit_program(vec![module], &mut target, diags, sink);
         }
@@ -196,7 +265,10 @@ fn emit_analyzed_into<B: Backend>(
     emission: &mut TargetEmission<'_, B>,
     diags: &mut DiagSink,
     hooks: PassTwoHooks<'_>,
-) -> Option<target_emission::CheckedModule> {
+) -> Option<(
+    target_emission::CheckedModule,
+    crate::fir::ResolvedModuleIndex,
+)> {
     let backend = emission.backend;
     let PassTwoHooks {
         writes_dependency_klib_ir,
@@ -761,8 +833,12 @@ fn emit_analyzed_into<B: Backend>(
             .all(crate::fir::DefaultArgumentStore::is_empty),
         "Pass 2 must consume every checked signature default"
     );
-    (backend.emits_dependency_support() || retains_module)
-        .then(|| retained.into_module(&module_name, stems, symbols, backend_module_facts))
+    (backend.emits_dependency_support() || retains_module).then(|| {
+        (
+            retained.into_module(&module_name, stems, symbols, backend_module_facts),
+            module_index,
+        )
+    })
 }
 
 /// The module takes over what one file reported while its bodies were checked and lowered.
