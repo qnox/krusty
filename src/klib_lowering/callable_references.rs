@@ -1,7 +1,6 @@
 //! Exact serialized declaration references and their unadapted invocation wrappers.
 
 use crate::libraries::function_classifiers;
-use crate::metadata::id_signature::KlibPublicIdSignature;
 use crate::metadata::klib_ir::tree::{
     KlibIrArena, KlibIrArguments, KlibIrBody, KlibIrExpr, KlibIrExprId, KlibIrExprKind,
     KlibIrFunctionId, KlibIrNullability, KlibIrParameter, KlibIrStatement, KlibIrType,
@@ -11,7 +10,8 @@ use crate::types::{Ty, TyKind};
 
 pub(super) struct DeclarationReference<'a> {
     pub(super) invoke: KlibIrFunctionId,
-    pub(super) target: &'a KlibPublicIdSignature,
+    /// The serialized target: a public declaration, or a function private to its file.
+    pub(super) target: &'a KlibIrSignature,
     pub(super) returned: KlibIrExprId,
     pub(super) arity: usize,
     pub(super) receiver: Option<BoundReceiver<'a>>,
@@ -46,9 +46,12 @@ pub(super) fn declaration_reference<'a>(
     if bound_values.len() > 1 || target.kind != KlibIrSymbolKind::Function {
         return None;
     }
-    let KlibIrSignature::Public(target_signature) = &target.signature else {
+    if !matches!(
+        target.signature,
+        KlibIrSignature::Public(_) | KlibIrSignature::FileLocal { .. }
+    ) {
         return None;
-    };
+    }
     let KlibIrType::Simple {
         classifier,
         nullability,
@@ -118,7 +121,12 @@ pub(super) fn declaration_reference<'a>(
     else {
         return None;
     };
-    if &access.symbol != target || !access.type_arguments.is_empty() {
+    // A public generic declaration binds provider formals this admission does not yet reflect;
+    // only a function private to its file, whose formals the unit itself declares, is generic.
+    if &access.symbol != target
+        || (!access.type_arguments.is_empty()
+            && matches!(target.signature, KlibIrSignature::Public(_)))
+    {
         return None;
     }
     let receiver = bound_values.first().map(|operand| BoundReceiver {
@@ -167,7 +175,7 @@ pub(super) fn declaration_reference<'a>(
     }
     Some(DeclarationReference {
         invoke: *invoke,
-        target: target_signature,
+        target: &target.signature,
         returned: *returned,
         arity: family.arity(),
         receiver,

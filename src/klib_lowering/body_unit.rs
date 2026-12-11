@@ -1416,6 +1416,43 @@ impl<'s> CallLinker for Linker<'_, 's> {
         }
     }
 
+    fn reflect_local_formals(
+        &mut self,
+        ir: &mut IrFile,
+        callee: &KlibIrSignature,
+        function: FunId,
+    ) -> Result<(), KlibBodyDeclineReason> {
+        let identity = match (self.unpublished_internal_function(callee), callee) {
+            (Some(identity), _) => identity,
+            (None, &KlibIrSignature::FileLocal { file, slot }) => {
+                match self.sources.bodies.linked_origin(
+                    &self.active_module,
+                    &KlibDeclarationSignature::FileLocal { file, slot },
+                ) {
+                    KlibCalleeOrigin::Exact(identity) => identity,
+                    _ => return Ok(()),
+                }
+            }
+            _ => return Ok(()),
+        };
+        let Some((arena, declaration)) = self.sources.bodies.function(&identity) else {
+            return Ok(());
+        };
+        if declaration.type_parameters.is_empty() || ir.signatures.contains_key(&function) {
+            return Ok(());
+        }
+        let (types, _, _) =
+            super::function_lowering::file_private_formals(&identity, arena, declaration)?;
+        inline_functions::sign_type_parameters(
+            ir,
+            function,
+            declaration,
+            &types,
+            None,
+            &mut |name| self.is_interface(name),
+        )
+    }
+
     fn is_subtype(
         &self,
         parameters: &super::klib_types::KlibTypeParameters,
