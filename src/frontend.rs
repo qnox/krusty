@@ -1825,6 +1825,7 @@ where
         // argument may name a top-level constant.
         crate::resolve::publish_checked_compile_time_constants(
             &files[..inferred_end],
+            &sources[..inferred_end],
             &mut symbols,
         );
         crate::resolve::publish_checked_declaration_annotations(
@@ -1981,6 +1982,7 @@ where
         // it (an annotation argument), exactly as when no other declaration failed.
         crate::resolve::publish_checked_compile_time_constants(
             &files[..inferred_end],
+            &sources[..inferred_end],
             &mut symbols,
         );
         // Declarations that finalized stay candidates, so their declaration annotations are
