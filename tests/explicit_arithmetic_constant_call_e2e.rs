@@ -26,9 +26,11 @@ fn explicit_arithmetic_calls_do_not_narrow_like_literals() {
     const REJECTED: &str = r#"
 fun fooByte(p: Byte) = p
 fun fooLong(p: Long) = p
-fun test() {
+const val DIV_ZERO: Long = 1.div(0)
+fun test(x: Int) {
     fooByte(1.plus(1))
     fooLong(1.plus(1))
+    fooLong(x.plus(1))
 }
 "#;
     let result = common::compiler_diagnostics(
