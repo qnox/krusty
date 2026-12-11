@@ -48,6 +48,11 @@ impl Checker<'_> {
         if !self.expr_types[e.0 as usize].is_platform_nullable() && !self.has_enhanced_result(e) {
             return;
         }
+        // A read of a compile-time constant is replaced by its value, which is never `null`, so
+        // there is nothing to guard.
+        if self.resolved_constants.contains_key(&e) {
+            return;
+        }
         if expected_type_rejects_null(expected) {
             self.platform_narrowings.insert(e, position);
         }

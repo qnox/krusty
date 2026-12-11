@@ -604,6 +604,9 @@ const val LETTER: Char = Bar.LETTER
 const val HALF: Double = Bar.HALF
 const val SHIFTED: Int = Bar.SHIFTED
 const val SELECTED: Byte = Bar.SELECTED
+const val PLAIN: String = Bar.PLAIN
+const val TEXT_CONST: String = Bar.TEXT
+const val JOINED_CONST: String = Bar.JOINED
 
 fun readRuntime(): Int = Bar.NOT_CONSTANT
 fun text(): String = Bar.TEXT
