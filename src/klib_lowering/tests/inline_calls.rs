@@ -1,7 +1,9 @@
 //! A call of an inline function in a dependency body is expanded from the function's lowered
 //! body, as kotlinc expands it when it links a library compiled before Kotlin 2.4.20.
 
-use super::demo_package::{demo_inlining, demo_suspend_inlining, operator, Body, Demo, T};
+use super::demo_package::{
+    demo_file_private_inlining, demo_inlining, demo_suspend_inlining, operator, Body, Demo, T,
+};
 use super::{base, local_symbol, validated, DependencyBodyUnit};
 use crate::ir::{Callee, FunId, IrConst, IrExpr, IrFile};
 use crate::metadata::klib_ir::tree::{
@@ -762,6 +764,38 @@ fn a_return_of_a_call_of_an_inline_function_that_never_completes_lowers() {
     // The call stands in the return's place: no `Unit` converts to `Int`, and no return carries it.
     assert_eq!(returns_in(ir), 0);
     assert_eq!(callers(ir, forever), Vec::<FunId>::new());
+}
+
+/// [`returning_a_call_of_a_loop`] with `forever` a top-level function private to its file, as
+/// atomicfu's generated `loop` helper of a top-level `inline` function is.
+#[test]
+fn a_return_of_a_call_of_a_file_private_inline_function_that_never_completes_lowers() {
+    let demo = demo_file_private_inlining(
+        &[
+            ("forever", &[T::Int], T::Unit),
+            ("caller", &[T::Int], T::Int),
+        ],
+        &["forever"],
+        &["forever"],
+        |name, body| match name {
+            "forever" => {
+                let loop_body = body.block(Vec::new(), T::Unit);
+                let condition = body.boolean(true);
+                Some(vec![body.loop_(1, condition, loop_body, false)])
+            }
+            _ => {
+                let argument = body.param(0);
+                let call = body.call("forever", vec![argument], T::Unit);
+                Some(vec![body.ret(call)])
+            }
+        },
+    );
+    let mut unit = DependencyBodyUnit::default();
+    demo.lower(&mut unit, "caller", &["caller"])
+        .expect("the file-private expansion never reaches the return's value");
+    let ir = unit.ir();
+    validated(ir);
+    assert_eq!(returns_in(ir), 0);
 }
 
 #[test]
