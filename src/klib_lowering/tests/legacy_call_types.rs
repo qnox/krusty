@@ -239,8 +239,15 @@ fn a_call_of_the_body_itself_keeps_its_own_type_parameter() {
         .lower(&mut unit, "again", &["again"])
         .unwrap_or_else(|_| panic!("{}", demo.declined("again", &["again"])));
     validated(unit.ir());
+    // The formal's identity is minted from a process-wide counter, so its number is not pinned.
+    let lowered = lowered_body(&unit, function);
+    let (_, tail) = lowered
+        .split_once("metadata-tp:")
+        .expect("the formal is named");
+    let digits = tail.chars().take_while(char::is_ascii_digit).count();
+    let formal = &tail[..digits];
     assert_eq!(
-        lowered_body(&unit, function),
-        "scope {scope {ImplicitCoercion<Obj(TypeName(\"kotlin/collections/List\"), [Obj(TypeName(\"kotlin/collections/List\"), [TyParam(\"\\0metadata-tp:2\", Nullable(Obj(TypeName(\"kotlin/Any\"), [])))])])>(call again(v0!: kotlin/Any?)): Obj(TypeName(\"kotlin/collections/List\"), [Obj(TypeName(\"kotlin/collections/List\"), [TyParam(\"\\0metadata-tp:2\", Nullable(Obj(TypeName(\"kotlin/Any\"), [])))])]); return@Some(0) written CastNonNull<Obj(TypeName(\"kotlin/collections/List\"), [TyParam(\"\\0metadata-tp:2\", Nullable(Obj(TypeName(\"kotlin/Any\"), [])))])>(v0!: kotlin/Any?): Obj(TypeName(\"kotlin/collections/List\"), [TyParam(\"\\0metadata-tp:2\", Nullable(Obj(TypeName(\"kotlin/Any\"), [])))]): Nothing}: Nothing}"
+        lowered.replace(&format!("metadata-tp:{formal}"), "metadata-tp:N"),
+        "scope {scope {ImplicitCoercion<Obj(TypeName(\"kotlin/collections/List\"), [Obj(TypeName(\"kotlin/collections/List\"), [TyParam(\"\\0metadata-tp:N\", Nullable(Obj(TypeName(\"kotlin/Any\"), [])))])])>(call again(v0!: kotlin/Any?)): Obj(TypeName(\"kotlin/collections/List\"), [Obj(TypeName(\"kotlin/collections/List\"), [TyParam(\"\\0metadata-tp:N\", Nullable(Obj(TypeName(\"kotlin/Any\"), [])))])]); return@Some(0) written CastNonNull<Obj(TypeName(\"kotlin/collections/List\"), [TyParam(\"\\0metadata-tp:N\", Nullable(Obj(TypeName(\"kotlin/Any\"), [])))])>(v0!: kotlin/Any?): Obj(TypeName(\"kotlin/collections/List\"), [TyParam(\"\\0metadata-tp:N\", Nullable(Obj(TypeName(\"kotlin/Any\"), [])))]): Nothing}: Nothing}"
     );
 }
