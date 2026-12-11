@@ -16,6 +16,7 @@ import org.gradle.api.provider.Property
 import org.gradle.api.plugins.JavaPluginExtension
 import org.gradle.api.tasks.Classpath
 import org.gradle.api.tasks.CacheableTask
+import org.gradle.api.tasks.IgnoreEmptyDirectories
 import org.gradle.api.tasks.Input
 import org.gradle.api.tasks.InputFile
 import org.gradle.api.tasks.InputFiles
@@ -26,6 +27,7 @@ import org.gradle.api.tasks.OutputDirectory
 import org.gradle.api.tasks.OutputFile
 import org.gradle.api.tasks.PathSensitive
 import org.gradle.api.tasks.PathSensitivity
+import org.gradle.api.tasks.SkipWhenEmpty
 import org.gradle.api.tasks.TaskAction
 import org.gradle.api.tasks.TaskProvider
 import org.gradle.build.event.BuildEventsListenerRegistry
@@ -602,6 +604,12 @@ abstract class KrustyCompileTask @Inject constructor(
     private val execOperations: ExecOperations,
     private val fileSystemOperations: FileSystemOperations,
 ) : KrustyCompilation() {
+    @get:InputFiles
+    @get:SkipWhenEmpty
+    @get:IgnoreEmptyDirectories
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract override val sourceFiles: ConfigurableFileCollection
+
     @get:OutputDirectory
     abstract val destinationDirectory: DirectoryProperty
 
@@ -622,7 +630,6 @@ abstract class KrustyCompileTask @Inject constructor(
         val destination = destinationDirectory.get().asFile
         if (sources.isEmpty()) {
             fileSystemOperations.delete { delete(destination) }
-            destination.mkdirs()
             handoff.get().asFile.writeText("")
             return
         }
