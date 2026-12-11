@@ -48,7 +48,7 @@ impl BodyLowering<'_> {
         if !names_formal_of(arena, ty, callee) {
             return self.semantic(ty);
         }
-        let mut types = self.header.type_parameters().clone();
+        let mut types = self.types.clone();
         for (index, argument) in access.type_arguments.iter().enumerate() {
             let (Some(argument), Ok(index)) = (argument, u32::try_from(index)) else {
                 continue;

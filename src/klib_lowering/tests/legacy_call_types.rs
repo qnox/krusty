@@ -188,5 +188,10 @@ fn a_marked_callee_type_parameter_is_read_as_the_nullable_argument() {
 
 #[test]
 fn a_callee_type_parameter_the_call_does_not_apply_declines() {
-    assert!(lowered(CallType::UnappliedCalleeTypeParameter).is_err());
+    assert_eq!(
+        lowered(CallType::UnappliedCalleeTypeParameter),
+        Err("the KLIB body of `demo.caller` \
+             (it uses a type parameter its declaration does not bind)"
+            .to_owned())
+    );
 }
