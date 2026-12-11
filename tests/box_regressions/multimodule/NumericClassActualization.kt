@@ -1,4 +1,6 @@
 // KOTLINC_VERSION: [2.5.0,)
+// kotlinc-native and kotlinc-wasm 2.5.0 fail to widen Int-backed @NumericClass to Long.
+// TARGET_BACKEND: JVM_IR
 // LANGUAGE: +MultiPlatformProjects
 // ALLOW_KOTLIN_PACKAGE
 // MODULE: common
