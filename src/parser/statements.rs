@@ -610,4 +610,14 @@ impl Parser<'_> {
             .assignment_overload_calls
             .insert(statement.0, call);
     }
+
+    /// Keeps where the written member is named in assignment `statement`, which a backticked
+    /// name makes longer than its decoded spelling.
+    fn record_assignment_member_name(&mut self, statement: StmtId, member: ExprId) {
+        if let Some(span) = self.file.exact_member_name_spans.get(&member.0).copied() {
+            self.file
+                .assignment_member_name_spans
+                .insert(statement.0, span);
+        }
+    }
 }

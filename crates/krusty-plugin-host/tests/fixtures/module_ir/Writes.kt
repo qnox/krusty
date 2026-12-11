@@ -1,5 +1,6 @@
 package sample.writes
 
+import setter.Box
 import setter.Holder
 import setter.counter
 
@@ -10,3 +11,9 @@ fun bump(holder: Holder) {
 }
 
 fun read(): Int = counter
+
+fun swap(box: Box<String>, next: String): String {
+    val previous = box.item
+    box.item = next
+    return previous
+}

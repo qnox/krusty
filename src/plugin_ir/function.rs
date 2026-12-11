@@ -570,8 +570,6 @@ impl BodyEncoder<'_, '_> {
     ) -> Result<CallIr, Refusal> {
         let FirPropertyTarget::External {
             property,
-            result,
-            parameters,
             extension_receiver_parameter: None,
             dispatch: FirPropertyDispatch::Ordinary,
             ..
@@ -597,47 +595,26 @@ impl BodyEncoder<'_, '_> {
         let Some(realization) = platform.external_callable(accessor) else {
             return Err(self.refuse(span, "an accessor the platform does not describe"));
         };
-        let (package, classes) = match (&realization.declaration_owner, dispatch_receiver) {
-            (Some(SemanticCallableOwner::Package(package)), None) => {
-                (package_name(*package), Vec::new())
-            }
-            (Some(SemanticCallableOwner::Classifier(_)), Some(receiver)) => {
-                let class = class_name(self.receiver_class(receiver.value, span)?);
-                (class.package, class.classes)
-            }
-            _ => return Err(self.refuse(span, "a property of unknown owner")),
-        };
-        let name = property.name.clone();
-        // The setter's one value parameter is the property's type; the getter's result is.
-        let property_type = match written {
-            None => result.get(),
-            Some(_) => match parameters.as_ref() {
-                [value] => value.get(),
-                _ => return Err(self.refuse(span, "a setter without exactly one parameter")),
-            },
-        };
+        let receiver = dispatch_receiver
+            .map(|receiver| self.receiver_class(receiver.value, span))
+            .transpose()?;
+        let (identity, layout) = external_callable_identity(platform, &realization, receiver)
+            .map_err(|what| self.refuse(span, what))?;
+        if layout.dispatch != dispatch_receiver.is_some()
+            || layout.extension
+            || layout.values != usize::from(written.is_some())
+        {
+            return Err(self.refuse(span, "a property accessor with unexpected arguments"));
+        }
         let mut arguments = Vec::new();
         if let Some(receiver) = self.converted_receiver(dispatch_receiver, span)? {
             arguments.push(Some(receiver));
         }
-        let (kind, value_parameters) = match written {
-            None => (CallableKind::Property { name }, Vec::new()),
-            Some((value, conversion)) => {
-                let identity = self.ty(property_type, span)?;
-                arguments.push(Some(self.converted(value, conversion, span)?));
-                (CallableKind::PropertySetter { name }, vec![identity])
-            }
-        };
+        if let Some((value, conversion)) = written {
+            arguments.push(Some(self.converted(value, conversion, span)?));
+        }
         Ok(CallIr {
-            callee: Callee::External(Box::new(CallableIdentity {
-                kind,
-                package,
-                classes,
-                type_parameters: 0,
-                context_parameters: Vec::new(),
-                extension_receiver: None,
-                value_parameters,
-            })),
+            callee: Callee::External(Box::new(identity)),
             ty: self.ty(ty, span)?,
             type_arguments: Vec::new(),
             arguments,
@@ -709,84 +686,170 @@ impl BodyEncoder<'_, '_> {
         receiver: Option<TypeName>,
         span: Span,
     ) -> Result<(Callee, Layout), Refusal> {
-        let Some(realization) = self
-            .observed
-            .symbols
-            .semantic_platform()
-            .external_callable(declaration)
-        else {
+        let platform = self.observed.symbols.semantic_platform();
+        let Some(realization) = platform.external_callable(declaration) else {
             return Err(self.refuse(
                 span,
                 "a call to a dependency the platform does not describe",
             ));
         };
-        let callable = &realization.callable;
-        let (dispatch, extension) = match realization.kind {
-            ExternalCallableKind::TopLevel => (false, false),
-            ExternalCallableKind::Extension => (false, true),
-            ExternalCallableKind::Member => (true, false),
-            other => return Err(self.refuse(span, format!("a call realized as {other:?}"))),
-        };
-        if callable.external_property_identity.is_some() {
+        if realization.callable.external_property_identity.is_some() {
             return Err(self.refuse(span, "a call to a property accessor"));
         }
-        if callable.context_count != 0 {
-            return Err(self.refuse(span, "a call to a function with context parameters"));
-        }
-        let (package, classes) = match realization.declaration_owner {
-            Some(SemanticCallableOwner::Package(package)) if !dispatch => {
-                (package_name(package), Vec::new())
+        let (identity, layout) = external_callable_identity(platform, &realization, receiver)
+            .map_err(|what| self.refuse(span, what))?;
+        Ok((Callee::External(Box::new(identity)), layout))
+    }
+}
+
+/// The dependency callable `realization`, named for a member call or accessor by `receiver`'s
+/// class, alongside its argument layout in kotlinc's parameter order.
+fn external_callable_identity(
+    platform: &dyn crate::libraries::SemanticPlatform,
+    realization: &crate::libraries::ExternalCallableRealization,
+    receiver: Option<TypeName>,
+) -> Result<(CallableIdentity, Layout), String> {
+    let callable = &realization.callable;
+    let (dispatch, extension) = match realization.kind {
+        ExternalCallableKind::TopLevel => (false, false),
+        ExternalCallableKind::Extension => (false, true),
+        ExternalCallableKind::Member => (true, false),
+        other => return Err(format!("a call realized as {other:?}")),
+    };
+    if callable.context_count != 0 {
+        return Err("a call to a function with context parameters".into());
+    }
+    let (package, classes, class_record) =
+        match (&realization.declaration_owner, dispatch, receiver) {
+            (Some(SemanticCallableOwner::Package(package)), false, _) => {
+                (package_name(*package), Vec::new(), None)
             }
-            Some(SemanticCallableOwner::Classifier(_)) if dispatch => {
-                let Some(receiver) = receiver else {
-                    return Err(self.refuse(span, "a member call without its receiver"));
-                };
+            (Some(SemanticCallableOwner::Classifier(declaring_class)), true, Some(receiver)) => {
                 let class = class_name(receiver);
-                (class.package, class.classes)
+                let record = (receiver == *declaring_class)
+                    .then(|| platform.classifier(*declaring_class))
+                    .flatten()
+                    .map(|classifier| (*declaring_class, classifier));
+                (class.package, class.classes, record)
             }
-            _ => return Err(self.refuse(span, "a call to a dependency of unknown owner")),
+            (Some(SemanticCallableOwner::Classifier(_)), true, None) => {
+                return Err("a member call without its receiver".into());
+            }
+            _ => return Err("a call to a dependency of unknown owner".into()),
         };
-        let formals: &[crate::types::TyParamName] = callable
-            .generic_sig
-            .as_ref()
-            .map_or(&[], |signature| &signature.formals);
-        let declared = callable.declared_params.as_deref().ok_or_else(|| {
-            self.refuse(span, "a call to a dependency without declared parameters")
-        })?;
-        let parameters = TypeParameters(formals);
+    let formals: &[crate::types::TyParamName] = callable
+        .generic_sig
+        .as_ref()
+        .map_or(&[], |signature| &signature.formals);
+    let parameters = TypeParameters {
+        callable: formals,
+        class: class_record.as_ref().map(|(owner, classifier)| {
+            (
+                *owner,
+                &classifier.type_params()[..classifier.own_type_parameter_count],
+            )
+        }),
+    };
+    if let Some(property_id) = callable.external_property_identity {
+        let Some(property) = platform.external_property(property_id) else {
+            return Err("a property the platform does not describe".into());
+        };
+        let is_setter = property.setter.is_some() && property.setter == callable.external_identity;
+        let is_getter = Some(property.getter) == callable.external_identity;
+        if !is_setter && !is_getter {
+            return Err("an accessor that does not belong to its property".into());
+        }
+        if extension {
+            return Err("an extension property accessor".into());
+        }
+        if !formals.is_empty() {
+            return Err("a generic property accessor".into());
+        }
+        let declared = callable
+            .declared_params
+            .as_deref()
+            .ok_or_else(|| "a property accessor without declared parameters".to_string())?;
         let declared = declared
             .iter()
-            .map(|ty| identity(*ty, parameters).map_err(|what| self.refuse(span, what)))
+            .map(|ty| identity(*ty, parameters))
             .collect::<Result<Vec<_>, _>>()?;
-        let (extension_receiver, value_parameters) = if extension {
-            let Some((receiver, values)) = declared.split_first() else {
-                return Err(self.refuse(span, "an extension without its receiver"));
-            };
-            (Some(receiver.clone()), values.to_vec())
+        let (kind, value_parameters) = if is_setter {
+            if declared.len() != 1 {
+                return Err("a setter without exactly one parameter".into());
+            }
+            (
+                CallableKind::PropertySetter {
+                    name: property.name.clone(),
+                },
+                declared,
+            )
         } else {
-            (None, declared)
+            if !declared.is_empty() {
+                return Err("a getter with unexpected parameters".into());
+            }
+            (
+                CallableKind::Property {
+                    name: property.name.clone(),
+                },
+                Vec::new(),
+            )
         };
         let values = value_parameters.len();
-        Ok((
-            Callee::External(Box::new(CallableIdentity {
-                kind: CallableKind::Function {
-                    name: callable.name.clone(),
-                },
+        return Ok((
+            CallableIdentity {
+                kind,
                 package,
                 classes,
-                type_parameters: formals.len() as u32,
+                type_parameters: 0,
                 context_parameters: Vec::new(),
-                extension_receiver,
+                extension_receiver: None,
                 value_parameters,
-            })),
+            },
             Layout {
                 dispatch,
-                extension,
+                extension: false,
                 values,
-                type_parameters: formals.len(),
+                type_parameters: 0,
             },
-        ))
+        ));
     }
+
+    let declared = callable
+        .declared_params
+        .as_deref()
+        .ok_or_else(|| "a call to a dependency without declared parameters".to_string())?;
+    let declared = declared
+        .iter()
+        .map(|ty| identity(*ty, parameters))
+        .collect::<Result<Vec<_>, _>>()?;
+    let (extension_receiver, value_parameters) = if extension {
+        let Some((receiver, values)) = declared.split_first() else {
+            return Err("an extension without its receiver".into());
+        };
+        (Some(receiver.clone()), values.to_vec())
+    } else {
+        (None, declared)
+    };
+    let values = value_parameters.len();
+    Ok((
+        CallableIdentity {
+            kind: CallableKind::Function {
+                name: callable.name.clone(),
+            },
+            package,
+            classes,
+            type_parameters: formals.len() as u32,
+            context_parameters: Vec::new(),
+            extension_receiver,
+            value_parameters,
+        },
+        Layout {
+            dispatch,
+            extension,
+            values,
+            type_parameters: formals.len(),
+        },
+    ))
 }
 
 /// Where a callee's arguments go in kotlinc's parameter order.
