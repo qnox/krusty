@@ -75,7 +75,10 @@ impl KlibBodyDecline {
     /// This decline of the function `name`, which a file-private declaration reports with its
     /// source name because its signature is only a file and a slot.
     pub(super) fn named(mut self, name: &str) -> Self {
-        if matches!(*self.declaration, KlibDeclarationSignature::FileLocal { .. }) {
+        if matches!(
+            *self.declaration,
+            KlibDeclarationSignature::FileLocal { .. }
+        ) {
             self.file_private_name = Some(name.into());
         }
         self
