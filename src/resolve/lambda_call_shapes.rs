@@ -60,6 +60,18 @@ pub(super) struct UntypedLambdaCall<'a> {
     pub(super) expected: Option<Ty>,
 }
 
+pub(super) struct KnownCallGenericInputs<'a> {
+    pub(super) call: ExprId,
+    pub(super) args: &'a [ExprId],
+    pub(super) call_fn_name: Option<&'a str>,
+    pub(super) expected: Option<Ty>,
+    pub(super) adapted_outer: Option<crate::symbol_resolver::GSigBinds>,
+    pub(super) known_sig: Option<&'a super::callable_signature::Signature>,
+    pub(super) known_call_shape: Option<&'a super::ContextualCallShape>,
+    pub(super) known_argument_parameters: Option<&'a [usize]>,
+    pub(super) toplevel_partial: Option<&'a [Option<Ty>]>,
+}
+
 impl Checker<'_> {
     /// Project an explicitly declared Kotlin function classifier (`FunctionN<P..., R>`) onto the
     /// exact callable shape published by its semantic provider. Callable objects remain nominal:
@@ -1562,8 +1574,12 @@ impl Checker<'_> {
             "contextual lambda result declared={:?} expected={expected:?}",
             signature.ret,
         );
+        let source = self.fed_source();
+        let constrained = crate::symbol_resolver::expected_constrained_result_formals(
+            &source, signature, expected,
+        );
         let symbolic = crate::symbol_resolver::infer_generic_symbolic_return_constraints(
-            &self.fed_source(),
+            &source,
             signature.ret,
             expected,
             &signature.formals,
@@ -1593,6 +1609,9 @@ impl Checker<'_> {
             .collect::<Vec<_>>();
         let mut bindings = crate::symbol_resolver::GSigBinds::default();
         for (formal, actual) in symbolic.bindings {
+            if !constrained.contains(formal.as_str()) {
+                continue;
+            }
             let shapes_lambda_expectation =
                 lambda_expectations
                     .iter()
@@ -1613,7 +1632,9 @@ impl Checker<'_> {
             |actual, bound| self.generic_bound_admits(actual, bound),
         ) {
             for (formal, actual) in inferred {
-                if !symbolic.constrained_formals.contains(formal.as_str()) {
+                if constrained.contains(formal.as_str())
+                    && !symbolic.constrained_formals.contains(formal.as_str())
+                {
                     bindings.entry(formal).or_insert(actual);
                 }
             }
@@ -1623,6 +1644,120 @@ impl Checker<'_> {
             "contextual lambda result bindings={bindings:?}",
         );
         Ok(bindings)
+    }
+
+    pub(super) fn known_call_generic_bindings(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        inputs: KnownCallGenericInputs<'_>,
+    ) -> Result<
+        (
+            crate::symbol_resolver::GSigBinds,
+            crate::fx_hash::HashSet<crate::types::TyParamName>,
+        ),
+        (),
+    > {
+        if let Some(bindings) = inputs.adapted_outer {
+            return Ok((bindings, crate::fx_hash::HashSet::default()));
+        }
+        let Some(generic) = inputs
+            .known_sig
+            .and_then(|signature| signature.generic_sig.as_ref())
+        else {
+            return Ok((
+                crate::symbol_resolver::GSigBinds::default(),
+                crate::fx_hash::HashSet::default(),
+            ));
+        };
+        let mut bindings = crate::symbol_resolver::GSigBinds::default();
+        if let Some(type_arguments) = self
+            .file
+            .call_type_args
+            .get(&inputs.call.0)
+            .map(|syntax| syntax.arguments.clone())
+        {
+            for (formal, argument) in generic.formals.iter().zip(type_arguments) {
+                if argument.is_inference_placeholder() {
+                    continue;
+                }
+                bindings.insert(
+                    crate::types::TyParamName::new(formal),
+                    self.type_ref_ty(scope, &argument),
+                );
+            }
+        }
+        let argument_inferred = inputs.toplevel_partial.map(|partial| {
+            self.known_signature_argument_bindings(
+                generic,
+                partial,
+                inputs
+                    .known_sig
+                    .and_then(|signature| signature.vararg_index),
+                (inputs.known_argument_parameters, inputs.args),
+            )
+        });
+        let mut projected_expected = crate::symbol_resolver::GSigBinds::default();
+        if let Some(expected) = inputs.expected {
+            let result_bindings = match self.contextual_lambda_result_bindings(generic, expected) {
+                Ok(bindings) => bindings,
+                Err(formal) => {
+                    self.report_contextual_result_inference_failure(
+                        scope,
+                        inputs.call,
+                        inputs.args,
+                        inputs.known_argument_parameters,
+                        call_diagnostics::ContextualFormal {
+                            signature: generic,
+                            formal: &formal,
+                        },
+                        inputs.call_fn_name,
+                    );
+                    return Err(());
+                }
+            };
+            let result_bindings = self.expected_result_bindings(
+                generic,
+                argument_inferred.clone().unwrap_or_default(),
+                (inputs.known_argument_parameters, inputs.args),
+                result_bindings,
+            );
+            let unprojected = crate::symbol_resolver::unprojected_expected_result_formals(
+                &self.fed_source(),
+                generic,
+                expected,
+                &result_bindings,
+            );
+            for (formal, actual) in result_bindings {
+                if unprojected.contains(formal.as_str()) {
+                    bindings.entry(formal).or_insert(actual);
+                } else {
+                    projected_expected.insert(formal, actual);
+                }
+            }
+        }
+        if let Some(shape) = inputs.known_call_shape {
+            for (parameter, actual) in shape
+                .context_actual_types
+                .iter()
+                .enumerate()
+                .filter_map(|(parameter, actual)| actual.map(|actual| (parameter, actual)))
+            {
+                crate::symbol_resolver::unify_ty(generic.params[parameter], actual, &mut bindings);
+            }
+        }
+        for (formal, actual) in argument_inferred.into_iter().flatten() {
+            bindings.entry(formal).or_insert(actual);
+        }
+        // Projected expected occurrences (`out`/`in`) bound a variable for lambdas when no value
+        // argument has bound it yet, but remain soft so non-lambda generic calls stay postponed.
+        let mut projected_result_formals = crate::fx_hash::HashSet::default();
+        for (formal, actual) in projected_expected {
+            if let std::collections::hash_map::Entry::Vacant(entry) = bindings.entry(formal) {
+                entry.insert(actual);
+                projected_result_formals.insert(formal);
+            }
+        }
+        Ok((bindings, projected_result_formals))
     }
 
     /// The lambda call shape of a receiver-less call: a top-level overload's, else, for a semantic
