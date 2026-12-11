@@ -19,7 +19,9 @@ use crate::libraries::builtin_member_realization::{
     unsigned_bitwise_combination, UnsignedBitwiseCombination,
 };
 use crate::libraries::intrinsic_const_numeric::is_intrinsic_const;
-use crate::libraries::{CompilerIntrinsic, LibConst, LibraryConst, PrimitiveBinaryIntrinsic};
+use crate::libraries::{
+    CompilerIntrinsic, LibConst, LibraryConst, PrimitiveBinaryIntrinsic, PrimitiveUnaryIntrinsic,
+};
 use crate::types::{
     ConstStringOperation, ConstUnaryNumeric, SemanticCallRole, SemanticCallableOwner, Ty,
 };
@@ -521,14 +523,33 @@ impl<'a> Evaluator<'a> {
                         ty,
                     );
                 }
+                let Expr::Member { receiver, .. } = self.context.file.expr(*callee) else {
+                    return None;
+                };
+                // `a.unaryPlus()`, `a.unaryMinus()` and `b.not()` are the operators `+a`, `-a` and
+                // `!b`: one unary rule serves both spellings.
+                if let Some(operation) = self
+                    .context
+                    .resolved_calls
+                    .get(&expression)
+                    .and_then(selected_scalar_operation)
+                {
+                    let operator = match operation {
+                        ScalarMemberOperation::Unary(PrimitiveUnaryIntrinsic::Identity) => {
+                            UnOp::Plus
+                        }
+                        ScalarMemberOperation::Unary(PrimitiveUnaryIntrinsic::Negate) => UnOp::Neg,
+                        ScalarMemberOperation::BooleanNot => UnOp::Not,
+                        _ => return None,
+                    };
+                    let operand = self.evaluate(*receiver, None)?;
+                    return evaluate_unary(operator, operand, ty);
+                }
                 let intrinsic = self
                     .context
                     .resolved_calls
                     .get(&expression)
                     .and_then(ResolvedCall::compiler_intrinsic)?;
-                let Expr::Member { receiver, .. } = self.context.file.expr(*callee) else {
-                    return None;
-                };
                 let operand = self.evaluate(*receiver, None)?;
                 match intrinsic {
                     CompilerIntrinsic::NumericConversion => {
@@ -566,12 +587,18 @@ impl<'a> Evaluator<'a> {
                     );
                 }
                 // `a.plus(b)` is the operator `a + b`: one arithmetic rule serves both spellings.
-                if let Some(ScalarMemberOperation::Binary(operation)) =
-                    selected_scalar_operation(selected)
-                {
+                if let Some(operation) = selected_scalar_operation(selected) {
                     let receiver = self.evaluate(*receiver, None)?;
                     let argument = self.evaluate(args[0], None)?;
-                    return arithmetic_numeric(operation, receiver, argument, ty);
+                    return match operation {
+                        ScalarMemberOperation::Binary(operation) => {
+                            arithmetic_numeric(operation, receiver, argument, ty)
+                        }
+                        ScalarMemberOperation::Compare | ScalarMemberOperation::StringCompare => {
+                            evaluate_compare_to(&receiver, &argument, ty)
+                        }
+                        ScalarMemberOperation::Unary(_) | ScalarMemberOperation::BooleanNot => None,
+                    };
                 }
                 let intrinsic = if is_string_get(selected) {
                     None
@@ -1002,6 +1029,29 @@ fn evaluate_primitive_intrinsic(
         _ => return None,
     };
     Some(LibraryConst { ty, value })
+}
+
+/// `compareTo` of two builtin scalar or `String` constants, through the one definition the
+/// lowering fold shares.
+fn evaluate_compare_to(
+    receiver: &LibraryConst,
+    argument: &LibraryConst,
+    ty: Ty,
+) -> Option<LibraryConst> {
+    let (left, right) = (
+        crate::fir::library_constant_value(receiver),
+        crate::fir::library_constant_value(argument),
+    );
+    let order = match (&left, &right) {
+        (crate::fir::FirConstant::String(left), crate::fir::FirConstant::String(right)) => {
+            i32::try_from(crate::fir::string_compare_to(left, right)?).ok()?
+        }
+        _ => crate::fir::scalar_compare_to(&left, receiver.ty, &right, argument.ty)? as i32,
+    };
+    Some(LibraryConst {
+        ty,
+        value: LibConst::Int(order),
+    })
 }
 
 fn evaluate_bit_not(operand: LibraryConst, ty: Ty) -> Option<LibraryConst> {
