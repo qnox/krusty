@@ -63,7 +63,7 @@ pub fn actual_without_expect(rendered: &str, listing: &str) -> String {
 /// considers counterparts that disagree. `reason` is the measured sentence for the disagreement.
 pub fn expect_actual_incompatible(expect: &str, actual: &str, reason: &str) -> String {
     format!(
-        "the 'expect' and the 'actual' declarations are incompatible.\n  \
+        "The 'expect' and the 'actual' declarations are incompatible.\n  \
          expect: {expect}\n  actual: {actual}\n  reason: {reason}"
     )
 }

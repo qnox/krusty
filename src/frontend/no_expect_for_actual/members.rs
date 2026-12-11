@@ -278,8 +278,9 @@ pub(super) fn report_members(
                     .ok_or("has an expect counterpart whose syntax was not read")
                     .and_then(|expect| actual.map(|actual| (expect, actual)));
                 match rendered {
-                    Ok((expect, actual)) => diags.error(
+                    Ok((expect, actual)) => diags.error_named(
                         member.name,
+                        crate::diag::names::EXPECT_ACTUAL_INCOMPATIBLE_TYPE_PARAMETER_NAMES,
                         crate::diagnostic_wording::expect_actual_incompatible(
                             &expect,
                             &actual,
