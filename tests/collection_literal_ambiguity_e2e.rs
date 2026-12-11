@@ -209,3 +209,89 @@ fun second(receiver: Receiver?) {
         &reference_args,
     );
 }
+
+#[test]
+fn value_mismatches_cover_the_written_collection_literal() {
+    let source = r#"// LANGUAGE: +CollectionLiterals
+
+class P
+
+class A<T> {
+    companion object {
+        operator fun of(vararg p: P): A<String> = A<String>()
+        fun of(p: P): A<Char> = A<Char>()
+    }
+}
+
+val top: A<Char> = [P()]
+fun default(p: A<Char> = [P()]) {}
+
+fun test() {
+    val x: A<String> = []
+    val y: A<String> = [P()]
+
+    val z: A<Char> = []
+    val t: A<Char> = [P()]
+    var mutable: A<Char> = A<Char>()
+    mutable = [P()]
+    val wrapped: A<Char> = ([P()])
+}
+"#;
+    use krusty::diag::{DiagSink, DiagnosticNames, Severity};
+    use krusty::kotlin_version::KotlinVersion;
+
+    let carets = |report: &str| {
+        report
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && line.bytes().all(|byte| byte == b'^'))
+            .map(str::len)
+            .collect::<Vec<_>>()
+    };
+    let work = common::scratch_dir().expect("create collection literal initializer fixture");
+    let file = work.join("Initializer.kt");
+    std::fs::write(&file, source).expect("write collection literal initializer fixture");
+    let args = [
+        file.to_string_lossy().into_owned(),
+        "-d".into(),
+        work.join("classes").to_string_lossy().into_owned(),
+        LANGUAGE.to_owned(),
+        "-nowarn".into(),
+    ];
+    // Exercise both profiles even while CI's active Kotlin matrix contains only 2.4.21.
+    for (release, expected_widths) in [
+        (KotlinVersion::V2_4_21, [1; 6]),
+        (KotlinVersion::V2_5_0, [5, 5, 2, 5, 5, 1]),
+    ] {
+        let version = release.to_string();
+        let lib = common::kotlinc_server::kotlinc_lib_for_release(&version)
+            .expect("pinned Kotlin compiler");
+        let (reference_code, reference) = common::byte_dump::with_recorded_diagnostics(|| {
+            common::kotlinc_server::kotlinc_compile_for_release(&version, &args)
+                .expect("pinned Kotlin reference diagnostics")
+        });
+        assert_eq!(reference_code, 1, "{release}: {reference}");
+        let mut features = krusty::features::LangFeatures::for_release_default(release);
+        features.apply_directive("+CollectionLiterals");
+        let mut diagnostics = DiagSink::new();
+        diagnostics.diags = common::front_end_diagnostic_records_with_features_for(
+            krusty::compilation_target::CompilationTarget::Jvm,
+            source,
+            &[lib.join("kotlin-stdlib.jar")],
+            Some(common::jdk_modules().as_path()),
+            &features,
+        );
+        diagnostics
+            .diags
+            .retain(|diagnostic| diagnostic.severity == Severity::Error);
+        let actual = diagnostics.render_all(&[("Initializer.kt", source)], DiagnosticNames::Hidden);
+        assert_eq!(
+            common::compiler_errors(&actual),
+            common::compiler_errors(&reference),
+            "{release}: collection literal diagnostics"
+        );
+        assert_eq!(carets(&reference), expected_widths, "{release}");
+        assert_eq!(carets(&actual), expected_widths, "{release}");
+    }
+    let _ = std::fs::remove_dir_all(work);
+}
