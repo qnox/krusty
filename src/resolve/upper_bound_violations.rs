@@ -132,7 +132,13 @@ pub(crate) fn check_finalized_top_level_type_alias_bounds(
                     "Aliased class cannot have type parameters with declaration-site variance.",
                 );
             }
-            if actual_alias && has_complex_actual_alias_substitution(index, header) {
+            if actual_alias && has_use_site_variance_in_actual_alias(header) {
+                checker.diags.error_named(
+                    syntax.declaration_span,
+                    crate::diag::names::ACTUAL_TYPE_ALIAS_WITH_USE_SITE_VARIANCE,
+                    "Right-hand side of 'actual' type alias cannot contain use-site variance or star projections.",
+                );
+            } else if actual_alias && has_complex_actual_alias_substitution(index, header) {
                 use crate::diag::names::ACTUAL_TYPE_ALIAS_WITH_COMPLEX_SUBSTITUTION;
                 if !checker
                     .suppresses_diagnostic(ACTUAL_TYPE_ALIAS_WITH_COMPLEX_SUBSTITUTION.as_str())
@@ -165,8 +171,40 @@ pub(crate) fn check_finalized_top_level_type_alias_bounds(
     }
 }
 
+/// The arguments of the selected RHS application, in written order. A written alias application
+/// uses its abbreviated arguments since expansion can reorder them.
+fn actual_alias_arguments(header: &crate::fir::ResolvedTypeAliasHeader) -> Option<Vec<Ty>> {
+    let spelling = &header.expansion_spelling;
+    if spelling.alias.is_some() {
+        return Some(spelling.alias_args.iter().map(|(ty, _)| *ty).collect());
+    }
+    match header.expansion.get().non_null().kind() {
+        TyKind::Obj(_, arguments) => Some(arguments.as_slice().to_vec()),
+        TyKind::Fun(function) => Some(
+            function
+                .params
+                .iter()
+                .copied()
+                .chain(std::iter::once(function.ret))
+                .collect(),
+        ),
+        _ => None,
+    }
+}
+
+/// An argument of the selected RHS application that is a use-site projection or a star.
+fn has_use_site_variance_in_actual_alias(header: &crate::fir::ResolvedTypeAliasHeader) -> bool {
+    actual_alias_arguments(header).is_some_and(|arguments| {
+        arguments.iter().any(|argument| {
+            matches!(
+                argument.kind(),
+                TyKind::InProjection(_) | TyKind::OutProjection(_) | TyKind::StarProjection(_)
+            )
+        })
+    })
+}
+
 /// Compare the selected RHS application's arguments against the alias's own semantic parameters.
-/// A written alias application uses its abbreviated arguments since expansion can reorder them.
 fn has_complex_actual_alias_substitution(
     index: &crate::fir::ResolvedModuleIndex,
     header: &crate::fir::ResolvedTypeAliasHeader,
@@ -174,40 +212,24 @@ fn has_complex_actual_alias_substitution(
     let Some(formals) = index.type_alias_substitution_formals(header.declaration) else {
         return false;
     };
-    fn is_same_order(mut arguments: impl Iterator<Item = Ty>, formals: &[String]) -> bool {
-        let mut formals = formals.iter();
-        arguments.all(|argument| {
-            let argument = match argument.kind() {
-                TyKind::InProjection(ty) | TyKind::OutProjection(ty) => ty,
-                _ => argument,
-            };
-            let parameter = match argument.non_null().kind() {
-                TyKind::TyParam(name, _) => Some(name.as_str()),
-                TyKind::DefinitelyNotNull(inner) => inner.ty_param_name(),
-                _ => None,
-            };
-            formals
-                .next()
-                .is_some_and(|formal| parameter == Some(formal.as_str()))
-        }) && formals.next().is_none()
+    let Some(arguments) = actual_alias_arguments(header) else {
+        return false;
+    };
+    if arguments.len() != formals.len() {
+        return true;
     }
-
-    let spelling = &header.expansion_spelling;
-    if spelling.alias.is_some() {
-        return !is_same_order(spelling.alias_args.iter().map(|(ty, _)| *ty), &formals);
-    }
-    match header.expansion.get().non_null().kind() {
-        TyKind::Obj(_, arguments) => !is_same_order(arguments.as_slice().iter().copied(), &formals),
-        TyKind::Fun(function) => !is_same_order(
-            function
-                .params
-                .iter()
-                .copied()
-                .chain(std::iter::once(function.ret)),
-            &formals,
-        ),
-        _ => false,
-    }
+    // A bare type parameter must sit at its own position. An argument that is no type parameter
+    // is a substitution only when it mentions one, as `List<T>` does; a closed type such as `Int`
+    // does not take part in the order check.
+    let same_order = arguments
+        .into_iter()
+        .zip(formals.iter())
+        .all(|(argument, formal)| match argument.non_null().kind() {
+            TyKind::TyParam(name, _) => name.as_str() == formal.as_str(),
+            TyKind::DefinitelyNotNull(inner) => inner.ty_param_name() == Some(formal.as_str()),
+            _ => !argument.mentions_ty_param(),
+        });
+    !same_order
 }
 
 /// Transient context owned by upper-bound checking while one type reference is resolved.

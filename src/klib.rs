@@ -27,6 +27,7 @@
 //! Bodies live under `default/ir/` in a separate, lower serialization; this module exposes those
 //! entries as bytes and stops there.
 
+mod annotation_ir;
 pub mod backend;
 mod body_encoding;
 mod body_tree;
