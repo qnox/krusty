@@ -784,7 +784,7 @@ fn jvm_calls_a_constructor_with_actualized_unsigned_parameters() {
     let jdk = common::jdk_modules();
     let mut language = krusty::language_settings::LanguageSettings::from_environment();
     language.features = krusty::features::LangFeatures::from_source_in_environment(source);
-    let classes = super::box_lane::with_two_source_fragments(source, |inputs| {
+    let classes = super::box_lane::with_source_fragments(source, |inputs| {
         let stems = inputs
             .iter()
             .map(|input| {

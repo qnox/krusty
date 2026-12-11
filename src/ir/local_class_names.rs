@@ -102,6 +102,7 @@ pub struct IrLocalClassNameProvenance {
 /// its target selected from the declaration. Both maps are exact and declaration-produced.
 pub(crate) struct IdentityRemap<'a> {
     classifiers: &'a HashMap<TypeName, TypeName>,
+    actualizing_expects: bool,
     /// Semantic type-parameter identity -> the bound its occurrences carry.
     carriers: &'a HashMap<String, Ty>,
 }
@@ -111,6 +112,7 @@ impl<'a> IdentityRemap<'a> {
         static NO_CARRIERS: std::sync::OnceLock<HashMap<String, Ty>> = std::sync::OnceLock::new();
         Self {
             classifiers,
+            actualizing_expects: false,
             carriers: NO_CARRIERS.get_or_init(HashMap::default),
         }
     }
@@ -124,6 +126,7 @@ impl<'a> IdentityRemap<'a> {
             std::sync::OnceLock::new();
         Self {
             classifiers: NO_CLASSIFIERS.get_or_init(HashMap::default),
+            actualizing_expects: false,
             carriers,
         }
     }
@@ -880,7 +883,17 @@ fn remap_expression_class_ids(expression: &mut IrExpr, classes: &HashMap<ClassId
 
 fn annotation_value(value: &mut super::AnnoValue, names: &IdentityRemap<'_>) {
     match value {
-        super::AnnoValue::Enum(classifier, _) => name(classifier, names),
+        super::AnnoValue::Enum {
+            classifier,
+            metadata_classifier,
+            ..
+        } => {
+            let original = *classifier;
+            name(classifier, names);
+            if names.actualizing_expects && *classifier != original {
+                metadata_classifier.get_or_insert(original);
+            }
+        }
         super::AnnoValue::Class(classifier) => *classifier = ty(*classifier, names),
         super::AnnoValue::Annotation(annotation) => annotation_application(annotation, names),
         super::AnnoValue::Array(values) => values
@@ -1310,6 +1323,12 @@ impl super::IrFile {
     /// The map is exact and declaration-produced; this operation performs no spelling lookup.
     pub fn remap_classifier_identities(&mut self, names: &HashMap<TypeName, TypeName>) {
         self.remap_identities(&IdentityRemap::classifiers(names));
+    }
+
+    pub(super) fn actualize_classifier_identities(&mut self, names: &HashMap<TypeName, TypeName>) {
+        let mut remap = IdentityRemap::classifiers(names);
+        remap.actualizing_expects = true;
+        self.remap_identities(&remap);
     }
 
     /// Give every occurrence of each type parameter in `carriers` the bound a target selected for

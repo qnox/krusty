@@ -1029,6 +1029,19 @@ impl SymbolTable {
             .find(|class| class.stable_declaration == Some(declaration))
     }
 
+    pub(super) fn class_with_declaration_mut(
+        &mut self,
+        internal: TypeName,
+        declaration: crate::fir::DeclarationId,
+    ) -> Option<&mut ClassSig> {
+        self.retained_expect_classes
+            .get_mut(&internal)
+            .into_iter()
+            .flatten()
+            .chain(self.classes.get_mut(&internal))
+            .find(|class| class.stable_declaration == Some(declaration))
+    }
+
     pub(super) fn class_declarations(&self) -> impl Iterator<Item = &ClassSig> {
         self.classes
             .values()
@@ -1522,10 +1535,18 @@ impl SymbolTable {
         // Direct subtypes: a subclass names the sealed base in `super_internal` (`class B : S()`),
         // but an implementer of a sealed INTERFACE names it in `interfaces` (`class B : S`) — cover
         // both, so a `when` over a sealed interface is proven exhaustive like a sealed class.
+        // A common subclass names the `expect` classifier. When an `actual typealias` actualizes it
+        // as `internal`, that subclass is a direct subtype of `internal` on every target.
+        let names_internal = |name: TypeName| {
+            name == internal
+                || (self.source_fragments.is_aliased_expect(name)
+                    && self.source_alias_fqns.get(&name) == Some(&internal))
+        };
         self.classes
             .values()
             .filter(|c| {
-                c.super_internal == Some(internal) || c.interfaces.iter_ids().any(|i| i == internal)
+                c.super_internal.is_some_and(names_internal)
+                    || c.interfaces.iter_ids().any(names_internal)
             })
             .map(ClassSig::internal_name)
             .collect()
