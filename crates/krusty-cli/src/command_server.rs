@@ -21,11 +21,21 @@
 //! <id> <exit status>
 //! ```
 //!
+//! A second request takes no answer:
+//!
+//! ```text
+//! forget <path>
+//! ```
+//!
+//! says that no command line still to come lists the classpath entry at that path, so the
+//! process drops what it has cached of it. Only the build tool knows this, so the server never
+//! drops a cache by itself, and a process that is told nothing keeps everything.
+//!
 //! Answers come as command lines finish, in any order; the id says which one. The server ends
 //! when its input does, after it has answered everything asked. Reading requests and running
 //! them is `request_stream`'s loop, which every serving mode of krusty shares.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::kotlinc_arguments::argfile;
 use crate::request_stream::Answer;
@@ -39,6 +49,14 @@ pub type RunCommandLine = fn(Vec<String>, Printed<'_>, Printed<'_>) -> i32;
 /// The exit status of a command line that panicked, as a process that panics exits.
 pub const PANICKED: i32 = 101;
 
+/// One line of the protocol.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Line {
+    Run(Request),
+    /// The classpath entry no command line to come lists.
+    Forget(PathBuf),
+}
+
 /// One `run` request.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Request {
@@ -49,17 +67,18 @@ pub struct Request {
 }
 
 /// Read one line of the protocol.
-pub fn parse(line: &str) -> Result<Request, String> {
+pub fn parse(line: &str) -> Result<Line, String> {
     let fields: Vec<&str> = line.split('\t').collect();
     match fields.as_slice() {
-        ["run", id, arguments, stdout, stderr] => Ok(Request {
+        ["run", id, arguments, stdout, stderr] => Ok(Line::Run(Request {
             id: (*id).to_owned(),
             arguments: PathBuf::from(arguments),
             stdout: PathBuf::from(stdout),
             stderr: PathBuf::from(stderr),
-        }),
+        })),
+        ["forget", path] => Ok(Line::Forget(PathBuf::from(path))),
         _ => Err(format!(
-            "unreadable request `{line}`: expected `run`, an id, and the arguments, stdout and stderr files, separated by tabs"
+            "unreadable request `{line}`: expected `run`, an id, and the arguments, stdout and stderr files, or `forget` and a path, separated by tabs"
         )),
     }
 }
@@ -107,12 +126,21 @@ pub fn serve(request: &Request, run: RunCommandLine) -> i32 {
     }
 }
 
-/// Read `line` as a request, to be run with `run`: the answer is its id and exit status.
-pub fn accept(line: &str, run: RunCommandLine) -> Result<Answer, String> {
-    let request = parse(line)?;
-    Ok(Box::new(move || {
-        format!("{}\t{}", request.id, serve(&request, run))
-    }))
+/// Drops what the process has cached of the classpath entry at a path.
+pub type Forget = fn(&Path);
+
+/// Read `line` as a request. A command line is run with `run`, and its answer is its id and
+/// exit status. An entry to forget is forgotten here, at once, with `forget`, and has no answer.
+pub fn accept(line: &str, run: RunCommandLine, forget: Forget) -> Result<Option<Answer>, String> {
+    match parse(line)? {
+        Line::Run(request) => Ok(Some(Box::new(move || {
+            format!("{}\t{}", request.id, serve(&request, run))
+        }))),
+        Line::Forget(path) => {
+            forget(&path);
+            Ok(None)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -180,16 +208,20 @@ mod tests {
     fn a_request_line_names_its_id_and_three_files() {
         assert_eq!(
             parse("run\tm 1\t/a/args\t/a/out\t/a/err"),
-            Ok(Request {
+            Ok(Line::Run(Request {
                 id: "m 1".to_owned(),
                 arguments: PathBuf::from("/a/args"),
                 stdout: PathBuf::from("/a/out"),
                 stderr: PathBuf::from("/a/err"),
-            })
+            }))
+        );
+        assert_eq!(
+            parse("forget\t/libs/a b.jar"),
+            Ok(Line::Forget(PathBuf::from("/libs/a b.jar")))
         );
         assert_eq!(
             parse("compile\t1"),
-            Err("unreadable request `compile\t1`: expected `run`, an id, and the arguments, stdout and stderr files, separated by tabs".to_owned())
+            Err("unreadable request `compile\t1`: expected `run`, an id, and the arguments, stdout and stderr files, or `forget` and a path, separated by tabs".to_owned())
         );
     }
 
@@ -240,15 +272,27 @@ mod tests {
     fn a_request_is_answered_with_its_id_and_status() {
         let directory = scratch("answers");
         let failing = request(&directory, "second", "-fail=second B.kt");
-        let answer = accept(&line(&failing), echo).expect("a readable request");
+        let answer = accept(&line(&failing), echo, |_| {})
+            .expect("a readable request")
+            .expect("a command line is answered");
         // Nothing runs before the answer is asked for.
         assert!(!failing.stdout.exists());
         assert_eq!(answer(), "second\t3");
         assert_eq!(read(&failing.stdout), "-fail=second\nB.kt\n");
         assert_eq!(
-            accept("stop", echo).err(),
-            Some("unreadable request `stop`: expected `run`, an id, and the arguments, stdout and stderr files, separated by tabs".to_owned())
+            accept("stop", echo, |_| {}).err(),
+            Some("unreadable request `stop`: expected `run`, an id, and the arguments, stdout and stderr files, or `forget` and a path, separated by tabs".to_owned())
         );
         std::fs::remove_dir_all(directory).ok();
+    }
+
+    #[test]
+    fn an_entry_is_forgotten_when_its_line_is_read_and_takes_no_answer() {
+        static FORGOTTEN: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+        let answer = accept("forget\t/libs/a.jar", echo, |path| {
+            FORGOTTEN.lock().unwrap().push(path.to_path_buf())
+        });
+        assert!(matches!(answer, Ok(None)));
+        assert_eq!(*FORGOTTEN.lock().unwrap(), [PathBuf::from("/libs/a.jar")]);
     }
 }

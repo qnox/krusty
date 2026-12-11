@@ -25,6 +25,8 @@
 //! request's arguments for what the command line prints and how it exits, the requests it has
 //! together. When `KRUSTY_RECORDER_PROCESSES` names a file, it appends `server` to it when it
 //! starts as a command server, and `process` when it is run for a command line of its own.
+//! When `KRUSTY_RECORDER_FORGOTTEN` names a file, the server appends to it the path of each `forget`
+//! request, in the order it reads them.
 //! It records no `compilation-fingerprint` request: it
 //! answers one with the contents of the file named for the module in the directory
 //! `KRUSTY_RECORDER_FINGERPRINTS` names, and fails one when there is none.
@@ -129,6 +131,10 @@ if [ \"${1:-}\" = command-server ]; then
   if [ -n \"${KRUSTY_RECORDER_PROCESSES:-}\" ]; then echo server >> \"$KRUSTY_RECORDER_PROCESSES\"; fi
   tab=$(printf '\\t')
   while IFS=$tab read -r verb id arguments stdout stderr; do
+    if [ \"$verb\" = forget ]; then
+      if [ -n \"${KRUSTY_RECORDER_FORGOTTEN:-}\" ]; then printf '%s\\n' \"$id\" >> \"$KRUSTY_RECORDER_FORGOTTEN\"; fi
+      continue
+    fi
     (
       set --
       while IFS= read -r argument; do

@@ -18,6 +18,7 @@ mod ksp;
 mod order;
 mod plan;
 mod plugins;
+mod readers;
 mod refusals;
 mod run;
 mod schedule;
