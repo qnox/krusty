@@ -1580,7 +1580,6 @@ regressions/libraryInterfaceTypeTests.kt
 regressions/libraryObjectValues.kt
 regressions/librarySamLambdaComparator.kt
 regressions/librarySequenceObject.kt
-regressions/librarySuspendCoroutine.kt
 regressions/lineBreakWhereKotlinIgnoresIt.kt
 regressions/listIteratorPastItsEnds.kt
 regressions/localInnerSuperclassProjection.kt
