@@ -1,9 +1,10 @@
-//! Provider-boundary classification of the `kotlin.Char(Int)` factory kotlinc's constant
-//! evaluator knows by name.
+//! Provider-boundary classification of the `kotlin.Char(Int)` factory and the `Char.code`
+//! property kotlinc's constant evaluator knows by name.
 //!
 //! With `IntrinsicConstEvaluation`, kotlinc evaluates `Char(code)` once `code` is a constant, though
-//! the stdlib declaration carries no marker. The recognizer matches the complete declaration of a
-//! selected library callable; a same-shaped source function is never a library declaration.
+//! the stdlib declaration carries no marker, and it evaluates a read of `Char.code`. Each
+//! recognizer matches the complete declaration of a selected library callable or property; a
+//! same-shaped source declaration is never a library declaration.
 
 use crate::libraries::builtin_declaration::BuiltinFunctionDeclaration;
 use crate::libraries::FnKind;
@@ -48,4 +49,21 @@ pub(crate) fn is_selected_character_factory(callable: &crate::libraries::Library
         is_operator: false,
         is_infix: false,
     })
+}
+
+/// Whether the selected library property is the `kotlin.Char.code: Int` extension property.
+pub(crate) fn is_selected_character_code(property: &crate::libraries::PropertyInfo) -> bool {
+    let getter = &property.getter;
+    let Some(crate::types::SemanticCallableOwner::Package(package)) = getter.declaration_owner
+    else {
+        return false;
+    };
+    package.matches("kotlin")
+        && property.stable_declaration.is_none()
+        && property.name == "code"
+        && property.receiver == Some(Ty::Char)
+        && property.ty == Ty::Int
+        && property.context_count == 0
+        && property.formals.is_empty()
+        && property.setter.is_none()
 }

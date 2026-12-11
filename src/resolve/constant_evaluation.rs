@@ -132,7 +132,7 @@ pub(super) fn selected_character_code_receiver(
     else {
         return None;
     };
-    (access.property.getter.compiler_intrinsic == Some(CompilerIntrinsic::CharCode))
+    crate::libraries::intrinsic_const_character::is_selected_character_code(&access.property)
         .then_some(())?;
     let Expr::Member { receiver, .. } = context.file.expr(expression) else {
         return None;
