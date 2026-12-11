@@ -215,17 +215,20 @@ fn has_complex_actual_alias_substitution(
     let Some(arguments) = actual_alias_arguments(header) else {
         return false;
     };
-    let mut formals = formals.iter();
-    let same_order = arguments.into_iter().all(|argument| {
-        let parameter = match argument.non_null().kind() {
-            TyKind::TyParam(name, _) => Some(name.as_str()),
-            TyKind::DefinitelyNotNull(inner) => inner.ty_param_name(),
-            _ => None,
-        };
-        formals
-            .next()
-            .is_some_and(|formal| parameter == Some(formal.as_str()))
-    }) && formals.next().is_none();
+    if arguments.len() != formals.len() {
+        return true;
+    }
+    // A bare type parameter must sit at its own position. An argument that is no type parameter
+    // is a substitution only when it mentions one, as `List<T>` does; a closed type such as `Int`
+    // does not take part in the order check.
+    let same_order = arguments
+        .into_iter()
+        .zip(formals.iter())
+        .all(|(argument, formal)| match argument.non_null().kind() {
+            TyKind::TyParam(name, _) => name.as_str() == formal.as_str(),
+            TyKind::DefinitelyNotNull(inner) => inner.ty_param_name() == Some(formal.as_str()),
+            _ => !argument.mentions_ty_param(),
+        });
     !same_order
 }
 
