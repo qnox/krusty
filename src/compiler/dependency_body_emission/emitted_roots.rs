@@ -831,8 +831,17 @@ fn private_member_class(
             == crate::types::Visibility::Private
     });
     if !private {
+        // A class a compiler plugin added to the library's IR has no provider record.
         return platform
             .klib_body_class_contract(declaring)
+            .or_else(|| {
+                crate::klib_lowering::serialized_class_contract(
+                    bodies,
+                    &identity.module,
+                    signature,
+                    declaring,
+                )
+            })
             .filter(|class| {
                 crate::klib_lowering::is_private_class_member(bodies, identity, class)
             });
