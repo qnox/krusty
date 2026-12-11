@@ -861,7 +861,6 @@ compiler/testData/diagnostics/tests/companionBlocks/companionBlockWithoutLf.kt
 compiler/testData/diagnostics/tests/companionBlocks/companionBlocksInDifferentClassifiers.kt
 compiler/testData/diagnostics/tests/companionBlocks/companionPropertyConflicting.kt
 compiler/testData/diagnostics/tests/companionBlocks/conflictingDeclarations.kt
-compiler/testData/diagnostics/tests/companionBlocks/constUsage.kt
 compiler/testData/diagnostics/tests/companionBlocks/danglingModifierInsideCompanionBlock.kt
 compiler/testData/diagnostics/tests/companionBlocks/ebf.kt
 compiler/testData/diagnostics/tests/companionBlocks/expectActualCompanionBlockInvalid.kt
