@@ -1608,6 +1608,7 @@ impl BodyLowering<'_> {
         }
         let mut arguments = arguments.into_iter();
         let mut bindings = crate::fx_hash::HashMap::default();
+        let mut erased_receiver = false;
         let (receiver, receiver_type) = match callee.receiver {
             None => (None, None),
             Some(declared) => {
@@ -1622,10 +1623,22 @@ impl BodyLowering<'_> {
                     let lowered = self.expression(argument)?;
                     // A legacy producer's atomic read of a reference field is the `Any?` the
                     // field stores, which the member called on it reads as its class.
+                    // Its class applies no type argument the read knows, so it reads at the class's
+                    // star projection and the call binds each formal to its declared bound.
                     let actual = self.lowered_type(lowered);
-                    let lowered = self
-                        .atomic_reference_read(lowered, actual, declared)
-                        .unwrap_or(lowered);
+                    let read = declared.kotlin_class_internal().and_then(|owner| {
+                        let stars = vec![
+                            Ty::star_projection(Ty::nullable(Ty::obj("kotlin/Any")));
+                            declared.type_args().len()
+                        ];
+                        self.atomic_reference_read(
+                            lowered,
+                            actual,
+                            Ty::obj_args_name(owner, &stars),
+                        )
+                    });
+                    erased_receiver = read.is_some();
+                    let lowered = read.unwrap_or(lowered);
                     let applied = self.class_arguments(lowered, declared)?;
                     let captured = self.star_captures(applied, callee.class_type_parameters);
                     bindings.extend(callee.class_type_parameters.iter().cloned().zip(captured));
@@ -1645,7 +1658,10 @@ impl BodyLowering<'_> {
             crate::types::TyKind::Nullable(inner) => Ty::nullable(inner.projection_read_ty()),
             _ => substitute(callee.ret).projection_read_ty(),
         };
-        let ret = if self.linker.same_type(ret, ty) {
+        // A result of the erased receiver's class formal is the `Any?` the receiver's class stores,
+        // which the call's own type parameter holds at its bound.
+        let erased_result = erased_receiver && ty.is_ty_param() && ty.ty_param_bound() == Some(ret);
+        let ret = if erased_result || self.linker.same_type(ret, ty) {
             ty
         } else {
             return Err(mismatch("a call is typed apart from its callee's result"));
