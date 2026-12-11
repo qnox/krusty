@@ -165,6 +165,17 @@ pub struct BackendClassifierFact {
     /// published it: present for an enum of this module and for a dependency enum that declares
     /// one, absent for an enum without (a Java enum, or a Kotlin enum compiled before `entries`).
     pub enum_entries_accessor: Option<EnumEntriesAccessor>,
+    /// For an annotation class its provider published, the elements its constructor declares.
+    /// A source annotation class does not publish them here yet.
+    pub annotation_constructor: Option<AnnotationConstructorFact>,
+}
+
+/// The constructor of an annotation class: its elements in declaration order, which are the
+/// constructor's parameters, and the one that is a `vararg`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AnnotationConstructorFact {
+    pub elements: Box<[(Box<str>, Ty)]>,
+    pub vararg: Option<usize>,
 }
 
 /// The exact static call target of an enum's `entries` accessor: its owner, physical name and
@@ -240,6 +251,18 @@ impl BackendClassifierFact {
                 .enum_entries_accessor
                 .as_ref()
                 .map(|accessor| EnumEntriesAccessor::from_member(classifier, accessor)),
+            annotation_constructor: shape.annotation_application().map(|application| {
+                AnnotationConstructorFact {
+                    elements: application
+                        .parameters
+                        .names
+                        .iter()
+                        .map(|name| Box::from(name.as_str()))
+                        .zip(application.parameters.types.iter().copied())
+                        .collect(),
+                    vararg: application.parameters.vararg,
+                }
+            }),
         }
     }
 
@@ -568,6 +591,7 @@ impl BackendModuleFacts {
                         ),
                     )
                 }),
+                annotation_constructor: None,
             };
             source_declarations.insert(
                 classifier.classifier,

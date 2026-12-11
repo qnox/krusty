@@ -913,6 +913,7 @@ mod tests {
             role,
             companion: None,
             enum_entries_accessor: None,
+            annotation_constructor: None,
         })
     }
 

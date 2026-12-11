@@ -1729,9 +1729,7 @@ impl BodyLowering<'_> {
             let direct_unit_method = recorded.is_some_and(|conversion| {
                 !conversion.suspend
                     && conversion.declared_result.get() == Ty::Unit
-                    && self
-                        .ir
-                        .sam_uses_direct_lambda(&conversion.contravariant_parameters)
+                    && self.ir.sam_uses_direct_lambda(conversion)
             });
             let literal = self
                 .body
@@ -1944,14 +1942,13 @@ impl BodyLowering<'_> {
                 if !project_adapter {
                     self.fold_sam_converted_reference(&conversion, expression);
                 }
-                if self
-                    .ir
-                    .sam_uses_direct_lambda(&conversion.contravariant_parameters)
+                if self.ir.sam_uses_direct_lambda(&conversion)
                     && matches!(
                         self.ir.exprs.get(expression as usize),
                         Some(IrExpr::Lambda { .. })
                     )
                 {
+                    let class_realization = self.ir.sam_projection_is_class(&conversion);
                     let IrExpr::Lambda { impl_fn, sam, .. } =
                         &mut self.ir.exprs[expression as usize]
                     else {
@@ -1983,6 +1980,7 @@ impl BodyLowering<'_> {
                         suspend: conversion.suspend,
                         source_suspend: conversion.source_suspend,
                         requires_object_dispatch: conversion.requires_object_dispatch,
+                        class_realization,
                         overridden_results: conversion
                             .overridden_results
                             .iter()
