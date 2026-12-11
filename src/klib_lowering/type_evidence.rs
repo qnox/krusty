@@ -88,41 +88,77 @@ pub(super) fn classifier_parameter_bounds(
 pub(super) fn same_type(classes: Option<&dyn TypeOracle>, left: Ty, right: Ty) -> bool {
     left == right
         || classes.is_some_and(|classes| {
-            without_restated_variance(classes, left) == without_restated_variance(classes, right)
+            without_restated_variance(classes, left, Flow::Read)
+                == without_restated_variance(classes, right, Flow::Read)
         })
 }
 
-fn without_restated_variance(classes: &dyn TypeOracle, ty: Ty) -> Ty {
+/// Which bound a projection reads as at a position of the type: kotlinc approximates a captured
+/// star to its upper bound where the type is read and to its lower bound where the type is
+/// written, which a contravariant slot's argument is (`CancellableContinuation<in T>` through a
+/// `ReceiveCatching<*>` is `CancellableContinuation<ChannelResult<Nothing>>`, the star nested in
+/// `ChannelResult<out T>` reading as `Nothing` as the slot's own star does).
+#[derive(Clone, Copy)]
+enum Flow {
+    Read,
+    Write,
+}
+
+impl Flow {
+    fn through(self, variance: TypeVariance) -> Flow {
+        match (self, variance) {
+            (Flow::Read, TypeVariance::In) => Flow::Write,
+            (Flow::Write, TypeVariance::In) => Flow::Read,
+            (flow, _) => flow,
+        }
+    }
+}
+
+fn without_restated_variance(classes: &dyn TypeOracle, ty: Ty, flow: Flow) -> Ty {
     match ty.kind() {
-        TyKind::Nullable(inner) => Ty::nullable(without_restated_variance(classes, inner)),
-        TyKind::InProjection(inner) => Ty::in_projection(without_restated_variance(classes, inner)),
+        TyKind::Nullable(inner) => Ty::nullable(without_restated_variance(classes, inner, flow)),
+        TyKind::InProjection(inner) => {
+            Ty::in_projection(without_restated_variance(classes, inner, flow))
+        }
         TyKind::OutProjection(inner) => {
-            Ty::out_projection(without_restated_variance(classes, inner))
+            Ty::out_projection(without_restated_variance(classes, inner, flow))
         }
         TyKind::Obj(owner, arguments) if !arguments.is_empty() => {
             let arguments = arguments
                 .iter()
                 .enumerate()
                 .map(|(index, &argument)| {
-                    let argument =
-                        match (argument.kind(), classes.type_param_variance(owner, index)) {
-                            (
-                                TyKind::OutProjection(inner) | TyKind::StarProjection(inner),
-                                TypeVariance::Out,
-                            )
-                            | (TyKind::InProjection(inner), TypeVariance::In) => inner,
-                            (
-                                TyKind::OutProjection(_) | TyKind::StarProjection(_),
-                                TypeVariance::In,
-                            ) => argument.contributed_to_in_projection(),
-                            // An invariant slot's star reads its bound as `out` does, so the
-                            // two spellings of that one projection are one type.
-                            (TyKind::StarProjection(inner), TypeVariance::Invariant) => {
-                                Ty::out_projection(inner)
-                            }
-                            _ => argument,
-                        };
-                    without_restated_variance(classes, argument)
+                    let variance = classes.type_param_variance(owner, index);
+                    let argument = match (argument.kind(), variance, flow) {
+                        (
+                            TyKind::OutProjection(inner) | TyKind::StarProjection(inner),
+                            TypeVariance::Out,
+                            Flow::Read,
+                        )
+                        | (TyKind::InProjection(inner), TypeVariance::In, Flow::Read)
+                        | (
+                            TyKind::OutProjection(inner) | TyKind::StarProjection(inner),
+                            TypeVariance::In,
+                            Flow::Write,
+                        ) => inner,
+                        (
+                            TyKind::OutProjection(_) | TyKind::StarProjection(_),
+                            TypeVariance::In,
+                            Flow::Read,
+                        )
+                        | (
+                            TyKind::OutProjection(_) | TyKind::StarProjection(_),
+                            TypeVariance::Out,
+                            Flow::Write,
+                        ) => argument.contributed_to_in_projection(),
+                        // An invariant slot's star reads its bound as `out` does, so the
+                        // two spellings of that one projection are one type.
+                        (TyKind::StarProjection(inner), TypeVariance::Invariant, _) => {
+                            Ty::out_projection(inner)
+                        }
+                        _ => argument,
+                    };
+                    without_restated_variance(classes, argument, flow.through(variance))
                 })
                 .collect::<Vec<_>>();
             Ty::obj_args_name(owner, &arguments)
@@ -186,6 +222,43 @@ mod tests {
             projected,
             Ty::obj_args("fixture/Other", &[any]),
         ));
+    }
+
+    #[test]
+    fn a_star_nested_in_a_contravariant_slot_reads_at_its_lower_bound() {
+        struct Classes;
+        impl TypeOracle for Classes {
+            fn direct_supertypes(&self, _ty: Ty) -> Vec<Ty> {
+                Vec::new()
+            }
+            fn type_param_variance(&self, owner: TypeName, _index: usize) -> TypeVariance {
+                if owner == TypeName::from("fixture/Sink") {
+                    TypeVariance::In
+                } else {
+                    TypeVariance::Out
+                }
+            }
+        }
+        let any = Ty::nullable(Ty::obj("kotlin/Any"));
+        let star = Ty::star_projection(any);
+        let sink = |argument| Ty::obj_args("fixture/Sink", &[argument]);
+        let boxed = |argument| Ty::obj_args("fixture/Box", &[argument]);
+        let written = sink(boxed(star));
+        let lower = sink(boxed(Ty::Nothing));
+        assert!(same_type(Some(&Classes), written, lower));
+        assert!(same_type(Some(&Classes), lower, written));
+        assert!(!same_type(Some(&Classes), written, sink(boxed(any))));
+        // Two contravariant slots flip back: the star reads at its upper bound again.
+        let doubly = sink(sink(boxed(star)));
+        assert!(same_type(Some(&Classes), doubly, sink(sink(boxed(any)))));
+        assert!(!same_type(
+            Some(&Classes),
+            doubly,
+            sink(sink(boxed(Ty::Nothing)))
+        ));
+        // A covariant read keeps the star at its upper bound.
+        assert!(same_type(Some(&Classes), boxed(star), boxed(any)));
+        assert!(!same_type(None, written, lower));
     }
 
     #[test]

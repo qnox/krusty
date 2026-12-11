@@ -46,6 +46,8 @@ mod captured_vars;
 
 #[path = "klib_closure_frames_e2e/reified_inline_calls.rs"]
 mod reified_inline_calls;
+#[path = "klib_closure_frames_e2e/nested_star_results.rs"]
+mod nested_star_results;
 
 #[path = "klib_closure_frames_e2e/delegated_suspend_nullable_result.rs"]
 mod delegated_suspend_nullable_result;
