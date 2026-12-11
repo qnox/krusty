@@ -8,6 +8,7 @@ import json
 import os
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import unittest
@@ -21,6 +22,20 @@ spec = importlib.util.spec_from_file_location("kotlinc_cache_delta", SCRIPT)
 assert spec and spec.loader
 mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
+
+
+def delta_tar_names(delta_dir: Path) -> set[str]:
+    archive = delta_dir / mod.DELTA_ARCHIVE_NAME
+    with tarfile.open(archive, "r") as tf:
+        return set(tf.getnames())
+
+
+def delta_tar_read_bytes(delta_dir: Path, member: str) -> bytes:
+    archive = delta_dir / mod.DELTA_ARCHIVE_NAME
+    with tarfile.open(archive, "r") as tf:
+        f = tf.extractfile(member)
+        assert f is not None
+        return f.read()
 
 
 def run_cli(*args: str) -> subprocess.CompletedProcess[str]:
@@ -143,12 +158,16 @@ class KotlincCacheDeltaTests(unittest.TestCase):
                 str(gh_ext),
             )
             self.assertEqual(parse_github_output(gh_ext)["changed"], "true")
-            self.assertTrue((delta / "prune.json").is_file())
+            self.assertEqual([p.name for p in delta.iterdir()], [mod.DELTA_ARCHIVE_NAME])
+            names = delta_tar_names(delta)
+            self.assertIn("prune.json", names)
             self.assertEqual(
-                json.loads((delta / "touched-slots.json").read_text())["slots"],
+                json.loads(delta_tar_read_bytes(delta, "touched-slots.json"))["slots"],
                 [sk1],
             )
-            d_mods, d_blobs = mod.read_byte_dump_file(delta / "data" / mod.ARCHIVE_NAME)
+            d_mods, d_blobs = mod.parse_byte_dump(
+                __import__("zlib").decompress(delta_tar_read_bytes(delta, f"data/{mod.ARCHIVE_NAME}"))
+            )
             self.assertEqual(list(d_mods["box_a"].keys()), ["added"])
             self.assertEqual(d_blobs, {blob3: b"added-blob"})
 
@@ -272,9 +291,12 @@ class KotlincCacheDeltaTests(unittest.TestCase):
                 str(gh_ext),
             )
             self.assertEqual(parse_github_output(gh_ext)["changed"], "true")
-            self.assertEqual(sorted(p.name for p in (delta / "data").iterdir()), [e_new])
-            self.assertEqual(json.loads((delta / "touched.json").read_text())["entries"], [e_used])
-            self.assertTrue((delta / "prune.json").is_file())
+            self.assertEqual([p.name for p in delta.iterdir()], [mod.DELTA_ARCHIVE_NAME])
+            names = delta_tar_names(delta)
+            self.assertIn(f"data/{e_new}/OK", names)
+            self.assertNotIn(f"data/{e_used}/OK", names)
+            self.assertEqual(json.loads(delta_tar_read_bytes(delta, "touched.json"))["entries"], [e_used])
+            self.assertIn("prune.json", names)
 
             gh_merge = tmp / "merge.txt"
             run_cli(
@@ -322,7 +344,10 @@ class KotlincCacheDeltaTests(unittest.TestCase):
                 str(gh_seeded),
             )
             self.assertEqual(parse_github_output(gh_seeded)["changed"], "true")
-            self.assertEqual(sorted(p.name for p in (delta_seeded / "data").iterdir()), [e_new])
+            self.assertEqual([p.name for p in delta_seeded.iterdir()], [mod.DELTA_ARCHIVE_NAME])
+            seeded_names = delta_tar_names(delta_seeded)
+            self.assertIn(f"data/{e_new}/OK", seeded_names)
+            self.assertNotIn(f"data/{e_used}/OK", seeded_names)
 
     def test_ref_classes_merge_rejects_bad_names_and_symlinks(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_str:
@@ -496,6 +521,194 @@ class KotlincCacheDeltaTests(unittest.TestCase):
             )
             self.assertEqual(parse_github_output(gh)["changed"], "false")
 
+    def test_delta_tar_preserves_special_chars_rejects_unsafe_tar_and_keeps_unpacked_compat(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_str:
+            tmp = Path(tmp_str)
+            ci_dir = tmp / "ci_ref"
+            master_dir = tmp / "master_ref"
+            ci_dir.mkdir()
+            master_dir.mkdir()
+            t0 = 1_700_000_000
+
+            snap = tmp / "snap.json"
+            run_cli("snapshot", "--kind", "ref-classes", "--dir", str(ci_dir), "--out", str(snap))
+
+            eid = "d" * 32
+            special_dir = ci_dir / eid / "main"
+            special_dir.mkdir(parents=True)
+            (special_dir / 'A"B.class').write_bytes(b"class-bytes")
+            (ci_dir / eid / "OK").write_text("", encoding="utf-8")
+            os.utime(ci_dir / eid / "OK", (t0, t0))
+
+            delta = tmp / "delta"
+            gh_ext = tmp / "ext.txt"
+            run_cli(
+                "extract",
+                "--kind",
+                "ref-classes",
+                "--dir",
+                str(ci_dir),
+                "--snapshot",
+                str(snap),
+                "--now",
+                str(t0),
+                "--out",
+                str(delta),
+                "--github-output",
+                str(gh_ext),
+            )
+            self.assertEqual(parse_github_output(gh_ext)["changed"], "true")
+            self.assertEqual([p.name for p in delta.iterdir()], [mod.DELTA_ARCHIVE_NAME])
+
+            run_cli("merge", "--kind", "ref-classes", "--dir", str(master_dir), "--delta", str(delta), "--now", str(t0))
+            self.assertEqual((master_dir / eid / "main" / 'A"B.class').read_bytes(), b"class-bytes")
+
+            # Legacy unpacked delta directory still merges cleanly.
+            unpacked_delta = tmp / "unpacked"
+            eid2 = "e" * 32
+            (unpacked_delta / "data" / eid2 / "main").mkdir(parents=True)
+            (unpacked_delta / "data" / eid2 / "main" / "C.class").write_bytes(b"c")
+            (unpacked_delta / "data" / eid2 / "OK").write_text("", encoding="utf-8")
+            run_cli(
+                "merge",
+                "--kind",
+                "ref-classes",
+                "--dir",
+                str(master_dir),
+                "--delta",
+                str(unpacked_delta),
+                "--now",
+                str(t0),
+            )
+            self.assertEqual((master_dir / eid2 / "main" / "C.class").read_bytes(), b"c")
+
+            # Unsafe delta.tar archives must all be rejected.
+            bad_cases: list[tuple[str, tarfile.TarInfo, bytes | None]] = []
+
+            sym = tarfile.TarInfo(f"data/{eid}/link")
+            sym.type = tarfile.SYMTYPE
+            sym.linkname = "/etc/passwd"
+            bad_cases.append(("symlink", sym, None))
+
+            lnk = tarfile.TarInfo(f"data/{eid}/hardlink")
+            lnk.type = tarfile.LNKTYPE
+            lnk.linkname = "/etc/passwd"
+            bad_cases.append(("hardlink", lnk, None))
+
+            abs_ti = tarfile.TarInfo("/abs/evil")
+            abs_ti.type = tarfile.REGTYPE
+            abs_ti.size = 1
+            bad_cases.append(("abs", abs_ti, b"x"))
+
+            trav_ti = tarfile.TarInfo("data/../escape")
+            trav_ti.type = tarfile.REGTYPE
+            trav_ti.size = 1
+            bad_cases.append(("trav", trav_ti, b"x"))
+
+            chr_ti = tarfile.TarInfo("data/devchr")
+            chr_ti.type = tarfile.CHRTYPE
+            bad_cases.append(("chr", chr_ti, None))
+
+            blk_ti = tarfile.TarInfo("data/devblk")
+            blk_ti.type = tarfile.BLKTYPE
+            bad_cases.append(("blk", blk_ti, None))
+
+            fifo_ti = tarfile.TarInfo("data/fifo")
+            fifo_ti.type = tarfile.FIFOTYPE
+            bad_cases.append(("fifo", fifo_ti, None))
+
+            bslash_ti = tarfile.TarInfo("data\\..\\escape")
+            bslash_ti.type = tarfile.REGTYPE
+            bslash_ti.size = 1
+            bad_cases.append(("backslash", bslash_ti, b"x"))
+
+            dot_ti = tarfile.TarInfo("./data/x")
+            dot_ti.type = tarfile.REGTYPE
+            dot_ti.size = 1
+            bad_cases.append(("dotseg", dot_ti, b"x"))
+
+            empty_ti = tarfile.TarInfo("data//x")
+            empty_ti.type = tarfile.REGTYPE
+            empty_ti.size = 1
+            bad_cases.append(("emptyseg", empty_ti, b"x"))
+
+            nul_ti = tarfile.TarInfo("data/safe")
+            nul_ti.type = tarfile.REGTYPE
+            nul_ti.size = 1
+            nul_ti.pax_headers = {"path": "data/safe\x00evil"}
+            bad_cases.append(("pax_nul", nul_ti, b"x"))
+
+            import io
+
+            for label, info, body in bad_cases:
+                bad_delta = tmp / f"bad_{label}"
+                bad_delta.mkdir()
+                with tarfile.open(bad_delta / mod.DELTA_ARCHIVE_NAME, "w") as tf:
+                    tf.addfile(info, io.BytesIO(body) if body is not None else None)
+                with self.assertRaises(subprocess.CalledProcessError, msg=label):
+                    run_cli("merge", "--kind", "dir-files", "--dir", str(master_dir), "--delta", str(bad_delta))
+
+            # Duplicate and file/dir conflicting members in delta.tar must fail consistently.
+            dup_delta = tmp / "dup_delta"
+            dup_delta.mkdir()
+            with tarfile.open(dup_delta / mod.DELTA_ARCHIVE_NAME, "w") as tf:
+                f1 = tarfile.TarInfo("data/f.txt")
+                f1.size = 1
+                f2 = tarfile.TarInfo("data/f.txt")
+                f2.size = 1
+                tf.addfile(f1, io.BytesIO(b"a"))
+                tf.addfile(f2, io.BytesIO(b"b"))
+            with self.assertRaises(subprocess.CalledProcessError):
+                run_cli("merge", "--kind", "dir-files", "--dir", str(master_dir), "--delta", str(dup_delta))
+
+            dir_after_file = tmp / "dir_after_file"
+            dir_after_file.mkdir()
+            with tarfile.open(dir_after_file / mod.DELTA_ARCHIVE_NAME, "w") as tf:
+                f1 = tarfile.TarInfo("data/sub")
+                f1.size = 1
+                d2 = tarfile.TarInfo("data/sub")
+                d2.type = tarfile.DIRTYPE
+                tf.addfile(f1, io.BytesIO(b"a"))
+                tf.addfile(d2)
+            with self.assertRaises(subprocess.CalledProcessError):
+                run_cli("merge", "--kind", "dir-files", "--dir", str(master_dir), "--delta", str(dir_after_file))
+
+            # Symlinked delta.tar must be refused.
+            sym_tar_delta = tmp / "sym_tar_delta"
+            sym_tar_delta.mkdir()
+            (sym_tar_delta / mod.DELTA_ARCHIVE_NAME).symlink_to(delta / mod.DELTA_ARCHIVE_NAME)
+            with self.assertRaises(subprocess.CalledProcessError):
+                run_cli("merge", "--kind", "ref-classes", "--dir", str(master_dir), "--delta", str(sym_tar_delta))
+
+            # Case-only sibling filenames round-trip cleanly on case-sensitive filesystems.
+            probe = tmp / "CaseProbe"
+            probe.write_text("", encoding="utf-8")
+            if not (tmp / "caseprobe").exists():
+                eid_case = "f" * 32
+                case_dir = ci_dir / eid_case / "main"
+                case_dir.mkdir(parents=True)
+                (case_dir / "Foo.class").write_bytes(b"upper")
+                (case_dir / "foo.class").write_bytes(b"lower")
+                (ci_dir / eid_case / "OK").write_text("", encoding="utf-8")
+                os.utime(ci_dir / eid_case / "OK", (t0 + 1, t0 + 1))
+                delta_case = tmp / "delta_case"
+                run_cli(
+                    "extract",
+                    "--kind",
+                    "ref-classes",
+                    "--dir",
+                    str(ci_dir),
+                    "--snapshot",
+                    str(snap),
+                    "--now",
+                    str(t0),
+                    "--out",
+                    str(delta_case),
+                )
+                run_cli("merge", "--kind", "ref-classes", "--dir", str(master_dir), "--delta", str(delta_case), "--now", str(t0))
+                self.assertEqual((master_dir / eid_case / "main" / "Foo.class").read_bytes(), b"upper")
+                self.assertEqual((master_dir / eid_case / "main" / "foo.class").read_bytes(), b"lower")
+
     def test_klib_references_and_dir_files_ttl_and_ignore_tmp(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_str:
             tmp = Path(tmp_str)
@@ -539,11 +752,13 @@ class KotlincCacheDeltaTests(unittest.TestCase):
                 str(gh_ext),
             )
             self.assertEqual(parse_github_output(gh_ext)["changed"], "true")
-            self.assertTrue((delta / "data" / "bbb.zip").is_file())
-            self.assertFalse((delta / "data" / "aaa.zip").exists())
-            self.assertFalse((delta / "data" / ".staging.tmp").exists())
-            self.assertTrue((delta / "data" / mod.ARCHIVE_NAME).is_file())
-            self.assertTrue((delta / "prune.json").is_file())
+            self.assertEqual([p.name for p in delta.iterdir()], [mod.DELTA_ARCHIVE_NAME])
+            names = delta_tar_names(delta)
+            self.assertIn("data/bbb.zip", names)
+            self.assertNotIn("data/aaa.zip", names)
+            self.assertNotIn("data/.staging.tmp", names)
+            self.assertIn(f"data/{mod.ARCHIVE_NAME}", names)
+            self.assertIn("prune.json", names)
 
             gh_merge = tmp / "merge.txt"
             run_cli(

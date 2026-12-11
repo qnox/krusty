@@ -9,11 +9,14 @@ import os
 import re
 import shutil
 import sys
+import tarfile
+import tempfile
 import time
 import zlib
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 ARCHIVE_NAME = "recorded-bytes.zz"
+DELTA_ARCHIVE_NAME = "delta.tar"
 LAST_USED_NAME = "last-used.json"
 HEADER = (
     "# kotlinc outputs keyed by exact compiler version. RC tags use a separate slot.\n"
@@ -442,6 +445,68 @@ def extract_dir_file_delta(
     return added, stale_touched, has_expired
 
 
+def pack_delta_archive(stage_root: Path, archive_path: Path) -> None:
+    validate_tree_no_symlinks(stage_root)
+    archive_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = archive_path.parent / f".{archive_path.name}.{os.getpid()}.tmp"
+    try:
+        items = sorted(stage_root.rglob("*"), key=lambda p: p.relative_to(stage_root).as_posix())
+        with tarfile.open(tmp, "w") as tf:
+            for item in items:
+                if item.is_symlink():
+                    raise ValueError(f"refusing symlink in delta archive: {item}")
+                if not (item.is_dir() or item.is_file()):
+                    raise ValueError(f"refusing non-regular tar entry: {item}")
+                rel = item.relative_to(stage_root).as_posix()
+                # Reset inode cache so hardlinked files always emit as regular entries.
+                tf.inodes.clear()
+                tf.add(item, arcname=rel, recursive=False)
+        tmp.replace(archive_path)
+    finally:
+        if tmp.is_symlink() or tmp.is_file():
+            tmp.unlink()
+
+
+def unpack_delta_archive(archive_path: Path, dest_dir: Path) -> None:
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    seen_paths: set[str] = set()
+    with tarfile.open(archive_path, "r:") as tf:
+        for member in tf.getmembers():
+            is_regular = member.type in (tarfile.REGTYPE, tarfile.AREGTYPE) and not member.issparse()
+            if not (is_regular or member.isdir()):
+                raise ValueError(f"refusing unsupported tar member type: {member.name!r}")
+            raw_name = member.name[:-1] if member.isdir() and member.name.endswith("/") else member.name
+            if not raw_name or "\x00" in raw_name or "\\" in raw_name or raw_name.startswith("/"):
+                raise ValueError(f"unsafe tar member path: {member.name!r}")
+            rel = PurePosixPath(raw_name)
+            segments = raw_name.split("/")
+            if rel.is_absolute() or ".." in rel.parts or len(rel.parts) == 0 or any(
+                seg in ("", ".", "..") for seg in segments
+            ):
+                raise ValueError(f"unsafe tar member path: {member.name!r}")
+            if raw_name in seen_paths:
+                raise ValueError(f"duplicate tar member path: {member.name!r}")
+            seen_paths.add(raw_name)
+            dst = dest_dir.joinpath(*segments)
+            ensure_no_symlink_components(dest_dir, dst)
+            if member.isdir():
+                if dst.is_symlink() or (dst.exists() and not dst.is_dir()):
+                    raise ValueError(f"conflicting tar member path: {member.name!r}")
+                dst.mkdir(parents=True, exist_ok=True)
+                continue
+            if dst.exists() or dst.is_symlink():
+                raise ValueError(f"conflicting tar member path: {member.name!r}")
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            src_f = tf.extractfile(member)
+            if src_f is None:
+                raise ValueError(f"unreadable tar file member: {member.name!r}")
+            with src_f, dst.open("wb") as out_f:
+                shutil.copyfileobj(src_f, out_f)
+            if member.mtime > 0:
+                mtime_ns = int(member.mtime * 1_000_000_000)
+                os.utime(dst, ns=(mtime_ns, mtime_ns))
+
+
 def cmd_extract(args: argparse.Namespace) -> None:
     root = Path(args.dir)
     snapshot = json.loads(Path(args.snapshot).read_text(encoding="utf-8"))
@@ -457,7 +522,6 @@ def cmd_extract(args: argparse.Namespace) -> None:
     out_root = Path(args.out)
     if out_root.exists():
         shutil.rmtree(out_root)
-    out_data = out_root / "data"
     touched_slots_file = read_touch_file(args.touch_file)
 
     changed = False
@@ -465,76 +529,80 @@ def cmd_extract(args: argparse.Namespace) -> None:
     stale_slots: list[str] = []
     need_prune = False
 
-    if args.kind == "byte-dump":
-        added, stale_slots, need_prune = extract_byte_dump_delta(
-            root, snapshot, touched_slots_file, out_data, now_s, refresh_after_s, max_age_s
-        )
-        changed = added or bool(stale_slots) or need_prune
-    elif args.kind == "ref-classes":
-        snap_entries: dict[str, int] = dict(snapshot.get("entries", {}))
-        curr_entries = list_ref_class_entries(root)
-        seeded_ns: int | None = None
-        if args.seeded_marker and Path(args.seeded_marker).exists():
-            seeded_ns = Path(args.seeded_marker).stat().st_mtime_ns
-        to_copy: list[str] = []
-        for entry_id, marker_ns in curr_entries.items():
-            if seeded_ns is not None:
-                if marker_ns > seeded_ns:
-                    to_copy.append(entry_id)
-            elif entry_id not in snap_entries:
-                to_copy.append(entry_id)
-            else:
-                prev_ns = snap_entries[entry_id]
-                if marker_ns > prev_ns:
-                    if now_ns - prev_ns >= refresh_after_ns:
-                        stale_items.append(entry_id)
-                elif now_ns - marker_ns > max_age_ns:
-                    need_prune = True
-        if to_copy:
-            out_data.mkdir(parents=True, exist_ok=True)
-            for entry_id in to_copy:
-                src = root / entry_id
-                dst = out_data / entry_id
-                validate_tree_no_symlinks(src)
-                shutil.copytree(src, dst, symlinks=True)
-                for tmp in dst.rglob("*.tmp"):
-                    if tmp.name.startswith("."):
-                        tmp.unlink()
-            changed = True
-        changed = changed or bool(stale_items) or need_prune
-    elif args.kind == "klib-references":
-        snap_files: dict[str, int] = dict(snapshot.get("files", {}))
-        curr_files = list_dir_mtimes(root, ignore_names={ARCHIVE_NAME, LAST_USED_NAME})
-        f_added, stale_items, f_prune = extract_dir_file_delta(
-            root, snap_files, curr_files, out_data, now_ns, refresh_after_ns, max_age_ns
-        )
-        s_added, stale_slots, s_prune = extract_byte_dump_delta(
-            root, snapshot, touched_slots_file, out_data, now_s, refresh_after_s, max_age_s
-        )
-        need_prune = f_prune or s_prune
-        changed = f_added or s_added or bool(stale_items) or bool(stale_slots) or need_prune
-    elif args.kind == "dir-files":
-        snap_files = dict(snapshot.get("files", {}))
-        curr_files = list_dir_mtimes(root)
-        f_added, stale_items, need_prune = extract_dir_file_delta(
-            root, snap_files, curr_files, out_data, now_ns, refresh_after_ns, max_age_ns
-        )
-        changed = f_added or bool(stale_items) or need_prune
-    else:
-        raise SystemExit(f"unsupported kind: {args.kind}")
+    with tempfile.TemporaryDirectory() as stage_str:
+        stage_root = Path(stage_str)
+        out_data = stage_root / "data"
 
-    if changed:
-        out_root.mkdir(parents=True, exist_ok=True)
-        if stale_items:
-            (out_root / "touched.json").write_text(
-                json.dumps({"entries": sorted(stale_items)}, separators=(",", ":")), encoding="utf-8"
+        if args.kind == "byte-dump":
+            added, stale_slots, need_prune = extract_byte_dump_delta(
+                root, snapshot, touched_slots_file, out_data, now_s, refresh_after_s, max_age_s
             )
-        if stale_slots:
-            (out_root / "touched-slots.json").write_text(
-                json.dumps({"slots": sorted(stale_slots)}, separators=(",", ":")), encoding="utf-8"
+            changed = added or bool(stale_slots) or need_prune
+        elif args.kind == "ref-classes":
+            snap_entries: dict[str, int] = dict(snapshot.get("entries", {}))
+            curr_entries = list_ref_class_entries(root)
+            seeded_ns: int | None = None
+            if args.seeded_marker and Path(args.seeded_marker).exists():
+                seeded_ns = Path(args.seeded_marker).stat().st_mtime_ns
+            to_copy: list[str] = []
+            for entry_id, marker_ns in curr_entries.items():
+                if seeded_ns is not None:
+                    if marker_ns > seeded_ns:
+                        to_copy.append(entry_id)
+                elif entry_id not in snap_entries:
+                    to_copy.append(entry_id)
+                else:
+                    prev_ns = snap_entries[entry_id]
+                    if marker_ns > prev_ns:
+                        if now_ns - prev_ns >= refresh_after_ns:
+                            stale_items.append(entry_id)
+                    elif now_ns - marker_ns > max_age_ns:
+                        need_prune = True
+            if to_copy:
+                out_data.mkdir(parents=True, exist_ok=True)
+                for entry_id in to_copy:
+                    src = root / entry_id
+                    dst = out_data / entry_id
+                    validate_tree_no_symlinks(src)
+                    shutil.copytree(src, dst, symlinks=True)
+                    for tmp in dst.rglob("*.tmp"):
+                        if tmp.name.startswith("."):
+                            tmp.unlink()
+                changed = True
+            changed = changed or bool(stale_items) or need_prune
+        elif args.kind == "klib-references":
+            snap_files: dict[str, int] = dict(snapshot.get("files", {}))
+            curr_files = list_dir_mtimes(root, ignore_names={ARCHIVE_NAME, LAST_USED_NAME})
+            f_added, stale_items, f_prune = extract_dir_file_delta(
+                root, snap_files, curr_files, out_data, now_ns, refresh_after_ns, max_age_ns
             )
-        if need_prune:
-            (out_root / "prune.json").write_text('{"prune":true}\n', encoding="utf-8")
+            s_added, stale_slots, s_prune = extract_byte_dump_delta(
+                root, snapshot, touched_slots_file, out_data, now_s, refresh_after_s, max_age_s
+            )
+            need_prune = f_prune or s_prune
+            changed = f_added or s_added or bool(stale_items) or bool(stale_slots) or need_prune
+        elif args.kind == "dir-files":
+            snap_files = dict(snapshot.get("files", {}))
+            curr_files = list_dir_mtimes(root)
+            f_added, stale_items, need_prune = extract_dir_file_delta(
+                root, snap_files, curr_files, out_data, now_ns, refresh_after_ns, max_age_ns
+            )
+            changed = f_added or bool(stale_items) or need_prune
+        else:
+            raise SystemExit(f"unsupported kind: {args.kind}")
+
+        if changed:
+            if stale_items:
+                (stage_root / "touched.json").write_text(
+                    json.dumps({"entries": sorted(stale_items)}, separators=(",", ":")), encoding="utf-8"
+                )
+            if stale_slots:
+                (stage_root / "touched-slots.json").write_text(
+                    json.dumps({"slots": sorted(stale_slots)}, separators=(",", ":")), encoding="utf-8"
+                )
+            if need_prune:
+                (stage_root / "prune.json").write_text('{"prune":true}\n', encoding="utf-8")
+            pack_delta_archive(stage_root, out_root / DELTA_ARCHIVE_NAME)
 
     write_github_output(args.github_output, {"changed": "true" if changed else "false"})
 
@@ -808,13 +876,7 @@ def read_delta_metadata(delta_root: Path) -> tuple[list[str], set[str]]:
     return touched_entries, touched_slots
 
 
-def cmd_merge(args: argparse.Namespace) -> None:
-    target_dir = Path(args.dir)
-    delta_root = Path(args.delta)
-    if not delta_root.is_dir():
-        write_github_output(args.github_output, {"changed": "false"})
-        return
-
+def merge_unpacked_delta(target_dir: Path, delta_root: Path, args: argparse.Namespace) -> bool:
     now_s = current_now(args)
     now_ns = now_s * 1_000_000_000
     refresh_after_s = args.refresh_after_days * DAY_SECONDS
@@ -823,20 +885,26 @@ def cmd_merge(args: argparse.Namespace) -> None:
     max_age_ns = max_age_s * 1_000_000_000
 
     # Accept both new delta layout (<delta>/data + metadata) and direct data dir.
-    delta_data = delta_root / "data" if (delta_root / "data").is_dir() or (delta_root / "touched.json").is_file() or (delta_root / "touched-slots.json").is_file() or (delta_root / "prune.json").is_file() else delta_root
+    delta_data = (
+        delta_root / "data"
+        if (delta_root / "data").is_dir()
+        or (delta_root / "touched.json").is_file()
+        or (delta_root / "touched-slots.json").is_file()
+        or (delta_root / "prune.json").is_file()
+        else delta_root
+    )
     touched_entries, touched_slots = read_delta_metadata(delta_root)
-    changed = False
 
     if args.kind == "byte-dump":
         delta_archive = (delta_data / ARCHIVE_NAME) if delta_data.is_dir() else None
-        changed = sync_byte_dump_state(
+        return sync_byte_dump_state(
             target_dir, delta_archive, touched_slots, None, now_s, refresh_after_s, max_age_s
         )
-    elif args.kind == "ref-classes":
-        changed = merge_ref_classes(
+    if args.kind == "ref-classes":
+        return merge_ref_classes(
             target_dir, delta_data, touched_entries, now_ns, refresh_after_ns, max_age_ns
         )
-    elif args.kind == "klib-references":
+    if args.kind == "klib-references":
         klib_ignores = {ARCHIVE_NAME, LAST_USED_NAME}
         added_files = merge_dir_files(target_dir, delta_data, now_ns, ignore_names=klib_ignores)
         refreshed = refresh_touched_files(
@@ -847,14 +915,32 @@ def cmd_merge(args: argparse.Namespace) -> None:
         dump_changed = sync_byte_dump_state(
             target_dir, delta_archive, touched_slots, None, now_s, refresh_after_s, max_age_s
         )
-        changed = added_files or refreshed or pruned_files or dump_changed
-    elif args.kind == "dir-files":
+        return added_files or refreshed or pruned_files or dump_changed
+    if args.kind == "dir-files":
         added_files = merge_dir_files(target_dir, delta_data, now_ns)
         refreshed = refresh_touched_files(target_dir, touched_entries, now_ns, refresh_after_ns)
         pruned_files = prune_dir_files(target_dir, now_ns, max_age_ns)
-        changed = added_files or refreshed or pruned_files
+        return added_files or refreshed or pruned_files
+    raise SystemExit(f"unsupported kind: {args.kind}")
+
+
+def cmd_merge(args: argparse.Namespace) -> None:
+    target_dir = Path(args.dir)
+    delta_root = Path(args.delta)
+    if not delta_root.is_dir():
+        write_github_output(args.github_output, {"changed": "false"})
+        return
+
+    packed_delta = delta_root / DELTA_ARCHIVE_NAME
+    if packed_delta.is_symlink():
+        raise ValueError(f"refusing symlink delta archive: {packed_delta}")
+    if packed_delta.is_file():
+        with tempfile.TemporaryDirectory() as unpacked_str:
+            unpacked = Path(unpacked_str)
+            unpack_delta_archive(packed_delta, unpacked)
+            changed = merge_unpacked_delta(target_dir, unpacked, args)
     else:
-        raise SystemExit(f"unsupported kind: {args.kind}")
+        changed = merge_unpacked_delta(target_dir, delta_root, args)
 
     write_github_output(args.github_output, {"changed": "true" if changed else "false"})
 
