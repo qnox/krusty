@@ -191,7 +191,6 @@ mod checker_symbol_environment;
 mod scope_type_parameter_bounds;
 use checker_module_symbols::CheckerModuleSymbols;
 use checker_symbol_environment::CheckerSymbolEnvironment;
-mod builtin_scalar_member;
 mod checker_symbol_queries;
 mod class_body_bindings;
 mod classifier_associated;
@@ -37306,12 +37305,10 @@ impl<'a> Checker<'a> {
                 IntegerConstant::Signed(value) => {
                     self.contextual_signed_integer_literal_type(i64::from(value), Some(expected))
                 }
-                IntegerConstant::Unsigned(value) => {
-                    let Some(value) = i64::try_from(value).ok() else {
-                        return Ty::ULong;
-                    };
-                    self.contextual_unsigned_integer_literal_type(value, Some(expected))
-                }
+                IntegerConstant::Unsigned(value) => i64::try_from(value)
+                    .map_or(Ty::ULong, |value| {
+                        self.contextual_unsigned_integer_literal_type(value, Some(expected))
+                    }),
                 IntegerConstant::DivisionByZero | IntegerConstant::ExplicitCall => self
                     .contextual_integer_literal_type(
                         Some(expected),
