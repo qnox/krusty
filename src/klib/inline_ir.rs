@@ -131,6 +131,8 @@ pub(super) struct PreparedFunction {
     pub(super) overridden: Vec<CallTarget>,
     /// The declaration's place among its file's declarations, shared with classes.
     pub(super) source_order: Option<u32>,
+    /// The applications of annotations the declaration states, in order.
+    pub(super) annotations: Vec<super::annotation_ir::PreparedAnnotation>,
     /// `None` for an abstract member.
     pub(super) body: Option<FunctionBody>,
 }
@@ -210,6 +212,7 @@ pub(super) struct PreparedTypeParameter {
 
 /// The facts a body names its callees by, beside the file it belongs to.
 pub(super) struct BodyFacts<'a> {
+    pub(super) classifiers: &'a dyn crate::backend::BackendClassifierSource,
     pub(super) callables: &'a crate::backend::CheckedBackendCallables,
     pub(super) builtins: &'a IrBuiltinOperators,
     pub(super) exports: &'a crate::backend::DependencyExportSignatures,
@@ -447,25 +450,24 @@ pub(super) fn prepared_function(
         return None;
     }
     let inline_only = ir.inline_only_fns.contains(&function);
-    let declares_metadata_annotations = ir
-        .function_annotations
-        .get(&function)
-        .is_some_and(|annotations| annotations.declares_metadata_annotations());
-    let retained_exact_inline_only =
-        ir.function_annotations
-            .get(&function)
-            .is_some_and(|annotations| {
-                let applications = annotations.applications().collect::<Vec<_>>();
-                matches!(applications.as_slice(), [annotation]
-                    if annotation.internal.matches("kotlin/internal/InlineOnly")
-                        && annotation.values.is_empty())
-            });
-    if declares_metadata_annotations && (!inline_only || !retained_exact_inline_only) {
-        // `inline_only_fns` is the checked resolved annotation fact. Annotation retention may omit
-        // its application, but any retained annotation still needs the exact constructor/value
-        // payload this narrow writer supports.
-        return None;
-    }
+    let function_annotations = ir.function_annotations.get(&function);
+    let retained_exact_inline_only = function_annotations.is_some_and(|annotations| {
+        let applications = annotations.applications().collect::<Vec<_>>();
+        matches!(applications.as_slice(), [annotation]
+            if annotation.internal.matches("kotlin/internal/InlineOnly")
+                && annotation.values.is_empty())
+    });
+    let annotations = if inline_only && retained_exact_inline_only {
+        // `inline_only_fns` is the checked resolved annotation fact; its marker is written
+        // beside the flags.
+        Vec::new()
+    } else {
+        // Any other application is recorded exactly, or the declaration is not written.
+        match function_annotations {
+            Some(annotations) => super::annotation_ir::prepare(annotations, facts)?,
+            None => Vec::new(),
+        }
+    };
     let flags = crate::metadata::declaration_flags::function_flags(ir, function, declaration)
         | u64::from(inline_only);
     Some(PreparedFunction {
@@ -487,6 +489,7 @@ pub(super) fn prepared_function(
             .collect(),
         overridden,
         source_order: ir.facts(function).source_order.as_ref().copied(),
+        annotations,
         body,
     })
 }
@@ -1003,6 +1006,10 @@ impl FileWriter {
             let annotation = self.inline_only_annotation();
             base.repeated_message(5, &annotation);
         }
+        for annotation in &function.annotations {
+            let encoded = self.annotation(annotation, declaration_symbol);
+            base.repeated_message(5, &encoded);
+        }
 
         let result = self.ty(function.result, &type_parameters);
         let mut function_base = Pb::new();
@@ -1114,6 +1121,16 @@ impl FileWriter {
             parameter.field_varint(4, u64::from(default));
         }
         parameter
+    }
+
+    /// The application `annotation` of the declaration `declaration_symbol`.
+    pub(super) fn annotation(
+        &mut self,
+        annotation: &super::annotation_ir::PreparedAnnotation,
+        declaration_symbol: u64,
+    ) -> Pb {
+        BodyEncoder::new(&mut self.tables, declaration_symbol, &[], &[])
+            .annotation(&annotation.body, annotation.call)
     }
 
     fn inline_only_annotation(&mut self) -> Pb {
@@ -1454,6 +1471,7 @@ mod tests {
                 }],
                 overridden: Vec::new(),
                 source_order: None,
+                annotations: Vec::new(),
                 body: Some(returning(|body| {
                     let argument = body.push(
                         Ty::nullable(Ty::obj("kotlin/Any")),

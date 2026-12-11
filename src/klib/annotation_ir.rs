@@ -1,0 +1,250 @@
+//! Annotation applications as Kotlin's IR serializer records them on a declaration.
+//!
+//! An application is a call of the annotation class's constructor whose arguments follow the
+//! constructor's whole parameter list: an element the source omits is an absent argument, except
+//! an omitted `vararg`, which is an empty array. Every retention is recorded, `SOURCE` included.
+
+use super::body_tree::{BodyExprId, BodyKind, CallTarget, FunctionBody};
+use super::inline_ir::BodyFacts;
+use crate::backend::BackendClassifierSource;
+use crate::ir::{AnnoValue, AppliedAnnotation, DeclarationAnnotations, IrConst};
+use crate::metadata::semantic::KotlinType;
+use crate::types::Ty;
+
+/// One application, as the constructor call it is recorded by.
+#[derive(Clone, Debug)]
+pub(super) struct PreparedAnnotation {
+    pub(super) body: FunctionBody,
+    pub(super) call: BodyExprId,
+}
+
+/// The applications of `annotations`, or `None` when one of them is not an application this
+/// writer records exactly: the declaration is then left unserialized.
+pub(super) fn prepare(
+    annotations: &DeclarationAnnotations,
+    facts: &BodyFacts<'_>,
+) -> Option<Vec<PreparedAnnotation>> {
+    annotations
+        .declared_applications()
+        .iter()
+        .map(|application| prepare_application(application, facts.classifiers))
+        .collect()
+}
+
+/// The applications a property's own declaration records. `declared` are the identities of every
+/// application the property states, wherever it lands: when the property's payload is not there to
+/// account for them, or an application landed on its field or an accessor, whose declarations this
+/// writer does not give annotations yet, the property is not written.
+pub(super) fn prepare_property(
+    declared: &[crate::types::TypeName],
+    property: Option<&DeclarationAnnotations>,
+    other_sites: &[Option<&DeclarationAnnotations>],
+    facts: &BodyFacts<'_>,
+) -> Option<Vec<PreparedAnnotation>> {
+    if other_sites
+        .iter()
+        .flatten()
+        .any(|site| site.declares_annotations())
+    {
+        return None;
+    }
+    match property {
+        Some(property) => prepare(property, facts),
+        None => declared.is_empty().then(Vec::new),
+    }
+}
+
+/// The applications a property's accessors state, getter then setter. A setter parameter's own
+/// annotations are not written yet, nor is a setter's on a property that has none: either leaves
+/// the property unwritten.
+pub(super) fn prepare_accessors(
+    accessors: Option<&crate::ir::AccessorAnnotations>,
+    has_setter: bool,
+    facts: &BodyFacts<'_>,
+) -> Option<(Vec<PreparedAnnotation>, Vec<PreparedAnnotation>)> {
+    let Some(accessors) = accessors else {
+        return Some((Vec::new(), Vec::new()));
+    };
+    if accessors.setter_parameter.declares_annotations()
+        || (!has_setter && accessors.setter.declares_annotations())
+    {
+        return None;
+    }
+    Some((
+        prepare(&accessors.getter, facts)?,
+        prepare(&accessors.setter, facts)?,
+    ))
+}
+
+fn prepare_application(
+    application: &AppliedAnnotation,
+    classifiers: &dyn BackendClassifierSource,
+) -> Option<PreparedAnnotation> {
+    let mut body = FunctionBody::default();
+    let call = application_call(&mut body, application, classifiers)?;
+    Some(PreparedAnnotation { body, call })
+}
+
+/// The constructor call `application` is, in `body`.
+fn application_call(
+    body: &mut FunctionBody,
+    application: &AppliedAnnotation,
+    classifiers: &dyn BackendClassifierSource,
+) -> Option<BodyExprId> {
+    let fact = classifiers.classifier(application.internal)?;
+    let constructor = fact.annotation_constructor.as_ref()?;
+    let class = &fact.klib_identity.as_ref()?.signature;
+    // Without a written form there is no telling which elements the application states.
+    let written = application.written_order.as_ref()?;
+    let parameters = constructor
+        .elements
+        .iter()
+        .map(|(_, ty)| element_type(*ty))
+        .collect::<Option<Vec<_>>>()?;
+    let signature =
+        super::class_ir::constructor_signature_with_vararg(class, &parameters, constructor.vararg);
+    let mut arguments = Vec::with_capacity(constructor.elements.len());
+    for (index, (name, ty)) in constructor.elements.iter().enumerate() {
+        let stated = application
+            .values
+            .iter()
+            .position(|(element, _)| element == &**name)
+            .filter(|position| written.iter().any(|at| usize::from(*at) == *position));
+        let argument = match (stated, constructor.vararg == Some(index)) {
+            (Some(position), _) => value(body, *ty, &application.values[position].1, classifiers)?,
+            (None, true) => vararg(body, *ty, &[], classifiers)?,
+            (None, false) => body.push(*ty, BodyKind::Absent),
+        };
+        arguments.push(argument);
+    }
+    Some(body.push(
+        Ty::obj_args_name(application.internal, &[]),
+        BodyKind::ConstructorCall {
+            target: CallTarget::Public(signature),
+            constructor_type_arguments: 0,
+            type_arguments: Vec::new(),
+            arguments,
+            origin: None,
+        },
+    ))
+}
+
+/// The argument of the element of type `ty` that states `argument`.
+fn value(
+    body: &mut FunctionBody,
+    ty: Ty,
+    argument: &AnnoValue,
+    classifiers: &dyn BackendClassifierSource,
+) -> Option<BodyExprId> {
+    let declared = ty.non_null();
+    match argument {
+        AnnoValue::Const(constant @ IrConst::String(text)) if declared == Ty::String => {
+            text.as_str()?;
+            Some(body.push(Ty::String, BodyKind::Const(constant.clone())))
+        }
+        AnnoValue::Enum {
+            classifier, name, ..
+        } if declared.kotlin_class_internal() == Some(*classifier) => Some(body.push(
+            declared,
+            BodyKind::GetEnumValue {
+                classifier: *classifier,
+                name: name.as_str().into(),
+            },
+        )),
+        AnnoValue::Const(constant) if constant_matches(constant, declared) => {
+            Some(body.push(declared, BodyKind::Const(constant.clone())))
+        }
+        AnnoValue::Class(referenced) => {
+            let class = referenced.kotlin_class_internal()?;
+            let reference = Ty::obj_args_name(
+                crate::types::type_name("kotlin/reflect/KClass"),
+                &[*referenced],
+            );
+            Some(body.push(
+                reference,
+                BodyKind::ClassReference {
+                    class,
+                    class_type: *referenced,
+                },
+            ))
+        }
+        AnnoValue::Annotation(nested)
+            if declared.kotlin_class_internal() == Some(nested.internal) =>
+        {
+            application_call(body, nested, classifiers)
+        }
+        AnnoValue::Array(elements) => vararg(body, declared, elements, classifiers),
+        _ => None,
+    }
+}
+
+/// An array argument of the reference array type `ty`.
+fn vararg(
+    body: &mut FunctionBody,
+    ty: Ty,
+    elements: &[AnnoValue],
+    classifiers: &dyn BackendClassifierSource,
+) -> Option<BodyExprId> {
+    let element = reference_array_element(ty)?;
+    let elements = elements
+        .iter()
+        .map(|argument| Some((value(body, element, argument, classifiers)?, false)))
+        .collect::<Option<Vec<_>>>()?;
+    Some(body.push(ty, BodyKind::Vararg { element, elements }))
+}
+
+/// Whether the constant is one the tables write and `ty` is its own type.
+fn constant_matches(constant: &IrConst, ty: Ty) -> bool {
+    match constant {
+        IrConst::Boolean(_) => ty == Ty::Boolean,
+        IrConst::Int(_) => ty == Ty::Int,
+        IrConst::Long(_) => ty == Ty::Long,
+        IrConst::Double(_) => ty == Ty::Double,
+        IrConst::Char(_) => ty == Ty::Char,
+        _ => false,
+    }
+}
+
+/// The element type of the reference array type `ty` (`Array<out E>`, or `Array<E>`).
+fn reference_array_element(ty: Ty) -> Option<Ty> {
+    if !ty.is_reference_array() {
+        return None;
+    }
+    let element = ty.array_elem()?;
+    Some(match element.kind() {
+        crate::types::TyKind::OutProjection(inner) => inner,
+        _ => element,
+    })
+}
+
+/// The type an annotation element's constructor parameter is signed by.
+fn element_type(ty: Ty) -> Option<KotlinType> {
+    use crate::types::TyKind;
+    let (inner, nullable) = match ty.kind() {
+        TyKind::Nullable(inner) => (inner, true),
+        _ => (ty, false),
+    };
+    let TyKind::Obj(class, arguments) = inner.kind() else {
+        return None;
+    };
+    let args = arguments
+        .iter()
+        .map(|argument| match argument.kind() {
+            TyKind::OutProjection(inner) => {
+                Some(KotlinType::OutProjection(Box::new(element_type(inner)?)))
+            }
+            TyKind::InProjection(inner) => {
+                Some(KotlinType::InProjection(Box::new(element_type(inner)?)))
+            }
+            TyKind::StarProjection(_) => Some(KotlinType::Star),
+            _ => element_type(*argument),
+        })
+        .collect::<Option<Vec<_>>>()?;
+    // The mangler takes a class's spelling; this is the signature boundary.
+    Some(KotlinType::Class {
+        internal: class.render().to_owned(),
+        args,
+        nullable,
+        shape: Default::default(),
+    })
+}

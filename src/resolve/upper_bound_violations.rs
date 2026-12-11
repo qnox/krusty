@@ -173,30 +173,34 @@ pub(crate) fn check_finalized_top_level_type_alias_bounds(
 
 /// The arguments of the selected RHS application, in written order. A written alias application
 /// uses its abbreviated arguments since expansion can reorder them.
-fn actual_alias_arguments(header: &crate::fir::ResolvedTypeAliasHeader) -> Vec<Ty> {
+fn actual_alias_arguments(header: &crate::fir::ResolvedTypeAliasHeader) -> Option<Vec<Ty>> {
     let spelling = &header.expansion_spelling;
     if spelling.alias.is_some() {
-        return spelling.alias_args.iter().map(|(ty, _)| *ty).collect();
+        return Some(spelling.alias_args.iter().map(|(ty, _)| *ty).collect());
     }
     match header.expansion.get().non_null().kind() {
-        TyKind::Obj(_, arguments) => arguments.as_slice().to_vec(),
-        TyKind::Fun(function) => function
-            .params
-            .iter()
-            .copied()
-            .chain(std::iter::once(function.ret))
-            .collect(),
-        _ => Vec::new(),
+        TyKind::Obj(_, arguments) => Some(arguments.as_slice().to_vec()),
+        TyKind::Fun(function) => Some(
+            function
+                .params
+                .iter()
+                .copied()
+                .chain(std::iter::once(function.ret))
+                .collect(),
+        ),
+        _ => None,
     }
 }
 
 /// An argument of the selected RHS application that is a use-site projection or a star.
 fn has_use_site_variance_in_actual_alias(header: &crate::fir::ResolvedTypeAliasHeader) -> bool {
-    actual_alias_arguments(header).iter().any(|argument| {
-        matches!(
-            argument.kind(),
-            TyKind::InProjection(_) | TyKind::OutProjection(_) | TyKind::StarProjection(_)
-        )
+    actual_alias_arguments(header).is_some_and(|arguments| {
+        arguments.iter().any(|argument| {
+            matches!(
+                argument.kind(),
+                TyKind::InProjection(_) | TyKind::OutProjection(_) | TyKind::StarProjection(_)
+            )
+        })
     })
 }
 
@@ -208,10 +212,9 @@ fn has_complex_actual_alias_substitution(
     let Some(formals) = index.type_alias_substitution_formals(header.declaration) else {
         return false;
     };
-    let arguments = actual_alias_arguments(header);
-    if arguments.is_empty() {
+    let Some(arguments) = actual_alias_arguments(header) else {
         return false;
-    }
+    };
     let mut formals = formals.iter();
     let same_order = arguments.into_iter().all(|argument| {
         let parameter = match argument.non_null().kind() {
