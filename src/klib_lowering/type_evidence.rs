@@ -129,28 +129,19 @@ fn without_restated_variance(classes: &dyn TypeOracle, ty: Ty, flow: Flow) -> Ty
                 .enumerate()
                 .map(|(index, &argument)| {
                     let variance = classes.type_param_variance(owner, index);
+                    // Only a star is a capture whose approximation depends on the position's flow;
+                    // an explicit projection that restates the slot's declared variance is the
+                    // same type in any position.
                     let argument = match (argument.kind(), variance, flow) {
-                        (
-                            TyKind::OutProjection(inner) | TyKind::StarProjection(inner),
-                            TypeVariance::Out,
-                            Flow::Read,
-                        )
-                        | (TyKind::InProjection(inner), TypeVariance::In, Flow::Read)
-                        | (
-                            TyKind::OutProjection(inner) | TyKind::StarProjection(inner),
-                            TypeVariance::In,
-                            Flow::Write,
-                        ) => inner,
-                        (
-                            TyKind::OutProjection(_) | TyKind::StarProjection(_),
-                            TypeVariance::In,
-                            Flow::Read,
-                        )
-                        | (
-                            TyKind::OutProjection(_) | TyKind::StarProjection(_),
-                            TypeVariance::Out,
-                            Flow::Write,
-                        ) => argument.contributed_to_in_projection(),
+                        (TyKind::OutProjection(inner), TypeVariance::Out, _)
+                        | (TyKind::InProjection(inner), TypeVariance::In, _)
+                        | (TyKind::StarProjection(inner), TypeVariance::Out, Flow::Read)
+                        | (TyKind::StarProjection(inner), TypeVariance::In, Flow::Write) => inner,
+                        (TyKind::StarProjection(_), TypeVariance::Out, Flow::Write)
+                        | (TyKind::StarProjection(_), TypeVariance::In, Flow::Read)
+                        | (TyKind::OutProjection(_), TypeVariance::In, _) => {
+                            argument.contributed_to_in_projection()
+                        }
                         // An invariant slot's star reads its bound as `out` does, so the
                         // two spellings of that one projection are one type.
                         (TyKind::StarProjection(inner), TypeVariance::Invariant, _) => {
@@ -255,6 +246,21 @@ mod tests {
             Some(&Classes),
             doubly,
             sink(sink(boxed(Ty::Nothing)))
+        ));
+        // An explicit projection that restates the slot's variance is the same type in any
+        // position, under a contravariant slot or not.
+        let out_string = Ty::out_projection(Ty::String);
+        assert!(same_type(
+            Some(&Classes),
+            sink(boxed(out_string)),
+            sink(boxed(Ty::String))
+        ));
+        assert!(!same_type(Some(&Classes), sink(boxed(out_string)), lower));
+        let in_string = Ty::in_projection(Ty::String);
+        assert!(same_type(
+            Some(&Classes),
+            sink(sink(in_string)),
+            sink(sink(Ty::String))
         ));
         // A covariant read keeps the star at its upper bound.
         assert!(same_type(Some(&Classes), boxed(star), boxed(any)));
