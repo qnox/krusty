@@ -46,7 +46,8 @@ pub(super) mod actualization;
 pub(crate) use actualization::AnnotationConstructorDefaults;
 pub use actualization::{
     actualization, actualized_declaration_pairs, matched_expect_declarations, Actualization,
-    ActualizationTypeBindings, ActualizedDeclarationPair, UnactualizedMembers,
+    ActualizationTypeBindings, ActualizedDeclarationPair, RenderedClassifierHeader,
+    UnactualizedMembers,
 };
 
 pub use super::declaration_stub::*;

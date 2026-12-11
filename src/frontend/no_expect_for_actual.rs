@@ -66,62 +66,19 @@ pub(in crate::frontend) struct Counterparts<'a> {
     /// Each `expect` classifier's own name and shape, for an incompatibility with its `actual`.
     pub(in crate::frontend) expect_classifiers:
         &'a crate::fx_hash::HashMap<crate::fir::DeclarationId, ExpectClassifier>,
+    /// The type-parameter list and supertypes of each incompatible `expect` classifier.
+    pub(in crate::frontend) expect_headers: &'a crate::fx_hash::HashMap<
+        crate::fir::DeclarationId,
+        crate::fir::RenderedClassifierHeader,
+    >,
 }
 
-/// An `expect` classifier as the incompatibility renders it.
-///
-/// The header of an `expect` the report names has no resolved signature, so what it renders is
-/// what it wrote. A bound, a variance or a supertype is a TYPE, and the reference compiler
-/// renders resolved types, so a classifier that wrote one cannot be rendered from syntax alone.
+/// The syntactic half of an `expect` classifier's rendering. Its resolved half is the classifier's
+/// own record, looked up by identity.
 pub(in crate::frontend) struct ExpectClassifier {
     name: String,
     visibility: Visibility,
     shape: ClassifierShape,
-    type_parameters: Vec<String>,
-    /// What stops the declaration being rendered from its syntax, when something does.
-    unrenderable: Option<&'static str>,
-}
-
-impl ExpectClassifier {
-    fn of(class: &crate::ast::ClassDecl, shape: ClassifierShape) -> Self {
-        let unrenderable = if !class.type_param_bounds.is_empty() {
-            Some("has an expect counterpart whose type-parameter bounds are resolved types")
-        } else if class
-            .type_param_variances()
-            .iter()
-            .any(|variance| *variance != crate::types::TypeVariance::Invariant)
-        {
-            Some("has an expect counterpart whose type-parameter variance is unmeasured")
-        } else if class.base_class.is_some() || !class.supertypes.is_empty() {
-            Some("has an expect counterpart whose supertypes are resolved types")
-        } else {
-            None
-        };
-        Self {
-            name: simple_name(&class.name).to_string(),
-            visibility: class.visibility,
-            shape,
-            type_parameters: class.type_params.clone(),
-            unrenderable,
-        }
-    }
-
-    fn render(&self) -> Result<String, &'static str> {
-        if let Some(reason) = self.unrenderable {
-            return Err(reason);
-        }
-        let formals = type_parameters(&self.type_parameters, &|_| None)
-            .trim_end()
-            .to_string();
-        Ok(format!(
-            "{} {} expect {} {}{formals} : {}",
-            visibility(self.visibility),
-            self.shape.modality(),
-            self.shape.keyword(),
-            self.name,
-            self.shape.implicit_supertype(&self.name),
-        ))
-    }
 }
 
 /// Every `expect` classifier of the source set, read while its syntax is live.
@@ -155,10 +112,14 @@ pub(in crate::frontend) fn expect_classifiers(
             };
             classifiers.insert(
                 stable,
-                ExpectClassifier::of(
-                    class,
-                    ClassifierShape::of(class, companions.contains(&expectation.declaration)),
-                ),
+                ExpectClassifier {
+                    name: simple_name(&class.name).to_string(),
+                    visibility: class.visibility,
+                    shape: ClassifierShape::of(
+                        class,
+                        companions.contains(&expectation.declaration),
+                    ),
+                },
             );
         }
     }
@@ -866,7 +827,11 @@ pub(super) fn report(
             Ok(None) => {}
             Ok(Some(rendered)) if type_parameter_count_expect(stable, counterparts).is_some() => {
                 match actual.incompatible_classifier(&rendered, counterparts) {
-                    Ok(message) => diags.error(actual.name, message),
+                    Ok(message) => diags.error_named(
+                        actual.name,
+                        crate::diag::names::EXPECT_ACTUAL_INCOMPATIBLE_CLASS_TYPE_PARAMETER_COUNT,
+                        message,
+                    ),
                     Err(unreachable) => diags.error(
                         actual.name,
                         format!("internal error: this actual declaration {unreachable}"),
@@ -942,7 +907,23 @@ impl UnmatchedActual {
             .expect_classifiers
             .get(&expect)
             .ok_or("has an expect counterpart whose syntax was not read")?;
-        let expect = written.render()?;
+        let header = counterparts
+            .expect_headers
+            .get(&expect)
+            .ok_or("has an expect counterpart whose header could not be read back")?;
+        let supertypes = if header.supertypes.is_empty() {
+            written.shape.implicit_supertype(&written.name)
+        } else {
+            header.supertypes.join(", ")
+        };
+        let expect = format!(
+            "{} {} expect {} {}{} : {supertypes}",
+            visibility(written.visibility),
+            written.shape.modality(),
+            written.shape.keyword(),
+            written.name,
+            header.formals,
+        );
         Ok(crate::diagnostic_wording::expect_actual_incompatible(
             &expect,
             actual,
@@ -1383,7 +1364,18 @@ fn render_classifier_subject(
     let names = signature
         .type_params()
         .iter()
-        .map(|parameter| crate::types::type_parameter_source_name(parameter).to_string())
+        .enumerate()
+        .map(|(index, parameter)| {
+            let variance = match signature.type_param_variances().get(index) {
+                Some(crate::types::TypeVariance::In) => "in ",
+                Some(crate::types::TypeVariance::Out) => "out ",
+                Some(crate::types::TypeVariance::Invariant) | None => "",
+            };
+            format!(
+                "{variance}{}",
+                crate::types::type_parameter_source_name(parameter)
+            )
+        })
         .collect::<Vec<_>>();
     let formals = type_parameters(&names, &|index| {
         signature

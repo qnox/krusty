@@ -10,11 +10,13 @@ use super::*;
 mod classifier_type_parameters;
 mod declaration_pairs;
 mod dependency_members;
+mod expect_classifier_header;
 
 pub use dependency_members::{
     AnnotationConstructorDefaults, IncompatibilityReason, IncompatibleCandidate,
     InheritedDependencyMember,
 };
+pub use expect_classifier_header::RenderedClassifierHeader;
 
 /// The value-parameter facts of an actual callable that decide whether its parameter count can
 /// answer an `expect` one's.
@@ -150,6 +152,9 @@ pub struct Actualization {
     /// actualized, yet the reference compiler still treats the two as a pair — it names no
     /// redeclaration and reports the incompatibility on the implementation.
     pub incompatible_classifiers: Vec<ActualizedDeclarationPair>,
+    /// The header of each `expect` in [`Self::incompatible_classifiers`], rendered from resolved
+    /// identities. Absent when a written type could not be read back.
+    pub expect_classifier_headers: crate::fx_hash::HashMap<DeclarationId, RenderedClassifierHeader>,
 }
 
 /// One rejected comparison of a top-level implementation with an `expect` declaration.
@@ -1856,6 +1861,15 @@ pub fn actualization(
     }
     pairs.retain(|pair| !incompatible_pairs.contains(pair));
     let incompatible_classifiers = incompatible_pairs;
+    let expect_classifier_headers = incompatible_classifiers
+        .iter()
+        .filter_map(|pair| {
+            Some((
+                pair.expect,
+                expect_classifier_header::render(headers, bindings, pair.expect)?,
+            ))
+        })
+        .collect();
     let unmarked = declaration_pairs::unmarked_actuals(headers, &pairs);
     // A common reference needs the expect classifier's declared supertypes if the actual
     // declaration reaches them through a different graph. Use the same checked type-shape
@@ -1936,6 +1950,7 @@ pub fn actualization(
         incompatible_members,
         incompatible_actuals,
         incompatible_classifiers,
+        expect_classifier_headers,
         incompatible,
     }
 }
