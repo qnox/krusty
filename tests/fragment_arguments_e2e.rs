@@ -1854,3 +1854,28 @@ fn actual_typealias_to_another_alias_matches_the_reference_compiler() {
     );
     assert_eq!(compiled.krusty, compiled.kotlinc);
 }
+
+#[test]
+fn actual_typealias_arity_mismatches_match_the_reference_compiler() {
+    let common_source =
+        "expect class Generic<T>\nexpect class ViaAlias<T>\nexpect class Extra<T>\n";
+    let platform_source = "class Plain\ntypealias PlainAlias = Plain\nclass Pair2<A, B>\nactual typealias Generic<T> = Plain\nactual typealias ViaAlias<T> = PlainAlias\nactual typealias Extra<T> = Pair2<T, Int>\n";
+    let compiled = compile_sources(common_source, platform_source, |common, platform| {
+        let mut arguments = common_and_jvm(common, platform);
+        arguments.extend([
+            "-Xrender-internal-diagnostic-names".into(),
+            "-no-reflect".into(),
+            "-no-stdlib".into(),
+            "-classpath".into(),
+            common::stdlib_jar()
+                .into_os_string()
+                .into_string()
+                .expect("UTF-8 stdlib path"),
+        ]);
+        arguments
+    });
+    let (code, stderr, output) = &compiled.kotlinc;
+    assert_eq!(*code, 1, "kotlinc: {stderr}");
+    assert!(output.is_empty(), "kotlinc emitted {output:?}");
+    assert_eq!(compiled.krusty, compiled.kotlinc);
+}
