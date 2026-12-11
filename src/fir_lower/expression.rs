@@ -367,6 +367,16 @@ impl BodyLowering<'_> {
             }
             FirExprKind::AnonymousObject(object) => self.anonymous_object(object)?,
             FirExprKind::ComparisonCall { operation, call } => {
+                let direct_relational = matches!(
+                    call.target,
+                    crate::fir::FirCallTarget::Intrinsic {
+                        operation: crate::fir::FirIntrinsic::PrimitiveCompare {
+                            direct_relational: true,
+                            ..
+                        },
+                        ..
+                    }
+                );
                 let call = self
                     .checked_call(call, self.body.expression_debug_lines(expression_id).source)?;
                 // `ComparisonCall` is the checker's selected `compareTo` convention call. Its
@@ -387,7 +397,7 @@ impl BodyLowering<'_> {
                                     ..
                                 },
                             ..
-                        } => *relational_operator = true,
+                        } => *relational_operator = direct_relational,
                         Callee::External { operator, .. } => {
                             *operator = Some(crate::ir::IrCallOperator::Relational);
                         }
@@ -590,7 +600,13 @@ impl BodyLowering<'_> {
                                 target.get(),
                             )
                             .with_erased(plan.erased)
-                            .with_same_erased_upper_bound(plan.same_erased_upper_bound),
+                            .with_same_erased_upper_bound(plan.same_erased_upper_bound)
+                            .with_parameter_names(
+                                plan.parameter_names
+                                    .and_then(|id| self.body.cast_parameter_names(id))
+                                    .cloned()
+                                    .map(Box::new),
+                            ),
                         );
                         self.ir.written_casts.insert(cast);
                         cast
@@ -1713,9 +1729,7 @@ impl BodyLowering<'_> {
             let direct_unit_method = recorded.is_some_and(|conversion| {
                 !conversion.suspend
                     && conversion.declared_result.get() == Ty::Unit
-                    && self
-                        .ir
-                        .sam_uses_direct_lambda(&conversion.contravariant_parameters)
+                    && self.ir.sam_uses_direct_lambda(conversion)
             });
             let literal = self
                 .body
@@ -1836,7 +1850,9 @@ impl BodyLowering<'_> {
                 same_erased_upper_bound,
             } => self.ir.add_expr(
                 IrExpr::type_op(
-                    if to.get().is_reference() {
+                    // A smart cast to `Nothing?` records that the value is null: the read keeps
+                    // its own representation, and kotlinc emits no cast for it.
+                    if to.get().is_reference() && to.get().non_null() != Ty::Nothing {
                         IrTypeOp::Cast
                     } else {
                         IrTypeOp::ImplicitCoercion
@@ -1926,14 +1942,14 @@ impl BodyLowering<'_> {
                 if !project_adapter {
                     self.fold_sam_converted_reference(&conversion, expression);
                 }
-                if self
-                    .ir
-                    .sam_uses_direct_lambda(&conversion.contravariant_parameters)
+                if self.ir.sam_uses_direct_lambda(&conversion)
                     && matches!(
                         self.ir.exprs.get(expression as usize),
                         Some(IrExpr::Lambda { .. })
                     )
                 {
+                    let class_realization = conversion.intersection_argument
+                        || self.ir.sam_projection_is_class(&conversion);
                     let IrExpr::Lambda { impl_fn, sam, .. } =
                         &mut self.ir.exprs[expression as usize]
                     else {
@@ -1965,6 +1981,7 @@ impl BodyLowering<'_> {
                         suspend: conversion.suspend,
                         source_suspend: conversion.source_suspend,
                         requires_object_dispatch: conversion.requires_object_dispatch,
+                        class_realization,
                         overridden_results: conversion
                             .overridden_results
                             .iter()

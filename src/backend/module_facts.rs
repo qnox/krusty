@@ -165,6 +165,17 @@ pub struct BackendClassifierFact {
     /// published it: present for an enum of this module and for a dependency enum that declares
     /// one, absent for an enum without (a Java enum, or a Kotlin enum compiled before `entries`).
     pub enum_entries_accessor: Option<EnumEntriesAccessor>,
+    /// For an annotation class its provider published, the elements its constructor declares.
+    /// A source annotation class does not publish them here yet.
+    pub annotation_constructor: Option<AnnotationConstructorFact>,
+}
+
+/// The constructor of an annotation class: its elements in declaration order, which are the
+/// constructor's parameters, and the one that is a `vararg`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AnnotationConstructorFact {
+    pub elements: Box<[(Box<str>, Ty)]>,
+    pub vararg: Option<usize>,
 }
 
 /// The exact static call target of an enum's `entries` accessor: its owner, physical name and
@@ -240,6 +251,18 @@ impl BackendClassifierFact {
                 .enum_entries_accessor
                 .as_ref()
                 .map(|accessor| EnumEntriesAccessor::from_member(classifier, accessor)),
+            annotation_constructor: shape.annotation_application().map(|application| {
+                AnnotationConstructorFact {
+                    elements: application
+                        .parameters
+                        .names
+                        .iter()
+                        .map(|name| Box::from(name.as_str()))
+                        .zip(application.parameters.types.iter().copied())
+                        .collect(),
+                    vararg: application.parameters.vararg,
+                }
+            }),
         }
     }
 
@@ -309,22 +332,6 @@ pub struct BackendModuleFacts {
     /// Each classifier nested in such an `expect` class, mapped to the same-named classifier
     /// nested in the alias's target. No alias names it, so it is never abbreviated.
     actualized_nested_expects: HashMap<TypeName, TypeName>,
-}
-
-/// The classifier an `expect` classifier stands for: the target of the `actual typealias` naming
-/// it, or, for one nested in such a class, the same-named classifier nested in that target.
-fn actualized_expect_target(
-    index: &crate::fir::ResolvedModuleIndex,
-    classifier: TypeName,
-) -> Option<TypeName> {
-    if let Some(alias) = index.type_alias_by_identity(classifier) {
-        return Some(alias.target);
-    }
-    let target = actualized_expect_target(index, classifier.nested_owner()?)?;
-    Some(crate::types::type_name_nested_child(
-        target,
-        classifier.nested_segment_ref(),
-    ))
 }
 
 impl BackendModuleFacts {
@@ -408,7 +415,11 @@ impl BackendModuleFacts {
             if let Some(target) = declaration_header
                 .flags
                 .has(crate::fir::DeclarationFlags::EXPECT)
-                .then(|| actualized_expect_target(index, classifier.classifier))
+                .then(|| {
+                    crate::symbol_source::realized_classifier(classifier.classifier, &|name| {
+                        index.type_alias_by_identity(name).map(|alias| alias.target)
+                    })
+                })
                 .flatten()
             {
                 match index.type_alias_by_identity(classifier.classifier) {
@@ -580,6 +591,7 @@ impl BackendModuleFacts {
                         ),
                     )
                 }),
+                annotation_constructor: None,
             };
             source_declarations.insert(
                 classifier.classifier,
@@ -1534,7 +1546,7 @@ mod tests {
 
         struct Library(TypeName);
         impl SymbolSource for Library {
-            fn symbols(&self, _: SymbolNamespace, name: &str) -> std::rc::Rc<ResolvedSymbols> {
+            fn symbols(&self, _: SymbolNamespace, name: &str) -> std::sync::Arc<ResolvedSymbols> {
                 let mut record = ResolvedSymbols::default();
                 if name == self.0.nested_segment_ref() {
                     let mut class = LibraryType::declaration_header();
@@ -1547,7 +1559,7 @@ mod tests {
                     record.classifier_name = Some(self.0);
                     record.classifier = Some(Arc::new(class));
                 }
-                std::rc::Rc::new(record)
+                std::sync::Arc::new(record)
             }
         }
 

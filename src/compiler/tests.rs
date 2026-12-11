@@ -10,7 +10,7 @@ use crate::source::SourceInput;
 use crate::types::Ty;
 
 fn initialized_jvm_libraries(
-    classpath: std::rc::Rc<crate::jvm::classpath::Classpath>,
+    classpath: std::sync::Arc<crate::jvm::classpath::Classpath>,
 ) -> crate::jvm::jvm_libraries::JvmLibraries {
     crate::jvm::jvm_libraries::JvmLibraries::new(classpath).expect("JVM provider initialization")
 }
@@ -395,7 +395,7 @@ fn production_frontend_selects_applied_concrete_super_property_over_abstract_bui
     if let Some(jdk) = crate::jvm::classpath::platform_jdk_modules(None) {
         paths.push(jdk);
     }
-    let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(paths));
+    let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(paths));
     let mut diagnostics = DiagSink::new();
     let analysis = analyze_source_set_in(
         &inputs,
@@ -949,7 +949,7 @@ fn production_stream_materializes_enum_entry_private_member_calls() {
     if let Some(jdk) = crate::jvm::classpath::platform_jdk_modules(None) {
         paths.push(jdk);
     }
-    let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(paths));
+    let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(paths));
     let mut diagnostics = DiagSink::new();
     let analysis = crate::frontend::analyze_source_set_in_and_prepare(
         &inputs,
@@ -1006,7 +1006,7 @@ fn production_stream_lowers_anonymous_member_capture_of_extension_receiver() {
     if let Some(jdk) = crate::jvm::classpath::platform_jdk_modules(None) {
         paths.push(jdk);
     }
-    let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(paths));
+    let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(paths));
     let mut diagnostics = DiagSink::new();
     let analysis = crate::frontend::analyze_source_set_in_and_prepare(
         &inputs,
@@ -1041,7 +1041,7 @@ fn production_stream_lowers_nested_local_extension_receiver_captures() {
     if let Some(jdk) = crate::jvm::classpath::platform_jdk_modules(None) {
         paths.push(jdk);
     }
-    let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(paths));
+    let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(paths));
     let mut diagnostics = DiagSink::new();
     let analysis = crate::frontend::analyze_source_set_in_and_prepare(
         &inputs,
@@ -1100,7 +1100,7 @@ fn production_stream_lowers_structural_receiver_captures_through_class_storage()
     if let Some(jdk) = crate::jvm::classpath::platform_jdk_modules(None) {
         paths.push(jdk);
     }
-    let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(paths));
+    let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(paths));
     let mut diagnostics = DiagSink::new();
     let analysis = crate::frontend::analyze_source_set_in_and_prepare(
         &inputs,
@@ -1134,7 +1134,7 @@ fn production_stream_lowers_extension_property_receiver_in_context_function() {
     if let Some(jdk) = crate::jvm::classpath::platform_jdk_modules(None) {
         paths.push(jdk);
     }
-    let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(paths));
+    let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(paths));
     let mut diagnostics = DiagSink::new();
     let analysis = crate::frontend::analyze_source_set_in_and_prepare(
         &inputs,
@@ -1273,6 +1273,44 @@ fn an_independent_file_lowers_against_its_own_state_joined_in_source_order() {
             ("module.out".to_string(), b"Caller,Helper".to_vec()),
         ]
     );
+}
+
+#[test]
+fn checked_defaults_divide_among_the_sources_that_declare_them() {
+    let inputs = [
+        SourceInput::kotlin("fun first(a: Int = 1, b: Int = 2): Int = a + b")
+            .with_file_stem("First"),
+        SourceInput::kotlin("fun plain(): Int = first()").with_file_stem("Plain"),
+        SourceInput::kotlin("fun third(c: Int = 3): Int = c").with_file_stem("Third"),
+    ];
+    let mut diagnostics = DiagSink::new();
+    let analysis = analyze_source_set_in(
+        &inputs,
+        crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
+        &Session::default(),
+        &mut diagnostics,
+    );
+    assert!(!diagnostics.has_errors(), "{:?}", diagnostics.diags);
+    let (index, _, defaults, _) = analysis.streamed.unwrap().module.into_parts();
+    let total = defaults.len();
+
+    let parts = defaults.split_by_source(&index, inputs.len());
+
+    let sizes = parts
+        .iter()
+        .map(crate::fir::DefaultArgumentStore::len)
+        .collect::<Vec<_>>();
+    assert_eq!(sizes.iter().sum::<usize>(), total);
+    assert!(sizes[0] > 0 && sizes[2] > 0, "{sizes:?}");
+    assert_eq!(sizes[1], 0);
+    for (source, part) in parts.iter().enumerate() {
+        let source = crate::fir::SourceFileId::from_raw(source as u32);
+        assert_eq!(
+            part.retained_bodies_for_source(&index, source).count(),
+            part.len(),
+            "a part holds only the defaults of its own source"
+        );
+    }
 }
 
 #[test]

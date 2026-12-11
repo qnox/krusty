@@ -23,6 +23,25 @@ pub enum PlatformNarrowing {
     Argument,
 }
 
+/// The applied and declared types of one selected parameter.
+pub(super) struct ParameterTypeExpectation {
+    pub(super) expected: Ty,
+    pub(super) declared: Ty,
+    /// The declaration carries a non-null Java enhancement. It does not impose a Kotlin
+    /// runtime assertion on a value passed directly to it.
+    pub(super) enhanced: bool,
+}
+
+impl ParameterTypeExpectation {
+    pub(super) fn new(expected: Ty, declared: Ty) -> Self {
+        Self {
+            expected,
+            declared,
+            enhanced: false,
+        }
+    }
+}
+
 impl Checker<'_> {
     /// Record that `e`'s PLATFORM type is committed to a declared non-null `expected` here.
     ///

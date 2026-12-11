@@ -95,17 +95,16 @@ pub struct SourceMap {
     keep_trivial: bool,
 }
 
-/// The state of one method's [`SourceMap::copy_method_lines`]: the lines it has mapped and the
-/// range it read last.
+/// Copies the ordered line visits of one method or inline lambda into another source map.
 #[derive(Default)]
-struct LineCopier {
+pub struct LineCopier {
     visited: crate::fx_hash::HashMap<u16, u32>,
     last: Option<(usize, usize)>,
 }
 
 impl LineCopier {
     /// The class-map line of method-map line `line`, or `None` when `method` does not cover it.
-    fn map(&mut self, class: &mut SourceMap, method: &SourceMap, line: u16) -> Option<u32> {
+    pub fn map(&mut self, class: &mut SourceMap, method: &SourceMap, line: u16) -> Option<u32> {
         if let Some(&mapped) = self.visited.get(&line) {
             return Some(mapped);
         }

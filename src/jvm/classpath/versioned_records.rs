@@ -35,9 +35,9 @@ const SYMBOLS_CAP: usize = 65536;
 pub(super) type ResolvedTypeCache =
     crate::lru::LruCache<TypeName, Option<std::sync::Arc<crate::libraries::LibraryType>>>;
 pub(super) type SymbolsMemo =
-    crate::lru::LruCache<String, std::rc::Rc<crate::libraries::ResolvedSymbols>>;
+    crate::lru::LruCache<String, std::sync::Arc<crate::libraries::ResolvedSymbols>>;
 pub(super) type ClassifierFacetsMemo =
-    crate::lru::LruCache<String, std::rc::Rc<crate::libraries::ClassifierFacet>>;
+    crate::lru::LruCache<String, std::sync::Arc<crate::libraries::ClassifierFacet>>;
 pub(super) type DeclaredClassifiersMemo =
     crate::lru::LruCache<TypeName, Option<std::sync::Arc<crate::libraries::LibraryType>>>;
 
@@ -80,9 +80,10 @@ impl super::Classpath {
             cache_stat!(resolved_types, false);
             return None;
         }
-        // Deliberately per instance: a LibraryType embeds facts from the whole classpath
-        // composition, so no entry-keyed process-global layer can serve it safely.
+        // A LibraryType embeds facts from the whole classpath composition, so these records are
+        // shared only between classpaths over the identical composition (see `library_records`).
         let hit = self
+            .records()
             .resolved_types
             .borrow_mut()
             .get_mut(&view)
@@ -101,11 +102,31 @@ impl super::Classpath {
         if !self.catalog_complete() {
             return;
         }
-        self.resolved_types
+        self.records()
+            .resolved_types
             .borrow_mut()
             .entry(view)
             .or_insert_with(|| crate::lru::LruCache::new(RESOLVED_TYPES_CAP))
             .insert(internal, ty);
+    }
+
+    /// Publishing values for stub fields can change an associated property selected through
+    /// either its declaring classifier or an inheriting classifier.
+    pub(in crate::jvm) fn invalidate_source_constant_symbols(
+        &self,
+        fields: &crate::fx_hash::HashSet<String>,
+    ) {
+        for symbols in self
+            .records()
+            .symbol_memos
+            .borrow_mut()
+            .records
+            .values_mut()
+        {
+            for field in fields {
+                symbols.remove(field.as_str());
+            }
+        }
     }
 
     /// Read the already-composed namespace record for a declaration key under one compilation view.
@@ -114,12 +135,13 @@ impl super::Classpath {
         view: ClassView,
         namespace: SymbolNamespace,
         name: &str,
-    ) -> Option<std::rc::Rc<crate::libraries::ResolvedSymbols>> {
+    ) -> Option<std::sync::Arc<crate::libraries::ResolvedSymbols>> {
         if !self.catalog_complete() {
             cache_stat!(symbols_memo, false);
             return None;
         }
         let hit = self
+            .records()
             .symbol_memos
             .borrow_mut()
             .records
@@ -137,10 +159,11 @@ impl super::Classpath {
         namespace: SymbolNamespace,
         name: &str,
         symbols: crate::libraries::ResolvedSymbols,
-    ) -> std::rc::Rc<crate::libraries::ResolvedSymbols> {
-        let symbols = std::rc::Rc::new(symbols);
+    ) -> std::sync::Arc<crate::libraries::ResolvedSymbols> {
+        let symbols = std::sync::Arc::new(symbols);
         if self.catalog_complete() {
-            self.symbol_memos
+            self.records()
+                .symbol_memos
                 .borrow_mut()
                 .records
                 .entry((view, namespace))
@@ -156,11 +179,12 @@ impl super::Classpath {
         view: ClassView,
         namespace: SymbolNamespace,
         name: &str,
-    ) -> Option<std::rc::Rc<crate::libraries::ClassifierFacet>> {
+    ) -> Option<std::sync::Arc<crate::libraries::ClassifierFacet>> {
         if !self.catalog_complete() {
             return None;
         }
-        self.symbol_memos
+        self.records()
+            .symbol_memos
             .borrow_mut()
             .facets
             .get_mut(&(view, namespace))
@@ -175,10 +199,11 @@ impl super::Classpath {
         namespace: SymbolNamespace,
         name: &str,
         facet: crate::libraries::ClassifierFacet,
-    ) -> std::rc::Rc<crate::libraries::ClassifierFacet> {
-        let facet = std::rc::Rc::new(facet);
+    ) -> std::sync::Arc<crate::libraries::ClassifierFacet> {
+        let facet = std::sync::Arc::new(facet);
         if self.catalog_complete() {
-            self.symbol_memos
+            self.records()
+                .symbol_memos
                 .borrow_mut()
                 .facets
                 .entry((view, namespace))
@@ -198,7 +223,8 @@ impl super::Classpath {
         if !self.catalog_complete() {
             return None;
         }
-        self.symbol_memos
+        self.records()
+            .symbol_memos
             .borrow_mut()
             .declared
             .get_mut(&view)
@@ -213,7 +239,8 @@ impl super::Classpath {
         declared: Option<std::sync::Arc<crate::libraries::LibraryType>>,
     ) {
         if self.catalog_complete() {
-            self.symbol_memos
+            self.records()
+                .symbol_memos
                 .borrow_mut()
                 .declared
                 .entry(view)

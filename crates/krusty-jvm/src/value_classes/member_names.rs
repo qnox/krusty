@@ -115,7 +115,7 @@ pub(super) fn vc_mangle_once(
     base: &str,
     params: &[Ty],
     ret: &Ty,
-    under: &Under,
+    under: &(impl ValueClassNames + ?Sized),
     is_file_class: bool,
     is_suspend: bool,
 ) -> String {
@@ -141,7 +141,7 @@ pub(super) fn vc_member_impl_name(
     source_name: &str,
     params: &[Ty],
     ret: &Ty,
-    under: &Under,
+    under: &(impl ValueClassNames + ?Sized),
     is_suspend: bool,
 ) -> String {
     let mangled = vc_member_entry_name(source_name, params, ret, under, is_suspend);
@@ -159,7 +159,7 @@ pub(super) fn vc_member_entry_name(
     source_name: &str,
     params: &[Ty],
     ret: &Ty,
-    under: &Under,
+    under: &(impl ValueClassNames + ?Sized),
     is_suspend: bool,
 ) -> String {
     vc_mangle(source_name, params, ret, under, false, is_suspend)
@@ -192,7 +192,7 @@ pub(super) struct ModuleCallOwner {
 pub(super) fn module_call_jvm_name(
     signature: ModuleCallSignature<'_>,
     owner: ModuleCallOwner,
-    under: &Under,
+    under: &(impl ValueClassNames + ?Sized),
 ) -> (String, Vec<(usize, Ty)>) {
     let ModuleCallSignature {
         name,
@@ -224,7 +224,7 @@ pub(super) fn module_call_jvm_name(
                 .non_null()
                 .is_ty_param()
                 .then_some(())
-                .filter(|_| under.contains_key(&classifier))
+                .filter(|_| under.names_value_class(classifier))
                 .map(|_| (index, erased))
         })
         .collect::<Vec<_>>();
@@ -327,8 +327,12 @@ pub(crate) fn overload_name(
         return ir.functions[function as usize].name.clone();
     }
     let (source_name, parameters, result) = &ir.vc_declared_sigs[&function];
+    let suspend = ir.suspend_funs.contains(&function);
+    // The continuation participates in the JVM wrapper, while `vc_mangle` adds its semantic
+    // mangling slot separately from the source parameters.
     let kept_parameters = kept
         .iter()
+        .filter(|&&index| !(suspend && index == parameters.len()))
         .map(|&index| parameters[index])
         .collect::<Vec<_>>();
     vc_mangle(
@@ -337,7 +341,7 @@ pub(crate) fn overload_name(
         result,
         ir,
         file_class,
-        ir.suspend_funs.contains(&function),
+        suspend,
     )
 }
 

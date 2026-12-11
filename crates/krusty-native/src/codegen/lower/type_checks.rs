@@ -930,7 +930,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         let rendered = self
             .file
             .ir
-            .rendered_cast_target(target, &|_| package, false);
+            .rendered_cast_target(target, None, &|_| package, false);
         let data = self.file.string_data(rendered.as_bytes())?;
         let global = self
             .file

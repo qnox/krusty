@@ -546,13 +546,6 @@ impl BodyLowering<'_, '_, '_> {
                 .with_receiver(declared_receiver)
                 .with_context_count(realization.context_count)
                 .with_overridden(&realization.overridden_declarations);
-                // The runtime owns `lazy { … }`: the exported body of the library's own `lazy` is
-                // an intrinsic stub that throws, so the export must not win over the construction.
-                if dispatch_receiver.is_none() {
-                    if let Some(realized) = self.lazy_construction(signature, args) {
-                        return realized;
-                    }
-                }
                 let symbols = self.file.dependency_symbols;
                 // A bodyless member, an abstract interface function, has no export; a call
                 // leaving its arguments out goes through the default entry its module published.
@@ -1112,9 +1105,6 @@ impl BodyLowering<'_, '_, '_> {
                         if let Some(realized) =
                             self.map_construction(signature, packs_a_vararg, args)
                         {
-                            return realized;
-                        }
-                        if let Some(realized) = self.lazy_construction(signature, args) {
                             return realized;
                         }
                         if let Some(operation) =

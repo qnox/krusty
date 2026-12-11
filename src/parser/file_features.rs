@@ -26,6 +26,8 @@ pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
                  compiler argument '{flag}', but note that no stability guarantees are provided.."
             )
         });
+    file.language.prohibit_static_reference_lhs_qualifiers =
+        features.has("ProhibitCallableReferencesToStaticsWithTypeArgumentsOrNullMarkInLhs");
     file.language.references_to_synthetic_java_properties =
         features.has("ReferencesToSyntheticJavaProperties");
     file.language.prohibit_typealias_callable_imports =
@@ -150,6 +152,8 @@ pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
         features.has("CompanionExtensions") || features.has("CompanionBlocksAndExtensions");
     file.language.companion_blocks_use_static_members =
         features.table().get("CompanionBlocks").is_some();
+    file.language.companion_blocks =
+        features.has("CompanionBlocks") || features.has("CompanionBlocksAndExtensions");
     file.language
         .forbid_upper_bounds_violation_on_type_operator_and_parameter_bounds =
         features.has("ForbidUpperBoundsViolationOnTypeOperatorAndParameterBounds");

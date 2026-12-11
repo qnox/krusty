@@ -25,6 +25,10 @@ pub(super) struct CallCandidateScore {
     /// parameter's class. The candidate stays for a lone-candidate report, but an overload the
     /// result does reach replaces it.
     pub(super) unreachable_result: bool,
+    /// A callable-reference argument reaches a `Unit`-returning function parameter only because
+    /// that parameter discards the reference's own non-`Unit` result. kotlinc ranks such an
+    /// adapted candidate below one that takes the reference as it is.
+    pub(super) discards_reference_result: bool,
 }
 
 /// Receiver application and argument mapping keep separate declaration coordinates. Only source
@@ -74,6 +78,7 @@ impl CallCandidateScore {
             sam_signatures: Vec::new(),
             lambda_result_fits: true,
             unreachable_result: false,
+            discards_reference_result: false,
         }
     }
 
@@ -134,6 +139,7 @@ pub(super) fn score_with_declaration(
     let sam_signatures = std::cell::RefCell::new(vec![None; args.len()]);
     let lambda_result_mismatch = std::cell::Cell::new(false);
     let unreachable_result_seen = std::cell::Cell::new(false);
+    let discards_reference_result = std::cell::Cell::new(false);
     let record_sam = |source: usize, expected: Ty| {
         let signature = checker.semantic_sam_signature(expected)?;
         *sam_signatures.borrow_mut().get_mut(source)? = Some(signature);
@@ -308,6 +314,9 @@ pub(super) fn score_with_declaration(
                 .flatten()
         };
         if sam_conversion.is_some() {
+            if checker.sam_discards_reference_result(scope, expected, argument) {
+                discards_reference_result.set(true);
+            }
             return Some(0);
         }
         // A lambda literal with declared parameter types still postpones its body, so only its
@@ -448,7 +457,12 @@ pub(super) fn score_with_declaration(
                     note_reference_result(argument, expected);
                     Some(2)
                 }
-                _ => Some(0),
+                _ => {
+                    if checker.sam_discards_reference_result(scope, expected, argument) {
+                        discards_reference_result.set(true);
+                    }
+                    Some(0)
+                }
             };
         }
         if let TyKind::Fun(function) = expected.non_null().kind() {
@@ -546,6 +560,7 @@ pub(super) fn score_with_declaration(
             ),
             sam_signatures: sam_signatures.into_inner(),
             lambda_result_fits: !lambda_result_mismatch.get(),
+            discards_reference_result: discards_reference_result.get(),
             unreachable_result: unreachable_result_seen.get(),
         });
     }
@@ -576,6 +591,7 @@ pub(super) fn score_with_declaration(
             ),
             sam_signatures: sam_signatures.into_inner(),
             lambda_result_fits: !lambda_result_mismatch.get(),
+            discards_reference_result: discards_reference_result.get(),
             unreachable_result: unreachable_result_seen.get(),
         });
     }
@@ -614,6 +630,7 @@ pub(super) fn score_with_declaration(
         ),
         sam_signatures: sam_signatures.into_inner(),
         lambda_result_fits: !lambda_result_mismatch.get(),
+        discards_reference_result: discards_reference_result.get(),
         unreachable_result: unreachable_result_seen.get(),
     })
 }

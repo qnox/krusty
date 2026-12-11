@@ -723,3 +723,70 @@ annotation class Ordinary(val name: String)
         );
     }
 }
+
+/// A function named `Char(Int): Char` outside package `kotlin` is an ordinary function, not the
+/// `kotlin.Char(Int)` factory kotlinc's constant evaluator knows by callable identity.
+#[test]
+fn a_non_kotlin_character_factory_is_not_a_constant() {
+    let src = "package custom
+
+fun Char(code: Int): Char = 'a'
+
+const val FROM_SOURCE = Char(65)
+";
+    common::assert_errors_match_kotlinc(
+        &[("main.kt", src)],
+        &["-XXLanguage:+IntrinsicConstEvaluation".to_string()],
+    );
+}
+
+/// A property named `Char.code` outside package `kotlin` is an ordinary property, not the
+/// `kotlin.Char.code` declaration kotlinc's constant evaluator knows by callable identity.
+#[test]
+fn a_non_kotlin_character_code_is_not_a_constant() {
+    let src = "package custom
+
+val Char.code: Int get() = 1
+
+const val FROM_SOURCE = 'a'.code
+";
+    common::assert_errors_match_kotlinc(&[("main.kt", src)], &[]);
+}
+
+/// Reading `Char.code` on a constant char in an annotation default folds silently, while reading
+/// it on a non-constant receiver reports the same constant-expression diagnostics as kotlinc.
+#[test]
+fn character_code_in_annotation_defaults_and_arguments_matches_kotlinc() {
+    let src = "val runtime = 'a'
+
+annotation class A(val x: Int = 'a'.code)
+annotation class B(val x: Int = runtime.code)
+
+@A(runtime.code)
+fun f() {}
+";
+    common::assert_errors_match_kotlinc(&[("main.kt", src)], &[]);
+}
+
+/// `@Suppress` silences the diagnostic of a non-constant annotation default on its own
+/// declaration only; a sibling declaration is still reported, as kotlinc reports it.
+#[test]
+fn suppressing_an_annotation_default_diagnostic_is_scoped_to_its_declaration() {
+    let source = r#"val runtime = 1
+
+@Suppress("ANNOTATION_PARAMETER_DEFAULT_VALUE_MUST_BE_CONSTANT")
+annotation class Suppressed(val value: Int = runtime)
+
+annotation class Reported(val value: Int = runtime)
+"#;
+    let sources = [("Defaults.kt", source)];
+    let result = common::compiler_diagnostics_with_shared_args(
+        &sources,
+        &[common::stdlib_jar()],
+        &["-Xrender-internal-diagnostic-names".to_owned()],
+    );
+    let krusty_output = format!("{}{}", result.krusty_stderr, result.krusty_stdout);
+    let reference = common::compiler_errors(&result.reference_stderr);
+    assert_eq!(reference.len(), 1, "{}", result.reference_stderr);
+    assert_eq!(common::compiler_errors(&krusty_output), reference);
+}

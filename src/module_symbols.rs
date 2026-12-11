@@ -713,7 +713,7 @@ impl<'a> ModuleSymbols<'a> {
             for sig in sigs {
                 let owner = self.facade_of_sig(name, sig);
                 let origin = Origin::Module { facade: owner };
-                overloads.push(self.with_declared_inference_policy(fn_info(
+                let mut function = self.with_declared_inference_policy(fn_info(
                     FnKind::TopLevel,
                     sig,
                     None,
@@ -724,7 +724,10 @@ impl<'a> ModuleSymbols<'a> {
                     name,
                     0,
                     origin.clone(),
-                )));
+                ));
+                function.callable.declaration_owner =
+                    Some(crate::types::SemanticCallableOwner::Package(sig.package));
+                overloads.push(function);
             }
         }
         overloads
@@ -1414,7 +1417,7 @@ impl SymbolSource for ModuleSymbols<'_> {
         &self,
         namespace: SymbolNamespace,
         name: &str,
-    ) -> std::rc::Rc<crate::libraries::ResolvedSymbols> {
+    ) -> std::sync::Arc<crate::libraries::ResolvedSymbols> {
         use crate::libraries::{Callables, ResolvedSymbols};
         if self.syms.module_cache_enabled() {
             if let Some(record) = self
@@ -1527,23 +1530,28 @@ impl SymbolSource for ModuleSymbols<'_> {
                 .get(&source)
                 .copied()
                 .unwrap_or_else(|| type_name(""));
-            let getter = source_property_getter(
+            let mut getter = source_property_getter(
                 owner,
                 crate::names::property_getter_name(&name),
                 property.context_params.clone(),
                 property.ty,
                 false,
             );
+            getter.declaration_owner = Some(crate::types::SemanticCallableOwner::Package(
+                property.package,
+            ));
             let setter = property.is_var.then(|| {
                 let mut params = property.context_params.clone();
                 params.push(stored_value_ty(property.ty));
-                source_callable(
+                let mut setter = source_callable(
                     owner,
                     crate::names::property_setter_name(&name),
                     params,
                     Ty::Unit,
                     false,
-                )
+                );
+                setter.declaration_owner = getter.declaration_owner;
+                setter
             });
             // An explicit backing field is a stable source-level smart-cast only while this
             // compilation can see the final property's declaration. The accessor ABI and metadata
@@ -1638,7 +1646,7 @@ impl SymbolSource for ModuleSymbols<'_> {
                 })
             }
         };
-        let record = std::rc::Rc::new(ResolvedSymbols {
+        let record = std::sync::Arc::new(ResolvedSymbols {
             builtin_classifier: false,
             classifier_name,
             classifier_declaration,
@@ -2020,7 +2028,7 @@ mod tests {
             "the test must exercise a positive memo entry"
         );
         assert!(
-            std::rc::Rc::ptr_eq(&first, &second),
+            std::sync::Arc::ptr_eq(&first, &second),
             "repeated queries must not rebuild the namespace record"
         );
     }

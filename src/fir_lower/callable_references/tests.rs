@@ -368,7 +368,7 @@ fn function_invoke_reference_becomes_a_capturing_suspend_forwarder() {
 #[test]
 fn reflective_function_invoke_reference_marks_its_forwarder() {
     let platform: Box<dyn crate::libraries::SemanticPlatform> = Box::new(
-        crate::jvm::jvm_libraries::JvmLibraries::new(std::rc::Rc::new(
+        crate::jvm::jvm_libraries::JvmLibraries::new(std::sync::Arc::new(
             crate::jvm::classpath::Classpath::new(crate::toolchain::jvm_classpath_jars_for(
                 "// WITH_STDLIB",
             )),
@@ -866,7 +866,7 @@ fn adapted_generic_extension_reference_consumes_published_substitution() {
 #[test]
 fn size_only_primitive_array_constructor_reference_lowers_mechanically() {
     let platform: Box<dyn crate::libraries::SemanticPlatform> = Box::new(
-        crate::jvm::jvm_libraries::JvmLibraries::new(std::rc::Rc::new(
+        crate::jvm::jvm_libraries::JvmLibraries::new(std::sync::Arc::new(
             crate::jvm::classpath::Classpath::new(crate::toolchain::jvm_classpath_jars_for(
                 "// WITH_STDLIB",
             )),
@@ -893,7 +893,7 @@ fn size_only_primitive_array_constructor_reference_lowers_mechanically() {
 #[test]
 fn inline_array_initializer_is_spliced_before_common_ir_escapes() {
     let platform: Box<dyn crate::libraries::SemanticPlatform> = Box::new(
-        crate::jvm::jvm_libraries::JvmLibraries::new(std::rc::Rc::new(
+        crate::jvm::jvm_libraries::JvmLibraries::new(std::sync::Arc::new(
             crate::jvm::classpath::Classpath::new(crate::toolchain::jvm_classpath_jars_for(
                 "// WITH_STDLIB",
             )),
@@ -932,7 +932,7 @@ fn suspending_collection_map_is_structural_before_common_ir_escapes() {
             .expect("suspending collection-map lowering test requires the repository JDK modules"),
     );
     let platform: Box<dyn crate::libraries::SemanticPlatform> = Box::new(
-        crate::jvm::jvm_libraries::JvmLibraries::new(std::rc::Rc::new(
+        crate::jvm::jvm_libraries::JvmLibraries::new(std::sync::Arc::new(
             crate::jvm::classpath::Classpath::new(classpath),
         ))
         .expect("JVM provider initialization"),
@@ -1074,7 +1074,7 @@ fn suspend_inline_call_keeps_source_extent_and_semantic_inline_region() {
         source,
         "SuspendInlineRegion",
         Box::new(
-            crate::jvm::jvm_libraries::JvmLibraries::new(std::rc::Rc::new(
+            crate::jvm::jvm_libraries::JvmLibraries::new(std::sync::Arc::new(
                 crate::jvm::classpath::Classpath::new(classpath),
             ))
             .expect("JVM provider initialization"),
@@ -1128,7 +1128,7 @@ fn block_trailing_expression_keeps_its_checked_statement_line() {
 #[test]
 fn companion_extension_references_lower_as_receiverless_static_values() {
     let platform: Box<dyn crate::libraries::SemanticPlatform> = Box::new(
-        crate::jvm::jvm_libraries::JvmLibraries::new(std::rc::Rc::new(
+        crate::jvm::jvm_libraries::JvmLibraries::new(std::sync::Arc::new(
             crate::jvm::classpath::Classpath::new(crate::toolchain::jvm_classpath_jars_for(
                 "// WITH_REFLECT",
             )),
@@ -1563,7 +1563,7 @@ fn unbound_inner_constructor_reference_maps_outer_and_vararg_parameters() {
 #[test]
 fn reflective_unbound_inner_constructor_reference_keeps_structural_identity() {
     let platform: Box<dyn crate::libraries::SemanticPlatform> = Box::new(
-        crate::jvm::jvm_libraries::JvmLibraries::new(std::rc::Rc::new(
+        crate::jvm::jvm_libraries::JvmLibraries::new(std::sync::Arc::new(
             crate::jvm::classpath::Classpath::new(crate::toolchain::jvm_classpath_jars_for(
                 "// WITH_REFLECT",
             )),

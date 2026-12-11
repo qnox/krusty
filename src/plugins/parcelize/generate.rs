@@ -21,7 +21,7 @@ use crate::plugins::runtime_declarations::BoundRuntimeFunction;
 use crate::types::{Ty, TypeName, Visibility};
 
 use super::facts::{ParcelizeFileFacts, ParcelizedClass, GENERATED_BODY};
-use super::serializers::{ParcelContext, ParcelTarget};
+use super::serializers::{ParcelContext, ParcelSerializer, ParcelTarget, ParcelValue};
 
 /// Complete every parcelized class of the file.
 pub(super) fn complete(ir: &mut IrFile, facts: &ParcelizeFileFacts) {
@@ -128,6 +128,23 @@ fn write_to_parcel(
         // `dest.writeInt(1)`: an object has no state, only the marker.
         let marker = facts.runtime.write_marker(ir, &context);
         stmts.push(marker);
+    }
+    if class.is_enum {
+        // `dest.writeString(this.name)`.
+        let this = ir.add_expr(IrExpr::GetValue(0));
+        let name = ir.classes[class.class as usize].fq_name_id();
+        let serializer = ParcelSerializer {
+            value: ParcelValue::Enum(name),
+            null_aware: false,
+        };
+        stmts.push(facts.runtime.write(
+            ir,
+            serializer,
+            &context,
+            this,
+            Ty::obj_name(name),
+            temporary,
+        ));
     }
     for property in &class.properties {
         let this = ir.add_expr(IrExpr::GetValue(0));
@@ -290,6 +307,27 @@ fn create_from_parcel(
             stmts: vec![marker, returned],
             value: None,
         });
+        return ir.add_fun(IrFunction {
+            name: "createFromParcel".to_string(),
+            params: vec![Ty::obj(super::PARCEL)],
+            ret: parcelized,
+            body: Some(body),
+            is_static: false,
+            dispatch_receiver: Some(owner),
+            param_checks: vec![Some(IrParameterCheck::NonNull)],
+        });
+    }
+    if class.is_enum {
+        // `return Enum.valueOf(parcel.readString())`.
+        let name = ir.classes[class.class as usize].fq_name_id();
+        let serializer = ParcelSerializer {
+            value: ParcelValue::Enum(name),
+            null_aware: false,
+        };
+        let read = facts
+            .runtime
+            .read(ir, serializer, &context, Ty::obj_name(name));
+        let body = returning(ir, read);
         return ir.add_fun(IrFunction {
             name: "createFromParcel".to_string(),
             params: vec![Ty::obj(super::PARCEL)],

@@ -980,6 +980,65 @@ class Delegating(greeter: Greeter) : Greeter by greeter
     );
 }
 
+/// A compile-only annotation on a dependency interface member whose class is absent from the
+/// consumer classpath is omitted from the delegation forwarder, while present annotations remain.
+#[test]
+fn a_delegation_forwarder_omits_absent_classpath_annotations() {
+    let present = common::compile_libs(
+        "DelegatedPresentAnnotation",
+        &[(
+            "PresentMark.kt",
+            r#"package present
+@Target(AnnotationTarget.FUNCTION)
+@Retention(AnnotationRetention.RUNTIME)
+annotation class PresentMark
+"#,
+        )],
+    )
+    .expect("the present annotation library compiles");
+    let absent = common::compile_libs(
+        "DelegatedAbsentAnnotation",
+        &[(
+            "AbsentMark.kt",
+            r#"package absent
+@Target(AnnotationTarget.FUNCTION)
+@Retention(AnnotationRetention.RUNTIME)
+annotation class AbsentMark
+"#,
+        )],
+    )
+    .expect("the absent annotation library compiles");
+    let service_classes = common::compile_in_process_metadata_cp(
+        r#"package lib
+interface Service {
+    @present.PresentMark
+    @absent.AbsentMark
+    fun work(name: String): String
+}
+"#,
+        "Service",
+        &[common::stdlib_jar(), present.clone(), absent],
+    )
+    .expect("the service library compiles");
+    let service_dir = common::scratch_dir()
+        .expect("scratch directory")
+        .join("service_lib");
+    for (internal, bytes) in service_classes {
+        let path = service_dir.join(format!("{internal}.class"));
+        std::fs::create_dir_all(path.parent().unwrap()).expect("create package directory");
+        std::fs::write(&path, bytes).expect("write service classfile");
+    }
+    assert_identical_against(
+        "LibraryDelegatedAbsentAnnotation",
+        r#"import lib.Service
+class Delegating(service: Service) : Service by service
+"#,
+        &["Delegating"],
+        &[common::stdlib_jar(), service_dir.clone(), present],
+    );
+    let _ = std::fs::remove_dir_all(&service_dir);
+}
+
 /// kotlinc writes the annotations of a declaration on the bridge that forwards to it as well.
 #[test]
 fn a_bridge_carries_its_target_declarations_annotations() {

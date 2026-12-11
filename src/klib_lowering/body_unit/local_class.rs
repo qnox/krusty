@@ -237,10 +237,11 @@ impl<'s> Linker<'_, 's> {
             if let Some(binding) = &member.runtime_binding {
                 ir.runtime_bindings.insert(function, binding.clone());
             }
-            let bodyless = matches!(
-                member.runtime_binding,
-                Some(crate::ir::RuntimeBinding::Entry(_))
-            );
+            let bodyless = member.is_abstract
+                || matches!(
+                    member.runtime_binding,
+                    Some(crate::ir::RuntimeBinding::Entry(_))
+                );
             if !bodyless {
                 self.pending.push_back(PendingBody {
                     identity: identity.clone(),
@@ -259,6 +260,16 @@ impl<'s> Linker<'_, 's> {
                             fields: prepared.stored.clone(),
                             properties: prepared.properties.clone(),
                             outer: prepared.outer,
+                            enclosing: prepared.enclosing.and_then(
+                                |(classifier, declaration, receiver)| {
+                                    super::super::body_lowering::EnclosingStorage::of(
+                                        ir,
+                                        classifier,
+                                        declaration,
+                                        receiver,
+                                    )
+                                },
+                            ),
                         },
                     )),
                     static_initialization: None,
@@ -628,6 +639,13 @@ impl<'s> Linker<'_, 's> {
         signature: &KlibIrSignature,
     ) -> Result<LinkedCallee, KlibBodyDeclineReason> {
         let module = self.active_module.clone();
+        // A call of a fake override of a member of a class private to its file names a
+        // signature no declaration has; it stands for the declaration it inherits.
+        let inherited = self
+            .sources
+            .bodies
+            .module_inherited_file_private_function(&module, signature);
+        let signature = inherited.as_ref().unwrap_or(signature);
         let key = super::super::same_library_class::LocalIdentity {
             module: module.clone(),
             signature: signature.clone(),
@@ -635,11 +653,11 @@ impl<'s> Linker<'_, 's> {
         if self.local_functions.contains_key(&key) {
             return self.linked_local_member(ir, &key);
         }
-        let Some((arena, function)) = self
+        let serialized = self
             .sources
             .bodies
-            .module_local_function(&module, signature)
-        else {
+            .module_local_function(&module, signature);
+        let Some((arena, function)) = serialized else {
             return Err(KlibBodyDeclineReason::UnsupportedOperation(
                 "a call of a file-private declaration",
             ));

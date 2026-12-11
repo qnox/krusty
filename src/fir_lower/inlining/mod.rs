@@ -574,10 +574,25 @@ impl BodyLowering<'_> {
             .iter()
             .any(|plan| matches!(plan, InlineOperandPlan::Default))
         {
+            let member = self
+                .ir
+                .functions
+                .get(function as usize)?
+                .dispatch_receiver
+                .is_some();
             for operand in &mut parameter_names {
-                if operand.local_role == IrInlineLocalRole::ExtensionReceiver {
-                    operand.local_role = IrInlineLocalRole::DefaultBodyExtensionReceiver;
-                }
+                operand.local_role = match (operand.local_role, member) {
+                    (IrInlineLocalRole::ExtensionReceiver, false) => {
+                        IrInlineLocalRole::DefaultBodyExtensionReceiver
+                    }
+                    (IrInlineLocalRole::ExtensionReceiver, true) => {
+                        IrInlineLocalRole::DefaultBodyMemberExtensionReceiver
+                    }
+                    (IrInlineLocalRole::DispatchReceiver, _) => {
+                        IrInlineLocalRole::DefaultBodyDispatchReceiver
+                    }
+                    (role, _) => role,
+                };
             }
         }
         let mut operand_declarations = Vec::new();

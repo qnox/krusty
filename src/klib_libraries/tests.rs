@@ -1,5 +1,3 @@
-use std::rc::Rc;
-
 mod accessor_modifiers;
 mod declaration_names;
 
@@ -645,7 +643,7 @@ fn a_repeated_lookup_returns_the_same_identity() {
     let key = SymbolNamespace::Package(type_name("kotlin/io"));
     let first = libraries.symbols(key, "println");
     let second = libraries.symbols(key, "println");
-    assert!(Rc::ptr_eq(&first, &second));
+    assert!(std::sync::Arc::ptr_eq(&first, &second));
     let identity = |symbols: &crate::libraries::ResolvedSymbols| {
         symbols
             .callables

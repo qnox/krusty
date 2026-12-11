@@ -42,6 +42,8 @@ mod fake_overrides;
 mod file_private_functions;
 mod host_imports;
 mod inherited_defaults;
+#[cfg(test)]
+pub(crate) use fake_overrides::derive_emitted_body;
 pub(crate) use fake_overrides::emitted_body;
 #[cfg(test)]
 mod initializer_capability_tests;
@@ -373,6 +375,8 @@ pub(super) struct MemberClass<'a> {
     pub(super) contract: &'a crate::libraries::KlibBodyClassContract,
     /// An inner class's outer instance, which its bodies read from the field after `fields`.
     pub(super) outer: Option<super::same_library_class::OuterInstance<'a>>,
+    /// The storage of the class holding an inner class's instance, when that class is materialized.
+    pub(super) enclosing: Option<super::body_lowering::EnclosingStorage<'a>>,
 }
 
 impl DependencyBodyUnit {
@@ -1030,6 +1034,14 @@ struct Linker<'u, 's> {
 }
 
 impl<'s> CallLinker for Linker<'_, 's> {
+    fn bind_foreign_type_parameters(
+        &self,
+        arena: &KlibIrArena,
+        types: &mut super::klib_types::KlibTypeParameters,
+    ) -> Result<(), KlibBodyDeclineReason> {
+        super::foreign_type_parameters::bind(types, arena, self.sources.bodies, &self.active_module)
+    }
+
     fn inline_completion(&self) -> &dyn super::body_lowering::termination::InlineCompletion {
         self
     }
@@ -1305,6 +1317,11 @@ impl<'s> CallLinker for Linker<'_, 's> {
             .bodies
             .module_local_function(&self.active_module, callee)
             .is_some()
+            || self
+                .sources
+                .bodies
+                .module_inherited_file_private_function(&self.active_module, callee)
+                .is_some()
             || self.unpublished_internal_function(callee).is_some())
     }
 
@@ -2344,9 +2361,19 @@ impl<'s> Linker<'_, 's> {
                     "a call of a member no library serializes, such as a fake override",
                 ))
             }
-            KlibCalleeOrigin::Missing => Err(KlibBodyDeclineReason::UndeclaredCallee(Box::new(
-                callee.clone(),
-            ))),
+            KlibCalleeOrigin::Missing => Err(
+                match self
+                    .sources
+                    .bodies
+                    .stock_only_declarer(&self.active_module, &signature)
+                {
+                    Some(module) => KlibBodyDeclineReason::StockOnlyCallee(Box::new((
+                        callee.clone(),
+                        module.to_owned(),
+                    ))),
+                    None => KlibBodyDeclineReason::UndeclaredCallee(Box::new(callee.clone())),
+                },
+            ),
         }
     }
 

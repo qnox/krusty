@@ -15,11 +15,15 @@ use super::method_defaults::{
 };
 use super::*;
 use crate::method_parameters::OwnerConstructorPrefix;
+use krusty::jvm::bytecode_passes::coroutines::markers::SuspendMarker;
 use krusty::jvm::classfile::{
     ACC_BRIDGE, ACC_FINAL, ACC_STRICT, ACC_SYNCHRONIZED, ACC_SYNTHETIC, ACC_VARARGS,
 };
 
+mod inherited_version_defaults;
 mod version_wrappers;
+
+pub(crate) use version_wrappers::read_singleton_receivers_directly;
 
 const JVM_OVERLOADS: &str = "kotlin/jvm/JvmOverloads";
 
@@ -147,9 +151,6 @@ pub(super) fn emit_function_overloads(
         return;
     }
     let f = &ir.functions[fid as usize];
-    if !ir.has_param_defaults(fid) {
-        return;
-    }
     let defaults = if slot.static_owner == StaticOwner::Facade {
         crate::default_wrappers::top_level_function(ir, fid)
     } else {
@@ -157,18 +158,17 @@ pub(super) fn emit_function_overloads(
             .filter(|(declaration, _)| *declaration == fid)
             .map(|(_, defaults)| defaults)
     };
-    let Some(defaults) = defaults else {
-        // A function that inherits its defaults has no default-argument wrapper of its own to
-        // forward to. `@JvmOverloads` forbids that; an override's version wrappers are not yet
-        // emitted, so its class keeps the declared members alone.
-        if jvm_overloads {
-            env.run.set_emit_error(format!(
-                "@JvmOverloads function {} has no default-argument wrapper to forward to",
-                f.name
-            ));
-        }
+    let inherited = ir.inherited_param_default_provider(fid);
+    if defaults.is_none() && inherited.is_none() {
         return;
-    };
+    }
+    if jvm_overloads && defaults.is_none() {
+        env.run.set_emit_error(format!(
+            "@JvmOverloads function {} has no default-argument wrapper to forward to",
+            f.name
+        ));
+        return;
+    }
     if f.dispatch_receiver
         .is_some_and(|owner| ir.is_value_class_name(owner))
     {
@@ -181,9 +181,6 @@ pub(super) fn emit_function_overloads(
     let singleton = slot.instance && jvm_static_members::singleton_static_owner(ir, fid).is_some();
     let instance = slot.instance && !singleton;
     let params = jvm_function_params(ir, fid);
-    let has_default = (0..params.len())
-        .map(|parameter| defaults.get(parameter).is_some_and(Option::is_some))
-        .collect::<Vec<_>>();
     let overloads = FunctionOverloads {
         ir,
         fid,
@@ -197,12 +194,25 @@ pub(super) fn emit_function_overloads(
         annotations,
         env,
     };
-    if jvm_overloads {
-        for kept in kept_parameters(&has_default) {
-            overloads.emit(&kept, annotations, cw);
+    if let Some(defaults) = defaults {
+        if jvm_overloads {
+            let has_default = (0..params.len())
+                .map(|parameter| defaults.get(parameter).is_some_and(Option::is_some))
+                .collect::<Vec<_>>();
+            for kept in kept_parameters(&has_default) {
+                overloads.emit(&kept, annotations, None, false, false, cw);
+            }
+        }
+        version_wrappers::emit(&overloads, &versions, defaults, None, cw);
+    } else if let Some(provider) = inherited {
+        match inherited_version_defaults::DefaultStub::resolve(&overloads, provider) {
+            Some(stub) => version_wrappers::emit(&overloads, &versions, &[], Some(&stub), cw),
+            None => env.run.set_emit_error(format!(
+                "versioned override {} has no realizable default provider {provider:?}",
+                f.name,
+            )),
         }
     }
-    version_wrappers::emit(&overloads, &versions, defaults, cw);
 }
 
 /// One declared function and the facts its overloads share.
@@ -223,12 +233,22 @@ struct FunctionOverloads<'a> {
     env: &'a EmitEnv<'a>,
 }
 
+/// A default stub whose call arguments have already been loaded.
+struct DefaultStubCall {
+    method: u16,
+    argument_words: i32,
+    result: Ty,
+}
+
 impl FunctionOverloads<'_> {
     /// The overload keeping `kept`, which carries `annotations`.
     fn emit(
         &self,
         kept: &[usize],
         annotations: &krusty::ir::DeclarationAnnotations,
+        inherited: Option<&inherited_version_defaults::DefaultStub>,
+        wrap_continuation: bool,
+        expand_inline_body: bool,
         cw: &mut ClassWriter,
     ) {
         let Self {
@@ -236,13 +256,11 @@ impl FunctionOverloads<'_> {
             fid,
             owner,
             instance,
-            static_stub,
             file_class,
             params,
             env,
             ..
         } = *self;
-        let f = &ir.functions[fid as usize];
         let name = &crate::value_classes::member_names::overload_name(ir, fid, kept, file_class);
         let kept_tys = kept.iter().map(|&p| params[p]).collect::<Vec<_>>();
         let ret = jvm_declared_ty(&env.override_results.physical_result(ir, fid));
@@ -257,9 +275,10 @@ impl FunctionOverloads<'_> {
         );
         // kotlinc derives no `synchronized` or `strictfp` flag for an overload from the annotations
         // it copies.
-        access = access
-            & !(ACC_SYNTHETIC | ACC_BRIDGE | ACC_VARARGS | ACC_SYNCHRONIZED | ACC_STRICT)
-            | ACC_FINAL;
+        access &= !(ACC_SYNTHETIC | ACC_BRIDGE | ACC_VARARGS | ACC_SYNCHRONIZED | ACC_STRICT);
+        if inherited.is_none() {
+            access |= ACC_FINAL;
+        }
         // An overload is variadic when the `vararg` parameter is the last it keeps.
         let vararg_slot = ir
             .declared_parameters(fid)
@@ -328,6 +347,84 @@ impl FunctionOverloads<'_> {
         }
         let mut code = CodeBuilder::new(next);
         self.emit_parameter_checks(kept, &slots, cw, &mut code);
+        let copied_inline = expand_inline_body
+            && version_wrappers::emit_inline_body(self, name, kept, ret, cw, &mut code);
+        let completion_slot = (!copied_inline && wrap_continuation).then(|| {
+            debug_assert_eq!(kept.last().copied(), params.len().checked_sub(1));
+            code.inline_call_marker(true);
+            *slots
+                .last()
+                .expect("a suspend overload keeps its continuation")
+        });
+        if !copied_inline {
+            let call = match inherited {
+                Some(stub) => stub.prepare_call(self, kept, &slots, cw, &mut code),
+                None => self.prepare_own_default_call(kept, &slots, ret, cw, &mut code),
+            };
+            if wrap_continuation {
+                code.suspend_marker(SuspendMarker::BeforeSuspend as i32, cw);
+            }
+            code.invokestatic(
+                call.method,
+                call.argument_words,
+                physical_call_result_words(call.result),
+            );
+            if wrap_continuation {
+                code.suspend_marker(SuspendMarker::AfterSuspend as i32, cw);
+                code.inline_call_marker(false);
+            }
+            if let Some(stub) = inherited {
+                stub.adapt_result(ir, fid, ret, cw, &mut code);
+            }
+            emit_return(ret, &mut code);
+        }
+        self.record_locals(kept, &kept_tys, &slots, &mut code);
+        code.ensure_locals(next);
+        code.link();
+
+        cw.add_method_sig(access, name, &descriptor, &code, signature.as_deref());
+        if copied_inline {
+            cw.set_method_lines(name, &descriptor, &[]);
+            cw.omit_method_lines(name, &descriptor);
+        }
+        if let Some(completion_slot) = completion_slot {
+            cw.request_tail_call_transform(name, &descriptor, completion_slot);
+        }
+        cw.set_method_parameters(name, &descriptor, &method_parameters);
+        if nullability_annotated
+            && (result_nullability.is_some() || parameter_nullability.iter().any(Option::is_some))
+        {
+            cw.set_method_nullability(
+                name,
+                &descriptor,
+                result_nullability,
+                &parameter_nullability,
+            );
+        }
+        if !parameter_annotations.is_empty() {
+            cw.set_method_param_annotations(name, &descriptor, &parameter_annotations);
+        }
+        function_annotations::emit_declared(cw, annotations, name, &descriptor);
+    }
+
+    fn prepare_own_default_call(
+        &self,
+        kept: &[usize],
+        slots: &[u16],
+        ret: Ty,
+        cw: &mut ClassWriter,
+        code: &mut CodeBuilder,
+    ) -> DefaultStubCall {
+        let Self {
+            ir,
+            fid,
+            owner,
+            instance,
+            static_stub,
+            params,
+            ..
+        } = *self;
+        let f = &ir.functions[fid as usize];
         let receiver_prefix = usize::from(ir.extension_receiver_fns.contains(&fid));
         let boxed = default_stub_boxed_parameters(ir, fid);
         let stub_tys = params
@@ -341,13 +438,13 @@ impl FunctionOverloads<'_> {
         for (index, ty) in params.iter().enumerate() {
             match kept.iter().position(|&p| p == index) {
                 Some(position) => {
-                    load(*ty, slots[position], &mut code);
+                    load(*ty, slots[position], code);
                     if let Some(value_class) = boxed.get(&index) {
-                        emit_box_impl(ir, cw, value_class, &mut code);
+                        emit_box_impl(ir, cw, value_class, code);
                     }
-                    emit_primitive_box_if_needed(cw, *ty, stub_tys[index], &mut code);
+                    emit_primitive_box_if_needed(cw, *ty, stub_tys[index], code);
                 }
-                None => emit_omitted_default_placeholder(ir, cw, *ty, stub_tys[index], &mut code),
+                None => emit_omitted_default_placeholder(ir, cw, *ty, stub_tys[index], code),
             }
         }
         let masks = omitted_masks(params.len(), receiver_prefix, kept);
@@ -369,33 +466,16 @@ impl FunctionOverloads<'_> {
             .iter()
             .map(|ty| i32::from(slot_words(*ty)))
             .sum();
-        let stub = cw.methodref(
+        let method = cw.methodref(
             owner,
             &format!("{}$default", f.name),
             &method_descriptor(&stub_parameters, jvm_declared_ty(&f.ret)),
         );
-        code.invokestatic(stub, argument_words, physical_call_result_words(ret));
-        emit_return(ret, &mut code);
-        self.record_locals(kept, &kept_tys, &slots, &mut code);
-        code.ensure_locals(next);
-        code.link();
-
-        cw.add_method_sig(access, name, &descriptor, &code, signature.as_deref());
-        cw.set_method_parameters(name, &descriptor, &method_parameters);
-        if nullability_annotated
-            && (result_nullability.is_some() || parameter_nullability.iter().any(Option::is_some))
-        {
-            cw.set_method_nullability(
-                name,
-                &descriptor,
-                result_nullability,
-                &parameter_nullability,
-            );
+        DefaultStubCall {
+            method,
+            argument_words,
+            result: ret,
         }
-        if !parameter_annotations.is_empty() {
-            cw.set_method_param_annotations(name, &descriptor, &parameter_annotations);
-        }
-        function_annotations::emit_declared(cw, annotations, name, &descriptor);
     }
 
     /// `Intrinsics.checkNotNullParameter` for each kept parameter the declaration guards.
@@ -605,7 +685,7 @@ fn constructor_versions<'a>(
     annotations: impl Iterator<Item = Option<&'a krusty::ir::DeclarationAnnotations>>,
 ) -> Vec<krusty::ir::version_overloads::VersionOverload> {
     let versions = annotations
-        .map(|parameter| parameter.and_then(version_wrappers::parameter_version))
+        .map(|parameter| parameter.and_then(krusty::ir::version_overloads::parameter_version))
         .collect::<Vec<_>>();
     let versions = versions.iter().map(Option::as_deref).collect::<Vec<_>>();
     krusty::ir::version_overloads::plan(&versions)

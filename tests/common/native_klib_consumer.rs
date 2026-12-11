@@ -32,6 +32,17 @@ const STDOUT: &str = "@stdout";
 /// diagnostics when it rejects the program, when the program does not exit successfully, and when
 /// Kotlin/Native is not provisioned.
 pub fn kotlinc_native_program_against(libraries: &[&Path], main: &str) -> String {
+    kotlinc_native_friend_program_against(libraries, &[], main)
+}
+
+/// [`kotlinc_native_program_against`] with the libraries at the positions `friends` passed as
+/// friend modules too, so `main` sees their internal declarations. A library may be an unpacked
+/// KLIB directory or a packed `.klib` file.
+pub fn kotlinc_native_friend_program_against(
+    libraries: &[&Path],
+    friends: &[usize],
+    main: &str,
+) -> String {
     let root = provisioned_root();
     let identities = library_identities(libraries);
     let mut sources = vec![("Main.kt", main)];
@@ -40,11 +51,15 @@ pub fn kotlinc_native_program_against(libraries: &[&Path], main: &str) -> String
             .iter()
             .map(|(name, digest)| (name.as_str(), digest.as_str())),
     );
+    let friend_keys = friends
+        .iter()
+        .map(|index| format!("-friend-modules library-{index}"))
+        .collect::<Vec<_>>();
     let files = recorded(
         CompilationTarget::Native,
         "klib-consumer-program",
         &sources,
-        &[],
+        &friend_keys,
         |work| {
             let main_path = work.join("Main.kt");
             std::fs::write(&main_path, main).expect("write the consumer's main source");
@@ -52,6 +67,13 @@ pub fn kotlinc_native_program_against(libraries: &[&Path], main: &str) -> String
             for library in libraries {
                 arguments.push("-library".into());
                 arguments.push(library.as_os_str().to_owned());
+            }
+            if !friends.is_empty() {
+                arguments.push("-friend-modules".into());
+                arguments.push(
+                    std::env::join_paths(friends.iter().map(|&index| libraries[index]))
+                        .expect("join the friend module paths"),
+                );
             }
             arguments.extend(["-p", "program", "-o"].map(OsString::from));
             arguments.push(work.join("consumer").into());
@@ -153,6 +175,87 @@ pub fn kotlinc_native_library(sources: &[&Path], options: &[&str], out: &Path) -
     out.to_path_buf()
 }
 
+/// Kotlin/Native's own unpacked interop KLIB of the `.def` file `def`, made by the distribution's
+/// `cinterop` with the options `options` (`-compiler-option -I…` and the like) and written to the
+/// directory `out`. The recording keys on the `.def` file's text, the text of every file in
+/// `include` (the directory the options point the header search at), the options with `include`
+/// spelled `@include`, and `out`'s name. Panics with cinterop's diagnostics when it rejects them.
+pub fn kotlin_native_cinterop(def: &Path, include: &Path, options: &[&str], out: &Path) -> PathBuf {
+    let root = provisioned_root();
+    let output_name = out
+        .file_name()
+        .expect("an interop KLIB output directory has a name")
+        .to_string_lossy()
+        .into_owned();
+    let read = |path: &Path| {
+        std::fs::read_to_string(path)
+            .unwrap_or_else(|error| panic!("read {}: {error}", path.display()))
+    };
+    let mut keyed = vec![(
+        def.file_name()
+            .expect("a .def file has a name")
+            .to_string_lossy()
+            .into_owned(),
+        read(def),
+    )];
+    let mut headers = BTreeMap::new();
+    collect_files(include, include, &mut headers);
+    keyed.extend(headers.iter().map(|(name, bytes)| {
+        (
+            format!("include/{name}"),
+            String::from_utf8_lossy(bytes).into_owned(),
+        )
+    }));
+    let keyed_sources = keyed
+        .iter()
+        .map(|(name, text)| (name.as_str(), text.as_str()))
+        .collect::<Vec<_>>();
+    let include_text = include.to_str().expect("a UTF-8 include directory");
+    let mut key_args = options
+        .iter()
+        .map(|option| option.replace(include_text, "@include"))
+        .collect::<Vec<_>>();
+    key_args.extend(["-nopack".to_owned(), "-o".to_owned(), output_name.clone()]);
+    let library_files = recorded(
+        CompilationTarget::Native,
+        "klib-consumer-cinterop",
+        &keyed_sources,
+        &key_args,
+        |work| {
+            let library = work.join(&output_name);
+            let output = Command::new(root.join("bin/cinterop"))
+                .arg("-def")
+                .arg(def)
+                .args(options)
+                .arg("-nopack")
+                .arg("-o")
+                .arg(&library)
+                .output()
+                .expect("launch the pinned cinterop");
+            assert!(
+                output.status.success(),
+                "cinterop rejected {} ({}):\n{}",
+                def.display(),
+                output.status,
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let mut files = BTreeMap::new();
+            collect_files(&library, &library, &mut files);
+            assert!(!files.is_empty(), "cinterop wrote no library entries");
+            Some(files)
+        },
+    )
+    .expect("the provisioned cinterop produced an outcome");
+    let _ = std::fs::remove_dir_all(out);
+    for (name, bytes) in &library_files {
+        let path = out.join(name);
+        std::fs::create_dir_all(path.parent().expect("a KLIB entry has a parent"))
+            .expect("create a replayed KLIB directory");
+        std::fs::write(path, bytes).expect("write a replayed KLIB entry");
+    }
+    out.to_path_buf()
+}
+
 /// What the distribution's `klib <command> <library>` prints, such as `dump-ir`. Panics with its
 /// diagnostics when it rejects the library.
 pub fn klib_tool_output(command: &str, library: &Path) -> String {
@@ -191,14 +294,23 @@ fn provisioned_root() -> PathBuf {
 }
 
 /// One recording source per library: its position and a digest of every file it holds, by
-/// relative path. The scratch directory a library sits in is not part of its identity.
+/// relative path, or of its bytes when it is a packed `.klib`. The scratch directory a library
+/// sits in is not part of its identity.
 fn library_identities(libraries: &[&Path]) -> Vec<(String, String)> {
     libraries
         .iter()
         .enumerate()
         .map(|(index, library)| {
             let mut files = BTreeMap::new();
-            collect_files(library, library, &mut files);
+            if library.is_file() {
+                files.insert(
+                    String::new(),
+                    std::fs::read(library)
+                        .unwrap_or_else(|error| panic!("read {}: {error}", library.display())),
+                );
+            } else {
+                collect_files(library, library, &mut files);
+            }
             assert!(
                 !files.is_empty(),
                 "{} holds no KLIB entries",

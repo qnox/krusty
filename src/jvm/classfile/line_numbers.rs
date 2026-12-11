@@ -213,6 +213,14 @@ impl CodeBuilder {
         self.record_inlined_line(line, None);
     }
 
+    /// Resume the surrounding expression's line after a copied inline body. The caller's
+    /// next ordinary mark now sees that line in effect, while the copied table keeps the
+    /// explicit return-to-caller entry even when the previous line already matched.
+    pub fn restore_inlined_caller_line(&mut self, line: u16) {
+        self.lines.mark(line);
+        self.inlined_line(line);
+    }
+
     /// Keep a copied line's earlier start while visiting it at the current instruction boundary.
     pub fn copy_inlined_line(&mut self, line: u16, start: super::Label) {
         let start = self
