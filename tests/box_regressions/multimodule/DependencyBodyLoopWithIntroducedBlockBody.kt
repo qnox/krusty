@@ -40,7 +40,7 @@ fun doWhileWhen(limit: Int): Int {
     var i = 0
     do when (i) {
         0 -> i += 2
-        else -> i += 1
+        else -> i++
     } while (i < limit)
     return i
 }
