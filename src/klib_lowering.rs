@@ -44,6 +44,7 @@ mod private_signature_classes;
 mod property_references;
 mod receiver_members;
 mod same_library_class;
+mod serialized_class_contract;
 mod site_containers;
 #[cfg(test)]
 mod tests;
@@ -66,6 +67,7 @@ pub(crate) use intercepted_continuation::expansion_member;
 pub use plugin_function::module_function_signature;
 pub use plugin_function::{klib_function, ExternalCallees, KlibFunction};
 pub(crate) use receiver_members::{emits_represented_final_member, is_receiver_member};
+pub(crate) use serialized_class_contract::serialized_class_contract;
 
 /// The classifier a serialized object symbol names, when its signature names a class.
 pub(crate) fn object_classifier(
