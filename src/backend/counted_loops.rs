@@ -466,6 +466,18 @@ impl Realizer<'_> {
         ) {
             return expression;
         }
+        if !is_unsigned(target) {
+            if let Some(written) = constant_node(self.ir, expression) {
+                if let Some(constant) = constant_bound(self.ir, written)
+                    .filter(|constant| !matches!(constant, IrConst::UInt(_) | IrConst::ULong(_)))
+                {
+                    if let Some(converted) = converted_constant(&constant, target) {
+                        let converted = self.add_checked(IrExpr::Const(converted), target);
+                        return self.derived_constant(written, converted);
+                    }
+                }
+            }
+        }
         self.add(IrExpr::type_op(
             IrTypeOp::ImplicitCoercion,
             expression,
@@ -620,6 +632,27 @@ fn constant_bound(ir: &IrFile, expression: ExprId) -> Option<IrConst> {
         IrExpr::Const(constant) => Some(constant.clone()),
         _ => None,
     }
+}
+
+/// A numeric constant as the same value of `target`.
+pub(super) fn converted_constant(constant: &IrConst, target: Ty) -> Option<IrConst> {
+    let floating = match *constant {
+        IrConst::Float(value) => Some(f64::from(value)),
+        IrConst::Double(value) => Some(value),
+        _ => None,
+    };
+    let integral = integral_value(constant);
+    Some(match target {
+        Ty::Int => IrConst::Int(integral? as i32),
+        Ty::Long => IrConst::Long(integral?),
+        Ty::Char => IrConst::Char(integral? as u16),
+        Ty::Float => IrConst::Float(match floating {
+            Some(value) => value as f32,
+            None => integral? as f32,
+        }),
+        Ty::Double => IrConst::Double(floating.or_else(|| integral.map(|v| v as f64))?),
+        _ => return None,
+    })
 }
 
 /// The constant node an expression is, through implicit coercions.

@@ -51,6 +51,9 @@ pub(super) struct ProgressionHeader {
     pub(super) last: Operand,
     pub(super) last_is_inclusive: bool,
     pub(super) step: Operand,
+    /// Whether `step` came from negating a constant decreasing-step argument, which a later
+    /// `.reversed()` un-negates with a runtime `unaryMinus` (`ineg`/`lneg`) as kotlinc does.
+    step_is_negated_call: bool,
     pub(super) is_reversed: bool,
     /// Set by a handler that knows the answer; otherwise computed from the constants.
     can_overflow: Option<bool>,
@@ -363,6 +366,7 @@ impl Realizer<'_> {
             },
             last_is_inclusive: inclusive && exclusive.is_none(),
             step: Operand::stable(step),
+            step_is_negated_call: false,
             is_reversed: false,
             can_overflow: (!inclusive || exclusive.is_some()).then_some(false),
             original_last: exclusive.map(|_| last.value),
@@ -400,6 +404,7 @@ impl Realizer<'_> {
             last: read(last),
             last_is_inclusive: true,
             step,
+            step_is_negated_call: false,
             is_reversed: false,
             can_overflow: None,
             original_last: None,
@@ -410,10 +415,22 @@ impl Realizer<'_> {
     /// `asReversed`: first and last swap and the step is negated, from the inclusive form.
     fn reversed_header(&mut self, header: ProgressionHeader) -> ProgressionHeader {
         let header = header.revert_to_last_inclusive();
+        let step = if header.step_is_negated_call {
+            Operand {
+                value: self.add(IrExpr::PrimitiveNeg {
+                    operand: header.step.value,
+                    ty: header.step_ty,
+                }),
+                can_change: true,
+            }
+        } else {
+            self.negated(header.step, header.step_ty)
+        };
         ProgressionHeader {
             first: header.last,
             last: header.first,
-            step: self.negated(header.step, header.step_ty),
+            step,
+            step_is_negated_call: false,
             is_reversed: !header.is_reversed,
             direction: header.direction.reversed(),
             can_overflow: None,
@@ -441,13 +458,16 @@ impl Realizer<'_> {
             Some(value) => Operand::stable(self.add(IrExpr::Const(step_constant(step_ty, value)))),
             None => step_argument,
         };
-        // A constant step equal to the nested one changes nothing.
-        if let (Some(argument), Some(nested_step)) = (
-            step_argument_constant,
-            constant_value(self.ir, nested.step.value),
-        ) {
-            if nested_step.checked_abs() == Some(argument) {
-                return nested;
+        // A constant step equal to the nested one changes nothing, unless the nested decreasing step
+        // was built as a constant `step` argument (which still re-evaluates `getProgressionLastElement`).
+        if !nested.step_is_negated_call {
+            if let (Some(argument), Some(nested_step)) = (
+                step_argument_constant,
+                constant_value(self.ir, nested.step.value),
+            ) {
+                if nested_step.checked_abs() == Some(argument) {
+                    return nested;
+                }
             }
         }
         let mut step_statements = Vec::new();
@@ -477,7 +497,10 @@ impl Realizer<'_> {
             can_change: true,
         };
         let final_step = match nested.direction {
-            Direction::Increasing => Operand::stable(step_argument),
+            Direction::Increasing => match step_argument_slot {
+                None => Operand::stable(step_argument),
+                Some(_) => negated_in_place,
+            },
             Direction::Decreasing => match step_argument_slot {
                 None => {
                     let negated = self.negated(Operand::stable(step_argument), step_ty);
@@ -582,11 +605,15 @@ impl Realizer<'_> {
         };
         // The induction variable is a fresh copy of the (possibly stored) first element.
         let first = self.reread(first);
+        let step_is_negated_call = matches!(nested.direction, Direction::Decreasing)
+            && step_argument_slot.is_none()
+            && step_argument_constant.is_some();
         ProgressionHeader {
             first: Operand::stable(first),
             last,
             last_is_inclusive: true,
             step: final_step,
+            step_is_negated_call,
             can_overflow: None,
             original_last: None,
             prelude,
@@ -597,16 +624,25 @@ impl Realizer<'_> {
     /// `checkStepIsPositive`'s failure: `throw IllegalArgumentException("Step must be positive,
     /// was: $step.")`, constructed through the selected stdlib constructor.
     fn illegal_step(&mut self, step: ExprId, failure: &IrRuntimeConstruction) -> ExprId {
-        let step = self.reread(step);
-        let prefix = self.add_checked(
-            IrExpr::Const(IrConst::String("Step must be positive, was: ".into())),
-            Ty::String,
-        );
-        let suffix = self.add_checked(IrExpr::Const(IrConst::String(".".into())), Ty::String);
-        let message = self.add_checked(
-            IrExpr::StringConcat(vec![prefix, step, suffix], IrConcatForm::Template),
-            Ty::String,
-        );
+        let message = if let Some(value) = constant_value(self.ir, step) {
+            self.add_checked(
+                IrExpr::Const(IrConst::String(
+                    format!("Step must be positive, was: {value}.").into(),
+                )),
+                Ty::String,
+            )
+        } else {
+            let step = self.reread(step);
+            let prefix = self.add_checked(
+                IrExpr::Const(IrConst::String("Step must be positive, was: ".into())),
+                Ty::String,
+            );
+            let suffix = self.add_checked(IrExpr::Const(IrConst::String(".".into())), Ty::String);
+            self.add_checked(
+                IrExpr::StringConcat(vec![prefix, step, suffix], IrConcatForm::Template),
+                Ty::String,
+            )
+        };
         let exception = self.add_checked(
             IrExpr::New {
                 internal: failure.classifier,

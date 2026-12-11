@@ -26,7 +26,7 @@ use crate::types::Ty;
 
 use super::header::Direction;
 use super::membership_calls::{ComparableMembership, IndicesBound, IndicesMembership};
-use super::{constant_bound, integral_value, CounterLoopStyle, HeaderInlining, Realizer};
+use super::{constant_bound, converted_constant, CounterLoopStyle, HeaderInlining, Realizer};
 
 /// A checked membership test in a range literal, compared in `comparison`.
 pub(super) struct Membership {
@@ -530,27 +530,6 @@ impl Realizer<'_> {
         self.ir.set_logical_type(rhs, ty);
         self.add_checked(IrExpr::primitive_bin_op(operation, lhs, rhs), Ty::Boolean)
     }
-}
-
-/// A numeric constant as the same value of `target`.
-fn converted_constant(constant: &IrConst, target: Ty) -> Option<IrConst> {
-    let floating = match *constant {
-        IrConst::Float(value) => Some(f64::from(value)),
-        IrConst::Double(value) => Some(value),
-        _ => None,
-    };
-    let integral = integral_value(constant);
-    Some(match target {
-        Ty::Int => IrConst::Int(integral? as i32),
-        Ty::Long => IrConst::Long(integral?),
-        Ty::Char => IrConst::Char(integral? as u16),
-        Ty::Float => IrConst::Float(match floating {
-            Some(value) => value as f32,
-            None => integral? as f32,
-        }),
-        Ty::Double => IrConst::Double(floating.or_else(|| integral.map(|v| v as f64))?),
-        _ => return None,
-    })
 }
 
 /// The member conversion `operand` takes to the wider unsigned `target`, as kotlinc's

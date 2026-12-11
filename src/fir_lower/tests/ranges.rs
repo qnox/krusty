@@ -172,3 +172,62 @@ fn destructuring_range_loop_copies_induction_variable_into_nameless_container() 
             && matches!(container.2, IrExpr::GetValue(ind) if ind == *slot)
     }));
 }
+
+#[test]
+fn stepped_and_reversed_loop_realization_matches_kotlinc_header_rules() {
+    let source = "fun two() = 2\n\
+        fun bad(): Int { var s = 0; for (i in 1..7 step -1) { s += i }; return s }\n\
+        fun callStep(): Int { var s = 0; for (i in 1..8 step two()) { s += i }; return s }\n\
+        fun valStep(k: Int): Int { var s = 0; for (i in 1..8 step k) { s += i }; return s }\n\
+        fun revDownStep(): Int { var s = 0; for (i in (8 downTo 1 step 2).reversed()) { s += i }; return s }\n\
+        fun revRevUpStep(): Int { var s = 0; for (i in (1..8 step 2).reversed().reversed()) { s += i }; return s }\n";
+    let realized =
+        crate::fir_lower::single_source_lowering::lower_and_realize_counted_loops_with_jvm_stdlib(
+            source,
+            "SteppedHeaders",
+            crate::backend::counted_loops::CountedLoopPolicy {
+                style: crate::backend::counted_loops::CounterLoopStyle::JavaLike,
+                inlining: crate::backend::counted_loops::HeaderInlining::Kotlinc,
+                until_steps: crate::backend::counted_loops::UntilSteps::Built,
+            },
+        );
+    let body_of = |name: &str| {
+        realized
+            .functions
+            .iter()
+            .find(|f| f.name == name)
+            .and_then(|f| f.body)
+            .expect("function body")
+    };
+    let collect = |root: crate::ir::ExprId| -> Vec<&IrExpr> {
+        let mut out = Vec::new();
+        let mut stack = vec![root];
+        while let Some(id) = stack.pop() {
+            out.push(realized.expr(id));
+            crate::ir::for_each_child(&realized.exprs, id, &mut |child| stack.push(child));
+        }
+        out
+    };
+    // Constant illegal step folds its message string.
+    assert!(collect(body_of("bad")).iter().any(|expr| matches!(
+        expr,
+        IrExpr::Const(IrConst::String(s)) if s.as_str() == Some("Step must be positive, was: -1.")
+    )));
+    // Non-constant `step two()` copies into a temporary step local; `step k` uses `k` directly.
+    let call_step_vars = collect(body_of("callStep"))
+        .into_iter()
+        .filter(|expr| matches!(expr, IrExpr::Variable { named: false, .. }))
+        .count();
+    let val_step_vars = collect(body_of("valStep"))
+        .into_iter()
+        .filter(|expr| matches!(expr, IrExpr::Variable { named: false, .. }))
+        .count();
+    assert!(call_step_vars > val_step_vars);
+    // `(8 downTo 1 step 2).reversed()` emits a runtime `PrimitiveNeg`; `(1..8 step 2).reversed().reversed()` folds.
+    assert!(collect(body_of("revDownStep"))
+        .iter()
+        .any(|expr| matches!(expr, IrExpr::PrimitiveNeg { ty: Ty::Int, .. })));
+    assert!(!collect(body_of("revRevUpStep"))
+        .iter()
+        .any(|expr| matches!(expr, IrExpr::PrimitiveNeg { .. })));
+}

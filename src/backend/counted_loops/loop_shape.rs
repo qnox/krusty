@@ -63,9 +63,7 @@ impl Realizer<'_> {
         let last = self.element_value(header.last.value, ty);
         let last_operand = Operand {
             value: last,
-            can_change: header.last.can_change
-                || (ty == Ty::Char && last != header.last.value)
-                || (is_unsigned(ty) && constant_value(self.ir, header.last.value).is_none()),
+            can_change: header.last.can_change || last != header.last.value,
         };
         let mut last_statements = Vec::new();
         let (_, last) = self.loop_temporary(last_operand, ty, &mut last_statements);
