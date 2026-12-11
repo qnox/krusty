@@ -340,6 +340,51 @@ actual typealias InvariantAlias<T> = Invariant<T>
 }
 
 #[test]
+fn actual_typealias_substitution_forms_match_the_reference_compiler() {
+    let common_source = r#"expect class Plain<T>
+expect class Projected<T>
+expect class Nullable<T>
+expect class Star<T>
+expect class NonNull<T>
+"#;
+    let platform_source = r#"class Parcel<T>
+actual typealias Plain<T> = Parcel<T>
+actual typealias Projected<T> = Parcel<out T>
+actual typealias Nullable<T> = Parcel<T?>
+actual typealias Star<T> = Parcel<*>
+actual typealias NonNull<T> = Parcel<T & Any>
+"#;
+    let compiled = compile_sources(common_source, platform_source, |common, platform| {
+        let mut arguments = common_and_jvm(common, platform);
+        arguments.extend([
+            "-Xrender-internal-diagnostic-names".into(),
+            "-no-reflect".into(),
+            "-no-stdlib".into(),
+            "-classpath".into(),
+            common::stdlib_jar()
+                .into_os_string()
+                .into_string()
+                .expect("UTF-8 stdlib path"),
+        ]);
+        arguments
+    });
+    let (code, stderr, output) = &compiled.kotlinc;
+    assert_eq!(*code, 1, "kotlinc: {stderr}");
+    assert!(output.is_empty(), "kotlinc emitted {output:?}");
+    // `Plain`, `Nullable` and `NonNull` are the accepted controls; only the projected and the star
+    // forms are reported, both as use-site variance rather than a complex substitution.
+    let errors = common::compiler_errors(stderr);
+    assert_eq!(errors.len(), 2, "kotlinc: {stderr}");
+    assert!(
+        errors.iter().all(|error| error
+            .message
+            .starts_with("[ACTUAL_TYPE_ALIAS_WITH_USE_SITE_VARIANCE]")),
+        "kotlinc: {stderr}"
+    );
+    assert_eq!(compiled.krusty, compiled.kotlinc);
+}
+
+#[test]
 fn demanded_results_capture_projected_operands_in_the_callers_fragment() {
     let common = r#"package sample
 
