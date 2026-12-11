@@ -342,6 +342,7 @@ pub use member_extension_properties::MemberExtPropSig;
 use member_extension_properties::MemberExtensionProperty;
 mod assignment_targets;
 mod conflicting_overload_displays;
+mod inherited_member_conflicts;
 mod member_overload_clash;
 mod missing_dependency_supertypes;
 mod name_read_demand;
@@ -31565,7 +31566,18 @@ impl<'a> Checker<'a> {
             self.check_class_function_supertypes(cl);
             self.check_class_missing_supertypes(cl, d, current_owner, is_anonymous_object);
         }
+        let inherited_conflicts =
+            current_owner.map(|owner| self.inherited_member_conflicts((d, cl), owner));
+        let mut inherited_conflicts = inherited_conflicts.unwrap_or_default();
+        for (span, message) in std::mem::take(&mut inherited_conflicts.mixed_suspension) {
+            self.diags.error(span, message);
+        }
         self.validate_class_superclass(d, cl, current_owner, body_local_class);
+        if !body_local_class {
+            for (span, message) in std::mem::take(&mut inherited_conflicts.type_parameter_counts) {
+                self.diags.error(span, message);
+            }
+        }
         if !self.fragment.is_type_use_annotations() {
             self.check_value_class_declaration(scope, cl, current_owner);
         }
@@ -32575,6 +32587,12 @@ impl<'a> Checker<'a> {
                         };
                         let checked = (implementation, candidates.clone());
                         self.check_override_results(cl, result, checked, &mut deferred_results);
+                        self.check_mixed_suspension_override(
+                            (d, internal),
+                            m,
+                            implementation,
+                            &candidates,
+                        );
                     }
                     let source = self.fed_source();
                     let mut overrides_super =
@@ -32784,6 +32802,11 @@ impl<'a> Checker<'a> {
             self.check_deferred_override_results(cl, deferred_results);
             if body_local_class {
                 self.check_class_abstract_members(d, cl, current_owner);
+                for (span, message) in
+                    std::mem::take(&mut inherited_conflicts.type_parameter_counts)
+                {
+                    self.diags.error(span, message);
+                }
             }
             // Enum entry bodies (`ENTRY { val y = … ; override fun m() = y }`): each override is
             // checked like a method of the enum — `this` is the enum type, the enum's properties AND

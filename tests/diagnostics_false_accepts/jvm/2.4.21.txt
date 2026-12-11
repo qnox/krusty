@@ -276,7 +276,6 @@ compiler/testData/diagnostics/tests/delegation/DelegationAndOverriding.kt
 compiler/testData/diagnostics/tests/delegation/DelegationNotTotrait.kt
 compiler/testData/diagnostics/tests/delegation/DelegationToJavaIface.kt
 compiler/testData/diagnostics/tests/delegation/Delegation_DifferentGenerics_Intersection_After.kt
-compiler/testData/diagnostics/tests/delegation/Delegation_DifferentGenerics_MultipleDelegation_After.kt
 compiler/testData/diagnostics/tests/delegation/Delegation_DifferentGenerics_RawType_After.kt
 compiler/testData/diagnostics/tests/delegation/clashes/propertyTypeMismatch.kt
 compiler/testData/diagnostics/tests/delegation/clashes/returnTypeMismatch.kt
@@ -782,7 +781,6 @@ compiler/testData/diagnostics/tests/override/NoOverrideAndWeakenedVisibilityOnOn
 compiler/testData/diagnostics/tests/override/ParentInheritsManyImplementations.kt
 compiler/testData/diagnostics/tests/override/ProtectedAndPrivateFromSupertypes.kt
 compiler/testData/diagnostics/tests/override/ToAbstractMembersFromSuper-kt1996.kt
-compiler/testData/diagnostics/tests/override/clashesOnInheritance/conflictingInherited.kt
 compiler/testData/diagnostics/tests/override/clashesOnInheritance/covariantOverrides.kt
 compiler/testData/diagnostics/tests/override/clashesOnInheritance/flexibleReturnTypeList.kt
 compiler/testData/diagnostics/tests/override/clashesOnInheritance/inconsistentTypeParameterValuesHandleAllSupertypes.kt
@@ -949,7 +947,6 @@ compiler/testData/diagnostics/tests/supertypesForAnnotationClass.kt
 compiler/testData/diagnostics/tests/suppress/oneWarning/onBlockStatementSameLine.kt
 compiler/testData/diagnostics/tests/suppressExposedPropertyTypeInConstructor.kt
 compiler/testData/diagnostics/tests/suppressExposedPropertyTypeInPrivateConstructor.kt
-compiler/testData/diagnostics/tests/suspendConflictingOverloads.kt
 compiler/testData/diagnostics/tests/syntax/complicatedLTGT.kt
 compiler/testData/diagnostics/tests/syntax/forInStringWithIndexNameBasedDestructuringFullForm.kt
 compiler/testData/diagnostics/tests/syntax/leadingZerosInIntegerLiterals.kt
@@ -1079,7 +1076,6 @@ compiler/testData/diagnostics/testsWithStdLib/contracts/smartcasts/catchExceptio
 compiler/testData/diagnostics/testsWithStdLib/coroutines/callableReference/property.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/inlineCrossinline/inlineOrdinaryOfNoinlineSuspend.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/kt28658.kt
-compiler/testData/diagnostics/testsWithStdLib/coroutines/mixingSuspendability.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/nonModifierFormForBuiltInRenameOnImport.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/nonModifierFormForBuiltInRenameOnImportAfter.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/restrictSuspension/complicatedTypes.kt
