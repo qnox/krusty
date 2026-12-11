@@ -91,6 +91,7 @@ fn seed_plain_class_pool(seed: PlainClassPoolSeed<'_>, cw: &mut ClassWriter) {
         } else {
             primary_ctor_annotations(c)
         },
+        &c.primary_ctor_annotations,
     );
 }
 

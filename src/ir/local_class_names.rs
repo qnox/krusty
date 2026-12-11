@@ -2177,6 +2177,7 @@ mod tests {
                 suspend: false,
                 source_suspend: false,
                 requires_object_dispatch: true,
+                class_realization: false,
                 overridden_results: vec![source_ty],
                 dispatch_methods: vec![crate::ir::IrSamMethodFrame {
                     method: Some(IrSamMethod::External(

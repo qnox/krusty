@@ -103,6 +103,8 @@ pub struct FirSamConversion {
     pub source_suspend: bool,
     /// The selected declaration requires the object-method dispatch path, not an ordinary slot.
     pub requires_object_dispatch: bool,
+    /// The converted type applies an intersection type as an argument.
+    pub intersection_argument: bool,
     /// The distinct own results of the declarations the selected method overrides, unspecialized.
     pub overridden_results: Box<[ResolvedTy]>,
     pub dispatch_methods: Box<[FirSamMethodFrame]>,
@@ -1580,6 +1582,7 @@ pub enum FirStatementKind {
         declaration: BodyLocalCallableDeclarationId,
         callable: LocalCallableId,
         suspend: bool,
+        operator: bool,
         /// The source declared this local function `tailrec`. Carried like `suspend` because it is
         /// a fact about the DECLARATION that lowering needs and cannot recover from the body: a
         /// self-call in a tail position looks the same whether or not the author asked for the
