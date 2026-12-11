@@ -1373,11 +1373,7 @@ impl<'s> CallLinker for Linker<'_, 's> {
         let signature = KlibDeclarationSignature::FileLocal { file, slot };
         // A top-level function private to its file is the declaration of its own tree; every
         // other file-local function the library serializes is a member of a file-local class.
-        match self
-            .sources
-            .bodies
-            .linked_origin(&self.active_module, &signature)
-        {
+        match self.file_local_origin(file, slot) {
             KlibCalleeOrigin::Exact(
                 identity @ KlibDependencyCallable {
                     declaration: KlibDeclarationSignature::FileLocal { .. },
@@ -1942,6 +1938,15 @@ impl<'s> CallLinker for Linker<'_, 's> {
 }
 
 impl<'s> Linker<'_, 's> {
+    /// What the file-local signature `file`/`slot` names in the active module: the one declaration
+    /// of a top-level function private to its file, or a member of a file-local class.
+    pub(super) fn file_local_origin(&self, file: u32, slot: u32) -> KlibCalleeOrigin {
+        self.sources.bodies.linked_origin(
+            &self.active_module,
+            &KlibDeclarationSignature::FileLocal { file, slot },
+        )
+    }
+
     /// A top-level function the unit emits, linked under the active selection: an ordinary
     /// function or a top-level property's accessor, generic or not. A call of it binds the
     /// selected declaration's own type parameters, as a call of any function the unit lowers does.

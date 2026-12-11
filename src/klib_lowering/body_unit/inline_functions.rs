@@ -13,6 +13,7 @@ use crate::fx_hash::{HashMap, HashSet};
 use crate::inline_expansion::{InlineBodySplice, InlineOperand, SplicedResult};
 use crate::ir::{Callee, ExprId, FunId, IrExpr, IrFile};
 use crate::libraries::{KlibBodyCallable, KlibDependencyCallable};
+use crate::metadata::id_signature::KlibDeclarationSignature;
 use crate::metadata::klib_ir::tree::{KlibIrArena, KlibIrFunction};
 use crate::types::{stored_value_ty, InlineExpansionMode, Ty, TyKind, TypeName};
 
@@ -103,14 +104,13 @@ impl super::super::body_lowering::termination::InlineCompletion for super::Linke
             // A top-level function private to its file is the declaration of its own tree, as
             // atomicfu's generated `loop` helper of a top-level `inline` function is.
             &crate::metadata::klib_ir::KlibIrSignature::FileLocal { file, slot } => {
-                match self.sources.bodies.linked_origin(
-                    &self.active_module,
-                    &crate::metadata::id_signature::KlibDeclarationSignature::FileLocal {
-                        file,
-                        slot,
-                    },
-                ) {
-                    super::KlibCalleeOrigin::Exact(identity) => identity,
+                match self.file_local_origin(file, slot) {
+                    super::KlibCalleeOrigin::Exact(
+                        identity @ super::KlibDependencyCallable {
+                            declaration: KlibDeclarationSignature::FileLocal { .. },
+                            ..
+                        },
+                    ) => identity,
                     _ => return false,
                 }
             }
