@@ -3,7 +3,7 @@
 //! evaluate them here, so each operation has one definition; each caller keeps only its own rule
 //! for when an operation is eligible.
 
-use crate::kt_string::KtStringBuf;
+use crate::kt_string::{KtString, KtStringBuf};
 use crate::libraries::{LibConst, LibraryConst};
 use crate::types::Ty;
 
@@ -146,4 +146,72 @@ pub fn constant_string_length(value: &FirConstant) -> Option<i64> {
         return None;
     };
     i64::try_from(text.len_utf16()).ok()
+}
+
+/// `Comparable.compareTo` of two builtin scalar constants, as the JVM and kotlinc's evaluator
+/// compute it. A floating pair is ordered totally (`-0.0` below `0.0`, every NaN above positive
+/// infinity and equal to itself), unlike the relational operators; `false` is below `true`; a
+/// mixed pair is compared in the wider floating type of the declaration (`Int.compareTo(Float)`
+/// converts the `Int` to a `Float`, so `16777217.compareTo(16777216f)` is zero).
+pub(crate) fn scalar_compare_to(
+    lhs: &FirConstant,
+    lhs_ty: Ty,
+    rhs: &FirConstant,
+    rhs_ty: Ty,
+) -> Option<std::cmp::Ordering> {
+    enum Scalar {
+        Integral(i64),
+        Float(f32),
+        Double(f64),
+    }
+    fn read(value: &FirConstant, ty: Ty) -> Option<Scalar> {
+        Some(match (value, ty.non_null()) {
+            (FirConstant::Int(value), Ty::Byte | Ty::Short | Ty::Int) => Scalar::Integral(*value),
+            (FirConstant::Long(value), Ty::Long) => Scalar::Integral(*value),
+            (FirConstant::Char(value), Ty::Char) => Scalar::Integral(i64::from(*value)),
+            (FirConstant::Float(value), Ty::Float) => Scalar::Float(*value),
+            (FirConstant::Double(value), Ty::Double) => Scalar::Double(*value),
+            _ => return None,
+        })
+    }
+    fn as_f64(scalar: &Scalar) -> f64 {
+        match scalar {
+            Scalar::Integral(value) => *value as f64,
+            Scalar::Float(value) => f64::from(*value),
+            Scalar::Double(value) => *value,
+        }
+    }
+    fn as_f32(scalar: &Scalar) -> f32 {
+        match scalar {
+            Scalar::Integral(value) => *value as f32,
+            Scalar::Float(value) => *value,
+            Scalar::Double(value) => *value as f32,
+        }
+    }
+    fn total(lhs: f64, rhs: f64) -> std::cmp::Ordering {
+        match (lhs.is_nan(), rhs.is_nan()) {
+            (true, true) => std::cmp::Ordering::Equal,
+            (true, false) => std::cmp::Ordering::Greater,
+            (false, true) => std::cmp::Ordering::Less,
+            (false, false) => lhs.total_cmp(&rhs),
+        }
+    }
+    if let (FirConstant::Boolean(lhs), FirConstant::Boolean(rhs)) = (lhs, rhs) {
+        return Some(lhs.cmp(rhs));
+    }
+    let (lhs, rhs) = (read(lhs, lhs_ty)?, read(rhs, rhs_ty)?);
+    Some(match (&lhs, &rhs) {
+        (Scalar::Integral(lhs), Scalar::Integral(rhs)) => lhs.cmp(rhs),
+        (Scalar::Double(_), _) | (_, Scalar::Double(_)) => total(as_f64(&lhs), as_f64(&rhs)),
+        _ => total(f64::from(as_f32(&lhs)), f64::from(as_f32(&rhs))),
+    })
+}
+
+/// `String.compareTo` is Java's: the first differing UTF-16 unit's difference, else the length
+/// difference.
+pub(crate) fn string_compare_to(lhs: &KtString, rhs: &KtString) -> Option<i64> {
+    match lhs.units().zip(rhs.units()).find(|(lhs, rhs)| lhs != rhs) {
+        Some((lhs, rhs)) => Some(i64::from(lhs) - i64::from(rhs)),
+        None => Some(i64::try_from(lhs.len_utf16()).ok()? - i64::try_from(rhs.len_utf16()).ok()?),
+    }
 }

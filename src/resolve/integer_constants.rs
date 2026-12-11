@@ -130,6 +130,18 @@ pub(super) fn checked_integer_constant(
     }
 
     let ty = *context.expression_types.get(expression.0 as usize)?;
+    if matches!(context.file.expr(expression), Expr::Call { .. })
+        && matches!(
+            context
+                .resolved_calls
+                .get(&expression)
+                .and_then(selected_scalar_operation),
+            Some(ScalarMemberOperation::Compare | ScalarMemberOperation::StringCompare)
+        )
+    {
+        // The `Int` result of `compareTo` is an ordinary value, not an integer literal.
+        return None;
+    }
     if ty.non_null() == Ty::Int && contains_explicit_member_arithmetic(context, expression) {
         // Kotlin widens such a value to `Long` but never narrows it to `Byte` or `Short`: only
         // the operator spelling keeps the literal's magnitude.
