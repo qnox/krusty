@@ -6173,7 +6173,6 @@ compiler/testData/diagnostics/testsWithStdLib/smartcasts/invokeRecieverUnsafe.kt
 compiler/testData/diagnostics/testsWithStdLib/smartcasts/lambdaInCallArgs.kt
 compiler/testData/diagnostics/testsWithStdLib/smartcasts/letMergeNotNull.kt
 compiler/testData/diagnostics/testsWithStdLib/smartcasts/unsoundSmartcast.kt
-compiler/testData/diagnostics/testsWithStdLib/smartcasts/whileLoopNotNull.kt
 compiler/testData/diagnostics/testsWithStdLib/smartcasts/withChangesToNull.kt
 compiler/testData/diagnostics/testsWithStdLib/streams/wrongNullability.kt
 compiler/testData/diagnostics/testsWithStdLib/targetedBuiltIns/blackListed.kt

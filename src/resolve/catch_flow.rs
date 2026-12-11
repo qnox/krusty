@@ -188,6 +188,20 @@ impl Checker<'_> {
         }
     }
 
+    /// The read type a variable has after a loop that wrote it: what the entry and every checked
+    /// write of the loop prove together. A binding the loop wrote without a recorded write proves
+    /// nothing.
+    pub(super) fn loop_exit_read(
+        &self,
+        declared: Ty,
+        entry: Ty,
+        writes: &TryBodyWrites,
+        identity: u32,
+    ) -> Option<Ty> {
+        let reads = writes.all.get(&BindingIdentity::new(identity))?;
+        self.proved_by_every_write(declared, entry, reads)
+    }
+
     /// The narrower-than-declared read type the entry and every write of a region prove together.
     fn proved_by_every_write(&self, declared: Ty, entry: Ty, reads: &WrittenReads) -> Option<Ty> {
         if reads.declared {
