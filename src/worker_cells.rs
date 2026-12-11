@@ -4,7 +4,13 @@
 //! later query must find again. A [`WorkerCell`] holds one value per worker for a cache whose
 //! content is derived data: each thread fills and reads its own, so the hot lookups never wait on
 //! another thread. Both are borrowed like a `RefCell` and, like one, reject a second borrow by the
-//! thread that already holds the value instead of waiting for it forever.
+//! thread that already holds the value instead of waiting for it forever. A [`ThreadEntries`] holds
+//! what each thread has under construction, which no other thread may see.
+//!
+//! A thread that holds one cell and waits for another can wait forever for a thread doing the
+//! reverse, so cells are borrowed in one order everywhere; [`lock_order`] checks it in every test.
+
+mod lock_order;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
@@ -24,6 +30,7 @@ fn current_thread() -> u64 {
 #[derive(Debug, Default)]
 pub struct SharedCell<T> {
     holder: AtomicU64,
+    order: lock_order::CellOrder,
     value: Mutex<T>,
 }
 
@@ -31,12 +38,14 @@ pub struct SharedCell<T> {
 pub struct CellGuard<'a, T> {
     value: MutexGuard<'a, T>,
     holder: &'a AtomicU64,
+    _held: lock_order::Held,
 }
 
 impl<T> SharedCell<T> {
     pub fn new(value: T) -> Self {
         Self {
             holder: AtomicU64::new(0),
+            order: lock_order::CellOrder::default(),
             value: Mutex::new(value),
         }
     }
@@ -45,8 +54,10 @@ impl<T> SharedCell<T> {
     ///
     /// # Panics
     /// When this thread already holds the value.
+    #[track_caller]
     pub fn borrow_mut(&self) -> CellGuard<'_, T> {
         let thread = current_thread();
+        let held = self.order.enter(std::panic::Location::caller());
         let value = match self.value.try_lock() {
             Ok(value) => value,
             Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
@@ -63,10 +74,12 @@ impl<T> SharedCell<T> {
         CellGuard {
             value,
             holder: &self.holder,
+            _held: held,
         }
     }
 
     /// Borrow the value to read it. The borrow is as exclusive as [`Self::borrow_mut`].
+    #[track_caller]
     pub fn borrow(&self) -> CellGuard<'_, T> {
         self.borrow_mut()
     }
@@ -82,6 +95,7 @@ impl<T> SharedCell<T> {
     }
 
     /// Put `value` in the cell and return what it held.
+    #[track_caller]
     pub fn replace(&self, value: T) -> T {
         std::mem::replace(&mut *self.borrow_mut(), value)
     }
@@ -135,12 +149,14 @@ impl<T> WorkerCell<T> {
     ///
     /// # Panics
     /// When this thread already holds it.
+    #[track_caller]
     pub fn borrow_mut(&self) -> CellGuard<'_, T> {
         let slot = current_thread() as usize % self.slots.len();
         self.slots[slot].0.borrow_mut()
     }
 
     /// Borrow this thread's value to read it.
+    #[track_caller]
     pub fn borrow(&self) -> CellGuard<'_, T> {
         self.borrow_mut()
     }
@@ -156,6 +172,40 @@ impl<T> WorkerCell<T> {
 impl<T: Default> Default for WorkerCell<T> {
     fn default() -> Self {
         Self::new(T::default)
+    }
+}
+
+/// Entries each thread keeps for itself while it builds something that refers back to itself. A
+/// thread finds only what it put, so an unfinished value never reaches another thread, however
+/// many threads there are.
+#[derive(Debug)]
+pub struct ThreadEntries<K, V> {
+    entries: SharedCell<crate::fx_hash::HashMap<(u64, K), V>>,
+}
+
+impl<K, V> Default for ThreadEntries<K, V> {
+    fn default() -> Self {
+        Self {
+            entries: SharedCell::default(),
+        }
+    }
+}
+
+impl<K: Eq + std::hash::Hash, V: Clone> ThreadEntries<K, V> {
+    /// What this thread put under `key` and has not removed.
+    pub fn get(&self, key: K) -> Option<V> {
+        let entries = self.entries.borrow();
+        entries.get(&(current_thread(), key)).cloned()
+    }
+
+    pub fn insert(&self, key: K, value: V) {
+        let mut entries = self.entries.borrow_mut();
+        entries.insert((current_thread(), key), value);
+    }
+
+    pub fn remove(&self, key: K) {
+        let mut entries = self.entries.borrow_mut();
+        entries.remove(&(current_thread(), key));
     }
 }
 
@@ -186,6 +236,60 @@ mod tests {
     }
 
     #[test]
+    fn cells_borrowed_in_one_order_are_accepted_every_time() {
+        let (first, second, third) = (SharedCell::new(1), SharedCell::new(2), SharedCell::new(3));
+        for _ in 0..2 {
+            let _first = first.borrow();
+            let _second = second.borrow();
+            let _third = third.borrow();
+        }
+        let _first = first.borrow();
+        let _third = third.borrow();
+    }
+
+    #[test]
+    #[should_panic(expected = "cells are borrowed in opposite orders")]
+    fn cells_borrowed_in_opposite_orders_are_rejected_on_one_thread() {
+        let (first, second) = (SharedCell::new(1), SharedCell::new(2));
+        {
+            let _first = first.borrow();
+            let _second = second.borrow();
+        }
+        let _second = second.borrow();
+        let _first = first.borrow();
+    }
+
+    #[test]
+    #[should_panic(expected = "cells are borrowed in opposite orders")]
+    fn a_chain_of_orders_that_closes_on_itself_is_rejected() {
+        let (first, second, third) = (SharedCell::new(1), SharedCell::new(2), SharedCell::new(3));
+        {
+            let _first = first.borrow();
+            let _second = second.borrow();
+        }
+        {
+            let _second = second.borrow();
+            let _third = third.borrow();
+        }
+        let _third = third.borrow();
+        let _first = first.borrow();
+    }
+
+    #[test]
+    fn an_order_ends_with_the_cells_it_was_seen_between() {
+        let kept = SharedCell::new(1);
+        {
+            let gone = SharedCell::new(2);
+            let _kept = kept.borrow();
+            let _gone = gone.borrow();
+        }
+        // A new cell is no party to an order a dropped one took part in.
+        let new = SharedCell::new(3);
+        let _new = new.borrow();
+        let _kept = kept.borrow();
+    }
+
+    #[test]
     fn a_shared_cell_is_free_again_after_its_guard_drops() {
         let cell = SharedCell::new(1);
         *cell.borrow_mut() += 1;
@@ -210,5 +314,21 @@ mod tests {
                 scope.spawn(|| assert!(cell.borrow().is_empty()));
             }
         });
+    }
+
+    #[test]
+    fn a_thread_finds_only_the_entries_it_put() {
+        let entries = ThreadEntries::default();
+        entries.insert("building", 1);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                assert_eq!(entries.get("building"), None);
+                entries.insert("building", 2);
+                entries.remove("building");
+            });
+        });
+        assert_eq!(entries.get("building"), Some(1));
+        entries.remove("building");
+        assert_eq!(entries.get("building"), None);
     }
 }

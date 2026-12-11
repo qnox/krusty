@@ -70,7 +70,7 @@ pub use call_arg_mapping_failure::{CallArgMappingError, CallArgMappingFailure};
 pub(crate) use call_realization::KlibBodyCallableShape;
 pub use call_realization::KlibBodyCompanionReceiver;
 pub use call_realization::{
-    CFunctionAbi, DefaultCallRealization, DirectCFunction, ExternalCallableKind,
+    CFunctionAbi, CStructMember, DefaultCallRealization, DirectCFunction, ExternalCallableKind,
     ExternalCallableRealization, ExternalPropertyRealization, KlibBodyCallable,
     KlibDeclarationSignature, KlibDependencyCallable, NonvirtualCallRealization,
     OverriddenCallKind, OverriddenCallRealization,
@@ -479,7 +479,28 @@ pub struct PluginExpressionDeclaration {
     pub operation: &'static str,
 }
 
-pub trait SemanticPlatform: crate::symbol_source::SymbolSource {
+/// Checked top-level constant declarations and file annotations available in a source constant
+/// publication round. A platform may use the checked annotations to locate its physical owner.
+pub struct SourceConstantFile<'a> {
+    pub file_stem: &'a str,
+    pub package: Option<&'a str>,
+    pub annotations: Box<[crate::types::ResolvedAnnotation]>,
+    pub pending_annotations: Box<[TypeName]>,
+    pub properties: Vec<(&'a str, Visibility, Option<LibraryConst>)>,
+}
+
+/// The worker threads of one compilation query one platform, so a platform is shareable.
+pub trait SemanticPlatform: crate::symbol_source::SymbolSource + Send + Sync {
+    /// Whether this platform has source initializers depending on the shared constant publication.
+    fn has_pending_source_constants(&self) -> bool {
+        false
+    }
+
+    /// Publish any foreign source constant whose initializer now has a proved value.
+    fn advance_source_constants(&self, _files: &[SourceConstantFile<'_>]) -> bool {
+        false
+    }
+
     fn klib_dependency_body_facts(&self) -> Option<DependencyBodyFacts<'_>> {
         None
     }

@@ -371,7 +371,7 @@ fn run_kotlin_first(kotlin: &str, java: &[(&str, &str)]) -> String {
     let jars = common::classpath_jars_for(kotlin);
     let mut cp_paths = jars.clone();
     cp_paths.push(jdk.clone());
-    let classpath = std::rc::Rc::new(krusty::jvm::classpath::Classpath::new(cp_paths));
+    let classpath = std::sync::Arc::new(krusty::jvm::classpath::Classpath::new(cp_paths));
     let mut inputs = vec![krusty::source::SourceInput::kotlin(kotlin).with_file_stem("Main")];
     let mut stems = vec!["Main".to_string()];
     for (stem, source) in java {
@@ -439,6 +439,146 @@ fn run_kotlin_first(kotlin: &str, java: &[(&str, &str)]) -> String {
     classes.extend(java_classes);
     let box_class = common::find_box_class(&classes).expect("box() class");
     common::run_box(&classes, &box_class, &jars).expect("box run")
+}
+
+#[test]
+fn java_source_constants_resolve_across_kotlin_file_class_names() {
+    let sources = [
+        (
+            "Main.kt",
+            r#"@file:Label(Names.FACADE)
+
+package p
+
+@Target(AnnotationTarget.FILE)
+annotation class Label(val value: String)
+
+const val START = 3
+const val FINISH = Edges.FROM_RENAMED_FACADE + Edges.SIMPLE_CHAIN + Edges.EXPLICIT_JAVA
+
+fun readRuntime(): Int = Edges.RUNTIME
+fun readShadowed(): Int = Shadowed.RUNTIME
+fun readInherited(): Int = Inherited.RUNTIME
+fun readEnclosing(): Int = Shadowed.Nested.RUNTIME
+fun readImported(): Int = Imported.RUNTIME
+fun readWildcardImported(): Int = WildcardImported.RUNTIME
+"#,
+        ),
+        (
+            "Renamed.kt",
+            r#"@file:JvmName("Custom")
+
+package p
+
+const val MID = Edges.FROM_DEFAULT_FACADE + 4
+"#,
+        ),
+        (
+            "p/Edges.java",
+            r#"package p;
+
+import q.*;
+
+public class Edges {
+    public static final int FROM_DEFAULT_FACADE = MainKt.START;
+    public static final int SIMPLE_CHAIN = FROM_DEFAULT_FACADE;
+    public static final int EXPLICIT_JAVA = q.MainKt.START;
+    public static final int FROM_RENAMED_FACADE = Custom.MID;
+    public static int MUTABLE = 17;
+    public static final int RUNTIME = MUTABLE;
+}
+"#,
+        ),
+        (
+            "q/MainKt.java",
+            r#"package q;
+
+public class MainKt {
+    public static final int START = 99;
+}
+"#,
+        ),
+        (
+            "p/Names.java",
+            r#"package p;
+
+public class Names {
+    public static final String NAME = "MainKt";
+    public static final String FACADE = NAME;
+}
+"#,
+        ),
+        (
+            "p/Shadowed.java",
+            r#"package p;
+
+public class Shadowed {
+    public static final class Holder {
+        public final int MID = 19;
+    }
+    public static final Holder Custom = new Holder();
+    public static final int RUNTIME = Custom.MID;
+    public static final class Nested {
+        public static final int RUNTIME = Custom.MID;
+    }
+}
+"#,
+        ),
+        (
+            "p/Inherited.java",
+            r#"package p;
+
+public class Inherited extends Shadowed {
+    public static final int RUNTIME = Custom.MID;
+}
+"#,
+        ),
+        (
+            "p/Imported.java",
+            r#"package p;
+
+import static p.Shadowed.Custom;
+
+public class Imported {
+    public static final int RUNTIME = Custom.MID;
+}
+"#,
+        ),
+        (
+            "p/WildcardImported.java",
+            r#"package p;
+
+import static p.Shadowed.*;
+
+public class WildcardImported {
+    public static final int RUNTIME = Custom.MID;
+}
+"#,
+        ),
+        ("Root.kt", "const val START = 5"),
+        ("ReadRoot.kt", "const val RESULT = RootEdges.VALUE"),
+        (
+            "RootEdges.java",
+            r#"import q.*;
+
+public class RootEdges {
+    public static final int VALUE = RootKt.START;
+}
+"#,
+        ),
+        (
+            "q/RootKt.java",
+            r#"package q;
+
+public class RootKt {
+    public static final int START = 99;
+}
+"#,
+        ),
+    ];
+    let classes = common::classes_against_kotlinc_module(&sources);
+    let differences = classes.differences();
+    assert!(differences.is_empty(), "{}", differences.join("\n\n"));
 }
 
 /// One Java source naming a type absent from the classpath (an unbuilt dependency module, a library

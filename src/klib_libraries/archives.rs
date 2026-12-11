@@ -16,6 +16,7 @@ use super::{
     KlibLibraryError,
 };
 use crate::metadata::klib_ir::KlibIrDecodeError;
+use crate::metadata::klib_ir::KlibIrSignature;
 
 /// One compiler input KLIB and the authority the compilation assigned to it.
 #[derive(Clone)]
@@ -368,16 +369,7 @@ impl<'a> OpenedKlibLibraries<'a> {
         let records = self
             .records
             .iter()
-            .map(|record| {
-                Ok(super::shared_libraries::RecordKey {
-                    provider: body_provider_snapshot(record)?,
-                    module: record.module.clone(),
-                    compiler_builtin_owner: record.compiler_builtin_owner,
-                    internal_friend: record.internal_friend,
-                    intrinsic_platform: record.intrinsic_platform,
-                    native_interop_library: record.native_interop_library,
-                })
-            })
+            .map(record_key)
             .collect::<Result<_, KlibLibrariesOpenError>>()?;
         Ok(super::shared_libraries::SharedLibrariesKey {
             records,
@@ -394,21 +386,33 @@ impl<'a> OpenedKlibLibraries<'a> {
             signature_link,
         } = self;
         let signature_link = *signature_link;
-        let mut packages = Vec::new();
+        // Each archive's fragments are signed once per generation and role and shared by every
+        // input set that includes it; this input set only merges them. A module a later archive
+        // repeats is signed against what the earlier ones published, as one inventory would, and
+        // so is not shared.
+        let mut published_by_module: crate::fx_hash::HashMap<
+            &str,
+            super::inventory::DeclaredSignatures,
+        > = crate::fx_hash::HashMap::default();
+        let mut signed_archives = Vec::with_capacity(records.len());
         for record in records {
-            packages.extend(package_fragments(
-                &record.input.path,
-                &record.archive,
-                record.compiler_builtin_owner,
-                record.internal_friend,
-                &record.module,
-                record.intrinsic_platform,
-                record.native_interop_library,
-            )?);
+            let signed = match published_by_module.get_mut(record.module.as_str()) {
+                Some(published) => std::sync::Arc::new(sign_archive(record, published.clone())?),
+                None => super::shared_signed::SharedSignedArchives::process()
+                    .get_or_sign(record_key(record)?, || {
+                        sign_archive(record, Default::default())
+                    })?,
+            };
+            published_by_module
+                .entry(record.module.as_str())
+                .or_default()
+                .extend(signed.declared.iter().cloned());
+            signed_archives.push(signed);
         }
         let stock_only = stock_only_declarations(records)?;
-        let mut inventory = PackageInventory::from_target_package_inputs(packages)
-            .map_err(KlibLibrariesOpenError::Declaration)?;
+        let mut inventory = PackageInventory::from_signed_packages(
+            signed_archives.iter().flat_map(|archive| &archive.packages),
+        );
         // Only a declaration metadata marks as defaulted has a default to read from the IR.
         let wanted = inventory.default_selection();
         let inline_wanted = inventory.inline_body_selection();
@@ -444,7 +448,13 @@ impl<'a> OpenedKlibLibraries<'a> {
                     body_library.declaring_metadata_functions(
                         inventory
                             .direct_c_function_signatures(&record.module)
-                            .cloned(),
+                            .cloned()
+                            .map(KlibIrSignature::Public)
+                            .chain(
+                                inventory
+                                    .struct_member_accessor_signatures(&record.module)
+                                    .map(KlibIrSignature::Accessor),
+                            ),
                     )
                 } else {
                     body_library
@@ -683,6 +693,40 @@ impl KlibStdlibSemantics {
             Self::Plain => None,
         }
     }
+}
+
+/// What one archive contributes to a shared build, with the exact generation and role it was
+/// built from.
+fn record_key(
+    record: &LibraryRecord<'_>,
+) -> Result<super::shared_libraries::RecordKey, KlibLibrariesOpenError> {
+    Ok(super::shared_libraries::RecordKey {
+        provider: body_provider_snapshot(record)?,
+        module: record.module.clone(),
+        compiler_builtin_owner: record.compiler_builtin_owner,
+        internal_friend: record.internal_friend,
+        intrinsic_platform: record.intrinsic_platform,
+        native_interop_library: record.native_interop_library,
+    })
+}
+
+/// Decode and sign the package fragments of `record`, skipping what `declared` already holds.
+fn sign_archive(
+    record: &LibraryRecord<'_>,
+    mut declared: super::inventory::DeclaredSignatures,
+) -> Result<super::shared_signed::SignedArchive, KlibLibrariesOpenError> {
+    let packages = package_fragments(
+        &record.input.path,
+        &record.archive,
+        record.compiler_builtin_owner,
+        record.internal_friend,
+        &record.module,
+        record.intrinsic_platform,
+        record.native_interop_library,
+    )?;
+    let packages = super::inventory::sign_packages(packages, &mut declared)
+        .map_err(KlibLibrariesOpenError::Declaration)?;
+    Ok(super::shared_signed::SignedArchive { packages, declared })
 }
 
 fn package_fragments(

@@ -649,7 +649,7 @@ fn anonymous_object_inferred_override_stays_deferred_until_its_checked_body() {
     ) else {
         return;
     };
-    let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(vec![stdlib, jdk]));
+    let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(vec![stdlib, jdk]));
     let mut diagnostics = DiagSink::new();
     let analysis = crate::frontend::analyze_source_set_in(
         &[SourceInput::kotlin(
@@ -979,7 +979,7 @@ fn mapped_interface_override_publishes_external_declaration_identity() {
     ) else {
         return;
     };
-    let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(vec![stdlib, jdk]));
+    let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(vec![stdlib, jdk]));
     let mut diagnostics = DiagSink::new();
     let analysis = crate::frontend::analyze_source_set_in(
         &[SourceInput::kotlin(
@@ -1048,7 +1048,7 @@ fn a_dependency_property_publishes_its_kotlin_name() {
     ) else {
         return;
     };
-    let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(vec![stdlib, jdk]));
+    let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(vec![stdlib, jdk]));
     let mut diagnostics = DiagSink::new();
     let _ = crate::frontend::analyze_source_set_in(
         &[SourceInput::kotlin(
@@ -1134,7 +1134,7 @@ fn a_dependency_extension_publishes_its_kotlin_name() {
     ) else {
         return;
     };
-    let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(vec![stdlib, jdk]));
+    let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(vec![stdlib, jdk]));
     let mut diagnostics = DiagSink::new();
     let _ = crate::frontend::analyze_source_set_in(
         &[SourceInput::kotlin(
@@ -1267,7 +1267,7 @@ fn value_class_override_publishes_the_generic_interface_edge() {
     ) else {
         return;
     };
-    let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(vec![stdlib, jdk]));
+    let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(vec![stdlib, jdk]));
     let mut diagnostics = DiagSink::new();
     let analysis = crate::frontend::analyze_source_set_in(
         &[SourceInput::kotlin(
@@ -1375,6 +1375,71 @@ fn local_class_declarations_are_listed_by_the_index() {
     );
 }
 
+/// Layout facts follow the library class that realizes the common declaration's superclass.
+#[test]
+fn an_actualized_superclass_publishes_the_dependency_dispatch_shape() {
+    let (Some(stdlib), Some(jdk)) = (
+        crate::toolchain::stdlib_jar(),
+        crate::toolchain::jdk_modules(),
+    ) else {
+        return;
+    };
+    let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(vec![stdlib, jdk]));
+    let common = crate::source::SourceFragment::new(0, []);
+    let platform = crate::source::SourceFragment::new(1, [0]);
+    let sources = [
+        SourceInput::kotlin(
+            r#"// LANGUAGE: +MultiPlatformProjects
+package slots
+
+import kotlin.coroutines.CoroutineContext
+
+expect abstract class Carrier(key: CoroutineContext.Key<*>)
+class Element(key: CoroutineContext.Key<*>) : Carrier(key)
+"#,
+        )
+        .with_file_stem("Common")
+        .common()
+        .with_fragment(common),
+        SourceInput::kotlin(
+            r#"package slots
+
+actual typealias Carrier = kotlin.coroutines.AbstractCoroutineContextElement
+"#,
+        )
+        .with_file_stem("Platform")
+        .with_fragment(platform),
+    ];
+    let mut diagnostics = DiagSink::new();
+    let analysis = crate::frontend::analyze_source_set_in(
+        &sources,
+        crate::frontend::PlatformProvider::jvm(Box::new(
+            crate::jvm::jvm_libraries::JvmLibraries::new(classpath)
+                .expect("JVM provider initialization"),
+        )),
+        &Session::from(crate::features::LangFeatures::from_source(sources[0].text)),
+        &mut diagnostics,
+    );
+    assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
+    let index = analysis
+        .streamed
+        .as_ref()
+        .expect("Pass 1 must finalize")
+        .module
+        .index();
+    let observed = index
+        .dependency_superclasses()
+        .iter()
+        .map(|superclass| superclass.classifier)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        observed,
+        [crate::types::type_name(
+            "kotlin/coroutines/AbstractCoroutineContextElement"
+        )],
+    );
+}
+
 /// A dependency class a module class extends is published with its dispatch shape, selected while
 /// its provider is live: its own dispatched members and their override edges, by provider
 /// identity, so a target numbering slots never reopens the provider.
@@ -1386,7 +1451,7 @@ fn dependency_superclass_publishes_its_dispatch_shape() {
     ) else {
         return;
     };
-    let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(vec![stdlib, jdk]));
+    let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(vec![stdlib, jdk]));
     let mut diagnostics = DiagSink::new();
     let analysis = crate::frontend::analyze_source_set_in(
         &[SourceInput::kotlin(

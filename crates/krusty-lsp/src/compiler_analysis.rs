@@ -1107,7 +1107,7 @@ mod tests {
         let Some(jdk_modules) = krusty::toolchain::jdk_modules() else {
             return;
         };
-        let classpath = std::rc::Rc::new(krusty::jvm::classpath::Classpath::new(vec![
+        let classpath = std::sync::Arc::new(krusty::jvm::classpath::Classpath::new(vec![
             stdlib,
             jdk_modules,
         ]));
@@ -1167,7 +1167,7 @@ mod tests {
         let Some(jdk_modules) = krusty::toolchain::jdk_modules() else {
             return;
         };
-        let classpath = std::rc::Rc::new(krusty::jvm::classpath::Classpath::new(vec![
+        let classpath = std::sync::Arc::new(krusty::jvm::classpath::Classpath::new(vec![
             stdlib,
             jdk_modules,
         ]));
@@ -1221,7 +1221,7 @@ mod tests {
         let Some(jdk_modules) = krusty::toolchain::jdk_modules() else {
             return;
         };
-        let classpath = std::rc::Rc::new(krusty::jvm::classpath::Classpath::new(vec![
+        let classpath = std::sync::Arc::new(krusty::jvm::classpath::Classpath::new(vec![
             stdlib,
             jdk_modules,
         ]));
@@ -1268,7 +1268,7 @@ mod tests {
         let Some(jdk_modules) = krusty::toolchain::jdk_modules() else {
             return;
         };
-        let classpath = std::rc::Rc::new(krusty::jvm::classpath::Classpath::new(vec![
+        let classpath = std::sync::Arc::new(krusty::jvm::classpath::Classpath::new(vec![
             stdlib,
             jdk_modules,
         ]));
@@ -1318,7 +1318,7 @@ mod tests {
         let Some(jdk_modules) = krusty::toolchain::jdk_modules() else {
             return;
         };
-        let classpath = std::rc::Rc::new(krusty::jvm::classpath::Classpath::new(vec![
+        let classpath = std::sync::Arc::new(krusty::jvm::classpath::Classpath::new(vec![
             stdlib,
             jdk_modules,
         ]));
@@ -1381,7 +1381,7 @@ mod tests {
         let Some(jdk_modules) = krusty::toolchain::jdk_modules() else {
             return;
         };
-        let classpath = std::rc::Rc::new(krusty::jvm::classpath::Classpath::new(vec![
+        let classpath = std::sync::Arc::new(krusty::jvm::classpath::Classpath::new(vec![
             stdlib,
             jdk_modules,
         ]));
@@ -1448,7 +1448,7 @@ mod tests {
         let Some(jdk_modules) = krusty::toolchain::jdk_modules() else {
             return;
         };
-        let classpath = std::rc::Rc::new(krusty::jvm::classpath::Classpath::new(vec![
+        let classpath = std::sync::Arc::new(krusty::jvm::classpath::Classpath::new(vec![
             stdlib,
             jdk_modules,
         ]));
@@ -1506,7 +1506,7 @@ mod tests {
         let Some(jdk_modules) = krusty::toolchain::jdk_modules() else {
             return;
         };
-        let classpath = std::rc::Rc::new(krusty::jvm::classpath::Classpath::new(vec![
+        let classpath = std::sync::Arc::new(krusty::jvm::classpath::Classpath::new(vec![
             stdlib,
             jdk_modules,
         ]));
@@ -1562,7 +1562,7 @@ mod tests {
         let Some(jdk_modules) = krusty::toolchain::jdk_modules() else {
             return;
         };
-        let classpath = std::rc::Rc::new(krusty::jvm::classpath::Classpath::new(vec![
+        let classpath = std::sync::Arc::new(krusty::jvm::classpath::Classpath::new(vec![
             stdlib,
             jdk_modules,
         ]));
@@ -1631,7 +1631,7 @@ mod tests {
         let Some(jdk_modules) = krusty::toolchain::jdk_modules() else {
             return;
         };
-        let classpath = std::rc::Rc::new(krusty::jvm::classpath::Classpath::new(vec![
+        let classpath = std::sync::Arc::new(krusty::jvm::classpath::Classpath::new(vec![
             stdlib,
             jdk_modules,
         ]));
@@ -1685,7 +1685,7 @@ mod tests {
         let Some(jdk_modules) = krusty::toolchain::jdk_modules() else {
             return;
         };
-        let classpath = std::rc::Rc::new(krusty::jvm::classpath::Classpath::new(vec![
+        let classpath = std::sync::Arc::new(krusty::jvm::classpath::Classpath::new(vec![
             stdlib,
             jdk_modules,
         ]));
@@ -1744,7 +1744,7 @@ mod tests {
         let Some(jdk_modules) = krusty::toolchain::jdk_modules() else {
             return;
         };
-        let classpath = std::rc::Rc::new(krusty::jvm::classpath::Classpath::new(vec![
+        let classpath = std::sync::Arc::new(krusty::jvm::classpath::Classpath::new(vec![
             stdlib,
             jdk_modules,
         ]));
@@ -1825,7 +1825,7 @@ mod tests {
         let Some(jdk_modules) = krusty::toolchain::jdk_modules() else {
             return;
         };
-        let classpath = std::rc::Rc::new(krusty::jvm::classpath::Classpath::new(vec![
+        let classpath = std::sync::Arc::new(krusty::jvm::classpath::Classpath::new(vec![
             stdlib,
             jdk_modules,
         ]));
@@ -1878,7 +1878,7 @@ mod tests {
         let Some(jdk_modules) = krusty::toolchain::jdk_modules() else {
             return;
         };
-        let classpath = std::rc::Rc::new(krusty::jvm::classpath::Classpath::new(vec![
+        let classpath = std::sync::Arc::new(krusty::jvm::classpath::Classpath::new(vec![
             stdlib,
             jdk_modules,
         ]));
@@ -1926,7 +1926,7 @@ mod tests {
         let Some(jdk_modules) = krusty::toolchain::jdk_modules() else {
             return;
         };
-        let classpath = std::rc::Rc::new(krusty::jvm::classpath::Classpath::new(vec![
+        let classpath = std::sync::Arc::new(krusty::jvm::classpath::Classpath::new(vec![
             stdlib,
             jdk_modules,
         ]));

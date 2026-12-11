@@ -787,7 +787,7 @@ pub fn compile(opts: &cli::Options) -> Result<usize, CompileError> {
                 .get(source)
                 .map(|paths| (index as u32, paths.clone()))
         });
-    let cp = std::rc::Rc::new(
+    let cp = std::sync::Arc::new(
         Classpath::new_with_friend_paths_and_jdk_release(
             effective_classpath,
             opts.friend_paths.clone(),
@@ -835,6 +835,10 @@ pub fn compile(opts: &cli::Options) -> Result<usize, CompileError> {
     // module it looked in), never resolution.
     let session =
         krusty::features::Session::new(opts.language_settings.features.clone(), &opts.module_name);
+    let session = match opts.worker_threads {
+        Some(threads) => session.with_worker_threads(threads),
+        None => session,
+    };
     let analysis = krusty::frontend::analyze_source_set_streaming(
         &source_inputs,
         platform,

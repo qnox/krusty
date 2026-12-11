@@ -659,7 +659,10 @@ fn inherited_members(
         members.records.push(crate::fir::InheritedDependencyMember {
             kind: crate::fir::DeclarationKind::Function,
             name: name.to_owned(),
-            actual_target: None,
+            actual_target: function
+                .callable
+                .external_identity
+                .map(|external| crate::source::ActualizedAliasCallable { external, receiver }),
             parameters: function.callable.params.clone().into_boxed_slice(),
             parameter_names: source_parameter_names(&function.call_sig).into_boxed_slice(),
             result: function.callable.ret,

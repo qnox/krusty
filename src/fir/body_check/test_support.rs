@@ -161,7 +161,7 @@ pub(super) fn prepare_fir_source(
             current = owner;
         }
     }
-    let mut pass_two_symbols = std::mem::take(&mut analysis.symbols)
+    let pass_two_symbols = std::mem::take(&mut analysis.symbols)
         .into_pass_two_symbols(crate::compilation_target::CompilationTarget::Jvm);
     let cache = crate::fir::StreamedModuleProjectionCache::default();
     let info = crate::resolve::check_selected_declarations_in_pass_two(
@@ -175,7 +175,7 @@ pub(super) fn prepare_fir_source(
             stable_bodies: &selected_stable_bodies,
         },
         &active,
-        &mut pass_two_symbols,
+        &pass_two_symbols,
         &index,
         &cache,
         &mut diagnostics,
@@ -462,7 +462,7 @@ pub(super) fn root_expression(body: &FirBody) -> FirExprId {
 
 pub(super) fn jvm_semantics() -> Box<dyn SemanticPlatform> {
     Box::new(
-        crate::jvm::jvm_libraries::JvmLibraries::new(std::rc::Rc::new(
+        crate::jvm::jvm_libraries::JvmLibraries::new(std::sync::Arc::new(
             crate::jvm::classpath::Classpath::new(crate::toolchain::jvm_classpath_jars_for(
                 "// WITH_REFLECT",
             )),
@@ -477,7 +477,7 @@ pub(super) fn jvm_stdlib_semantics() -> Box<dyn SemanticPlatform> {
         classpath.push(jdk);
     }
     Box::new(
-        crate::jvm::jvm_libraries::JvmLibraries::new(std::rc::Rc::new(
+        crate::jvm::jvm_libraries::JvmLibraries::new(std::sync::Arc::new(
             crate::jvm::classpath::Classpath::new(classpath),
         ))
         .expect("JVM provider initialization"),

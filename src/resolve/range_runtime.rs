@@ -30,7 +30,53 @@ pub(super) fn selected(source: &dyn SymbolSource) -> IrRangeRuntime {
                 ))
             })
             .collect(),
+        unsigned_widenings: unsigned_widenings(source),
     }
+}
+
+/// The member conversions a membership widens a narrower unsigned operand with.
+pub(super) fn unsigned_widenings(source: &dyn SymbolSource) -> Vec<crate::ir::UnsignedWidening> {
+    [
+        (Ty::UByte, Ty::UInt),
+        (Ty::UByte, Ty::ULong),
+        (Ty::UShort, Ty::UInt),
+        (Ty::UShort, Ty::ULong),
+        (Ty::UInt, Ty::ULong),
+    ]
+    .into_iter()
+    .filter_map(|(from, to)| {
+        Some(crate::ir::UnsignedWidening {
+            from,
+            to,
+            function: unsigned_widening(source, from, to)?,
+        })
+    })
+    .collect()
+}
+
+/// The member `from.toUInt()`/`from.toULong()` that converts the unsigned `from` to `to`: the one
+/// member function of its class with that name, no parameters and `to` as its result.
+fn unsigned_widening(source: &dyn SymbolSource, from: Ty, to: Ty) -> Option<IrRuntimeFunction> {
+    let name = match to {
+        Ty::UInt => "toUInt",
+        Ty::ULong => "toULong",
+        _ => return None,
+    };
+    let classifier = source.classifier(from.kotlin_class_internal()?)?;
+    let declared = classifier.declared_callables.get(name)?;
+    let mut candidates = declared.functions().iter().filter(|function| {
+        function.kind == crate::libraries::FnKind::Member
+            && function.callable.params.is_empty()
+            && function.callable.ret == to
+    });
+    let (Some(selected), None) = (candidates.next(), candidates.next()) else {
+        return None;
+    };
+    Some(IrRuntimeFunction {
+        function: selected.callable.external_identity?,
+        parameters: Vec::new(),
+        result: selected.callable.ret,
+    })
 }
 
 /// The member property `class.name: Int` kotlinc's `IndicesHandler` bounds an `indices` range

@@ -557,7 +557,7 @@ pub(crate) fn body_has_reified_markers(ir: &IrFile, expression: krusty::ir::Expr
 
 /// The stub evaluates default expressions, and an inline stub re-emits the body. Both use the
 /// same private-access accessors as the method the splicer copies.
-fn publish_exported_private_access(emitter: &mut Emitter<'_>, fid: u32) {
+pub(super) fn publish_exported_private_access(emitter: &mut Emitter<'_>, fid: u32) {
     let exports = super::static_accessors::method_exports_private_calls(
         emitter.ir,
         &emitter.run.static_accessor_plan.borrow(),
