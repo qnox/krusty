@@ -1296,16 +1296,30 @@ impl Checker<'_> {
         plan: &ConstructionExpectations,
     ) -> crate::symbol_resolver::GSigBinds {
         let mut expected_bindings = crate::symbol_resolver::GSigBinds::default();
-        {
+        if let Some(expected) = expected.filter(|expected| *expected != Ty::Error) {
             let source = self.fed_source();
             crate::symbol_resolver::seed_unbound_constructor_result_from_symbols(
                 &source,
                 internal,
                 &plan.type_params,
                 &plan.type_param_bounds,
-                expected,
+                Some(expected),
                 &mut expected_bindings,
             );
+            if !expected_bindings.is_empty() {
+                let signature = crate::symbol_resolver::classifier_result_signature(
+                    internal,
+                    &plan.type_params,
+                    &plan.type_param_bounds,
+                );
+                let unprojected = crate::symbol_resolver::unprojected_expected_result_formals(
+                    &source,
+                    &signature,
+                    expected,
+                    &expected_bindings,
+                );
+                expected_bindings.retain(|formal, _| unprojected.contains(formal.as_str()));
+            }
         }
         let mut explicit = crate::symbol_resolver::GSigBinds::default();
         if let Some(refs) = self
