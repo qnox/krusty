@@ -9,12 +9,12 @@ use std::cell::Cell;
 
 use crate::fx_hash::HashMap;
 
-use super::builtin_scalar_member::selected_scalar_arithmetic;
 use crate::ast::{BinOp, Expr, ExprId, File, TemplatePart, UnOp};
 use crate::kt_string::{self, KtString, KtStringBuf};
 use crate::libraries::builtin_declaration::{
     builtin_property_operation, BuiltinMemberDeclaration, IntrinsicPropertyOperation,
 };
+use crate::libraries::builtin_member_realization::ScalarMemberOperation;
 use crate::libraries::builtin_member_realization::{
     unsigned_bitwise_combination, UnsignedBitwiseCombination,
 };
@@ -566,7 +566,9 @@ impl<'a> Evaluator<'a> {
                     );
                 }
                 // `a.plus(b)` is the operator `a + b`: one arithmetic rule serves both spellings.
-                if let Some(operation) = selected_scalar_arithmetic(selected) {
+                if let Some(ScalarMemberOperation::Binary(operation)) =
+                    selected_scalar_operation(selected)
+                {
                     let receiver = self.evaluate(*receiver, None)?;
                     let argument = self.evaluate(args[0], None)?;
                     return arithmetic_numeric(operation, receiver, argument, ty);
@@ -806,6 +808,16 @@ pub(super) fn selected_intrinsic_property_operation(
         is_infix: false,
         annotations: &accessor.annotations,
     })
+}
+
+/// The builtin scalar operation `call` selected, read from the selected member's declaration.
+pub(super) fn selected_scalar_operation(call: &ResolvedCall) -> Option<ScalarMemberOperation> {
+    match call {
+        ResolvedCall::Member(call) => {
+            crate::libraries::intrinsic_const_numeric::selected_member_scalar(&call.member)
+        }
+        _ => None,
+    }
 }
 
 pub(super) fn selected_unary_numeric_operation(

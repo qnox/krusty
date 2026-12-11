@@ -6,11 +6,12 @@ use crate::libraries::{CompilerIntrinsic, LibConst, PrimitiveBinaryIntrinsic};
 use crate::symbol_source::SymbolSource;
 use crate::types::Ty;
 
-use super::builtin_scalar_member::selected_scalar_arithmetic;
+use super::constant_evaluation::selected_scalar_operation;
 use super::{
     checked_constant_expression, BuiltinUnaryOperation, CallArgKind, CheckedConstantExpression,
     ResolvedCall, SyntheticOperatorCall,
 };
+use crate::libraries::builtin_member_realization::ScalarMemberOperation;
 
 impl super::Checker<'_> {
     pub(super) fn implicit_integer_coercion_applies(
@@ -164,8 +165,8 @@ fn contains_explicit_member_arithmetic(
         Expr::Call { .. } => context
             .resolved_calls
             .get(&expression)
-            .and_then(selected_scalar_arithmetic)
-            .is_some(),
+            .and_then(selected_scalar_operation)
+            .is_some_and(|operation| matches!(operation, ScalarMemberOperation::Binary(_))),
         Expr::Unary { operand, .. } => contains_explicit_member_arithmetic(context, *operand),
         Expr::Binary { lhs, rhs, .. } => {
             contains_explicit_member_arithmetic(context, *lhs)
