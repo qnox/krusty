@@ -3,7 +3,7 @@
 
 use crate::fx_hash::HashSet;
 
-use crate::ir::{ExprId, IrCheckedOperation, IrExpr};
+use crate::ir::{ExprId, IrCheckedOperation, IrExpr, IrFile};
 
 /// The value indices `expression` declares, reads or writes.
 pub(crate) fn value_indices(expression: &IrExpr) -> Vec<u32> {
@@ -77,6 +77,90 @@ pub(crate) fn rebase_values(
         _ => {}
     }
     Some(())
+}
+
+/// Move a lambda's independently numbered value-producing body into its enclosing callable.
+/// Captures and lambda parameters map to already-evaluated outer slots; lambda-local slots are
+/// packed above the enclosing body's current temporary high-water mark. Nested lambda bodies retain
+/// their own numbering, while their capture operands are remapped with the surrounding expression.
+pub(crate) fn rehome_inline_body_values(
+    ir: &mut IrFile,
+    root: ExprId,
+    formal_slots: &[u32],
+    local_base: u32,
+) -> Option<u32> {
+    fn mapped(index: u32, formal_slots: &[u32], local_base: u32) -> Option<(u32, u32)> {
+        if let Some(slot) = formal_slots.get(index as usize) {
+            return Some((*slot, 0));
+        }
+        let local = index.checked_sub(formal_slots.len() as u32)?;
+        Some((local_base.checked_add(local)?, local.checked_add(1)?))
+    }
+
+    fn visit(
+        ir: &mut IrFile,
+        expression: ExprId,
+        formal_slots: &[u32],
+        local_base: u32,
+        local_count: &mut u32,
+        visited: &mut crate::fx_hash::HashSet<ExprId>,
+    ) -> Option<()> {
+        if !visited.insert(expression) {
+            return Some(());
+        }
+        match &mut ir.exprs[expression as usize] {
+            IrExpr::GetValue(index) => {
+                let (mapped, count) = mapped(*index, formal_slots, local_base)?;
+                *index = mapped;
+                *local_count = (*local_count).max(count);
+            }
+            IrExpr::SetValue { var, .. } | IrExpr::Variable { index: var, .. } => {
+                let (mapped, count) = mapped(*var, formal_slots, local_base)?;
+                *var = mapped;
+                *local_count = (*local_count).max(count);
+            }
+            IrExpr::Try { catches, .. } => {
+                for catch in catches {
+                    let (mapped, count) = mapped(catch.var, formal_slots, local_base)?;
+                    catch.var = mapped;
+                    *local_count = (*local_count).max(count);
+                }
+            }
+            IrExpr::Checked(checked_op) => {
+                if let crate::ir::IrCheckedOperation::RangeLoop { variable, .. } = &mut **checked_op
+                {
+                    let (mapped, count) = mapped(*variable, formal_slots, local_base)?;
+                    *variable = mapped;
+                    *local_count = (*local_count).max(count);
+                }
+            }
+            _ => {}
+        }
+        if let IrExpr::Lambda { captures, .. } = &ir.exprs[expression as usize] {
+            let captures = captures.clone();
+            for capture in captures {
+                visit(ir, capture, formal_slots, local_base, local_count, visited)?;
+            }
+            return Some(());
+        }
+        let mut children = Vec::new();
+        crate::ir::for_each_child(&ir.exprs, expression, &mut |child| children.push(child));
+        for child in children {
+            visit(ir, child, formal_slots, local_base, local_count, visited)?;
+        }
+        Some(())
+    }
+
+    let mut local_count = 0;
+    visit(
+        ir,
+        root,
+        formal_slots,
+        local_base,
+        &mut local_count,
+        &mut crate::fx_hash::HashSet::default(),
+    )?;
+    Some(local_count)
 }
 
 #[cfg(test)]

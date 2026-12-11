@@ -361,17 +361,14 @@ pub(in super::super) fn expand_calls_from(
 }
 
 /// The inline function of the unit `site` calls, when it is such a call. A call that leaves
-/// arguments to an inline function's defaults is not expanded, so it declines.
+/// arguments to the function's defaults is one too: the expansion runs each default in place.
 fn inline_callee(ir: &IrFile, site: ExprId) -> Result<Option<FunId>, KlibBodyDeclineReason> {
     let IrExpr::Call { callee, .. } = ir.expr(site) else {
         return Ok(None);
     };
     match **callee {
-        Callee::Local(function) => Ok(ir.inline_only_fns.contains(&function).then_some(function)),
-        Callee::LocalWithDefaults { function, .. } if ir.inline_only_fns.contains(&function) => {
-            Err(KlibBodyDeclineReason::UnsupportedOperation(
-                "a call of an inline function that leaves arguments to its defaults",
-            ))
+        Callee::Local(function) | Callee::LocalWithDefaults { function, .. } => {
+            Ok(ir.inline_only_fns.contains(&function).then_some(function))
         }
         _ => Ok(None),
     }
@@ -416,12 +413,17 @@ impl Expansion {
             return Ok(());
         };
         let IrExpr::Call {
+            callee,
             dispatch_receiver,
             args,
             ..
         } = ir.expr(site).clone()
         else {
             unreachable!("the site was proved to be a call")
+        };
+        let omitted = match &*callee {
+            Callee::LocalWithDefaults { defaults, .. } => defaults.to_vec(),
+            _ => Vec::new(),
         };
         let modes = ir
             .inline_expansion_modes(function)
@@ -431,29 +433,100 @@ impl Expansion {
                     "an inline function publishes no expansion mode for each parameter".to_owned(),
                 )
             })?;
-        if modes.len() != args.len() {
+        if modes.len() != args.len() + omitted.len() {
             return Err(KlibBodyDeclineReason::SignatureMismatch(
                 "an inline call's arguments disagree with its function's parameters".to_owned(),
             ));
         }
         let mut statements = Vec::new();
         let mut lambdas = Vec::new();
-        let mut operands = dispatch_receiver
-            .into_iter()
-            .map(InlineOperand::Value)
-            .collect::<Vec<_>>();
-        for (argument, mode) in args.into_iter().zip(modes) {
-            let lambda = match mode {
-                InlineExpansionMode::Splice => self.lambda(ir, argument, &mut statements)?,
-                InlineExpansionMode::Receiver | InlineExpansionMode::Materialize => None,
-            };
-            operands.push(match lambda {
-                Some(slot) => {
-                    lambdas.push(slot);
-                    InlineOperand::Slot(slot)
+        let mut operands = Vec::new();
+        // A default reads the parameters before it, so a call that omits one binds every value it
+        // supplies to a local the default is rehomed onto. These are the locals, in parameter
+        // order, with the dispatch receiver first.
+        let mut frame = Vec::new();
+        let omits = !omitted.is_empty();
+        if let Some(receiver) = dispatch_receiver {
+            if omits {
+                let ty = ir.functions[function as usize]
+                    .dispatch_receiver
+                    .map(Ty::obj_name)
+                    .ok_or_else(|| {
+                        KlibBodyDeclineReason::SignatureMismatch(
+                            "an inline call has a receiver its function lacks".to_owned(),
+                        )
+                    })?;
+                let slot = self.declare(ir, &mut statements, ty, receiver)?;
+                frame.push(slot);
+                operands.push(InlineOperand::Slot(slot));
+            } else {
+                operands.push(InlineOperand::Value(receiver));
+            }
+        }
+        let bindings = Self::bindings(ir, site);
+        let defaults = if omits {
+            if ir.param_defaults_stub_only(function) {
+                return Err(KlibBodyDeclineReason::UnsupportedOperation(
+                    "a call leaving arguments to the defaults of an inline function that declares none",
+                ));
+            }
+            ir.param_defaults(function).cloned().unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let mut supplied = args.into_iter();
+        for (ordinal, mode) in modes.into_iter().enumerate() {
+            let parameter = ir.functions[function as usize].params.get(ordinal).copied();
+            let ordinal_id = u32::try_from(ordinal).expect("a parameter list fits u32");
+            let slot = if omitted.contains(&ordinal_id) {
+                let default = defaults.get(ordinal).copied().flatten().ok_or_else(|| {
+                    KlibBodyDeclineReason::SignatureMismatch(
+                        "an inline call omits an argument its function gives no default".to_owned(),
+                    )
+                })?;
+                let copy = self.default_copy(ir, default, &frame, &bindings)?;
+                if mode == InlineExpansionMode::Splice
+                    && matches!(ir.expr(copy), IrExpr::Lambda { sam: None, .. })
+                {
+                    self.lambda(ir, copy, &mut statements)?
+                } else {
+                    let ty = parameter.ok_or_else(|| {
+                        KlibBodyDeclineReason::SignatureMismatch(
+                            "an inline call omits a parameter its function lacks".to_owned(),
+                        )
+                    })?;
+                    Some(self.declare(ir, &mut statements, ty, copy)?)
                 }
-                None => InlineOperand::Value(argument),
-            });
+            } else {
+                let argument = supplied.next().ok_or_else(|| {
+                    KlibBodyDeclineReason::SignatureMismatch(
+                        "an inline call's arguments disagree with its function's parameters"
+                            .to_owned(),
+                    )
+                })?;
+                let lambda = match mode {
+                    InlineExpansionMode::Splice => self.lambda(ir, argument, &mut statements)?,
+                    InlineExpansionMode::Receiver | InlineExpansionMode::Materialize => None,
+                };
+                match (lambda, omits, parameter) {
+                    (Some(slot), ..) => Some(slot),
+                    (None, true, Some(ty)) => {
+                        Some(self.declare(ir, &mut statements, ty, argument)?)
+                    }
+                    (None, ..) => {
+                        operands.push(InlineOperand::Value(argument));
+                        continue;
+                    }
+                }
+            };
+            let slot = slot.ok_or(KlibBodyDeclineReason::UnsupportedOperation(
+                "an omitted inline parameter whose default is not a value",
+            ))?;
+            if self.lambdas.contains_key(&slot) {
+                lambdas.push(slot);
+            }
+            frame.push(slot);
+            operands.push(InlineOperand::Slot(slot));
         }
         let expanded = self.splice(ir, site, function, operands, statements)?;
         // Only an invocation of an inlined parameter is expanded; any other use would need the
@@ -527,6 +600,80 @@ impl Expansion {
         Ok(Some(slot))
     }
 
+    /// The type arguments the call `site` binds.
+    fn bindings(ir: &IrFile, site: ExprId) -> TypeBindings {
+        TypeBindings {
+            arguments: ir
+                .inline_call_type_arguments
+                .get(&site)
+                .map(|arguments| arguments.iter().cloned().collect())
+                .unwrap_or_default(),
+            reified: ir
+                .reified_call_subst
+                .get(&site)
+                .map(|arguments| arguments.iter().cloned().collect())
+                .unwrap_or_default(),
+        }
+    }
+
+    /// Declare a fresh local of type `ty` initialized by `init`, and return its slot.
+    fn declare(
+        &mut self,
+        ir: &mut IrFile,
+        statements: &mut Vec<ExprId>,
+        ty: Ty,
+        init: ExprId,
+    ) -> Result<u32, KlibBodyDeclineReason> {
+        let slot = self.temporary()?;
+        statements.push(ir.add_expr(IrExpr::Variable {
+            index: slot,
+            ty: stored_value_ty(ty),
+            init: Some(init),
+            named: false,
+        }));
+        Ok(slot)
+    }
+
+    /// A copy of the checked `default` of an omitted parameter, moved into the caller's numbering:
+    /// the parameters before it are the locals `frame`, and its own locals sit above the caller's.
+    fn default_copy(
+        &mut self,
+        ir: &mut IrFile,
+        default: ExprId,
+        frame: &[u32],
+        bindings: &TypeBindings,
+    ) -> Result<ExprId, KlibBodyDeclineReason> {
+        let declined = || {
+            KlibBodyDeclineReason::SignatureMismatch(
+                "a default of an inline function cannot be expanded at its call".to_owned(),
+            )
+        };
+        let (copy, cloned) = crate::ir::clone_expression_dag(ir, default);
+        let mut copies = cloned.values().copied().collect::<Vec<_>>();
+        copies.sort_unstable();
+        for copied in copies {
+            crate::inline_expansion::specialize_inline_copy(
+                ir,
+                copied,
+                &bindings.arguments,
+                &bindings.reified,
+            )
+            .ok_or_else(declined)?;
+        }
+        let locals = crate::inline_expansion::rehome_inline_body_values(
+            ir,
+            copy,
+            frame,
+            self.next_temporary,
+        )
+        .ok_or_else(declined)?;
+        self.next_temporary = self
+            .next_temporary
+            .checked_add(locals)
+            .ok_or_else(declined)?;
+        Ok(copy)
+    }
+
     /// Expand the invocation `site` of the lambda `lambda` from the lambda's body.
     fn invocation(
         &mut self,
@@ -555,18 +702,7 @@ impl Expansion {
         operands: Vec<InlineOperand>,
         statements: Vec<ExprId>,
     ) -> Result<ExprId, KlibBodyDeclineReason> {
-        let bindings = TypeBindings {
-            arguments: ir
-                .inline_call_type_arguments
-                .get(&site)
-                .map(|arguments| arguments.iter().cloned().collect())
-                .unwrap_or_default(),
-            reified: ir
-                .reified_call_subst
-                .get(&site)
-                .map(|arguments| arguments.iter().cloned().collect())
-                .unwrap_or_default(),
-        };
+        let bindings = Self::bindings(ir, site);
         self.splice_bound(ir, site, function, operands, statements, &bindings)
     }
 
