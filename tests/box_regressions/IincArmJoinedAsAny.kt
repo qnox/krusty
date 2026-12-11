@@ -20,6 +20,15 @@ fun otherLocal(start: Int): Int {
     return i + s
 }
 
+fun switchArms(start: Int): Int {
+    var i = start
+    when (i) {
+        0 -> i += 2
+        else -> i++
+    }
+    return i
+}
+
 fun box(): String {
     if (postfixThenCompound(0) != 1) return "postfix then compound, then ${postfixThenCompound(0)}"
     if (postfixThenCompound(5) != 7) return "postfix then compound, else ${postfixThenCompound(5)}"
@@ -27,5 +36,7 @@ fun box(): String {
     if (compoundThenPostfix(5) != 6) return "compound then postfix, else ${compoundThenPostfix(5)}"
     if (otherLocal(0) != 1) return "other local, then ${otherLocal(0)}"
     if (otherLocal(5) != 3) return "other local, else ${otherLocal(5)}"
+    if (switchArms(0) != 2) return "switch, first ${switchArms(0)}"
+    if (switchArms(5) != 6) return "switch, else ${switchArms(5)}"
     return "OK"
 }

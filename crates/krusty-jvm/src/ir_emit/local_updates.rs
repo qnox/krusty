@@ -102,19 +102,15 @@ impl Emitter<'_> {
         if matches!(result_ty, Ty::Unit | Ty::Nothing) {
             return false;
         }
-        let IrExpr::Block {
-            stmts,
-            value: Some(value),
-        } = self.ir.expr(arm)
-        else {
-            return false;
-        };
-        let ([update], IrExpr::UnitInstance) = (&stmts[..], self.ir.expr(*value)) else {
-            return false;
-        };
-        // The assignment's own statement block, `{ x += c }`, wraps the update.
-        let mut update = *update;
-        while let IrExpr::Block { stmts, value: None } = self.ir.expr(update) {
+        // The assignment's own statement block, `{ x += c }`, wraps the update, and a `Unit`
+        // arm may add the `Unit` value the join would otherwise read.
+        let mut update = arm;
+        while let IrExpr::Block { stmts, value } = self.ir.expr(update) {
+            match value {
+                None => {}
+                Some(value) if matches!(self.ir.expr(*value), IrExpr::UnitInstance) => {}
+                Some(_) => return false,
+            }
             let [inner] = stmts[..] else {
                 return false;
             };
