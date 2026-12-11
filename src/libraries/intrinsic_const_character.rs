@@ -1,10 +1,10 @@
-//! Provider-boundary classification of the `kotlin.Char(Int)` factory and the `Char.code`
+//! Provider-boundary classification of the `kotlin.Char(Int)` factory and the `kotlin.Char.code`
 //! property kotlinc's constant evaluator knows by name.
 //!
-//! With `IntrinsicConstEvaluation`, kotlinc evaluates `Char(code)` once `code` is a constant, though
-//! the stdlib declaration carries no marker, and it evaluates a read of `Char.code`. Each
-//! recognizer matches the complete declaration of a selected library callable or property; a
-//! same-shaped source declaration is never a library declaration.
+//! With `IntrinsicConstEvaluation`, kotlinc evaluates `Char(code)` on the library factory once
+//! `code` is a constant, though the stdlib declaration carries no marker, and it evaluates a read
+//! of `kotlin.Char.code` matching that package and signature. Each recognizer matches the complete
+//! declaration shape.
 
 use crate::libraries::builtin_declaration::{
     BuiltinFunctionDeclaration, BuiltinPropertyDeclaration,
@@ -66,22 +66,21 @@ pub(crate) fn is_character_code(declaration: &BuiltinPropertyDeclaration<'_>) ->
         && !declaration.mutable
 }
 
-/// Whether the selected library property is the `kotlin.Char.code: Int` extension property.
+/// Whether the selected property matches `kotlin.Char.code: Int`.
 pub(crate) fn is_selected_character_code(property: &crate::libraries::PropertyInfo) -> bool {
     let Some(crate::types::SemanticCallableOwner::Package(package)) =
         property.getter.declaration_owner
     else {
         return false;
     };
-    property.stable_declaration.is_none()
-        && is_character_code(&BuiltinPropertyDeclaration {
-            package,
-            name: &property.name,
-            kind: property.kind,
-            receiver: property.receiver,
-            ty: property.ty,
-            context_count: property.context_count,
-            type_parameter_count: property.formals.len(),
-            mutable: property.setter.is_some(),
-        })
+    is_character_code(&BuiltinPropertyDeclaration {
+        package,
+        name: &property.name,
+        kind: property.kind,
+        receiver: property.receiver,
+        ty: property.ty,
+        context_count: property.context_count,
+        type_parameter_count: property.formals.len(),
+        mutable: property.setter.is_some(),
+    })
 }

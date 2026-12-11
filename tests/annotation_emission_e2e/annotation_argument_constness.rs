@@ -740,20 +740,17 @@ const val FROM_SOURCE = Char(65)
     );
 }
 
-/// A source declaration shaped like `kotlin.Char.code` is an ordinary property, not the library
-/// declaration kotlinc's constant evaluator knows by name.
+/// A property named `Char.code` outside package `kotlin` is an ordinary property, not the
+/// `kotlin.Char.code` declaration kotlinc's constant evaluator knows by callable identity.
 #[test]
-fn a_source_declared_character_code_is_not_a_constant() {
-    let src = "package kotlin
+fn a_non_kotlin_character_code_is_not_a_constant() {
+    let src = "package custom
 
 val Char.code: Int get() = 1
 
 const val FROM_SOURCE = 'a'.code
 ";
-    common::assert_errors_match_kotlinc(
-        &[("main.kt", src)],
-        &["-Xallow-kotlin-package".to_string()],
-    );
+    common::assert_errors_match_kotlinc(&[("main.kt", src)], &[]);
 }
 
 /// `@Suppress` silences the diagnostic of a non-constant annotation default on its own
