@@ -1088,11 +1088,22 @@ impl BodyEncoder<'_, '_> {
     fn constant(&self, constant: &FirConstant, ty: Ty, span: Span) -> Result<Constant, Refusal> {
         Ok(match constant {
             FirConstant::Boolean(value) => Constant::Boolean(*value),
+            FirConstant::Int(value) if ty == Ty::Byte => Constant::Byte(
+                i8::try_from(*value)
+                    .map_err(|_| self.refuse(span, "a Byte constant out of range"))?,
+            ),
+            FirConstant::Int(value) if ty == Ty::Short => Constant::Short(
+                i16::try_from(*value)
+                    .map_err(|_| self.refuse(span, "a Short constant out of range"))?,
+            ),
             FirConstant::Int(value) if ty == Ty::Int => Constant::Int(
                 i32::try_from(*value)
                     .map_err(|_| self.refuse(span, "an Int constant out of range"))?,
             ),
             FirConstant::Long(value) => Constant::Long(*value),
+            FirConstant::Float(value) => Constant::FloatBits(value.to_bits()),
+            FirConstant::Double(value) => Constant::DoubleBits(value.to_bits()),
+            FirConstant::Char(value) => Constant::Char(*value),
             FirConstant::String(value) => Constant::String(
                 value
                     .as_str()
@@ -1681,7 +1692,7 @@ expect class Reading {
 expect class Count {
     operator fun compareTo(other: Int): Int
 }
-fun commonReading(value: Reading, limit: Double): Boolean = value < limit
+fun commonReading(value: Reading): Boolean = value < 0.0
 fun commonCount(value: Count): Boolean = value <= 0
 "#,
             )

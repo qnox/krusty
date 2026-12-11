@@ -730,8 +730,13 @@ impl BodyDecoder<'_, '_> {
     fn constant(&mut self, constant: &Constant) -> Result<(ExprId, Ty), String> {
         let (ir_const, ty) = match constant {
             Constant::Boolean(value) => (IrConst::Boolean(*value), Ty::Boolean),
+            Constant::Byte(value) => (IrConst::Byte(*value), Ty::Byte),
+            Constant::Short(value) => (IrConst::Short(*value), Ty::Short),
             Constant::Int(value) => (IrConst::Int(*value), Ty::Int),
             Constant::Long(value) => (IrConst::Long(*value), Ty::Long),
+            Constant::FloatBits(bits) => (IrConst::Float(f32::from_bits(*bits)), Ty::Float),
+            Constant::DoubleBits(bits) => (IrConst::Double(f64::from_bits(*bits)), Ty::Double),
+            Constant::Char(value) => (IrConst::Char(*value), Ty::Char),
             Constant::String(value) => {
                 (IrConst::String(KtString::from(value.as_str())), Ty::String)
             }

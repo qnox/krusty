@@ -184,8 +184,16 @@ pub struct CatchIr {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Constant {
     Boolean(bool),
+    Byte(i8),
+    Short(i16),
     Int(i32),
     Long(i64),
+    /// IEEE-754 binary32 bit pattern.
+    FloatBits(u32),
+    /// IEEE-754 binary64 bit pattern.
+    DoubleBits(u64),
+    /// UTF-16 code unit, preserving lone surrogates.
+    Char(u16),
     String(String),
     Null(TypeIdentity),
 }

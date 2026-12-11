@@ -393,6 +393,26 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
             val type = readTypeNode()
             Node { function, _ -> IrConstImpl.constNull(start, end, type(function)) }
         }
+        5 -> {
+            val value = readByte()
+            Node { _, _ -> IrConstImpl.byte(start, end, builtIns.byteType, value) }
+        }
+        6 -> {
+            val value = readShort()
+            Node { _, _ -> IrConstImpl.short(start, end, builtIns.shortType, value) }
+        }
+        7 -> {
+            val value = readUnsignedShort().toChar()
+            Node { _, _ -> IrConstImpl.char(start, end, builtIns.charType, value) }
+        }
+        8 -> {
+            val value = Float.fromBits(readInt())
+            Node { _, _ -> IrConstImpl.float(start, end, builtIns.floatType, value) }
+        }
+        9 -> {
+            val value = Double.fromBits(readLong())
+            Node { _, _ -> IrConstImpl.double(start, end, builtIns.doubleType, value) }
+        }
         else -> throw Refused("unknown constant kind $tag")
     }
 

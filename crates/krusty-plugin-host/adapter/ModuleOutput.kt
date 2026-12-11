@@ -360,6 +360,26 @@ internal class ModuleWriter(
                 writeByte(4)
                 writeType(constant.type, function)
             }
+            IrConstKind.Byte -> {
+                writeByte(5)
+                writeByte((constant.value as Byte).toInt())
+            }
+            IrConstKind.Short -> {
+                writeByte(6)
+                writeShort((constant.value as Short).toInt())
+            }
+            IrConstKind.Char -> {
+                writeByte(7)
+                writeShort((constant.value as Char).code)
+            }
+            IrConstKind.Float -> {
+                writeByte(8)
+                writeInt((constant.value as Float).toRawBits())
+            }
+            IrConstKind.Double -> {
+                writeByte(9)
+                writeLong((constant.value as Double).toRawBits())
+            }
             else -> throw uncovered(constant, "a ${constant.kind} constant")
         }
     }
