@@ -37,19 +37,8 @@ impl SignatureType for KotlinType {
                         "suspend function type {internal} has no continuation"
                     ))
                 };
-                let [parameters @ .., continuation, _] = args.as_slice() else {
-                    return Err(malformed());
-                };
-                let KotlinType::Class {
-                    args: continuation_args,
-                    ..
-                } = continuation
-                else {
-                    return Err(malformed());
-                };
-                let [result] = continuation_args.as_slice() else {
-                    return Err(malformed());
-                };
+                let (parameters, result) =
+                    KotlinType::suspend_function_parts(args).ok_or_else(malformed)?;
                 TypeView::Class {
                     fq_name: Cow::Owned(format!(
                         "kotlin.coroutines.SuspendFunction{}",
@@ -73,6 +62,7 @@ impl SignatureType for KotlinType {
                 id: *id,
                 nullable: *nullable,
             },
+            KotlinType::Dynamic => TypeView::Dynamic,
             KotlinType::InProjection(inner) => TypeView::In(inner),
             KotlinType::OutProjection(inner) => TypeView::Out(inner),
             KotlinType::Star => TypeView::Star,
