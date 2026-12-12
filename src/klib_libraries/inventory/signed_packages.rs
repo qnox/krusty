@@ -1,12 +1,11 @@
 //! The signed declarations of one archive's package fragments.
 //!
-//! Signing a fragment (the declaration identities, the parameter identities, the target intrinsic
-//! and direct C authority) reads only that fragment and the authority its archive was given, never
-//! another archive. The result is therefore a function of the archive's generation and role, so the
-//! inputs of every compilation that includes the archive share one signing, and the inventory of
-//! an input set is the cheap merge of its archives' signed fragments.
+//! Signing reads the fragments and authority of one archive. A package's compiled function entries
+//! are paired across its fragments, then each fragment publishes its declaration and parameter
+//! identities, target intrinsic facts and direct C authority in archive order. Every compilation
+//! that includes the archive shares that signing.
 
-use crate::fx_hash::HashSet;
+use crate::fx_hash::{HashMap, HashSet};
 use crate::libraries::{declared_type_alias, AliasExpansion};
 use crate::metadata::id_signature::KlibPublicIdSignature;
 use crate::types::{type_name_child, TypeName, Visibility};
@@ -59,14 +58,61 @@ pub(in super::super) fn sign_packages(
     packages: Vec<ArchivePackageInput>,
     declared: &mut DeclaredSignatures,
 ) -> Result<Vec<SignedPackage>, KlibLibraryError> {
+    let compiled_entries = pair_top_level_functions(&packages)?;
     packages
         .into_iter()
-        .map(|package| sign_package(package, declared))
+        .zip(compiled_entries)
+        .map(|(package, entries)| sign_package(package, entries, declared))
         .collect()
+}
+
+/// One archive can split the declarations of a package over several metadata fragments.
+/// Those fragments share ownership of the package's serialized IR entries.
+fn pair_top_level_functions(
+    fragments: &[ArchivePackageInput],
+) -> Result<Vec<Vec<Option<CompiledEntry>>>, KlibLibraryError> {
+    let mut group_by_package = HashMap::default();
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    for (index, fragment) in fragments.iter().enumerate() {
+        let group = *group_by_package
+            .entry((fragment.module.as_deref(), fragment.segments.as_slice()))
+            .or_insert_with(|| {
+                groups.push(Vec::new());
+                groups.len() - 1
+            });
+        groups[group].push(index);
+    }
+
+    let mut by_fragment = fragments.iter().map(|_| Vec::new()).collect::<Vec<_>>();
+    for indexes in groups {
+        let first = &fragments[indexes[0]];
+        let (owners, functions): (Vec<_>, Vec<_>) = indexes
+            .into_iter()
+            .flat_map(|index| {
+                fragments[index]
+                    .package
+                    .functions
+                    .iter()
+                    .filter(|function| function.visibility != Visibility::Private)
+                    .map(move |function| (index, function))
+            })
+            .unzip();
+        let compiled = pair_package_functions(
+            &first.segments,
+            first.native_interop_library,
+            &functions,
+            &first.compiled,
+        )?;
+        for (index, entry) in owners.into_iter().zip(compiled) {
+            by_fragment[index].push(entry);
+        }
+    }
+    Ok(by_fragment)
 }
 
 fn sign_package(
     input: ArchivePackageInput,
+    entries: Vec<Option<CompiledEntry>>,
     declared: &mut DeclaredSignatures,
 ) -> Result<SignedPackage, KlibLibraryError> {
     let ArchivePackageInput {
@@ -131,7 +177,6 @@ fn sign_package(
         native_interop_library,
     };
     let mut signed_functions = Vec::new();
-    let entries = pair_package_functions(&segments, native_interop_library, &functions, &compiled)?;
     for (function, entry) in functions.into_iter().zip(entries) {
         let function = authenticated_function(
             &segments,

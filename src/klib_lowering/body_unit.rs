@@ -12,8 +12,8 @@ use crate::fx_hash::{HashMap, HashSet};
 use std::collections::VecDeque;
 
 use super::body_lowering::{
-    constant_value, CallLinker, ConstructorRole, LinkedAccessor, LinkedAccessorCall,
-    LinkedCallableReference, LinkedCallee, LinkedConstructor, StaticField,
+    constant_value, CallLinker, ConstructorRole, ConstructorTarget, LinkedAccessor,
+    LinkedAccessorCall, LinkedCallableReference, LinkedCallee, LinkedConstructor, StaticField,
 };
 use super::callee_facts::{KlibCalleeFact, KlibCalleeFacts};
 use super::decline::{KlibBodyDecline, KlibBodyDeclineReason};
@@ -53,6 +53,7 @@ mod metadata_functions;
 mod pending_bodies;
 use pending_bodies::{lower_pending_body, PendingBody, PendingInitialization};
 mod private_members;
+mod program_linking;
 mod replacement;
 mod sam_placement;
 mod static_properties;
@@ -249,6 +250,9 @@ pub struct DependencyBodyUnit {
     /// Classes an earlier unit of the program materialized and exports the constants or the
     /// instance of: this unit reads them through those exports instead of holding a second copy.
     realized_classes: HashSet<TypeName>,
+    /// The classes of the module being compiled that redeclare a library's class, which this
+    /// unit's bodies reach instead of the library's.
+    program: super::ProgramRedeclarations,
     /// Whether the target lays out a class an earlier unit realized from that unit's record, so
     /// this unit may add final members to it ([`crate::ir::ClassOwnership::EarlierUnit`]).
     adds_members_to_realized_classes: bool,
@@ -312,6 +316,7 @@ impl Default for DependencyBodyUnit {
             classes: HashMap::default(),
             constructors: HashMap::default(),
             realized_classes: HashSet::default(),
+            program: super::ProgramRedeclarations::default(),
             adds_members_to_realized_classes: false,
             authenticated_singleton_dispatches: HashMap::default(),
             authenticated_singleton_classifiers: HashMap::default(),
@@ -792,6 +797,16 @@ impl DependencyBodyUnit {
         unit
     }
 
+    /// This unit linking every library reference to a class the module being compiled redeclares
+    /// to the module's declaration.
+    pub(crate) fn linking_program_redeclarations(
+        mut self,
+        program: super::ProgramRedeclarations,
+    ) -> Self {
+        self.program = program;
+        self
+    }
+
     /// This unit for a target that lays out a class an earlier unit realized from that unit's
     /// record, so a member this unit needs of such a class is added to it here
     /// ([`crate::backend::Backend::adds_members_to_realized_classes`]).
@@ -932,6 +947,7 @@ impl DependencyBodyUnit {
             classes: &mut self.classes,
             constructors: &mut self.constructors,
             realized_classes: &self.realized_classes,
+            program: &self.program,
             adds_members_to_realized_classes: self.adds_members_to_realized_classes,
             authenticated_singleton_dispatches: &mut self.authenticated_singleton_dispatches,
             authenticated_singleton_classifiers: &mut self.authenticated_singleton_classifiers,
@@ -983,6 +999,7 @@ struct Linker<'u, 's> {
     classes: &'u mut HashMap<KlibDependencyCallable, crate::ir::ClassId>,
     constructors: &'u mut HashMap<KlibDependencyCallable, MaterializedConstructor>,
     realized_classes: &'u HashSet<TypeName>,
+    program: &'u super::ProgramRedeclarations,
     adds_members_to_realized_classes: bool,
     authenticated_singleton_dispatches: &'u mut HashMap<KlibDependencyCallable, Ty>,
     authenticated_singleton_classifiers: &'u mut HashMap<KlibDependencyCallable, TypeName>,
@@ -1017,6 +1034,14 @@ struct Linker<'u, 's> {
 }
 
 impl<'s> CallLinker for Linker<'_, 's> {
+    fn bind_foreign_type_parameters(
+        &self,
+        arena: &KlibIrArena,
+        types: &mut super::klib_types::KlibTypeParameters,
+    ) -> Result<(), KlibBodyDeclineReason> {
+        super::foreign_type_parameters::bind(types, arena, self.sources.bodies, &self.active_module)
+    }
+
     fn inline_completion(&self) -> &dyn super::body_lowering::termination::InlineCompletion {
         self
     }
@@ -1292,6 +1317,11 @@ impl<'s> CallLinker for Linker<'_, 's> {
             .bodies
             .module_local_function(&self.active_module, callee)
             .is_some()
+            || self
+                .sources
+                .bodies
+                .module_inherited_file_private_function(&self.active_module, callee)
+                .is_some()
             || self.unpublished_internal_function(callee).is_some())
     }
 
@@ -1491,6 +1521,9 @@ impl<'s> CallLinker for Linker<'_, 's> {
         ir: &mut IrFile,
         classifier: TypeName,
     ) -> Result<(), KlibBodyDeclineReason> {
+        if self.program_singleton(ir, classifier)? {
+            return Ok(());
+        }
         // The target realizes the value of an object whose representation it owns, as it does for
         // a source reference of that object.
         // An object an earlier unit materialized is read through that unit's export, as its own
@@ -1617,6 +1650,9 @@ impl<'s> CallLinker for Linker<'_, 's> {
             )
         };
         let identity = self.accessor_identity(callee)?;
+        if let Some(linked) = self.program_accessor(ir, &identity)? {
+            return Ok(linked);
+        }
         // An accessor the unit emits is called as any function of the unit is: a member of a class
         // it materializes, as the class's other members are, or a top-level accessor.
         if let Some(linked) = self.installed_member(ir, &identity)? {
@@ -1737,6 +1773,9 @@ impl<'s> CallLinker for Linker<'_, 's> {
     ) -> Result<LinkedCallee, KlibBodyDeclineReason> {
         let signature = KlibDeclarationSignature::Public(callee.clone());
         let identity = self.callee_identity(callee)?;
+        if let Some(linked) = self.program_member(ir, &identity)? {
+            return Ok(linked);
+        }
         // The active selection decides every call, including one of a function an earlier
         // lowering already put in the unit.
         let root = self.root.filter(|root| &identity == root.identity());

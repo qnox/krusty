@@ -73,6 +73,8 @@ pub enum KotlinType {
         nullable: bool,
         type_annotations: Box<[TypeName]>,
     },
+    /// Kotlin/JS's flexible type with bounds `Nothing` and `Any?`.
+    Dynamic,
     InProjection(Box<KotlinType>),
     OutProjection(Box<KotlinType>),
     /// The star projection `*` of a type argument.
@@ -92,15 +94,18 @@ impl KotlinType {
     pub fn internal(&self) -> Option<&str> {
         match self {
             Self::Class { internal, .. } => Some(internal),
-            Self::Param { .. } | Self::InProjection(_) | Self::OutProjection(_) | Self::Star => {
-                None
-            }
+            Self::Param { .. }
+            | Self::Dynamic
+            | Self::InProjection(_)
+            | Self::OutProjection(_)
+            | Self::Star => None,
         }
     }
 
     pub fn nullable(&self) -> bool {
         match self {
             Self::Class { nullable, .. } | Self::Param { nullable, .. } => *nullable,
+            Self::Dynamic => true,
             Self::InProjection(_) | Self::OutProjection(_) | Self::Star => false,
         }
     }
@@ -112,7 +117,7 @@ impl KotlinType {
                 type_annotations, ..
             } => type_annotations,
             Self::InProjection(inner) | Self::OutProjection(inner) => inner.type_use_annotations(),
-            Self::Star => &[],
+            Self::Dynamic | Self::Star => &[],
         }
     }
 
@@ -139,6 +144,7 @@ impl KotlinType {
                 ..
             } => (internal.clone(), args.as_slice(), *nullable),
             Self::Param { name, nullable, .. } => (name.clone(), &[][..], *nullable),
+            Self::Dynamic => return "dynamic".to_owned(),
             Self::InProjection(inner) => return format!("in {}", inner.render()),
             Self::OutProjection(inner) => return format!("out {}", inner.render()),
             Self::Star => return "*".to_string(),
@@ -782,6 +788,8 @@ fn semantic_ty_with_identity_map(
             };
             Ty::ty_param(identity, bound)
         }
+        // The common static resolver still sees the same flexible lower bound and nullability.
+        KotlinType::Dynamic => Ty::Nothing,
         KotlinType::InProjection(inner) => {
             Ty::in_projection(semantic_ty_with_identity_map(inner, bounds, identities))
         }

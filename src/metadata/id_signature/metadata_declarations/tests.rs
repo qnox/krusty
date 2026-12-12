@@ -2,6 +2,43 @@ use super::*;
 use crate::metadata::semantic::KotlinFunctionTypeShape;
 use crate::types::{ReturnValueStatus, TypeVariance, Visibility};
 
+#[test]
+fn dynamic_parameter_matches_the_official_js_klib_signature() {
+    use crate::klib::KlibArchive;
+    use crate::metadata::klib_ir::read_public_declaration_signatures;
+    use crate::metadata::semantic::parse_package_fragment_checked;
+
+    // Kotlin/JS 2.4.21 compiled Signatures.kt with kotlin-stdlib-js.klib as its library and
+    // -Xklib-relative-path-base pointing to the fixture directory.
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/klib_dynamic/signatures.klib");
+    let archive = KlibArchive::open(&path).unwrap();
+    let [fragment]: [_; 1] = archive.package_fragments().try_into().unwrap();
+    assert_eq!(fragment.package_fqname, "fixture.dynamictypes");
+    let package_name = ["fixture".to_owned(), "dynamictypes".to_owned()];
+    let container = MetadataContainer {
+        package: &package_name,
+        classes: &[],
+        native_interop_library: false,
+    };
+    let data = archive.read(&fragment.entry).unwrap();
+    let package = parse_package_fragment_checked(&data).unwrap();
+    let [dynamic, ordinary] = package.functions.as_slice() else {
+        panic!("expected both Kotlin fixture declarations");
+    };
+    assert_eq!(ordinary.name, "static");
+    assert_eq!(dynamic.name, "widen");
+    assert_eq!(dynamic.params, [KotlinType::Dynamic]);
+    let signatures = [dynamic, ordinary]
+        .into_iter()
+        .map(|function| package_function_signature(container, function).unwrap())
+        .collect::<std::collections::HashSet<_>>();
+    assert_eq!(
+        read_public_declaration_signatures(&archive).unwrap(),
+        signatures
+    );
+}
+
 // Every expected member id below is the one the Kotlin/Native 2.4.20 stdlib KLIB serializes for
 // the named declaration.
 

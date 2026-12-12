@@ -16,6 +16,7 @@ use crate::fx_hash::{HashMap, HashSet};
 mod arrays;
 mod atomic_array_elements;
 mod blocks;
+mod call_result_types;
 mod callable_references;
 mod calls;
 mod class_initializers;
@@ -146,6 +147,15 @@ pub(super) struct UninterceptedSuspensionCall {
 
 /// Joins the calls a body makes of public dependency declarations to the functions they invoke.
 pub(super) trait CallLinker {
+    /// Bind in `types` the type parameters the types of `arena` name that none of its
+    /// declarations declares, as [`super::foreign_type_parameters::bind`] reads them for the
+    /// library of the body being lowered.
+    fn bind_foreign_type_parameters(
+        &self,
+        arena: &KlibIrArena,
+        types: &mut KlibTypeParameters,
+    ) -> Lowered<()>;
+
     /// Read the checked declaration selected for this serialized SAM target, without lookup.
     fn sam_declaration(
         &self,
@@ -567,13 +577,23 @@ pub(super) enum ConstructorRole {
 /// constructs and its declared value parameters, and, when the linking unit materializes that
 /// class, the constructor of the materialized class the call selects.
 pub(super) struct LinkedConstructor {
-    pub(super) target: crate::fir::ExternalCallableId,
+    pub(super) target: ConstructorTarget,
     pub(super) declaration: super::constructor_calls::ConstructorDeclaration,
     pub(super) materialized: Option<crate::ir::IrConstructorTarget>,
     /// The function this unit runs as an allocation of a class the target lays out itself, whose
     /// constructor runs statements of its own after its delegation: the target's class has no
     /// place for them, as kotlinc's has.
     pub(super) body: Option<crate::ir::FunId>,
+}
+
+/// Where a linked constructor call constructs.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum ConstructorTarget {
+    /// The dependency constructor the provider realizes.
+    External(crate::fir::ExternalCallableId),
+    /// The constructor of a class the module being compiled redeclares, which the program links
+    /// the library's constructor signature to.
+    Program(crate::fir::DeclarationId),
 }
 
 /// The dependency property a call of one of its accessors reads or writes, as a source access of
@@ -654,6 +674,15 @@ pub(super) enum LinkedAccessorCall {
     /// The accessor function this unit emits, called as any function of the unit is: a member of
     /// a class the unit materializes, or a top-level accessor, generic ones among them.
     Function(LinkedCallee),
+    /// The property `property` of `owner`, a class the module being compiled redeclares, which
+    /// the program links the library's accessor to: read or written, as `write` says, as another
+    /// file of the module accesses it. `ty` is the property's type.
+    Program {
+        property: crate::fir::PropertyId,
+        write: bool,
+        owner: TypeName,
+        ty: Ty,
+    },
 }
 
 /// The function a body is lowered into: its serialized symbol, the only target its `return`s may
@@ -669,6 +698,9 @@ pub(super) struct BodyLowering<'a> {
     arena: &'a KlibIrArena,
     function: LoweredFunction<'a>,
     header: &'a FunctionHeader,
+    /// The header's type parameters, with the type parameters of other declarations the body
+    /// names bound to their erasure.
+    types: KlibTypeParameters,
     builtins: &'a IrBuiltinOperators,
     ir: &'a mut IrFile,
     linker: &'a mut dyn CallLinker,
@@ -722,11 +754,14 @@ impl<'a> BodyLowering<'a> {
         builtins: &'a IrBuiltinOperators,
         ir: &'a mut IrFile,
         linker: &'a mut dyn CallLinker,
-    ) -> Self {
-        Self {
+    ) -> Lowered<Self> {
+        let mut types = header.type_parameters().clone();
+        linker.bind_foreign_type_parameters(arena, &mut types)?;
+        Ok(Self {
             arena,
             function,
             header,
+            types,
             builtins,
             ir,
             linker,
@@ -747,7 +782,7 @@ impl<'a> BodyLowering<'a> {
             local_classes: HashMap::default(),
             local_functions: HashMap::default(),
             nested_reads: HashSet::default(),
-        }
+        })
     }
 
     /// This body as a member of the materialized class `class`, which `declaring` declares and
@@ -836,7 +871,10 @@ impl<'a> BodyLowering<'a> {
                 access,
                 super_qualifier,
             } => {
-                let ty = self.ty(expression, "call")?;
+                let ty = expression
+                    .ty
+                    .ok_or(KlibBodyDeclineReason::UntypedExpression("call"))?;
+                let ty = self.call_result_semantic(arena, ty, access)?;
                 if let Some(qualifier) = super_qualifier {
                     (self.super_call(qualifier, access, ty)?, ty)
                 } else {
@@ -1151,12 +1189,9 @@ impl<'a> BodyLowering<'a> {
 
     /// A type used in this body, including a non-public class of the body's own library.
     fn semantic(&self, id: KlibIrTypeId) -> Lowered<Ty> {
-        super::klib_types::semantic_type_in(
-            self.arena,
-            self.header.type_parameters(),
-            id,
-            &|signature| self.linker.local_class(signature),
-        )
+        super::klib_types::semantic_type_in(self.arena, &self.types, id, &|signature| {
+            self.linker.local_class(signature)
+        })
     }
 
     /// Whether `actual` is an anonymous or local class declared in this body and `expected` is
@@ -1247,11 +1282,16 @@ impl<'a> BodyLowering<'a> {
         if is_value_of(actual, expected) {
             return Ok(lowered);
         }
-        // Prepared inline bodies can pass one of their generic function values to a call
-        // serialized with the same function shape at the declaration's erasures. This is a
-        // representation boundary, not a Kotlin function subtype conversion.
-        if matches!(actual.non_null().kind(), crate::types::TyKind::Fun(_))
-            && self.header.erased(actual) == expected
+        // A function value crosses into its own erasure unchanged: a prepared inline body passes
+        // one of its generic function values at the declaration's erasures, and a body that
+        // binds another declaration's type parameter to its erasure passes a generated atomicfu
+        // helper's action at `Any?` where its caller's lambda keeps the element type it reads.
+        // This is a representation boundary, not a Kotlin function subtype conversion; the value
+        // is used at the type it was declared with.
+        let erased_function = matches!(actual.non_null().kind(), crate::types::TyKind::Fun(_))
+            && self.header.erased(actual) == expected;
+        if erased_function
+            || (self.types.binds_any_erasure() && erases_function_positions(actual, expected))
         {
             let erased = self.coercion(lowered, expected);
             self.erasure_coercions.insert(erased);
@@ -1280,9 +1320,9 @@ impl<'a> BodyLowering<'a> {
         if let Some(read) = self.atomic_reference_read(lowered, actual, expected) {
             return Ok(read);
         }
-        let upcast = self
-            .upcast(lowered, actual, expected)
-            .ok_or(KlibBodyDeclineReason::ImplicitConversion)?;
+        let Some(upcast) = self.upcast(lowered, actual, expected) else {
+            return self.erased_use(id, lowered, expected);
+        };
         if upcast != lowered {
             let IrExpr::TypeOp {
                 klib_operand_coercion,
@@ -1407,6 +1447,15 @@ impl<'a> BodyLowering<'a> {
                 }
             }
             _ => serialized,
+        }
+    }
+
+    /// `value` without the coercion of a declared value to its erasure this lowering placed on
+    /// it: the value at its declared type.
+    fn without_erasure_coercion(&self, value: ExprId) -> ExprId {
+        match self.ir.expr(value) {
+            IrExpr::TypeOp { arg, .. } if self.erasure_coercions.contains(&value) => *arg,
+            _ => value,
         }
     }
 
@@ -1666,6 +1715,32 @@ fn unsupported<T>(form: &'static str) -> Lowered<T> {
     Err(KlibBodyDeclineReason::UnsupportedOperation(form))
 }
 
+/// Whether `expected` is `actual`'s function type with some parameter or result types erased to
+/// `Any?`: the same `FunctionN` (or `SuspendFunctionN`) class and nullability, each position the
+/// same type or the top type an erased type parameter reads as.
+fn erases_function_positions(actual: Ty, expected: Ty) -> bool {
+    let (
+        crate::types::TyKind::Fun(actual_signature),
+        crate::types::TyKind::Fun(expected_signature),
+    ) = (actual.non_null().kind(), expected.non_null().kind())
+    else {
+        return false;
+    };
+    let top = Ty::nullable(Ty::obj("kotlin/Any"));
+    let position = |actual: Ty, expected: Ty| actual == expected || expected == top;
+    actual.is_nullable() == expected.is_nullable()
+        && actual_signature.params.len() == expected_signature.params.len()
+        && actual_signature.suspend == expected_signature.suspend
+        && actual_signature.context_count == expected_signature.context_count
+        && actual_signature.has_receiver == expected_signature.has_receiver
+        && position(actual_signature.ret, expected_signature.ret)
+        && actual_signature
+            .params
+            .iter()
+            .zip(&expected_signature.params)
+            .all(|(actual, expected)| position(*actual, *expected))
+}
+
 /// A value typed `actual` is one of `expected` without a conversion: the same type, or the null
 /// literal where a nullable type is expected, which checked FIR lowering converts nothing for.
 fn is_value_of(actual: Ty, expected: Ty) -> bool {
@@ -1921,5 +1996,45 @@ mod capture_conversion_tests {
             Ty::nullable(key(element)),
             site
         ));
+    }
+}
+
+#[cfg(test)]
+mod function_class_tests {
+    use super::erases_function_positions;
+    use crate::types::Ty;
+
+    fn function(params: &[Ty], suspend: bool) -> Ty {
+        Ty::fun_with_shape(params.to_vec(), Ty::Unit, 0, false, suspend)
+    }
+
+    #[test]
+    fn a_function_value_crosses_into_a_function_type_of_its_function_class() {
+        let node = Ty::obj("demo/Node");
+        let any = Ty::nullable(Ty::obj("kotlin/Any"));
+        // A legacy atomicfu helper takes its action at `(Any?) -> Unit`; the caller's lambda
+        // reads a node.
+        assert!(erases_function_positions(
+            function(&[node], false),
+            function(&[any], false)
+        ));
+        assert!(!erases_function_positions(
+            function(&[node], false),
+            function(&[any, any], false)
+        ));
+        assert!(!erases_function_positions(
+            function(&[node], false),
+            function(&[any], true)
+        ));
+        assert!(!erases_function_positions(
+            Ty::nullable(function(&[node], false)),
+            function(&[any], false)
+        ));
+        // A position that is neither the same type nor the erased top type is no erasure.
+        assert!(!erases_function_positions(
+            function(&[node], false),
+            function(&[Ty::obj("demo/Other")], false)
+        ));
+        assert!(!erases_function_positions(node, any));
     }
 }

@@ -424,7 +424,7 @@ fn substitute(ty: &KotlinType, substitution: &[(KotlinTypeParameterId, KotlinTyp
         KotlinType::OutProjection(inner) => {
             KotlinType::OutProjection(Box::new(substitute(inner, substitution)))
         }
-        KotlinType::Star => KotlinType::Star,
+        KotlinType::Dynamic | KotlinType::Star => ty.clone(),
     }
 }
 

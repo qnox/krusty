@@ -1238,6 +1238,9 @@ impl KlibDeclarationBodies {
         };
         self.module_local_function(&identity.module, &signature)
             .is_some()
+            || self
+                .module_inherited_file_private_function(&identity.module, &signature)
+                .is_some()
             || self.is_private_member(identity)
     }
 
@@ -1272,6 +1275,38 @@ impl KlibDeclarationBodies {
                     && crate::metadata::semantic::declaration_visibility(function.base.flags)
                         == crate::types::Visibility::Internal
             })
+    }
+
+    /// The file-local signature of the function `module` declares for the identity that the
+    /// file-private `signature` scopes: for a fake override of a member of a class private to
+    /// its file, the declaration it inherits.
+    pub(crate) fn module_inherited_file_private_function(
+        &self,
+        module: &str,
+        signature: &KlibIrSignature,
+    ) -> Option<KlibIrSignature> {
+        let library = &self.libraries[*self.modules.get(module)?];
+        let identity = match signature {
+            KlibIrSignature::FileLocal { file, slot } => {
+                let fake_override = KlibDeclarationSignature::FileLocal {
+                    file: *file,
+                    slot: *slot,
+                };
+                // The declaration a fake override inherits is the one declaration its
+                // supertypes serialize under that identity.
+                let found = self.overridden_declarations(module, &fake_override);
+                match found.ok()?.as_slice() {
+                    [inherited] => inherited.declaration.clone(),
+                    _ => return None,
+                }
+            }
+            KlibIrSignature::Public(public) => KlibDeclarationSignature::Public(public.clone()),
+            KlibIrSignature::Accessor(accessor) => {
+                KlibDeclarationSignature::Accessor(accessor.clone())
+            }
+            KlibIrSignature::TypeParameter { .. } => return None,
+        };
+        library.file_private_function_signature(&identity).cloned()
     }
 
     /// The class in `module` that declares the file-local function `signature` directly.
@@ -1327,30 +1362,34 @@ impl KlibDeclarationBodies {
         }
     }
 
-    /// The type parameter `index` of the public class `owner` serialized by `module` or a library
-    /// its manifest depends on, with the arena that owns its bounds. `None` unless exactly one
-    /// class has the signature and declares that many type parameters.
-    pub(crate) fn public_class_type_parameter<'a>(
+    /// The type parameters of the public class or function `owner` serialized by `module` or a
+    /// library its manifest depends on, with the arena that owns their bounds. `None` unless
+    /// exactly one declaration has the signature.
+    pub(crate) fn public_type_parameters<'a>(
         &'a self,
         module: &str,
         owner: &KlibPublicIdSignature,
-        index: u32,
-    ) -> Option<(&'a KlibIrArena, &'a KlibIrTypeParameter)> {
+    ) -> Option<(&'a KlibIrArena, &'a [KlibIrTypeParameter])> {
         let wanted = KlibIrSignature::Public(owner.clone());
         let mut found = None;
         for module in self.body_provider_modules(module) {
             let Some(&library) = self.modules.get(&module) else {
                 continue;
             };
-            for (arena, class) in self.libraries[library].classes_with_signature(&wanted) {
-                if found.replace((arena, class)).is_some() {
+            let trees = &self.libraries[library];
+            let classes = trees
+                .classes_with_signature(&wanted)
+                .map(|(arena, class)| (arena, class.type_parameters.as_slice()));
+            let functions = trees
+                .function(&wanted)
+                .map(|(arena, function)| (arena, function.type_parameters.as_slice()));
+            for declaration in classes.chain(functions) {
+                if found.replace(declaration).is_some() {
                     return None;
                 }
             }
         }
-        let (arena, class) = found?;
-        let parameter = class.type_parameters.get(usize::try_from(index).ok()?)?;
-        Some((arena, parameter))
+        found
     }
 
     /// The constructors the public class `signature` serialized by `module` or a library its

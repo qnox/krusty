@@ -135,6 +135,74 @@ fn a_superclass_no_file_declares_is_declined_unless_the_target_owns_it() {
     assert_eq!(owned.table(error).superclass, None);
 }
 
+/// A target whose runtime owns `kotlin.Throwable` and lays its tables out with `message` and
+/// `cause` after `kotlin.Any`'s three.
+struct OwnsThrowable;
+
+impl Representation for OwnsThrowable {
+    fn same(&self, a: Ty, b: Ty) -> bool {
+        a == b
+    }
+
+    fn owns_base(&self, superclass: TypeName) -> bool {
+        superclass == crate::types::type_name("kotlin/Throwable")
+    }
+
+    fn runtime_exception_base(&self, superclass: TypeName) -> bool {
+        self.owns_base(superclass)
+    }
+}
+
+#[test]
+fn a_class_extending_a_runtime_exception_starts_from_its_throwable_table() {
+    let mut ir = IrFile::default();
+    let failure = class(&mut ir, "Failure", "kotlin/Throwable", 0);
+    let child = class(&mut ir, "Child", "Failure", 1);
+    let own = add_method(
+        &mut ir,
+        child,
+        function("describe", "Child", vec![], Ty::String, false),
+    );
+    let numbered = build_numbered(
+        &OwnsThrowable,
+        &ir,
+        &super::module_slots::ModuleSlotPlan::empty(),
+        &mut Default::default(),
+        &|_| None,
+    )
+    .expect("tables");
+    let throwable_prefix = vec![
+        Slot::AnyMember(AnyMember::Equals),
+        Slot::AnyMember(AnyMember::HashCode),
+        Slot::AnyMember(AnyMember::ToString),
+        Slot::ThrowableMember(ThrowableMember::Message),
+        Slot::ThrowableMember(ThrowableMember::Cause),
+    ];
+    assert_eq!(numbered.table(failure).vtable, throwable_prefix);
+    let mut inherited = throwable_prefix;
+    inherited.push(Slot::Function(own));
+    assert_eq!(numbered.table(child).vtable, inherited);
+    assert_eq!(numbered.slot(child, &SlotKey::Function(own)), Some(5));
+    assert_eq!(ThrowableMember::Message.slot(), 3);
+    assert_eq!(ThrowableMember::Cause.slot(), 4);
+    assert_eq!(THROWABLE_SLOTS, 5);
+}
+
+#[test]
+fn a_class_extending_any_has_no_throwable_slots() {
+    let mut ir = IrFile::default();
+    let plain = class(&mut ir, "Plain", "kotlin/Any", 0);
+    let numbered = build_numbered(
+        &OwnsThrowable,
+        &ir,
+        &super::module_slots::ModuleSlotPlan::empty(),
+        &mut Default::default(),
+        &|_| None,
+    )
+    .expect("tables");
+    assert_eq!(numbered.table(plain).vtable.len(), ANY_SLOTS as usize);
+}
+
 /// An interface of `ir` with abstract members `names`, which no module numbering knows: what a
 /// KLIB lowering unit installs.
 fn installed_interface(ir: &mut IrFile, name: &str, names: &[&str]) -> (ClassId, Vec<FunId>) {

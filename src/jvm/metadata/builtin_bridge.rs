@@ -9,13 +9,10 @@ use crate::metadata::semantic as common;
 
 pub(crate) use common::PackageFragmentDecodeError;
 
-/// Decode one dependency-owned fragment atomically. Structural and semantic parsing are both
-/// fallible: a nested declaration is published only after all of its names, types, parameters and
-/// table references have resolved successfully.
-pub(crate) fn parse_package_fragment_checked(
-    bytes: &[u8],
-) -> Result<BuiltinPackage, PackageFragmentDecodeError> {
-    common::parse_package_fragment_checked(bytes).map(package_from_common)
+/// Decode a whole `.kotlin_builtins` resource. Its class annotations live under the builtins
+/// serializer's extension, not the KLIB one, so it must not go through the KLIB fragment entry.
+pub(super) fn parse_builtins(data: &[u8]) -> Result<BuiltinPackage, PackageFragmentDecodeError> {
+    common::parse_builtins(data).map(package_from_common)
 }
 
 pub(super) fn ty_from_common(ty: common::KotlinType) -> super::BuiltinTy {
@@ -42,6 +39,7 @@ pub(super) fn ty_from_common(ty: common::KotlinType) -> super::BuiltinTy {
             nullable,
             type_annotations,
         },
+        common::KotlinType::Dynamic => super::BuiltinTy::Dynamic,
         common::KotlinType::InProjection(inner) => {
             super::BuiltinTy::InProjection(Box::new(ty_from_common(*inner)))
         }
@@ -84,6 +82,7 @@ pub(crate) fn ty_to_common(ty: &super::BuiltinTy) -> common::KotlinType {
             nullable: *nullable,
             type_annotations: type_annotations.clone(),
         },
+        super::BuiltinTy::Dynamic => common::KotlinType::Dynamic,
         super::BuiltinTy::InProjection(inner) => {
             common::KotlinType::InProjection(Box::new(ty_to_common(inner)))
         }
@@ -181,6 +180,7 @@ fn package_from_common(package: common::KotlinPackage) -> BuiltinPackage {
                         is_nested: class.is_nested,
                         access: super::builtin_class_access(flags),
                         nullable_member_returns: class.nullable_member_returns,
+                        annotations: class.annotations,
                     },
                 )
             })

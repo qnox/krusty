@@ -78,8 +78,40 @@ impl Checker<'_> {
     ) {
         let mut implied = Vec::new();
         self.implied_null_check_facts(scope, path, true, &mut implied, &mut Vec::new(), site);
-        for (path, ty) in implied {
-            self.apply_narrowing_unchecked(scope, &path, ty);
+        self.apply_safe_selector_proofs(scope, implied);
+    }
+
+    /// Keep a subtype already proved for the path while adding a selector's non-null proof.
+    fn apply_safe_selector_proofs(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        proofs: Vec<(NarrowPath, Ty)>,
+    ) {
+        for (path, ty) in proofs {
+            let prior = self.current_path_proof(scope, &path);
+            let refined = prior
+                .filter(|prior| !prior.mentions_error() && !prior.mentions_pending())
+                .map(|prior| {
+                    if ty.upper_bound_admits_null() {
+                        prior
+                    } else {
+                        prior.definitely_non_null()
+                    }
+                })
+                .filter(|&prior| {
+                    prior == ty
+                        || (prior != Ty::Nothing
+                            && crate::assignable::is_subtype(
+                                &crate::assignable::TyCtx::new(),
+                                self,
+                                prior,
+                                ty,
+                            ))
+                })
+                .unwrap_or(ty);
+            if prior != Some(refined) {
+                self.apply_narrowing_unchecked(scope, &path, refined);
+            }
         }
     }
 
@@ -91,20 +123,13 @@ impl Checker<'_> {
         receiver: ExprId,
         safe_rt: Ty,
     ) {
-        if let Some(path) = self.expr_access_path(receiver).filter(|path| {
+        let stable_path = self.expr_access_path(receiver).filter(|path| {
             self.stable_path_ty(scope, path, self.span(receiver))
                 .is_some()
-        }) {
-            self.apply_narrowing_unchecked(selector_scope, &path, safe_rt);
-            // The same branch also proves the receiver's own safe-call ORIGIN non-null: a chain
-            // stored in a local (`val parent = explicit?.let { … }`) is null whenever its base
-            // is, so reaching the selector proves the base non-null too. Without it,
-            // `parent?.let { explicit.name }` reads `explicit` as still nullable.
-            self.apply_implied_non_null_narrowing(selector_scope, &path, self.span(receiver));
-        } else {
-            // A receiver that is itself a safe-call chain (`a?.f()?.g(a)`) is no access path,
-            // but reaching this selector proves it non-null, which is the `chain != null`
-            // proof: every link held, so the chain's stable root is non-null here too.
+        });
+        let is_safe_chain = matches!(self.file.expr(receiver), Expr::SafeCall { .. });
+        if stable_path.is_none() || is_safe_chain {
+            // Reaching this selector proves every safe-call receiver in the chain non-null.
             let mut proven = Vec::new();
             let root =
                 self.collect_non_null_narrowings(scope, receiver, &mut proven, &mut Vec::new());
@@ -117,8 +142,14 @@ impl Checker<'_> {
                     selector_scope.decline_property_cast(root, target);
                 }
             }
-            for (path, ty) in proven {
-                self.apply_narrowing_unchecked(selector_scope, &path, ty);
+            self.apply_safe_selector_proofs(selector_scope, proven);
+        }
+        if let Some(path) = stable_path {
+            // Preserve the checked receiver type after the collector applies declared-type proofs.
+            self.apply_narrowing_unchecked(selector_scope, &path, safe_rt);
+            if !is_safe_chain {
+                // A stored safe-call result can also imply that its original receiver is non-null.
+                self.apply_implied_non_null_narrowing(selector_scope, &path, self.span(receiver));
             }
         }
     }

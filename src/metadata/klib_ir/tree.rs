@@ -106,6 +106,19 @@ impl KlibIrArena {
         })
     }
 
+    /// Whether a class or function of this arena declares the type parameter `symbol`.
+    pub(crate) fn declares_type_parameter(&self, symbol: &KlibIrSymbol) -> bool {
+        self.classes
+            .iter()
+            .flat_map(|class| &class.type_parameters)
+            .chain(
+                self.functions
+                    .iter()
+                    .flat_map(|function| &function.type_parameters),
+            )
+            .any(|parameter| parameter.base.symbol == *symbol)
+    }
+
     /// The `index`th function of this arena, in decoding order.
     pub fn function_at(&self, index: usize) -> &KlibIrFunction {
         &self.functions[index]
@@ -853,6 +866,16 @@ pub struct KlibIrDeclarationBase {
     /// The serialized flag word, bit layout per declaration kind, kept undecoded.
     pub flags: u64,
     pub annotations: Vec<KlibIrAnnotation>,
+}
+
+impl KlibIrDeclarationBase {
+    /// The wire spelling of Kotlin's `IrDeclarationOrigin.GeneratedByPlugin`.
+    pub(crate) fn generated_by_plugin(&self) -> bool {
+        self.origin
+            .strip_prefix("GENERATED[")
+            .and_then(|origin| origin.strip_suffix(']'))
+            .is_some_and(|plugin| !plugin.is_empty())
+    }
 }
 
 /// An annotation application: a constructor call of the annotation class.

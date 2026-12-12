@@ -12,6 +12,9 @@ pub struct ResolvedMember {
     /// is a proper subclass of it: `Base<String>` for a `Derived : Base<String>` receiver. The
     /// checker publishes it once the selection is final; `None` otherwise.
     pub declaring_receiver: Option<Ty>,
+    /// The original call selected a member on an expect class. Its primitive implementation
+    /// keeps the selected call's semantics, including ordered floating-point compareTo.
+    pub(crate) actualized_expect_member: bool,
     pub member: LibraryMember,
     /// Declaration/ABI parameter types before call-site generic substitution. Checking uses
     /// `member.params`; module linking and argument realization use this parallel physical shape.
@@ -40,6 +43,7 @@ impl ResolvedMember {
         Self {
             receiver,
             declaring_receiver: None,
+            actualized_expect_member: false,
             member,
             physical_params,
             context_args: Vec::new(),
@@ -96,6 +100,7 @@ impl ResolvedMember {
         member.deprecation = callable.deprecation;
         Self {
             declaring_receiver: None,
+            actualized_expect_member: false,
             receiver,
             ret: member.ret,
             member,
@@ -118,6 +123,7 @@ impl ResolvedMember {
         Self {
             receiver,
             declaring_receiver: None,
+            actualized_expect_member: false,
             member,
             physical_params: function.callable.physical_params.clone(),
             context_args: Vec::new(),
