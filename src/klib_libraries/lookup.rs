@@ -263,14 +263,15 @@ pub(super) fn published_function(
     function.default_values = signed.defaults.clone();
     // Over every logical parameter, context parameters first, as the callee's parameter index
     // counts them.
-    function.call_sig.composable_params = signed
-        .declaration
-        .params
+    let composable = crate::types::type_name("androidx/compose/runtime/Composable");
+    function.call_sig.composable_params = function
+        .semantic_params()
         .iter()
         .map(|parameter| {
             matches!(
-                parameter,
-                crate::metadata::semantic::KotlinType::Class { shape, .. } if shape.composable
+                parameter.non_null().kind(),
+                crate::types::TyKind::Fun(signature)
+                    if signature.type_annotations().any(|annotation| annotation == composable)
             )
         })
         .collect();

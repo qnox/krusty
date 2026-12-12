@@ -159,7 +159,7 @@ fn lower_parameter_defaults_reading(
     for (default, &declared) in header.defaults().iter().zip(header.params()) {
         defaults.push(match *default {
             Some(default) => {
-                let lowering = BodyLowering::new(arena, function, header, builtins, ir, linker);
+                let lowering = BodyLowering::new(arena, function, header, builtins, ir, linker)?;
                 let lowering = match fields {
                     Some(fields) => lowering.reading_local_fields(fields),
                     None => lowering,
@@ -225,12 +225,16 @@ impl BodyLowering<'_> {
             Some(_) => &statements[..statements.len() - 1],
             None => statements,
         };
+        // What an `if` that leaves the block proves holds for the rest of it.
+        let mut guarded = Vec::new();
         for statement in leading {
             stmts.push(self.statement(statement)?);
+            let proofs = self.exit_guard_proofs(statement);
+            guarded.extend(self.enter_null_proofs(proofs));
         }
-        let value = trailing
-            .map(|trailing| self.discarded(trailing))
-            .transpose()?;
+        let value = trailing.map(|trailing| self.discarded(trailing));
+        self.leave_null_proofs(guarded);
+        let value = value.transpose()?;
         let ty = match value {
             Some(value) => self.lowered_type(value),
             None if statements

@@ -172,7 +172,10 @@ impl Checker<'_> {
             },
         );
         let vt = match selection.expected_value_ty() {
-            Some(expected) => self.expr_expected(scope, value, expected),
+            Some(expected) => {
+                let nominal = self.expr_expected(scope, value, expected);
+                self.recorded_expression_type_for_expected(scope, value, nominal, expected)
+            }
             None => self.expr(scope, value),
         };
         let span = self.file.stmt_spans[s.0 as usize];
@@ -217,6 +220,7 @@ impl Checker<'_> {
                         setter: Some(Box::new(callable)),
                         setter_declaration,
                         owner,
+                        name: name.to_string(),
                         ty: pty,
                         interface: self.resolved_owner_is_interface(owner),
                         context_access: None,
@@ -343,6 +347,7 @@ impl Checker<'_> {
                 setter: None,
                 setter_declaration: None,
                 owner,
+                name: site.name.to_string(),
                 ty,
                 interface: self.resolved_owner_is_interface(owner),
                 context_access,
@@ -469,4 +474,134 @@ impl Checker<'_> {
             },
         );
     }
+
+    pub(super) fn assign_accessor_member_property(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        site: AccessorMemberWriteSite,
+        property: crate::libraries::PropertyInfo,
+    ) {
+        let AccessorMemberWriteSite {
+            stmt,
+            receiver,
+            receiver_ty,
+            dispatch_receiver_ty,
+            safe,
+            name,
+            value,
+            owner,
+            interface,
+        } = site;
+        let target_span = self.assignment_target_span(stmt);
+        let deferred_constructor_write = property.setter.is_none()
+            && self.is_deferred_constructor_property_write(scope, receiver, &name, owner);
+        if property.setter.is_none() && !deferred_constructor_write {
+            if !self.try_overloaded_assignment(scope, stmt, property.ty, value) {
+                self.report_val_reassignment(target_span);
+            }
+            return;
+        }
+        let context_args = if deferred_constructor_write || property.context_count == 0 {
+            Vec::new()
+        } else {
+            let setter = property
+                .setter
+                .as_ref()
+                .expect("a non-deferred writable property has a setter");
+            let Some(context_types) = setter.params.get(..property.context_count) else {
+                self.diags.error(
+                    target_span,
+                    format!("No context argument for '{name}' found."),
+                );
+                return;
+            };
+            let Some(context_args) = self.select_context_arguments(scope, context_types) else {
+                self.diags.error(
+                    target_span,
+                    format!("No context argument for '{name}' found."),
+                );
+                return;
+            };
+            context_args
+        };
+        if property.setter_visibility != Visibility::Public
+            && !self.receiver_callable_accessible(
+                property.setter_visibility,
+                owner,
+                dispatch_receiver_ty,
+                property
+                    .setter
+                    .as_ref()
+                    .and_then(|setter| setter.external_identity),
+            )
+        {
+            self.report_inaccessible_property(
+                property.setter_visibility,
+                &name,
+                property.ty,
+                owner,
+                property.getter.external_property_identity,
+                target_span,
+            );
+        } else if !deferred_constructor_write {
+            self.report_companion_protected_subclass_use(
+                property.setter_visibility,
+                owner,
+                property.stable_declaration,
+                property
+                    .setter
+                    .as_ref()
+                    .and_then(|setter| setter.external_identity),
+                property.is_const,
+                target_span,
+            );
+        }
+        let value_ty = self.safe_member_assignment_value(
+            scope,
+            safe,
+            receiver,
+            receiver_ty,
+            value,
+            Some(property.ty),
+        );
+        let value_ty =
+            self.recorded_expression_type_for_expected(scope, value, value_ty, property.ty);
+        self.expect_assignable(
+            property.ty,
+            value_ty,
+            self.value_diagnostic_span(value, value_ty),
+            "assignment",
+        );
+        self.stmt_lowers.insert(
+            stmt,
+            StmtLowering::MemberPropertyWrite {
+                stable_declaration: property.stable_declaration,
+                backing_field: deferred_constructor_write,
+                setter: property.setter.clone(),
+                setter_declaration: property.setter_declaration.or(property.stable_declaration),
+                owner,
+                name,
+                ty: property.ty,
+                interface,
+                context_access: (!deferred_constructor_write).then(|| {
+                    Box::new(ResolvedPropertyAccess {
+                        property,
+                        context_args,
+                    })
+                }),
+            },
+        );
+    }
+}
+
+pub(super) struct AccessorMemberWriteSite {
+    pub(super) stmt: StmtId,
+    pub(super) receiver: ExprId,
+    pub(super) receiver_ty: Ty,
+    pub(super) dispatch_receiver_ty: Ty,
+    pub(super) safe: bool,
+    pub(super) name: String,
+    pub(super) value: ExprId,
+    pub(super) owner: TypeName,
+    pub(super) interface: bool,
 }

@@ -2,7 +2,7 @@
 //! constructors, and its top-level functions and properties.
 
 use crate::libraries::TypeKind;
-use crate::types::Visibility;
+use crate::types::{TypeName, Visibility};
 
 /// A type decoded from a `.kotlin_builtins` fragment. A bare internal name cannot express the two
 /// facets the fragment actually records — a class's type ARGUMENTS (`Set<Map.Entry<K, V>>`) and a
@@ -20,7 +20,9 @@ pub enum BuiltinTy {
         name: String,
         id: crate::metadata::semantic::KotlinTypeParameterId,
         nullable: bool,
+        type_annotations: Box<[TypeName]>,
     },
+    Dynamic,
     InProjection(Box<BuiltinTy>),
     OutProjection(Box<BuiltinTy>),
 }
@@ -35,19 +37,21 @@ impl BuiltinTy {
         }
     }
 
-    /// The declared internal name when this is a class type, `None` for a type parameter.
+    /// The declared internal name when this is a class type.
     pub fn internal(&self) -> Option<&str> {
         match self {
             BuiltinTy::Class { internal, .. } => Some(internal),
-            BuiltinTy::Param { .. } | BuiltinTy::InProjection(_) | BuiltinTy::OutProjection(_) => {
-                None
-            }
+            BuiltinTy::Param { .. }
+            | BuiltinTy::Dynamic
+            | BuiltinTy::InProjection(_)
+            | BuiltinTy::OutProjection(_) => None,
         }
     }
 
     pub fn nullable(&self) -> bool {
         match self {
             BuiltinTy::Class { nullable, .. } | BuiltinTy::Param { nullable, .. } => *nullable,
+            BuiltinTy::Dynamic => true,
             BuiltinTy::InProjection(_) | BuiltinTy::OutProjection(_) => false,
         }
     }
@@ -62,6 +66,7 @@ impl BuiltinTy {
                 ..
             } => (internal.clone(), args.as_slice(), *nullable),
             BuiltinTy::Param { name, nullable, .. } => (name.clone(), &[][..], *nullable),
+            BuiltinTy::Dynamic => return "dynamic".to_owned(),
             BuiltinTy::InProjection(inner) => return format!("in {}", inner.render()),
             BuiltinTy::OutProjection(inner) => return format!("out {}", inner.render()),
         };
@@ -196,4 +201,7 @@ pub struct BuiltinClass {
     /// returns `Object`), which carries no Kotlin nullability — this is then the only surviving record
     /// that the source return is `T?`. Consulted by the member walk to null-annotate that resolved return.
     pub nullable_member_returns: Vec<(String, usize)>,
+    /// The class's own annotations as the fragment declares them; an annotation builtin states its
+    /// `@Target` and `@Retention` here, exactly as a class read from a class file does.
+    pub annotations: Vec<crate::metadata::semantic::AnnotationApplication>,
 }

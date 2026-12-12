@@ -518,3 +518,84 @@ fn jspecify_rejects_nullable_arguments_to_default_non_null_class_bounds() {
     );
     diagnostics.assert_identical_stderr("the marked class has a non-null implicit upper bound");
 }
+
+#[test]
+fn java_nullness_enhancement_does_not_assert_java_call_operands() {
+    let java = [
+        (
+            "NullMarked.java",
+            "package org.jspecify.annotations;\n\
+             import java.lang.annotation.*;\n\
+             @Target(ElementType.PACKAGE) @Retention(RetentionPolicy.RUNTIME)\n\
+             public @interface NullMarked {}\n",
+        ),
+        (
+            "NonNull.java",
+            "package org.jspecify.annotations;\n\
+             import java.lang.annotation.*;\n\
+             @Target(ElementType.TYPE_USE) @Retention(RetentionPolicy.RUNTIME)\n\
+             public @interface NonNull {}\n",
+        ),
+        (
+            "package-info.java",
+            "@org.jspecify.annotations.NullMarked package sample;\n",
+        ),
+        (
+            "Api.java",
+            "package sample;\n\
+             public interface Api {\n\
+                 Api value();\n\
+                 Api use(Api input);\n\
+             }\n",
+        ),
+        (
+            "Other.java",
+            "package plain;\n\
+             import sample.Api;\n\
+             import org.jspecify.annotations.NonNull;\n\
+             public interface Other {\n\
+                 Api value();\n\
+                 Api use(Api input);\n\
+                 Api useExplicit(@NonNull Api input);\n\
+                 static void useStatic(@NonNull Api input) {}\n\
+                 Integer boxedValue();\n\
+                 void usePrimitive(@NonNull int input);\n\
+                 void useBoxed(@NonNull Integer input);\n\
+             }\n",
+        ),
+    ];
+    let java = java.map(|(name, source)| (name.to_owned(), source.to_owned()));
+    let (library, _) = common::javac_compile(&java, &[]).expect("compile the Java boundaries");
+    let source = r#"import plain.Other
+import sample.Api
+
+fun javaArgument(api: Api) { api.use(api.value()) }
+fun kotlinArgument(api: Api) { accept(api.value()) }
+fun explicitReturn(api: Api): Api = api.value()
+fun inferredReturn(api: Api) = api.value()
+private fun accept(input: Api) {}
+
+fun unmarkedToMarked(api: Api, other: Other) { api.use(other.value()) }
+fun markedToUnmarked(api: Api, other: Other) { other.use(api.value()) }
+fun markedToExplicit(api: Api, other: Other) { other.useExplicit(api.value()) }
+fun unmarkedToExplicit(other: Other) { other.useExplicit(other.value()) }
+fun unmarkedToStatic(other: Other) { Other.useStatic(other.value()) }
+fun unbox(other: Other) { other.usePrimitive(other.boxedValue()) }
+fun keepBoxed(other: Other) { other.useBoxed(other.boxedValue()) }
+"#;
+    let compared = common::compare_with_kotlinc_plugin_jdk_cp(
+        "EnhancedJavaArguments",
+        source,
+        "EnhancedJavaArgumentsKt",
+        &[library],
+        "1.8",
+        &[],
+    )
+    .expect("both compilers emit the Java boundary fixture");
+    assert!(
+        compared.krusty_bytes == compared.reference_bytes,
+        "Java argument assertions must match kotlinc:\nKrusty:\n{}\nkotlinc:\n{}",
+        compared.krusty,
+        compared.reference,
+    );
+}

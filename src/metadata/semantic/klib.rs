@@ -5,6 +5,7 @@ use crate::metadata::decode::{
     ParsedTypeArgument, ParsedTypeNode, ParsedTypeParam, ParsedValueParam, ParsedVariance, QName,
 };
 use crate::metadata::semantic as metadata;
+use crate::types::{type_name, wk};
 
 fn semantic_error(detail: impl Into<String>) -> PackageFragmentDecodeError {
     PackageFragmentDecodeError {
@@ -576,6 +577,20 @@ impl SemanticTables<'_> {
         let node = parse_type_node(body)
             .ok_or_else(|| semantic_error(format!("invalid semantic type in {context}")))?;
         let edges = self.validate_type_edges(body, type_parameters, depth, context)?;
+        let classifier_count = usize::from(node.class_id.is_some())
+            + usize::from(node.type_alias_id.is_some())
+            + usize::from(node.type_parameter_id.is_some())
+            + usize::from(node.type_parameter_name_id.is_some());
+        if classifier_count != 1 {
+            return Err(semantic_error(format!(
+                "{context} type has {classifier_count} classifier identities"
+            )));
+        }
+        if let Some(id) = node.flexible_type_capabilities_id {
+            if semantic_string(self.strings, id, context)? == "kotlin.DynamicType" {
+                return self.dynamic_type(&node, &edges, context);
+            }
+        }
         let shape = self.function_type_shape(&node, context)?;
         let mut arguments = Vec::with_capacity(node.arguments.len());
         for argument in node.arguments {
@@ -591,15 +606,6 @@ impl SemanticTables<'_> {
                 ParsedTypeArgument::Star => metadata::KotlinType::Star,
             };
             arguments.push(argument);
-        }
-        let classifier_count = usize::from(node.class_id.is_some())
-            + usize::from(node.type_alias_id.is_some())
-            + usize::from(node.type_parameter_id.is_some())
-            + usize::from(node.type_parameter_name_id.is_some());
-        if classifier_count != 1 {
-            return Err(semantic_error(format!(
-                "{context} type has {classifier_count} classifier identities"
-            )));
         }
         let nullable = node.nullable
             || edges
@@ -655,7 +661,37 @@ impl SemanticTables<'_> {
             name,
             id: metadata::KotlinTypeParameterId(id),
             nullable,
+            type_annotations: shape.type_annotations,
         })
+    }
+
+    fn dynamic_type(
+        &self,
+        lower: &ParsedTypeNode<'_>,
+        edges: &DecodedTypeEdges,
+        context: &str,
+    ) -> Result<metadata::KotlinType, PackageFragmentDecodeError> {
+        let lower_name = lower
+            .class_id
+            .map(|id| semantic_qname(self.strings, self.qnames, id, context))
+            .transpose()?;
+        let valid_lower = lower_name.as_deref().map(type_name) == Some(wk::nothing())
+            && !lower.nullable
+            && !lower.definitely_non_null
+            && !lower.suspend
+            && lower.arguments.is_empty()
+            && edges.outer.is_none();
+        let valid_upper = matches!(
+            &edges.flexible_upper,
+            Some(metadata::KotlinType::Class { internal, args, nullable: true, shape })
+                if type_name(internal) == wk::any() && args.is_empty() && !shape.suspend
+        );
+        if !valid_lower || !valid_upper {
+            return Err(semantic_error(format!(
+                "dynamic type in {context} requires kotlin.Nothing and kotlin.Any? bounds"
+            )));
+        }
+        Ok(metadata::KotlinType::Dynamic)
     }
 
     fn function_type_shape(
@@ -667,35 +703,44 @@ impl SemanticTables<'_> {
             suspend: node.suspend,
             ..Default::default()
         };
+        if node.annotations.is_empty() {
+            return Ok(shape);
+        }
+        let mut type_annotations = Vec::new();
+        let extension = crate::types::type_name("kotlin/ExtensionFunctionType");
+        let context_count = crate::types::type_name("kotlin/ContextFunctionTypeParams");
+        let parameter_name = crate::types::type_name("kotlin/ParameterName");
         for annotation in &node.annotations {
             let Some(id) = annotation.class_id() else {
                 continue;
             };
-            match semantic_qname(self.strings, self.qnames, id, context)?.as_str() {
-                "kotlin/ExtensionFunctionType" => shape.receiver = true,
-                "androidx/compose/runtime/Composable" => shape.composable = true,
-                "kotlin/ContextFunctionTypeParams" => {
-                    let count = annotation
-                        .int_arguments()
-                        .find_map(|(name, value)| {
-                            (semantic_string(self.strings, name, context).ok().as_deref()
-                                == Some("count"))
-                            .then_some(value)
-                        })
-                        .ok_or_else(|| {
-                            semantic_error(format!(
-                                "a context function type in {context} declares no count"
-                            ))
-                        })?;
-                    shape.context_count = usize::try_from(count).map_err(|_| {
+            let class =
+                crate::types::type_name(&semantic_qname(self.strings, self.qnames, id, context)?);
+            if class == extension {
+                shape.receiver = true;
+            } else if class == context_count {
+                let count = annotation
+                    .int_arguments()
+                    .find_map(|(name, value)| {
+                        (semantic_string(self.strings, name, context).ok().as_deref()
+                            == Some("count"))
+                        .then_some(value)
+                    })
+                    .ok_or_else(|| {
                         semantic_error(format!(
-                            "a context function type in {context} declares {count} parameters"
+                            "a context function type in {context} declares no count"
                         ))
                     })?;
-                }
-                _ => {}
+                shape.context_count = usize::try_from(count).map_err(|_| {
+                    semantic_error(format!(
+                        "a context function type in {context} declares {count} parameters"
+                    ))
+                })?;
+            } else if class != parameter_name {
+                type_annotations.push(class);
             }
         }
+        shape.type_annotations = type_annotations.into_boxed_slice();
         Ok(shape)
     }
 
@@ -732,10 +777,16 @@ impl SemanticTables<'_> {
                     nullable: true,
                     shape,
                 },
-                metadata::KotlinType::Param { name, id, .. } => metadata::KotlinType::Param {
+                metadata::KotlinType::Param {
+                    name,
+                    id,
+                    type_annotations,
+                    ..
+                } => metadata::KotlinType::Param {
                     name,
                     id,
                     nullable: true,
+                    type_annotations,
                 },
                 metadata::KotlinType::InProjection(inner) => {
                     metadata::KotlinType::InProjection(inner)
@@ -743,7 +794,7 @@ impl SemanticTables<'_> {
                 metadata::KotlinType::OutProjection(inner) => {
                     metadata::KotlinType::OutProjection(inner)
                 }
-                metadata::KotlinType::Star => metadata::KotlinType::Star,
+                metadata::KotlinType::Dynamic | metadata::KotlinType::Star => ty,
             })
         } else {
             Ok(ty)

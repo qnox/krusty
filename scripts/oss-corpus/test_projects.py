@@ -114,16 +114,39 @@ class Projects(unittest.TestCase):
                 self.assertEqual(set(recorded), {"demoDebug"}, result.stderr)
 
     def test_kotlin_builds_a_listed_target_set_with_a_released_bootstrap_compiler(self):
-        # kotlin compiles itself with its bootstrap compiler, which the pin moves to the newest
-        # release in kotlin-versions; the target set keeps the build within a runner's budget.
+        # kotlin compiles itself with its bootstrap compiler, which its pin names explicitly;
+        # the target set keeps the build within a runner's budget.
         rows = {line.split("\t")[0]: line.split("\t") for line in (HERE / "projects.tsv").read_text().splitlines()
                 if line and not line.startswith("#")}
-        self.assertEqual(rows["kotlin"][5], "gradle.properties:bootstrap.kotlin.version")
+        self.assertEqual(rows["kotlin"][5], "gradle.properties:bootstrap.kotlin.version=2.5.0")
         targets = [line.split("#")[0].strip() for line in (HERE / "gradle/kotlin.targets").read_text().splitlines()]
         targets = [target for target in targets if target]
         self.assertTrue(targets)
         for target in targets:
             self.assertRegex(target, r"^(:[A-Za-z0-9._-]+)+$")
+
+    def test_every_checked_in_kotlin_version_pin_names_a_supported_release(self):
+        supported = set()
+        for line in (HERE.parents[1] / "kotlin-versions").read_text().splitlines():
+            line = line.split("#", 1)[0].strip()
+            if line:
+                supported.add(line.split()[0])
+        for lineno, line in enumerate((HERE / "projects.tsv").read_text().splitlines(), 1):
+            if not line.strip() or line.startswith("#"):
+                continue
+            fields = line.split("\t")
+            pin = fields[5]
+            if pin == "-":
+                continue
+            self.assertIn(":", pin, f"projects.tsv:{lineno}: {pin}")
+            pin_file, assignment = pin.split(":", 1)
+            self.assertTrue(pin_file, f"projects.tsv:{lineno}: {pin}")
+            self.assertIn("=", assignment, f"projects.tsv:{lineno}: {pin}")
+            key, version = assignment.split("=", 1)
+            self.assertTrue(key, f"projects.tsv:{lineno}: {pin}")
+            self.assertTrue(version, f"projects.tsv:{lineno}: {pin}")
+            self.assertNotIn("=", version, f"projects.tsv:{lineno}: {pin}")
+            self.assertIn(version, supported, f"projects.tsv:{lineno}: {version}")
 
 
 class BuildSetup(unittest.TestCase):
