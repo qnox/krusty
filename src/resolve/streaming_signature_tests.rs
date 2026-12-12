@@ -6404,3 +6404,57 @@ class Host(delegate: Api) : Api by delegate
         );
     }
 }
+
+#[test]
+fn f_bounded_enum_property_reference_in_inferred_signature_has_no_diagnostics_on_2_5() {
+    let (Some(stdlib), Some(jdk)) = (
+        crate::toolchain::stdlib_jar(),
+        crate::toolchain::jdk_modules(),
+    ) else {
+        return;
+    };
+    let source = r#"
+inline fun <reified T : Enum<T>, V> ((T) -> V).find(value: V): T? {
+    return enumValues<T>().firstOrNull { this(it) == value }
+}
+
+enum class Animal(val string: String) {
+    Cat("cat"),
+    Dog("dog");
+
+    companion object {
+        fun fromString(string: String) = Animal::string.find(string)
+            ?: throw IllegalArgumentException("Bad animal: '$string'")
+    }
+}
+
+fun <T : Enum<T>> g(f: (T) -> String): T? = null
+fun <T : Enum<T>> gNotNull(f: (T) -> String): T = null!!
+fun <K> sel(x: K, y: K): K = x
+
+fun f1() = g(Animal::string) ?: throw Exception()
+fun f2() = sel(gNotNull(Animal::string), throw Exception())
+"#;
+    let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(vec![stdlib, jdk]));
+    let inputs = [SourceInput::kotlin(source).with_file_stem("FBoundedEnumRef")];
+    let settings = crate::language_settings::LanguageSettings::for_release(
+        crate::kotlin_version::KotlinVersion::V2_5_0,
+        crate::language_version::LanguageVersion::V2_5,
+        None,
+        &[],
+    )
+    .expect("Kotlin 2.5.0 settings");
+    let session = Session::new(settings.features, Session::DEFAULT_MODULE_NAME);
+    let mut diagnostics = DiagSink::new();
+    let analysis = crate::frontend::analyze_source_set_in(
+        &inputs,
+        crate::frontend::PlatformProvider::jvm(Box::new(
+            crate::jvm::jvm_libraries::JvmLibraries::new(classpath)
+                .expect("JVM provider initialization"),
+        )),
+        &session,
+        &mut diagnostics,
+    );
+    assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
+    assert!(analysis.streamed.is_some());
+}
