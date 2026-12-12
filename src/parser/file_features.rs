@@ -152,6 +152,8 @@ pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
         features.has("CompanionExtensions") || features.has("CompanionBlocksAndExtensions");
     file.language.companion_blocks_use_static_members =
         features.table().get("CompanionBlocks").is_some();
+    file.language.companion_blocks =
+        features.has("CompanionBlocks") || features.has("CompanionBlocksAndExtensions");
     file.language
         .forbid_upper_bounds_violation_on_type_operator_and_parameter_bounds =
         features.has("ForbidUpperBoundsViolationOnTypeOperatorAndParameterBounds");

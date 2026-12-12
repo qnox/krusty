@@ -1183,7 +1183,7 @@ fn builtin_scalar_compare_to_publishes_its_selected_common_operand() {
         panic!("primitive compareTo must become an intrinsic checked call")
     };
     let FirCallTarget::Intrinsic {
-        operation: FirIntrinsic::PrimitiveCompare { operand },
+        operation: FirIntrinsic::PrimitiveCompare { operand, .. },
         receiver: Some(receiver),
         parameters,
         result,
@@ -1406,7 +1406,7 @@ fn builtin_scalar_relational_operator_compares_the_intrinsic_result_to_zero() {
     assert!(matches!(
         call.target,
         FirCallTarget::Intrinsic {
-            operation: FirIntrinsic::PrimitiveCompare { operand },
+            operation: FirIntrinsic::PrimitiveCompare { operand, .. },
             ..
         } if operand.get() == Ty::Int
     ));

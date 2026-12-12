@@ -411,7 +411,7 @@ fn official_inline_expansions(
         &mut diags,
     );
 
-    struct ExpansionProbe(std::rc::Rc<std::cell::Cell<usize>>);
+    struct ExpansionProbe(std::sync::Arc<std::sync::atomic::AtomicUsize>);
 
     impl krusty::compiler::Backend for ExpansionProbe {
         type State = ();
@@ -429,8 +429,10 @@ fn official_inline_expansions(
             for expansion in &file.ir.external_inline_expansions {
                 assert!(file.ir.inline_regions.contains(expansion));
             }
-            self.0
-                .set(self.0.get() + file.ir.external_inline_expansions.len());
+            self.0.fetch_add(
+                file.ir.external_inline_expansions.len(),
+                std::sync::atomic::Ordering::Relaxed,
+            );
             Vec::new()
         }
 
@@ -443,7 +445,7 @@ fn official_inline_expansions(
         }
     }
 
-    let expanded = std::rc::Rc::new(std::cell::Cell::new(0));
+    let expanded = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let stems = ["Consumer".to_owned()];
     let artifacts = krusty::compiler::emit_analyzed(
         analysis,
@@ -458,7 +460,10 @@ fn official_inline_expansions(
         .map(|diagnostic| diagnostic.msg.clone())
         .collect();
     std::fs::remove_dir_all(work).expect("remove the official producer directory");
-    Some((diagnostics, expanded.get()))
+    Some((
+        diagnostics,
+        expanded.load(std::sync::atomic::Ordering::Relaxed),
+    ))
 }
 
 /// A decoded type as Kotlin spells it, with the internal (`/`-separated) class name.

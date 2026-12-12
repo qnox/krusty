@@ -141,6 +141,18 @@ impl KlibDeclarationBodies {
                 KlibCalleeOrigin::Ambiguous => return Err(()),
                 KlibCalleeOrigin::Missing => {}
             }
+            // A member a class private to its file declares has the identity it would have in a
+            // public class; the class's own function is serialized under a file-local signature.
+            if self.declares_file_private_member(body_module, &declaration) {
+                let identity = KlibDependencyCallable {
+                    module: body_module.to_owned(),
+                    declaration,
+                };
+                if !found.contains(&identity) {
+                    found.push(identity);
+                }
+                continue;
+            }
             let Some((arena, class, member)) = self.member_class(body_module, &declaration)? else {
                 pending.extend(
                     language_function_supertypes(&declaration)
@@ -158,8 +170,16 @@ impl KlibDeclarationBodies {
                 let KlibIrType::Simple { classifier, .. } = arena.ty(supertype) else {
                     continue;
                 };
-                let KlibIrSignature::Public(supertype_signature) = &classifier.signature else {
-                    continue;
+                // A supertype private to its file is named by the public identity it would have.
+                let private_supertype = match &classifier.signature {
+                    KlibIrSignature::FileLocal { .. } => {
+                        self.module_file_private_class_identity(body_module, &classifier.signature)
+                    }
+                    _ => None,
+                };
+                let supertype_signature = match (&classifier.signature, &private_supertype) {
+                    (KlibIrSignature::Public(public), _) | (_, Some(public)) => public,
+                    _ => continue,
                 };
                 let applied = match self.declaring_class_of(body_module, supertype_signature)? {
                     Some((_, supertype_class)) => {
@@ -507,6 +527,35 @@ impl KlibDeclarationBodies {
         Ok(library
             .file_private_class_at(*file, &owner)
             .map(|(arena, class)| (arena, class, member.clone())))
+    }
+
+    /// The public identity the class private to its file `signature` of `body_module` has.
+    fn module_file_private_class_identity(
+        &self,
+        body_module: &str,
+        signature: &KlibIrSignature,
+    ) -> Option<KlibPublicIdSignature> {
+        let library = &self.libraries[*self.modules.get(body_module)?];
+        match library.file_private_identity(signature)? {
+            KlibDeclarationSignature::Public(public) => Some(public.clone()),
+            _ => None,
+        }
+    }
+
+    /// Whether a class private to its file in `body_module` itself declares a function whose
+    /// identity is `declaration`.
+    fn declares_file_private_member(
+        &self,
+        body_module: &str,
+        declaration: &KlibDeclarationSignature,
+    ) -> bool {
+        let Some(&library) = self.modules.get(body_module) else {
+            return false;
+        };
+        !matches!(declaration, KlibDeclarationSignature::FileLocal { .. })
+            && self.libraries[library]
+                .file_private_function_signature(declaration)
+                .is_some()
     }
 
     /// The one class in the producer graph rooted at `body_module` that declares `member`.

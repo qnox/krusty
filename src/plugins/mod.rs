@@ -748,7 +748,7 @@ fn annotation_value_mentions_class(value: &crate::ir::AnnoValue, canonical_type:
         crate::ir::AnnoValue::Array(values) => values
             .iter()
             .any(|value| annotation_value_mentions_class(value, canonical_type)),
-        crate::ir::AnnoValue::Const(_) | crate::ir::AnnoValue::Enum(_, _) => false,
+        crate::ir::AnnoValue::Const(_) | crate::ir::AnnoValue::Enum { .. } => false,
     }
 }
 
@@ -758,7 +758,7 @@ fn no_target_type_descriptor(_ty: Ty) -> Option<String> {
 
 /// A native IR plugin with explicit hooks for supertype generation, declaration generation, and IR
 /// body transformation.
-pub trait IrPlugin {
+pub trait IrPlugin: Send + Sync {
     fn name(&self) -> &str;
 
     /// Contribute declarations that source code may reference. These declarations are published

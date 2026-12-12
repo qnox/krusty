@@ -43,6 +43,8 @@ pub(crate) struct DependencyPlatform {
     symbols_memo: crate::worker_cells::SharedCell<
         FxHashMap<SymbolNamespace, FxHashMap<String, std::sync::Arc<ResolvedSymbols>>>,
     >,
+    /// The checked body graph of the combined declarations, which the platform alone cannot share.
+    body_graph: crate::symbol_source::SharedCompilationState,
 }
 
 impl DependencyPlatform {
@@ -51,6 +53,7 @@ impl DependencyPlatform {
             platform,
             symbols,
             symbols_memo: Default::default(),
+            body_graph: Default::default(),
         }
     }
 
@@ -316,6 +319,10 @@ fn merge_type(
 }
 
 impl SymbolSource for DependencyPlatform {
+    fn checked_klib_body_graph(&self) -> Option<&crate::symbol_source::SharedCompilationState> {
+        Some(&self.body_graph)
+    }
+
     fn classifier_declaration_name(
         &self,
         declaration: crate::libraries::ClassifierDeclarationKey,
@@ -530,6 +537,22 @@ impl SymbolSource for DependencyPlatform {
 }
 
 impl SemanticPlatform for DependencyPlatform {
+    fn has_pending_source_constants(&self) -> bool {
+        self.platform.has_pending_source_constants()
+    }
+
+    fn advance_source_constants(
+        &self,
+        files: &[crate::libraries::SourceConstantFile<'_>],
+        classes: &[crate::libraries::SourceConstantClass<'_>],
+    ) -> bool {
+        let changed = self.platform.advance_source_constants(files, classes);
+        if changed {
+            self.symbols_memo.borrow_mut().clear();
+        }
+        changed
+    }
+
     fn klib_dependency_body_facts(&self) -> Option<crate::libraries::DependencyBodyFacts<'_>> {
         self.platform.klib_dependency_body_facts()
     }

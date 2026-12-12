@@ -24,7 +24,6 @@ use crate::names::{property_getter_name, property_setter_name, COMPANION_OBJECT_
 use crate::symbol_resolver::{CallArgKind, InheritedNestedClassifier};
 // The compilation-scoped supertype cache is a resolver fact. The driver and the frontend
 // facade enter it through this name so they stay on the resolve contract.
-pub(crate) use crate::symbol_resolver::SupertypeProjectionCache;
 use crate::symbol_source::{CachedCompositeSource, SymbolQueryCache, SymbolSource};
 use crate::type_engine::{DeclKey, DeclineReason, Resolution, TypeEngine};
 use crate::types::{
@@ -368,6 +367,7 @@ mod parameter_defaults;
 use parameter_defaults::{DeclaredParameter, DefaultParameterChecks, ParameterDefaultFlow};
 mod platform_value_narrowing;
 mod value_classes;
+use platform_value_narrowing::ParameterTypeExpectation;
 pub use platform_value_narrowing::PlatformNarrowing;
 mod plugin_class_checks;
 mod plugin_class_predicate;
@@ -2686,8 +2686,11 @@ pub enum ExprLowering {
     },
     /// The accessor soft-keyword `field`, selected only when no lexical value named `field` shadows
     /// it. Lowering consumes the selection in the current accessor or fails cleanly when the access
-    /// crosses a closure/class boundary it cannot materialize.
-    BackingFieldRead,
+    /// crosses a closure/class boundary it cannot materialize. `storage` is the field's declared
+    /// type: the read's own type is narrower when a stable field was proved by a null check.
+    BackingFieldRead {
+        storage: Ty,
+    },
     /// An increment/decrement of a property selected through the implicit-receiver tower. The
     /// complete read/write target crosses the phase boundary; lowering must not repeat scope or
     /// member lookup to decide whether the bare name denotes a member, extension, or top level.
@@ -3538,12 +3541,6 @@ struct DispatchPropertyProvenance {
 struct SelectedFormal<'a> {
     signature: &'a CallSig,
     index: usize,
-}
-
-/// The expected type of one call parameter and the type the parameter declares.
-struct ParameterTypeExpectation {
-    expected: Ty,
-    declared: Ty,
 }
 
 /// An extension member named on a receiver.
@@ -6830,21 +6827,7 @@ impl<'a> Checker<'a> {
         // declarations enter the same applicability and overload-selection engine as an ordinary
         // call; only declarations explicitly marked `operator` are eligible for this syntax.
         let companion_candidates = classifier
-            .map(|classifier| {
-                let mut candidates = self
-                    .resolver()
-                    .classifier_call_candidates(classifier, "of")
-                    .map(|(_, candidates)| candidates)
-                    .unwrap_or_default();
-                candidates.extend(
-                    self.resolver()
-                        .classifier_associated_callables(classifier, "of"),
-                );
-                candidates
-                    .into_iter()
-                    .filter(|candidate| candidate.flags.operator)
-                    .collect::<Vec<_>>()
-            })
+            .map(|classifier| self.collection_literal_operator_candidates(classifier))
             .unwrap_or_default();
         crate::trace_compiler!(
             "resolve",
@@ -7962,7 +7945,7 @@ impl<'a> Checker<'a> {
                                     return Ty::Error;
                                 }
                                 let ret = m.ret;
-                                if let Some(target) = ResolvedSuperCall::selected(
+                                if let Some(target) = self.selected_super_function(
                                     dispatch_receiver.clone(),
                                     sup,
                                     false,
@@ -8042,7 +8025,7 @@ impl<'a> Checker<'a> {
                                 return Ty::Error;
                             }
                             let ret = member.ret;
-                            if let Some(target) = ResolvedSuperCall::selected(
+                            if let Some(target) = self.selected_super_function(
                                 dispatch_receiver.clone(),
                                 *iface,
                                 true,
@@ -12368,16 +12351,7 @@ impl<'a> Checker<'a> {
                     return Ty::Error;
                 }
                 let top_level = top_level_sam_pick
-                    .map(|(info, bindings)| {
-                        CallableCandidateSelection::Selected(Box::new(SelectedCallable {
-                            call_site_params: info.callable.params.clone(),
-                            info,
-                            bindings,
-                            intersection_bindings: HashMap::default(),
-                            candidate_index: None,
-                            ambiguous_literals: Vec::new(),
-                        }))
-                    })
+                    .map(|(info, bindings)| self.picked_sam_callable(info, bindings, &arg_tys))
                     .or(competing_function)
                     .or_else(|| {
                         self.select_callable_candidate(
@@ -23104,6 +23078,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         extension_receiver_labels: Vec::new(),
         local_function_receivers: crate::fx_hash::HashSet::default(),
         field_ty: None,
+        field_root: None,
         field_receiver_identity: None,
         expr_lowers: selected_external_members::SelectionTable::new(&selected_external_members),
         selected_callable_reference_diagnostics: HashMap::default(),
@@ -24203,7 +24178,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
     let delegate_setvalue_targets = delegate_setvalue_targets.into_entries();
     let delegate_provide_targets = delegate_provide_targets.into_entries();
     let resolved_sam_conversions =
-        captured_call_results::approximate_sam_conversions(resolved_sam_conversions.into_entries());
+        intersection_inference::completed(resolved_sam_conversions, &selected_generic_calls);
     if !capture_discovery && !fragment.publishes_annotation_metadata() {
         if let Some(syms) = syms.pass_one_symbols_mut() {
             publish_checked_primary_constructor_types(
@@ -25099,6 +25074,8 @@ struct Checker<'a> {
     /// The backing-field type while checking a property accessor body — makes the `field`
     /// soft-keyword resolve to the property's backing field. `None` outside an accessor.
     field_ty: Option<Ty>,
+    /// The path root `field` names in the accessor being checked.
+    field_root: Option<scope::PathRoot>,
     /// Exact receiver-scope identity that owns `field`. Nested lambdas and local classifiers add
     /// nearer receiver rungs, so neither a saved depth nor a type search can identify the
     /// accessor's dispatch instance reliably.
@@ -26172,30 +26149,6 @@ impl<'a> Checker<'a> {
                 "'break' and 'continue' are only allowed inside loops.",
             );
         }
-    }
-
-    fn with_ret_field<R>(
-        &mut self,
-        ret_ty: Ty,
-        field_ty: Option<Ty>,
-        field_scope: &CheckerScope<'_>,
-        f: impl FnOnce(&mut Self) -> R,
-    ) -> R {
-        let field_receiver_identity = field_ty.and_then(|_| {
-            self.implicit_receivers(field_scope)
-                .into_iter()
-                .find(|receiver| receiver.class_receiver)
-                .map(|receiver| receiver.identity)
-        });
-        let prev_ret = std::mem::replace(&mut self.ret_ty, ret_ty);
-        let prev_field = std::mem::replace(&mut self.field_ty, field_ty);
-        let previous_receiver =
-            std::mem::replace(&mut self.field_receiver_identity, field_receiver_identity);
-        let r = f(self);
-        self.ret_ty = prev_ret;
-        self.field_ty = prev_field;
-        self.field_receiver_identity = previous_receiver;
-        r
     }
 
     fn field_receiver(&self, scope: &CheckerScope<'_>) -> Option<ImplicitReceiver> {
@@ -27787,9 +27740,9 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// Attach the declaration-owned payload of an already-selected source `const val` to this read.
-    /// Selection has finished before this is called; the source key is stable identity, not a name
-    /// lookup. Checked FIR can therefore inline the value without reopening the property table.
+    /// Attach the declaration-owned payload of an already-selected constant to this read.
+    /// Selection has finished, so checked FIR can inline the value without reopening the
+    /// property table.
     fn record_top_level_source_constant(
         &mut self,
         expression: ExprId,
@@ -29590,7 +29543,7 @@ impl<'a> Checker<'a> {
                 let actual = self.expr_types[argument.0 as usize];
                 self.expect_call_arg_labeled(
                     scope,
-                    ParameterTypeExpectation { expected, declared },
+                    ParameterTypeExpectation::new(expected, declared),
                     argument,
                     actual,
                     has_receiver,
@@ -29620,7 +29573,7 @@ impl<'a> Checker<'a> {
             }
             self.expect_call_arg_labeled(
                 scope,
-                ParameterTypeExpectation { expected, declared },
+                ParameterTypeExpectation::new(expected, declared),
                 argument,
                 self.expr_types[argument.0 as usize],
                 false,
@@ -31609,6 +31562,7 @@ impl<'a> Checker<'a> {
             }
         }
         if !self.fragment.is_type_use_annotations() {
+            self.check_class_function_supertypes(cl);
             self.check_class_missing_supertypes(cl, d, current_owner, is_anonymous_object);
         }
         self.validate_class_superclass(d, cl, current_owner, body_local_class);
@@ -35535,10 +35489,7 @@ impl<'a> Checker<'a> {
     ) {
         self.expect_call_arg_labeled(
             scope,
-            ParameterTypeExpectation {
-                expected,
-                declared: expected,
-            },
+            ParameterTypeExpectation::new(expected, expected),
             argument,
             actual,
             false,
@@ -35558,7 +35509,9 @@ impl<'a> Checker<'a> {
         lambda_has_receiver: bool,
         implicit_lambda_label: Option<&str>,
     ) {
-        let ParameterTypeExpectation { expected, declared } = parameter;
+        let ParameterTypeExpectation {
+            expected, declared, ..
+        } = parameter;
         let expected = self.written_through_capture(argument, expected);
         self.record_reference_type_variable_inputs(argument, declared);
         // Some selected call paths validate their arguments directly rather than through
@@ -35792,7 +35745,7 @@ impl<'a> Checker<'a> {
         {
             return;
         }
-        if !receiver_capture::parameter_admits_null(declared) {
+        if !parameter.enhanced && !receiver_capture::parameter_admits_null(declared) {
             self.narrow_platform_value(expected, argument, PlatformNarrowing::Argument);
         }
         if self.report_uninferred_call_argument(scope, argument, expected, actual) {
@@ -36431,10 +36384,7 @@ impl<'a> Checker<'a> {
                 .map_or(*expected, |&(shape, _)| shape);
             self.expect_call_arg_labeled(
                 scope,
-                ParameterTypeExpectation {
-                    expected: substituted,
-                    declared,
-                },
+                ParameterTypeExpectation::new(substituted, declared),
                 argument,
                 actual,
                 has_receiver,
@@ -37299,16 +37249,15 @@ impl<'a> Checker<'a> {
                 IntegerConstant::Signed(value) => {
                     self.contextual_signed_integer_literal_type(i64::from(value), Some(expected))
                 }
-                IntegerConstant::Unsigned(value) => {
-                    let Some(value) = i64::try_from(value).ok() else {
-                        return Ty::ULong;
-                    };
-                    self.contextual_unsigned_integer_literal_type(value, Some(expected))
-                }
-                IntegerConstant::DivisionByZero => self.contextual_integer_literal_type(
-                    Some(expected),
-                    IntegerConstant::division_by_zero_type,
-                ),
+                IntegerConstant::Unsigned(value) => i64::try_from(value)
+                    .map_or(Ty::ULong, |value| {
+                        self.contextual_unsigned_integer_literal_type(value, Some(expected))
+                    }),
+                IntegerConstant::DivisionByZero | IntegerConstant::ExplicitCall => self
+                    .contextual_integer_literal_type(
+                        Some(expected),
+                        IntegerConstant::division_by_zero_type,
+                    ),
             }
         } else if expected.non_null().is_fun() {
             self.expression_function_types(scope, expression, nominal)
@@ -39344,7 +39293,7 @@ impl<'a> Checker<'a> {
                     .map(|local| (local.write_ty.unwrap_or(local.ty), local.write_ty.is_some()));
                 let backing_field = matches!(
                     self.expr_lowers.get(&target),
-                    Some(ExprLowering::BackingFieldRead)
+                    Some(ExprLowering::BackingFieldRead { .. })
                 )
                 .then_some((read_ty, true));
                 let property = if local_binding.is_none() && backing_field.is_none() {
@@ -40411,8 +40360,7 @@ impl<'a> Checker<'a> {
                 if let Some(receiver) = self.field_receiver(scope) {
                     self.mark_implicit_receiver_selection(e, receiver);
                 }
-                self.expr_lowers.insert(e, ExprLowering::BackingFieldRead);
-                self.field_ty.unwrap()
+                self.backing_field_read_ty(scope, e)
             }
             None => {
                 // A genuinely narrowed `this` needs the dedicated cast handoff below. The ordinary

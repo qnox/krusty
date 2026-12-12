@@ -1,23 +1,41 @@
-/* krusty native runtime: the process boundary. `_start`, the arguments and environment the kernel
-   hands it, standard input, and the end of the process. Hand-written freestanding C; build.rs
-   compiles it into the runtime for every target. */
+/* krusty native runtime: process entry, arguments and environment, and standard input.
+   Hand-written freestanding C; build.rs compiles it into the runtime. */
 #include "krusty_internal.h"
 
 void kt_program_entry(void);
 
-/* What the kernel left on the initial stack, read once by `kt_process_start`: the argument vector
-   and, after its terminating NULL, the environment's. */
+/* The startup ABI supplies a NUL-terminated UTF-8 argument vector and environment. */
 static kt_int kt_argc;
 static char **kt_argv;
 static char **kt_envp;
 
-/* Where `_start` goes: record the initial stack, run the program, and end the process with status
-   0, as a Kotlin `main` that returns does. Ending here rather than returning matters because there
-   is nothing to return to: the instruction after the call would trap, reporting a normal end as a
-   crash. */
+#if !defined(__linux__)
+__attribute__((noreturn)) static void kt_run_program(kt_int argc, char **argv, char **envp) {
+    kt_argc = argc;
+    kt_argv = argv;
+    kt_envp = envp;
+    kt_os_thread_begin();
+    kt_program_entry();
+    kt_sys_exit(0);
+}
+
+#endif
+
+#if defined(__APPLE__)
+
+/* dyld calls the LC_MAIN entry with the C main arguments. */
+__attribute__((noreturn)) void kt_process_start(int argc, char **argv, char **envp) {
+    kt_run_program(argc, argv, envp);
+}
+
+#elif defined(_WIN32)
+
+#include "krusty_windows_start.h"
+
+#else
+
+/* On Linux every supported architecture starts with argc, argv, and envp on the kernel stack. */
 __attribute__((noreturn, used)) void kt_process_start(long *initial_stack) {
-    /* The System V process-start layout every supported architecture shares: argc, then argv's
-       pointers and a NULL, then envp's pointers and a NULL. */
     kt_argc = (kt_int)initial_stack[0];
     kt_argv = (char **)(initial_stack + 1);
     kt_envp = kt_argv + kt_argc + 1;
@@ -50,6 +68,8 @@ __asm__(".globl _start\n"
 #else
 #error "krusty native: unsupported architecture"
 #endif
+
+#endif /* process entry ABI */
 
 char **kt_process_environment(void) { return kt_envp; }
 
@@ -179,7 +199,7 @@ static bool kt_stdin_ended;
 
 static bool kt_stdin_fill(void) {
     while (!kt_stdin_ended) {
-        long got = kt_sys_read(0, kt_stdin_buffer, KT_STDIN_BUFFER);
+        intptr_t got = kt_sys_read(0, kt_stdin_buffer, KT_STDIN_BUFFER);
         if (got == -KT_EINTR) {
             continue;
         }

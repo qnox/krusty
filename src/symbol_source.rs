@@ -211,6 +211,37 @@ impl HierarchyMemberMemo {
     }
 }
 
+/// The state one compilation's consumers share through its symbol source, which the resolver owns
+/// and the source only keeps alive: the slot holds a value of one type the first caller chose.
+#[derive(Default)]
+pub struct SharedCompilationState(std::sync::Mutex<Option<Box<dyn std::any::Any + Send>>>);
+
+impl SharedCompilationState {
+    /// Run `with` on the state, `T::default()` before the first use. A failed use discards the state,
+    /// so the next use starts again from a default, and a use that re-enters starts from a default
+    /// of its own.
+    pub(crate) fn read<T: Default + Send + 'static, E, R>(
+        &self,
+        with: impl FnOnce(&mut T) -> Result<R, E>,
+    ) -> Result<R, E> {
+        let mut state = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+            .and_then(|state| state.downcast::<T>().ok())
+            .unwrap_or_default();
+        let result = with(&mut state);
+        if result.is_ok() {
+            *self
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(state);
+        }
+        result
+    }
+}
+
 /// Subtype answers between ground types over one stable source unit.
 ///
 /// Whether one type is a subtype of another is a function of the source's declarations when
@@ -259,6 +290,8 @@ impl GroundSubtypeMemo {
 pub struct ProviderMemos {
     pub(crate) builtin_implementations: BuiltinImplementationMemo,
     pub(crate) hierarchy_members: HierarchyMemberMemo,
+    /// The checked KLIB body graph this compilation's consumers extend.
+    pub(crate) body_graph: SharedCompilationState,
 }
 
 /// A provider of declarations — a module's AST or a compiled library. The arg-independent metadata
@@ -267,6 +300,12 @@ pub trait SymbolSource {
     /// The provider's memo of builtin implementation facts, for a provider whose declarations are
     /// fixed for its lifetime. A source that combines others, or whose declarations change, has none.
     fn builtin_implementation_memo(&self) -> Option<&BuiltinImplementationMemo> {
+        None
+    }
+
+    /// The checked KLIB body graph of this compilation, extended by each consumer that needs the
+    /// facts of the bodies its roots reach. A source with none checks a graph for each request.
+    fn checked_klib_body_graph(&self) -> Option<&SharedCompilationState> {
         None
     }
 
@@ -336,6 +375,17 @@ pub trait SymbolSource {
     /// the alias. A common source sees no alias and types the `expect` classifier as its own.
     fn actualized_expect(&self, _internal: TypeName) -> Option<TypeName> {
         None
+    }
+
+    /// An applied nominal hierarchy edge in this provider's source view. The hierarchy
+    /// declaration can change across fragments even when the input type is identical.
+    fn project_nominal_supertypes(&self, ty: Ty) -> Option<Vec<Ty>> {
+        let classifier = self.classifier_for_hierarchy(ty.kotlin_class_internal()?)?;
+        Some(crate::symbol_resolver::projected_supertypes(
+            self,
+            &classifier,
+            ty,
+        ))
     }
 
     /// Whether `name` is a package directly inside `parent` in this source.
@@ -793,6 +843,8 @@ pub(crate) struct SymbolQueryCache {
             Option<Option<crate::types::ClassifierDeclarationName>>,
         >,
     >,
+    /// Applied nominal parents are valid only within the declaration view this cache owns.
+    nominal_supertypes: std::cell::RefCell<crate::fx_hash::HashMap<Ty, Box<[Ty]>>>,
     /// Keyed by NAME, and every miss and hit hashes that string. The default hasher is SipHash,
     /// which is a cryptographic-strength choice this cache does not need: the keys are internal
     /// declaration spellings, never attacker-supplied, and the map lives and dies inside one source
@@ -891,6 +943,18 @@ impl SymbolSource for CachedCompositeSource<'_> {
 
     fn companion_protected_member_exposure(&self, member: CompanionMember<'_>) -> Option<bool> {
         self.source.companion_protected_member_exposure(member)
+    }
+
+    fn project_nominal_supertypes(&self, ty: Ty) -> Option<Vec<Ty>> {
+        if let Some(applied) = self.cache.nominal_supertypes.borrow().get(&ty) {
+            return Some(applied.to_vec());
+        }
+        let applied = self.source.project_nominal_supertypes(ty)?;
+        self.cache
+            .nominal_supertypes
+            .borrow_mut()
+            .insert(ty, applied.clone().into_boxed_slice());
+        Some(applied)
     }
 
     fn actualized_expect(&self, internal: TypeName) -> Option<TypeName> {
