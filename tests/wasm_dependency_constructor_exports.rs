@@ -178,6 +178,14 @@ fn wasm_official_dependency_generic_secondary_construction_runs_the_selected_con
     );
 }
 
+#[test]
+fn wasm_official_dependency_inherited_member_keeps_a_private_supertype_argument() {
+    run_against_official_producer(
+        include_str!("box_regressions/multimodule/dependencyPrivateAppliedSupertype.kt"),
+        "DependencyPrivateAppliedSupertype",
+    );
+}
+
 /// An interface member a class reaches only through a supertype is implemented by the member
 /// its superclass inherits, for public classes and for classes private to the library.
 #[test]
