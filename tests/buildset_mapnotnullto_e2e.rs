@@ -87,6 +87,41 @@ fn open_builder_number_bound_matches_kotlinc() {
     );
 }
 
+#[test]
+fn nested_continuation_lambda_inherits_outer_type_parameter_without_leaving_inference_variables() {
+    let source = "\
+import kotlin.coroutines.Continuation
+import kotlin.coroutines.EmptyCoroutineContext
+import kotlin.coroutines.startCoroutine
+
+suspend fun produce(value: String): String = value
+
+fun <T> runSuspend(block: suspend () -> T): T {
+    var result: Result<T>? = null
+    block.startCoroutine(Continuation(EmptyCoroutineContext) { result = it })
+    return result!!.getOrThrow()
+}
+
+fun box(): String = runSuspend { produce(\"OK\") }
+";
+    let result = common::compiler_diagnostics_with_shared_args(
+        &[("ContinuationLambda.kt", source)],
+        &[common::stdlib_jar()],
+        &[],
+    );
+    let krusty = complete_diagnostics(&result.krusty_stdout, &result.krusty_stderr);
+    let kotlinc = complete_diagnostics("", &result.reference_stderr);
+    assert_eq!(
+        (result.krusty_code, krusty.len(), krusty),
+        (result.reference_code, kotlinc.len(), kotlinc),
+        "krusty stdout:\n{}\nkrusty stderr:\n{}\nkotlinc stderr:\n{}",
+        result.krusty_stdout,
+        result.krusty_stderr,
+        result.reference_stderr
+    );
+    common::expect_box_ok_with_stdlib(source, "ContinuationLambdaKt");
+}
+
 /// Errors from both streams, in emission order: stderr first, then any error a compiler wrote
 /// to stdout. A successful compile's `ok:` line contributes nothing.
 fn complete_diagnostics(stdout: &str, stderr: &str) -> Vec<common::CompilerError> {

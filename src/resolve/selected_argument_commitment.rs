@@ -308,6 +308,7 @@ impl Checker<'_> {
         };
         let site = self.call_site(call);
         let mut argument_bindings = Vec::with_capacity(args.len());
+        let mut reopened_lambdas = Vec::new();
         for (source, (&argument, &parameter)) in args.iter().zip(&argument_parameters).enumerate() {
             let Some((&array_or_parameter, &probed_actual)) =
                 params.get(parameter).zip(arg_tys.get(source))
@@ -400,16 +401,17 @@ impl Checker<'_> {
             // that call's frame. The declared parameter (`MutableSet<E>`) is the same type with
             // the variable erased back to the formal, and checking the body against it reports a
             // mismatch the frame would have kept as a constraint.
-            let reopened = matches!(self.file.expr(argument), Expr::Lambda { .. })
-                .then(|| self.reopen_call_lambda(call, argument, call_site_params, parameter))
-                .flatten();
+            let reopened = (open_at_call
+                && matches!(self.file.expr(argument), Expr::Lambda { .. }))
+            .then(|| self.reopen_call_lambda(call, argument, call_site_params, parameter))
+            .flatten();
             let expected = reopened.unwrap_or(expected);
+            let has_receiver = call_sig
+                .lambda_receiver_params
+                .get(parameter)
+                .copied()
+                .unwrap_or(false);
             let actual = if reopened.is_some() {
-                let has_receiver = call_sig
-                    .lambda_receiver_params
-                    .get(parameter)
-                    .copied()
-                    .unwrap_or(false);
                 self.check_expected_operand(
                     scope,
                     argument,
@@ -473,51 +475,90 @@ impl Checker<'_> {
                 ));
                 continue;
             }
-            self.expect_call_arg_labeled(
+            argument_bindings.push(self.commit_non_vararg_argument(NonVarargExpectation {
                 scope,
-                ParameterTypeExpectation {
-                    expected,
-                    declared,
-                    enhanced: !vararg_element
-                        && call_sig
-                            .java_declared_nonnull_params
-                            .get(parameter)
-                            .copied()
-                            .unwrap_or(false),
-                },
-                argument,
-                self.captured_call_argument(
-                    scope,
-                    argument,
-                    actual,
-                    super::receiver_capture::InferredParameter {
-                        expected,
-                        inferred: parameter_is_inferred,
-                    },
-                ),
-                call_sig
-                    .lambda_receiver_params
-                    .get(parameter)
-                    .copied()
-                    .unwrap_or(false),
-                implicit_lambda_label.as_deref(),
-            );
-            argument_bindings.push(self.finalized_selected_argument_binding(
-                scope,
+                call_sig,
                 argument,
                 parameter,
                 vararg_element,
-                SelectedArgumentSource {
-                    declared_type: source_declared_type,
-                    intersection: source_intersection,
-                    actual,
-                },
-            ));
+                expected,
+                declared,
+                actual,
+                parameter_is_inferred,
+                has_receiver,
+                implicit_lambda_label: implicit_lambda_label.as_deref(),
+                source_declared_type,
+                source_intersection: source_intersection.clone(),
+            }));
+            if let Some(site_expected) = reopened
+                .is_some()
+                .then(|| call_site_params.and_then(|params| params.get(parameter).copied()))
+                .flatten()
+            {
+                reopened_lambdas.push((
+                    argument_bindings.len() - 1,
+                    argument,
+                    parameter,
+                    vararg_element,
+                    site_expected,
+                    declared,
+                    parameter_is_inferred,
+                    has_receiver,
+                    source_declared_type,
+                    source_intersection,
+                ));
+            }
         }
         // `reopen_call_lambda` pushes this call's frame from the shared path. Close it before
         // returning so a nested extension cannot leave it above the enclosing lambda: that
         // lambda's probe pops one frame, and it must be its own.
         let reopened_solutions = self.absorb_reopened_call_frame(call);
+        if !reopened_solutions.is_empty() {
+            for (
+                binding_index,
+                argument,
+                parameter,
+                vararg_element,
+                site_expected,
+                declared,
+                parameter_is_inferred,
+                has_receiver,
+                source_declared_type,
+                source_intersection,
+            ) in reopened_lambdas
+            {
+                let resolved_expected =
+                    substitute_site_variables(site_expected, site, &reopened_solutions);
+                if resolved_expected == site_expected
+                    || crate::types::ty_mentions_call_variable(resolved_expected, site)
+                {
+                    continue;
+                }
+                let actual = self.check_expected_operand(
+                    scope,
+                    argument,
+                    resolved_expected,
+                    has_receiver,
+                    implicit_lambda_label.as_deref(),
+                );
+                argument_bindings[binding_index] =
+                    self.commit_non_vararg_argument(NonVarargExpectation {
+                        scope,
+                        call_sig,
+                        argument,
+                        parameter,
+                        vararg_element,
+                        expected: resolved_expected,
+                        declared,
+                        actual,
+                        parameter_is_inferred,
+                        has_receiver,
+                        implicit_lambda_label: implicit_lambda_label.as_deref(),
+                        source_declared_type,
+                        source_intersection,
+                    });
+            }
+        }
         if !self.commit_selected_argument_slots(call, slots, &call_sig.param_defaults) {
             return false;
         }
@@ -528,6 +569,64 @@ impl Checker<'_> {
         commitment.argument_bindings = argument_bindings;
         commitment.reopened_solutions = reopened_solutions;
         true
+    }
+
+    /// Record expectation and finalized binding for one non-whole-array selected call argument.
+    fn commit_non_vararg_argument(
+        &mut self,
+        input: NonVarargExpectation<'_, '_>,
+    ) -> SelectedArgumentBinding {
+        let NonVarargExpectation {
+            scope,
+            call_sig,
+            argument,
+            parameter,
+            vararg_element,
+            expected,
+            declared,
+            actual,
+            parameter_is_inferred,
+            has_receiver,
+            implicit_lambda_label,
+            source_declared_type,
+            source_intersection,
+        } = input;
+        self.expect_call_arg_labeled(
+            scope,
+            ParameterTypeExpectation {
+                expected,
+                declared,
+                enhanced: !vararg_element
+                    && call_sig
+                        .java_declared_nonnull_params
+                        .get(parameter)
+                        .copied()
+                        .unwrap_or(false),
+            },
+            argument,
+            self.captured_call_argument(
+                scope,
+                argument,
+                actual,
+                super::receiver_capture::InferredParameter {
+                    expected,
+                    inferred: parameter_is_inferred,
+                },
+            ),
+            has_receiver,
+            implicit_lambda_label,
+        );
+        self.finalized_selected_argument_binding(
+            scope,
+            argument,
+            parameter,
+            vararg_element,
+            SelectedArgumentSource {
+                declared_type: source_declared_type,
+                intersection: source_intersection,
+                actual,
+            },
+        )
     }
 
     /// Pop the frame [`Self::reopen_call_lambda`] opened for `call` and keep its concrete solutions.
@@ -812,6 +911,41 @@ fn required_indexed_operator_argument_slots(
 ) -> Result<Vec<Option<ExprId>>, &'static str> {
     indexed_operator_argument_slots(params, vararg_index, arguments, false)
         .ok_or(SELECTED_INDEXED_ARGUMENT_MISMATCH)
+}
+
+struct NonVarargExpectation<'a, 'scope> {
+    scope: &'a CheckerScope<'scope>,
+    call_sig: &'a CallSig,
+    argument: ExprId,
+    parameter: usize,
+    vararg_element: bool,
+    expected: Ty,
+    declared: Ty,
+    actual: Ty,
+    parameter_is_inferred: bool,
+    has_receiver: bool,
+    implicit_lambda_label: Option<&'a str>,
+    source_declared_type: Option<Ty>,
+    source_intersection: Option<super::intersection_inference::InferredIntersection>,
+}
+
+/// Substitute only call `site`'s own inference variables using `solutions`, leaving outer
+/// declarations' formals and other calls' variables untouched.
+fn substitute_site_variables(
+    ty: Ty,
+    site: crate::types::CallSiteIdentity,
+    solutions: &crate::symbol_resolver::GSigBinds,
+) -> Ty {
+    crate::types::ty_map_symbols(ty, &|symbol, bound| match symbol.kind() {
+        crate::types::TyKind::Var(name, _) => match crate::types::call_site_variable(name) {
+            Some(variable) if variable.site == site => solutions
+                .get(variable.formal)
+                .copied()
+                .unwrap_or_else(|| symbol.with_symbol_bound(bound)),
+            _ => symbol.with_symbol_bound(bound),
+        },
+        _ => symbol.with_symbol_bound(bound),
+    })
 }
 
 #[cfg(test)]
