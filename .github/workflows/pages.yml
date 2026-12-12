@@ -23,7 +23,8 @@ on:
       - "crates/krusty-browser/**"
       - "crates/krusty-core/**"
       - "crates/krusty-wasm/**"
-      - "src/**"
+      - "src/plugins/compose/boxes/corpus.txt"
+      - "scripts/sort-kotlin-versions.sh"
       # The compatibility page is built from these.
       - "docs/COMPATIBILITY.md"
       - "crates/krusty-core/src/kotlin_version/quirks.rs"

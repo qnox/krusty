@@ -28,7 +28,8 @@ fetch() {
     cp -- "$archive" "$assets/$name.klib"
 }
 
-release=$(awk '$1 !~ /^#/ && NF { release = $1 } END { print release }' kotlin-versions)
+release=$(awk '$1 !~ /^#/ && NF { print $1 }' kotlin-versions |
+    bash scripts/sort-kotlin-versions.sh | awk '!/-/ { stable = $0 } END { print stable }')
 fetch "$maven" org.jetbrains.kotlin kotlin-stdlib-wasm-js "$release" kotlin-stdlib-wasm-js
 
 # Use the same Compose runtime KLIBs as the project's Wasm conformance lane.
