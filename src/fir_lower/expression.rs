@@ -1644,7 +1644,7 @@ impl BodyLowering<'_> {
     /// Preserve the checked semantic conversion from a declaration's result to its call-site
     /// substitution. Whether that conversion crosses a physical ABI boundary is target-owned; the
     /// JVM records its answer after generic erasure.
-    fn declaration_result(
+    pub(super) fn declaration_result(
         &mut self,
         call: ExprId,
         declared: Option<Ty>,

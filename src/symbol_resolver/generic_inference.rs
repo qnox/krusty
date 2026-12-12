@@ -1443,10 +1443,32 @@ pub(crate) fn formal_fixed_exactly_by(
     !found.is_empty() && found.iter().all(|invariant| *invariant)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SameNameTypeParamPolicy {
+    SkipIdentity,
+    BindCallerTypeParam,
+}
+
 pub(super) fn unify_inferred_ty_impl(
     source: Option<&dyn SymbolSource>,
     sig: Ty,
     actual: Ty,
+    binds: &mut GSigBinds,
+) {
+    unify_inferred_ty_with_policy(
+        source,
+        sig,
+        actual,
+        SameNameTypeParamPolicy::SkipIdentity,
+        binds,
+    );
+}
+
+fn unify_inferred_ty_with_policy(
+    source: Option<&dyn SymbolSource>,
+    sig: Ty,
+    actual: Ty,
+    policy: SameNameTypeParamPolicy,
     binds: &mut GSigBinds,
 ) {
     if actual == Ty::Error {
@@ -1458,12 +1480,13 @@ pub(super) fn unify_inferred_ty_impl(
                 TyKind::StarProjection(_) => Ty::Nothing,
                 _ => actual.projection_inner().unwrap_or(actual),
             };
-            unify_inferred_ty_impl(source, inner, contributed, binds);
+            unify_inferred_ty_with_policy(source, inner, contributed, policy, binds);
         }
-        TyKind::OutProjection(inner) => unify_inferred_ty_impl(
+        TyKind::OutProjection(inner) => unify_inferred_ty_with_policy(
             source,
             inner,
             actual.projection_inner().unwrap_or(actual),
+            policy,
             binds,
         ),
         TyKind::StarProjection(_) => {}
@@ -1478,12 +1501,25 @@ pub(super) fn unify_inferred_ty_impl(
             // The variable's definitely-non-null face is the same identity: shaping `T!` against
             // `T!` reaches this collector as `T` against `T & Any`. Binding `T` to that face turns
             // the flexible identity into a new constraint and can later widen the result to `Any`.
+            // Expected return-type inference compares the callee's signature against the caller's
+            // rigid `TyParam` namespace, where a same-named `TyParam` (`val v: T by reg` inside
+            // `<reified T>`) IS valid return evidence; only an open `Var` remains a self-identity.
             let identity = match actual.kind() {
                 TyKind::DefinitelyNotNull(inner) => inner,
                 _ => actual,
             };
-            if matches!(identity.kind(), TyKind::TyParam(actual_name, _) | TyKind::Var(actual_name, _) if actual_name == name)
-            {
+            let is_same_name_identity = match policy {
+                SameNameTypeParamPolicy::SkipIdentity => matches!(
+                    identity.kind(),
+                    TyKind::TyParam(actual_name, _) | TyKind::Var(actual_name, _)
+                        if actual_name == name
+                ),
+                SameNameTypeParamPolicy::BindCallerTypeParam => matches!(
+                    identity.kind(),
+                    TyKind::Var(actual_name, _) if actual_name == name
+                ),
+            };
+            if is_same_name_identity {
                 return;
             }
             match binds.entry(name) {
@@ -1513,9 +1549,9 @@ pub(super) fn unify_inferred_ty_impl(
         TyKind::Fun(signature) => {
             if let TyKind::Fun(actual) = normalized_function_actual(source, actual).kind() {
                 for (parameter, actual) in signature.params.iter().zip(actual.params.iter()) {
-                    unify_inferred_ty_impl(source, *parameter, *actual, binds);
+                    unify_inferred_ty_with_policy(source, *parameter, *actual, policy, binds);
                 }
-                unify_inferred_ty_impl(source, signature.ret, actual.ret, binds);
+                unify_inferred_ty_with_policy(source, signature.ret, actual.ret, policy, binds);
             }
         }
         TyKind::Obj(name, arguments) => {
@@ -1549,30 +1585,36 @@ pub(super) fn unify_inferred_ty_impl(
             if let Some(TyKind::Obj(_, actual_arguments)) = projected.map(Ty::kind) {
                 let actual_arguments = star_bounded_arguments(source, name, &actual_arguments[..]);
                 for (argument, actual) in arguments.iter().zip(actual_arguments.iter()) {
-                    unify_inferred_ty_impl(source, *argument, *actual, binds);
+                    unify_inferred_ty_with_policy(source, *argument, *actual, policy, binds);
                 }
             }
         }
         TyKind::Nullable(inner) => {
-            unify_inferred_ty_impl(source, inner, nullable_generic_actual(actual), binds);
+            unify_inferred_ty_with_policy(
+                source,
+                inner,
+                nullable_generic_actual(actual),
+                policy,
+                binds,
+            );
         }
         TyKind::PlatformNullable(inner) => {
             let actual = nullable_generic_actual(actual);
             let inner = source
                 .map(|source| choose_platform_lower_face(source, inner, actual))
                 .unwrap_or(inner);
-            unify_inferred_ty_impl(source, inner, actual, binds);
+            unify_inferred_ty_with_policy(source, inner, actual, policy, binds);
         }
         TyKind::MutabilityFlexible(inner) => {
             let inner = source
                 .map(|source| choose_platform_lower_face(source, inner, actual))
                 .unwrap_or(inner);
-            unify_inferred_ty_impl(source, inner, actual, binds);
+            unify_inferred_ty_with_policy(source, inner, actual, policy, binds);
         }
         // `Optional<T & Any>` expected as `Optional<String>` fixes `T` to `String`. The
         // intersection does not hide the variable from the expected result.
         TyKind::DefinitelyNotNull(inner) => {
-            unify_inferred_ty_impl(source, inner, actual.non_null(), binds);
+            unify_inferred_ty_with_policy(source, inner, actual.non_null(), policy, binds);
         }
         _ => {}
     }
@@ -2270,15 +2312,22 @@ fn infer_generic_return_bindings_impl(
     mut admits: impl FnMut(Ty, Ty) -> bool,
 ) -> Option<GSigBinds> {
     let mut bindings = GSigBinds::default();
-    unify_inferred_ty_impl(source, generic_sig.ret, expected, &mut bindings);
+    unify_inferred_ty_with_policy(
+        source,
+        generic_sig.ret,
+        expected,
+        SameNameTypeParamPolicy::BindCallerTypeParam,
+        &mut bindings,
+    );
     // A star or `out` in the expected result bounds a variable from above only. A variable a
     // lambda returns (`() -> FC<T>` given `FC<*>`) is left to that evidence; any other variable
     // keeps the projection's bound as its solution.
     let mut known = GSigBinds::default();
-    unify_inferred_ty_impl(
+    unify_inferred_ty_with_policy(
         source,
         generic_sig.ret,
         without_projected_arguments(expected),
+        SameNameTypeParamPolicy::BindCallerTypeParam,
         &mut known,
     );
     bindings.retain(|formal, _| {

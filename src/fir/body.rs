@@ -2673,6 +2673,18 @@ impl FirBody {
         &self,
         callables: &mut crate::fx_hash::HashSet<CallableId>,
     ) {
+        if let Some(plan) = &self.property_delegate {
+            for call in plan
+                .provide_delegate
+                .iter()
+                .chain(std::iter::once(&plan.get_value))
+                .chain(plan.set_value.iter())
+            {
+                if let Some(callable) = call.target.module() {
+                    callables.insert(callable);
+                }
+            }
+        }
         // A local delegated-property convention is a selected semantic call even though its use
         // is represented by `LocalDelegateAccess`, not by an expression-level `FirCall`. Retained
         // inline bodies must publish these dependencies before their accessor plans are lowered in
