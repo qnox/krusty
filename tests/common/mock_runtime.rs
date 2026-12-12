@@ -51,6 +51,7 @@ const MOCK_RUNTIME_SOURCES: [(&str, &[&str]); 10] = [
             "Collections.kt",
             "Comparable.kt",
             "Enum.kt",
+            "EqualityBound.kt",
             "Function.kt",
             "Iterator.kt",
             "Library.kt",
@@ -97,64 +98,116 @@ const MOCK_RUNTIME_SOURCES: [(&str, &[&str]); 10] = [
     ("kotlin/annotation", &[]),
 ];
 
-/// The mock runtime beside `stdlib`, extracted once.
+/// The mock runtime beside `stdlib`, extracted once into a content-keyed subdirectory via an
+/// atomic directory rename so parallel worker processes never read partially written builtins or
+/// class files.
 fn mock_runtime_directory(stdlib: &Path) -> PathBuf {
     static DIRECTORIES: std::sync::Mutex<BTreeMap<PathBuf, PathBuf>> =
         std::sync::Mutex::new(BTreeMap::new());
+    static NEXT_STAGING: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let mut directories = DIRECTORIES.lock().unwrap_or_else(|e| e.into_inner());
     directories
         .entry(stdlib.to_path_buf())
         .or_insert_with(|| {
-            let directory = stdlib.with_extension("mock-runtime");
-            let file = std::fs::File::open(stdlib)
-                .unwrap_or_else(|error| panic!("open {}: {error}", stdlib.display()));
-            let mut archive = zip::ZipArchive::new(file)
-                .unwrap_or_else(|error| panic!("read {}: {error}", stdlib.display()));
-            let mut classes: Vec<(String, Vec<u8>, Option<String>)> = Vec::new();
-            for index in 0..archive.len() {
-                let mut entry = archive.by_index(index).expect("stdlib entry");
-                let name = entry.name().expect("stdlib entry name").into_owned();
-                let mut bytes = Vec::new();
-                std::io::Read::read_to_end(&mut entry, &mut bytes).expect("read stdlib entry");
-                if name.ends_with(".kotlin_builtins") {
-                    write_runtime_file(&directory, &name, &bytes);
-                } else if name.ends_with(".class") {
-                    let source = class_source_file(&bytes);
-                    classes.push((name, bytes, source));
+            let len = std::fs::metadata(stdlib)
+                .unwrap_or_else(|error| panic!("stat {}: {error}", stdlib.display()))
+                .len();
+            let hash = mock_runtime_hash(len);
+            let root = stdlib.with_extension("mock-runtime");
+            let directory = root.join(format!("v-{hash:016x}"));
+            if directory.is_dir() {
+                return directory;
+            }
+            std::fs::create_dir_all(&root)
+                .unwrap_or_else(|error| panic!("create {}: {error}", root.display()));
+            let seq = NEXT_STAGING.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let staging = root.join(format!("staging-{hash:016x}-{}-{seq}", std::process::id()));
+            if staging.exists() {
+                let _ = std::fs::remove_dir_all(&staging);
+            }
+            extract_mock_runtime(stdlib, &staging);
+            match std::fs::rename(&staging, &directory) {
+                Ok(()) => directory,
+                Err(error) => {
+                    let _ = std::fs::remove_dir_all(&staging);
+                    if directory.is_dir() {
+                        directory
+                    } else {
+                        panic!("publish {}: {error}", directory.display());
+                    }
                 }
             }
-            let from_mock_sources = |name: &str, source: &Option<String>| {
-                let package = name.rsplit_once('/').map_or("", |(package, _)| package);
-                source.as_deref().is_some_and(|source| {
-                    MOCK_RUNTIME_SOURCES
-                        .iter()
-                        .any(|(directory, files)| *directory == package && files.contains(&source))
-                })
-            };
-            // A multifile facade (`StandardKt`) inherits its parts (`StandardKt__StandardKt`), so a
-            // facade with any part compiled from the mock runtime's sources is kept with all of them.
-            let facades: BTreeSet<String> = classes
-                .iter()
-                .filter(|(name, _, source)| from_mock_sources(name, source))
-                .filter_map(|(name, _, _)| {
-                    name.trim_end_matches(".class")
-                        .split_once("__")
-                        .map(|(facade, _)| facade.to_string())
-                })
-                .collect();
-            for (name, bytes, source) in &classes {
-                let stem = name.trim_end_matches(".class");
-                let in_kept_facade = facades.contains(stem)
-                    || stem
-                        .split_once("__")
-                        .is_some_and(|(facade, _)| facades.contains(facade));
-                if from_mock_sources(name, source) || in_kept_facade {
-                    write_runtime_file(&directory, name, bytes);
-                }
-            }
-            directory
         })
         .clone()
+}
+
+fn mock_runtime_hash(stdlib_len: u64) -> u64 {
+    let mut hash = 0xcbf29ce484222325_u64;
+    let mut mix = |bytes: &[u8]| {
+        for &byte in bytes {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+        hash ^= 0xff;
+        hash = hash.wrapping_mul(0x100000001b3);
+    };
+    mix(&stdlib_len.to_le_bytes());
+    for (package, sources) in MOCK_RUNTIME_SOURCES {
+        mix(package.as_bytes());
+        for source in sources {
+            mix(source.as_bytes());
+        }
+    }
+    hash
+}
+
+fn extract_mock_runtime(stdlib: &Path, directory: &Path) {
+    let file = std::fs::File::open(stdlib)
+        .unwrap_or_else(|error| panic!("open {}: {error}", stdlib.display()));
+    let mut archive = zip::ZipArchive::new(file)
+        .unwrap_or_else(|error| panic!("read {}: {error}", stdlib.display()));
+    let mut classes: Vec<(String, Vec<u8>, Option<String>)> = Vec::new();
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index).expect("stdlib entry");
+        let name = entry.name().expect("stdlib entry name").into_owned();
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut entry, &mut bytes).expect("read stdlib entry");
+        if name.ends_with(".kotlin_builtins") {
+            write_runtime_file(directory, &name, &bytes);
+        } else if name.ends_with(".class") {
+            let source = class_source_file(&bytes);
+            classes.push((name, bytes, source));
+        }
+    }
+    let from_mock_sources = |name: &str, source: &Option<String>| {
+        let package = name.rsplit_once('/').map_or("", |(package, _)| package);
+        source.as_deref().is_some_and(|source| {
+            MOCK_RUNTIME_SOURCES
+                .iter()
+                .any(|(directory, files)| *directory == package && files.contains(&source))
+        })
+    };
+    // A multifile facade (`StandardKt`) inherits its parts (`StandardKt__StandardKt`), so a
+    // facade with any part compiled from the mock runtime's sources is kept with all of them.
+    let facades: BTreeSet<String> = classes
+        .iter()
+        .filter(|(name, _, source)| from_mock_sources(name, source))
+        .filter_map(|(name, _, _)| {
+            name.trim_end_matches(".class")
+                .split_once("__")
+                .map(|(facade, _)| facade.to_string())
+        })
+        .collect();
+    for (name, bytes, source) in &classes {
+        let stem = name.trim_end_matches(".class");
+        let in_kept_facade = facades.contains(stem)
+            || stem
+                .split_once("__")
+                .is_some_and(|(facade, _)| facades.contains(facade));
+        if from_mock_sources(name, source) || in_kept_facade {
+            write_runtime_file(directory, name, bytes);
+        }
+    }
 }
 
 /// The class file's `SourceFile` attribute, read straight from its constant pool and attributes.

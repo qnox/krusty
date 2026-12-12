@@ -1281,8 +1281,6 @@ pub struct TypeInfo {
     /// Declaration-scoped semantic identities for generic formals, keyed by declaration start and
     /// parallel to the source declaration's type-parameter list.
     resolved_declaration_type_parameters: HashMap<u32, Vec<String>>,
-    /// Classifier identity represented by an unbound `X::class` expression.
-    class_literal_targets: HashMap<ExprId, TypeName>,
     /// Fully checked annotation applications keyed by their classifier-reference occurrence.
     /// Lowering consumes these values directly and never reopens source scope or providers.
     applied_annotations: annotation_applications::CheckedAnnotationApplications,
@@ -2232,7 +2230,10 @@ impl TypeInfo {
     }
 
     pub fn class_literal_target(&self, expression: ExprId) -> Option<TypeName> {
-        self.class_literal_targets.get(&expression).copied()
+        self.expr_lowers
+            .get(&expression)
+            .and_then(ExprLowering::class_literal_constant)
+            .map(|(classifier, _)| classifier)
     }
 
     /// Whether a checked call selected a class/object member rather than a top-level, extension, or
@@ -2965,6 +2966,7 @@ pub enum ExprLowering {
     /// models the result as `java/lang/Class` (its identity makes `==` agree with kotlinc's `KClass`).
     ClassLiteral {
         unbound: Option<Ty>,
+        bare_array: bool,
     },
     /// Invocation of a receiver-function value selected after ordinary member resolution.
     ReceiverFnInvoke {
@@ -3113,6 +3115,7 @@ pub enum StmtLowering {
         /// therefore has no Kotlin property declaration identity.
         setter_declaration: Option<crate::fir::DeclarationId>,
         owner: TypeName,
+        name: String,
         ty: Ty,
         interface: bool,
         context_access: Option<Box<ResolvedPropertyAccess>>,
@@ -14227,103 +14230,20 @@ impl<'a> Checker<'a> {
             )),
         );
         if let Some((owner, interface, property)) = accessor_member_property {
-            let target_span = self.assignment_target_span(s);
-            let deferred_constructor_write = property.setter.is_none()
-                && self.is_deferred_constructor_property_write(scope, receiver, &name, owner);
-            if property.setter.is_none() && !deferred_constructor_write {
-                if !self.try_overloaded_assignment(scope, s, property.ty, value) {
-                    self.report_val_reassignment(target_span);
-                }
-                return;
-            }
-            let context_args = if deferred_constructor_write || property.context_count == 0 {
-                Vec::new()
-            } else {
-                let setter = property
-                    .setter
-                    .as_ref()
-                    .expect("a non-deferred writable property has a setter");
-                let Some(context_types) = setter.params.get(..property.context_count) else {
-                    self.diags.error(
-                        target_span,
-                        format!("No context argument for '{name}' found."),
-                    );
-                    return;
-                };
-                let Some(context_args) = self.select_context_arguments(scope, context_types) else {
-                    self.diags.error(
-                        target_span,
-                        format!("No context argument for '{name}' found."),
-                    );
-                    return;
-                };
-                context_args
-            };
-            if property.setter_visibility != Visibility::Public
-                && !self.receiver_callable_accessible(
-                    property.setter_visibility,
-                    owner,
-                    rt,
-                    property
-                        .setter
-                        .as_ref()
-                        .and_then(|setter| setter.external_identity),
-                )
-            {
-                self.report_inaccessible_property(
-                    property.setter_visibility,
-                    &name,
-                    property.ty,
-                    owner,
-                    property.getter.external_property_identity,
-                    target_span,
-                );
-            } else if !deferred_constructor_write {
-                self.report_companion_protected_subclass_use(
-                    property.setter_visibility,
-                    owner,
-                    property.stable_declaration,
-                    property
-                        .setter
-                        .as_ref()
-                        .and_then(|setter| setter.external_identity),
-                    property.is_const,
-                    target_span,
-                );
-            }
-            let value_ty = self.safe_member_assignment_value(
+            self.assign_accessor_member_property(
                 scope,
-                safe,
-                receiver,
-                receiver_ty,
-                value,
-                Some(property.ty),
-            );
-            let value_ty =
-                self.recorded_expression_type_for_expected(scope, value, value_ty, property.ty);
-            self.expect_assignable(
-                property.ty,
-                value_ty,
-                self.value_diagnostic_span(value, value_ty),
-                "assignment",
-            );
-            self.stmt_lowers.insert(
-                s,
-                StmtLowering::MemberPropertyWrite {
-                    stable_declaration: property.stable_declaration,
-                    backing_field: deferred_constructor_write,
-                    setter: property.setter.clone(),
-                    setter_declaration: property.setter_declaration.or(property.stable_declaration),
+                explicit_property_write::AccessorMemberWriteSite {
+                    stmt: s,
+                    receiver,
+                    receiver_ty,
+                    dispatch_receiver_ty: rt,
+                    safe,
+                    name,
+                    value,
                     owner,
-                    ty: property.ty,
                     interface,
-                    context_access: (!deferred_constructor_write).then(|| {
-                        Box::new(ResolvedPropertyAccess {
-                            property,
-                            context_args,
-                        })
-                    }),
                 },
+                property,
             );
             return;
         }
@@ -15958,7 +15878,7 @@ fun rejected(owner: Owner) { owner.hidden() }
         };
         let Some(TyKind::TyParam(actual, _)) =
             info.expr_lowers.get(&literal).and_then(|lowering| {
-                let ExprLowering::ClassLiteral { unbound } = lowering else {
+                let ExprLowering::ClassLiteral { unbound, .. } = lowering else {
                     return None;
                 };
                 unbound.map(|ty| ty.kind())
@@ -23063,7 +22983,6 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         resolved_unsafe_variance_occurrences: HashSet::default(),
         resolved_declaration_type_parameters: HashMap::default(),
         lexical_type_parameter_bounds: Default::default(),
-        class_literal_targets: HashMap::default(),
         applied_annotations: Default::default(),
         bound_annotation_identities: HashMap::default(),
         ret_ty: Ty::Unit,
@@ -24094,7 +24013,6 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         active_declaration_spelling_facts: _,
         resolved_declaration_spellings,
         resolved_declaration_type_parameters,
-        class_literal_targets,
         applied_annotations,
         expr_lowers,
         resolved_sam_conversions,
@@ -24427,7 +24345,6 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         resolved_declaration_types,
         resolved_declaration_spellings,
         resolved_declaration_type_parameters,
-        class_literal_targets,
         applied_annotations,
         anonymous_object_captures_by_class,
         anonymous_object_captures_by_construction,
@@ -25011,7 +24928,6 @@ struct Checker<'a> {
     /// Local functions have no stable module header, but assignability still needs the same bound
     /// inventory while their bodies are checked.
     lexical_type_parameter_bounds: type_parameter_bounds::LexicalBoundsIndex,
-    class_literal_targets: HashMap<ExprId, TypeName>,
     applied_annotations: annotation_applications::CheckedAnnotationApplications,
     /// Exact Pass-1 binding for each annotation occurrence owned by a bounded metadata fragment.
     /// The fragment consumes this handoff directly instead of reopening the temporary module
@@ -27783,6 +27699,7 @@ impl<'a> Checker<'a> {
             );
         }
         self.expr_types[e.0 as usize] = t;
+        self.note_open_postponed_type(e, t);
         t
     }
     fn span(&self, e: ExprId) -> Span {
@@ -28126,31 +28043,11 @@ impl<'a> Checker<'a> {
         let declared_params = shape.declared_params(&declared_signature.params);
         // Selection may admit a declaration bound that still contains a variable owned by an
         // enclosing postponed call. Admission only keeps this candidate in the overload set; the
-        // selected-call boundary must now publish the same relation into that owner's frame. For
-        // example, `C = MutableSet<E(call)>` under `C : MutableCollection<in String>` contributes
-        // `String <: E(call)` to the surrounding builder inference problem.
+        // selected-call boundary publishes the relation once the bound no longer names one of
+        // this call's own unsolved formals. `mapNotNullTo`'s `C : MutableCollection<in R>` stays
+        // quiet until the lambda fixes `R`, then contributes `String <: E(call)`.
         if let Some(signature) = selected.generic_sig.as_ref() {
-            for (index, formal) in signature.formals.iter().enumerate() {
-                let Some(actual) = selected_bindings.get(formal.as_str()).copied() else {
-                    continue;
-                };
-                for &bound in signature.formal_bounds.get(index).into_iter().flatten() {
-                    let expected =
-                        crate::symbol_resolver::ty_subst_keep_unbound(bound, &selected_bindings);
-                    if !self.receiver_is_assignable(actual, expected)
-                        && !self.nominal_function_bound_admits(actual, expected)
-                        && (self.postponed_call_mentions(actual)
-                            || self.postponed_call_mentions(expected))
-                    {
-                        self.expect_assignable(
-                            expected,
-                            actual,
-                            self.call_callee_name_span(call),
-                            "type argument",
-                        );
-                    }
-                }
-            }
+            self.publish_postponed_declaration_bounds(call, signature, &selected_bindings);
         }
         // Snapshot postponed producer ownership before selected-argument commitment turns those
         // calls into proper concrete values. Selection has already consumed their declaration
@@ -28186,6 +28083,8 @@ impl<'a> Checker<'a> {
         if !selected_arguments_valid {
             return Ty::Error;
         }
+        let reopened_return = self.apply_reopened_call_solutions(call, &mut selected_bindings);
+        let reopened_bindings = reopened_return.then(|| selected_bindings.clone());
         self.mark_selected_inline_lambdas(call, selected.flags.inline, &shape.call_sig);
         if let Some(signature) = selected.generic_sig.as_ref() {
             let mut actuals = Vec::new();
@@ -28270,27 +28169,39 @@ impl<'a> Checker<'a> {
                 &mut selected_bindings,
                 inferred,
             );
-            if has_postponed_constraints
+            // The lambda arguments above are what fix a formal the declaration bound still
+            // named. Publish that bound only now: an earlier pass would relate the enclosing
+            // builder variable to the still-open formal instead of to the solved type.
+            self.publish_postponed_declaration_bounds(call, signature, &selected_bindings);
+            let postponed_return = has_postponed_constraints
                 && crate::symbol_resolver::generic_bindings_satisfy_bounds(
                     signature,
                     &selected_bindings,
                     |actual, bound| self.generic_bound_admits(actual, bound),
-                )
-            {
-                let inferred_return = crate::symbol_resolver::ty_subst_keep_unbound(
-                    signature.ret,
-                    &selected_bindings,
                 );
-                if inferred_return != signature.ret || !signature.formals.is_empty() {
+            if postponed_return || reopened_return {
+                // Merged postponed bindings replace the commitment's return; otherwise it stands.
+                let return_bindings = reopened_bindings
+                    .as_ref()
+                    .filter(|_| !postponed_return)
+                    .unwrap_or(&selected_bindings);
+                let inferred_return =
+                    crate::symbol_resolver::ty_subst_keep_unbound(signature.ret, return_bindings);
+                if reopened_return
+                    || inferred_return != signature.ret
+                    || !signature.formals.is_empty()
+                {
                     ret = selected
                         .ret
                         .apply(signature.apply_return_policy(self.libraries, inferred_return));
                 }
-                crate::trace_compiler!(
-                    "generic_return",
-                    "selected call={} mapped bindings={selected_bindings:?} return={ret:?}",
-                    selected.callable.name,
-                );
+                if postponed_return {
+                    crate::trace_compiler!(
+                        "generic_return",
+                        "selected call={} mapped bindings={selected_bindings:?} return={ret:?}",
+                        selected.callable.name,
+                    );
+                }
             }
         }
         let omitted_default = self
@@ -36834,15 +36745,12 @@ impl<'a> Checker<'a> {
             })
     }
 
-    /// A bound containing an outer postponed-call variable is a constraint on that variable, not a
-    /// reason to discard the inner candidate. Candidate selection defers it; the authoritative
-    /// commit walk feeds the same `(bound, actual)` pair through `expect_assignable`, which records
-    /// the constraint in the active postponed frame before the outer call is finalized.
+    /// A bound holds, or an enclosing postponed variable can still be instantiated so that it
+    /// holds. Mentioning that variable is not enough: `MutableSet<E> : Number` fails for every `E`.
     fn generic_bound_admits(&self, actual: Ty, bound: Ty) -> bool {
         self.receiver_is_assignable(actual, bound)
             || self.nominal_function_bound_admits(actual, bound)
-            || self.postponed_call_mentions(actual)
-            || self.postponed_call_mentions(bound)
+            || self.postponed_bound_is_satisfiable(actual, bound)
     }
 
     /// Candidate-local bound admission for a flow-intersection witness. Each declared upper bound
@@ -42136,7 +42044,9 @@ impl<'a> Checker<'a> {
                 let Some(recv) = receiver else {
                     return unsupported(self);
                 };
-                let unbound = self.class_literal_unbound_receiver(scope, e, recv);
+                let (unbound, bare_array) = self
+                    .class_literal_unbound_receiver(scope, e, recv)
+                    .map_or((None, false), |(ty, bare_array)| (Some(ty), bare_array));
                 if unbound == Some(Ty::Error) {
                     return self.set(e, Ty::Error);
                 }
@@ -42159,14 +42069,13 @@ impl<'a> Checker<'a> {
                 }) else {
                     return unsupported(self);
                 };
-                if let Some(represented) = unbound
-                    .map(crate::types::stored_value_ty)
-                    .and_then(Ty::kotlin_class_internal)
-                {
-                    self.class_literal_targets.insert(e, represented);
-                }
-                self.expr_lowers
-                    .insert(e, ExprLowering::ClassLiteral { unbound });
+                self.expr_lowers.insert(
+                    e,
+                    ExprLowering::ClassLiteral {
+                        unbound,
+                        bare_array,
+                    },
+                );
                 return self.set(e, ty);
             }
             // A top-level reference without an expected type requires a unique overload.
@@ -43201,6 +43110,10 @@ impl<'a> Checker<'a> {
             None,
         ) {
             return Some(Ty::Error);
+        }
+        self.apply_reopened_call_solutions(e, &mut selected.bindings);
+        if let Some(signature) = selected.generic_sig.as_ref() {
+            self.publish_postponed_declaration_bounds(e, signature, &selected.bindings);
         }
         if let Some(signature) = selected.generic_sig.clone() {
             let return_info = selected.ret;

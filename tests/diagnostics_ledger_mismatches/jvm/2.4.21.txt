@@ -519,7 +519,6 @@ compiler/testData/diagnostics/tests/callableReference/resolve/withGenericFun.kt
 compiler/testData/diagnostics/tests/callableReference/resolve/withPlaceholderTypes.kt
 compiler/testData/diagnostics/tests/callableReference/subtypeArgumentFromRHSForReference.kt
 compiler/testData/diagnostics/tests/callableReference/suspendCallableReference.kt
-compiler/testData/diagnostics/tests/callableReference/typealiases.kt
 compiler/testData/diagnostics/tests/callableReference/unsupported/callableReferenceToLocalVariable.kt
 compiler/testData/diagnostics/tests/callableReference/unsupported/classLiteralsWithEmptyLHS.kt
 compiler/testData/diagnostics/tests/callableReference/unsupported/localVariable.kt
@@ -1422,7 +1421,6 @@ compiler/testData/diagnostics/tests/dataFlow/EmptyIf.kt
 compiler/testData/diagnostics/tests/dataFlow/IsExpression.kt
 compiler/testData/diagnostics/tests/dataFlow/assignment/assignToNewVal.kt
 compiler/testData/diagnostics/tests/dataFlow/assignment/kt6118.kt
-compiler/testData/diagnostics/tests/dataFlow/assignment/uninitializedValNullability.kt
 compiler/testData/diagnostics/tests/dataFlow/local/LocalClassDefaultParameters.kt
 compiler/testData/diagnostics/tests/dataFlow/smartCastWithLambdaAndCallableReference.kt
 compiler/testData/diagnostics/tests/dataFlowInfoTraversal/ArrayAccess.kt
@@ -2330,12 +2328,10 @@ compiler/testData/diagnostics/tests/imports/WrongImport.kt
 compiler/testData/diagnostics/tests/imports/brokenImport.kt
 compiler/testData/diagnostics/tests/imports/importFunctionWithAllUnderImportAfterNamedImport.kt
 compiler/testData/diagnostics/tests/imports/invisibleFakeReferenceInImport.kt
-compiler/testData/diagnostics/tests/imports/kt13112.kt
 compiler/testData/diagnostics/tests/imports/twoImportLists.kt
 compiler/testData/diagnostics/tests/inapplicableTargetPropertyImmutableInPrimaryConstructor.kt
 compiler/testData/diagnostics/tests/incompleteCode/checkNothingIsSubtype.kt
 compiler/testData/diagnostics/tests/incompleteCode/classesAndPropertiesAsExpressions.kt
-compiler/testData/diagnostics/tests/incompleteCode/controlStructuresErrors.kt
 compiler/testData/diagnostics/tests/incompleteCode/diagnosticWithSyntaxError/arrayExpression.kt
 compiler/testData/diagnostics/tests/incompleteCode/diagnosticWithSyntaxError/checkBackingFieldException.kt
 compiler/testData/diagnostics/tests/incompleteCode/diagnosticWithSyntaxError/completeFunctionArgumentsOfNestedCalls.kt
@@ -2753,10 +2749,8 @@ compiler/testData/diagnostics/tests/inference/pcla/noCompilerAssertionWithErrorT
 compiler/testData/diagnostics/tests/inference/pcla/oneParameter/oneTypeVariable/oneTypeInfoOrigin/targetTypes/FunctionWithReceiverToUnitImplicitLiteralsCase.kt
 compiler/testData/diagnostics/tests/inference/pcla/overloadResolutionByLambdaReturnType.kt
 compiler/testData/diagnostics/tests/inference/pcla/overloadResolutionWithTypeVariables.kt
-compiler/testData/diagnostics/tests/inference/pcla/propertySubstitution.kt
 compiler/testData/diagnostics/tests/inference/pcla/regresssions/exponentialErrorsInCS.kt
 compiler/testData/diagnostics/tests/inference/pcla/regresssions/exponentialErrorsInCSInitial.kt
-compiler/testData/diagnostics/tests/inference/pcla/semifixOuterVariable.kt
 compiler/testData/diagnostics/tests/inference/pcla/semifixOuterVariableFeatureDisabled.kt
 compiler/testData/diagnostics/tests/inference/pcla/smartCastOnBuilderController.kt
 compiler/testData/diagnostics/tests/inference/pcla/specialCallsWithCallableReferences.kt
@@ -3766,7 +3760,6 @@ compiler/testData/diagnostics/tests/multiplatform/hmpp/hmppRedeclarationWithExpe
 compiler/testData/diagnostics/tests/multiplatform/hmpp/hmppSignatureClash.kt
 compiler/testData/diagnostics/tests/multiplatform/hmpp/kt-55570.kt
 compiler/testData/diagnostics/tests/multiplatform/hmpp/kt57320.kt
-compiler/testData/diagnostics/tests/multiplatform/hmpp/multiplatformCompositeAnalysis/annotationMatching/typealiasedAsKClassArg.kt
 compiler/testData/diagnostics/tests/multiplatform/hmpp/multiplatformCompositeAnalysis/expectAndActualInTheSameModule.kt
 compiler/testData/diagnostics/tests/multiplatform/hmpp/multiplatformCompositeAnalysis/expectAndActualInTheSameModuleIncompatibilities.kt
 compiler/testData/diagnostics/tests/multiplatform/hmpp/multiplatformCompositeAnalysis/sealedInheritorsInComplexModuleStructure.kt
@@ -4803,7 +4796,6 @@ compiler/testData/diagnostics/tests/smartCasts/controlStructures/when.kt
 compiler/testData/diagnostics/tests/smartCasts/disableDfaBooleanVariables.kt
 compiler/testData/diagnostics/tests/smartCasts/elvis/basicOff.kt
 compiler/testData/diagnostics/tests/smartCasts/elvis/elvisResultSavedInVal.kt
-compiler/testData/diagnostics/tests/smartCasts/elvisExclExcl.kt
 compiler/testData/diagnostics/tests/smartCasts/elvisExprNotNull.kt
 compiler/testData/diagnostics/tests/smartCasts/enumEntryMembers.kt
 compiler/testData/diagnostics/tests/smartCasts/equalitySmartcast.kt
@@ -4812,8 +4804,6 @@ compiler/testData/diagnostics/tests/smartCasts/exclUnderAnd.kt
 compiler/testData/diagnostics/tests/smartCasts/explicitTypeArguments.kt
 compiler/testData/diagnostics/tests/smartCasts/extensionSafeCall.kt
 compiler/testData/diagnostics/tests/smartCasts/fakeSmartCastOnEquality.kt
-compiler/testData/diagnostics/tests/smartCasts/fieldExclExcl.kt
-compiler/testData/diagnostics/tests/smartCasts/fieldPlus.kt
 compiler/testData/diagnostics/tests/smartCasts/implicitReceiver.kt
 compiler/testData/diagnostics/tests/smartCasts/implicitThisOrLocalVar.kt
 compiler/testData/diagnostics/tests/smartCasts/incDecToNull.kt
@@ -4860,7 +4850,6 @@ compiler/testData/diagnostics/tests/smartCasts/localDelegatedProperty.kt
 compiler/testData/diagnostics/tests/smartCasts/localFunChanges.kt
 compiler/testData/diagnostics/tests/smartCasts/localObjectChanges.kt
 compiler/testData/diagnostics/tests/smartCasts/longElvisChain.kt
-compiler/testData/diagnostics/tests/smartCasts/loops/WhileTrueWithBreakInIfCondition.kt
 compiler/testData/diagnostics/tests/smartCasts/loops/callBreakBetweenInsideDoWhile.kt
 compiler/testData/diagnostics/tests/smartCasts/loops/callBreakSecondInsideDoWhile.kt
 compiler/testData/diagnostics/tests/smartCasts/loops/callBreakThirdInsideDoWhile.kt
@@ -4902,7 +4891,6 @@ compiler/testData/diagnostics/tests/smartCasts/objectLiterals/exclexclArgument.k
 compiler/testData/diagnostics/tests/smartCasts/objectLiterals/exclexclTwoArgument.kt
 compiler/testData/diagnostics/tests/smartCasts/objectLiterals/kt7110.kt
 compiler/testData/diagnostics/tests/smartCasts/openInSealed.kt
-compiler/testData/diagnostics/tests/smartCasts/ownerDeclaresBothModifies.kt
 compiler/testData/diagnostics/tests/smartCasts/propertyAsCondition.kt
 compiler/testData/diagnostics/tests/smartCasts/propertyToNotNull.kt
 compiler/testData/diagnostics/tests/smartCasts/publicVals/accessThrowOtherModule.kt
@@ -4919,8 +4907,6 @@ compiler/testData/diagnostics/tests/smartCasts/safeAs.kt
 compiler/testData/diagnostics/tests/smartCasts/safecalls/argument.kt
 compiler/testData/diagnostics/tests/smartCasts/safecalls/childProperty.kt
 compiler/testData/diagnostics/tests/smartCasts/safecalls/falseChain.kt
-compiler/testData/diagnostics/tests/smartCasts/safecalls/insideIfExpr.kt
-compiler/testData/diagnostics/tests/smartCasts/safecalls/nullableReceiverInLongChain.kt
 compiler/testData/diagnostics/tests/smartCasts/safecalls/nullableReceiverWithExclExcl.kt
 compiler/testData/diagnostics/tests/smartCasts/safecalls/propertyChain.kt
 compiler/testData/diagnostics/tests/smartCasts/safecalls/safeCallIsAlwaysNullable.kt
@@ -4956,7 +4942,6 @@ compiler/testData/diagnostics/tests/smartCasts/variables/capturedLoopVariable.kt
 compiler/testData/diagnostics/tests/smartCasts/variables/capturedWithControlJumps.kt
 compiler/testData/diagnostics/tests/smartCasts/variables/ifElseBlockInsideDoWhile.kt
 compiler/testData/diagnostics/tests/smartCasts/variables/ifElseBlockInsideDoWhileWithBreak.kt
-compiler/testData/diagnostics/tests/smartCasts/variables/lambdaBetweenArguments.kt
 compiler/testData/diagnostics/tests/smartCasts/variables/objectMembers.kt
 compiler/testData/diagnostics/tests/smartCasts/variables/propertyFromDependencyModule.kt
 compiler/testData/diagnostics/tests/smartCasts/variables/propertyOfLocalClass.kt
@@ -4974,15 +4959,10 @@ compiler/testData/diagnostics/tests/smartCasts/varnotnull/classDelegationDepreca
 compiler/testData/diagnostics/tests/smartCasts/varnotnull/classDelegationError.kt
 compiler/testData/diagnostics/tests/smartCasts/varnotnull/equalityAndIdentity.kt
 compiler/testData/diagnostics/tests/smartCasts/varnotnull/inference.kt
-compiler/testData/diagnostics/tests/smartCasts/varnotnull/initInTryReturnInCatch.kt
 compiler/testData/diagnostics/tests/smartCasts/varnotnull/leakingLambdaInCalledInPlace.kt
 compiler/testData/diagnostics/tests/smartCasts/varnotnull/nestedDoWhile.kt
 compiler/testData/diagnostics/tests/smartCasts/varnotnull/nestedLoops.kt
 compiler/testData/diagnostics/tests/smartCasts/varnotnull/plusplusMinusminus.kt
-compiler/testData/diagnostics/tests/smartCasts/varnotnull/prefixNullableClassIncrement.kt
-compiler/testData/diagnostics/tests/smartCasts/varnotnull/setNotNullInTry.kt
-compiler/testData/diagnostics/tests/smartCasts/varnotnull/setNullInTry.kt
-compiler/testData/diagnostics/tests/smartCasts/varnotnull/setNullInTryFinally.kt
 compiler/testData/diagnostics/tests/smartCasts/varnotnull/toFlexibleType.kt
 compiler/testData/diagnostics/tests/smartCasts/varnotnull/unnecessaryWithMap.kt
 compiler/testData/diagnostics/tests/smartCasts/varnotnull/varCapturedInClosure.kt

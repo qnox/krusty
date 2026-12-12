@@ -168,7 +168,6 @@ compiler/testData/diagnostics/tests/collectionLiterals/testsWithEqualityOperator
 compiler/testData/diagnostics/tests/collectionLiterals/userTypes/companionBlockOfs/ambiguity.kt
 compiler/testData/diagnostics/tests/collectionLiterals/userTypes/nonGenericCollectionWithGenericElementType.kt
 compiler/testData/diagnostics/tests/collectionLiterals/userTypes/nonGenericCollectionWithGenericElementTypeAssignments.kt
-compiler/testData/diagnostics/tests/collectionLiterals/withPcla/kt86618.kt
 compiler/testData/diagnostics/tests/companionBlocks/binaryPoisoningBefore2_5.kt
 compiler/testData/diagnostics/tests/companionBlocks/binaryPoisoningDisabledFrom2_5.kt
 compiler/testData/diagnostics/tests/companionBlocks/companionPropertyConflicting.kt
@@ -1076,7 +1075,6 @@ compiler/testData/diagnostics/testsWithStdLib/contracts/propertyAccessors/overri
 compiler/testData/diagnostics/testsWithStdLib/contracts/smartcasts/catchExceptionSpilling.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/callableReference/property.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/inlineCrossinline/inlineOrdinaryOfNoinlineSuspend.kt
-compiler/testData/diagnostics/testsWithStdLib/coroutines/kt28658.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/mixingSuspendability.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/nonModifierFormForBuiltInRenameOnImport.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/nonModifierFormForBuiltInRenameOnImportAfter.kt
@@ -1128,8 +1126,6 @@ compiler/testData/diagnostics/testsWithStdLib/native/nonFunction.kt
 compiler/testData/diagnostics/testsWithStdLib/native/trait.kt
 compiler/testData/diagnostics/testsWithStdLib/outstar.kt
 compiler/testData/diagnostics/testsWithStdLib/pcla/buildListRemoveAddInBranches.kt
-compiler/testData/diagnostics/testsWithStdLib/pcla/buildListToUpperBound.kt
-compiler/testData/diagnostics/testsWithStdLib/pcla/buildListToUpperBoundForbidden.kt
 compiler/testData/diagnostics/testsWithStdLib/problems/invokePriorityComplex.kt
 compiler/testData/diagnostics/testsWithStdLib/problems/qualifierPriority.kt
 compiler/testData/diagnostics/testsWithStdLib/properties/backingField/backingFieldInitializedInInit.kt
