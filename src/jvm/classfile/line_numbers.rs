@@ -411,6 +411,15 @@ impl CodeBuilder {
         self.dead_line.kept = false;
     }
 
+    /// Set whether dead code keeps its last line and jump targets, returning the previous state.
+    pub fn set_kept_dead_lines(&mut self, kept: bool) -> bool {
+        std::mem::replace(&mut self.dead_line.kept, kept)
+    }
+
+    pub(crate) fn keeps_dead_lines(&self) -> bool {
+        self.dead_line.kept
+    }
+
     /// Whether the last entry numbers `line` on a `nop` written just behind the cursor, the
     /// provisional anchor that closes a spliced lambda's frame.
     pub fn line_anchored_by_trailing_nop(&self, line: u16) -> bool {
@@ -704,6 +713,34 @@ mod tests {
         code.aconst_null();
         code.mark_in_place_call_line(index, 0, 6);
         assert_eq!(code.line_marks(), &[(0, 6), (0, 5)]);
+    }
+
+    /// `set_kept_dead_lines` preserves outer state across nested regions, and an inlined line inside
+    /// dead code survives at offset 0 once control revives at a handler or join.
+    #[test]
+    fn nested_kept_dead_lines_revive_inlined_line_at_zero() {
+        let mut code = CodeBuilder::new(0);
+        let target = code.new_label();
+        let handler = code.new_label();
+        code.mark_line(3);
+        code.athrow();
+        assert!(!code.keeps_dead_lines());
+        let outer = code.set_kept_dead_lines(true);
+        assert!(!outer);
+        let inner = code.set_kept_dead_lines(true);
+        assert!(inner);
+        code.copy_inlined_line(6, handler);
+        code.goto(target);
+        assert_eq!(code.dead_jump_targets, vec![target]);
+        assert!(code.set_kept_dead_lines(inner));
+        assert!(code.keeps_dead_lines());
+        assert!(code.set_kept_dead_lines(outer));
+        assert!(!code.keeps_dead_lines());
+
+        code.bind_external_target(handler);
+        code.bind(target);
+        code.ret_void();
+        assert_eq!(code.line_marks(), &[(0, 3), (0, 6)]);
     }
 
     #[test]

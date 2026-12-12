@@ -1746,6 +1746,7 @@ impl Emitter<'_> {
                 baseline
             }
         };
+        let prev_kept_dead_lines = code.set_kept_dead_lines(true);
         for (at, node) in inlined.nodes.iter().enumerate() {
             match node {
                 Node::Label(label) => {
@@ -1846,6 +1847,7 @@ impl Emitter<'_> {
                 }
             }
         }
+        code.set_kept_dead_lines(prev_kept_dead_lines);
         code.ensure_locals(top_local);
         if !self.record_locals {
             return;

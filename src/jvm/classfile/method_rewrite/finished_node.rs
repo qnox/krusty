@@ -310,6 +310,24 @@ fn builder_labels(
             *target = retargeted;
         }
     }
+    for &label in &builder.dead_jump_targets {
+        if label.builder != builder.id {
+            continue;
+        }
+        let Some(&offset) = builder.labels.get(label.index as usize) else {
+            continue;
+        };
+        if offset > code_len || builder.is_dead_bound(label.index) {
+            continue;
+        }
+        let target = *own.entry(label.index).or_insert_with(|| {
+            fresh.push(label.index);
+            node.new_label()
+        });
+        if !node.dead_arrival_labels.contains(&target) {
+            node.dead_arrival_labels.push(target);
+        }
+    }
     fresh.sort_by_key(|&label| (builder.bind_sequence(label as usize), label));
     let mut standing: BTreeMap<usize, Vec<(Node, bool)>> = BTreeMap::new();
     for label in fresh {
@@ -543,6 +561,54 @@ mod tests {
                 Node::Insn(Insn::Op(0x00)),
             ],
             "{nodes:?}"
+        );
+    }
+
+    #[test]
+    fn dead_jump_targets_remain_temporary_arrivals() {
+        let mut writer = ClassWriter::new("T", "java/lang/Object");
+        let mut code = CodeBuilder::new(1);
+        let try_start = code.new_label();
+        let try_end = code.new_label();
+        let handler = code.new_label();
+        let join = code.new_label();
+        code.add_exception(try_start, try_end, handler, 0);
+        code.bind(try_start);
+        code.aconst_null();
+        code.athrow();
+        code.set_kept_dead_lines(true);
+        code.aconst_null();
+        code.astore(1);
+        code.goto(join);
+        code.set_kept_dead_lines(false);
+        code.bind(try_end);
+        code.bind_handler(handler, &[(try_start, try_end)]);
+        code.pop();
+        code.aconst_null();
+        code.astore(1);
+        code.bind(join);
+        code.aload(1);
+        code.areturn();
+        code.ensure_locals(2);
+        code.link();
+        writer.add_method(
+            ACC_PUBLIC | ACC_STATIC,
+            "f",
+            "(Ljava/lang/Object;)Ljava/lang/Object;",
+            &code,
+        );
+
+        let bytes = writer.finish();
+        let read = crate::jvm::classreader::read_method_code(
+            &bytes,
+            "f",
+            "(Ljava/lang/Object;)Ljava/lang/Object;",
+        )
+        .expect("finished method");
+        // Without `join` recorded as a dead arrival, `astore_1; aload_1` folds to empty (1 local).
+        assert_eq!(
+            read.max_locals, 2,
+            "expected astore_1/aload_1 preserved across dead-jump arrival"
         );
     }
 }

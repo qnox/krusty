@@ -171,6 +171,8 @@ pub struct MethodNode {
     pub try_catch_blocks: Vec<TryCatchBlock>,
     pub local_variables: Vec<LocalVariable>,
     pub(crate) inline_local_ranges: Vec<InlineLocalRange>,
+    /// Targets of dead jumps recorded during emission, kept as arrivals for temporary cleanup.
+    pub(crate) dead_arrival_labels: Vec<LabelId>,
     pub max_stack: u16,
     pub max_locals: u16,
     pub(super) label_count: u32,
@@ -187,6 +189,7 @@ impl MethodNode {
             try_catch_blocks: Vec::new(),
             local_variables: Vec::new(),
             inline_local_ranges: Vec::new(),
+            dead_arrival_labels: Vec::new(),
             max_stack: 0,
             max_locals: 0,
             label_count: 0,
