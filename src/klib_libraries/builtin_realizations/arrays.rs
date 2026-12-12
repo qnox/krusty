@@ -9,14 +9,7 @@ pub(in super::super) fn realize_array_constructor(
     shape: &LibraryType,
     member: &mut LibraryMember,
 ) {
-    if !compiler_builtin_owner {
-        return;
-    }
-    if owner == crate::types::wk::array() && is_initializing_constructor(member, owner) {
-        realize_reference_array_initialization(shape, member);
-        return;
-    }
-    if !is_size_constructor(member, owner) {
+    if !compiler_builtin_owner || !is_size_constructor(member, owner) {
         return;
     }
     if owner == crate::types::wk::array() {
@@ -38,62 +31,6 @@ fn is_size_constructor(member: &LibraryMember, owner: TypeName) -> bool {
         && !member.suspend()
         && !member.is_operator()
         && !member.is_infix()
-}
-
-/// `<init>(size: Int, init: (Int) -> T)` of `owner`, with nothing else a plain loop could not honour.
-fn is_initializing_constructor(member: &LibraryMember, owner: TypeName) -> bool {
-    member.owner == Some(owner)
-        && member.name == "<init>"
-        && member.params.len() == 2
-        && member.params[0] == Ty::Int
-        && member.ret == Ty::Unit
-        && member.context_count == 0
-        && member.call_sig.vararg_index.is_none()
-        && !member.call_sig.param_defaults.contains(&true)
-        && !member.suspend()
-        && !member.is_operator()
-        && !member.is_infix()
-}
-
-fn realize_reference_array_initialization(shape: &LibraryType, member: &mut LibraryMember) {
-    if shape.kind != TypeKind::Class
-        || shape.own_type_parameter_count != 1
-        || shape.type_params().len() != 1
-        || shape.outer_instance.is_some()
-    {
-        return;
-    }
-    let Some(signature) = &member.generic_sig else {
-        return;
-    };
-    let [bounds] = shape.type_param_bounds().as_slice() else {
-        return;
-    };
-    let bound = match bounds.as_slice() {
-        [] => Ty::nullable(Ty::obj_name(crate::types::wk::any())),
-        [bound] => *bound,
-        _ => return,
-    };
-    let element = Ty::ty_param(&shape.type_params()[0], bound);
-    if signature.formals == *shape.type_params()
-        && signature.formal_bounds == *shape.type_param_bounds()
-        && signature.receiver.is_none()
-        && signature.params.len() == 2
-        && signature.params[0] == Ty::Int
-        && matches!(
-            signature.params[1].kind(),
-            crate::types::TyKind::Fun(function)
-                if function.params == [Ty::Int]
-                    && function.ret == element
-                    && function.context_count == 0
-                    && !function.has_receiver
-                    && !function.suspend
-        )
-        && signature.ret == Ty::array(element)
-        && signature.return_policy == GenericReturnPolicy::Exact
-    {
-        member.semantic_role = Some(SemanticCallRole::KotlinArrayInitialization);
-    }
 }
 
 /// A compiler-provided specialized array of a signed primitive (`IntArray`, ...): a final,
@@ -188,39 +125,6 @@ mod tests {
                 constructor.semantic_role
             );
         }
-    }
-
-    #[test]
-    fn the_initializing_array_constructor_is_an_array_initialization() {
-        let owner = crate::types::wk::array();
-        let (shape, _) = declaration();
-        let element = Ty::ty_param(
-            &shape.type_params()[0],
-            Ty::nullable(Ty::obj_name(crate::types::wk::any())),
-        );
-        let initializer = Ty::fun(vec![Ty::Int], element);
-        let mut constructor = LibraryMember::new(
-            "<init>".into(),
-            vec![Ty::Int, initializer],
-            Ty::Unit,
-            String::new(),
-        );
-        constructor.owner = Some(owner);
-        constructor.generic_sig =
-            crate::libraries::constructor_generic_signature(owner, &shape, &constructor);
-        let mut untrusted = constructor.clone();
-        realize_array_constructor(owner, false, &shape, &mut untrusted);
-        assert_eq!(untrusted.semantic_role, None);
-        let mut wrong_initializer = constructor.clone();
-        wrong_initializer.generic_sig.as_mut().unwrap().params[1] =
-            Ty::fun(vec![Ty::Long], element);
-        realize_array_constructor(owner, true, &shape, &mut wrong_initializer);
-        assert_eq!(wrong_initializer.semantic_role, None);
-        realize_array_constructor(owner, true, &shape, &mut constructor);
-        assert_eq!(
-            constructor.semantic_role,
-            Some(SemanticCallRole::KotlinArrayInitialization)
-        );
     }
 
     #[test]

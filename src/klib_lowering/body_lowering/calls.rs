@@ -195,15 +195,6 @@ impl BodyLowering<'_> {
         } else if !access.type_arguments.is_empty() {
             return Err(mismatch("a common primitive is called with type arguments"));
         }
-        // `arrayOf()` serializes its empty vararg as an omitted argument: an array of no elements.
-        if reference_literal && matches!(arguments(access).as_slice(), [None]) {
-            let size = self.ir.add_expr(IrExpr::Const(IrConst::Int(0)));
-            let array = self.ir.add_expr(IrExpr::NewArray {
-                array_type: ty,
-                size,
-            });
-            return Ok(self.typed(array, ty));
-        }
         // The packed array of a reference array literal is `Array<out E>` for the `Array<E>` the
         // call has, as the declaration's vararg parameter states it.
         let literal_params = [match ty.type_args() {
@@ -1458,6 +1449,12 @@ impl BodyLowering<'_> {
             // An accessor the unit emits is called as any function of the unit is, binding its
             // own type parameters at the access's type arguments.
             LinkedAccessorCall::Function(linked) => return self.linked_call(linked, access, ty),
+            LinkedAccessorCall::Program {
+                property,
+                write,
+                owner,
+                ty: value,
+            } => return self.program_property_access(property, write, owner, value, access, ty),
         };
         if linked.type_parameters.len() != access.type_arguments.len() {
             return Err(mismatch(
@@ -1596,6 +1593,60 @@ impl BodyLowering<'_> {
         }))))
     }
 
+    /// An access of the property `property` of `owner`, a class the module being compiled
+    /// redeclares, typed `value`: a read, or a write when `write`, through the dispatch receiver
+    /// the library's accessor call passes, as another file of the module accesses the property.
+    fn program_property_access(
+        &mut self,
+        property: crate::fir::PropertyId,
+        write: bool,
+        owner: crate::types::TypeName,
+        value: Ty,
+        access: &KlibIrMemberAccess,
+        ty: Ty,
+    ) -> Lowered<ExprId> {
+        let written = [value];
+        let CallOperands { receiver, args, .. } = self.call_operands(
+            access,
+            ty,
+            CalleeShape {
+                receiver: Some(Ty::obj_name(owner)),
+                params: if write { &written } else { &[] },
+                ret: if write { Ty::Unit } else { value },
+                context_count: 0,
+                class_type_parameters: &[],
+                parameter_defaults: &[],
+                vararg: None,
+                declaration: None,
+            },
+        )?;
+        let operation = match (write, args.as_slice()) {
+            (false, []) => IrCheckedOperation::PropertyRead {
+                target: property,
+                dispatch_receiver: receiver,
+                extension_receiver: None,
+                context_arguments: Vec::new(),
+                substitutions: Vec::new(),
+            },
+            (true, [value]) => IrCheckedOperation::PropertyWrite {
+                target: property,
+                dispatch_receiver: receiver,
+                extension_receiver: None,
+                context_arguments: Vec::new(),
+                value: *value,
+                substitutions: Vec::new(),
+            },
+            _ => {
+                return Err(mismatch(
+                    "a property access passes another number of arguments",
+                ))
+            }
+        };
+        let expression = self.ir.add_expr(IrExpr::Checked(Box::new(operation)));
+        self.ir.dispatch_classes.insert(expression, owner);
+        Ok(self.typed(expression, if write { Ty::Unit } else { value }))
+    }
+
     /// A call's dispatch receiver and arguments, each read at the callee's declared type, after
     /// checking that the call has the callee's result type and passes every parameter. A member
     /// of a generic class is read at its class's type arguments, which the dispatch receiver's type
@@ -1629,28 +1680,8 @@ impl BodyLowering<'_> {
                 if callee.class_type_parameters.is_empty() {
                     (Some(self.operand(argument, declared)?), Some(declared))
                 } else {
-                    let lowered = self.expression(argument)?;
-                    // A legacy producer's atomic read of a reference field is the `Any?` the
-                    // field stores, which the member called on it reads as its class.
-                    // Its class applies no type argument the read knows, so it reads at the class's
-                    // star projection and the call binds each formal to its declared bound.
-                    let actual = self.lowered_type(lowered);
-                    let read = declared.kotlin_class_internal().and_then(|owner| {
-                        let stars = vec![
-                            Ty::star_projection(Ty::nullable(Ty::obj("kotlin/Any")));
-                            declared.type_args().len()
-                        ];
-                        self.atomic_reference_read(
-                            lowered,
-                            actual,
-                            Ty::obj_args_name(owner, &stars),
-                        )
-                    });
-                    erased_receiver = read.is_some();
-                    let lowered = match read {
-                        Some(read) => read,
-                        None => self.smart_cast_receiver(lowered),
-                    };
+                    let (lowered, erased) = self.generic_receiver(argument, declared)?;
+                    erased_receiver = erased;
                     let applied = self.class_arguments(lowered, declared)?;
                     let captured = self.star_captures(applied, callee.class_type_parameters);
                     bindings.extend(callee.class_type_parameters.iter().cloned().zip(captured));
@@ -1745,16 +1776,32 @@ impl BodyLowering<'_> {
         crate::libraries::application_arguments_with_star_bounds(&parameters, applied.type_args())
     }
 
-    /// The dispatch receiver `lowered` of a generic member call as a value of its non-null type.
-    /// A member is never called on a null receiver: the producing compilation proved the receiver
-    /// non-null by a smart cast, which it serializes as no conversion when the class is unchanged.
-    fn smart_cast_receiver(&mut self, lowered: ExprId) -> ExprId {
+    /// Read a generic member's receiver and apply its authenticated coercion. An erased atomic
+    /// read carries only the receiver's class, so its formals are captured from stars.
+    fn generic_receiver(
+        &mut self,
+        argument: KlibIrExprId,
+        declared: Ty,
+    ) -> Lowered<(ExprId, bool)> {
+        let lowered = self.expression(argument)?;
         let actual = self.lowered_type(lowered);
         if !actual.is_nullable() {
-            return lowered;
+            return Ok((lowered, false));
         }
-        let coerced = self.coercion(lowered, actual.non_null());
-        self.typed(coerced, actual.non_null())
+        if let Some(proven) = self.null_proven_read(argument, lowered, actual, actual.non_null())? {
+            return Ok((proven, false));
+        }
+        let any_nullable = Ty::nullable(Ty::obj("kotlin/Any"));
+        if actual == any_nullable {
+            if let Some(owner) = declared.kotlin_class_internal() {
+                let stars = vec![Ty::star_projection(any_nullable); declared.type_args().len()];
+                let projected = Ty::obj_args_name(owner, &stars);
+                if let Some(read) = self.atomic_reference_read(lowered, actual, projected) {
+                    return Ok((read, true));
+                }
+            }
+        }
+        Ok((lowered, false))
     }
 
     /// The generic class `declared` names, applied to the type arguments the dispatch receiver

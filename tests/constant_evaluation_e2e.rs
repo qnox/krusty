@@ -96,6 +96,41 @@ annotation class Default(val text: String = alias.value + "!")
 }
 
 #[test]
+fn const_initializers_require_a_value_from_java_final_fields() {
+    let fields = r#"public interface Fields {
+    long LITERAL = 42L;
+    long COMPUTED = System.currentTimeMillis();
+}"#;
+    let cycle = r#"public class Cycle {
+    public static final int VALUE = First.VALUE + 1;
+}"#;
+    let source = r#"const val accepted = Fields.LITERAL
+const val rejected = Fields.COMPUTED
+
+class First {
+    companion object { const val VALUE = Second.VALUE + 1 }
+}
+class Second {
+    companion object { const val VALUE = Cycle.VALUE + 1 }
+}
+annotation class Mark(val value: Int)
+@Mark(First.VALUE) fun rejectedAnnotation() {}
+annotation class Default(val value: Int = Second.VALUE)
+"#;
+    let result = common::compiler_diagnostics_with_shared_args(
+        &[
+            ("Fields.java", fields),
+            ("Cycle.java", cycle),
+            ("Constants.kt", source),
+        ],
+        &[common::stdlib_jar()],
+        &["-Xrender-internal-diagnostic-names".into()],
+    );
+    assert_eq!(common::compiler_errors(&result.reference_stderr).len(), 5);
+    common::expect_identical_rejection(&result, "Java field constant initializers");
+}
+
+#[test]
 fn a_suppressed_value_receiver_annotation_default_is_accepted() {
     let source = r#"object Owner { const val value = "OK" }
 val alias = Owner
@@ -110,6 +145,85 @@ annotation class Reported(val text: String = alias.value + "!")
     );
     assert_eq!(common::compiler_errors(&result.reference_stderr).len(), 1);
     common::expect_identical_rejection(&result, "suppressed value-receiver annotation default");
+}
+
+#[test]
+fn a_character_code_constant_is_an_int_that_never_adapts_to_a_narrower_or_wider_type() {
+    let source = r#"const val p1: Int = '\n'.code
+const val p2: Long = '\n'.code.toLong()
+const val e2: Long = '\n'.code
+const val e3: Byte = '\n'.code
+const val e4: Short = '\n'.code
+const val e5: Byte = '\n'.code + 1
+const val e6: Long = '\n'.code + 1
+const val e7: Short = -'\n'.code
+"#;
+    let result = common::compiler_diagnostics_with_shared_args(
+        &[("CharacterCodeConstantTypes.kt", source)],
+        &[common::stdlib_jar()],
+        &["-Xrender-internal-diagnostic-names".into()],
+    );
+    assert_eq!(common::compiler_errors(&result.reference_stderr).len(), 6);
+    common::expect_identical_rejection(&result, "character code constant initializer types");
+}
+
+#[test]
+fn package_kotlin_source_character_factory_matches_kotlinc() {
+    let source = r#"package kotlin
+
+fun Char(code: Int): Char = 'b'
+
+const val CH = Char(65)
+
+fun runtimeChar(): Char = Char(65)
+"#;
+    let result = common::compiler_diagnostics_with_shared_args(
+        &[("PackageKotlinCharFactory.kt", source)],
+        &[common::stdlib_jar()],
+        &[
+            "-Xallow-kotlin-package".into(),
+            "-XXLanguage:+IntrinsicConstEvaluation".into(),
+        ],
+    );
+    assert_eq!(result.reference_code, 0, "{}", result.reference_stderr);
+    assert_eq!(result.krusty_code, 0, "{}", result.krusty_stderr);
+}
+
+#[test]
+fn no_stdlib_character_code_matches_kotlinc() {
+    let valid = r#"const val CODE = 'a'.code
+
+annotation class A(val x: Int = 'a'.code)
+"#;
+    let valid_result =
+        common::compiler_diagnostics_with_shared_args(&[("NoStdlibCharCode.kt", valid)], &[], &[]);
+    assert_eq!(
+        valid_result.reference_code, 0,
+        "{}",
+        valid_result.reference_stderr
+    );
+    assert_eq!(
+        valid_result.krusty_code, 0,
+        "{}",
+        valid_result.krusty_stderr
+    );
+
+    let invalid = r#"val runtime = 'a'
+annotation class B(val x: Int = runtime.code)
+
+@B(runtime.code)
+fun f() {}
+"#;
+    let invalid_result = common::compiler_diagnostics_with_shared_args(
+        &[("NoStdlibCharCodeErrors.kt", invalid)],
+        &[],
+        &[],
+    );
+    assert_eq!(
+        common::compiler_errors(&invalid_result.reference_stderr).len(),
+        2
+    );
+    common::expect_identical_rejection(&invalid_result, "no-stdlib Char.code constant errors");
 }
 
 #[test]

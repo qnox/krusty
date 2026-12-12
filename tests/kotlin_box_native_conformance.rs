@@ -353,7 +353,7 @@ fn native_calls_a_constructor_with_actualized_unsigned_parameters() {
         .with_entry(Entry::Box)
         .verified();
     let features = krusty::features::LangFeatures::from_source_in_environment(source);
-    let program = box_lane::with_two_source_fragments(source, |inputs| {
+    let program = box_lane::with_source_fragments(source, |inputs| {
         box_lane::compile_source_inputs_with_features(
             inputs,
             source,
@@ -1324,6 +1324,28 @@ fn native_class_properties_export_their_checked_accessors() {
     }
 }
 
+#[test]
+fn native_dependency_interface_properties_dispatch_their_exact_accessor_roles() {
+    for (source, stem) in [
+        (
+            include_str!("box_regressions/delegatedLibraryClassMembers.kt"),
+            "delegatedLibraryClassMembers",
+        ),
+        (
+            include_str!("box_regressions/multimodule/dependencyInterfacePropertyCalls.kt"),
+            "dependencyInterfacePropertyCalls",
+        ),
+    ] {
+        super::box_reference_classes::checked_box(source, stem)
+            .expect("pinned kotlinc must run the whole interface property module graph");
+        assert_eq!(
+            run_native_abi_case(source, stem),
+            Outcome::Pass,
+            "interface getters and setters must use their exact property dispatch identities"
+        );
+    }
+}
+
 /// A required inline dependency function whose body cannot become a template rejects its caller:
 /// it is never compiled as a direct call of the dependency function.
 // PLATFORM-SPECIFIC: Native expands required KLIB inline bodies in common IR; JVM uses bytecode.
@@ -1482,6 +1504,18 @@ fn native_cross_module_superclasses_keep_selected_constructor_and_generic_method
         run_native_abi_case(source, stem),
         Outcome::Pass,
         "Native must preserve selected superclass ABI across module boundaries"
+    );
+}
+
+#[test]
+fn native_common_subclass_uses_the_actualized_library_superclass_layout() {
+    let source = include_str!(
+        "box_regressions/multimodule/commonClassExtendsActualizedDependencyThrowable.kt"
+    );
+    assert_eq!(
+        run_native_abi_case(source, "commonClassExtendsActualizedDependencyThrowable"),
+        Outcome::Pass,
+        "a common subclass must use its actual library superclass's layout"
     );
 }
 
@@ -1900,6 +1934,14 @@ fn native_links_a_library_using_its_type_aliases_from_its_klib() {
 }
 
 #[test]
+fn native_links_a_library_with_annotated_declarations_from_its_klib() {
+    expect_native_klib_route(
+        include_str!("box_regressions/multimodule/libraryAnnotatedDeclarations.kt"),
+        "nativeLibraryAnnotatedDeclarations",
+    );
+}
+
+#[test]
 fn native_links_a_library_s_top_level_properties_from_its_klib() {
     expect_native_klib_route(
         include_str!("box_regressions/multimodule/libraryTopLevelProperties.kt"),
@@ -1920,6 +1962,14 @@ fn native_links_a_library_s_default_arguments_from_its_klib() {
     expect_native_klib_route(
         include_str!("box_regressions/multimodule/libraryDefaultArguments.kt"),
         "nativeLibraryDefaultArguments",
+    );
+}
+
+#[test]
+fn native_links_a_library_that_uses_a_class_the_program_redeclares_from_its_klib() {
+    expect_native_klib_route(
+        include_str!("box_regressions/multimodule/libraryUsesRedeclaredClass.kt"),
+        "nativeLibraryUsesRedeclaredClass",
     );
 }
 

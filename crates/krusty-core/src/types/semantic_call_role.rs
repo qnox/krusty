@@ -8,9 +8,6 @@ pub enum SemanticCallRole {
     /// primitive array class. Its initializer, when any, is already explicit in the serialized
     /// body surrounding this allocation.
     KotlinArrayAllocation,
-    /// The platform stdlib's `Array<T>(size, init)` constructor. kotlinc lowers it to an allocation
-    /// of `size` elements followed by a loop storing `init(index)` into each slot.
-    KotlinArrayInitialization,
     KotlinAnyEquals,
     KotlinAnyHashCode,
     KotlinAnyToString,

@@ -409,10 +409,14 @@ fn the_stdlib_array_initializing_constructor_is_an_array_initialization() {
     let realized = libraries
         .external_callable(constructor.external_identity.expect("constructor identity"))
         .expect("the selected constructor is realized");
-    assert_eq!(
-        realized.callable.semantic_role,
-        Some(crate::types::SemanticCallRole::KotlinArrayInitialization)
-    );
+    let declaration = crate::klib_lowering::constructor_calls::authenticate(
+        realized
+            .klib_body_callable()
+            .expect("constructor declaration"),
+        libraries.declaration_bodies(),
+    )
+    .expect("the serialized constructor agrees with the selected declaration");
+    assert!(declaration.is_reference_array_initializer());
 }
 
 #[test]
