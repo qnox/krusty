@@ -118,6 +118,67 @@ pub enum ExpressionKind {
     /// Returns from the function whose body it is in.
     Return(Box<ExpressionIr>),
     Call(Box<CallIr>),
+    Block(Box<BlockIr>),
+    StringConcatenation(Vec<ExpressionIr>),
+    FunctionExpression(Box<FunctionExpressionIr>),
+    When(Box<WhenIr>),
+    Throw(Box<ExpressionIr>),
+    Try(Box<TryIr>),
+}
+
+/// A lexical block of statements whose final expression (when not `Unit`) produces the block value.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BlockIr {
+    pub ty: TypeIdentity,
+    pub statements: Vec<StatementIr>,
+}
+
+/// A local lambda expression (`FUN_EXPR` with `IrStatementOrigin.LAMBDA`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FunctionExpressionIr {
+    pub ty: TypeIdentity,
+    pub function_span: Span,
+    pub parameters: Vec<ParameterIr>,
+    pub return_type: TypeIdentity,
+    pub body: BodyIr,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WhenOrigin {
+    None,
+    If,
+    When,
+    AndAnd,
+    OrOr,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WhenIr {
+    pub ty: TypeIdentity,
+    pub origin: WhenOrigin,
+    pub branches: Vec<BranchIr>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BranchIr {
+    pub span: Span,
+    pub condition: ExpressionIr,
+    pub result: ExpressionIr,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TryIr {
+    pub ty: TypeIdentity,
+    pub try_result: Box<ExpressionIr>,
+    pub catches: Vec<CatchIr>,
+    pub finally: Option<Box<ExpressionIr>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CatchIr {
+    pub span: Span,
+    pub parameter: VariableIr,
+    pub result: ExpressionIr,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -129,9 +190,29 @@ pub enum Constant {
     Null(TypeIdentity),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CallOrigin {
+    None,
+    Eqeq,
+    Excleq,
+    Eqeqeq,
+    Excleqeq,
+    Lt,
+    Lteq,
+    Gt,
+    Gteq,
+    GetProperty,
+    Plus,
+    Minus,
+    Mul,
+    Div,
+    Perc,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CallIr {
     pub callee: Callee,
+    pub origin: CallOrigin,
     /// The call's type, its callee's return type with the call's type arguments in it.
     pub ty: TypeIdentity,
     pub type_arguments: Vec<TypeIdentity>,

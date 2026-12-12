@@ -1299,6 +1299,29 @@ mod tests {
     }
 
     #[test]
+    fn the_plugin_ir_apply_bridges_plugin_ir_and_common_ir() {
+        let allowed = [
+            "assignable",
+            "backend",
+            "compiler",
+            "diag",
+            "fir",
+            "fir_lower",
+            "frontend",
+            "ir",
+            "kt_string",
+            "libraries",
+            "plugin_ir",
+            "resolve",
+            "symbol_resolver",
+            "symbol_source",
+            "types",
+        ];
+        assert_allowed_crate_modules("src/plugin_ir_apply.rs", &allowed);
+        assert_allowed_crate_modules_in_tree("src/plugin_ir_apply", &allowed);
+    }
+
+    #[test]
     fn the_analysis_round_reads_only_the_parsed_declarations() {
         // It lists a module's declarations as positions: the outline of each parsed file and the
         // offsets kotlinc measures. It resolves nothing and reaches no backend.
@@ -1385,6 +1408,7 @@ mod tests {
                 "frontend",
                 // Compiler plugins consume this public projection of the module's checked FIR.
                 "plugin_ir",
+                "plugin_ir_apply",
                 "ir",
                 "js",
                 "jvm",
