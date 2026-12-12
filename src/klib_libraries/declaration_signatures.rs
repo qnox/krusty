@@ -5,14 +5,14 @@ use crate::fx_hash::HashMap;
 use crate::libraries::{
     associated_function_parameter_identities, associated_property_parameter_identities,
     function_parameter_identities, property_parameter_identities, FunctionParameterIdentities,
-    PropertyParameterIdentities, TypeParameterIdentities,
+    KlibCompiledFunctionParameters, PropertyParameterIdentities, TypeParameterIdentities,
 };
 use crate::metadata::id_signature::{
     package_function_signature, package_property_accessor_signature, package_property_signature,
     KlibAccessorIdSignature, KlibPublicIdSignature, MetadataAccessor, MetadataContainer,
 };
 use crate::metadata::semantic::{KotlinFunction, KotlinProperty};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 static TYPE_PARAMETER_IDENTITIES: OnceLock<
     Mutex<HashMap<(KlibPublicIdSignature, usize), &'static str>>,
@@ -81,6 +81,7 @@ pub(super) struct SignedFunction {
     /// compiler plugin appended before the library serialized it. `signature` is the identity of
     /// that compiled entry; empty for a function the plugin left as the source wrote it.
     pub(super) synthetic_parameters: Box<[crate::types::Ty]>,
+    pub(super) compiled_parameters: Option<Arc<KlibCompiledFunctionParameters>>,
 }
 
 /// A property joined with the identities its library serialized it and its accessors under, and
@@ -244,12 +245,13 @@ pub(super) fn sign_function(
         .map_err(|error| unsignable(package, path, error))?;
     // The identity a call links to is the compiled entry's, which a plugin's appended parameters
     // change; the metadata's own signature stays what the source wrote.
-    let (signature, synthetic_parameters) = match compiled {
+    let (signature, synthetic_parameters, compiled_parameters) = match compiled {
         Some(CompiledEntry {
             signature,
             synthetic_parameters,
-        }) => (signature, synthetic_parameters),
-        None => (signature, Box::default()),
+            compiled_parameters,
+        }) => (signature, synthetic_parameters, Some(compiled_parameters)),
+        None => (signature, Box::default(), None),
     };
     let parameters = if declaration.is_static {
         associated_function_parameter_identities(&declaration)
@@ -271,6 +273,7 @@ pub(super) fn sign_function(
         file_local: None,
         defaults: Vec::new(),
         synthetic_parameters,
+        compiled_parameters,
     })
 }
 
