@@ -268,6 +268,14 @@ fn is_any(t: Ty) -> bool {
             || crate::types::same(n, crate::types::wk::java_object()))
 }
 
+fn is_unit(t: Ty) -> bool {
+    t == Ty::Unit
+        || matches!(
+            t.kind(),
+            TyKind::Obj(n, args) if args.is_empty() && crate::types::same(n, crate::types::wk::unit())
+        )
+}
+
 /// A JVM primitive-family scalar (Kotlin has no implicit widening among these — assignability is exact).
 fn is_scalar(t: Ty) -> bool {
     matches!(
@@ -350,7 +358,7 @@ pub(crate) fn can_be_null(oracle: &dyn TypeOracle, ty: Ty) -> bool {
 }
 
 fn assignable_inner(cx: &TypeRelation<'_>, oracle: &dyn TypeOracle, sub: Ty, sup: Ty) -> bool {
-    if sub == sup {
+    if sub == sup || (is_unit(sub) && is_unit(sup)) {
         return true;
     }
     // A capture is one type however far its bound was unrolled where it names itself.
@@ -1691,5 +1699,16 @@ mod tests {
             Ty::ty_param("T", comparable_of_nullable),
             Ty::ty_param("T", comparable_of_non_null),
         ));
+    }
+
+    #[test]
+    fn unit_and_unit_classifier_are_mutually_subtypes() {
+        let cx = TyCtx::new();
+        let unit_obj = Ty::obj("kotlin/Unit");
+        assert!(is_subtype(&cx, &Fake, Ty::Unit, unit_obj));
+        assert!(is_subtype(&cx, &Fake, unit_obj, Ty::Unit));
+        assert!(is_subtype(&cx, &Fake, Ty::Unit, Ty::nullable(unit_obj)));
+        assert!(!is_subtype(&cx, &Fake, Ty::nullable(Ty::Unit), unit_obj));
+        assert!(!is_subtype(&cx, &Fake, Ty::nullable(unit_obj), Ty::Unit));
     }
 }
