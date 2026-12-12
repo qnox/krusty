@@ -12,11 +12,14 @@ use crate::metadata::decode::{
     decode_module_optional_annotations, decode_package_fragment, strip_builtins_header,
     ClassAnnotationProtocol,
 };
-use crate::types::{Ty, TyKind, Visibility};
+use crate::types::{Ty, TyKind, TypeName, Visibility};
 
 pub use crate::metadata::decode::PackageFragmentDecodeError;
 
+mod function_type_annotations;
 mod klib;
+
+pub(crate) use function_type_annotations::with_written_function_annotations;
 
 /// Decode one dependency-owned KLIB fragment atomically into common Kotlin declarations.
 pub fn parse_package_fragment_checked(
@@ -45,13 +48,13 @@ pub fn parse_module_optional_annotations(
 }
 
 /// A type decoded from Kotlin metadata before any target representation is chosen.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct KotlinFunctionTypeShape {
     pub receiver: bool,
     pub context_count: usize,
     pub suspend: bool,
-    /// The type is annotated `@Composable`.
-    pub composable: bool,
+    /// Written type-use annotation classifiers, in metadata order.
+    pub type_annotations: Box<[TypeName]>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -633,7 +636,11 @@ pub(crate) fn is_kotlin_function_classifier(internal: &str) -> bool {
 }
 
 /// A decoded Kotlin classifier and arguments as the compiler's target-neutral semantic type.
-pub(crate) fn kotlin_type(internal: &str, mut args: Vec<Ty>, shape: KotlinFunctionTypeShape) -> Ty {
+pub(crate) fn kotlin_type(
+    internal: &str,
+    mut args: Vec<Ty>,
+    shape: &KotlinFunctionTypeShape,
+) -> Ty {
     if is_kotlin_function_classifier(internal) && !args.is_empty() {
         let ret = args.pop().expect("checked non-empty function arguments");
         let has_receiver = shape.receiver && !args.is_empty();
@@ -719,11 +726,15 @@ fn semantic_ty_with_identity_map(
             shape,
             ..
         } => {
-            let args = args
+            let semantic_arguments = args
                 .iter()
                 .map(|argument| semantic_ty_with_identity_map(argument, bounds, identities))
                 .collect();
-            kotlin_type(internal, args, *shape)
+            with_written_function_annotations(
+                kotlin_type(internal, semantic_arguments, shape),
+                &shape.type_annotations,
+                std::iter::empty(),
+            )
         }
         KotlinType::Param { name, id, .. } => {
             let bound = bounds
@@ -896,7 +907,7 @@ mod tests {
                 receiver: true,
                 context_count: 0,
                 suspend: false,
-                composable: false,
+                ..Default::default()
             },
         };
         let TyKind::Fun(signature) = semantic_ty(&extension, &HashMap::default()).kind() else {

@@ -667,35 +667,44 @@ impl SemanticTables<'_> {
             suspend: node.suspend,
             ..Default::default()
         };
+        if node.annotations.is_empty() {
+            return Ok(shape);
+        }
+        let mut type_annotations = Vec::new();
+        let extension = crate::types::type_name("kotlin/ExtensionFunctionType");
+        let context_count = crate::types::type_name("kotlin/ContextFunctionTypeParams");
+        let parameter_name = crate::types::type_name("kotlin/ParameterName");
         for annotation in &node.annotations {
             let Some(id) = annotation.class_id() else {
                 continue;
             };
-            match semantic_qname(self.strings, self.qnames, id, context)?.as_str() {
-                "kotlin/ExtensionFunctionType" => shape.receiver = true,
-                "androidx/compose/runtime/Composable" => shape.composable = true,
-                "kotlin/ContextFunctionTypeParams" => {
-                    let count = annotation
-                        .int_arguments()
-                        .find_map(|(name, value)| {
-                            (semantic_string(self.strings, name, context).ok().as_deref()
-                                == Some("count"))
-                            .then_some(value)
-                        })
-                        .ok_or_else(|| {
-                            semantic_error(format!(
-                                "a context function type in {context} declares no count"
-                            ))
-                        })?;
-                    shape.context_count = usize::try_from(count).map_err(|_| {
+            let class =
+                crate::types::type_name(&semantic_qname(self.strings, self.qnames, id, context)?);
+            if class == extension {
+                shape.receiver = true;
+            } else if class == context_count {
+                let count = annotation
+                    .int_arguments()
+                    .find_map(|(name, value)| {
+                        (semantic_string(self.strings, name, context).ok().as_deref()
+                            == Some("count"))
+                        .then_some(value)
+                    })
+                    .ok_or_else(|| {
                         semantic_error(format!(
-                            "a context function type in {context} declares {count} parameters"
+                            "a context function type in {context} declares no count"
                         ))
                     })?;
-                }
-                _ => {}
+                shape.context_count = usize::try_from(count).map_err(|_| {
+                    semantic_error(format!(
+                        "a context function type in {context} declares {count} parameters"
+                    ))
+                })?;
+            } else if class != parameter_name {
+                type_annotations.push(class);
             }
         }
+        shape.type_annotations = type_annotations.into_boxed_slice();
         Ok(shape)
     }
 

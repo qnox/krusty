@@ -63,7 +63,7 @@ pub(crate) fn ty_to_common(ty: &super::BuiltinTy) -> common::KotlinType {
             internal: internal.clone(),
             args: args.iter().map(ty_to_common).collect(),
             nullable: *nullable,
-            shape: *shape,
+            shape: shape.clone(),
         },
         super::BuiltinTy::Param { name, id, nullable } => common::KotlinType::Param {
             name: name.clone(),
