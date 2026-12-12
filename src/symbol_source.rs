@@ -303,6 +303,13 @@ pub trait SymbolSource {
         None
     }
 
+    /// The builtin types the `@kotlin.NumericClass` classifier `internal` names as its
+    /// actualizations, or `None` when it is no such class. A provider that keeps classifier
+    /// annotations elsewhere than [`LibraryType::annotations`] overrides this.
+    fn numeric_class_actualizations(&self, internal: TypeName) -> Option<Vec<Ty>> {
+        crate::numeric_class::actualizations_of(&self.classifier(internal)?.annotations)
+    }
+
     /// The checked KLIB body graph of this compilation, extended by each consumer that needs the
     /// facts of the bodies its roots reach. A source with none checks a graph for each request.
     fn checked_klib_body_graph(&self) -> Option<&SharedCompilationState> {
@@ -375,6 +382,17 @@ pub trait SymbolSource {
     /// the alias. A common source sees no alias and types the `expect` classifier as its own.
     fn actualized_expect(&self, _internal: TypeName) -> Option<TypeName> {
         None
+    }
+
+    /// An applied nominal hierarchy edge in this provider's source view. The hierarchy
+    /// declaration can change across fragments even when the input type is identical.
+    fn project_nominal_supertypes(&self, ty: Ty) -> Option<Vec<Ty>> {
+        let classifier = self.classifier_for_hierarchy(ty.kotlin_class_internal()?)?;
+        Some(crate::symbol_resolver::projected_supertypes(
+            self,
+            &classifier,
+            ty,
+        ))
     }
 
     /// Whether `name` is a package directly inside `parent` in this source.
@@ -573,12 +591,22 @@ mod declaration_names_tests;
 #[derive(Default)]
 pub struct CompositeSource<'a> {
     children: Vec<&'a dyn SymbolSource>,
+    numeric_classes: bool,
 }
 
 impl<'a> CompositeSource<'a> {
     /// Build a composite from sources in PRECEDENCE order (first shadows later).
     pub fn new(children: Vec<&'a dyn SymbolSource>) -> Self {
-        CompositeSource { children }
+        CompositeSource {
+            children,
+            numeric_classes: false,
+        }
+    }
+
+    /// Report `@kotlin.NumericClass` classes when this view uses the release's conversion rules.
+    pub fn with_numeric_classes(mut self, enabled: bool) -> Self {
+        self.numeric_classes = enabled;
+        self
     }
 
     /// Append a source at the lowest precedence (consulted last).
@@ -588,6 +616,19 @@ impl<'a> CompositeSource<'a> {
 }
 
 impl SymbolSource for CompositeSource<'_> {
+    fn numeric_class_actualizations(&self, internal: TypeName) -> Option<Vec<Ty>> {
+        if !self.numeric_classes {
+            return None;
+        }
+        self.children
+            .iter()
+            .find(|child| {
+                child.declared_classifier(internal).is_some()
+                    || child.numeric_class_actualizations(internal).is_some()
+            })
+            .and_then(|child| child.numeric_class_actualizations(internal))
+    }
+
     fn classifier_declaration_name(
         &self,
         declaration: crate::libraries::ClassifierDeclarationKey,
@@ -832,6 +873,8 @@ pub(crate) struct SymbolQueryCache {
             Option<Option<crate::types::ClassifierDeclarationName>>,
         >,
     >,
+    /// Applied nominal parents are valid only within the declaration view this cache owns.
+    nominal_supertypes: std::cell::RefCell<crate::fx_hash::HashMap<Ty, Box<[Ty]>>>,
     /// Keyed by NAME, and every miss and hit hashes that string. The default hasher is SipHash,
     /// which is a cryptographic-strength choice this cache does not need: the keys are internal
     /// declaration spellings, never attacker-supplied, and the map lives and dies inside one source
@@ -874,6 +917,11 @@ pub(crate) struct CachedCompositeSource<'a> {
 }
 
 impl<'a> CachedCompositeSource<'a> {
+    pub(crate) fn with_numeric_classes(mut self, enabled: bool) -> Self {
+        self.source = self.source.with_numeric_classes(enabled);
+        self
+    }
+
     pub(crate) fn new(children: Vec<&'a dyn SymbolSource>, cache: &'a SymbolQueryCache) -> Self {
         Self::from_composite(CompositeSource::new(children), cache)
     }
@@ -893,6 +941,10 @@ impl<'a> CachedCompositeSource<'a> {
 }
 
 impl SymbolSource for CachedCompositeSource<'_> {
+    fn numeric_class_actualizations(&self, internal: TypeName) -> Option<Vec<Ty>> {
+        self.source.numeric_class_actualizations(internal)
+    }
+
     fn precise_flexible_lower_constraint(&self) -> bool {
         self.precise_flexible_lower
     }
@@ -930,6 +982,18 @@ impl SymbolSource for CachedCompositeSource<'_> {
 
     fn companion_protected_member_exposure(&self, member: CompanionMember<'_>) -> Option<bool> {
         self.source.companion_protected_member_exposure(member)
+    }
+
+    fn project_nominal_supertypes(&self, ty: Ty) -> Option<Vec<Ty>> {
+        if let Some(applied) = self.cache.nominal_supertypes.borrow().get(&ty) {
+            return Some(applied.to_vec());
+        }
+        let applied = self.source.project_nominal_supertypes(ty)?;
+        self.cache
+            .nominal_supertypes
+            .borrow_mut()
+            .insert(ty, applied.clone().into_boxed_slice());
+        Some(applied)
     }
 
     fn actualized_expect(&self, internal: TypeName) -> Option<TypeName> {

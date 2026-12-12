@@ -21,6 +21,8 @@ const CLASS_FORMS_PROGRAM: &str = include_str!("box_regressions/multimodule/libr
 const TYPE_ALIASES: &str = include_str!("box_regressions/multimodule/libraryTypeAliases.kt");
 const TOP_LEVEL_PROPERTIES: &str =
     include_str!("box_regressions/multimodule/libraryTopLevelProperties.kt");
+const ANNOTATED_DECLARATIONS: &str =
+    include_str!("box_regressions/multimodule/libraryAnnotatedDeclarations.kt");
 const ENUM_ENTRY_READS: &str = include_str!("box_regressions/multimodule/libraryEnumEntryReads.kt");
 const LOOPS: &str = include_str!("box_regressions/multimodule/libraryLoopBodies.kt");
 const TRIES: &str = include_str!("box_regressions/multimodule/libraryTryBodies.kt");
@@ -806,4 +808,55 @@ fn kotlinc_reads_krusty_written_inline_members_as_it_writes_them() {
         implicit(dump_ir(&kotlinc_library)),
     );
     std::fs::remove_dir_all(work).expect("remove the dump directory");
+}
+
+#[test]
+fn kotlinc_reads_krusty_written_declaration_annotations_as_it_writes_them() {
+    assert_kotlinc_dump(
+        ANNOTATED_DECLARATIONS,
+        "krusty-declaration-annotations-dump",
+    );
+}
+
+#[test]
+fn kotlinc_native_runs_a_program_against_krusty_written_declaration_annotations() {
+    kotlinc_native_runs(ANNOTATED_DECLARATIONS, "declaration-annotations");
+}
+
+/// PLATFORM-SPECIFIC: `@ObjCName` and its opt-in marker are Kotlin/Native-only, and kotlinc rejects
+/// `@Throws` on wasm (an optional expectation outside common sources), so this program is
+/// not part of the portable inventory. It states a nullable string, a boolean and an opt-in class
+/// literal as annotation arguments.
+const NATIVE_ANNOTATION_ARGUMENTS: &str = r#"// MODULE: lib
+// FILE: Exposed.kt
+package fixture
+
+import kotlin.experimental.ExperimentalObjCName
+import kotlin.native.ObjCName
+
+@OptIn(ExperimentalObjCName::class)
+@ObjCName("named", exact = false)
+fun exposed(): String = "exposed"
+
+@Throws(IllegalStateException::class, IllegalArgumentException::class)
+fun risky(): String = "risky"
+
+// MODULE: main(lib)
+// FILE: Main.kt
+import fixture.*
+
+fun box(): String = if (exposed() == "exposed" && risky() == "risky") "OK" else "exposed"
+"#;
+
+#[test]
+fn kotlinc_reads_krusty_written_native_annotation_arguments_as_it_writes_them() {
+    assert_kotlinc_dump(
+        NATIVE_ANNOTATION_ARGUMENTS,
+        "krusty-native-annotation-arguments-dump",
+    );
+}
+
+#[test]
+fn kotlinc_native_runs_a_program_against_krusty_written_native_annotation_arguments() {
+    kotlinc_native_runs(NATIVE_ANNOTATION_ARGUMENTS, "native-annotation-arguments");
 }

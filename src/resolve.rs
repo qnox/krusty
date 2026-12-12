@@ -24,7 +24,6 @@ use crate::names::{property_getter_name, property_setter_name, COMPANION_OBJECT_
 use crate::symbol_resolver::{CallArgKind, InheritedNestedClassifier};
 // The compilation-scoped supertype cache is a resolver fact. The driver and the frontend
 // facade enter it through this name so they stay on the resolve contract.
-pub(crate) use crate::symbol_resolver::SupertypeProjectionCache;
 use crate::symbol_source::{CachedCompositeSource, SymbolQueryCache, SymbolSource};
 use crate::type_engine::{DeclKey, DeclineReason, Resolution, TypeEngine};
 use crate::types::{
@@ -302,6 +301,7 @@ mod intersection_inference;
 mod intersection_receiver_selection;
 mod invoke_selection;
 mod lexical_value_invoke;
+mod numeric_class;
 mod rejected_candidate_report;
 mod unnarrowed_member_receiver;
 use lexical_value_invoke::{DeferredInvokePeers, DeferredLexicalInvoke, LexicalInvokeSite};
@@ -368,6 +368,7 @@ mod parameter_defaults;
 use parameter_defaults::{DeclaredParameter, DefaultParameterChecks, ParameterDefaultFlow};
 mod platform_value_narrowing;
 mod value_classes;
+use platform_value_narrowing::ParameterTypeExpectation;
 pub use platform_value_narrowing::PlatformNarrowing;
 mod plugin_class_checks;
 mod plugin_class_predicate;
@@ -1393,6 +1394,10 @@ pub struct TypeInfo {
     /// argument target. The expression itself may still be an `Int` operator tree; checked FIR
     /// carries this boundary explicitly so lowering never repeats constant-expression inference.
     pub(crate) selected_numeric_conversions: HashMap<ExprId, Ty>,
+    /// Context-selected conversion between a `@kotlin.NumericClass` class and a builtin integer
+    /// type, with the expected type the expression converts to. Unlike a folded constant's
+    /// conversion it is a runtime operation, never evaluated at compile time.
+    pub(crate) selected_numeric_class_conversions: HashMap<ExprId, Ty>,
     /// Exact regular callable constituent selected for a function-value conversion (suspend and/or
     /// `Unit` result), with its target and whether a `null` value stays `null`. The nominal value
     /// may implement several callable supertypes, so checked FIR consumes this selection.
@@ -3543,12 +3548,6 @@ struct SelectedFormal<'a> {
     index: usize,
 }
 
-/// The expected type of one call parameter and the type the parameter declares.
-struct ParameterTypeExpectation {
-    expected: Ty,
-    declared: Ty,
-}
-
 /// An extension member named on a receiver.
 struct ExtensionMember<'a> {
     receiver: Ty,
@@ -5342,7 +5341,9 @@ impl<'a> Checker<'a> {
             TopLevelPropertySelection::None => return None,
         };
         self.record_static_scope_property_read(expression, name, &property.property);
-        if let Some(ty) = self.record_top_level_source_constant(expression, &property.property) {
+        if let Some(ty) =
+            self.record_selected_property_constant(Some(expression), &property.property)
+        {
             return Some(ty);
         }
         let ty = property.property.ty;
@@ -6833,21 +6834,7 @@ impl<'a> Checker<'a> {
         // declarations enter the same applicability and overload-selection engine as an ordinary
         // call; only declarations explicitly marked `operator` are eligible for this syntax.
         let companion_candidates = classifier
-            .map(|classifier| {
-                let mut candidates = self
-                    .resolver()
-                    .classifier_call_candidates(classifier, "of")
-                    .map(|(_, candidates)| candidates)
-                    .unwrap_or_default();
-                candidates.extend(
-                    self.resolver()
-                        .classifier_associated_callables(classifier, "of"),
-                );
-                candidates
-                    .into_iter()
-                    .filter(|candidate| candidate.flags.operator)
-                    .collect::<Vec<_>>()
-            })
+            .map(|classifier| self.collection_literal_operator_candidates(classifier))
             .unwrap_or_default();
         crate::trace_compiler!(
             "resolve",
@@ -7965,7 +7952,7 @@ impl<'a> Checker<'a> {
                                     return Ty::Error;
                                 }
                                 let ret = m.ret;
-                                if let Some(target) = ResolvedSuperCall::selected(
+                                if let Some(target) = self.selected_super_function(
                                     dispatch_receiver.clone(),
                                     sup,
                                     false,
@@ -8045,7 +8032,7 @@ impl<'a> Checker<'a> {
                                 return Ty::Error;
                             }
                             let ret = member.ret;
-                            if let Some(target) = ResolvedSuperCall::selected(
+                            if let Some(target) = self.selected_super_function(
                                 dispatch_receiver.clone(),
                                 *iface,
                                 true,
@@ -12371,16 +12358,7 @@ impl<'a> Checker<'a> {
                     return Ty::Error;
                 }
                 let top_level = top_level_sam_pick
-                    .map(|(info, bindings)| {
-                        CallableCandidateSelection::Selected(Box::new(SelectedCallable {
-                            call_site_params: info.callable.params.clone(),
-                            info,
-                            bindings,
-                            intersection_bindings: HashMap::default(),
-                            candidate_index: None,
-                            ambiguous_literals: Vec::new(),
-                        }))
-                    })
+                    .map(|(info, bindings)| self.picked_sam_callable(info, bindings, &arg_tys))
                     .or(competing_function)
                     .or_else(|| {
                         self.select_callable_candidate(
@@ -13772,7 +13750,10 @@ impl<'a> Checker<'a> {
                 .or_else(|| property.storage().map(|(ty, _)| ty))
         };
         let vt = match assignment_expected {
-            Some(expected) => self.expr_declared(scope, value, expected),
+            Some(expected) => {
+                let value_ty = self.expr_declared(scope, value, expected);
+                self.recorded_expression_type_for_expected(scope, value, value_ty, expected)
+            }
             None => self.expr(scope, value),
         };
         // One narrowing record for every assignment target below (local, backing field, member or
@@ -14073,6 +14054,8 @@ impl<'a> Checker<'a> {
                 self.report_shadowed_assignment(target.shadowing_kotlin_property, &name, s);
                 let expected = target.params.last().copied().unwrap_or(Ty::Error);
                 let actual = self.expr_expected(scope, value, expected);
+                let actual =
+                    self.recorded_expression_type_for_expected(scope, value, actual, expected);
                 self.expect_assignable(
                     expected,
                     actual,
@@ -14116,6 +14099,8 @@ impl<'a> Checker<'a> {
                     return;
                 };
                 let value_ty = self.expr_expected(scope, value, property.ty);
+                let value_ty =
+                    self.recorded_expression_type_for_expected(scope, value, value_ty, property.ty);
                 self.expect_assignable(
                     property.ty,
                     value_ty,
@@ -14312,6 +14297,8 @@ impl<'a> Checker<'a> {
                 value,
                 Some(property.ty),
             );
+            let value_ty =
+                self.recorded_expression_type_for_expected(scope, value, value_ty, property.ty);
             self.expect_assignable(
                 property.ty,
                 value_ty,
@@ -23163,6 +23150,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         unnarrowed_dispatch_calls: Default::default(),
         equality_operand_types: Default::default(),
         selected_numeric_conversions: HashMap::default(),
+        selected_numeric_class_conversions: HashMap::default(),
         deferred_constructor_failures: HashMap::default(),
         selected_function_value_conversions: HashMap::default(),
         narrowed_this_member: HashMap::default(),
@@ -24139,6 +24127,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         unnarrowed_dispatch_calls,
         equality_operand_types,
         selected_numeric_conversions,
+        selected_numeric_class_conversions,
         selected_function_value_conversions,
         narrowed_this_member,
         resolved_calls,
@@ -24207,7 +24196,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
     let delegate_setvalue_targets = delegate_setvalue_targets.into_entries();
     let delegate_provide_targets = delegate_provide_targets.into_entries();
     let resolved_sam_conversions =
-        captured_call_results::approximate_sam_conversions(resolved_sam_conversions.into_entries());
+        intersection_inference::completed(resolved_sam_conversions, &selected_generic_calls);
     if !capture_discovery && !fragment.publishes_annotation_metadata() {
         if let Some(syms) = syms.pass_one_symbols_mut() {
             publish_checked_primary_constructor_types(
@@ -24470,6 +24459,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         unnarrowed_dispatch_calls,
         equality_operand_types,
         selected_numeric_conversions,
+        selected_numeric_class_conversions,
         selected_function_value_conversions,
         generated_class_names,
         narrowed_this_member,
@@ -25239,6 +25229,7 @@ struct Checker<'a> {
     unnarrowed_dispatch_calls: HashMap<ExprId, Ty>,
     equality_operand_types: HashMap<ExprId, [Ty; 2]>,
     selected_numeric_conversions: HashMap<ExprId, Ty>,
+    selected_numeric_class_conversions: HashMap<ExprId, Ty>,
     /// A qualified call's inapplicable nested-constructor rung, kept while its later rungs select.
     deferred_constructor_failures:
         HashMap<ExprId, constructor_rung_failure::DeferredConstructorFailure>,
@@ -27769,26 +27760,6 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// Attach the declaration-owned payload of an already-selected source `const val` to this read.
-    /// Selection has finished before this is called; the source key is stable identity, not a name
-    /// lookup. Checked FIR can therefore inline the value without reopening the property table.
-    fn record_top_level_source_constant(
-        &mut self,
-        expression: ExprId,
-        property: &crate::libraries::PropertyInfo,
-    ) -> Option<Ty> {
-        let constant = property.compile_time_constant.clone()?;
-        if let Some(declaration) = property.stable_declaration {
-            self.constant_property_reads.insert(expression, declaration);
-        }
-        if property.is_const && property.implicit_integer_coercion {
-            self.constant_integer_coercion_reads.insert(expression);
-        }
-        let ty = constant.ty;
-        self.resolved_constants.insert(expression, constant);
-        Some(ty)
-    }
-
     fn set(&mut self, e: ExprId, t: Ty) -> Ty {
         let previous = self.expr_types[e.0 as usize];
         if previous != t && previous != Ty::Error {
@@ -29572,7 +29543,7 @@ impl<'a> Checker<'a> {
                 let actual = self.expr_types[argument.0 as usize];
                 self.expect_call_arg_labeled(
                     scope,
-                    ParameterTypeExpectation { expected, declared },
+                    ParameterTypeExpectation::new(expected, declared),
                     argument,
                     actual,
                     has_receiver,
@@ -29602,7 +29573,7 @@ impl<'a> Checker<'a> {
             }
             self.expect_call_arg_labeled(
                 scope,
-                ParameterTypeExpectation { expected, declared },
+                ParameterTypeExpectation::new(expected, declared),
                 argument,
                 self.expr_types[argument.0 as usize],
                 false,
@@ -31591,6 +31562,7 @@ impl<'a> Checker<'a> {
             }
         }
         if !self.fragment.is_type_use_annotations() {
+            self.check_class_function_supertypes(cl);
             self.check_class_missing_supertypes(cl, d, current_owner, is_anonymous_object);
         }
         self.validate_class_superclass(d, cl, current_owner, body_local_class);
@@ -35517,10 +35489,7 @@ impl<'a> Checker<'a> {
     ) {
         self.expect_call_arg_labeled(
             scope,
-            ParameterTypeExpectation {
-                expected,
-                declared: expected,
-            },
+            ParameterTypeExpectation::new(expected, expected),
             argument,
             actual,
             false,
@@ -35540,7 +35509,9 @@ impl<'a> Checker<'a> {
         lambda_has_receiver: bool,
         implicit_lambda_label: Option<&str>,
     ) {
-        let ParameterTypeExpectation { expected, declared } = parameter;
+        let ParameterTypeExpectation {
+            expected, declared, ..
+        } = parameter;
         let expected = self.written_through_capture(argument, expected);
         self.record_reference_type_variable_inputs(argument, declared);
         // Some selected call paths validate their arguments directly rather than through
@@ -35774,7 +35745,7 @@ impl<'a> Checker<'a> {
         {
             return;
         }
-        if !receiver_capture::parameter_admits_null(declared) {
+        if !parameter.enhanced && !receiver_capture::parameter_admits_null(declared) {
             self.narrow_platform_value(expected, argument, PlatformNarrowing::Argument);
         }
         if self.report_uninferred_call_argument(scope, argument, expected, actual) {
@@ -36413,10 +36384,7 @@ impl<'a> Checker<'a> {
                 .map_or(*expected, |&(shape, _)| shape);
             self.expect_call_arg_labeled(
                 scope,
-                ParameterTypeExpectation {
-                    expected: substituted,
-                    declared,
-                },
+                ParameterTypeExpectation::new(substituted, declared),
                 argument,
                 actual,
                 has_receiver,
@@ -37259,59 +37227,6 @@ impl<'a> Checker<'a> {
             };
             selected_builtin_unary_integer_constant(self.file, expression, *operation)
         })
-    }
-
-    /// The expression type used by assignability and overload checks. Callable references keep a
-    /// nominal reflection type (`KFunction`/`KProperty`) and an exact callable signature; only a
-    /// functional expectation consumes the latter. Every checking seam uses this one policy.
-    fn expression_type_for_expected(
-        &self,
-        scope: &CheckerScope<'_>,
-        expression: ExprId,
-        nominal: Ty,
-        expected: Ty,
-    ) -> Ty {
-        let expected = self.declared_function_semantic_type(expected);
-        if let Expr::IntLit(value) = self.file.expr(expression) {
-            self.contextual_signed_integer_literal_type(*value, Some(expected))
-        } else if let Expr::UIntLit(value) = self.file.expr(expression) {
-            self.contextual_unsigned_integer_literal_type(*value, Some(expected))
-        } else if let Some(value) = self.integer_constant_provenance(expression) {
-            match value {
-                IntegerConstant::Signed(value) => {
-                    self.contextual_signed_integer_literal_type(i64::from(value), Some(expected))
-                }
-                IntegerConstant::Unsigned(value) => {
-                    let Some(value) = i64::try_from(value).ok() else {
-                        return Ty::ULong;
-                    };
-                    self.contextual_unsigned_integer_literal_type(value, Some(expected))
-                }
-                IntegerConstant::DivisionByZero => self.contextual_integer_literal_type(
-                    Some(expected),
-                    IntegerConstant::division_by_zero_type,
-                ),
-            }
-        } else if expected.non_null().is_fun() {
-            self.expression_function_types(scope, expression, nominal)
-                .into_iter()
-                .find(|function| self.receiver_is_assignable(*function, expected))
-                .unwrap_or(nominal)
-        } else if !self.receiver_is_assignable(nominal, expected) {
-            if self.conditional_branches_admit_expected(expression, expected) {
-                expected
-            } else {
-                self.expr_access_path(expression)
-                    .map(|path| self.lookup_intersection_narrowing(scope, &path))
-                    .into_iter()
-                    .flatten()
-                    .find(|&constituent| self.receiver_is_assignable(constituent, expected))
-                    .unwrap_or(nominal)
-            }
-        } else {
-            self.intersection_constituent_for_expected(nominal, expected)
-                .unwrap_or(nominal)
-        }
     }
 
     /// The constituent of a denotable intersection that is exactly the expected type. Delegation
@@ -40549,7 +40464,7 @@ impl<'a> Checker<'a> {
                         }
                         TopLevelPropertySelection::Selected(property) => {
                             if let Some(ty) =
-                                self.record_top_level_source_constant(e, &property.property)
+                                self.record_selected_property_constant(Some(e), &property.property)
                             {
                                 return self.set(e, ty);
                             }
@@ -40650,7 +40565,7 @@ impl<'a> Checker<'a> {
                     .resolve_symbol(crate::symbol_resolver::SymRecv::TopLevel, &n, &[], &[])
                     .and_then(crate::symbol_resolver::Symbol::value)
                 {
-                    if let Some(ty) = self.record_top_level_source_constant(e, &property) {
+                    if let Some(ty) = self.record_selected_property_constant(Some(e), &property) {
                         return self.set(e, ty);
                     }
                     // A TOP-LEVEL property read (`import pkg.plugin; plugin`): its value is its declaring
@@ -43488,6 +43403,9 @@ impl<'a> Checker<'a> {
                     false,
                     None,
                 );
+            } else if self.numeric_class_receiver_converts(rt, selected_receiver) {
+                self.selected_numeric_class_conversions
+                    .insert(receiver_expression, selected_receiver);
             } else {
                 self.expect_assignable(
                     selected_receiver,
