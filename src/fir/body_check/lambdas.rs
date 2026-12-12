@@ -151,37 +151,14 @@ impl BodyFirChecker<'_> {
         if let Some(source) = self.lambda_return_source {
             outer_lambda_return_depths.insert(source, 1);
         }
-        let mut outer_values = self.outer_values.nested(&self.scopes);
+        let outer_values = self
+            .outer_values
+            .nested(&self.scopes, &self.delegate_scopes);
         crate::trace_compiler!(
             "fir",
             "checked lambda captures expression={expression:?} outer_values={:?}",
             outer_values.names().collect::<Vec<_>>(),
         );
-        let mut outer_delegates = self
-            .outer_delegates
-            .iter()
-            .map(|(name, (depth, binding))| {
-                (
-                    name.clone(),
-                    (
-                        depth.checked_add(1).expect("too many nested lambdas"),
-                        binding.clone(),
-                    ),
-                )
-            })
-            .collect::<HashMap<_, _>>();
-        for scope in &self.delegate_scopes {
-            outer_delegates.extend(
-                scope
-                    .iter()
-                    .map(|(name, binding)| (name.clone(), (0, binding.clone()))),
-            );
-        }
-        for (name, (depth, binding)) in &outer_delegates {
-            if let Some(storage) = binding.storage.local() {
-                outer_values.replace_nearest(name.clone(), (*depth, storage));
-            }
-        }
         let receiver_frame = self.receiver_frame();
         let class_values = self.nested_class_values()?;
         let class_capture_values = self.nested_class_capture_values()?;
@@ -202,7 +179,6 @@ impl BodyFirChecker<'_> {
             scopes: vec![HashMap::default()],
             delegate_scopes: vec![HashMap::default()],
             outer_values,
-            outer_delegates,
             class_values,
             class_capture_values,
             class_delegates,

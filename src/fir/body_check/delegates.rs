@@ -14,25 +14,6 @@ impl BodyCheckSession {
 }
 
 impl BodyFirChecker<'_> {
-    pub(super) fn local_delegate(&self, name: &str) -> Option<LocalDelegateBinding> {
-        self.delegate_scopes
-            .iter()
-            .rev()
-            .find_map(|scope| scope.get(name).cloned())
-    }
-
-    pub(super) fn delegated_binding(&self, name: &str) -> Option<(u32, LocalDelegateBinding)> {
-        self.local_delegate(name)
-            .map(|binding| (u32::MAX, binding))
-            .or_else(|| self.outer_delegates.get(name).cloned())
-            .or_else(|| {
-                self.class_delegates
-                    .get(name)
-                    .cloned()
-                    .map(|binding| (u32::MAX, binding))
-            })
-    }
-
     pub(super) fn local_delegate_statement(
         &mut self,
         statement: StmtId,
@@ -172,6 +153,9 @@ impl BodyFirChecker<'_> {
                     .copied()
                     .unwrap_or(0),
             });
+        if let Some(scope) = self.scopes.last_mut() {
+            scope.remove(name);
+        }
         self.delegate_scopes
             .last_mut()
             .expect("a local delegate belongs to a lexical scope")

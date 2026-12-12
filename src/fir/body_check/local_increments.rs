@@ -25,19 +25,24 @@ enum IncrementSite {
 
 impl BodyFirChecker<'_> {
     fn increment_storage(&self, name: &str) -> Option<IncrementStorage> {
-        if let Some(local) = self.local(name) {
-            return Some(IncrementStorage::Local(local));
-        }
-        if let Some((enclosing_depth, binding)) = self.outer_values.get(name).copied() {
-            return Some(IncrementStorage::Captured {
+        match self.lexical_binding(name)? {
+            super::outer_values::LexicalBinding::Local(local) => {
+                Some(IncrementStorage::Local(local.value))
+            }
+            super::outer_values::LexicalBinding::OuterValue {
                 enclosing_depth,
                 binding,
-            });
+            } => Some(IncrementStorage::Captured {
+                enclosing_depth,
+                binding,
+            }),
+            super::outer_values::LexicalBinding::ClassValue(binding) => {
+                Some(IncrementStorage::Class(binding))
+            }
+            super::outer_values::LexicalBinding::LocalDelegate(_)
+            | super::outer_values::LexicalBinding::OuterDelegate { .. }
+            | super::outer_values::LexicalBinding::ClassDelegate(_) => None,
         }
-        self.class_values
-            .get(name)
-            .copied()
-            .map(IncrementStorage::Class)
     }
 
     fn increment_storage_type(&self, name: &str, storage: IncrementStorage) -> ResolvedTy {
@@ -173,11 +178,36 @@ impl BodyFirChecker<'_> {
                 BodyCheckFailureKind::UnsupportedExpression(ExpressionForm::IncDec),
             ));
         };
-        if let Some((depth, delegate)) = self.delegated_binding(name) {
-            let kind = self.delegated_inc_dec_expression(
-                expression, target, decrement, prefix, depth, delegate,
-            )?;
-            return self.add_expression(expression, kind);
+        match self.lexical_binding(name) {
+            Some(
+                super::outer_values::LexicalBinding::LocalDelegate(delegate)
+                | super::outer_values::LexicalBinding::ClassDelegate(delegate),
+            ) => {
+                let kind = self.delegated_inc_dec_expression(
+                    expression,
+                    target,
+                    decrement,
+                    prefix,
+                    u32::MAX,
+                    *delegate,
+                )?;
+                return self.add_expression(expression, kind);
+            }
+            Some(super::outer_values::LexicalBinding::OuterDelegate {
+                enclosing_depth,
+                binding,
+            }) => {
+                let kind = self.delegated_inc_dec_expression(
+                    expression,
+                    target,
+                    decrement,
+                    prefix,
+                    enclosing_depth,
+                    *binding,
+                )?;
+                return self.add_expression(expression, kind);
+            }
+            _ => {}
         }
         let Some(storage) = self.increment_storage(name) else {
             if let Some(kind) =

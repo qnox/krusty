@@ -381,7 +381,7 @@ impl BodyFirChecker<'_> {
             }) => {
                 self.body.lifting_site().is_none_or(|site| site.lifted)
                     && self.outer_values.values().any(|(depth, binding)| {
-                        depth == enclosing_depth && binding.value == *source && immutable(binding)
+                        depth == *enclosing_depth && binding.value == *source && immutable(&binding)
                     })
             }
             _ => false,

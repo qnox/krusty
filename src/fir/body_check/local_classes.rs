@@ -30,8 +30,8 @@ impl BodyFirChecker<'_> {
         self.lexical_binding_sources(name).nth(shadow_depth)
     }
 
-    /// The distinct lexical bindings of `name`, nearest first: this body's scopes, then the values
-    /// it captures from enclosing bodies.
+    /// The distinct plain (non-delegated) lexical bindings of `name`, nearest first: this body's
+    /// scopes, then the values it captures from enclosing bodies.
     fn lexical_binding_sources<'s>(
         &'s self,
         name: &'s str,
@@ -43,10 +43,53 @@ impl BodyFirChecker<'_> {
             .filter_map(move |scope| scope.get(name).copied().map(|binding| (None, binding)))
             .chain(
                 self.outer_values
-                    .shadowed(name)
-                    .map(|(depth, binding)| (Some(*depth), *binding)),
+                    .shadowed_plain_values(name)
+                    .map(|(depth, binding)| (Some(depth), binding)),
             )
             .filter(move |(depth, binding)| seen.insert((*depth, binding.value)))
+    }
+
+    /// Look up the entry (plain value or delegate) at unified lexical `shadow_depth` for `name`.
+    fn lexical_entry_at_shadow_depth(
+        &self,
+        name: &str,
+        shadow_depth: usize,
+    ) -> Option<(Option<u32>, super::outer_values::OuterBinding)> {
+        debug_assert_eq!(self.scopes.len(), self.delegate_scopes.len());
+        let mut seen = crate::fx_hash::HashSet::default();
+        self.scopes
+            .iter()
+            .zip(self.delegate_scopes.iter())
+            .rev()
+            .flat_map(move |(values, delegates)| {
+                delegates
+                    .get(name)
+                    .cloned()
+                    .map(|d| {
+                        (
+                            None,
+                            super::outer_values::OuterBinding::Delegate(Box::new(d)),
+                        )
+                    })
+                    .into_iter()
+                    .chain(
+                        values
+                            .get(name)
+                            .copied()
+                            .map(|v| (None, super::outer_values::OuterBinding::Value(v))),
+                    )
+            })
+            .chain(
+                self.outer_values
+                    .shadowed_entries(name)
+                    .map(|(depth, entry)| (Some(*depth), entry.clone())),
+            )
+            .filter(move |(depth, entry)| {
+                entry
+                    .storage_local()
+                    .is_none_or(|binding| seen.insert((*depth, binding.value)))
+            })
+            .nth(shadow_depth)
     }
 
     /// A construction-site super forward cannot use the anonymous constructor's capture field.
@@ -357,9 +400,8 @@ impl BodyFirChecker<'_> {
                                         scope.get(name).cloned().map(|binding| (None, binding))
                                     })
                                     .chain(
-                                        self.outer_delegates
-                                            .get(name)
-                                            .cloned()
+                                        self.outer_values
+                                            .shadowed_delegates(name)
                                             .map(|(depth, binding)| (Some(depth), binding)),
                                     )
                                     .nth(*shadow_depth as usize)
@@ -1229,84 +1271,86 @@ impl BodyFirChecker<'_> {
             let mut instance_owner = None;
             let source = match capture.source {
                 AnonymousObjectCaptureSource::LexicalValue => {
-                    let delegate = self
-                        .local_delegate(&capture.name)
-                        .map(|binding| (u32::MAX, binding))
-                        .or_else(|| self.outer_delegates.get(&capture.name).cloned());
-                    if let Some((depth, mut delegate)) = delegate {
-                        let storage = delegate.storage.local().ok_or_else(|| {
-                            self.failure(Some(span), BodyCheckFailureKind::UnknownLocal)
-                        })?;
-                        ty = storage.ty;
-                        name = delegate.storage_name.to_string();
-                        let source = if depth == u32::MAX {
-                            FirLocalClassCaptureSource::Value(storage.value)
-                        } else {
-                            self.body.add_capture(FirCapture {
-                                origin,
-                                enclosing_depth: depth,
-                                source: FirCaptureSource::Value(storage.value),
-                                ty: storage.ty,
-                                shared_cell: false,
-                            });
-                            FirLocalClassCaptureSource::Captured {
-                                enclosing_depth: depth,
-                                source: storage.value,
+                    if let Some((depth, entry)) = self.lexical_entry_at_shadow_depth(
+                        &capture.name,
+                        capture.lexical_shadow_depth as usize,
+                    ) {
+                        match entry {
+                            super::outer_values::OuterBinding::Delegate(delegate) => {
+                                let mut delegate = *delegate;
+                                let storage = delegate.storage.local().ok_or_else(|| {
+                                    self.failure(Some(span), BodyCheckFailureKind::UnknownLocal)
+                                })?;
+                                ty = storage.ty;
+                                name = delegate.storage_name.to_string();
+                                let source = match depth {
+                                    None => FirLocalClassCaptureSource::Value(storage.value),
+                                    Some(depth) => {
+                                        self.body.add_capture(FirCapture {
+                                            origin,
+                                            enclosing_depth: depth,
+                                            source: FirCaptureSource::Value(storage.value),
+                                            ty: storage.ty,
+                                            shared_cell: false,
+                                        });
+                                        FirLocalClassCaptureSource::Captured {
+                                            enclosing_depth: depth,
+                                            source: storage.value,
+                                        }
+                                    }
+                                };
+                                delegate.storage =
+                                    DelegateStorage::ClassField(ClassCaptureBinding {
+                                        owner: declaration,
+                                        field,
+                                        ty,
+                                        shared_cell: false,
+                                        enclosing_depth: 0,
+                                        semantic_receiver_depth: None,
+                                        receiver_source: None,
+                                        enclosing_instance_owner: None,
+                                        capture_identity,
+                                        lexical_binding: capture.lexical_binding,
+                                    });
+                                if let DelegateStorage::ClassField(binding) = delegate.storage {
+                                    context.capture_values.push((capture.name.clone(), binding));
+                                }
+                                context.delegates.insert(capture.name.clone(), delegate);
+                                source
                             }
-                        };
-                        delegate.storage = DelegateStorage::ClassField(ClassCaptureBinding {
-                            owner: declaration,
-                            field,
-                            ty,
-                            shared_cell: false,
-                            enclosing_depth: 0,
-                            semantic_receiver_depth: None,
-                            receiver_source: None,
-                            enclosing_instance_owner: None,
-                            capture_identity,
-                            lexical_binding: capture.lexical_binding,
-                        });
-                        if let DelegateStorage::ClassField(binding) = delegate.storage {
-                            context.capture_values.push((capture.name.clone(), binding));
-                        }
-                        context.delegates.insert(capture.name.clone(), delegate);
-                        source
-                    } else if let Some((enclosing_depth, binding)) = self
-                        .binding_source_at_shadow_depth(
-                            &capture.name,
-                            capture.lexical_shadow_depth as usize,
-                        )
-                    {
-                        context.record_value(
-                            capture.name.clone(),
-                            ClassCaptureBinding {
-                                owner: declaration,
-                                field,
-                                ty,
-                                shared_cell: capture.shared_cell,
-                                enclosing_depth: 0,
-                                semantic_receiver_depth: None,
-                                receiver_source: None,
-                                enclosing_instance_owner: None,
-                                capture_identity,
-                                lexical_binding: capture.lexical_binding,
-                            },
-                            capture.lexical_shadow_depth,
-                        );
-                        if let Some(enclosing_depth) = enclosing_depth {
-                            self.body.add_capture(FirCapture {
-                                origin,
-                                enclosing_depth,
-                                source: FirCaptureSource::Value(binding.value),
-                                ty: binding.ty,
-                                shared_cell: false,
-                            });
-                            FirLocalClassCaptureSource::Captured {
-                                enclosing_depth,
-                                source: binding.value,
+                            super::outer_values::OuterBinding::Value(binding) => {
+                                context.record_value(
+                                    capture.name.clone(),
+                                    ClassCaptureBinding {
+                                        owner: declaration,
+                                        field,
+                                        ty,
+                                        shared_cell: capture.shared_cell,
+                                        enclosing_depth: 0,
+                                        semantic_receiver_depth: None,
+                                        receiver_source: None,
+                                        enclosing_instance_owner: None,
+                                        capture_identity,
+                                        lexical_binding: capture.lexical_binding,
+                                    },
+                                    capture.lexical_shadow_depth,
+                                );
+                                if let Some(enclosing_depth) = depth {
+                                    self.body.add_capture(FirCapture {
+                                        origin,
+                                        enclosing_depth,
+                                        source: FirCaptureSource::Value(binding.value),
+                                        ty: binding.ty,
+                                        shared_cell: false,
+                                    });
+                                    FirLocalClassCaptureSource::Captured {
+                                        enclosing_depth,
+                                        source: binding.value,
+                                    }
+                                } else {
+                                    FirLocalClassCaptureSource::Value(binding.value)
+                                }
                             }
-                        } else {
-                            FirLocalClassCaptureSource::Value(binding.value)
                         }
                     } else if let Some(identity) = capture.capture_dependency {
                         let binding = self.class_capture_binding(identity).ok_or_else(|| {
