@@ -626,18 +626,7 @@ impl PackageInventory {
         classifier: TypeName,
     ) -> Option<crate::libraries::KlibBodyClassContract> {
         let class = self.classifiers.get(&classifier)?;
-        Some(crate::libraries::KlibBodyClassContract {
-            module: class.module.clone()?,
-            signature: class.signature.clone(),
-            classifier,
-            parameters: class.type_parameters.klib_body_parameters(),
-            kind: class.shape.kind,
-            modality: class.modality,
-            is_value: class.is_value,
-            is_inner: class.shape.outer_instance.is_some(),
-            is_expect: class.expect,
-            primary_constructor: class.primary_constructor.clone(),
-        })
+        Some(class.body_contract(classifier, class.module.clone()?))
     }
 
     /// The actual declaration container, joined by exact callable identity, not a classifier

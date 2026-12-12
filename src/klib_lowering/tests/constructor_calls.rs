@@ -1,7 +1,7 @@
 //! Ordinary serialized bodies construct dependency classes through their exact declarations.
 
 use super::*;
-use crate::klib_libraries::KlibIntrinsicFacts;
+use crate::klib_libraries::{KlibIntrinsicFacts, KlibLibraryInput};
 use crate::libraries::ExternalCallableRealization;
 use crate::metadata::klib_ir::tree::{KlibIrTypeArgument, KlibIrVariance};
 
@@ -186,6 +186,74 @@ fn pair_constructor(libraries: &KlibLibraries) -> ExternalCallableRealization {
     libraries
         .external_callable(constructor.external_identity.unwrap())
         .unwrap()
+}
+
+#[test]
+fn a_compiled_constructor_authenticates_the_provider_paired_callback_type() {
+    use crate::klib::KlibArchive;
+    use crate::metadata::klib_ir::read_declaration_trees;
+
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/klib_compose/composable_constructor.klib");
+    let libraries = KlibLibraries::open(&[KlibLibraryInput::dependency(path.clone())]).unwrap();
+    let class = libraries
+        .klib_body_class_contract(type_name("fixture/compose/Holder"))
+        .unwrap();
+    let identity = class.primary_constructor_dependency().unwrap();
+    let (_, provider) = libraries
+        .external_callable_by_dependency(&identity)
+        .unwrap();
+    let selected = provider.klib_body_callable().unwrap();
+    super::super::constructor_calls::authenticate(selected, libraries.declaration_bodies())
+        .unwrap_or_else(|reason| panic!("the exact compiled constructor: {reason:?}"));
+
+    let trees = read_declaration_trees(&KlibArchive::open(&path).unwrap()).unwrap();
+    let mut trees = trees.into_trees();
+    let signature = KlibIrSignature::Public(class.primary_constructor.unwrap());
+    let (arena, constructor) = trees
+        .iter_mut()
+        .find_map(|tree| {
+            let KlibIrMember::Class(id) = &tree.declaration else {
+                return None;
+            };
+            let constructor = tree.arena.class(*id).members.iter().find_map(|member| {
+                let KlibIrMember::Function(function) = member else {
+                    return None;
+                };
+                (tree.arena.function(*function).base.symbol.signature == signature)
+                    .then_some(*function)
+            })?;
+            Some((&mut tree.arena, constructor))
+        })
+        .unwrap();
+    let parameter = arena.function(constructor).regular_parameters[0].ty;
+    let mut widened = arena.ty(parameter).clone();
+    let KlibIrType::Simple { arguments, .. } = &mut widened else {
+        panic!("the widened Kotlin function type");
+    };
+    let string = arena.push_type(super::demo_package::T::String.klib());
+    // Composer precedes the change mask and result. This stays equally wide and preserves the
+    // source-level shape, but it no longer has the physical type the provider authenticated.
+    arguments[0] = KlibIrTypeArgument::Type {
+        variance: KlibIrVariance::Invariant,
+        ty: string,
+    };
+    let widened = arena.push_type(widened);
+    arena.function_mut(constructor).regular_parameters[0].ty = widened;
+    let changed = KlibDeclarationBodies::from_libraries(vec![(
+        identity.module.clone(),
+        KlibIrModuleTrees::from_trees(trees).unwrap(),
+    )])
+    .unwrap();
+    let Err(reason) = super::super::constructor_calls::authenticate(selected, &changed) else {
+        panic!("a changed compiled callback must fail authentication");
+    };
+    assert_eq!(
+        reason,
+        KlibBodyDeclineReason::SignatureMismatch(
+            "a constructor value parameter disagrees with its declaration".to_owned()
+        )
+    );
 }
 
 #[test]

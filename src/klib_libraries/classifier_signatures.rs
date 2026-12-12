@@ -1,5 +1,7 @@
 //! Exact public `IdSignature`s of the classes a KLIB provider publishes, and of their members.
 
+use std::sync::Arc;
+
 use super::compiled_entries::CompiledEntries;
 use crate::fx_hash::{HashMap, HashSet};
 
@@ -10,7 +12,7 @@ use super::declaration_signatures::{
 use crate::fir::ResolvedParameterIdentity;
 use crate::libraries::{
     classifier_shape, constructor_parameter_identities, declared_nested_type_alias, AliasExpansion,
-    ClassTypeParameters, LibraryType, TypeKind,
+    ClassTypeParameters, CompiledConstructorEntry, KlibBodyClassContract, LibraryType, TypeKind,
 };
 use crate::metadata::id_signature::{
     constructor_signature, enum_class_member_signatures, metadata_class_signature,
@@ -49,6 +51,7 @@ pub(super) struct SignedClassifier {
     /// before a private constructor leaves the published candidates. Empty for any other class.
     pub(super) value_class_components: Box<[String]>,
     pub(super) primary_constructor: Option<KlibPublicIdSignature>,
+    compiled_constructors: Arc<[CompiledConstructorEntry]>,
     pub(super) type_parameters: ClassTypeParameters,
     /// Whether this classifier's KLIB is a friend of the current compilation.
     pub(super) internal_friend: bool,
@@ -70,6 +73,26 @@ pub(super) struct SignedClassifier {
 }
 
 impl SignedClassifier {
+    pub(super) fn body_contract(
+        &self,
+        classifier: TypeName,
+        module: String,
+    ) -> KlibBodyClassContract {
+        KlibBodyClassContract {
+            module,
+            signature: self.signature.clone(),
+            classifier,
+            parameters: self.type_parameters.klib_body_parameters(),
+            kind: self.shape.kind,
+            modality: self.modality,
+            is_value: self.is_value,
+            is_inner: self.shape.outer_instance.is_some(),
+            is_expect: self.expect,
+            primary_constructor: self.primary_constructor.clone(),
+            compiled_constructors: self.compiled_constructors.clone(),
+        }
+    }
+
     /// Every constructor the class declares: the published ones, then the private ones. A
     /// position in this order names one constructor for an exact dependency-identity join.
     pub(super) fn declared_constructors(&self) -> impl Iterator<Item = &SignedConstructor> {
@@ -214,9 +237,9 @@ pub(super) fn sign_package_classes(
         let constructor_signatures = class
             .constructors
             .iter()
-            .zip(compiled_constructors)
+            .zip(&compiled_constructors)
             .map(|(constructor, compiled)| match compiled {
-                Some(compiled) => Ok(compiled),
+                Some(compiled) => Ok(compiled.signature.clone()),
                 None => constructor_signature(inside, constructor)
                     .map_err(|error| unsignable(package, &format!("{local}.<init>"), error)),
             })
@@ -349,6 +372,7 @@ pub(super) fn sign_package_classes(
                 is_value: crate::metadata::semantic::class_is_value(class.metadata_flags),
                 value_class_components,
                 primary_constructor,
+                compiled_constructors: compiled_constructors.into_iter().flatten().collect(),
                 type_parameters,
                 internal_friend,
                 constructors,

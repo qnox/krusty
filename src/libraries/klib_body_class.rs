@@ -1,6 +1,9 @@
 //! Declaration-owned class evidence for authenticating serialized member headers.
 
+use std::sync::Arc;
+
 use crate::metadata::id_signature::KlibPublicIdSignature;
+use crate::metadata::klib_ir::signature_type::KlibIrSignatureType;
 use crate::metadata::semantic::KotlinModality;
 use crate::types::{Ty, TypeName, TypeVariance};
 
@@ -28,9 +31,30 @@ pub struct KlibBodyClassContract {
     pub(crate) is_expect: bool,
     /// Exact primary declaration, including a private primary that is not a public candidate.
     pub(crate) primary_constructor: Option<KlibPublicIdSignature>,
+    /// Entries the provider paired after authenticating the plugin's parameter changes.
+    pub(crate) compiled_constructors: Arc<[CompiledConstructorEntry]>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct CompiledConstructorEntry {
+    pub(crate) signature: KlibPublicIdSignature,
+    pub(crate) parameters: Box<[KlibIrSignatureType]>,
 }
 
 impl KlibBodyClassContract {
+    pub(crate) fn compiled_constructor_parameters(
+        &self,
+        signature: &super::KlibDeclarationSignature,
+    ) -> Option<&[KlibIrSignatureType]> {
+        let super::KlibDeclarationSignature::Public(signature) = signature else {
+            return None;
+        };
+        self.compiled_constructors
+            .iter()
+            .find(|entry| &entry.signature == signature)
+            .map(|entry| entry.parameters.as_ref())
+    }
+
     /// Whether the checked class belongs to this exact producer module and classifier.
     pub fn matches_owner(&self, module: &str, classifier: TypeName) -> bool {
         self.module == module && self.classifier == classifier

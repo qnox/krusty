@@ -17,11 +17,13 @@
 use std::sync::{Arc, OnceLock};
 
 use crate::fx_hash::{HashMap, HashSet};
+use crate::libraries::CompiledConstructorEntry;
 use crate::metadata::id_signature::{
     compiled_constructor_signature, compiled_function_signature, constructor_signature,
     package_function_signature, CompiledSignatureTypes, KlibPublicIdSignature, MetadataContainer,
     SignatureTree, SignatureType, TypeView,
 };
+use crate::metadata::klib_ir::signature_type::KlibIrSignatureType;
 use crate::metadata::klib_ir::tree::{
     KlibIrArena, KlibIrFunction, KlibIrNullability, KlibIrType, KlibIrTypeArgument, KlibIrTypeId,
     KlibIrVariance,
@@ -149,7 +151,7 @@ impl CompiledEntries {
         &self,
         container: MetadataContainer<'_>,
         constructors: &[KotlinConstructor],
-    ) -> Result<Vec<Option<KlibPublicIdSignature>>, PairingError> {
+    ) -> Result<Vec<Option<CompiledConstructorEntry>>, PairingError> {
         let Some(library) = &self.library else {
             return Ok(constructors.iter().map(|_| None).collect());
         };
@@ -187,11 +189,13 @@ impl CompiledEntries {
                 }
             })
             .collect();
-        settle(settled, candidates, |signature| signature).map_err(|(index, count)| PairingError {
-            index,
-            detail: format!(
+        settle(settled, candidates, |entry| &entry.signature).map_err(|(index, count)| {
+            PairingError {
+                index,
+                detail: format!(
                 "{count} constructors the library's IR declares could each be its compiled entry"
             ),
+            }
         })
     }
 }
@@ -275,7 +279,7 @@ impl Library {
         constructor: &KotlinConstructor,
         source: &KlibPublicIdSignature,
         taken: &HashSet<&KlibPublicIdSignature>,
-    ) -> Vec<KlibPublicIdSignature> {
+    ) -> Vec<CompiledConstructorEntry> {
         let key = (
             source.package().segments().into(),
             source.declaration().segments().into(),
@@ -285,19 +289,22 @@ impl Library {
             .into_iter()
             .flatten()
             .filter(|candidate| !taken.contains(candidate))
-            .filter(|candidate| {
-                self.trees
-                    .function(&KlibIrSignature::Public((*candidate).clone()))
-                    .and_then(|(arena, function)| {
-                        compiled_constructor_parameters(constructor, arena, function)
-                    })
-                    .and_then(|parameters| {
-                        compiled_constructor_signature(container, constructor, &parameters).ok()
-                    })
-                    .as_ref()
-                    == Some(*candidate)
+            .filter_map(|candidate| {
+                let (arena, function) = self
+                    .trees
+                    .function(&KlibIrSignature::Public(candidate.clone()))?;
+                let types = compiled_constructor_parameters(constructor, arena, function)?;
+                let signature =
+                    compiled_constructor_signature(container, constructor, &types).ok()?;
+                (&signature == candidate).then(|| CompiledConstructorEntry {
+                    signature,
+                    parameters: function
+                        .regular_parameters
+                        .iter()
+                        .map(|parameter| KlibIrSignatureType::read(arena, parameter.ty))
+                        .collect(),
+                })
             })
-            .cloned()
             .collect()
     }
 

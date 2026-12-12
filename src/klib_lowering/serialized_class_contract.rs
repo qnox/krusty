@@ -63,5 +63,6 @@ pub(crate) fn serialized_class_contract(
         is_inner: class_is_inner(class.base.flags),
         is_expect: false,
         primary_constructor,
+        compiled_constructors: Default::default(),
     })
 }
