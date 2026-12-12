@@ -1699,3 +1699,69 @@ fun exercise() {
         "expected null.let(Foo::barRef) to fold to aconst_null without null check:\n{exercise}"
     );
 }
+
+#[test]
+fn object_ref_shared_cell_materializes_at_consumer_type() {
+    let source = r#"
+fun capture(f: () -> Unit) { f() }
+fun consumeAny(x: Any?) {}
+
+fun retAny(): Any {
+    var s: String = "a"
+    capture { s = "b" }
+    return s
+}
+
+fun testObjectRefCasts(): String {
+    var s: String = "a"
+    var sn: String? = "b"
+    var cs: CharSequence? = "c"
+    capture { s = "x"; sn = "y"; cs = "z" }
+    consumeAny(s)
+    val a1 = sn as Any
+    val a2 = cs as String?
+    val a3 = if (cs is String) cs.length else 0
+    return "$a1$a2$a3"
+}
+"#;
+    let Some((dir, jh)) = krusty_compile_stdlib("object_ref_shared_cell", source) else {
+        return;
+    };
+    let text = common::javap(&["-c", "-p", &dir.join("BKt.class").to_string_lossy()])
+        .expect("pooled JavaRunner unavailable");
+    let _ = &jh;
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let ret_any_start = text.find(" retAny()").expect("retAny method");
+    let test_start = text
+        .find(" testObjectRefCasts()")
+        .expect("testObjectRefCasts method");
+    let ret_any = &text[ret_any_start..test_start];
+    assert!(
+        !ret_any.contains("checkcast"),
+        "expected return s in retAny(): Any not to checkcast String before returning ObjectRef.element:\n{ret_any}"
+    );
+
+    let lambda_start = text[test_start..]
+        .find("testObjectRefCasts$lambda")
+        .map(|off| test_start + off)
+        .unwrap_or(text.len());
+    let test_body = &text[test_start..lambda_start];
+    // Intrinsics.checkNotNull for `sn as Any` must precede any checkcast, and `checkcast java/lang/Object` must not appear.
+    assert!(
+        !test_body.contains("class java/lang/Object"),
+        "expected no checkcast to Object on Ref$ObjectRef.element:\n{test_body}"
+    );
+    assert!(
+        !test_body.contains("class java/lang/CharSequence"),
+        "expected no intermediate checkcast to CharSequence on cs as String? or cs is String:\n{test_body}"
+    );
+    let getfield_before_consume = test_body
+        .split("Method consumeAny")
+        .next()
+        .expect("consumeAny call");
+    assert!(
+        !getfield_before_consume.contains("class java/lang/String"),
+        "expected consumeAny(s) not to checkcast String:\n{getfield_before_consume}"
+    );
+}
