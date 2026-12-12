@@ -32,7 +32,7 @@ fn dynamic_parameter_matches_the_official_js_klib_signature() {
     let signatures = [dynamic, ordinary]
         .into_iter()
         .map(|function| package_function_signature(container, function).unwrap())
-        .collect::<std::collections::HashSet<_>>();
+        .collect::<crate::fx_hash::HashSet<_>>();
     assert_eq!(
         read_public_declaration_signatures(&archive).unwrap(),
         signatures
