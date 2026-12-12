@@ -100,10 +100,11 @@ impl KlibIrModuleTrees {
         &self,
         signature: &KlibIrSignature,
     ) -> Option<&[KlibIrSymbol]> {
-        let (tree, _) = *self
-            .functions
-            .get(signature)
-            .or_else(|| self.local_functions.get(signature))?;
+        let functions = match signature {
+            KlibIrSignature::FileLocal { .. } => &self.local_functions,
+            _ => &self.functions,
+        };
+        let (tree, _) = *functions.get(signature)?;
         self.file_annotations
             .get(self.files[tree] as usize)
             .map(Vec::as_slice)
