@@ -115,6 +115,16 @@ pub enum FirPropertyReferenceTarget {
         /// without a setter.
         setter_substitutions: Box<[FirTypeSubstitution]>,
     },
+    /// A read-only property of a dependency class whose getter the unit emits as a function of
+    /// its own, as the one a KLIB body lowering reaches in the class it materializes. The
+    /// property is named by the declaration's own spelling, since no provider selected it, and
+    /// read by calling the emitted `getter` on the instance the reference binds or is given.
+    Emitted {
+        reflection_owner: ResolvedTy,
+        name: Box<str>,
+        getter: crate::ir::FunId,
+        property_type: ResolvedTy,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -133,13 +143,13 @@ impl FirPropertyReferenceTarget {
         match self {
             Self::Module(target) => Some(*target),
             Self::SpecializedModule { property, .. } => Some(*property),
-            Self::Classifier { .. } | Self::External { .. } => None,
+            Self::Classifier { .. } | Self::External { .. } | Self::Emitted { .. } => None,
         }
     }
 
     pub(super) fn storage_payload_bytes(&self) -> usize {
         match self {
-            Self::Module(_) | Self::Classifier { .. } => 0,
+            Self::Module(_) | Self::Classifier { .. } | Self::Emitted { .. } => 0,
             Self::SpecializedModule {
                 getter_inline_splice,
                 ..

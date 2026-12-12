@@ -347,6 +347,14 @@ fn property_reference_target(
             name(owner, names);
             resolved_ty(property_type, names);
         }
+        crate::fir::FirPropertyReferenceTarget::Emitted {
+            reflection_owner,
+            property_type,
+            ..
+        } => {
+            resolved_ty(reflection_owner, names);
+            resolved_ty(property_type, names);
+        }
         crate::fir::FirPropertyReferenceTarget::External {
             reflection_owner,
             getter,

@@ -12,8 +12,9 @@ use crate::fx_hash::{HashMap, HashSet};
 use std::collections::VecDeque;
 
 use super::body_lowering::{
-    constant_value, CallLinker, ConstructorRole, ConstructorTarget, LinkedAccessor,
-    LinkedAccessorCall, LinkedCallableReference, LinkedCallee, LinkedConstructor, StaticField,
+    constant_value, CallLinker, ConstructorRole, ConstructorTarget, EmittedProperty,
+    LinkedAccessor, LinkedAccessorCall, LinkedCallableReference, LinkedCallee, LinkedConstructor,
+    StaticField,
 };
 use super::callee_facts::{KlibCalleeFact, KlibCalleeFacts};
 use super::decline::{KlibBodyDecline, KlibBodyDeclineReason};
@@ -1708,6 +1709,29 @@ impl<'s> CallLinker for Linker<'_, 's> {
         }
         linked.callable = Some(callable);
         Ok(LinkedAccessorCall::Property(linked))
+    }
+
+    fn link_emitted_property(
+        &mut self,
+        ir: &mut IrFile,
+        callee: &KlibAccessorIdSignature,
+    ) -> Result<Option<EmittedProperty>, KlibBodyDeclineReason> {
+        let identity = self.accessor_identity(callee)?;
+        let Some(linked) = self.private_class_member(ir, &identity)? else {
+            return Ok(None);
+        };
+        let (Callee::Local(getter), Some(owner)) = (linked.callee, linked.receiver) else {
+            return Ok(None);
+        };
+        let Some(name) = callee.property().declaration().segments().last() else {
+            return Ok(None);
+        };
+        Ok(Some(EmittedProperty {
+            name: name.as_str().into(),
+            getter,
+            owner,
+            ret: linked.ret,
+        }))
     }
 
     fn link_reflected_accessor(
