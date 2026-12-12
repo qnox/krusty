@@ -842,10 +842,9 @@ impl KlibDeclarationBodies {
     ///
     /// A definition in the body module wins. Otherwise exactly one reachable producer module
     /// must define the signature. Input order and equal declarations outside that graph have no
-    /// bearing on the answer, unless the program links the signature to one library declaring it
-    /// ([`KlibSignatureLink::LastLibrary`], [`KlibSignatureLink::FirstLibrary`]). A member no
-    /// module serializes, a fake override, stays missing here; [`Self::linked_origin`] follows it
-    /// to the declaration it inherits.
+    /// bearing on the answer under the declaring-module policy. A whole-program link also sees
+    /// exact single owners outside the producer graph. A member no module serializes, a fake
+    /// override, stays missing here; [`Self::linked_origin`] follows it to its declaration.
     pub(crate) fn callee_origin(
         &self,
         body_module: &str,

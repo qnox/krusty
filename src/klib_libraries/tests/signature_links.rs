@@ -1,3 +1,4 @@
+use crate::klib::KlibArchive;
 use crate::klib_libraries::{
     KlibCalleeOrigin, KlibLibraries, KlibLibraryInput, KlibSignatureLink, KlibStdlibSemantics,
 };
@@ -12,7 +13,8 @@ fn whole_program_links_unique_accessor_signatures_without_manifest_edges() {
         KlibLibraryInput::platform_stdlib(fixtures.join("caller.klib"), KlibStdlibSemantics::Wasm),
         KlibLibraryInput::dependency(fixtures.join("owner.klib")),
     ];
-    assert!(inputs[0].manifest().unwrap().depends().is_empty());
+    let caller = KlibArchive::open(inputs[0].path()).unwrap();
+    assert!(caller.manifest().unwrap().depends().is_empty());
 
     for (policy, links_accessors) in [
         (KlibSignatureLink::DeclaringModule, false),
