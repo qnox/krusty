@@ -472,6 +472,21 @@ impl FileRecorder<'_, '_, '_> {
                 )
                 .map(Some)
             }
+            InterfaceEntry::Slot(Slot::LaidOutBridge {
+                declared,
+                declared_result,
+                implemented,
+                implemented_result,
+                target_slot,
+            }) => {
+                let implementation = self.slot_function(*target_slot)?;
+                self.thunk(
+                    (declared, *declared_result),
+                    (implemented, *implemented_result),
+                    implementation,
+                )
+                .map(Some)
+            }
             InterfaceEntry::Slot(slot) => self.slot_entry(slot).map(Some),
             InterfaceEntry::ModuleAccessor { property, setter } => {
                 let (operands, value) = self
