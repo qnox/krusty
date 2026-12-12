@@ -177,6 +177,14 @@ jobs:
           sudo apt-get install -y -q linux-tools-common "linux-tools-$(uname -r)"
           # Lets the runner's user sample every process and resolve kernel symbols.
           sudo sysctl -w kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
+      - name: drop sudo before third-party corpus builds
+        run: |
+          set -euo pipefail
+          sudo sh -c 'rm -f /etc/sudoers.d/*runner* && sed -i "/^runner[[:space:]]/d" /etc/sudoers && gpasswd -d runner sudo 2>/dev/null || true'
+          if sudo -n true 2>/dev/null; then
+            echo "passwordless sudo still active" >&2
+            exit 1
+          fi
       - name: build and test ${{ matrix.project }} with kotlinc and with krusty
         env:
           CORPUS_PERF: perf
@@ -185,14 +193,13 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.CORPUS_PACKAGES_TOKEN || github.token }}
         run: |
           set -euo pipefail
-          # The package cache action has used the job's OIDC request credentials by now; the
-          # third-party builds below get the cache token (their Gradle init script needs it) but
-          # not the means to mint another one.
-          unset ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN
+          # Replace the step shell so no process in `/proc` retains OIDC request credentials
+          # while third-party builds run; keep PACKAGE_CACHE_TOKEN for the Gradle init script.
           chmod +x corpus-tools/krusty corpus-tools/inferno/bin/*
           export CORPUS_FLAMEGRAPH=$PWD/corpus-tools/inferno/bin/inferno-flamegraph
           version=$(cat corpus-tools/plugin-version)
-          scripts/oss-corpus/run.sh "${{ matrix.project }}" "$RUNNER_TEMP/corpus" \
+          exec env -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_ID_TOKEN_REQUEST_TOKEN \
+            scripts/oss-corpus/run.sh "${{ matrix.project }}" "$RUNNER_TEMP/corpus" \
             "$PWD/corpus-tools/krusty" \
             "$PWD/corpus-tools/krusty-gradle-plugin-$version/repository" "$version"
       - name: save ${{ matrix.project }}'s Gradle downloads
