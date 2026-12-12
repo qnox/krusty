@@ -16,11 +16,35 @@
 //! target, so only the argument seams consult the conversion.
 
 use crate::ast::{Expr, ExprId};
+use crate::symbol_resolver::CallArgKind;
 use crate::types::{FnSig, Ty, TyKind};
 
 use super::{Checker, CheckerScope};
 
 impl Checker<'_> {
+    pub(super) fn sam_argument_allows_unit_coercion(&self, argument: ExprId) -> bool {
+        matches!(
+            self.file.expr(argument),
+            Expr::Lambda { .. } | Expr::CallableRef { .. }
+        ) || self.file.language.unit_conversions_on_arbitrary_expressions
+    }
+
+    pub(super) fn function_argument_kind(
+        &self,
+        argument: ExprId,
+        nominal: Ty,
+        function: Ty,
+    ) -> Option<CallArgKind> {
+        let allows_unit_coercion = self.sam_argument_allows_unit_coercion(argument);
+        (function != nominal
+            || (allows_unit_coercion && !matches!(self.file.expr(argument), Expr::Lambda { .. })))
+        .then_some(CallArgKind::FunctionValue {
+            nominal,
+            function,
+            allows_unit_coercion,
+        })
+    }
+
     /// [`Checker::expression_type_for_expected`] at a call-argument boundary, where a function
     /// value also reaches `expected` through a function-value conversion.
     pub(super) fn argument_type_for_expected(

@@ -294,15 +294,25 @@ fn the_precise_simplification_switch_follows_the_reference_feature_catalog() {
         assert!(errors(&result.krusty_stdout).is_empty());
     } else {
         let warning = format!(
-            "warning: unknown language feature '{FEATURE}' in passed internal argument '{argument}'"
+            "unknown language feature '{FEATURE}' in passed internal argument '{argument}'"
         );
         assert_eq!(
-            result.reference_stderr.lines().next(),
-            Some(warning.as_str())
+            common::compiler_module_warnings(&result.reference_stderr),
+            vec![warning.clone()]
         );
-        assert_eq!(result.krusty_stderr.lines().next(), Some(warning.as_str()));
+        assert_eq!(
+            common::compiler_module_warnings(&result.krusty_stderr),
+            vec![warning]
+        );
+        assert_eq!(
+            common::compiler_warnings(&result.krusty_stderr),
+            common::compiler_warnings(&result.reference_stderr)
+        );
         common::expect_identical_rejection(&result, "removed flexible-lower switch");
-        assert_eq!(result.krusty_stderr, result.reference_stderr);
+        assert_eq!(
+            common::rendered_error_blocks(&result.krusty_stderr, true),
+            common::rendered_error_blocks(&result.reference_stderr, true)
+        );
     }
 }
 

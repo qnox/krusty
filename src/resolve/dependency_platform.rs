@@ -40,9 +40,11 @@ pub(crate) struct DependencyPlatform {
     platform: Box<dyn SemanticPlatform>,
     symbols: SymbolTable,
     /// Memoized merges over the immutable platform and source symbol tables.
-    symbols_memo: std::cell::RefCell<
+    symbols_memo: crate::worker_cells::SharedCell<
         FxHashMap<SymbolNamespace, FxHashMap<String, std::sync::Arc<ResolvedSymbols>>>,
     >,
+    /// The checked body graph of the combined declarations, which the platform alone cannot share.
+    body_graph: crate::symbol_source::SharedCompilationState,
 }
 
 impl DependencyPlatform {
@@ -51,6 +53,7 @@ impl DependencyPlatform {
             platform,
             symbols,
             symbols_memo: Default::default(),
+            body_graph: Default::default(),
         }
     }
 
@@ -316,6 +319,10 @@ fn merge_type(
 }
 
 impl SymbolSource for DependencyPlatform {
+    fn checked_klib_body_graph(&self) -> Option<&crate::symbol_source::SharedCompilationState> {
+        Some(&self.body_graph)
+    }
+
     fn classifier_declaration_name(
         &self,
         declaration: crate::libraries::ClassifierDeclarationKey,
@@ -530,6 +537,22 @@ impl SymbolSource for DependencyPlatform {
 }
 
 impl SemanticPlatform for DependencyPlatform {
+    fn has_pending_source_constants(&self) -> bool {
+        self.platform.has_pending_source_constants()
+    }
+
+    fn advance_source_constants(
+        &self,
+        files: &[crate::libraries::SourceConstantFile<'_>],
+        classes: &[crate::libraries::SourceConstantClass<'_>],
+    ) -> bool {
+        let changed = self.platform.advance_source_constants(files, classes);
+        if changed {
+            self.symbols_memo.borrow_mut().clear();
+        }
+        changed
+    }
+
     fn klib_dependency_body_facts(&self) -> Option<crate::libraries::DependencyBodyFacts<'_>> {
         self.platform.klib_dependency_body_facts()
     }
@@ -889,6 +912,25 @@ mod tests {
             std::sync::Arc::ptr_eq(&first, &second),
             "repeated queries must not re-merge the namespace record"
         );
+    }
+
+    #[test]
+    fn a_record_merged_on_one_thread_serves_another() {
+        let fqn = crate::types::type_name("demo/shared");
+        let mut primary = TypeVisibility::default();
+        primary.public.insert(fqn, true);
+        let platform =
+            DependencyPlatform::new(Box::new(primary), crate::resolve::SymbolTable::default());
+        let namespace = SymbolNamespace::Package(crate::types::type_name("demo"));
+        let first = std::thread::scope(|scope| {
+            scope
+                .spawn(|| platform.symbols(namespace, "shared"))
+                .join()
+                .expect("the worker queries the platform")
+        });
+        let second = platform.symbols(namespace, "shared");
+        assert!(!first.is_empty());
+        assert!(std::sync::Arc::ptr_eq(&first, &second));
     }
 
     #[test]

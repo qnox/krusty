@@ -52,6 +52,8 @@ pub(super) struct PreparedClass {
     members: Vec<PreparedMember>,
     /// A value class's underlying property, by name and type.
     value_representation: Option<(String, Ty)>,
+    /// The applications of annotations the class's declaration states.
+    annotations: Vec<super::annotation_ir::PreparedAnnotation>,
 }
 
 enum PreparedMember {
@@ -457,6 +459,7 @@ fn prepared_class(
         supertypes: supertypes(ir, class)?,
         members,
         value_representation,
+        annotations: super::annotation_ir::prepare(&class.applied_annotations, facts)?,
     })
 }
 
@@ -504,8 +507,7 @@ fn body_scope<'a>(
     }
 }
 
-/// A source class, top-level or a member of another class, with no applied annotations and no
-/// enum-entry body, data, value, inner or other special kind.
+/// A source class, top-level or a member of another class, with no enum-entry body, data, value, inner or other special kind.
 fn ordinary_class(class: &IrClass) -> bool {
     class.is_source_declared
         && !class.is_compiler_generated
@@ -525,7 +527,6 @@ fn ordinary_class(class: &IrClass) -> bool {
             || class.is_script)
         && class.captured_type_params.is_empty()
         && class.published_nested_classifiers.is_empty()
-        && !class.applied_annotations.declares_annotations()
         && !class.explicit_param_stores
         && class.pre_super_param_fields.is_empty()
         && class.super_arg_prelude.is_empty()
@@ -704,6 +705,15 @@ fn constructor_signature(
     class: &KlibPublicIdSignature,
     parameters: &[crate::metadata::semantic::KotlinType],
 ) -> KlibPublicIdSignature {
+    constructor_signature_with_vararg(class, parameters, None)
+}
+
+/// [`constructor_signature`] of a constructor whose parameter `vararg` is a `vararg`.
+pub(super) fn constructor_signature_with_vararg(
+    class: &KlibPublicIdSignature,
+    parameters: &[crate::metadata::semantic::KotlinType],
+    vararg: Option<usize>,
+) -> KlibPublicIdSignature {
     use crate::metadata::id_signature::{
         callable_signature, CallableShape, ClassScope, DeclarationContainer, Placement,
     };
@@ -730,7 +740,7 @@ fn constructor_signature(
             contexts: Vec::new(),
             receiver: None,
             params: parameters.iter().collect(),
-            vararg: None,
+            vararg,
             type_parameters: Vec::new(),
             expect: false,
             placement: Placement::Ordinary,
@@ -771,7 +781,6 @@ fn prepared_property(
         || property.has_constant_initializer
         || !property.context_params.is_empty()
         || !property.type_params.is_empty()
-        || !property.annotations.is_empty()
         || property.needs_access_bridge
         || !matches!(
             property.visibility,
@@ -843,7 +852,21 @@ fn prepared_property(
     } else {
         None
     };
-    Some(default_property(
+    let annotations = member_annotations(ir, class, property, id, true, facts)?;
+    let field_annotations = super::annotation_ir::prepare_field(
+        class
+            .field_annotations
+            .iter()
+            .find(|annotations| annotations.field == property.name)
+            .map(|field| &field.annotations),
+        facts,
+    )?;
+    let accessor_annotations = super::annotation_ir::prepare_accessors(
+        ir.accessor_annotations.get(&id),
+        property.is_var,
+        facts,
+    )?;
+    let mut prepared = default_property(
         DefaultAccessors {
             file_name,
             owner: Some(scope.parameters.first().copied()?),
@@ -858,7 +881,46 @@ fn prepared_property(
         },
         initializer,
         property.source_order,
-    ))
+    );
+    prepared.annotations = annotations;
+    prepared.set_field_annotations(field_annotations);
+    prepared.set_accessor_annotations(accessor_annotations);
+    Some(prepared)
+}
+
+/// The applications of annotations a member property's own declaration states. One that landed on
+/// its field is written there when the property stores one (`field_written`), and otherwise keeps
+/// the property from being written.
+fn member_annotations(
+    ir: &IrFile,
+    class: &IrClass,
+    property: &IrProperty,
+    id: crate::fir::PropertyId,
+    field_written: bool,
+    facts: &BodyFacts<'_>,
+) -> Option<Vec<super::annotation_ir::PreparedAnnotation>> {
+    let own = class.property_annotations.iter().find(|annotations| {
+        annotations.source_order == property.source_order && annotations.property == property.name
+    });
+    let field = class
+        .field_annotations
+        .iter()
+        .find(|annotations| annotations.field == property.name);
+    super::annotation_ir::prepare_property(
+        &property.annotations,
+        own.map(|own| &own.annotations),
+        &[field
+            .filter(|_| !field_written)
+            .map(|field| &field.annotations)],
+        ir.accessor_annotations.get(&id).map_or(0, |accessors| {
+            accessors.getter.declared_applications().len()
+                + accessors.setter.declared_applications().len()
+                + accessors.setter_parameter.declared_applications().len()
+        }) + field
+            .filter(|_| field_written)
+            .map_or(0, |field| field.annotations.declared_applications().len()),
+        facts,
+    )
 }
 
 /// A member `val` that stores nothing: one a getter body computes, or an abstract one (an
@@ -885,7 +947,6 @@ fn prepared_getter_only_property(
         || property.initializer.is_some()
         || !property.context_params.is_empty()
         || !property.type_params.is_empty()
-        || !property.annotations.is_empty()
         || property.getter.is_some_and(|getter| {
             ir.function_annotations
                 .get(&getter)
@@ -978,9 +1039,19 @@ fn prepared_getter_only_property(
         type_parameters: Vec::new(),
         overridden: overridden_getters,
         source_order: None,
+        annotations: Vec::new(),
         body,
     };
-    Some(getter_only_property(
+    // A getter-only property's accessor applications are not written yet.
+    if ir
+        .accessor_annotations
+        .get(&id)
+        .is_some_and(|accessors| accessors.declares_annotations())
+    {
+        return None;
+    }
+    let annotations = member_annotations(ir, class, property, id, false, facts)?;
+    let mut prepared = getter_only_property(
         property_signature,
         &property.name,
         property.visibility,
@@ -988,7 +1059,9 @@ fn prepared_getter_only_property(
         ty,
         getter,
         property.source_order,
-    ))
+    );
+    prepared.annotations = annotations;
+    Some(prepared)
 }
 
 /// The accessors of the direct supertypes' properties that the getter and the setter of `property`
@@ -1117,6 +1190,11 @@ impl<'w> ClassWriter<'w> {
         base.field_varint(1, symbol(signature, CLASS_SYMBOL));
         base.field_varint(2, u64::from(tables.string("DEFINED")));
         base.field_varint(4, class.flags);
+        for annotation in &class.annotations {
+            let encoded =
+                BodyEncoder::new(tables, 0, &[], &[]).annotation(&annotation.body, annotation.call);
+            base.repeated_message(5, &encoded);
+        }
         let this_symbol = symbol(tables.local_signature(), RECEIVER_PARAMETER_SYMBOL);
         let this_receiver =
             self.parameter("<this>", class.self_type, this_symbol, "INSTANCE_RECEIVER");

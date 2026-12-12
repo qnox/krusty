@@ -1442,18 +1442,7 @@ impl ProductionSignatureSemantics<'_> {
         arguments: &[crate::fir::SigCallArgumentProbe<'_>],
         trailing_lambda: bool,
     ) -> Option<crate::libraries::FunctionInfo> {
-        let names = arguments
-            .iter()
-            .map(|argument| match argument {
-                crate::fir::SigCallArgumentProbe::Typed(argument) => {
-                    argument.name.map(str::to_owned)
-                }
-                crate::fir::SigCallArgumentProbe::PostponedLambda { name, .. }
-                | crate::fir::SigCallArgumentProbe::PostponedCallableReference { name, .. } => {
-                    name.map(str::to_owned)
-                }
-            })
-            .collect::<Vec<_>>();
+        let names = Self::probe_argument_names(arguments);
         let extra_admitted = |first: usize, extra: usize| {
             Self::same_vararg_element_probe(&arguments[first], &arguments[extra])
         };
@@ -1509,18 +1498,7 @@ impl ProductionSignatureSemantics<'_> {
         trailing_lambda: bool,
         refresh_typed_postponed: bool,
     ) -> Option<Box<[Option<crate::fir::ResolvedTy>]>> {
-        let names = arguments
-            .iter()
-            .map(|argument| match argument {
-                crate::fir::SigCallArgumentProbe::Typed(argument) => {
-                    argument.name.map(str::to_owned)
-                }
-                crate::fir::SigCallArgumentProbe::PostponedLambda { name, .. }
-                | crate::fir::SigCallArgumentProbe::PostponedCallableReference { name, .. } => {
-                    name.map(str::to_owned)
-                }
-            })
-            .collect::<Vec<_>>();
+        let names = Self::probe_argument_names(arguments);
         let sources = (0..arguments.len()).collect::<Vec<_>>();
         let slots = crate::libraries::map_call_args(
             &sources,
@@ -2854,24 +2832,24 @@ pub(crate) fn finalized_streamed_signature_index(
             .declarations
             .anchor(stub.id)
             .and_then(|anchor| anchor.owner);
-        let classifier = loop {
+        let classifier_declaration = loop {
             let Some(declaration) = owner else { break None };
             let Some(anchor) = headers.declarations.anchor(declaration) else {
                 break None;
             };
             if anchor.kind == DeclarationKind::Classifier {
                 if let Some(classifier) = classifier_types.get(&declaration).copied() {
-                    break Some(classifier);
+                    break Some((classifier, declaration));
                 }
             }
             owner = anchor.owner;
         };
-        let Some(classifier) = classifier else {
+        let Some((classifier, declaration)) = classifier_declaration else {
             continue;
         };
-        let class = table.classes.get_mut(&classifier);
-        class
-            .expect("a collected enum")
+        table
+            .class_with_declaration_mut(classifier, declaration)
+            .expect("a collected enum declaration")
             .declare_enum_entry(spelling);
     }
     let empty_extension_receivers = HashMap::default();

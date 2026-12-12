@@ -223,6 +223,7 @@ fn equals(builtins: &IrBuiltinOperators, class: &ValueClass<'_>) -> Option<Prepa
             ty: any,
             default: None,
             vararg_element: None,
+            annotations: Vec::new(),
         }],
         EQUALS_FLAGS,
         body,
@@ -319,6 +320,7 @@ fn member(
         type_parameters: Vec::new(),
         overridden: vec![overridden],
         source_order: None,
+        annotations: Vec::new(),
         body: Some(body),
     })
 }
