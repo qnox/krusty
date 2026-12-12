@@ -541,6 +541,10 @@ impl crate::backend::Backend for RecordedSource {
 }
 
 fn completed_source(source: &str) -> IrFile {
+    completed_source_with_features(source, &[])
+}
+
+fn completed_source_with_features(source: &str, extra_features: &[&str]) -> IrFile {
     let mut paths = crate::toolchain::classpath_jars_for("// WITH_STDLIB");
     if let Some(jdk) = crate::toolchain::jdk_modules() {
         paths.push(jdk);
@@ -551,11 +555,17 @@ fn completed_source(source: &str) -> IrFile {
     .expect("JVM declaration provider");
     let inputs = [crate::source::SourceInput::kotlin(source).with_file_stem("CaptureStorage")];
     let stems = ["CaptureStorage".to_owned()];
+    let mut features = crate::features::LangFeatures::default();
+    for feature in extra_features {
+        features.enable(feature);
+    }
+    let session =
+        crate::features::Session::new(features, crate::features::Session::DEFAULT_MODULE_NAME);
     let mut diagnostics = crate::diag::DiagSink::new();
     let analysis = crate::frontend::analyze_source_set_in_and_prepare(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(libraries)),
-        &crate::features::Session::default(),
+        &session,
         |files, symbols| crate::jvm::prepare_module_symbols(files, &stems, symbols),
         &mut diagnostics,
     );
@@ -800,4 +810,93 @@ fn anonymous_object_and_local_subclass_retire_unread_capture_storage_while_inner
     let write_init_cls = local_named(&write_in_init, "WriteInit");
     assert_eq!(write_init_cls.fields.len(), 1);
     assert_eq!(write_init_cls.ctor_args[0].field_index, Some(0));
+}
+
+#[test]
+fn property_reference_delegate_keeps_capture_storage_while_ordinary_delegate_retires_it() {
+    let member_ref = completed_source(
+        "// WITH_STDLIB\n\
+         interface I { var z: String }\n\
+         class X { var p: String = \"Fail\" }\n\
+         class A {\n\
+             val x = X()\n\
+             val y = object : I {\n\
+                 override var z: String by x::p\n\
+             }\n\
+         }\n",
+    );
+    let obj = member_ref
+        .classes
+        .iter()
+        .find(|c| c.is_anonymous_object)
+        .expect("anonymous object");
+    assert!(obj.fields.iter().any(|f| f.name == "this$0"));
+
+    let local_ref = completed_source(
+        "// WITH_STDLIB\n\
+         interface I { var z: String }\n\
+         class X { var p: String = \"Fail\" }\n\
+         fun foo(): I {\n\
+             val x = X()\n\
+             return object : I {\n\
+                 override var z: String by x::p\n\
+             }\n\
+         }\n",
+    );
+    let local_obj = local_ref
+        .classes
+        .iter()
+        .find(|c| c.is_anonymous_object)
+        .expect("anonymous object");
+    assert!(local_obj.fields.iter().any(|f| f.name == "x"));
+
+    let ordinary_del = completed_source(
+        "import kotlin.reflect.KProperty\n\
+         interface I { val z: String }\n\
+         class D(val v: String) { operator fun getValue(t: Any?, p: KProperty<*>) = v }\n\
+         class A {\n\
+             val x = \"OK\"\n\
+             fun make(s: String) = D(s)\n\
+             val y = object : I { override val z: String by make(x) }\n\
+         }\n",
+    );
+    let ord_obj = ordinary_del
+        .classes
+        .iter()
+        .find(|c| c.is_anonymous_object)
+        .expect("anonymous object");
+    assert!(!ord_obj.fields.iter().any(|f| f.name == "this$0"));
+}
+
+#[test]
+fn contextual_property_reference_delegate_retires_capture_storage() {
+    let contextual_del = completed_source_with_features(
+        "// WITH_STDLIB\n\
+         context(s: String)\n\
+         val pair: String\n\
+             get() = s\n\
+         fun foo(): String = context(\"OK\") {\n\
+             class Local {\n\
+                 val delegated by ::pair\n\
+             }\n\
+             Local().delegated\n\
+         }\n",
+        &["ContextParameters", "CallableReferencesToContextual"],
+    );
+    let local_cls = contextual_del
+        .classes
+        .iter()
+        .find(|c| c.is_local_class)
+        .expect("local class");
+    assert_eq!(
+        local_cls
+            .fields
+            .iter()
+            .map(|f| f.name.as_str())
+            .collect::<Vec<_>>(),
+        ["delegated$delegate"]
+    );
+    assert_eq!(local_cls.constructor_prefix_count, 1);
+    assert!(!local_cls.ctor_args[0].is_field);
+    assert_eq!(local_cls.ctor_args[0].field_index, None);
 }

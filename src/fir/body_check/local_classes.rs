@@ -949,7 +949,8 @@ impl BodyFirChecker<'_> {
         &self,
         binding: ClassCaptureBinding,
     ) -> Option<FirExprKind> {
-        let constructing = self.nested_body_depth == 0
+        let constructing = !self.property_reference_delegate
+            && self.nested_body_depth == 0
             && binding.enclosing_depth == 0
             && self
                 .index

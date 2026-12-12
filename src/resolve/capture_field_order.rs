@@ -985,8 +985,27 @@ impl<'w, 'c> FirstUses<'w, 'c> {
             match step {
                 ClassInit::PropInit(index) => {
                     let property = &class.body_props[*index];
-                    for expression in property.init.into_iter().chain(property.delegate) {
-                        self.expression(expression, uses);
+                    if let Some(init) = property.init {
+                        self.expression(init, uses);
+                    }
+                    if let Some(delegate) = property.delegate {
+                        // Non-contextual property-reference delegates (`by x::p`) are lowered into
+                        // member accessors, so captures they name must stay stored. Contextual
+                        // property-reference delegates keep a `$delegate` field initialized in
+                        // `<init>`, so their captures stay construction-only.
+                        let callable_ref_delegate =
+                            matches!(self.checker.file.expr(delegate), Expr::CallableRef { .. })
+                                && !self
+                                    .checker
+                                    .context_args
+                                    .get(&delegate)
+                                    .is_some_and(|args| !args.is_empty());
+                        let previous = self.construction;
+                        if callable_ref_delegate {
+                            self.construction = false;
+                        }
+                        self.expression(delegate, uses);
+                        self.construction = previous;
                     }
                 }
                 ClassInit::Block(body) => self.expression(*body, uses),
