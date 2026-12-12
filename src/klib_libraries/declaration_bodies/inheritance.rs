@@ -27,6 +27,33 @@ enum ClassScope {
     SerializedReference,
 }
 
+/// One selected class and the producer whose file-local slots its arena names.
+#[derive(Clone, Copy)]
+struct ClassSite<'a> {
+    trees: &'a KlibIrModuleTrees,
+    arena: &'a KlibIrArena,
+    class: &'a KlibIrClass,
+}
+
+impl ClassSite<'_> {
+    /// The class identity the signature mangler writes, after authenticating the file scope
+    /// retained beside a serialized private classifier.
+    fn classifier_signature(&self, signature: &KlibIrSignature) -> Option<KlibPublicIdSignature> {
+        match signature {
+            KlibIrSignature::Public(public) => Some(public.clone()),
+            local @ KlibIrSignature::FileLocal { .. }
+                if self.trees.local_class(local).is_some() =>
+            {
+                match self.trees.file_private_identity(local)? {
+                    KlibDeclarationSignature::Public(public) => Some(public),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+}
+
 impl KlibDeclarationBodies {
     /// The one serialized declaration the fake override `declaration` inherits. Of several
     /// inherited declarations, only one with a body is the implementation it inherits; more than
@@ -40,7 +67,7 @@ impl KlibDeclarationBodies {
         // A language-declared function classifier has no serialized class: its members are the
         // ones its declared supertypes provide.
         let class = match self.member_class(body_module, declaration) {
-            Ok(Some((arena, class, _))) => Some((arena, class)),
+            Ok(Some((site, _))) => Some((site.arena, site.class)),
             Ok(None)
                 if language_function_supertypes(declaration).is_empty()
                     && self
@@ -255,7 +282,7 @@ impl KlibDeclarationBodies {
                 }
                 continue;
             }
-            let Some((arena, class, member)) = self.member_class(body_module, &declaration)? else {
+            let Some((site, member)) = self.member_class(body_module, &declaration)? else {
                 if let KlibDeclarationSignature::Public(member) = &declaration {
                     if is_function_classifier_member(member) {
                         builtin.push(member.clone());
@@ -279,59 +306,29 @@ impl KlibDeclarationBodies {
                 }));
                 continue;
             };
-            let application = application.rooted_at(class);
-            let names = |signature: &KlibIrSignature| {
-                self.module_file_private_class(body_module, signature).map(
-                    |(package, enclosing, class)| {
-                        let path: Vec<&str> =
-                            enclosing.into_iter().chain([class.name.as_str()]).collect();
-                        format!("{}/{}", package.join("/"), path.join("."))
-                    },
-                )
-            };
-            for &supertype in &class.supertypes {
-                let KlibIrType::Simple { classifier, .. } = arena.ty(supertype) else {
+            let application = application.rooted_at(site);
+            for &supertype in &site.class.supertypes {
+                let KlibIrType::Simple { classifier, .. } = site.arena.ty(supertype) else {
                     continue;
                 };
-                // A supertype private to its file is named by the public identity it would have.
-                let private_supertype = match &classifier.signature {
-                    KlibIrSignature::FileLocal { .. } => {
-                        self.module_file_private_class_identity(body_module, &classifier.signature)
-                    }
-                    _ => None,
+                let Some(supertype_signature) = site.classifier_signature(&classifier.signature)
+                else {
+                    continue;
                 };
-                let supertype_signature = match (&classifier.signature, &private_supertype) {
-                    (KlibIrSignature::Public(public), _) | (_, Some(public)) => public,
-                    _ => continue,
-                };
-                let applied = match self.declaring_class_of(body_module, supertype_signature)? {
-                    Some((_, supertype_class)) => {
-                        let parameters = supertype_class
-                            .type_parameters
-                            .iter()
-                            .map(|parameter| parameter.base.symbol.clone())
-                            .collect::<Vec<_>>();
-                        application.of_supertype(arena, supertype, &parameters, &names)
-                    }
-                    None => applied_member::Application::default(),
-                };
+                let declared = self.declaring_class_of(body_module, &supertype_signature)?;
+                let applied = declared
+                    .map_or_else(applied_member::Application::default, |declared| {
+                        application.of_supertype(site, supertype, declared)
+                    });
                 pending.extend(
-                    as_member_of(&member, supertype_signature)
+                    as_member_of(&member, &supertype_signature)
                         .map(|inherited| (inherited, applied.clone())),
                 );
                 // A fake override's id hashes the parameters as the inheriting class applies the
                 // supertype's arguments, so the supertype's own declaration of the member is the
                 // one whose applied id it is.
-                if let Some((supertype_arena, supertype_class)) =
-                    self.declaring_class_of(body_module, supertype_signature)?
-                {
-                    pending.extend(self.declared_with_applied_id(
-                        supertype_arena,
-                        supertype_class,
-                        &member,
-                        &applied,
-                        &names,
-                    ));
+                if let Some(declared) = declared {
+                    pending.extend(self.declared_with_applied_id(declared, &member, &applied));
                 }
             }
         }
@@ -340,14 +337,12 @@ impl KlibDeclarationBodies {
 
     /// The supertype class's own declarations of the member `member` names, those whose parameters
     /// as `applied` writes them give `member`'s id.
-    fn declared_with_applied_id(
+    fn declared_with_applied_id<'a>(
         &self,
-        arena: &KlibIrArena,
-        class: &KlibIrClass,
+        site: ClassSite<'a>,
         member: &KlibDeclarationSignature,
-        applied: &applied_member::Application,
-        names: applied_member::PrivateClassNames<'_>,
-    ) -> Vec<(KlibDeclarationSignature, applied_member::Application)> {
+        applied: &applied_member::Application<'a>,
+    ) -> Vec<(KlibDeclarationSignature, applied_member::Application<'a>)> {
         let KlibDeclarationSignature::Public(wanted) = member else {
             return Vec::new();
         };
@@ -355,12 +350,12 @@ impl KlibDeclarationBodies {
         else {
             return Vec::new();
         };
-        class
+        site.class
             .members
             .iter()
-            .flat_map(|member| member_functions(arena, member))
+            .flat_map(|member| member_functions(site.arena, member))
             .filter(|function| function.name == *name)
-            .filter(|function| applied.member_id(arena, function, names) == Some(id))
+            .filter(|function| applied.member_id(site, function) == Some(id))
             .filter_map(|function| member_signature(&function.base.symbol.signature))
             .map(|declaration| (declaration, applied_member::Application::default()))
             .collect()
@@ -514,6 +509,7 @@ impl KlibDeclarationBodies {
         match &classifier.signature {
             KlibIrSignature::Public(signature) => self
                 .declaring_class_of(body_module, signature)
+                .map(|site| site.map(|site| (site.arena, site.class)))
                 .map_err(|()| "a supertype is serialized twice"),
             local @ KlibIrSignature::FileLocal { .. } => {
                 Ok(self.module_local_class(body_module, local))
@@ -614,7 +610,8 @@ impl KlibDeclarationBodies {
         let class = match signature {
             KlibIrSignature::Public(public) => self
                 .class_with_signature(body_module, public, ClassScope::ProducerGraph)
-                .map_err(|()| "a class is serialized twice")?,
+                .map_err(|()| "a class is serialized twice")?
+                .map(|site| (site.arena, site.class)),
             local @ KlibIrSignature::FileLocal { .. } => {
                 self.module_local_class(body_module, local)
             }
@@ -631,7 +628,7 @@ impl KlibDeclarationBodies {
         &self,
         body_module: &str,
         signature: &KlibPublicIdSignature,
-    ) -> Result<Option<(&KlibIrArena, &KlibIrClass)>, ()> {
+    ) -> Result<Option<ClassSite<'_>>, ()> {
         self.class_with_signature(body_module, signature, ClassScope::SerializedReference)
     }
 
@@ -640,7 +637,7 @@ impl KlibDeclarationBodies {
         body_module: &str,
         signature: &KlibPublicIdSignature,
         scope: ClassScope,
-    ) -> Result<Option<(&KlibIrArena, &KlibIrClass)>, ()> {
+    ) -> Result<Option<ClassSite<'_>>, ()> {
         let wanted = KlibIrSignature::Public(signature.clone());
         self.class_in_owner_scope(body_module, scope, |trees| {
             trees
@@ -660,14 +657,14 @@ impl KlibDeclarationBodies {
         &self,
         body_module: &str,
         declaration: &KlibDeclarationSignature,
-    ) -> Result<Option<(&KlibIrArena, &KlibIrClass, KlibDeclarationSignature)>, ()> {
+    ) -> Result<Option<(ClassSite<'_>, KlibDeclarationSignature)>, ()> {
         let KlibDeclarationSignature::FileLocal { file, .. } = declaration else {
             let Some(member) = declaring_member(declaration) else {
                 return Ok(None);
             };
             return Ok(self
                 .declaring_class(body_module, member)?
-                .map(|(arena, class)| (arena, class, declaration.clone())));
+                .map(|site| (site, declaration.clone())));
         };
         let Some(&library) = self.modules.get(body_module) else {
             return Ok(None);
@@ -693,20 +690,16 @@ impl KlibDeclarationBodies {
         };
         Ok(library
             .file_private_class_at(*file, &owner)
-            .map(|(arena, class)| (arena, class, member)))
-    }
-
-    /// The public identity the class private to its file `signature` of `body_module` has.
-    fn module_file_private_class_identity(
-        &self,
-        body_module: &str,
-        signature: &KlibIrSignature,
-    ) -> Option<KlibPublicIdSignature> {
-        let library = &self.libraries[*self.modules.get(body_module)?];
-        match library.file_private_identity(signature)? {
-            KlibDeclarationSignature::Public(public) => Some(public.clone()),
-            _ => None,
-        }
+            .map(|(arena, class)| {
+                (
+                    ClassSite {
+                        trees: library,
+                        arena,
+                        class,
+                    },
+                    member.clone(),
+                )
+            }))
     }
 
     /// Whether a class private to its file in `body_module` itself declares a function whose
@@ -730,7 +723,7 @@ impl KlibDeclarationBodies {
         &self,
         body_module: &str,
         member: &KlibPublicIdSignature,
-    ) -> Result<Option<(&KlibIrArena, &KlibIrClass)>, ()> {
+    ) -> Result<Option<ClassSite<'_>>, ()> {
         self.class_in_owner_scope(body_module, ClassScope::SerializedReference, |trees| {
             trees.classes_owning_member(member)
         })
@@ -745,7 +738,7 @@ impl KlibDeclarationBodies {
         body_module: &str,
         scope: ClassScope,
         candidates: impl Fn(&'a KlibIrModuleTrees) -> I,
-    ) -> Result<Option<(&'a KlibIrArena, &'a KlibIrClass)>, ()>
+    ) -> Result<Option<ClassSite<'a>>, ()>
     where
         I: Iterator<Item = (&'a KlibIrArena, &'a KlibIrClass)>,
     {
@@ -755,7 +748,7 @@ impl KlibDeclarationBodies {
         let whole_program = matches!(scope, ClassScope::SerializedReference)
             && self.link.uses_whole_program_owners();
         let reachable = (!whole_program).then(|| self.body_provider_modules(body_module));
-        let mut found: Vec<(&str, &KlibIrArena, &KlibIrClass)> = Vec::new();
+        let mut found: Vec<(&str, ClassSite<'_>)> = Vec::new();
         for (module, trees) in self.input_order.iter().zip(&self.libraries) {
             if reachable
                 .as_ref()
@@ -770,19 +763,25 @@ impl KlibDeclarationBodies {
             if matching.next().is_some() {
                 return Err(());
             }
-            found.push((module.as_str(), arena, class));
+            found.push((
+                module.as_str(),
+                ClassSite {
+                    trees,
+                    arena,
+                    class,
+                },
+            ));
         }
-        let Some(&(_, _, first)) = found.first() else {
+        let Some(&(_, first)) = found.first() else {
             return Ok(None);
         };
         if found.len() == 1 {
-            let (_, arena, class) = found[0];
-            return Ok(Some((arena, class)));
+            return Ok(Some(first));
         }
         if !whole_program
-            || found
-                .iter()
-                .any(|(_, _, class)| class.base.symbol.signature != first.base.symbol.signature)
+            || found.iter().any(|(_, site)| {
+                site.class.base.symbol.signature != first.class.base.symbol.signature
+            })
         {
             return Err(());
         }
@@ -795,13 +794,13 @@ impl KlibDeclarationBodies {
         let winning = signature_links::winning_module(
             &position,
             winner,
-            found.iter().map(|&(module, _, _)| module),
+            found.iter().map(|&(module, _)| module),
         )
         .ok_or(())?;
         Ok(found
             .into_iter()
-            .find(|&(module, _, _)| module == winning)
-            .map(|(_, arena, class)| (arena, class)))
+            .find(|&(module, _)| module == winning)
+            .map(|(_, site)| site))
     }
 }
 
