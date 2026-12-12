@@ -1737,75 +1737,44 @@ fn discarded_cast_to_nothing_pops_operand() {
 
 #[test]
 fn callable_reference_adapter_lines_match_kotlinc() {
-    let source = r#"
+    let source = "\
 class A
 inline fun A.inlineExt(x: Int) {}
 inline fun A.inlineDefaultExt(x: Int, y: Int = 1) {}
-fun withVarargAndDefault(vararg xs: String, a: String = "OK") = a
+fun withVarargAndDefault(vararg xs: String, a: String = \"OK\") = a
 fun withVararg(vararg xs: String) = xs.size
+fun A.boundVararg(vararg xs: Int) = xs.size
 
 fun usePlain(f: (A, Int) -> Unit) = f(A(), 1)
 fun useAdapted(f: (A, Int) -> Unit) = f(A(), 1)
 fun useEmptyVararg(f: () -> String) = f()
-fun useNonEmptyVararg(f: (String) -> Int) = f("a")
+fun useNonEmptyVararg(f: (String) -> Int) = f(\"a\")
+fun useBoundEmptyVararg(f: () -> Int) = f()
 
-fun box() {
+fun test() {
     usePlain(A::inlineExt)
     useAdapted(A::inlineDefaultExt)
     useEmptyVararg(::withVarargAndDefault)
     useNonEmptyVararg(::withVararg)
+    useBoundEmptyVararg(A()::boundVararg)
 }
-"#;
-    let Some((dir, jh)) = krusty_compile_stdlib("callable_reference_adapter_lines", source) else {
-        return;
-    };
-    let disasm = |name: &str| {
-        common::javap(&["-c", "-p", "-l", &dir.join(name).to_string_lossy()])
-            .expect("pooled JavaRunner unavailable")
-    };
-    let plain = disasm("BKt$box$1.class");
-    let adapted = disasm("BKt$box$2.class");
-    let empty_vararg = disasm("BKt$box$3.class");
-    let nonempty_vararg = disasm("BKt$box$4.class");
-    let _ = &jh;
-    let _ = std::fs::remove_dir_all(&dir);
-
-    let typed_invoke_lnt = |cls: &str| -> String {
-        let start = cls.find("public final ").expect("typed invoke");
-        let rest = &cls[start..];
-        let lnt = rest.find("LineNumberTable:").expect("LineNumberTable");
-        let after = &rest[lnt..];
-        let end = after.find("LocalVariableTable:").expect("LVT");
-        after[..end].to_string()
-    };
-
-    // FunctionReferenceImpl (`$1`): line 14 enters body, line 20 is inlined callee; return has no line 14.
-    let plain_lnt = typed_invoke_lnt(&plain);
-    assert!(
-        plain_lnt.contains("line 14: 6")
-            && plain_lnt.contains("line 20: 14")
-            && !plain_lnt.contains("line 14: 15"),
-        "expected FunctionReferenceImpl return not to restore line 14:\n{plain}"
-    );
-
-    // AdaptedFunctionReference (`$2`): restores line 15 on trailing return.
-    let adapted_lnt = typed_invoke_lnt(&adapted);
-    assert!(
-        adapted_lnt.contains("line 15: 18"),
-        "expected AdaptedFunctionReference return to restore line 15:\n{adapted}"
-    );
-
-    // Empty vararg before `$default` (`$3`): marks line 16 after `iconst_0; anewarray String` (at pc 4).
-    assert!(
-        empty_vararg.contains("line 16: 4"),
-        "expected empty vararg adapter to mark line 16 after empty array at pc 4:\n{empty_vararg}"
-    );
-
-    // Non-empty vararg (`$4`): marks line 17 at `iconst_1; anewarray String` (at pc 6).
-    assert!(
-        nonempty_vararg.contains("line 17: 6"),
-        "expected non-empty vararg adapter to mark line 17 at array creation pc 6:\n{nonempty_vararg}"
-    );
+";
+    for class in [
+        "CallableReferenceAdapterLinesKt",
+        "CallableReferenceAdapterLinesKt$test$1",
+        "CallableReferenceAdapterLinesKt$test$2",
+        "CallableReferenceAdapterLinesKt$test$3",
+        "CallableReferenceAdapterLinesKt$test$4",
+        "CallableReferenceAdapterLinesKt$test$5",
+    ] {
+        match common::byte_diff_against_kotlinc("CallableReferenceAdapterLines", source, class) {
+            None => {
+                panic!("CallableReferenceAdapterLines/{class}: reference toolchain unavailable")
+            }
+            Some(Ok(())) => {}
+            Some(Err(error)) => panic!("CallableReferenceAdapterLines/{class}: {error}"),
+        }
+    }
 }
 
 #[test]
