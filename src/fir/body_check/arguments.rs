@@ -3,6 +3,9 @@
 use super::*;
 
 #[cfg(test)]
+#[path = "numeric_class_tests.rs"]
+mod numeric_class_tests;
+#[cfg(test)]
 #[path = "vararg_default_tests.rs"]
 mod vararg_default_tests;
 use crate::resolve::ResolvedContextArgument;
@@ -572,6 +575,18 @@ impl BodyFirChecker<'_> {
             }
             return Ok(Some(conversion));
         }
+        if self
+            .info
+            .selected_numeric_class_conversions
+            .get(&expression)
+            .copied()
+            == Some(target.get())
+        {
+            return Ok(Some(FirConversion {
+                origin: cause,
+                kind: FirConversionKind::NumericClassConversion { to: target },
+            }));
+        }
         if let Some(conversion) = self.selected_argument_conversion(expression, cause)? {
             return Ok(Some(conversion));
         }
@@ -617,7 +632,7 @@ impl BodyFirChecker<'_> {
         {
             return Ok(Some(FirConversion {
                 origin: cause,
-                kind: FirConversionKind::SmartCast { to: target },
+                kind: checked_smart_cast(actual, target),
             }));
         }
         // An exact Unit-to-Unit boundary can still change representation: a Unit-returning
@@ -1070,6 +1085,25 @@ impl BodyFirChecker<'_> {
         parameter: Ty,
     ) -> Result<FirReceiver, BodyCheckFailure> {
         let mut checked = self.explicit_receiver(receiver)?;
+        if checked.conversion.is_none()
+            && self
+                .info
+                .selected_numeric_class_conversions
+                .get(&receiver)
+                .copied()
+                == Some(parameter)
+        {
+            let span = self
+                .file
+                .expr_span(receiver)
+                .ok_or_else(|| self.failure(None, BodyCheckFailureKind::MissingSourceSpan))?;
+            let target = self.resolved_type(span, parameter)?;
+            let cause = self.expression_origin(call)?;
+            checked.conversion = Some(FirConversion {
+                origin: cause,
+                kind: FirConversionKind::NumericClassConversion { to: target },
+            });
+        }
         if checked.conversion.is_none() && self.info.platform_narrowings.contains_key(&receiver) {
             let span = self
                 .file
@@ -1353,7 +1387,7 @@ impl BodyFirChecker<'_> {
             // intersection. Preserve the source value and publish the selected dispatch view as
             // an explicit checked conversion; lowering must not rediscover the member owner.
             ValueConversion::IntersectionView | ValueConversion::ReferenceNarrowing => {
-                FirConversionKind::SmartCast { to: target }
+                checked_smart_cast(actual, target)
             }
             ValueConversion::NullabilityWidening => {
                 FirConversionKind::NullabilityWidening { to: target }
@@ -1761,6 +1795,7 @@ impl BodyFirChecker<'_> {
             suspend: sam.suspend,
             source_suspend,
             requires_object_dispatch: sam.requires_object_dispatch,
+            intersection_argument: sam.intersection_argument,
             overridden_results: resolved_all(&sam.overridden_results)?,
             dispatch_methods: frames(&sam.dispatch_methods)?,
             default_methods: frames(&sam.default_methods)?,
@@ -1802,4 +1837,15 @@ fn is_value_boundary(expression: &Expr) -> bool {
             | Expr::Try { .. }
             | Expr::Block { .. }
     )
+}
+
+/// Publish the runtime erasure alongside the flow-selected type, before IR realization.
+pub(super) fn checked_smart_cast(actual: ResolvedTy, to: ResolvedTy) -> FirConversionKind {
+    FirConversionKind::SmartCast {
+        to,
+        same_erased_upper_bound: crate::erased_upper_bound::same_checked_type_erasure(
+            actual.get(),
+            to.get(),
+        ),
+    }
 }

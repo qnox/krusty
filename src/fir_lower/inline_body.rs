@@ -83,6 +83,7 @@ fn external_frame_line(
         path: source.path.clone(),
         line,
         call_line,
+        store_line: None,
     }
 }
 
@@ -739,10 +740,11 @@ impl BodyLowering<'_> {
                     // under the call; the rest of the prelude inherits it until the lambda runs.
                     let line = u32::from(source.invoke_line);
                     self.ir.set_statement_line(iterator_declaration, line);
-                    self.ir.external_frame_lines.insert(
-                        iterator_declaration,
-                        external_frame_line(source, line, call_line),
-                    );
+                    let mut frame_line = external_frame_line(source, line, call_line);
+                    frame_line.store_line = source.iterator_store_line.map(u32::from);
+                    self.ir
+                        .external_frame_lines
+                        .insert(iterator_declaration, frame_line);
                 }
                 let iterator_read = self.ir.add_expr(IrExpr::GetValue(iterator_slot));
                 let condition =
@@ -751,14 +753,26 @@ impl BodyLowering<'_> {
                 // The frame's element local holds the traversal's raw result: the erased
                 // `next()` lands unadapted and the lambda parameter's own local adapts it. The
                 // legacy shape consumes the applied element type at the call.
-                let (element, element_raw) = if frame_source.is_some() {
+                let (element, element_raw) = if let Some(source) = &frame_source {
                     let element = self.external_inline_iteration_member_call_typed(
                         next,
                         iterator_read,
                         &[],
                         next.physical_result,
                     )?;
-                    (element, next.physical_result.get())
+                    // A body whose element local is narrower than `next()` narrows each element
+                    // before it stores it (`Map.forEach`'s `Map.Entry`).
+                    match source.element_ty {
+                        Some(stored) => {
+                            let narrowed = self.ir.add_expr(IrExpr::type_op(
+                                crate::ir::IrTypeOp::Cast,
+                                element,
+                                stored.get(),
+                            ));
+                            (narrowed, stored.get())
+                        }
+                        None => (element, next.physical_result.get()),
+                    }
                 } else {
                     let element =
                         self.external_inline_iteration_member_call(next, iterator_read, &[])?;
@@ -1696,6 +1710,21 @@ impl BodyLowering<'_> {
                 continue;
             }
             let slot = self.allocate_temporary();
+            // The inlined parameter is the lambda's own: a written parameter type narrower or
+            // wider than the call's operand (`receiver.let { value: Supertype -> }`) types the
+            // local, and the stored value is coerced to it, as kotlinc's `invoke` expansion does.
+            let ty = if callable_reference {
+                ty
+            } else {
+                self.ir
+                    .functions
+                    .get(implementation as usize)
+                    .and_then(|function| function.params.get(parameter as usize))
+                    .copied()
+                    .expect(
+                        "an inlined lambda's implementation declares each parameter it receives",
+                    )
+            };
             let declaration = self.ir.add_expr(IrExpr::Variable {
                 index: slot,
                 ty,

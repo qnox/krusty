@@ -102,6 +102,7 @@ pub struct IrLocalClassNameProvenance {
 /// its target selected from the declaration. Both maps are exact and declaration-produced.
 pub(crate) struct IdentityRemap<'a> {
     classifiers: &'a HashMap<TypeName, TypeName>,
+    actualizing_expects: bool,
     /// Semantic type-parameter identity -> the bound its occurrences carry.
     carriers: &'a HashMap<String, Ty>,
 }
@@ -111,6 +112,7 @@ impl<'a> IdentityRemap<'a> {
         static NO_CARRIERS: std::sync::OnceLock<HashMap<String, Ty>> = std::sync::OnceLock::new();
         Self {
             classifiers,
+            actualizing_expects: false,
             carriers: NO_CARRIERS.get_or_init(HashMap::default),
         }
     }
@@ -124,11 +126,12 @@ impl<'a> IdentityRemap<'a> {
             std::sync::OnceLock::new();
         Self {
             classifiers: NO_CLASSIFIERS.get_or_init(HashMap::default),
+            actualizing_expects: false,
             carriers,
         }
     }
 
-    fn is_identity(&self) -> bool {
+    pub(crate) fn is_identity(&self) -> bool {
         self.classifiers.is_empty() && self.carriers.is_empty()
     }
 }
@@ -166,7 +169,7 @@ fn captured_receiver(receiver: &mut super::IrCapturedReceiver, names: &IdentityR
     }
 }
 
-fn ty(value: Ty, names: &IdentityRemap<'_>) -> Ty {
+pub(crate) fn ty(value: Ty, names: &IdentityRemap<'_>) -> Ty {
     match value.kind() {
         TyKind::Obj(classifier, arguments) => Ty::obj_args_name(
             remapped_name(classifier, names),
@@ -880,7 +883,17 @@ fn remap_expression_class_ids(expression: &mut IrExpr, classes: &HashMap<ClassId
 
 fn annotation_value(value: &mut super::AnnoValue, names: &IdentityRemap<'_>) {
     match value {
-        super::AnnoValue::Enum(classifier, _) => name(classifier, names),
+        super::AnnoValue::Enum {
+            classifier,
+            metadata_classifier,
+            ..
+        } => {
+            let original = *classifier;
+            name(classifier, names);
+            if names.actualizing_expects && *classifier != original {
+                metadata_classifier.get_or_insert(original);
+            }
+        }
         super::AnnoValue::Class(classifier) => *classifier = ty(*classifier, names),
         super::AnnoValue::Annotation(annotation) => annotation_application(annotation, names),
         super::AnnoValue::Array(values) => values
@@ -1220,6 +1233,9 @@ fn remap_class(class: &mut super::IrClass, names: &IdentityRemap<'_>) {
         .for_each(|value| name(value, names));
     for constructor in &mut class.secondary_ctors {
         annotations(&mut constructor.annotations, names);
+        for parameter in &mut constructor.parameter_annotations {
+            annotations(parameter, names);
+        }
         tys(&mut constructor.prefix_params, names);
         tys(&mut constructor.params, names);
         for (_, parameter) in &mut constructor.named_params {
@@ -1307,6 +1323,12 @@ impl super::IrFile {
     /// The map is exact and declaration-produced; this operation performs no spelling lookup.
     pub fn remap_classifier_identities(&mut self, names: &HashMap<TypeName, TypeName>) {
         self.remap_identities(&IdentityRemap::classifiers(names));
+    }
+
+    pub(super) fn actualize_classifier_identities(&mut self, names: &HashMap<TypeName, TypeName>) {
+        let mut remap = IdentityRemap::classifiers(names);
+        remap.actualizing_expects = true;
+        self.remap_identities(&remap);
     }
 
     /// Give every occurrence of each type parameter in `carriers` the bound a target selected for
@@ -1484,6 +1506,9 @@ impl super::IrFile {
         }
         for constructor in self.checked_constructor_bodies.values_mut() {
             annotations(&mut constructor.annotations, names);
+            for parameter in &mut constructor.parameter_annotations {
+                annotations(parameter, names);
+            }
             for (_, parameter) in &mut constructor.parameters {
                 *parameter = ty(*parameter, names);
             }
@@ -2171,6 +2196,7 @@ mod tests {
                 suspend: false,
                 source_suspend: false,
                 requires_object_dispatch: true,
+                class_realization: false,
                 overridden_results: vec![source_ty],
                 dispatch_methods: vec![crate::ir::IrSamMethodFrame {
                     method: Some(IrSamMethod::External(

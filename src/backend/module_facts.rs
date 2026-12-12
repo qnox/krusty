@@ -165,6 +165,17 @@ pub struct BackendClassifierFact {
     /// published it: present for an enum of this module and for a dependency enum that declares
     /// one, absent for an enum without (a Java enum, or a Kotlin enum compiled before `entries`).
     pub enum_entries_accessor: Option<EnumEntriesAccessor>,
+    /// For an annotation class its provider published, the elements its constructor declares.
+    /// A source annotation class does not publish them here yet.
+    pub annotation_constructor: Option<AnnotationConstructorFact>,
+}
+
+/// The constructor of an annotation class: its elements in declaration order, which are the
+/// constructor's parameters, and the one that is a `vararg`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AnnotationConstructorFact {
+    pub elements: Box<[(Box<str>, Ty)]>,
+    pub vararg: Option<usize>,
 }
 
 /// The exact static call target of an enum's `entries` accessor: its owner, physical name and
@@ -240,6 +251,18 @@ impl BackendClassifierFact {
                 .enum_entries_accessor
                 .as_ref()
                 .map(|accessor| EnumEntriesAccessor::from_member(classifier, accessor)),
+            annotation_constructor: shape.annotation_application().map(|application| {
+                AnnotationConstructorFact {
+                    elements: application
+                        .parameters
+                        .names
+                        .iter()
+                        .map(|name| Box::from(name.as_str()))
+                        .zip(application.parameters.types.iter().copied())
+                        .collect(),
+                    vararg: application.parameters.vararg,
+                }
+            }),
         }
     }
 
@@ -309,22 +332,6 @@ pub struct BackendModuleFacts {
     /// Each classifier nested in such an `expect` class, mapped to the same-named classifier
     /// nested in the alias's target. No alias names it, so it is never abbreviated.
     actualized_nested_expects: HashMap<TypeName, TypeName>,
-}
-
-/// The classifier an `expect` classifier stands for: the target of the `actual typealias` naming
-/// it, or, for one nested in such a class, the same-named classifier nested in that target.
-fn actualized_expect_target(
-    index: &crate::fir::ResolvedModuleIndex,
-    classifier: TypeName,
-) -> Option<TypeName> {
-    if let Some(alias) = index.type_alias_by_identity(classifier) {
-        return Some(alias.target);
-    }
-    let target = actualized_expect_target(index, classifier.nested_owner()?)?;
-    Some(crate::types::type_name_nested_child(
-        target,
-        classifier.nested_segment_ref(),
-    ))
 }
 
 impl BackendModuleFacts {
@@ -408,13 +415,20 @@ impl BackendModuleFacts {
             if let Some(target) = declaration_header
                 .flags
                 .has(crate::fir::DeclarationFlags::EXPECT)
-                .then(|| actualized_expect_target(index, classifier.classifier))
+                .then(|| {
+                    crate::symbol_source::realized_classifier(classifier.classifier, &|name| {
+                        index.type_alias_by_identity(name).map(|alias| alias.target)
+                    })
+                })
                 .flatten()
             {
                 match index.type_alias_by_identity(classifier.classifier) {
                     Some(_) => actualized_expects.insert(classifier.classifier, target),
                     None => actualized_nested_expects.insert(classifier.classifier, target),
                 };
+                continue;
+            }
+            if index.source_fragments().is_replaced_expect(declaration) {
                 continue;
             }
             for generated in index.generated_classifiers(declaration) {
@@ -544,7 +558,7 @@ impl BackendModuleFacts {
                 }
             }
             let companion = source_companion(index, declaration);
-            let qualified_name = source_qualified_name(index, declaration);
+            let qualified_name = index.source_qualified_classifier_name(declaration);
             let fact = BackendClassifierFact {
                 klib_identity: None,
                 runtime_exception: None,
@@ -577,6 +591,7 @@ impl BackendModuleFacts {
                         ),
                     )
                 }),
+                annotation_constructor: None,
             };
             source_declarations.insert(
                 classifier.classifier,
@@ -812,9 +827,7 @@ impl BackendModuleFacts {
         );
         let realizes = crate::ir::IdentityRemap::classifiers(&names);
         self.classes = super::class_tables::module_classes::ModuleClasses::from_resolved_index(
-            index,
-            represents,
-            &|classifier| realizes.classifier(classifier),
+            index, represents, &realizes,
         );
         self
     }
@@ -982,28 +995,15 @@ fn source_companion(
     ))
 }
 
-/// The dotted Kotlin declaration name of a source classifier. The stable declaration name already
-/// contains its lexical classifier path, so no JVM/internal name needs to be reinterpreted.
-fn source_qualified_name(
-    index: &crate::fir::ResolvedModuleIndex,
-    declaration: crate::fir::DeclarationId,
-) -> Option<Box<str>> {
-    let source = index.declaration_anchor(declaration)?.source;
-    let declaration = index.declaration_name(declaration)?;
-    let package = index.source_package(source)?.render().replace('/', ".");
-    Some(if package.is_empty() {
-        Box::from(declaration)
-    } else {
-        format!("{package}.{declaration}").into_boxed_str()
-    })
-}
-
 /// A per-call view federating the frozen current module with dependency classifier metadata.
 /// Dependency records are validated before they are returned, so even a malformed provider cannot
 /// put an undetermined semantic type in a backend.
 pub struct CheckedBackendClassifiers<'a> {
     module: &'a BackendModuleFacts,
     dependencies: &'a dyn SymbolSource,
+    /// Dependency facts already validated and built by this view, so each classifier crosses the
+    /// boundary once however often the backend asks for it.
+    dependency_facts: std::sync::Mutex<HashMap<TypeName, Arc<BackendClassifierFact>>>,
 }
 
 impl<'a> CheckedBackendClassifiers<'a> {
@@ -1011,6 +1011,7 @@ impl<'a> CheckedBackendClassifiers<'a> {
         Self {
             module,
             dependencies,
+            dependency_facts: Default::default(),
         }
     }
 
@@ -1056,15 +1057,19 @@ impl BackendClassifierSource for CheckedBackendClassifiers<'_> {
         if self.module.is_body_local(classifier) {
             return None;
         }
+        let mut cache = self.dependency_facts.lock().unwrap();
+        if let Some(fact) = cache.get(&classifier) {
+            return Some(fact.clone());
+        }
         let shape = self.dependencies.classifier(classifier)?;
         validate_classifier(classifier, &shape).unwrap_or_else(|error| {
             panic!(
                 "dependency classifier crossed the backend boundary with invalid types: {error:?}"
             )
         });
-        Some(Arc::new(BackendClassifierFact::from_library(
-            classifier, &shape,
-        )))
+        let fact = Arc::new(BackendClassifierFact::from_library(classifier, &shape));
+        cache.insert(classifier, fact.clone());
+        Some(fact)
     }
 }
 
@@ -1541,7 +1546,7 @@ mod tests {
 
         struct Library(TypeName);
         impl SymbolSource for Library {
-            fn symbols(&self, _: SymbolNamespace, name: &str) -> std::rc::Rc<ResolvedSymbols> {
+            fn symbols(&self, _: SymbolNamespace, name: &str) -> std::sync::Arc<ResolvedSymbols> {
                 let mut record = ResolvedSymbols::default();
                 if name == self.0.nested_segment_ref() {
                     let mut class = LibraryType::declaration_header();
@@ -1554,7 +1559,7 @@ mod tests {
                     record.classifier_name = Some(self.0);
                     record.classifier = Some(Arc::new(class));
                 }
-                std::rc::Rc::new(record)
+                std::sync::Arc::new(record)
             }
         }
 
@@ -1843,7 +1848,7 @@ mod tests {
             .expect("nested classifier declaration");
 
         assert_eq!(
-            source_qualified_name(index, inner).as_deref(),
+            index.source_qualified_classifier_name(inner).as_deref(),
             Some("demo.Outer.Inner")
         );
     }
@@ -1879,5 +1884,29 @@ mod tests {
                 crate::types::type_name("demo/Outer.Named")
             ))
         );
+    }
+
+    #[test]
+    fn dependency_classifier_fact_is_built_once_per_view() {
+        let mut diagnostics = crate::diag::DiagSink::new();
+        let analysis = crate::frontend::analyze_source_set_in(
+            &[crate::frontend::SourceInput::kotlin(
+                "package dep\nclass A\n",
+            )],
+            crate::frontend::PlatformProvider::jvm(Box::new(crate::libraries::EmptySymbolSource)),
+            &crate::features::Session::default(),
+            &mut diagnostics,
+        );
+        assert!(!diagnostics.has_errors(), "{:?}", diagnostics.diags);
+        let index = analysis.streamed.as_ref().unwrap().module.index();
+        let dependency = crate::fir::StreamedModuleSymbols::for_file(index, 0);
+        let module = BackendModuleFacts::from_classifiers([], []).unwrap();
+        let checked = CheckedBackendClassifiers::new(&module, &dependency);
+        let first = BackendClassifierSource::classifier(&checked, crate::types::type_name("dep/A"))
+            .unwrap();
+        let second =
+            BackendClassifierSource::classifier(&checked, crate::types::type_name("dep/A"))
+                .unwrap();
+        assert!(Arc::ptr_eq(&first, &second));
     }
 }

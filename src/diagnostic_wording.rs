@@ -53,10 +53,19 @@ pub fn no_actual_for_expect(
     }
 }
 
-/// `ACTUAL_WITHOUT_EXPECT`, with its platform-incompatibility suffix already rendered by the caller;
-/// `listing` is empty or starts with its own line break.
+/// `ACTUAL_WITHOUT_EXPECT`, with its platform-incompatibility suffix already rendered by the
+/// caller; `listing` is empty or starts with its own line break.
 pub fn actual_without_expect(rendered: &str, listing: &str) -> String {
     format!("'{rendered}' has no corresponding 'expect' declaration{listing}")
+}
+
+/// The `EXPECT_ACTUAL_INCOMPATIBLE_*` family: an `expect` and an `actual` the reference compiler
+/// considers counterparts that disagree. `reason` is the measured sentence for the disagreement.
+pub fn expect_actual_incompatible(expect: &str, actual: &str, reason: &str) -> String {
+    format!(
+        "The 'expect' and the 'actual' declarations are incompatible.\n  \
+         expect: {expect}\n  actual: {actual}\n  reason: {reason}"
+    )
 }
 
 /// `NO_ACTUAL_CLASS_MEMBER_FOR_EXPECTED_CLASS`; `listing` starts with its own line break.
@@ -234,11 +243,56 @@ pub fn abstract_super_call() -> NamedMessage {
     }
 }
 
+/// `CANNOT_CHECK_FOR_ERASED`: a runtime type test whose target's arguments the operand's type does
+/// not prove.
+pub(crate) fn cannot_check_for_erased(rendered: &str) -> NamedMessage {
+    NamedMessage {
+        name: names::CANNOT_CHECK_FOR_ERASED,
+        message: format!("Cannot check for instance of erased type '{rendered}'."),
+    }
+}
+
 /// `NO_VALUE_FOR_PARAMETER`: a call that passes no argument to a parameter without a default.
 pub fn no_value_for_parameter(parameter: &str) -> NamedMessage {
     NamedMessage {
         name: names::NO_VALUE_FOR_PARAMETER,
         message: format!("No value passed for parameter '{parameter}'."),
+    }
+}
+
+/// `NO_RETURN_IN_FUNCTION_WITH_BLOCK_BODY`: a block-body function with a result type whose body
+/// can reach its end.
+pub(crate) fn no_return_in_function_with_block_body() -> NamedMessage {
+    NamedMessage {
+        name: names::NO_RETURN_IN_FUNCTION_WITH_BLOCK_BODY,
+        message: "Missing return statement.".to_string(),
+    }
+}
+
+/// `NO_ELSE_IN_WHEN`: a `when` used as a value that no branch set covers. `missing` lists the
+/// branches the subject's type still needs, or is empty or absent where only `else` can cover it.
+pub(crate) fn no_else_in_when(missing: Option<Vec<String>>) -> NamedMessage {
+    let message = match missing.filter(|branches| !branches.is_empty()) {
+        None => "'when' expression must be exhaustive. Add an 'else' branch.".to_string(),
+        Some(missing) => {
+            let branches = missing
+                .iter()
+                .map(|branch| format!("'{branch}'"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let noun = if missing.len() == 1 {
+                "branch"
+            } else {
+                "branches"
+            };
+            format!(
+                "'when' expression must be exhaustive. Add the {branches} {noun} or an 'else' branch."
+            )
+        }
+    };
+    NamedMessage {
+        name: names::NO_ELSE_IN_WHEN,
+        message,
     }
 }
 

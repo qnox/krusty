@@ -301,7 +301,7 @@ fn materialize_delegation(
                     return Err(FirFileLoweringFailure::MissingClassifier(declaration));
                 };
                 let delegate = delegate_field_read(ir, class, field);
-                let result = delegate_member_call(ir, delegate_call, delegate)?;
+                let result = delegate_member_call(index, ir, delegate_call, delegate)?;
                 add_function_forwarder(
                     index,
                     ir,
@@ -355,7 +355,7 @@ fn materialize_delegation(
                 let mut getter_parameters = context_types.clone();
                 getter_parameters.extend(extension_receiver);
                 let delegate = delegate_field_read(ir, class, field);
-                let getter_call = delegate_member_call(ir, delegate_getter, delegate)?;
+                let getter_call = delegate_member_call(index, ir, delegate_getter, delegate)?;
                 let getter = add_forwarder(
                     ir,
                     class,
@@ -371,7 +371,7 @@ fn materialize_delegation(
                     .as_ref()
                     .map(|setter| {
                         let delegate = delegate_field_read(ir, class, field);
-                        delegate_member_call(ir, setter, delegate).map(|call| {
+                        delegate_member_call(index, ir, setter, delegate).map(|call| {
                             let mut parameters = getter_parameters.clone();
                             parameters.push(ty);
                             add_forwarder(
@@ -670,7 +670,7 @@ pub(super) fn add_function_forwarder(
         return Err(FirFileLoweringFailure::MissingClassifier(declaration));
     }
     ir.facts_mut(function).params = Some(crate::ir::FnParamInfo::identities(parameter_identities));
-    if let Some(spellings) = member.enhanced_parameter_spellings() {
+    if let Some(spellings) = member.forwarder_spellings(index) {
         ir.facts_mut(function).declared_spellings = Some(spellings);
     }
     if !member.type_parameters.is_empty() {
@@ -744,11 +744,12 @@ pub(super) fn add_function_forwarder(
 }
 
 fn delegate_member_call(
+    index: &ResolvedModuleIndex,
     ir: &mut IrFile,
     call: &ResolvedDelegateCall,
     receiver: u32,
 ) -> Result<u32, FirFileLoweringFailure> {
-    let result = delegated_call(ir, &call.call, receiver)?;
+    let result = delegated_call(index, ir, &call.call, receiver)?;
     Ok(match &call.result_check {
         Some(name) => ir.add_expr(IrExpr::NotNullAssert {
             operand: result,
@@ -762,6 +763,7 @@ fn delegate_member_call(
 }
 
 pub(super) fn delegated_call(
+    index: &ResolvedModuleIndex,
     ir: &mut IrFile,
     call: &ResolvedDelegatedCall,
     receiver: u32,
@@ -780,6 +782,23 @@ pub(super) fn delegated_call(
             result,
             interface,
         } => {
+            let target = match *target {
+                ResolvedDelegatedModuleTarget::Function(callable) => {
+                    ResolvedDelegatedModuleTarget::Function(
+                        super::expect_realization::realized_callable(index, callable),
+                    )
+                }
+                ResolvedDelegatedModuleTarget::PropertyGetter(property) => {
+                    ResolvedDelegatedModuleTarget::PropertyGetter(
+                        super::expect_realization::realized_property(index, property),
+                    )
+                }
+                ResolvedDelegatedModuleTarget::PropertySetter(property) => {
+                    ResolvedDelegatedModuleTarget::PropertySetter(
+                        super::expect_realization::realized_property(index, property),
+                    )
+                }
+            };
             if parameters.len() != semantic_parameters.len() {
                 return Err(FirFileLoweringFailure::InvalidDelegatedCallShape {
                     expected: u32::try_from(parameters.len()).unwrap_or(u32::MAX),
@@ -813,12 +832,12 @@ pub(super) fn delegated_call(
                         result.get(),
                     )),
                     interface: *interface,
-                    module_target: match *target {
+                    module_target: match target {
                         ResolvedDelegatedModuleTarget::Function(callable) => Some(callable),
                         ResolvedDelegatedModuleTarget::PropertyGetter(_)
                         | ResolvedDelegatedModuleTarget::PropertySetter(_) => None,
                     },
-                    target: Some(match *target {
+                    target: Some(match target {
                         ResolvedDelegatedModuleTarget::Function(callable) => {
                             IrVirtualTarget::Function(ResolvedFunctionOverrideTarget::Module(
                                 callable,

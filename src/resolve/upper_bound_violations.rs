@@ -25,6 +25,7 @@ use crate::spelling::Spelled;
 use crate::symbol_source::SymbolSource as _;
 use crate::types::{Ty, TyKind, TypeName};
 
+mod annotation_aliases;
 mod typealias_exposure;
 
 #[cfg(test)]
@@ -101,6 +102,66 @@ pub(crate) fn check_finalized_top_level_type_alias_bounds(
         );
         checker.push_file_policies(index.file_lexical_policies(source));
         for (syntax, header) in declarations {
+            let depth = checker.push_declaration_policies(
+                &CheckerScope::root(),
+                &syntax.annotations,
+                &syntax.annotation_args,
+            );
+            let directly_names_target = header.expansion_spelling.alias.is_none();
+            let actual_alias = !header.expansion.get().mentions_error()
+                && index
+                    .declaration_header(header.declaration)
+                    .is_some_and(|declaration| {
+                        declaration.flags.has(crate::fir::DeclarationFlags::ACTUAL)
+                    });
+            if actual_alias && !directly_names_target {
+                checker.diags.error_named(
+                    syntax.declaration_span,
+                    crate::diag::names::ACTUAL_TYPE_ALIAS_NOT_TO_CLASS,
+                    "Right-hand side of 'actual' type alias must be a class, not another type alias.",
+                );
+            }
+            if actual_alias
+                && directly_names_target
+                && checker
+                    .resolver()
+                    .classifier(header.target)
+                    .is_some_and(|target| {
+                        target
+                            .type_param_variances()
+                            .iter()
+                            .any(|variance| *variance != crate::types::TypeVariance::Invariant)
+                    })
+            {
+                checker.diags.error_named(
+                    syntax.declaration_span,
+                    crate::diag::names::ACTUAL_TYPE_ALIAS_TO_CLASS_WITH_DECLARATION_SITE_VARIANCE,
+                    "Aliased class cannot have type parameters with declaration-site variance.",
+                );
+            }
+            if actual_alias && has_use_site_variance_in_actual_alias(header) {
+                checker.diags.error_named(
+                    syntax.declaration_span,
+                    crate::diag::names::ACTUAL_TYPE_ALIAS_WITH_USE_SITE_VARIANCE,
+                    "Right-hand side of 'actual' type alias cannot contain use-site variance or star projections.",
+                );
+            } else if actual_alias && has_complex_actual_alias_substitution(index, header) {
+                use crate::diag::names::ACTUAL_TYPE_ALIAS_WITH_COMPLEX_SUBSTITUTION;
+                if !checker
+                    .suppresses_diagnostic(ACTUAL_TYPE_ALIAS_WITH_COMPLEX_SUBSTITUTION.as_str())
+                {
+                    checker.diags.error_named(
+                        syntax.declaration_span,
+                        ACTUAL_TYPE_ALIAS_WITH_COMPLEX_SUBSTITUTION,
+                        "Type arguments on the right-hand side of 'actual' type alias must be its type parameters in the same order, e.g. 'actual typealias Foo<A, B> = Bar<A, B>'.",
+                    );
+                }
+            }
+            checker.check_type_alias_annotation_target(
+                syntax,
+                header.expansion.get(),
+                directly_names_target,
+            );
             checker.check_type_alias_exposure(
                 header.declaration_name.as_ref(),
                 syntax.visibility,
@@ -112,8 +173,70 @@ pub(crate) fn check_finalized_top_level_type_alias_bounds(
                 header.expansion.get(),
                 &header.expansion_spelling,
             );
+            checker.active_lexical_policies.truncate(depth);
         }
     }
+}
+
+/// The arguments of the selected RHS application, in written order. A written alias application
+/// uses its abbreviated arguments since expansion can reorder them.
+fn actual_alias_arguments(header: &crate::fir::ResolvedTypeAliasHeader) -> Option<Vec<Ty>> {
+    let spelling = &header.expansion_spelling;
+    if spelling.alias.is_some() {
+        return Some(spelling.alias_args.iter().map(|(ty, _)| *ty).collect());
+    }
+    match header.expansion.get().non_null().kind() {
+        TyKind::Obj(_, arguments) => Some(arguments.as_slice().to_vec()),
+        TyKind::Fun(function) => Some(
+            function
+                .params
+                .iter()
+                .copied()
+                .chain(std::iter::once(function.ret))
+                .collect(),
+        ),
+        _ => None,
+    }
+}
+
+/// An argument of the selected RHS application that is a use-site projection or a star.
+fn has_use_site_variance_in_actual_alias(header: &crate::fir::ResolvedTypeAliasHeader) -> bool {
+    actual_alias_arguments(header).is_some_and(|arguments| {
+        arguments.iter().any(|argument| {
+            matches!(
+                argument.kind(),
+                TyKind::InProjection(_) | TyKind::OutProjection(_) | TyKind::StarProjection(_)
+            )
+        })
+    })
+}
+
+/// Compare the selected RHS application's arguments against the alias's own semantic parameters.
+fn has_complex_actual_alias_substitution(
+    index: &crate::fir::ResolvedModuleIndex,
+    header: &crate::fir::ResolvedTypeAliasHeader,
+) -> bool {
+    let Some(formals) = index.type_alias_substitution_formals(header.declaration) else {
+        return false;
+    };
+    let Some(arguments) = actual_alias_arguments(header) else {
+        return false;
+    };
+    if arguments.len() != formals.len() {
+        return true;
+    }
+    // A bare type parameter must sit at its own position. An argument that is no type parameter
+    // is a substitution only when it mentions one, as `List<T>` does; a closed type such as `Int`
+    // does not take part in the order check.
+    let same_order = arguments
+        .into_iter()
+        .zip(formals.iter())
+        .all(|(argument, formal)| match argument.non_null().kind() {
+            TyKind::TyParam(name, _) => name.as_str() == formal.as_str(),
+            TyKind::DefinitelyNotNull(inner) => inner.ty_param_name() == Some(formal.as_str()),
+            _ => !argument.mentions_ty_param(),
+        });
+    !same_order
 }
 
 /// Transient context owned by upper-bound checking while one type reference is resolved.
@@ -139,7 +262,7 @@ impl Checker<'_> {
         if self.upper_bound_violations.written_source.is_some() {
             return resolve(self);
         }
-        self.upper_bound_violations.written_source = Some(written_type_span(self.file, anchor));
+        self.upper_bound_violations.written_source = Some(self.file.written_type_span(anchor));
         let result = resolve(self);
         self.upper_bound_violations.written_source = None;
         result
@@ -316,7 +439,7 @@ impl Checker<'_> {
             .map(crate::types::TyParamName::from)
             .zip(resolved.iter().copied())
             .collect::<crate::symbol_resolver::GSigBinds>();
-        let reference = written_type_span(self.file, reference);
+        let reference = self.file.written_type_span(reference);
         let application = AliasApplication {
             formals,
             bindings: &bindings,
@@ -688,6 +811,7 @@ impl<'a> Checker<'a> {
     /// order pair retained syntax with finalized headers; target spellings are never resolved again.
     pub(super) fn check_stable_nested_type_alias_bounds(
         &mut self,
+        scope: &CheckerScope<'_>,
         class: &crate::ast::ClassDecl,
         declaration: crate::fir::DeclarationId,
     ) {
@@ -717,6 +841,13 @@ impl<'a> Checker<'a> {
             })
             .collect::<Vec<_>>();
         for (syntax, header) in aliases {
+            let depth =
+                self.push_declaration_policies(scope, &syntax.annotations, &syntax.annotation_args);
+            self.check_type_alias_annotation_target(
+                &syntax,
+                header.expansion.get(),
+                header.expansion_spelling.alias.is_none(),
+            );
             self.check_type_alias_exposure(
                 header.declaration_name.as_ref(),
                 syntax.visibility,
@@ -728,6 +859,7 @@ impl<'a> Checker<'a> {
                 header.expansion.get(),
                 &header.expansion_spelling,
             );
+            self.active_lexical_policies.truncate(depth);
         }
     }
 
@@ -1181,19 +1313,12 @@ struct BoundedFormal<'a> {
     bounds: &'a [Ty],
 }
 
-fn written_type_span(file: &crate::ast::File, anchor: Span) -> Span {
-    file.written_type_spans
-        .get(&anchor)
-        .copied()
-        .unwrap_or(anchor)
-}
-
 /// Where kotlinc reports a violating argument: the written type, including its projection if any.
 fn type_argument_span(file: &crate::ast::File, argument: &TypeRef) -> Option<Span> {
     if argument.is_star_projection() {
         return None;
     }
-    let full = written_type_span(file, argument.span);
+    let full = file.written_type_span(argument.span);
     let start = file
         .type_projection_spans
         .get(&argument.span)

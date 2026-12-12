@@ -230,8 +230,8 @@ pub(super) fn emit_dependency_roots<B: Backend>(
     let target_represents_classifier =
         |classifier| backend.represents_dependency_classifier(classifier);
     let dispatched_classes = backend.dispatched_dependency_classes();
-    // One file's checked graph is its own; several files' graphs are checked again as one, so the
-    // class hierarchy answers for every class any of them reaches.
+    // The compilation's checked graph answers for the classes every file reaches; a program of
+    // several files extends it with every selected root, so its facts cover them all.
     let program_facts;
     let checked_facts = match uses {
         [only] => only.file.callables.klib_dependency_facts(),
@@ -1413,7 +1413,7 @@ fn prepare_bodyless_externals(
                     return false;
                 }
             }
-            emitted.callables
+            emitted.callables.clone()
         };
         let mut edges = edges;
         // The objects the body reads are materialized with the members dispatch reaches on them.

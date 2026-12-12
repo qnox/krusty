@@ -8,7 +8,7 @@
 use super::Checker;
 use crate::libraries::{FunctionInfo, LibraryType, PropertyInfo};
 use crate::symbol_source::SymbolSource;
-use crate::types::{Ty, TypeName};
+use crate::types::{Ty, TyKind, TypeName};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
@@ -82,12 +82,25 @@ impl Hash for SemanticBoundSet {
     }
 }
 
-fn neutral_formal_bounds(formals: &[crate::types::TyParamName]) -> crate::types::TyParamBindings {
-    formals
-        .iter()
-        .map(crate::types::TyParamName::from)
-        .map(|formal| (formal, Ty::nullable(Ty::obj("kotlin/Any"))))
-        .collect()
+/// `ty` with the inline bound of every occurrence of one of `formals` neutralized: a slot key
+/// records declared bounds separately. The neutral bound keeps whether the occurrence admits null,
+/// so an occurrence of `T & Any` stays a different input from `T` when `T` admits null.
+fn neutral_formal_occurrences(ty: Ty, formals: &[crate::types::TyParamName]) -> Ty {
+    crate::types::ty_map_symbols(ty, &|symbol, bound| match symbol.kind() {
+        TyKind::TyParam(name, occurrence) | TyKind::Var(name, occurrence)
+            if formals
+                .iter()
+                .any(|formal| formal.as_str() == name.as_str()) =>
+        {
+            let top = Ty::obj("kotlin/Any");
+            symbol.with_symbol_bound(if occurrence.upper_bound_admits_null() {
+                Ty::nullable(top)
+            } else {
+                top
+            })
+        }
+        _ => symbol.with_symbol_bound(bound),
+    })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -115,13 +128,8 @@ fn function_key(function: &FunctionInfo) -> FunctionKey {
     let formals = signature
         .map(|signature| signature.formals.as_slice())
         .unwrap_or_default();
-    let neutral_bounds = neutral_formal_bounds(formals);
-    let normalize = |ty| {
-        crate::types::ty_canonicalize_params(
-            crate::types::ty_with_param_bounds(ty, &neutral_bounds),
-            formals,
-        )
-    };
+    let normalize =
+        |ty| crate::types::ty_canonicalize_params(neutral_formal_occurrences(ty, formals), formals);
     FunctionKey {
         name: function.callable.name.clone(),
         suspend: function.flags.suspend,
@@ -167,12 +175,8 @@ fn delegated_function_key(
         .iter()
         .map(|parameter| crate::types::TyParamName::new(&parameter.semantic_name))
         .collect::<Vec<_>>();
-    let neutral_bounds = neutral_formal_bounds(&formals);
     let normalize = |ty| {
-        crate::types::ty_canonicalize_params(
-            crate::types::ty_with_param_bounds(ty, &neutral_bounds),
-            &formals,
-        )
+        crate::types::ty_canonicalize_params(neutral_formal_occurrences(ty, &formals), &formals)
     };
     let mut parameters = declaration
         .applied_parameters
@@ -244,9 +248,8 @@ fn property_key(property: &PropertyInfo) -> PropertyKey {
 /// One property input under alpha-normalized declaration variables. A slot key records declared
 /// bounds separately, so inline occurrence bounds are neutralized before comparing the input shape.
 fn normalized_property_slot_type(property: &PropertyInfo, ty: Ty) -> Ty {
-    let neutral_bounds = neutral_formal_bounds(&property.formals);
     crate::types::ty_canonicalize_params(
-        crate::types::ty_with_param_bounds(ty, &neutral_bounds),
+        neutral_formal_occurrences(ty, &property.formals),
         &property.formals,
     )
 }
@@ -288,12 +291,8 @@ fn delegated_property_key(property: &crate::fir::ResolvedDelegatedProperty) -> P
         .iter()
         .map(|parameter| crate::types::TyParamName::new(&parameter.semantic_name))
         .collect::<Vec<_>>();
-    let neutral_bounds = neutral_formal_bounds(&formals);
     let normalize = |ty| {
-        crate::types::ty_canonicalize_params(
-            crate::types::ty_with_param_bounds(ty, &neutral_bounds),
-            &formals,
-        )
+        crate::types::ty_canonicalize_params(neutral_formal_occurrences(ty, &formals), &formals)
     };
     let receiver = property
         .getter
@@ -754,7 +753,7 @@ fn declared_property(
     let obligation_result = normalized_property_result_type(exact_obligation);
     let same_slot_and_result = |property: &PropertyInfo| {
         property_key(property) == obligation_key
-            && crate::assignable::same_flexible_type(
+            && crate::assignable::same_declaration_shape(
                 normalized_property_result_type(property),
                 obligation_result,
             )
@@ -897,7 +896,7 @@ fn flexible_function_keys_match(left: &FunctionInfo, right: &FunctionInfo) -> bo
     let left = function_key(left);
     let right = function_key(right);
     let same_optional_type = |left: Option<Ty>, right: Option<Ty>| match (left, right) {
-        (Some(left), Some(right)) => crate::assignable::same_flexible_type(left, right),
+        (Some(left), Some(right)) => crate::assignable::same_declaration_shape(left, right),
         (None, None) => true,
         _ => false,
     };
@@ -912,7 +911,7 @@ fn flexible_function_keys_match(left: &FunctionInfo, right: &FunctionInfo) -> bo
             .parameters
             .iter()
             .zip(&right.parameters)
-            .all(|(&left, &right)| crate::assignable::same_flexible_type(left, right))
+            .all(|(&left, &right)| crate::assignable::same_declaration_shape(left, right))
 }
 
 /// A platform provider may publish an override slot whose normalized inputs differ from the

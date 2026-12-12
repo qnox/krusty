@@ -30,15 +30,17 @@ pub fn front_end_diagnostic_records_with_features_for(
     jdk_modules: Option<&Path>,
     features: &krusty::features::LangFeatures,
 ) -> Vec<krusty::diag::Diagnostic> {
-    let cp = common::cached_classpath(cp_jars, jdk_modules);
-    let platform = Box::new(
-        krusty::jvm::jvm_libraries::JvmLibraries::new(cp).expect("JVM provider initialization"),
-    );
-    front_end_diagnostic_records_with_provider(
-        src,
-        common::with_native_plugins(target, platform),
-        features,
-    )
+    common::on_compiler_thread(|| {
+        let cp = common::cached_classpath(cp_jars, jdk_modules);
+        let platform = Box::new(
+            krusty::jvm::jvm_libraries::JvmLibraries::new(cp).expect("JVM provider initialization"),
+        );
+        front_end_diagnostic_records_with_provider(
+            src,
+            common::with_native_plugins(target, platform),
+            features,
+        )
+    })
 }
 
 /// Complete diagnostics against the caller's explicit target and dependency declarations.

@@ -71,7 +71,7 @@ pub(crate) fn specialize_inline_copy(
     {
         let expression = ir.exprs.get_mut(expression as usize)?;
         specialize_typed_expression(expression, bindings, runtime);
-        specialize_dependency_substitutions(expression, runtime);
+        specialize_dependency_substitutions(expression, bindings, runtime);
     }
     Some(())
 }
@@ -463,11 +463,13 @@ fn specialize_callee(
     }
 }
 
-/// Specialize the type arguments a dependency call selected. Only these reach a dependency's
-/// reified operations, which see the reified arguments of the expanded declaration and nothing
-/// else.
+/// Specialize the type arguments a dependency call selected. An ordinary argument and its bounds
+/// follow every binding of the call, as the call's own parameter and result types do. A reified
+/// argument, and `reified_runtime`, reach a dependency's reified operations, which see the
+/// reified arguments of the expanded declaration and nothing else.
 fn specialize_dependency_substitutions(
     expression: &mut IrExpr,
+    bindings: &HashMap<String, Ty>,
     reified_bindings: &HashMap<String, Ty>,
 ) {
     if let IrExpr::Call {
@@ -477,7 +479,16 @@ fn specialize_dependency_substitutions(
     {
         if let Callee::External { substitutions, .. } = &mut **call_callee {
             for substitution in substitutions {
-                specialize_checked_substitution(substitution, reified_bindings);
+                // A reified argument is the type the declaration reifies at run time; an
+                // ordinary one is the static argument the call's own signature applies.
+                let statics = if substitution.reified {
+                    reified_bindings
+                } else {
+                    bindings
+                };
+                specialize_ty(&mut substitution.value, statics);
+                specialize_tys(&mut substitution.additional_bounds, statics);
+                specialize_ty(&mut substitution.reified_runtime, reified_bindings);
             }
         }
     }

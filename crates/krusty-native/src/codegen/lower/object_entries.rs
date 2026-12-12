@@ -111,6 +111,7 @@ impl FileLowering<'_> {
             (&carried, base.ret),
             (&forwarded, forwarded_ret),
             target,
+            &[],
             &format!("bridge to `{}`", base.name),
             id,
         )
@@ -126,6 +127,7 @@ impl FileLowering<'_> {
         declared: (&[Ty], Ty),
         implemented: (&[Ty], Ty),
         target: BridgeTarget,
+        checks: &[Option<Ty>],
         name: &str,
         id: FuncId,
     ) -> Result<(), Unsupported> {
@@ -139,7 +141,11 @@ impl FileLowering<'_> {
             for (index, &want) in forwarded.iter().enumerate() {
                 let have = carried.get(index).copied().map(parameter_slot);
                 let want = parameter_slot(want);
-                let Some(value) = body.convert(values[index + 1], have, want)? else {
+                let mut value = values[index + 1];
+                if let Some(&Some(tested)) = checks.get(index) {
+                    value = body.check_function_argument(value, tested)?;
+                }
+                let Some(value) = body.convert(value, have, want)? else {
                     return Err("a `Unit` operand crossing a bridge".into());
                 };
                 arguments.push(value);

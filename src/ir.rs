@@ -19,7 +19,7 @@ use crate::types::{Ty, TypeName, TypeNameList};
 
 mod checked_klib_facts;
 mod function_facts;
-pub use function_facts::{FunctionFactColumn, FunctionFacts};
+pub use function_facts::{FunctionFactColumn, FunctionFacts, IrVersionWrapper};
 mod checked_klib_sam;
 pub(crate) use checked_klib_facts::{CheckedKlibDependencyFacts, CheckedKlibTypeFacts};
 pub(crate) use checked_klib_sam::{CheckedKlibSamDeclaration, KlibSamKey};
@@ -88,6 +88,7 @@ pub mod field_flags;
 pub mod fields;
 mod function_scope;
 pub use cast_erasure::cast_erasure;
+pub use cast_targets::{CastParameterNames, SelectedAliasShape, WrittenNameSource};
 mod generic_signature;
 pub use generic_signature::{
     erased_occurrence, erased_upper_bound, primary_bound, IrGenericSig, IrTypeParameter,
@@ -95,10 +96,10 @@ pub use generic_signature::{
 mod coroutine_runtime;
 mod inline_copies;
 mod range_runtime;
-pub use coroutine_runtime::IrCoroutineRuntime;
+pub use coroutine_runtime::{IrCoroutineBase, IrCoroutineRuntime};
 mod inline_return_frame_bodies;
 mod specialized_copies;
-pub use range_runtime::{IrRangeRuntime, IrRuntimeProperty};
+pub use range_runtime::{IrRangeRuntime, IrRuntimeProperty, UnsignedWidening};
 pub use specialized_copies::{IrInlineCallee, IrSpecializedAnonymousClass, IrSpecializedFunction};
 mod suspension_points;
 pub use suspension_points::{IrIntrinsicSuspensionPoint, IrValueClassSuspendResult};
@@ -114,7 +115,7 @@ mod lambda_classes;
 pub(crate) mod lambda_exits;
 mod lifting_sequences;
 mod local_class_names;
-pub(crate) use local_class_names::IdentityRemap;
+pub(crate) use local_class_names::{ty as remap_type, IdentityRemap};
 mod local_delegates;
 mod loop_exits;
 mod site_class_names;
@@ -156,6 +157,7 @@ pub(crate) use source_debug::SourceDebug;
 mod static_properties;
 mod type_check_role;
 mod type_parameter_declarations;
+pub use type_parameter_declarations::TypeParameterDeclaration;
 pub mod type_reflection;
 mod value_class_constructors;
 mod value_class_facts;
@@ -379,6 +381,8 @@ pub struct IrCheckedConstructorBody {
     /// metadata handoff attaches them by stable declaration identity before finalization turns a
     /// secondary constructor into its durable common-IR form.
     pub annotations: DeclarationAnnotations,
+    /// Checked annotations in written value parameter order.
+    pub parameter_annotations: Vec<DeclarationAnnotations>,
     pub parameters: Vec<(String, Ty)>,
     pub defaults: Vec<Option<ExprId>>,
     pub delegation: Option<ExprId>,
@@ -540,6 +544,12 @@ pub enum IrExpr {
         erased: Option<Ty>,
         /// A subtype operand the KLIB already accepts directly, coerced for execution.
         klib_operand_coercion: bool,
+        /// A cast whose operand type and target erase to one classifier, as the checker planned:
+        /// it changes only type arguments or nullability. `false` for every other operation.
+        same_erased_upper_bound: bool,
+        /// The parameter names the cast target's function types were written with, recorded by
+        /// the checker for the `null cannot be cast` message. `None` when none was written.
+        parameter_names: Option<Box<CastParameterNames>>,
         /// What the operation checks on each KLIB platform, recorded by
         /// [`IrFile::record_klib_checks`].
         klib: IrKlibChecks<IrTypeCheck>,
@@ -2020,6 +2030,8 @@ pub struct IrFile {
     pub(crate) enum_initializers: crate::fx_hash::HashMap<ClassId, FunId>,
     /// Bodyless dependency functions the target imports from its host ([`IrHostImport`]).
     pub host_imports: crate::fx_hash::HashMap<FunId, IrHostImport>,
+    /// Compiler-generated functions that guard and run dependency files' top-level initialization.
+    pub dependency_file_initializers: crate::fx_hash::HashSet<FunId>,
     /// The same, for a CLASS HEADER (supertypes, primary-constructor parameters, type-parameter
     /// bounds), keyed by the class's fully-qualified name.
     pub class_declared_spellings:
@@ -2675,6 +2687,20 @@ impl IrFile {
     pub fn folds_nan_results(&self) -> bool {
         self.reference
             .has(crate::kotlin_version::Quirk::NanResultFoldedToConstant)
+    }
+
+    /// Whether the IR constant folder folds `Char.code` of a constant, as kotlinc before 2.5 does
+    /// ([`crate::kotlin_version::Quirk::CharCodeOfConstantIsFolded`]).
+    pub fn folds_inlined_conversions(&self) -> bool {
+        self.reference
+            .has(crate::kotlin_version::Quirk::CharCodeOfConstantIsFolded)
+    }
+
+    /// Whether the IR constant folder folds a numeric `inc`, `dec` or conversion step of a constant
+    /// ([`crate::kotlin_version::Quirk::NumericStepCallsAreFolded`]).
+    pub(crate) fn folds_numeric_steps(&self) -> bool {
+        self.reference
+            .has(crate::kotlin_version::Quirk::NumericStepCallsAreFolded)
     }
 
     /// Whether unbound callable references can move into parameter order with stable operands.

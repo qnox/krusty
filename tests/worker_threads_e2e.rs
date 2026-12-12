@@ -1,0 +1,353 @@
+//! A module's files are checked and lowered by a fixed pool of threads once their signatures are
+//! final. What the compilation produces must not depend on how many threads the pool has: the
+//! same classes, byte for byte and in the same order, and the same diagnostics in the same order.
+
+use std::num::NonZeroUsize;
+
+use crate::common;
+
+use krusty::compilation_target::CompilationTarget;
+use krusty::diag::DiagSink;
+use krusty::features::Session;
+use krusty::source::SourceInput;
+
+/// Files that use one another's declarations, inline one another's functions, and contribute to
+/// one multifile facade, so their lowering reads the module from every side.
+const MODULE: &[(&str, &str)] = &[
+    (
+        "Shapes.kt",
+        "package demo\n\
+         sealed interface Shape { val name: String }\n\
+         data class Circle(val radius: Double) : Shape { override val name get() = \"circle\" }\n\
+         data class Square(val side: Double) : Shape { override val name get() = \"square\" }\n\
+         inline fun <T> Shape.describe(render: (String) -> T): T = render(name)\n",
+    ),
+    (
+        "Areas.kt",
+        "package demo\n\
+         fun Shape.area(): Double = when (this) {\n\
+             is Circle -> 3.14159 * radius * radius\n\
+             is Square -> side * side\n\
+         }\n\
+         val unit: Shape = Square(1.0)\n",
+    ),
+    (
+        "TextA.kt",
+        "@file:JvmName(\"Text\")\n@file:JvmMultifileClass\n\
+         package demo\n\
+         fun shout(text: String): String = text.uppercase() + \"!\"\n",
+    ),
+    (
+        "TextB.kt",
+        "@file:JvmName(\"Text\")\n@file:JvmMultifileClass\n\
+         package demo\n\
+         fun whisper(text: String): String = text.lowercase() + \"...\"\n",
+    ),
+    (
+        "Registry.kt",
+        "package demo\n\
+         object Registry {\n\
+             private val shapes = mutableListOf<Shape>()\n\
+             fun add(shape: Shape) = apply { shapes += shape }\n\
+             fun total(): Double = shapes.sumOf { it.area() }\n\
+             fun names(): List<String> = shapes.map { shape -> shape.describe { shout(it) } }\n\
+         }\n",
+    ),
+    (
+        "Main.kt",
+        "package demo\n\
+         fun box(): String {\n\
+             Registry.add(Circle(1.0)).add(unit)\n\
+             val names = Registry.names().joinToString { whisper(it) }\n\
+             return if (Registry.total() > 4.0 && names == \"circle!..., square!...\") \"OK\" else names\n\
+         }\n",
+    ),
+];
+
+/// A body error in an early file and another in a late one. The files before, between and after
+/// them are sound.
+const FAILING_MODULE: &[(&str, &str)] = &[
+    ("First.kt", "package broken\nfun first(): Int = 1\n"),
+    (
+        "Second.kt",
+        "package broken\nfun second(): Int {\n    val text: String = first()\n    return text.length\n}\n",
+    ),
+    (
+        "Third.kt",
+        "package broken\nfun third(): Int = first() + second()\n",
+    ),
+    (
+        "Fourth.kt",
+        "package broken\nfun fourth(): String = third()\n",
+    ),
+    ("Fifth.kt", "package broken\nfun fifth(): Int = first() + third()\n"),
+    // Declarations whose checks recover differently once the module has errors (an interface
+    // delegation, declaration and type-use annotations), in a file after the failing ones.
+    (
+        "Sixth.kt",
+        "package broken\n\
+         @Target(AnnotationTarget.CLASS, AnnotationTarget.TYPE)\n\
+         annotation class Marked\n\
+         interface Named { val name: String }\n\
+         @Marked class ByName(named: Named) : Named by named\n\
+         fun marked(value: @Marked String): @Marked String = value\n",
+    ),
+];
+
+struct Compiled {
+    classes: Vec<(String, Vec<u8>)>,
+    /// Every diagnostic as the command line prints it: file, line, column, message and source
+    /// excerpt, in report order.
+    diagnostics: String,
+}
+
+/// How a compilation takes a module's files through checking and lowering.
+#[derive(Clone, Copy)]
+enum Files {
+    /// As jobs on a pool of this many threads.
+    Pooled(usize),
+    /// One after another on the calling thread, each lowered for the target once the whole
+    /// module is checked: the path a compilation with a module transform takes.
+    InOrder,
+}
+
+/// A transform that changes nothing.
+struct Untouched;
+
+impl krusty::compiler::CheckedModuleTransform for Untouched {
+    fn transform(&mut self, _: &mut [krusty::compiler::ModuleFile<'_>], _: &mut DiagSink) {}
+}
+
+fn compile(sources: &[(&str, &str)], files: Files) -> Compiled {
+    let stems = common::source_set_compile::source_stems(sources);
+    let inputs: Vec<SourceInput<'_>> =
+        common::source_set_compile::source_inputs(sources, &stems, 0, None);
+    let jdk = common::jdk_modules();
+    let settings = krusty::language_settings::LanguageSettings::from_environment();
+    let session = Session::from(settings.features.clone());
+    let session = match files {
+        Files::Pooled(threads) => {
+            session.with_worker_threads(NonZeroUsize::new(threads).expect("a pool has a thread"))
+        }
+        Files::InOrder => session,
+    };
+    let mut diags = DiagSink::new();
+    let classes = common::on_compiler_thread(|| {
+        let cp = common::cached_classpath(&[common::stdlib_jar()], Some(jdk.as_path()));
+        let platform = Box::new(
+            krusty::jvm::jvm_libraries::JvmLibraries::new(cp.clone())
+                .expect("JVM provider initialization")
+                .with_api_version(settings.api_version),
+        );
+        let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
+            &inputs,
+            common::with_native_plugins(CompilationTarget::Jvm, platform),
+            &session,
+            |files, symbols| krusty::jvm::prepare_module_symbols(files, &stems, symbols),
+            &mut diags,
+        );
+        let backend = krusty_jvm::JvmBackend::new(cp);
+        let mut classes = Vec::new();
+        let mut untouched = Untouched;
+        krusty::compiler::emit_analyzed_transforming(
+            analysis,
+            &stems,
+            &backend,
+            match files {
+                Files::Pooled(_) => None,
+                Files::InOrder => Some(&mut untouched),
+            },
+            &mut diags,
+            &mut |_, artifact| classes.push(artifact),
+        );
+        classes
+    });
+    Compiled {
+        classes,
+        diagnostics: diags.render_all(sources, krusty::diag::DiagnosticNames::Hidden),
+    }
+}
+
+/// `compiled` holds the same classes as `expected`, byte for byte and in the same order.
+fn assert_same_classes(compiled: &Compiled, expected: &Compiled, how: &str) {
+    let names = |compiled: &Compiled| -> Vec<String> {
+        compiled
+            .classes
+            .iter()
+            .map(|(name, _)| name.clone())
+            .collect()
+    };
+    assert_eq!(names(compiled), names(expected), "{how}");
+    for ((name, bytes), (_, expected)) in compiled.classes.iter().zip(&expected.classes) {
+        assert!(bytes == expected, "{name} differs {how}");
+    }
+}
+
+#[test]
+fn a_module_compiles_to_the_same_classes_on_any_number_of_threads() {
+    let one = compile(MODULE, Files::Pooled(1));
+    assert_eq!(one.diagnostics, "");
+    let names: Vec<&str> = one.classes.iter().map(|(name, _)| name.as_str()).collect();
+    assert!(names.contains(&"demo/Registry.class"), "{names:?}");
+    assert!(names.contains(&"demo/Text.class"), "{names:?}");
+    for threads in [2, 3, 8] {
+        // Which thread takes which file differs from run to run, so each size runs a few times.
+        for _ in 0..4 {
+            let many = compile(MODULE, Files::Pooled(threads));
+            assert_eq!(many.diagnostics, one.diagnostics, "{threads} threads");
+            assert_same_classes(&many, &one, &format!("on {threads} threads"));
+        }
+    }
+}
+
+/// The pool is compared with the path that never starts it: the files checked one after another,
+/// each knowing what the files before it reported.
+#[test]
+fn a_module_compiles_on_the_pool_to_what_it_compiles_to_in_order() {
+    let in_order = compile(MODULE, Files::InOrder);
+    assert_eq!(in_order.diagnostics, "");
+    for threads in [1, 3] {
+        let pooled = compile(MODULE, Files::Pooled(threads));
+        assert_eq!(
+            pooled.diagnostics, in_order.diagnostics,
+            "{threads} threads"
+        );
+        assert_same_classes(&pooled, &in_order, &format!("on {threads} threads"));
+    }
+}
+
+/// What the failing module reports, whichever way its files are taken.
+fn failing_module_diagnostics() -> String {
+    if krusty::kotlin_version::ReferenceProfile::of_release(
+        krusty::kotlin_version::environment_release(),
+    )
+    .has(krusty::kotlin_version::Quirk::ValueMismatchUsesOuterExpressionSpan)
+    {
+        "\
+Second.kt:3:22: error: initializer type mismatch: expected 'String', actual 'Int'.
+    val text: String = first()
+                     ^
+Fourth.kt:2:24: error: return type mismatch: expected 'String', actual 'Int'.
+fun fourth(): String = third()
+                       ^^^^^^^
+"
+        .to_owned()
+    } else {
+        "\
+Second.kt:3:24: error: initializer type mismatch: expected 'String', actual 'Int'.
+    val text: String = first()
+                       ^^^^^
+Fourth.kt:2:24: error: return type mismatch: expected 'String', actual 'Int'.
+fun fourth(): String = third()
+                       ^^^^^^^
+"
+        .to_owned()
+    }
+}
+
+#[test]
+fn a_failing_module_reports_the_same_diagnostics_on_any_number_of_threads() {
+    let expected_diagnostics = failing_module_diagnostics();
+    let one = compile(FAILING_MODULE, Files::Pooled(1));
+    assert_eq!(one.diagnostics, expected_diagnostics);
+    // The file before the first error is emitted, and no file after it is.
+    let names: Vec<&str> = one.classes.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names, ["broken/FirstKt.class"]);
+    for threads in [2, 3, 8] {
+        for _ in 0..4 {
+            let many = compile(FAILING_MODULE, Files::Pooled(threads));
+            assert_eq!(many.diagnostics, expected_diagnostics, "{threads} threads");
+            assert_same_classes(&many, &one, &format!("on {threads} threads"));
+        }
+    }
+}
+
+/// A pooled file is checked without knowing what the files before it reported from their
+/// bodies; in order, it knows. The module reports the same either way. In order, nothing of a
+/// failed module is lowered, because lowering waits for the whole module.
+#[test]
+fn a_failing_module_reports_on_the_pool_what_it_reports_in_order() {
+    let in_order = compile(FAILING_MODULE, Files::InOrder);
+    assert_eq!(in_order.diagnostics, failing_module_diagnostics());
+    assert!(in_order.classes.is_empty());
+}
+
+/// `-Xbackend-threads` is kotlinc's count of threads for independent work. A value kotlinc
+/// refuses is refused with the same status and words, and a count it accepts changes nothing
+/// about what the command line writes.
+#[test]
+fn the_thread_count_argument_is_read_as_kotlinc_reads_it() {
+    let dir = common::scratch_dir().expect("allocate a scratch directory");
+    for (name, text) in MODULE {
+        std::fs::write(dir.join(name), text).expect("write a source");
+    }
+    let arguments = |output: &str, threads: &str| {
+        let mut arguments: Vec<String> = MODULE
+            .iter()
+            .map(|(name, _)| dir.join(name).to_string_lossy().into_owned())
+            .collect();
+        arguments.extend([
+            format!("-Xbackend-threads={threads}"),
+            "-d".to_string(),
+            dir.join(output).to_string_lossy().into_owned(),
+        ]);
+        arguments
+    };
+    let krusty = |output: &str, threads: &str| {
+        std::process::Command::new(common::krusty_binary())
+            .args(arguments(output, threads))
+            .output()
+            .expect("run krusty")
+    };
+
+    for refused in ["many", "-1"] {
+        let (code, stderr) =
+            common::kotlinc_server::kotlinc_compile_unrecorded(&arguments("refused", refused))
+                .expect("the reference kotlinc is available");
+        assert_eq!(code, 1, "kotlinc with {refused}: {stderr}");
+        common::assert_same_cli_diagnostic_stream(
+            &krusty("refused", refused),
+            code,
+            &stderr,
+            &dir,
+            &[refused],
+        );
+    }
+
+    let classes = |output: &str| {
+        let mut classes = Vec::new();
+        let mut pending = vec![dir.join(output)];
+        while let Some(directory) = pending.pop() {
+            for entry in std::fs::read_dir(&directory).expect("read the output") {
+                let path = entry.expect("read an output entry").path();
+                if path.is_dir() {
+                    pending.push(path);
+                } else {
+                    let name = path
+                        .strip_prefix(dir.join(output))
+                        .expect("an output file is under the output directory")
+                        .to_string_lossy()
+                        .into_owned();
+                    classes.push((name, std::fs::read(&path).expect("read an output file")));
+                }
+            }
+        }
+        classes.sort();
+        classes
+    };
+    for (output, threads) in [("one", "1"), ("three", "3"), ("cores", "0")] {
+        let ran = krusty(output, threads);
+        assert_eq!(
+            (
+                ran.status.code(),
+                String::from_utf8_lossy(&ran.stderr).into_owned()
+            ),
+            (Some(0), String::new()),
+            "-Xbackend-threads={threads}"
+        );
+    }
+    let one = classes("one");
+    assert!(!one.is_empty());
+    assert_eq!(classes("three"), one);
+    assert_eq!(classes("cores"), one);
+}

@@ -59,6 +59,52 @@ pub fn file_class_name(file_stem: &str, package: Option<&str>) -> String {
     }
 }
 
+/// The checked annotation identities that can change a file's JVM class layout.
+pub(crate) fn file_class_layout_annotations() -> [crate::types::TypeName; 3] {
+    [
+        crate::types::type_name("kotlin/jvm/JvmName"),
+        crate::types::type_name("kotlin/jvm/JvmPackageName"),
+        crate::types::type_name("kotlin/jvm/JvmMultifileClass"),
+    ]
+}
+
+/// The JVM package part, public multifile facade, and package computed from checked file
+/// annotations. Both external source references and backend emission use this naming rule.
+pub fn checked_file_class_layout(
+    file_stem: &str,
+    annotations: &[crate::types::ResolvedAnnotation],
+) -> (String, Option<String>, Option<String>) {
+    fn annotation_string(
+        annotations: &[crate::types::ResolvedAnnotation],
+        annotation: crate::types::TypeName,
+    ) -> Option<String> {
+        annotations.iter().find_map(|application| {
+            if application.annotation != annotation {
+                return None;
+            }
+            match application.arguments.first()? {
+                (_, crate::types::AnnotationValue::String(value)) => Some(value.to_lossy()),
+                _ => None,
+            }
+        })
+    }
+
+    let segment = crate::names::file_part_short_name(file_stem);
+    let [name, package, multifile] = file_class_layout_annotations();
+    let name = annotation_string(annotations, name);
+    let package = annotation_string(annotations, package);
+    match name {
+        Some(facade)
+            if annotations
+                .iter()
+                .any(|application| application.annotation == multifile) =>
+        {
+            (format!("{facade}__{segment}"), Some(facade), package)
+        }
+        name => (name.unwrap_or(segment), None, package),
+    }
+}
+
 pub use crate::names::property_getter_name;
 
 /// A classifier's class id with `$` between nested segments (`app/Outer.Inner` → `app/Outer$Inner`),
@@ -347,6 +393,20 @@ pub fn type_descriptor(ty: Ty) -> String {
     let mut descriptor = String::new();
     push_descriptor_shape(ty, &mut descriptor);
     descriptor
+}
+
+/// The JVM class token stored in an annotation's class-literal value. An unsigned value
+/// class names its own declaration even when the value itself is stored in a signed carrier.
+pub(crate) fn annotation_class_literal_descriptor(ty: Ty) -> String {
+    let unsigned_class = if ty.is_unsigned() {
+        ty.kotlin_class_internal()
+    } else {
+        boxed_primitive_array_element(ty)
+    };
+    match unsigned_class {
+        Some(class) => format!("L{};", classfile_internal_name_of(class)),
+        None => type_descriptor(crate::types::stored_value_ty(ty)),
+    }
 }
 
 /// Whether `left` and `right` emit the same JVM descriptor.

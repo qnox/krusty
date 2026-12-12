@@ -9,6 +9,15 @@
 //! `super::objects`.
 
 use super::*;
+
+/// What the checker recorded about a cast, beside its operand and target.
+#[derive(Clone, Copy, Default)]
+pub(super) struct CastFacts {
+    /// The erasure a cast to a type parameter checks.
+    pub(super) erased: Option<Ty>,
+    /// The operand's type and the target erase to one classifier.
+    pub(super) same_erased_upper_bound: bool,
+}
 use krusty::ir::TypeCheckRole;
 use krusty::types::TypeName;
 
@@ -109,32 +118,29 @@ impl<'a> FileLowering<'a> {
     /// The descriptor of the class of this file that `target` names. An unsigned array names none:
     /// its instances are the runtime's views, which wear the runtime's descriptor even when this
     /// file declares the class to lower the library's members of it.
-    pub(super) fn declared_class_descriptor(
-        &mut self,
-        target: Ty,
-    ) -> Result<Option<DataId>, Unsupported> {
-        // A materialized KLIB body can declare helpers of a class whose box is still owned by
-        // the runtime. Type checks must name the descriptor the runtime put on the object.
-        if let Some(runtime) = target
-            .obj_internal()
-            .and_then(super::super::super::intrinsics::runtime_value_box)
-        {
-            return self.import_data(runtime.descriptor).map(Some);
-        }
+    pub(super) fn declared_class_descriptor(&self, target: Ty) -> Option<DataId> {
         if target.is_unsigned_array() {
-            return Ok(None);
+            return None;
         }
         let class = target
             .obj_internal()
-            .and_then(|name| self.ir.class_id_by_name(name));
-        Ok(class.map(|class| self.classes[class as usize].descriptor))
+            .and_then(|name| self.ir.class_id_by_name(name))?;
+        Some(self.classes[class as usize].descriptor)
     }
 
     /// The runtime descriptor for a represented type: a class of this file or of another file of
     /// the module, or a built-in.
     pub(super) fn type_descriptor(&mut self, ty: Ty) -> Result<Option<DataId>, Unsupported> {
         let target = ty.non_null();
-        if let Some(descriptor) = self.declared_class_descriptor(target)? {
+        // A materialized KLIB body can declare helpers of a class whose box is still owned by
+        // the runtime. Type checks must name the descriptor the runtime put on the object.
+        if let Some(runtime) = target
+            .obj_internal()
+            .and_then(|name| super::representation::runtime_value_box(self.classifiers, name))
+        {
+            return self.import_data(runtime.descriptor).map(Some);
+        }
+        if let Some(descriptor) = self.declared_class_descriptor(target) {
             return Ok(Some(descriptor));
         }
         // A named class another file of the module declares: that file defines its descriptor
@@ -394,8 +400,9 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             };
             return self.file.import_data(symbol).map(Some);
         }
-        if self.carrier(target) != Carrier::Ref {
-            return self.file.declared_class_descriptor(target);
+        let local_class = self.file.declared_class_descriptor(target).is_some();
+        if self.carrier(target) != Carrier::Ref && !local_class {
+            return Ok(None);
         }
         self.file.type_descriptor(target)
     }
@@ -564,7 +571,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         op: IrTypeOp,
         arg: u32,
         type_operand: Ty,
-        erased: Option<Ty>,
+        facts: CastFacts,
         declaration_result: bool,
         function_interface: Option<TypeCheckRole>,
     ) -> Result<Option<Value>, Unsupported> {
@@ -597,11 +604,15 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 IrTypeOp::Cast,
                 arg,
                 type_operand,
-                None,
+                CastFacts::default(),
                 false,
                 function_interface,
             );
         }
+        let CastFacts {
+            erased,
+            same_erased_upper_bound,
+        } = facts;
         match op {
             IrTypeOp::InstanceOf | IrTypeOp::NotInstanceOf => {
                 // Two of Kotlin's types answer without asking the object anything, because their
@@ -653,13 +664,25 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             // to anything else is a representation change, and the coercion is its whole
             // realization.
             IrTypeOp::Cast | IrTypeOp::CastNonNull => {
-                // A cast whose TARGET is a primitive but whose SOURCE is a reference is still a
-                // question about the object: `(1 as Any) as Byte` is a `ClassCastException` in
-                // Kotlin, because a boxed `Int` is not a `Byte` — the widths are convertible and
-                // the TYPES are not. Unboxing first and converting would answer `1` to a program
-                // Kotlin refuses, so the descriptor is asked before anything is read out. It is
-                // the same `kt_cast`, against the value type's own descriptor, which is exactly
-                // what those descriptors exist for.
+                // A cast the checker planned as erasing to its operand's classifier changes only
+                // type arguments or nullability. Where that classifier is a value class carried as
+                // its value (`CPointer<*>?` to `CPointer<T>`), the arguments are erased, so no
+                // runtime question remains and asking one would box the value only to read it
+                // back. Only `null` can fail, into a non-null target.
+                if same_erased_upper_bound {
+                    if let Some(source) = self
+                        .checked_type(arg)
+                        .filter(|source| self.file.values.unboxed(*source).is_some())
+                    {
+                        let Some(value) = self.coerce(arg, type_operand)? else {
+                            return Ok(None);
+                        };
+                        if self.terminated || type_operand.is_nullable() || !source.is_nullable() {
+                            return Ok(Some(value));
+                        }
+                        return self.erased_non_null_cast(value, type_operand);
+                    }
+                }
                 let target = type_operand.non_null();
                 // A cast whose TARGET is a primitive is still a question about the object whenever
                 // the source is not already that same primitive. Two sources reach here:
@@ -905,7 +928,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         let rendered = self
             .file
             .ir
-            .rendered_cast_target(target, &|_| package, false);
+            .rendered_cast_target(target, None, &|_| package, false);
         let data = self.file.string_data(rendered.as_bytes())?;
         let global = self
             .file
@@ -1035,7 +1058,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         // Declared in no file either, for the reason the list above is not. The empty form and the
         // initial-capacity one are realized: the capacity is a hint, but a negative one throws as
         // Kotlin's does. The load-factor overload and a copy constructor, which takes a collection
-        // whose walk would have to be the map's own, decline with what they were passed in sight.
+        // whose walk would have to be the collection's own, decline with what they were passed in sight.
         if let Some(kind) = self
             .file
             .standard_collection_implementation(internal)

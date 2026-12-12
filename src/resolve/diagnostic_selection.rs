@@ -66,8 +66,8 @@ fn missing_member_with_parameter(
         TyKind::Error | TyKind::Pending | TyKind::Var(..) => None,
         TyKind::Nullable(inner) if inner.is_ty_param() => None,
         TyKind::Null => Some("Nothing?".to_string()),
-        TyKind::PlatformNullable(inner) => Some(inner.source_name()),
-        _ => Some(receiver.source_name()),
+        TyKind::PlatformNullable(inner) => Some(inner.approximate_captures().source_name()),
+        _ => Some(receiver.approximate_captures().source_name()),
     };
     crate::diagnostic_wording::unresolved_reference_on(name, rendered.as_deref())
 }
@@ -341,8 +341,8 @@ impl Checker<'_> {
         if actual == Ty::Null {
             return self.span(value);
         }
-        // The form must have a written callable name. Object literals use a synthetic
-        // constructor call in the AST, and class literals use the callable reference shape.
+        // Object literals use a synthetic call, and class literals use the callable reference
+        // shape, although neither has a written callable name.
         if !self
             .file
             .language
@@ -356,6 +356,11 @@ impl Checker<'_> {
             && !self.file.class_literal_references.contains(&value.0)
         {
             match self.file.expr(value) {
+                // A collection literal has a synthetic callee. Cover the written brackets and
+                // elements when the reference points inside the value.
+                Expr::Call { .. } if self.file.collection_literal_calls.contains(&value.0) => {
+                    return self.span(value);
+                }
                 Expr::Call { .. } => return self.call_callee_name_span(value),
                 Expr::Member { name, .. }
                 | Expr::SafeCall { name, .. }
@@ -429,6 +434,11 @@ impl Checker<'_> {
                 name,
                 crate::symbol_resolver::PropertyAccess::Read,
             );
+        if !hidden_deprecated && !receiver_ty.mentions_error() {
+            if let Some(message) = self.wrong_extension_property_receiver(name, receiver_ty) {
+                return message;
+            }
+        }
         self.unresolved_member_diagnostic_with_hidden(
             scope,
             receiver,
@@ -436,6 +446,55 @@ impl Checker<'_> {
             receiver_ty,
             hidden_deprecated,
         )
+    }
+
+    fn wrong_extension_property_receiver(
+        &self,
+        name: &str,
+        receiver: Ty,
+    ) -> Option<crate::diag::NamedMessage> {
+        let properties = self
+            .resolver()
+            .receiver_mismatched_extension_properties(receiver, name);
+        let mut candidates = properties.iter().filter_map(|property| {
+            let display = property
+                .stable_declaration
+                .zip(self.resolved_index)
+                .and_then(|(declaration, index)| {
+                    super::symbol_display::source_declaration_display(index, declaration)
+                })
+                .or_else(|| {
+                    let keyword = if property.setter.is_some() {
+                        "var"
+                    } else {
+                        "val"
+                    };
+                    Some(format!(
+                        "{keyword} {}.{}: {}",
+                        property.receiver?.source_name(),
+                        property.name,
+                        property.ty.source_name(),
+                    ))
+                })?;
+            let reason = self.wrong_receiver_diagnostic(&display, receiver);
+            Some((display, reason))
+        });
+        let (first, reason) = candidates.next()?;
+        let Some((second, second_reason)) = candidates.next() else {
+            return Some(reason);
+        };
+        let mut message = format!(
+            "None of the following candidates is applicable:\n\n{first}:\n  {}\n\n{second}:\n  {}",
+            reason.message, second_reason.message
+        );
+        for (display, reason) in candidates {
+            use std::fmt::Write as _;
+            let _ = write!(message, "\n\n{display}:\n  {}", reason.message);
+        }
+        Some(crate::diag::NamedMessage {
+            name: crate::diag::names::NONE_APPLICABLE,
+            message,
+        })
     }
 
     fn unresolved_member_diagnostic_with_hidden(

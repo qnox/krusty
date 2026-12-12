@@ -100,6 +100,9 @@ pub(super) enum PropertyReferenceRealizationTarget {
     Module(PropertyId),
     External(krusty::fir::ExternalCallableId),
     ExternalProperty(krusty::fir::ExternalPropertyId),
+    /// kotlinc's JVM lowering fails on this reference
+    /// ([`super::function_references::kotlinc_cannot_lower_bound_values`]).
+    KotlincLoweringFails,
     Invalid,
 }
 
@@ -157,6 +160,13 @@ pub(super) fn realize(
             return Err(PropertyReferenceRealizationTarget::Invalid);
         }
         let receiver = dispatch_receiver.or(extension_receiver);
+        if super::function_references::kotlinc_cannot_lower_bound_values(
+            ir,
+            context_arguments.len(),
+            receiver.is_some(),
+        ) {
+            return Err(PropertyReferenceRealizationTarget::KotlincLoweringFails);
+        }
         let reference_owner = u32::try_from(raw)
             .ok()
             .and_then(|expression| ir.expression_owners.get(&expression))
@@ -341,7 +351,7 @@ pub(super) fn realize(
                 &declaration,
                 property,
                 mutable,
-                receiver,
+                DelegateSite::InPlace { bound: receiver },
             )?;
             // A getter this file declares publishes its final name once naming has run; another
             // declaration's default getter is already named as the lowering selected it.
@@ -369,8 +379,15 @@ pub(super) fn realize(
             let getter = declared_accessors(ir, target)
                 .getter
                 .ok_or(PropertyReferenceRealizationTarget::Module(target))?;
-            let (owner, element, signature) =
-                synthesize_delegated(ir, facades, target, &declaration, property, mutable, None)?;
+            let (owner, element, signature) = synthesize_delegated(
+                ir,
+                facades,
+                target,
+                &declaration,
+                property,
+                mutable,
+                DelegateSite::Array,
+            )?;
             realizations.record_delegated_getter_signature(signature, getter);
             delegated_operands.push(delegated_arrays::DelegatedOperand {
                 operand: raw as u32,
@@ -476,6 +493,15 @@ pub(crate) fn place_delegated_arrays(
 /// runtime provides concrete `PropertyReferenceNImpl` classes for precisely this declaration-only
 /// shape. The selected property, receiver arity, name, and signature all come from checked common
 /// IR; this function chooses only their JVM representation.
+/// Where a synthesized delegate reference is used.
+#[derive(Clone, Copy)]
+enum DelegateSite {
+    /// An element of the declaring class's delegated-properties array.
+    Array,
+    /// Realized in place over its bound receiver, if any.
+    InPlace { bound: Option<krusty::ir::ExprId> },
+}
+
 fn synthesize_delegated(
     ir: &mut IrFile,
     facades: &[crate::file_facades::FacadeClass],
@@ -483,7 +509,7 @@ fn synthesize_delegated(
     declaration: &IrModuleProperty,
     property: PropRef,
     mutable: bool,
-    bound: Option<krusty::ir::ExprId>,
+    site: DelegateSite,
 ) -> Result<(TypeName, IrExpr, krusty::ir::ExprId), PropertyReferenceRealizationTarget> {
     let failure = PropertyReferenceRealizationTarget::Module(target);
     if !declaration.context_parameters.is_empty() {
@@ -500,6 +526,10 @@ fn synthesize_delegated(
     } else {
         usize::from(declaration.owner.is_some())
             + usize::from(declaration.extension_receiver.is_some())
+    };
+    let (bound, reflected_in_place) = match site {
+        DelegateSite::Array => (None, false),
+        DelegateSite::InPlace { bound } => (bound, true),
     };
     // A bound receiver is the reference's own: the class takes one receiver fewer.
     let receiver_arity = if bound.is_some() {
@@ -521,8 +551,17 @@ fn synthesize_delegated(
         Some(owner) => owner,
         None => super::module_calls::facade_for(declaration.source, facades).ok_or(failure)?,
     };
+    // A reference reflecting in place names the class it was written on, as kotlinc's fake
+    // override of an inherited member does; the array a delegate's metadata lives in is the
+    // declaring class's.
+    let named = match (reflected_in_place, declaration.placement) {
+        (true, krusty::ir::IrStaticPlacement::Package) if declaration.owner.is_some() => {
+            property.owner_internal.unwrap_or(container)
+        }
+        _ => container,
+    };
     let owner = ir.add_expr(IrExpr::ClassConst {
-        internal: Some(container),
+        internal: Some(named),
     });
     let name = ir.add_expr(IrExpr::Const(krusty::ir::IrConst::String(
         declaration.name.clone().into(),

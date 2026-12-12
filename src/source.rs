@@ -117,8 +117,8 @@ impl crate::symbol_source::SymbolSource for EmptyFragmentLibraries {
         &self,
         _: crate::symbol_source::SymbolNamespace,
         _: &str,
-    ) -> std::rc::Rc<crate::libraries::ResolvedSymbols> {
-        std::rc::Rc::new(crate::libraries::ResolvedSymbols::default())
+    ) -> std::sync::Arc<crate::libraries::ResolvedSymbols> {
+        std::sync::Arc::new(crate::libraries::ResolvedSymbols::default())
     }
 }
 
@@ -131,6 +131,13 @@ pub(crate) struct ReplacedExpect {
     pub(crate) expect: crate::fir::DeclarationId,
     pub(crate) actual: crate::fir::DeclarationId,
     pub(crate) actual_source: u32,
+}
+
+/// The dependency callable an actual typealias supplies for one expect member.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct ActualizedAliasCallable {
+    pub(crate) external: crate::fir::ExternalCallableId,
+    pub(crate) receiver: crate::types::Ty,
 }
 
 /// A top-level `actual` that stands for an `expect` declared in another source.
@@ -150,6 +157,8 @@ pub struct SourceFragments {
     /// declare the same `expect` in several fragments (`ExpectRefinement`).
     expect_sources: crate::fx_hash::HashMap<crate::fir::DeclarationId, Vec<u32>>,
     alias_sources: crate::fx_hash::HashMap<crate::types::TypeName, u32>,
+    actualized_alias_callables:
+        crate::fx_hash::HashMap<crate::fir::DeclarationId, ActualizedAliasCallable>,
     /// The identities an `expect` classifier shares with the `actual typealias` actualizing it.
     aliased_expects: crate::fx_hash::HashSet<crate::types::TypeName>,
     /// Complete checked declaration pairs, including declarations inside actualized classifiers.
@@ -177,10 +186,25 @@ impl SourceFragments {
             compiled_leaf_source,
             expect_sources: Default::default(),
             alias_sources: Default::default(),
+            actualized_alias_callables: Default::default(),
             aliased_expects: Default::default(),
             actualized_declarations: Default::default(),
             replaced_expects: Default::default(),
         }
+    }
+
+    pub(crate) fn publish_actualized_alias_callables(
+        &mut self,
+        callables: crate::fx_hash::HashMap<crate::fir::DeclarationId, ActualizedAliasCallable>,
+    ) {
+        self.actualized_alias_callables = callables;
+    }
+
+    pub(crate) fn actualized_alias_callable(
+        &self,
+        id: crate::fir::DeclarationId,
+    ) -> Option<ActualizedAliasCallable> {
+        self.actualized_alias_callables.get(&id).copied()
     }
 
     pub(crate) fn has_library_provider(&self, source: u32) -> bool {
@@ -278,6 +302,25 @@ impl SourceFragments {
         self.replaced_expects.contains_key(&declaration)
     }
 
+    /// Select the visible expect declaration closest to the use site in the fragment hierarchy.
+    pub(crate) fn visible_expect<T>(
+        &self,
+        from: Option<u32>,
+        candidates: impl IntoIterator<Item = (crate::fir::DeclarationId, u32, T)>,
+    ) -> Option<T> {
+        let mut selected = None;
+        for (declaration, source, candidate) in candidates {
+            if self.sees(from, Some(source), Some(declaration))
+                && selected
+                    .as_ref()
+                    .is_none_or(|(previous, _)| self.sees(Some(source), Some(*previous), None))
+            {
+                selected = Some((source, candidate));
+            }
+        }
+        selected.map(|(_, candidate)| candidate)
+    }
+
     /// The `actual` replacing the `expect` `declaration` a common source bound, when it is one.
     pub(crate) fn replacing_actual(
         &self,
@@ -320,6 +363,12 @@ impl SourceFragments {
     /// Whether a reference in source `from` sees the `typealias` `identity`.
     pub(crate) fn sees_alias(&self, from: Option<u32>, identity: crate::types::TypeName) -> bool {
         self.sees(from, self.alias_sources.get(&identity).copied(), None)
+    }
+
+    pub(crate) fn has_fragment(&self, source: u32) -> bool {
+        self.fragments
+            .get(source as usize)
+            .is_some_and(Option::is_some)
     }
 
     /// Whether a reference in source `from` sees `declaration` of source `declared_in`. A

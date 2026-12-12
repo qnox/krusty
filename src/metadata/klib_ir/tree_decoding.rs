@@ -203,6 +203,25 @@ impl KlibIrModuleTrees {
         Some((package, enclosing, tree.arena.class(class)))
     }
 
+    /// The file-local signature of the one function this library serializes whose identity is
+    /// `identity`: the declaration a fake override of that identity inherits. `None` when no
+    /// function, or several, have it.
+    pub(crate) fn file_private_function_signature(
+        &self,
+        identity: &crate::metadata::id_signature::KlibDeclarationSignature,
+    ) -> Option<&KlibIrSignature> {
+        let mut found = None;
+        for (signature, scoped) in &self.file_private_identities {
+            if scoped == identity
+                && self.local_functions.contains_key(signature)
+                && found.replace(signature).is_some()
+            {
+                return None;
+            }
+        }
+        found
+    }
+
     /// The identity the file-private `signature` (`Composite(File, Public)` or
     /// `Composite(File, Accessor)`) scopes to its file: the identity of a declaration private to
     /// its file, or of a member or property accessor of a class private to its file, including a

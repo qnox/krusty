@@ -614,7 +614,13 @@ impl BodyFirChecker<'_> {
             })?;
             receiver.conversion = Some(FirConversion {
                 origin: cause,
-                kind: FirConversionKind::SmartCast { to },
+                kind: super::arguments::checked_smart_cast(
+                    self.body
+                        .expr(receiver.value)
+                        .expect("checked receiver expression")
+                        .ty,
+                    to,
+                ),
             });
         }
         Ok(receiver)
@@ -1447,7 +1453,7 @@ impl BodyFirChecker<'_> {
                 | ExprLowering::ClassStorageRead(_)
                 | ExprLowering::EnumEntryStorageRead { .. }
                 | ExprLowering::EnumEntryPropertyRead { .. }
-                | ExprLowering::BackingFieldRead
+                | ExprLowering::BackingFieldRead { .. }
                 | ExprLowering::ImplicitPropertyIncDec(_)
                 | ExprLowering::TopLevelPropertyIncDec(_)
                 | ExprLowering::LateinitInitialized { .. }
@@ -2117,7 +2123,7 @@ impl BodyFirChecker<'_> {
         // `field++` as a statement.
         if matches!(
             self.info.expr_lowers.get(&target),
-            Some(ExprLowering::BackingFieldRead)
+            Some(ExprLowering::BackingFieldRead { .. })
         ) {
             let property = self.enclosing_property(target)?;
             let span = self

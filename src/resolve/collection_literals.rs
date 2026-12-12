@@ -11,7 +11,7 @@ use crate::libraries::FunctionInfo;
 use crate::symbol_resolver::CallArgKind;
 use crate::types::{type_name, Ty, TypeName};
 
-use super::Checker;
+use super::{Checker, CheckerScope};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct StandardCollectionFactory {
@@ -52,6 +52,26 @@ pub(super) fn default_factory() -> StandardCollectionFactory {
 }
 
 impl Checker<'_> {
+    /// An expectation-free argument probe checks elements against the fallback collection.
+    /// The selected parameter owns the check when the call can supply an expectation.
+    pub(super) fn check_collection_literal_argument(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        call: ExprId,
+        args: &[ExprId],
+        span: Span,
+        expected: Option<Ty>,
+    ) -> Ty {
+        let probe_mark = (expected.is_none() && self.is_call_value_argument(call))
+            .then_some(self.diags.diags.len());
+        let result = self.check_collection_literal(scope, call, args, span, expected);
+        if let Some(mark) = probe_mark {
+            self.postponed_diagnostics
+                .capture_since(call, self.diags, mark);
+        }
+        result
+    }
+
     /// Whether a selected parameter can supply a language-defined construction strategy for a
     /// collection literal. This is intentionally a target-availability query, not a second call
     /// resolver: overload applicability for the factory itself is checked exactly once when the
@@ -68,15 +88,27 @@ impl Checker<'_> {
         if standard_factory(classifier).is_some() {
             return true;
         }
-        self.resolver()
+        !self
+            .collection_literal_operator_candidates(classifier)
+            .is_empty()
+    }
+
+    /// The classifier's ordinary companion operator remains available independently of companion
+    /// blocks. The associated `of` scope participates only when that language feature is enabled.
+    pub(super) fn collection_literal_operator_candidates(
+        &self,
+        classifier: TypeName,
+    ) -> Vec<FunctionInfo> {
+        let resolver = self.resolver();
+        let mut candidates = resolver
             .classifier_call_candidates(classifier, "of")
-            .into_iter()
-            .flat_map(|(_, candidates)| candidates)
-            .chain(
-                self.resolver()
-                    .classifier_associated_callables(classifier, "of"),
-            )
-            .any(|candidate| candidate.flags.operator)
+            .map(|(_, candidates)| candidates)
+            .unwrap_or_default();
+        if self.file.language.companion_blocks {
+            candidates.extend(resolver.classifier_associated_callables(classifier, "of"));
+        }
+        candidates.retain(|candidate| candidate.flags.operator);
+        candidates
     }
 
     /// The kind of a collection-literal argument before it is postponed against a call's

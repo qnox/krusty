@@ -21,6 +21,7 @@ mod callable_access;
 pub mod compilation_target;
 pub mod compiler;
 pub mod conformance;
+pub(crate) mod numeric_class;
 pub(crate) use krusty_core::context_parameters;
 pub mod contracts;
 mod declaration_validation;
@@ -28,6 +29,7 @@ pub mod diag;
 pub mod diagnostic_wording;
 pub mod dump;
 pub mod enclosing_declarations;
+pub(crate) mod erased_upper_bound;
 pub use krusty_core::features;
 pub mod fir;
 pub mod fir_lower;
@@ -78,6 +80,8 @@ pub mod type_engine;
 pub use krusty_core::types;
 pub mod value_classes;
 pub mod wide_stack;
+pub mod worker_cells;
+pub mod worker_pool;
 
 #[cfg(test)]
 mod architecture;

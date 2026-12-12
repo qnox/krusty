@@ -364,8 +364,7 @@ void kt_index_out_of_bounds(kt_int index, kt_int size);
 /* `Enum.toString()`: the constant's name, read from the storage `kotlin.Enum` contributes. */
 KRef kt_enum_to_string(KRef self);
 
-/* The `kotlin.Enum` marker every enum class descriptor has as its `super`, whether an object is one
-   of an enum's constants (or an entry body of one), and `Enum.compareTo` over two of them. */
+/* The `kotlin.Enum` marker every enum class descriptor has as its `super`. */
 extern const KType kt_type_enum;
 
 /* An exhaustive `when` none of whose branches matched after all: Kotlin's
@@ -662,15 +661,6 @@ KRef kt_iterable_last_matching(KRef iterable, KRef predicate);
 KRef kt_iterable_fold(KRef iterable, KRef initial, KRef operation);
 void kt_iterable_for_each_indexed(KRef iterable, KRef action);
 KRef kt_iterable_to_list(KRef iterable);
-/* `list.sortWith(comparator)` in place, and `xs.sortedWith(comparator)` answering a new list. The
-   comparator is an ordinary function value of two arguments — a `Comparator` this runtime makes is
-   a `Function2`, nothing but its one member ever being asked of it — so the comparison goes through
-   the same invoke slot every function value declares. STABLE, as Kotlin's are. */
-void kt_list_sort_with(KRef list, KRef comparator);
-/* `comparator.compare(a, b)` written out by a program: the same invoke the sort makes, with the
-   boxed answer unwrapped to the `Int` the call site asked for. */
-kt_int kt_comparator_compare(KRef comparator, KRef left, KRef right);
-KRef kt_iterable_sorted_with(KRef iterable, KRef comparator);
 KRef kt_iterable_reversed(KRef iterable);
 kt_int kt_iterable_index_of(KRef iterable, KRef value);
 kt_boolean kt_iterable_contains(KRef iterable, KRef value);
@@ -685,21 +675,6 @@ kt_double kt_iterable_sum_of_double(KRef iterable, KRef selector);
    from the declaration's physical parameter, as it is for `plusAssign`. */
 KRef kt_iterable_plus_element(KRef iterable, KRef element);
 KRef kt_iterable_plus_all(KRef iterable, KRef tail);
-
-/* ---- lazy ---------------------------------------------------------------------------------- */
-
-/* `by lazy { … }`: the initializer until it has run, the value afterwards, and the one bit that
-   says which. The initializer is dropped once it has run, as Kotlin's own `SynchronizedLazyImpl`
-   does — it is no longer reachable from the program, so keeping it would keep its captures alive
-   for nothing.
-
-   Single-threaded for now: this target has no threads, and Kotlin's default mode synchronizes. When
-   threads arrive, this is where that lock goes. */
-extern const KType kt_type_lazy;
-
-KRef kt_lazy_of(KRef initializer);
-KRef kt_lazy_value(KRef lazy);
-kt_boolean kt_lazy_is_initialized(KRef lazy);
 
 /* ---- pairs --------------------------------------------------------------------------------- */
 
@@ -824,6 +799,8 @@ kt_long kt_range_iterator_next(KRef iterator);
 /* Defaults, callable directly for `super.toString()` and friends. */
 kt_boolean kt_any_equals(KRef self, KRef other);
 kt_int kt_any_hash_code(KRef self);
+/* The standard library's `identityHashCode`, by the symbol its `@GCUnsafeCall` names. */
+kt_int Kotlin_Any_hashCode(KRef self);
 KRef kt_any_to_string(KRef self);
 
 /* `a.equals(b)` and `a.hashCode()` through the receiver's vtable; null-safe in Kotlin's sense
@@ -1093,6 +1070,9 @@ KRef kt_hash_map_new(void);
 KRef kt_hash_set_new(void);
 KRef kt_hash_map_with_capacity(kt_int capacity);
 KRef kt_hash_set_with_capacity(kt_int capacity);
+KRef kt_hash_set_build(KRef self);
+kt_boolean kt_set_check_mutable(KRef self);
+KRef kt_hash_map_build(KRef self);
 /* `emptyMap()` and `emptySet()`, and so `mapOf()` and `setOf()`: the one read-only `EmptyMap` and
    `EmptySet`, the same object on every call. Neither is a `MutableMap` or `MutableSet`, so no
    member that writes is ever handed one. */
@@ -1188,6 +1168,12 @@ extern const KType kt_type_result_failure;
 KRef kt_result_failure_new(KRef exception);
 KRef kt_result_failure_exception(KRef failure);
 KRef kt_check_result_is_failure(KRef expected, KRef message, KRef result);
+/* An address held as an object, with its platform pointer class as the descriptor. */
+extern const KType kt_type_native_ptr;
+extern const KType kt_type_c_pointer;
+KRef kt_address_box(kt_long address, const KType *type);
+kt_long kt_address_unbox(KRef box, const KType *type);
+
 /* A `Result` held where its class is not known statically, and the value back out of one. */
 extern const KType kt_type_result;
 KRef kt_result_box(KRef value);
@@ -1290,11 +1276,17 @@ KRef kt_class_qualified_name(KRef self);
 kt_boolean kt_class_is_instance(KRef self, KRef value);
 
 /* `typeOf<T>()`: a `kotlin.reflect.KType`. Each is a static object the generator emits whole
-   (see `krusty_rt.c` for its layout) wearing `kt_type_ktype_impl`, which names the `KType` marker
+   (see `krusty_type_reflection.c` for its layout) wearing `kt_type_ktype_impl`, which names the `KType` marker
    among its interfaces. Equality is structural, and `toString` prints what Kotlin/Native's
    `KTypeImpl` does. `classifier` answers the class literal of the type's class. */
 extern const KType kt_type_ktype;
 extern const KType kt_type_ktype_impl;
+extern const KType kt_type_kclassifier;
+extern const KType kt_type_ktype_parameter;
+extern const KType kt_type_ktype_parameter_impl;
+KRef kt_ktype_parameter_name(KRef self);
+KRef kt_ktype_parameter_upper_bounds(KRef self);
+kt_boolean kt_ktype_parameter_is_reified(KRef self);
 KRef kt_ktype_classifier(KRef self);
 kt_boolean kt_ktype_is_marked_nullable(KRef self);
 

@@ -283,11 +283,7 @@ impl Checker<'_> {
         let slots = match map_call_args(
             args,
             arg_names,
-            &call_sig.param_names,
-            params.len(),
-            call_sig.required,
-            &call_sig.param_defaults,
-            call_sig.vararg_index,
+            crate::libraries::ParameterSlots::of(call_sig, params.len()),
             trailing_lambda,
         ) {
             Ok(slots) => slots,
@@ -452,7 +448,16 @@ impl Checker<'_> {
             }
             self.expect_call_arg_labeled(
                 scope,
-                ParameterTypeExpectation { expected, declared },
+                ParameterTypeExpectation {
+                    expected,
+                    declared,
+                    enhanced: !vararg_element
+                        && call_sig
+                            .java_declared_nonnull_params
+                            .get(parameter)
+                            .copied()
+                            .unwrap_or(false),
+                },
                 argument,
                 self.captured_call_argument(
                     scope,
