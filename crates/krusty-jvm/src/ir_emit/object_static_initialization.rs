@@ -139,6 +139,9 @@ pub(super) fn emit(
     clinit.ret_void();
     clinit.ensure_locals(clinit_max);
     clinit.link();
+    if env.run.emission_failed() {
+        return;
+    }
     cw.add_method(0x0008, "<clinit>", "()V", &clinit);
 
     // A one-line object already maps its last store to the closing line, which needs no entry of

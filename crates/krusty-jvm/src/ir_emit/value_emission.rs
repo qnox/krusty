@@ -1110,15 +1110,17 @@ impl super::Emitter<'_> {
                         // includes both inaccessible `@InlineOnly` bodies and metadata-declared
                         // reified functions; a substitution map is only a specialization operand.
                         // An operand elided because the body never reads it needs the splice too.
-                        let elided = args
-                            .iter()
-                            .any(|&arg| self.ir.is_unread_inline_operand(arg));
+                        let elided = args.iter().any(|&arg| {
+                            self.ir.is_unread_inline_operand(arg)
+                                || self.ir.inline_callable_reference_arguments.contains(&arg)
+                        });
                         if inline.must_inline() || elided {
                             krusty::trace_compiler!(
                                 "emit",
                                 "inline splice failed for {owner}.{name}{descriptor}"
                             );
                             self.run.inline_failure.record_at(e, "inline splice failed");
+                            return;
                         }
                     }
                     // A public inline member whose body is not inlined is the member call its
@@ -1817,6 +1819,11 @@ impl super::Emitter<'_> {
             } => {
                 self.emit_function_invocation(e, *func, args, params, code);
                 self.finish_function_invocation_result(e, *ret, code);
+            }
+            IrExpr::CallableReference(_) => {
+                self.run.set_emit_error(
+                    "an unlowered callable reference reached JVM value emission".to_string(),
+                );
             }
             _ => {}
         }

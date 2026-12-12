@@ -1138,6 +1138,9 @@ pub(super) fn emit_class_static_initializer(
         clinit.ret_void();
         clinit.ensure_locals(e.frame.max());
         clinit.link();
+        if env.run.emission_failed() {
+            return;
+        }
         e.cw.add_method(0x0008, "<clinit>", "()V", &clinit);
         if byte_parity && !canonical_delegated_array && !clinit_lines.is_empty() {
             e.cw.set_method_lines("<clinit>", "()V", &clinit_lines);

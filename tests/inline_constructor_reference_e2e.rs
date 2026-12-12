@@ -221,3 +221,186 @@ fun box(): String {\n\
         "StoredAndInlinedRef",
     );
 }
+
+#[test]
+fn suspend_adapted_callable_references_in_inline_calls_and_constructors_compile_and_run() {
+    let source = include_str!("box_regressions/suspendAdaptedCallableReferenceInline.kt");
+    common::expect_box_ok_files_with_stdlib(
+        &[("SuspendAdaptedCallableReferenceInline.kt", source)],
+        "SuspendAdaptedCallableReferenceInlineKt",
+    );
+}
+
+#[test]
+fn suspend_adapted_constructor_reference_in_cross_jar_flow_map_and_ctor_runs() {
+    let lib = r#"
+package flowlib
+
+interface FlowCollector<in T> {
+    suspend fun emit(value: T)
+}
+
+interface Flow<out T> {
+    suspend fun collect(collector: FlowCollector<T>)
+}
+
+inline fun <T, R> Flow<T>.unsafeTransform(
+    crossinline transform: suspend FlowCollector<R>.(value: T) -> Unit
+): Flow<R> = object : Flow<R> {
+    override suspend fun collect(collector: FlowCollector<R>) {
+        this@unsafeTransform.collect(object : FlowCollector<T> {
+            override suspend fun emit(value: T) {
+                collector.transform(value)
+            }
+        })
+    }
+}
+
+inline fun <T, R> Flow<T>.map(
+    crossinline transform: suspend (value: T) -> R
+): Flow<R> = unsafeTransform { value -> emit(transform(value)) }
+"#;
+    let app = r#"
+import flowlib.Flow
+import flowlib.FlowCollector
+import flowlib.map
+import kotlin.coroutines.Continuation
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.EmptyCoroutineContext
+import kotlin.coroutines.intrinsics.COROUTINE_SUSPENDED
+
+sealed interface UiState {
+    data class Success(val items: List<String>) : UiState
+}
+
+class Formatter(val prefix: String) {
+    fun format(state: UiState): String = when (state) {
+        is UiState.Success -> prefix + state.items.joinToString("")
+    }
+}
+
+fun renderState(state: UiState): String = when (state) {
+    is UiState.Success -> state.items.joinToString(":")
+}
+
+class Vm(source: Flow<List<String>>, formatter: Formatter) {
+    val state: Flow<UiState> = source.map<List<String>, UiState>(UiState::Success)
+    val rendered: Flow<String> = state.map(::renderState)
+    val formatted: Flow<String> = state.map(formatter::format)
+}
+
+fun <T> collectSingle(flow: Flow<T>): T {
+    var captured: T? = null
+    val runner: suspend () -> Unit = {
+        flow.collect(object : FlowCollector<T> {
+            override suspend fun emit(value: T) {
+                captured = value
+            }
+        })
+    }
+    @Suppress("UNCHECKED_CAST")
+    val fn = runner as (Continuation<Unit>) -> Any?
+    val res = fn(object : Continuation<Unit> {
+        override val context: CoroutineContext get() = EmptyCoroutineContext
+        override fun resumeWith(result: Result<Unit>) {
+            result.getOrThrow()
+        }
+    })
+    check(res !== COROUTINE_SUSPENDED)
+    @Suppress("UNCHECKED_CAST")
+    return captured as T
+}
+
+fun box(): String {
+    val listFlow = object : Flow<List<String>> {
+        override suspend fun collect(collector: FlowCollector<List<String>>) {
+            collector.emit(listOf("O", "K"))
+        }
+    }
+    val vm = Vm(listFlow, Formatter("fmt:"))
+    val state = collectSingle(vm.state)
+    if (state != UiState.Success(listOf("O", "K"))) return "state: $state"
+    val rendered = collectSingle(vm.rendered)
+    if (rendered != "O:K") return "rendered: $rendered"
+    val formatted = collectSingle(vm.formatted)
+    if (formatted != "fmt:OK") return "formatted: $formatted"
+    return "OK"
+}
+"#;
+    let libout = common::kotlinc_lib_out(&[("FlowLib.kt", lib)]).expect("reference kotlinc");
+    let classpath = [libout, common::stdlib_jar()];
+    let output = common::compile_and_run_box(
+        app,
+        "Main",
+        &classpath,
+        Some(common::jdk_modules().as_path()),
+    )
+    .expect("compiled and ran against kotlinc FlowLib");
+    assert_eq!(output, "OK");
+}
+
+#[test]
+fn declined_inline_call_with_elided_callable_reference_in_ctor_reports_error_without_panicking() {
+    let lib = r#"
+package flowlib
+
+interface FlowCollector<in T> {
+    suspend fun emit(value: T)
+}
+
+interface Flow<out T> {
+    suspend fun collect(collector: FlowCollector<T>)
+}
+
+inline fun <T, R> Flow<T>.unsafeTransform(
+    crossinline transform: suspend FlowCollector<R>.(value: T) -> Unit
+): Flow<R> = object : Flow<R> {
+    override suspend fun collect(collector: FlowCollector<R>) {
+        this@unsafeTransform.collect(object : FlowCollector<T> {
+            override suspend fun emit(value: T) {
+                collector.transform(value)
+            }
+        })
+    }
+}
+
+inline fun <T, R> Flow<T>.map(
+    crossinline transform: suspend (value: T) -> R
+): Flow<R> = unsafeTransform { value -> emit(transform(value)) }
+"#;
+    let app = r#"
+import flowlib.Flow
+import flowlib.map
+
+sealed interface UiState {
+    data class Success(val items: List<String>) : UiState
+}
+
+class Vm(source: Flow<List<String>>) {
+    val state: Flow<UiState> = source.map<List<String>, UiState>(UiState::Success)
+}
+"#;
+    let libout = common::compile_libs("self-flow-lib-ctor-bail", &[("FlowLib.kt", lib)])
+        .expect("compile FlowLib with krusty");
+    let classpath = [libout, common::stdlib_jar()];
+    let report = common::compile_in_process_report(
+        app,
+        "Main",
+        &classpath,
+        Some(common::jdk_modules().as_path()),
+    );
+    assert!(
+        report.has_errors,
+        "expected inline splice failure diagnostic"
+    );
+    assert!(
+        report.classes.is_empty(),
+        "failed constructor emission must not emit partial classes"
+    );
+    assert_eq!(
+        report.diagnostics,
+        vec![
+            "krusty: JVM backend inline error: inline splice failed\n  while inlining flowlib/FlowLibKt.map(Lflowlib/Flow;Lkotlin/jvm/functions/Function2;)Lflowlib/Flow;"
+        ]
+    );
+}

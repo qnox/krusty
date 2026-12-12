@@ -1911,3 +1911,69 @@ fn constructor_reference_stays_semantic_through_common_lowering() {
     assert!(reference.captures.is_empty());
     assert_common_ir_has_no_jvm_reference_carrier(&ir);
 }
+
+#[test]
+fn suspend_adapted_classifier_and_constructor_references_mark_their_adapters_suspend() {
+    let ir = lower_single_source(
+        r#"
+            sealed interface UiState {
+                data class Success(val label: String) : UiState
+            }
+            class WithDefault(val x: String, val tag: String = "d")
+            enum class Color { RED }
+            class Formatter {
+                fun fmt(x: String): String = x
+            }
+            fun ctorRef(): suspend (String) -> UiState = UiState::Success
+            fun defaultCtorRef(): suspend (String) -> WithDefault = ::WithDefault
+            fun enumValueOfRef(): suspend (String) -> Color = Color::valueOf
+            fun boundMemberRef(f: Formatter): suspend (String) -> String = f::fmt
+        "#,
+        "SuspendAdaptedClassifierAndConstructorReferences",
+    );
+
+    let references = semantic_references(&ir);
+    assert_eq!(
+        references.len(),
+        3,
+        "expected 3 structural callable references"
+    );
+    assert!(matches!(
+        references[0].target,
+        crate::ir::IrCallableReferenceTarget::Constructor { .. }
+    ));
+    assert!(matches!(
+        references[1].target,
+        crate::ir::IrCallableReferenceTarget::Constructor { .. }
+    ));
+    assert!(matches!(
+        references[2].target,
+        crate::ir::IrCallableReferenceTarget::Module(_)
+    ));
+    for (index, reference) in references.iter().enumerate() {
+        assert!(
+            ir.suspend_funs.contains(&reference.adapter),
+            "reference[{index}] adapter {} should be marked suspend",
+            reference.adapter
+        );
+    }
+
+    let classifier_lambda_adapter = ir
+        .exprs
+        .iter()
+        .find_map(|expression| match expression {
+            IrExpr::Lambda { impl_fn, .. }
+                if ir.functions[*impl_fn as usize]
+                    .name
+                    .starts_with("$fir_classifier_ref_") =>
+            {
+                Some(*impl_fn)
+            }
+            _ => None,
+        })
+        .expect("classifier callable lambda adapter for Color::valueOf");
+    assert!(
+        ir.suspend_funs.contains(&classifier_lambda_adapter),
+        "classifier callable adapter {classifier_lambda_adapter} should be marked suspend"
+    );
+}

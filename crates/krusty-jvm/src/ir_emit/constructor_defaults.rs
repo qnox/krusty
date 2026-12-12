@@ -240,6 +240,9 @@ pub(super) fn emit_constructor_default_stub(
     code.ret_void();
     code.ensure_locals(e.frame.max());
     code.link();
+    if e.run.emission_failed() {
+        return;
+    }
 
     // Once constructor selection recorded that this declaration is reached through a public
     // marker accessor, its default-argument realization is public as well. This is the same exact
