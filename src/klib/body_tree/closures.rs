@@ -61,6 +61,7 @@ impl Translation<'_> {
             overridden_class: "kotlin/Function",
             reflection_target: None,
             origin: Some("LAMBDA"),
+            parameter_names: Vec::new(),
         })
     }
 
@@ -100,6 +101,21 @@ impl Translation<'_> {
             ),
             &arguments,
         );
+        // kotlinc types the reference's parameters after the declaration's: a value parameter
+        // keeps its name, a receiver has none.
+        let identities = ir.function_parameter_identities(function)?;
+        let declared = ir.functions.get(function as usize)?;
+        let leading = usize::from(declared.dispatch_receiver.is_some());
+        let parameter_names = std::iter::repeat_n(None, leading)
+            .chain(identities.iter().map(|identity| {
+                matches!(identity.role, crate::ir::IrParameterRole::Value)
+                    .then(|| identity.source_name.clone())
+                    .flatten()
+            }))
+            .collect::<Vec<_>>();
+        if parameter_names.len() != shape.params.len() {
+            return None;
+        }
         self.local_function(LocalFunction {
             implementation: reference.adapter,
             arity: shape.params.len(),
@@ -109,6 +125,7 @@ impl Translation<'_> {
             overridden_class: "kotlin/reflect/KFunction",
             reflection_target: Some(signature.clone()),
             origin: None,
+            parameter_names,
         })
     }
 
@@ -187,6 +204,7 @@ impl Translation<'_> {
                 statements: statements?,
                 overridden: class.member_function("invoke", &format!("invoke({operands}){{}}")),
                 reflection_target: found.reflection_target,
+                parameter_names: found.parameter_names,
                 origin: found.origin,
             })),
         )
@@ -285,6 +303,8 @@ pub(super) struct LocalFunction {
     overridden_class: &'static str,
     reflection_target: Option<CallTarget>,
     origin: Option<&'static str>,
+    /// The `@ParameterName` of each parameter's type; empty for a lambda.
+    parameter_names: Vec<Option<String>>,
 }
 
 /// The Kotlin class of a function value's type: `kotlin.FunctionN` for a function type, or the

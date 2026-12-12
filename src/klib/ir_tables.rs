@@ -48,9 +48,20 @@ pub(super) struct IrTables {
 impl IrTables {
     /// `parameters` pairs each type parameter in scope with its symbol.
     pub(super) fn ty(&mut self, ty: Ty, parameters: &[(Ty, u64)]) -> u32 {
+        self.ty_named(ty, parameters, &ParameterNames::default())
+    }
+
+    /// [`Self::ty`] of a function-class type whose arguments carry the `@ParameterName` of the
+    /// declaration parameter each stands for, and whose own occurrence may carry one too.
+    pub(super) fn ty_named(
+        &mut self,
+        ty: Ty,
+        parameters: &[(Ty, u64)],
+        names: &ParameterNames<'_>,
+    ) -> u32 {
         let erased = super::prepared_inline::erase(ty, &self.erasures);
         if erased != ty {
-            return self.ty(erased, parameters);
+            return self.ty_named(erased, parameters, names);
         }
         let (inner, nullability) = match ty.kind() {
             TyKind::Nullable(inner) => (inner, 0),
@@ -82,20 +93,29 @@ impl IrTables {
             let annotation = self.marker_annotation(&["kotlin"], "ExtensionFunctionType");
             simple.repeated_message(1, &annotation);
         }
+        if let Some(name) = names.own {
+            let annotation = self.parameter_name_annotation(name);
+            simple.repeated_message(1, &annotation);
+        }
         simple.field_varint(2, classifier);
         // `MARKED_NULLABLE` is protobuf zero, so omission does not mean non-null. Kotlin writes
         // `NOT_SPECIFIED` explicitly for an ordinary type-parameter occurrence.
         simple.field_varint(3, nullability);
         let arguments = arguments
             .iter()
-            .map(|argument| {
+            .enumerate()
+            .map(|(position, argument)| {
                 let (variance, ty) = match argument.kind() {
                     TyKind::InProjection(inner) => (2, inner),
                     TyKind::OutProjection(inner) => (3, inner),
                     TyKind::StarProjection(_) => return 0,
                     _ => (1, *argument),
                 };
-                (u64::from(self.ty(ty, parameters)) << 2) | variance
+                let argument_names = ParameterNames {
+                    own: names.arguments.get(position).copied().flatten(),
+                    arguments: &[],
+                };
+                (u64::from(self.ty_named(ty, parameters, &argument_names)) << 2) | variance
             })
             .collect::<Vec<_>>();
         simple.field_packed_varints(4, &arguments);
@@ -112,6 +132,17 @@ impl IrTables {
 
     /// A use of the annotation class `class` of `package` with no arguments, by its constructor.
     pub(super) fn marker_annotation(&mut self, package: &[&str], class: &str) -> Pb {
+        self.annotation(package, class, None)
+    }
+
+    /// `@ParameterName(name = "…")`, kotlinc's mark of a function-type parameter's name.
+    fn parameter_name_annotation(&mut self, name: &str) -> Pb {
+        self.annotation(&["kotlin"], "ParameterName", Some(name))
+    }
+
+    /// A use of the annotation class `class` of `package` by its constructor, with the string
+    /// `argument` as its one value argument when it takes one.
+    fn annotation(&mut self, package: &[&str], class: &str, argument: Option<&str>) -> Pb {
         use crate::metadata::id_signature::{
             callable_signature, CallableShape, ClassScope, DeclarationContainer, Placement,
         };
@@ -121,6 +152,7 @@ impl IrTables {
             .iter()
             .map(|segment| (*segment).to_owned())
             .collect::<Vec<_>>();
+        let string = KotlinType::class("kotlin/String");
         let classes = [ClassScope::<KotlinType> {
             name: class,
             type_parameters: Vec::new(),
@@ -136,18 +168,28 @@ impl IrTables {
                 name: "<init>",
                 contexts: Vec::new(),
                 receiver: None,
-                params: Vec::new(),
+                params: argument.iter().map(|_| &string).collect(),
                 vararg: None,
                 type_parameters: Vec::new(),
                 expect: false,
                 placement: Placement::Ordinary,
             },
         )
-        .expect("an annotation without arguments has an empty signable constructor");
+        .expect("an annotation constructor over a string is signable");
         let constructor = symbol(self.public_signature(&signature), CONSTRUCTOR_SYMBOL);
         let mut annotation = Pb::new();
         annotation.field_varint(1, constructor);
         annotation.field_varint(2, 0);
+        if let Some(argument) = argument {
+            let ty = self.ty(Ty::obj_args_name(TypeName::from("kotlin/String"), &[]), &[]);
+            let value = self.string(argument);
+            let mut constant = Pb::new();
+            constant.field_varint(10, u64::from(value));
+            let mut operation = Pb::new();
+            operation.field_varint(2, u64::from(ty));
+            operation.field_message(5, &constant);
+            annotation.repeated_message(5, &operation);
+        }
         annotation
     }
 
@@ -474,4 +516,11 @@ pub(super) fn leb128(mut value: u64, bytes: &mut Vec<u8>) {
             return;
         }
     }
+}
+
+/// The `@ParameterName` a type carries: on its own occurrence, and on each argument position.
+#[derive(Clone, Copy, Default)]
+pub(super) struct ParameterNames<'a> {
+    pub(super) own: Option<&'a str>,
+    pub(super) arguments: &'a [Option<&'a str>],
 }

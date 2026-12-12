@@ -9,8 +9,8 @@ use super::body_tree::{
     FunctionBody, InlinedCall, JumpKind, ValueRef, VariableName,
 };
 use super::ir_tables::{
-    lattice, symbol, IrTables, CLASS_SYMBOL, CONSTRUCTOR_SYMBOL, FIELD_SYMBOL, FUNCTION_SYMBOL,
-    RETURNABLE_BLOCK_SYMBOL, VALUE_PARAMETER_SYMBOL,
+    lattice, symbol, IrTables, ParameterNames, CLASS_SYMBOL, CONSTRUCTOR_SYMBOL, FIELD_SYMBOL,
+    FUNCTION_SYMBOL, RETURNABLE_BLOCK_SYMBOL, VALUE_PARAMETER_SYMBOL,
 };
 use crate::fx_hash::HashMap;
 use crate::ir::IrConst;
@@ -38,6 +38,8 @@ pub(super) struct BodyEncoder<'t> {
     /// The symbol of each lambda's local function, and of each of its value parameters.
     lambdas: HashMap<u32, u64>,
     lambda_parameters: HashMap<(u32, u32), u64>,
+    /// The `@ParameterName` of each lambda value parameter that a reference's function type names.
+    lambda_parameter_names: HashMap<(u32, u32), String>,
     return_blocks: HashMap<u32, u64>,
     temporaries: u32,
 }
@@ -60,6 +62,7 @@ impl<'t> BodyEncoder<'t> {
             loops: HashMap::default(),
             lambdas: HashMap::default(),
             lambda_parameters: HashMap::default(),
+            lambda_parameter_names: HashMap::default(),
             return_blocks: HashMap::default(),
             temporaries: 0,
         }
@@ -155,7 +158,34 @@ impl<'t> BodyEncoder<'t> {
 
     fn expression(&mut self, body: &FunctionBody, expression: BodyExprId) -> Pb {
         let expression = body.expr(expression);
-        let ty = self.ty(expression.ty);
+        let ty = match &expression.kind {
+            // A callable reference's function type names the parameters of its declaration.
+            BodyKind::Lambda(lambda) if lambda.parameter_names.iter().any(Option::is_some) => {
+                let names = lambda
+                    .parameter_names
+                    .iter()
+                    .map(|name| name.as_deref())
+                    .collect::<Vec<_>>();
+                self.ty_named(
+                    expression.ty,
+                    ParameterNames {
+                        own: None,
+                        arguments: &names,
+                    },
+                )
+            }
+            BodyKind::GetValue(ValueRef::LambdaParameter { lambda, index }) => {
+                let name = self.lambda_parameter_names.get(&(*lambda, *index)).cloned();
+                self.ty_named(
+                    expression.ty,
+                    ParameterNames {
+                        own: name.as_deref(),
+                        arguments: &[],
+                    },
+                )
+            }
+            _ => self.ty(expression.ty),
+        };
         let mut encoded = Pb::new();
         encoded.field_varint(2, u64::from(ty));
         let (field, operation) = self.operation(body, &expression.kind, ty);
@@ -546,7 +576,21 @@ impl<'t> BodyEncoder<'t> {
             let mut base = Pb::new();
             base.field_varint(1, parameter);
             base.field_varint(2, u64::from(self.tables.string("DEFINED")));
-            let ty = self.ty(*ty);
+            let parameter_name = lambda
+                .parameter_names
+                .get(index as usize)
+                .and_then(Option::as_deref);
+            if let Some(parameter_name) = parameter_name {
+                self.lambda_parameter_names
+                    .insert((lambda.id, index), parameter_name.to_owned());
+            }
+            let ty = self.ty_named(
+                *ty,
+                ParameterNames {
+                    own: parameter_name,
+                    arguments: &[],
+                },
+            );
             let name = self.tables.string(name);
             let mut encoded = Pb::new();
             encoded.field_message(1, &base);
@@ -604,12 +648,16 @@ impl<'t> BodyEncoder<'t> {
     }
 
     pub(super) fn ty(&mut self, ty: Ty) -> u32 {
+        self.ty_named(ty, ParameterNames::default())
+    }
+
+    fn ty_named(&mut self, ty: Ty, names: ParameterNames<'_>) -> u32 {
         let ty = if ty == Ty::Null {
             Ty::nullable(Ty::Nothing)
         } else {
             ty
         };
-        self.tables.ty(ty, self.type_parameters)
+        self.tables.ty_named(ty, self.type_parameters, &names)
     }
 }
 
@@ -638,6 +686,7 @@ mod tests {
         let function_class =
             KlibPublicIdSignature::classifier(crate::types::TypeName::from("kotlin/Function0"));
         let lambda = |id, statements| BodyLambda {
+            parameter_names: Vec::new(),
             id,
             name: "<anonymous>".to_string(),
             parameters: Vec::new(),
