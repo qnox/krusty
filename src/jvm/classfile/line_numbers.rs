@@ -320,6 +320,7 @@ impl CodeBuilder {
         self.settle_dead_line(pc);
         let index = index.min(self.line_marks.len());
         self.line_marks.insert(index, (pc, line));
+        self.dead_line.shifted_after_insert(index);
         for (start, _) in &mut self.copied_line_starts {
             if *start >= index {
                 *start += 1;
@@ -457,6 +458,7 @@ impl CodeBuilder {
         let anchor = (next - 1, line);
         if self.line_marks.ends_with(&[anchor, anchor]) {
             self.line_marks.pop();
+            self.dead_line.removed_at(self.line_marks.len());
             self.remove_copied_line(self.line_marks.len());
             if let Some(position) = self
                 .inlined_line_marks
@@ -472,6 +474,12 @@ impl CodeBuilder {
     /// The recorded `LineNumberTable` marks (empty for a body emitted without line info).
     pub fn line_marks(&self) -> &[(u16, u16)] {
         &self.line_marks
+    }
+
+    /// Resumption bytecode offset of a revived dead line at `index` in [`Self::line_marks`], if
+    /// known.
+    pub(crate) fn revived_dead_line_pc(&self, index: usize) -> Option<u16> {
+        self.dead_line.revived_pc(index)
     }
 }
 
@@ -499,6 +507,9 @@ pub(super) struct DeadLine {
     /// table and the offset code resumed at. It is removed again when another line is entered
     /// there before any instruction.
     revived: Option<(usize, u16)>,
+    /// Resumption offset `(line_marks_index, resume_pc)` for every revived dead line still in
+    /// `line_marks`.
+    revived_pcs: Vec<(usize, u16)>,
 }
 
 impl DeadLine {
@@ -515,7 +526,9 @@ impl DeadLine {
     fn revive(&mut self, marks: &mut Vec<(u16, u16)>, pc: u16) {
         self.revived = None;
         if let Some(line) = self.pending.take() {
-            self.revived = Some((marks.len(), pc));
+            let index = marks.len();
+            self.revived = Some((index, pc));
+            self.revived_pcs.push((index, pc));
             marks.push((0, line));
         }
     }
@@ -526,10 +539,42 @@ impl DeadLine {
         let (index, revived_at) = self.revived.take()?;
         if revived_at == pc && index < marks.len() {
             marks.remove(index);
+            self.removed_at(index);
             Some(index)
         } else {
             None
         }
+    }
+
+    fn shifted_after_insert(&mut self, inserted: usize) {
+        for (entry, _) in &mut self.revived_pcs {
+            if *entry >= inserted {
+                *entry += 1;
+            }
+        }
+        if let Some((entry, _)) = &mut self.revived {
+            if *entry >= inserted {
+                *entry += 1;
+            }
+        }
+    }
+
+    fn removed_at(&mut self, removed: usize) {
+        self.revived_pcs.retain_mut(|(entry, _)| {
+            if *entry > removed {
+                *entry -= 1;
+                true
+            } else {
+                *entry != removed
+            }
+        });
+    }
+
+    fn revived_pc(&self, index: usize) -> Option<u16> {
+        self.revived_pcs
+            .iter()
+            .rev()
+            .find_map(|&(entry, pc)| (entry == index).then_some(pc))
     }
 }
 
