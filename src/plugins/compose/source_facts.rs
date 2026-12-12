@@ -2494,8 +2494,8 @@ impl BodyScope<'_> {
     }
 }
 
-/// A use of a composable `() -> Unit` parameter the transform does not handle yet: anything but
-/// calling it, or passing it to a composable lambda parameter, as a statement of the body.
+/// A callback parameter can be read by a planned invocation or passed to a checked composable
+/// parameter. Validate the use edge so permitting an invocation cannot permit a value escape.
 fn unsupported_lambda_use(
     ir: &IrFile,
     source: &PluginSourceView<'_>,
@@ -2504,35 +2504,48 @@ fn unsupported_lambda_use(
     lambdas: &[Option<u32>],
     composable: TypeName,
 ) -> Option<&'static str> {
-    let mut covered = crate::fx_hash::HashSet::default();
-    for &statement in direct {
-        match &ir.exprs[statement as usize] {
-            IrExpr::InvokeFunction { func, .. } => {
-                covered.insert(*func);
-            }
-            IrExpr::Call { callee, args, .. } => covered.extend(
-                supplied_arguments(callee, args)
-                    .filter(|&(parameter, _)| {
-                        composable_lambda_parameter(ir, source, callee, parameter, composable)
-                    })
-                    .map(|(_, argument)| argument),
-            ),
-            _ => {}
-        }
-    }
+    let planned = direct
+        .iter()
+        .copied()
+        .collect::<crate::fx_hash::HashSet<_>>();
+    let callback_read = |expression| {
+        matches!(ir.exprs[expression as usize], IrExpr::GetValue(index)
+            if lambdas.get(index as usize).is_some_and(Option::is_some))
+    };
     let mut pending = vec![block];
     while let Some(expression) = pending.pop() {
-        if let IrExpr::GetValue(index) = ir.exprs[expression as usize] {
-            if lambdas.get(index as usize).is_some_and(Option::is_some)
-                && !covered.contains(&expression)
-            {
+        match &ir.exprs[expression as usize] {
+            IrExpr::InvokeFunction { func, args, .. } if callback_read(*func) => {
+                if !planned.contains(&expression) {
+                    return Some("a composable callback invocation outside a supported expression");
+                }
+                pending.extend(args.iter().copied());
+            }
+            IrExpr::Call {
+                callee,
+                args,
+                dispatch_receiver,
+                ..
+            } if planned.contains(&expression) => {
+                pending.extend(dispatch_receiver.iter().copied());
+                pending.extend(supplied_arguments(callee, args).filter_map(
+                    |(parameter, argument)| {
+                        (!(callback_read(argument)
+                            && composable_lambda_parameter(
+                                ir, source, callee, parameter, composable,
+                            )))
+                        .then_some(argument)
+                    },
+                ));
+            }
+            IrExpr::GetValue(_) if callback_read(expression) => {
                 return Some(
                     "a composable lambda parameter used other than by calling it or passing it \
                      to a composable lambda parameter",
                 );
             }
+            _ => push_body_children(ir, expression, &mut pending),
         }
-        push_body_children(ir, expression, &mut pending);
     }
     None
 }
