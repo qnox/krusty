@@ -54,7 +54,7 @@ pub(super) fn lambda_arguments(
 }
 
 /// The function type parameter `parameter` of `callee` declares.
-pub(super) fn declared_function_type(ir: &IrFile, callee: &Callee, parameter: u32) -> Option<Ty> {
+fn declared_function_type(ir: &IrFile, callee: &Callee, parameter: u32) -> Option<Ty> {
     match callee {
         Callee::External { params, .. } => params.get(parameter as usize).copied(),
         _ => callee
@@ -76,7 +76,7 @@ pub(super) fn has_receiver(ir: &IrFile, callee: &Callee, parameter: u32) -> bool
 
 /// `IrSimpleFunction.signatureString()` of the anonymous function a lambda passed to parameter
 /// `parameter` of `callee` lowers to: `[Receiver.]$anonymous$(Param,…)Unit`.
-pub(super) fn anonymous_signature(ir: &IrFile, callee: &Callee, parameter: u32) -> String {
+fn anonymous_signature(ir: &IrFile, callee: &Callee, parameter: u32) -> String {
     let declared = declared_function_type(ir, callee, parameter);
     let (receiver, parameters) = match declared.as_ref().map(|ty| ty.kind()) {
         Some(TyKind::Fun(signature)) => {
