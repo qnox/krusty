@@ -1,5 +1,7 @@
+use std::sync::Arc;
+
 use super::*;
-use crate::klib_libraries::{KlibLibraries, KlibLibraryInput};
+use crate::klib_libraries::{EmittedBody, KlibLibraries, KlibLibraryInput};
 use crate::libraries::{ExternalCallableRealization, KlibDeclarationSignature};
 use crate::symbol_source::SymbolNamespace;
 use crate::types::type_name;
@@ -164,12 +166,12 @@ fn an_external_class_supplies_only_its_bodyless_methods_external_status() {
 fn the_private_external_callback_joins_to_the_exact_producer_slot() {
     let libraries = host_fixture();
     let bodies = libraries.declaration_bodies();
-    let callees = fixture_callees(&libraries, "sendPulse");
+    let emitted = fixture_body(&libraries, "sendPulse");
     let identity = crate::libraries::KlibDependencyCallable {
         module: "host".to_owned(),
         declaration: KlibDeclarationSignature::FileLocal { file: 1, slot: 2 },
     };
-    assert!(callees.contains(&identity));
+    assert!(emitted.callables.contains(&identity));
     assert!(libraries
         .external_callable_by_dependency(&identity)
         .is_none());
@@ -204,8 +206,8 @@ fn the_private_external_callback_joins_to_the_exact_producer_slot() {
 #[test]
 fn a_callback_taking_a_kotlin_argument_is_rejected_at_the_declaration() {
     let libraries = host_fixture();
-    let callees = fixture_callees(&libraries, "sendPulseWithArgument");
-    let [identity] = callees.as_slice() else {
+    let emitted = fixture_body(&libraries, "sendPulseWithArgument");
+    let [identity] = emitted.callables.as_slice() else {
         panic!("one serialized external call");
     };
     assert_eq!(
@@ -217,10 +219,7 @@ fn a_callback_taking_a_kotlin_argument_is_rejected_at_the_declaration() {
     );
 }
 
-fn fixture_callees(
-    libraries: &KlibLibraries,
-    name: &str,
-) -> Vec<crate::libraries::KlibDependencyCallable> {
+fn fixture_body(libraries: &KlibLibraries, name: &str) -> Arc<EmittedBody> {
     let symbols = libraries.symbols(SymbolNamespace::Package(type_name("fixture/host")), name);
     let [caller] = symbols.callables.functions() else {
         panic!("one checked caller");
@@ -229,5 +228,5 @@ fn fixture_callees(
         .external_callable(caller.callable.external_identity.unwrap())
         .unwrap();
     let caller = caller.klib_body_callable().unwrap();
-    crate::klib_lowering::emitted_body(libraries.declaration_bodies(), caller.identity()).callables
+    crate::klib_lowering::emitted_body(libraries.declaration_bodies(), caller.identity())
 }
