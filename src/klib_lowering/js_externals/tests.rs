@@ -6,9 +6,7 @@ use crate::types::type_name;
 
 #[test]
 fn a_serialized_caller_authenticates_the_external_getter_and_method_it_names() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/klib_wasm_js_external/host.klib");
-    let libraries = KlibLibraries::open(&[KlibLibraryInput::dependency(path)]).unwrap();
+    let libraries = host_fixture();
     let symbols = libraries.symbols(SymbolNamespace::Package(type_name("fixture/host")), "send");
     let [send] = symbols.callables.functions() else {
         panic!("one checked caller");
@@ -82,4 +80,83 @@ fn a_serialized_caller_authenticates_the_external_getter_and_method_it_names() {
         })
     );
     assert!(authenticate(&libraries, bodies, send).unwrap().is_none());
+}
+
+fn host_fixture() -> KlibLibraries {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/klib_wasm_js_external/host.klib");
+    KlibLibraries::open(&[KlibLibraryInput::dependency(path)]).unwrap()
+}
+
+#[test]
+fn an_external_class_supplies_only_its_bodyless_methods_external_status() {
+    use crate::libraries::KlibDependencyCallable;
+    use crate::metadata::function_flags;
+
+    let libraries = host_fixture();
+    let bodies = libraries.declaration_bodies();
+    let (module, declaration) = bodies
+        .callable_references()
+        .into_iter()
+        .find(|(module, identity)| {
+            matches!(identity, KlibDeclarationSignature::Public(signature)
+            if module == "host" && signature.matches_exact(
+                &["fixture", "host"], &["BrowserBeacon", "record"], 0x670122429bdd0261, 0,
+            ))
+        })
+        .expect("the fixture caller references the exact external method");
+    let identity = KlibDependencyCallable {
+        module,
+        declaration,
+    };
+    let (_, realization) = libraries
+        .external_callable_by_dependency(&identity)
+        .unwrap();
+    let selected = realization.klib_body_callable().unwrap();
+    let member = super::super::class_headers::authenticate(selected, bodies).unwrap();
+    let mismatch = KlibBodyDeclineReason::SignatureMismatch(
+        "the serialized function modifiers disagree with its selected declaration".to_owned(),
+    );
+
+    assert!(!selected.declaration_modifiers().unwrap().is_external);
+    assert_ne!(member.function.base.flags & function_flags::IS_EXTERNAL, 0);
+    assert_eq!(
+        super::super::function_lowering::raw_function_header_with_class(
+            Some(selected),
+            HeaderPurpose::External,
+            member.arena,
+            member.function,
+            member.types.clone(),
+        )
+        .err(),
+        Some(mismatch.clone()),
+    );
+    external_class_method_header(selected, &member).expect("the authenticated owner is external");
+
+    let mut legacy = (*member.function).clone();
+    legacy.base.flags &= !function_flags::IS_EXTERNAL;
+    external_class_method_header(
+        selected,
+        &super::super::class_headers::ClassMemberHeader {
+            function: &legacy,
+            types: member.types.clone(),
+            formals: member.formals.clone(),
+            ..member
+        },
+    )
+    .expect("older producers leave the external bit on the owner alone");
+
+    let mut malformed = (*member.function).clone();
+    malformed.base.flags ^= function_flags::IS_INLINE;
+    assert_eq!(
+        external_class_method_header(
+            selected,
+            &super::super::class_headers::ClassMemberHeader {
+                function: &malformed,
+                ..member
+            }
+        )
+        .err(),
+        Some(mismatch),
+    );
 }

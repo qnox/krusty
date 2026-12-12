@@ -2,18 +2,14 @@
 
 use crate::ir::{IrJsExternal, IrJsExternalOperation, IrJsExternalType};
 use crate::klib_libraries::KlibDeclarationBodies;
-use crate::libraries::{
-    ExternalCallableKind, KlibAccessorRole, KlibBodyCallable, KlibBodyClassContract,
-};
+use crate::libraries::{ExternalCallableKind, KlibAccessorRole, KlibBodyCallable};
 use crate::metadata::klib_ir::tree::{KlibIrAnnotation, KlibIrArena, KlibIrType, KlibIrTypeId};
 use crate::metadata::klib_ir::{KlibIrSignature, KlibIrSymbol, KlibIrSymbolKind};
 use crate::symbol_source::SymbolSource;
 use crate::types::{Ty, TyKind};
 
 use super::decline::KlibBodyDeclineReason;
-use super::function_lowering::{
-    raw_function_header, raw_function_header_with_class, HeaderPurpose,
-};
+use super::function_lowering::{external_class_method_header, raw_function_header, HeaderPurpose};
 
 #[derive(Clone, Debug)]
 pub(crate) struct JsExternalDeclaration {
@@ -94,14 +90,7 @@ pub(crate) fn authenticate(
         )
     } else if external_method {
         let member = super::class_headers::authenticate(selected, bodies)?;
-        authenticate_external_class(member.contract, member.class)?;
-        super::class_headers::authenticate_receiver(
-            member.contract,
-            member.arena,
-            member.function,
-        )?;
-        if member.function.body.is_some()
-            || member.function.base.origin == "FAKE_OVERRIDE"
+        if member.function.base.origin == "FAKE_OVERRIDE"
             || member
                 .function
                 .base
@@ -110,7 +99,7 @@ pub(crate) fn authenticate(
                 .any(|annotation| module_annotation(&annotation.access.symbol))
         {
             return Err(unsupported(
-                "a JavaScript external method with its own implementation, override or module",
+                "a JavaScript external method with an override or module",
             ));
         }
         let name = external_name(
@@ -118,13 +107,7 @@ pub(crate) fn authenticate(
             &member.function.base.annotations,
             selected.name(),
         )?;
-        let header = raw_function_header_with_class(
-            Some(selected),
-            HeaderPurpose::External,
-            member.arena,
-            member.function,
-            member.types,
-        )?;
+        let header = external_class_method_header(selected, &member)?;
         (
             member.arena,
             member.function,
@@ -211,26 +194,10 @@ fn crossing(
         .ok_or_else(|| {
             mismatch("a JavaScript external type has no matching serialized classifier")
         })?;
-    authenticate_external_class(&class, serialized)?;
+    super::class_headers::authenticate_external_classifier(&class, serialized)?;
     Ok(IrJsExternalType::Reference {
         nullable: value != ty,
     })
-}
-
-fn authenticate_external_class(
-    class: &KlibBodyClassContract,
-    serialized: &crate::metadata::klib_ir::tree::KlibIrClass,
-) -> Result<(), KlibBodyDeclineReason> {
-    if !class.is_external
-        || !crate::metadata::semantic::class_is_external(serialized.base.flags)
-        || serialized.base.symbol.kind != KlibIrSymbolKind::Class
-        || serialized.base.symbol.signature != KlibIrSignature::Public(class.signature.clone())
-    {
-        return Err(mismatch(
-            "the serialized JavaScript classifier disagrees with its external metadata",
-        ));
-    }
-    Ok(())
 }
 
 fn external_name(

@@ -243,7 +243,7 @@ pub(super) fn prepared_inline_header(
     arena: &KlibIrArena,
     function: &KlibIrFunction,
 ) -> Result<FunctionHeader, KlibBodyDeclineReason> {
-    validate_selected_function_modifiers(Some(selected), function)?;
+    validate_selected_function_modifiers(Some(selected), function, false)?;
     if function.base.symbol.kind != KlibIrSymbolKind::Function {
         return Err(mismatch(
             "the serialized declaration's symbol is not a function".to_owned(),
@@ -641,6 +641,40 @@ pub(super) fn raw_function_header_with_class(
     function: &KlibIrFunction,
     class_parameters: KlibTypeParameters,
 ) -> Result<FunctionHeader, KlibBodyDeclineReason> {
+    checked_raw_function_header(selected, purpose, arena, function, class_parameters, false)
+}
+
+/// A bodyless method of an exact external class inherits the class's external status.
+/// Kotlin metadata can omit the member bit even when the producer wrote it on the IR function.
+pub(super) fn external_class_method_header(
+    selected: KlibBodyCallable<'_>,
+    member: &super::class_headers::ClassMemberHeader<'_, '_>,
+) -> Result<FunctionHeader, KlibBodyDeclineReason> {
+    super::class_headers::authenticate_external_classifier(member.contract, member.class)?;
+    super::class_headers::authenticate_receiver(member.contract, member.arena, member.function)?;
+    if member.function.body.is_some() {
+        return Err(KlibBodyDeclineReason::UnsupportedDeclaration(
+            "an external class method with its own implementation",
+        ));
+    }
+    checked_raw_function_header(
+        Some(selected),
+        HeaderPurpose::External,
+        member.arena,
+        member.function,
+        member.types.clone(),
+        true,
+    )
+}
+
+fn checked_raw_function_header(
+    selected: Option<KlibBodyCallable<'_>>,
+    purpose: HeaderPurpose,
+    arena: &KlibIrArena,
+    function: &KlibIrFunction,
+    class_parameters: KlibTypeParameters,
+    inherits_external_status: bool,
+) -> Result<FunctionHeader, KlibBodyDeclineReason> {
     if function.base.symbol.kind != KlibIrSymbolKind::Function {
         return Err(mismatch(
             "the serialized declaration's symbol is not a function".to_owned(),
@@ -651,7 +685,7 @@ pub(super) fn raw_function_header_with_class(
             "a constructor",
         ));
     }
-    validate_selected_function_modifiers(selected, function)?;
+    validate_selected_function_modifiers(selected, function, inherits_external_status)?;
     let type_parameters =
         declared_type_parameters::bind(selected, purpose, arena, function, class_parameters)?;
     header(selected, purpose, type_parameters, arena, function)
@@ -662,15 +696,18 @@ pub(super) fn raw_function_header_with_class(
 fn validate_selected_function_modifiers(
     selected: Option<KlibBodyCallable<'_>>,
     function: &KlibIrFunction,
+    inherits_external_status: bool,
 ) -> Result<(), KlibBodyDeclineReason> {
     if let Some(modifiers) = selected.and_then(KlibBodyCallable::declaration_modifiers) {
         // Serialized FunctionFlags reuse the function declaration prefix; accessor metadata has a
         // different layout and has already been normalized by its provider.
         use crate::metadata::function_flags;
         let flags = function.base.flags;
+        let metadata_external = modifiers.is_external || inherits_external_status;
+        let serialized_external = flags & function_flags::IS_EXTERNAL != 0 || inherits_external_status;
         if modifiers.is_inline != (flags & function_flags::IS_INLINE != 0)
             || modifiers.is_suspend != (flags & function_flags::IS_SUSPEND != 0)
-            || modifiers.is_external != (flags & function_flags::IS_EXTERNAL != 0)
+            || metadata_external != serialized_external
             || modifiers.modality != crate::metadata::semantic::declaration_modality(flags)
         {
             return Err(mismatch(
