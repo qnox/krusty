@@ -140,12 +140,8 @@ pub(super) fn record(
         Some(fact) if fact.in_module && fact.is_final && parcelized_here.contains(&classifier) => {
             ClassifierShape::FileParcelize
         }
-        // A Parcelable value class is boxed to be parcelled, which is its own serializer.
-        Some(fact) if fact.value_class.is_some() && inherits(&*runtime, classifier, PARCELABLE) => {
-            ClassifierShape::Other
-        }
-        // kotlinc parcels a final `@Parcelize` class of the module through its own `CREATOR`,
-        // which only the classes of this file have here.
+        // kotlinc parcels a final class of the module through its own `writeToParcel` and `CREATOR`
+        // when it is `@Parcelize` or declares a `CREATOR` field.
         Some(fact)
             if fact.in_module
                 && fact.is_final
@@ -154,6 +150,24 @@ pub(super) fn record(
                     .iter()
                     .any(|annotation| annotations.contains(&annotation.annotation)) =>
         {
+            ClassifierShape::Declared
+        }
+        Some(fact)
+            if fact.in_module
+                && fact.is_final
+                && fact.creator_field_type.is_some()
+                && inherits(&*runtime, classifier, PARCELABLE) =>
+        {
+            // A `CREATOR` the generated reader cannot call as a `Parcelable.Creator` is not covered.
+            if fact.creator_field_type == Some(super::creator_interface()) {
+                ClassifierShape::Declared
+            } else {
+                ClassifierShape::Other
+            }
+        }
+        // A Parcelable value class not covered above is boxed to be parcelled, which is its own
+        // serializer.
+        Some(fact) if fact.value_class.is_some() && inherits(&*runtime, classifier, PARCELABLE) => {
             ClassifierShape::Other
         }
         // kotlinc has dedicated bundle and sparse-array serializers ahead of the generic Parcelable one.

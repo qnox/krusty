@@ -165,6 +165,9 @@ pub struct BackendClassifierFact {
     /// published it: present for an enum of this module and for a dependency enum that declares
     /// one, absent for an enum without (a Java enum, or a Kotlin enum compiled before `entries`).
     pub enum_entries_accessor: Option<EnumEntriesAccessor>,
+    /// The classifier a source class's static `CREATOR` field is declared as: a `@JvmField`
+    /// property named `CREATOR` of its companion. Dependencies publish none.
+    pub creator_field_type: Option<TypeName>,
     /// For an annotation class its provider published, the elements its constructor declares.
     /// A source annotation class does not publish them here yet.
     pub annotation_constructor: Option<AnnotationConstructorFact>,
@@ -251,6 +254,7 @@ impl BackendClassifierFact {
                 .enum_entries_accessor
                 .as_ref()
                 .map(|accessor| EnumEntriesAccessor::from_member(classifier, accessor)),
+            creator_field_type: None,
             annotation_constructor: shape.annotation_application().map(|application| {
                 AnnotationConstructorFact {
                     elements: application
@@ -558,6 +562,7 @@ impl BackendModuleFacts {
                 }
             }
             let companion = source_companion(index, declaration);
+            let creator_field_type = source_creator_field_type(index, declaration);
             let qualified_name = index.source_qualified_classifier_name(declaration);
             let fact = BackendClassifierFact {
                 klib_identity: None,
@@ -591,6 +596,7 @@ impl BackendModuleFacts {
                         ),
                     )
                 }),
+                creator_field_type,
                 annotation_constructor: None,
             };
             source_declarations.insert(
@@ -993,6 +999,31 @@ fn source_companion(
         Box::from(classifier.nested_segment_within(owner)?),
         classifier,
     ))
+}
+
+/// The classifier a source class's static `CREATOR` field is declared as: its companion's
+/// `@JvmField` property of that name, as kotlinc's `Parcelable` support finds it.
+fn source_creator_field_type(
+    index: &crate::fir::ResolvedModuleIndex,
+    owner: crate::fir::DeclarationId,
+) -> Option<TypeName> {
+    let companion = index.companion_declaration(owner)?;
+    index
+        .owned_declarations(companion)
+        .iter()
+        .copied()
+        .find(|&child| {
+            index
+                .declaration_header(child)
+                .is_some_and(|header| header.kind == crate::fir::DeclarationKind::Property)
+                && index.declaration_name(child) == Some("CREATOR")
+                && index
+                    .declaration_annotations(child)
+                    .iter()
+                    .any(|annotation| annotation.matches("kotlin/jvm/JvmField"))
+        })
+        .and_then(|property| index.signature(property))
+        .and_then(|signature| signature.result.get().nominal_classifier())
 }
 
 /// A per-call view federating the frozen current module with dependency classifier metadata.
