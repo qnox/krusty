@@ -114,6 +114,7 @@ fn inline_plain(
             objects: &mut NoObjects,
             enum_entries: &mut crate::jvm::reified_arguments::NoEnumEntriesReads,
             scopes: None,
+            keep_finally_markers: false,
         },
     )
 }
@@ -669,6 +670,7 @@ fn an_invoke_of_an_inline_lambda_becomes_the_lambdas_body() {
             objects: &mut NoObjects,
             enum_entries: &mut crate::jvm::reified_arguments::NoEnumEntriesReads,
             scopes: None,
+            keep_finally_markers: false,
         },
     )
     .expect("inlines");
@@ -782,6 +784,7 @@ fn a_lambda_passed_to_another_call_is_not_inlined() {
             objects: &mut NoObjects,
             enum_entries: &mut crate::jvm::reified_arguments::NoEnumEntriesReads,
             scopes: None,
+            keep_finally_markers: false,
         },
     );
     assert_eq!(inlined.err(), Some(InlineError::LambdaParameterAccess));
@@ -843,6 +846,7 @@ fn a_lambda_invoked_over_a_stacked_value_is_bracketed_for_fix_stack() {
             objects: &mut NoObjects,
             enum_entries: &mut crate::jvm::reified_arguments::NoEnumEntriesReads,
             scopes: None,
+            keep_finally_markers: false,
         },
     )
     .expect("inlines");
@@ -1456,5 +1460,82 @@ fn a_reified_class_left_in_place_behind_an_intervening_reference_refuses_the_inl
             &mut NumberingObjects::default(),
         ),
         Err(InlineError::UnreifiedClass)
+    );
+}
+
+#[test]
+fn inline_caller_keeps_spliced_finally_markers() {
+    use crate::jvm::bytecode_passes::coroutines::markers::{
+        int_constant_insn, is_finally_marker, INLINE_MARKER_CLASS,
+    };
+
+    let marker = |name: &str| {
+        Node::Insn(Insn::Method {
+            op: 0xb8,
+            owner: INLINE_MARKER_CLASS.to_string(),
+            name: name.to_string(),
+            desc: "(I)V".to_string(),
+            interface: false,
+        })
+    };
+    let mut callee = MethodNode::new(ACC_STATIC, "f", "()V");
+    callee.nodes = vec![
+        Node::Insn(int_constant_insn(1)),
+        marker("finallyStart"),
+        op(0x00),
+        Node::Insn(int_constant_insn(1)),
+        marker("finallyEnd"),
+        op(0xb1),
+    ];
+
+    let stripped = inline(
+        &callee,
+        &Parameters::default(),
+        &[],
+        false,
+        0,
+        &Default::default(),
+        InliningContext {
+            lines: &mut OwnLines,
+            classes: &NoClasses,
+            objects: &mut NoObjects,
+            enum_entries: &mut crate::jvm::reified_arguments::NoEnumEntriesReads,
+            scopes: None,
+            keep_finally_markers: false,
+        },
+    )
+    .expect("inlines without finally markers");
+    assert_eq!(
+        stripped
+            .nodes
+            .iter()
+            .filter(|node| is_finally_marker(node))
+            .count(),
+        0
+    );
+
+    let kept = inline(
+        &callee,
+        &Parameters::default(),
+        &[],
+        false,
+        0,
+        &Default::default(),
+        InliningContext {
+            lines: &mut OwnLines,
+            classes: &NoClasses,
+            objects: &mut NoObjects,
+            enum_entries: &mut crate::jvm::reified_arguments::NoEnumEntriesReads,
+            scopes: None,
+            keep_finally_markers: true,
+        },
+    )
+    .expect("inlines keeping finally markers");
+    assert_eq!(
+        kept.nodes
+            .iter()
+            .filter(|node| is_finally_marker(node))
+            .count(),
+        2
     );
 }

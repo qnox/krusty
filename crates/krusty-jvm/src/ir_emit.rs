@@ -4152,6 +4152,9 @@ struct Emitter<'a> {
     /// How many `finally` bodies are currently being emitted. The marker argument is one more
     /// than the bodies already open, so the outermost copy is `1`.
     finally_marker_depth: u32,
+    /// Expression whose `evaluated_result_end_line` `nop` is omitted because a scratch inline
+    /// lambda node marks that closing line on its own return instruction instead.
+    omitted_evaluated_result_end: Option<ExprId>,
     /// Interface companion `$$INSTANCE` self-reads for this class, fixed from `static_owner`.
     self_companion: Option<TypeName>,
     /// Checked classifier declarations: which kind of classifier an operand's type names.
@@ -4381,6 +4384,7 @@ impl<'a> Emitter<'a> {
             method_exports_private_access: false,
             finally_markers: false,
             finally_marker_depth: 0,
+            omitted_evaluated_result_end: None,
             classifiers: env.signature_symbols,
             dispatch_classifiers: env.dispatch_classifiers.clone(),
             owner: owner.to_string(),

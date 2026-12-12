@@ -342,7 +342,6 @@ controlStructures/kt2416.kt
 controlStructures/kt2597.kt
 controlStructures/kt3203_2.kt
 controlStructures/kt42455.kt
-controlStructures/slowDsl/slowHtmlLikeDsl.kt
 controlStructures/tryCatchInExpressions/catch.kt
 controlStructures/tryCatchInExpressions/complexChain.kt
 controlStructures/tryCatchInExpressions/differentTypes.kt
@@ -381,7 +380,6 @@ coroutines/bridges/mapSuspendAbstractClear.kt
 coroutines/captureMutableLocalVariableInsideCoroutineBlock.kt
 coroutines/capturedVarInSuspendLambda.kt
 coroutines/castWithSuspend.kt
-coroutines/catchWithInlineInsideSuspend.kt
 coroutines/controlFlow/breakFinally.kt
 coroutines/controlFlow/complexChainSuspend.kt
 coroutines/controlFlow/doWhileWithInline.kt

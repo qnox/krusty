@@ -294,9 +294,9 @@ pub(crate) fn realize_lifted_declaration_paths(ir: &mut IrFile) {
             });
     let mut updated = HashMap::<TypeName, String>::default();
     for (class, provenance, enclosure) in local_classes.into_iter().chain(references) {
-        // The source naming table also carries lambda classes. A lambda's own name is resolved
-        // separately from the declarations in its body.
-        if lambda_classes.contains_key(&class) {
+        // A lambda lifted to a method has no JVM class of its own; a class-backed or suspend
+        // lambda does, and sorts under the lifted declarations enclosing it.
+        if lambda_classes.get(&class).is_some_and(Option::is_some) {
             continue;
         }
         let lexical_owner = match provenance.lexical_owner {
