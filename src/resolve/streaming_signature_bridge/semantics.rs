@@ -2681,12 +2681,12 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                     )
                     .ok_or_else(Self::failure)?;
                 if expected.is_some_and(|expected| expected.get().non_null().is_fun()) {
-                    if let Some(contextual) = self.contextual_callable_reference_type(
+                    if let Ok(Some(contextual)) = self.contextual_callable_reference_type(
                         scope,
                         &natural_parameters,
                         result,
                         expected,
-                    )? {
+                    ) {
                         return Ok(contextual);
                     }
                 }

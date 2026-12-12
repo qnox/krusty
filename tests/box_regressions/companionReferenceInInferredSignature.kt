@@ -39,6 +39,7 @@ class FallthroughProp {
     }
 }
 private val propViaNonFun: kotlin.reflect.KProperty0<String> = FallthroughProp::item
+private val companionPropToOuterFun: (FallthroughProp) -> String = FallthroughProp::item
 
 class SameStep {
     val item: Int = 1
@@ -53,6 +54,8 @@ fun box(): String {
     if (fixedArguments("OK").name != "OK") return "type arguments"
     if (unboundExpected(Owner()) != "outer" || pickExpected(Shadowed()) != "outer") return "fallthrough"
     if (companionOnlyExt() != "companionExt") return "companion extension"
-    if (propViaNonFun.get() != "companionProp" || sameStepFn(SameStep()) != "sameStepFn") return "step fallthrough"
+    if (propViaNonFun.get() != "companionProp" || companionPropToOuterFun(FallthroughProp()) != "outerFn" || sameStepFn(SameStep()) != "sameStepFn") {
+        return "step fallthrough"
+    }
     return if (unbound(Owner()) == "outer" && bound() == "companion") "OK" else "receiver selection"
 }

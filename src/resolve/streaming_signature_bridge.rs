@@ -345,12 +345,14 @@ impl ProductionSignatureSemantics<'_> {
                 *parameter = *natural;
             }
         }
-        let result = if expected.ret.non_null().is_ty_param() {
+        let expected_ret = if expected.ret.non_null().is_ty_param() {
             result
         } else {
             expected.ret
         };
-        let TyKind::Fun(contextual) = expected.with_components(parameters.clone(), result).kind()
+        let TyKind::Fun(contextual) = expected
+            .with_components(parameters.clone(), expected_ret)
+            .kind()
         else {
             unreachable!("a contextual callable-reference shape is a function type")
         };
@@ -364,7 +366,7 @@ impl ProductionSignatureSemantics<'_> {
         ) {
             return Err(Self::failure());
         };
-        crate::fir::ResolvedTy::new(expected.with_components(parameters, result))
+        crate::fir::ResolvedTy::new(expected.with_components(parameters, expected_ret))
             .map(Some)
             .map_err(|_| Self::failure())
     }
