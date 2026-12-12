@@ -22,15 +22,8 @@ impl Checker<'_> {
         signature: &crate::symbol_resolver::SamSignature,
         label: Option<&str>,
     ) -> Ty {
-        let params = signature.params.clone();
-        let TyKind::Fun(expected_function) = Ty::fun_with_shape(
-            params.clone(),
-            signature.ret,
-            signature.context_count,
-            signature.has_receiver,
-            signature.suspend,
-        )
-        .kind() else {
+        let params = signature.argument_parameters();
+        let TyKind::Fun(expected_function) = signature.argument_function_shape().kind() else {
             unreachable!("function shape constructor")
         };
         if Self::type_is_lexically_fixed(scope, signature.ret) {

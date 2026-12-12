@@ -756,6 +756,20 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             wasm: None,
             otherwise: &[],
         }),
+        Quirk::NativeSmartCastReusesGuardedPrimitiveBox => Some(Defect {
+            fixed_on: &[
+                KotlincPlatform::Jvm,
+                KotlincPlatform::WasmJs,
+                KotlincPlatform::WasmWasi,
+            ],
+            source: include_str!("kotlinc_defects/nativeSmartCastReusesGuardedPrimitiveBox.kt"),
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Answer("unexpected identity: true".to_string()),
+            fixed: Outcome::Answer("OK".to_string()),
+            wasm: None,
+            otherwise: &[],
+        }),
         // kotlinc-native's atomicfu transform fails on `size` as the JVM's does, but with the
         // plugin's internal error and no diagnostic, which a Native reference outcome does not
         // record as a rejection; the JVM pins the fixed outcome.

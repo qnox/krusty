@@ -2465,6 +2465,14 @@ pub(super) fn rehome_inline_body_values(
                     *local_count = (*local_count).max(count);
                 }
             }
+            IrExpr::When {
+                origin: crate::ir::IrWhenOrigin::SafeCallGuard { guarded_local },
+                ..
+            } => {
+                let (mapped, count) = mapped(*guarded_local, formal_slots, local_base)?;
+                *guarded_local = mapped;
+                *local_count = (*local_count).max(count);
+            }
             _ => {}
         }
         if let IrExpr::Lambda { captures, .. } = &ir.exprs[expression as usize] {

@@ -20,6 +20,8 @@ mod call_argument;
 mod callable_shapes;
 mod candidate_access;
 mod classifier_associated;
+mod classifier_reference;
+pub(crate) use classifier_reference::ClassifierReferenceStep;
 mod classifier_scope;
 mod classifier_static_scope;
 pub(crate) mod contextual_call_parameters;
@@ -127,9 +129,9 @@ pub(crate) use member_hierarchy::{
     InheritedNestedClassifier, InnerAliasOuterApplication, OverrideInputShape,
 };
 pub(crate) use member_specialization::{
-    apply_property_bindings, compose_position as compose_type_position, instantiate_input_slot,
-    instantiate_signature_parameters, instantiate_signature_result, instantiate_slot,
-    instantiate_vararg_element, specialize_inline_collection_transform,
+    apply_property_bindings, callback_parameter_type, compose_position as compose_type_position,
+    instantiate_input_slot, instantiate_signature_parameters, instantiate_signature_result,
+    instantiate_slot, instantiate_vararg_element, specialize_inline_collection_transform,
     specialize_inline_iteration_traversal, specialize_signature_input_type,
     specialize_signature_output_type, specialize_signature_receiver_type,
     specialized_function_params, specialized_member_params, InputProjection, TypePosition,
@@ -1192,25 +1194,19 @@ impl<'a> SymbolResolver<'a> {
         internal: TypeName,
         name: &str,
     ) -> Option<(Ty, Vec<FunctionInfo>)> {
-        let receiver = classifier_value_receiver(&self.src, internal);
-        let candidates = match receiver {
-            Some(receiver) => {
-                let mut candidates = self
-                    .resolve_symbol(SymRecv::Value(receiver), name, &[], &[])
-                    .map(Symbol::overloads)
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter(|candidate| candidate.kind == FnKind::Member)
-                    .collect::<Vec<_>>();
-                candidates.extend(self.implicit_classifier_callable_candidates(internal, name));
-                candidates
-            }
-            None => self.classifier_static_call_candidates(internal, name)?,
+        let Some((receiver, facets)) = self.classifier_value_member_facets(internal, name) else {
+            return Some((
+                Ty::obj_name(internal),
+                self.classifier_static_call_candidates(internal, name)?,
+            ));
         };
-        Some((
-            receiver.unwrap_or_else(|| Ty::obj_name(internal)),
-            candidates,
-        ))
+        let mut candidates = facets
+            .into_iter()
+            .flat_map(|facets| facets.overloads)
+            .filter(|candidate| candidate.kind == FnKind::Member)
+            .collect::<Vec<_>>();
+        candidates.extend(self.implicit_classifier_callable_candidates(internal, name));
+        Some((receiver, candidates))
     }
 
     /// Select the callable denoted by `Classifier.name(...)` from the provider-normalized
