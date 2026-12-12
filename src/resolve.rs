@@ -11245,13 +11245,34 @@ impl<'a> Checker<'a> {
                                             function: semantic_checked,
                                             allows_unit_coercion: true,
                                         };
-                                        let inference_actual = argument
-                                            .inference_type(&self.fed_source(), declared_parameter);
-                                        let inferred =
+                                        let source = self.fed_source();
+                                        let inference_actual =
+                                            argument.inference_type(&source, declared_parameter);
+                                        let mut inferred =
                                             crate::symbol_resolver::infer_generic_bindings(
                                                 generic,
                                                 std::iter::once((pi, inference_actual)),
                                             );
+                                        let oracle = crate::symbol_resolver::SourceOracle(&source);
+                                        let context = crate::assignable::TyCtx::new();
+                                        inferred.retain(|formal, actual| {
+                                            if crate::symbol_resolver::formal_variance_in_type(
+                                                &source,
+                                                declared_parameter,
+                                                formal.as_str(),
+                                            ) == Some(crate::types::TypeVariance::In)
+                                            {
+                                                known_generic_bindings.get(formal).is_none_or(
+                                                    |&current| {
+                                                        !crate::assignable::is_assignable(
+                                                            &context, &oracle, current, *actual,
+                                                        )
+                                                    },
+                                                )
+                                            } else {
+                                                true
+                                            }
+                                        });
                                         callable_reference_constraints
                                             .extend(inferred.keys().copied());
                                         crate::symbol_resolver::merge_generic_bindings(
