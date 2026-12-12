@@ -7,11 +7,15 @@ use crate::types::{Ty, TyKind, TyParamName, TypeName};
 
 /// The classes a classifier is declared in, outermost first, ending in the classifier itself: the
 /// path below its package, as Kotlin writes it (`Map`, `Entry` for `Map.Entry`).
-pub fn kotlin_class_path(classifier: TypeName) -> Vec<&'static str> {
+pub(crate) fn kotlin_class_path(classifier: TypeName) -> Vec<&'static str> {
     let mut path = Vec::new();
     let mut current = classifier;
     while let Some(owner) = current.exact_nested_owner() {
-        path.push(current.nested_segment_ref());
+        path.push(
+            current
+                .nested_segment_within(owner)
+                .expect("an exact nested classifier retains its owner's segment"),
+        );
         current = owner;
     }
     path.push(current.segment_ref());
@@ -20,10 +24,8 @@ pub fn kotlin_class_path(classifier: TypeName) -> Vec<&'static str> {
 }
 
 /// The qualified name Kotlin writes for a classifier: its package and class path joined by dots.
-pub fn kotlin_qualified_name(classifier: TypeName) -> String {
-    let root = classifier_root(classifier);
-    let package = root.package();
-    let mut text = package.replace('/', ".");
+pub(crate) fn kotlin_qualified_name(classifier: TypeName) -> String {
+    let mut text = classifier.package().replace('/', ".");
     for segment in kotlin_class_path(classifier) {
         if !text.is_empty() {
             text.push('.');
@@ -31,14 +33,6 @@ pub fn kotlin_qualified_name(classifier: TypeName) -> String {
         text.push_str(segment);
     }
     text
-}
-
-fn classifier_root(classifier: TypeName) -> TypeName {
-    let mut current = classifier;
-    while let Some(owner) = current.exact_nested_owner() {
-        current = owner;
-    }
-    current
 }
 
 /// A checked type as the signature mangler reads it: the type Kotlin IR writes for it.
@@ -58,7 +52,6 @@ impl SignatureType for Ty {
         Ok(match inner.kind() {
             TyKind::Unit => class(Cow::Borrowed("kotlin.Unit"), &[]),
             TyKind::Nothing => class(Cow::Borrowed("kotlin.Nothing"), &[]),
-            TyKind::BOOLEAN => class(Cow::Borrowed("kotlin.Boolean"), &[]),
             TyKind::Obj(classifier, arguments) => class(
                 Cow::Owned(kotlin_qualified_name(classifier)),
                 arguments.as_slice(),
@@ -100,5 +93,16 @@ mod tests {
         assert_eq!(kotlin_class_path(entry), ["Map", "Entry"]);
         assert_eq!(kotlin_qualified_name(type_name("Top")), "Top");
         assert_eq!(kotlin_class_path(type_name("Top")), ["Top"]);
+    }
+
+    #[test]
+    fn mangling_preserves_literal_dollars_in_nested_class_names() {
+        let nested = type_name("fixture/Outer").nested_child("$serializer");
+        assert_eq!(kotlin_class_path(nested), ["Outer", "$serializer"]);
+        let ty = Ty::obj_name(nested);
+        let TypeView::Class { fq_name, .. } = ty.view().unwrap() else {
+            panic!("a classifier has a class encoding");
+        };
+        assert_eq!(fq_name, "fixture.Outer.$serializer");
     }
 }
