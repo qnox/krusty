@@ -457,7 +457,10 @@ fn a_chained_reified_suspend_extension_reuses_its_unnamed_receiver_slot() {
             "suspend inline fun Reply.body(): Any? = unwrap()",
             "suspend inline fun <reified T> Reply.body(): T = unwrap() as T",
         )
-        .replace("suspend fun chained(): Any?", "suspend fun chained(): String")
+        .replace(
+            "suspend fun chained(): Any?",
+            "suspend fun chained(): String",
+        )
         .replace("suspend fun named(): Any?", "suspend fun named(): String")
         .replace(
             "suspend fun input(response: Reply): Any?",
