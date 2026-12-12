@@ -331,10 +331,18 @@ impl FileLowering<'_> {
                         ));
                     };
                     if !members.iter().any(|known| known.identity == identity) {
+                        // A suspend member's carriers end with its continuation, which the
+                        // checked frame's own parameters leave out.
+                        let (parameters, result) =
+                            krusty::backend::class_tables::module_slots::carried(
+                                &frame.parameters,
+                                frame.result,
+                                target.suspend,
+                            );
                         members.push(SamDependencyMember {
                             identity,
-                            parameters: frame.parameters.clone(),
-                            result: frame.result,
+                            parameters: parameters.into_vec(),
+                            result,
                         });
                     }
                 }

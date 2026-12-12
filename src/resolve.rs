@@ -10998,9 +10998,13 @@ impl<'a> Checker<'a> {
                             }
                         }
                     }
-                    if let Some(ref pts) = selected_lambda_pts {
-                        if matches!(self.file.expr(a), Expr::Lambda { .. }) && i < pts.len() {
-                            let selected_params = pts[i]
+                    if let Some(inputs) = lambda_call_shapes::postponed_lambda_inputs(
+                        selected_lambda_pts.as_deref(),
+                        selected_lambda_expected.as_deref(),
+                        i,
+                    ) {
+                        if matches!(self.file.expr(a), Expr::Lambda { .. }) {
+                            let selected_params = inputs
                                 .iter()
                                 .map(|parameter| {
                                     crate::symbol_resolver::ty_subst_keep_unbound(
@@ -35565,10 +35569,10 @@ impl<'a> Checker<'a> {
                         if self.contextual_lambda_accepts_function_shape(argument, signature)
                 );
                 if checked_parameters != Some(sam.params.as_slice()) && accepts_shape {
-                    self.check_lambda_with_types_labeled(
+                    self.check_lambda_with_sam_params_labeled(
                         scope,
                         argument,
-                        &sam.params,
+                        &sam,
                         implicit_lambda_label,
                     );
                     if let Some(conversion) =
@@ -45042,6 +45046,33 @@ impl<'a> Checker<'a> {
         label: Option<&str>,
     ) -> Ty {
         self.check_lambda_with_types_and_return(scope, e, param_types, false, label)
+    }
+
+    /// A lambda converted to a fun interface binds the method's parameters and keeps its
+    /// suspension: a lambda for a suspend method is itself a suspend lambda.
+    fn check_lambda_with_sam_params_labeled(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        e: ExprId,
+        sam: &crate::symbol_resolver::SamSignature,
+        label: Option<&str>,
+    ) -> Ty {
+        self.check_lambda_with_implicit_receivers_and_return_labeled(
+            scope,
+            e,
+            LambdaShape {
+                context_types: &[],
+                extension_receiver: None,
+                value_types: &sam.params,
+                expected_function: None,
+            },
+            label,
+            LambdaCheckMode {
+                suspend: sam.suspend,
+                coerce_return_to_unit: false,
+                result_constraint: LambdaResultConstraint::Open,
+            },
+        )
     }
 
     fn check_lambda_with_types_and_return(
