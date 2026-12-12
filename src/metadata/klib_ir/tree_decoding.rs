@@ -100,7 +100,10 @@ impl KlibIrModuleTrees {
         &self,
         signature: &KlibIrSignature,
     ) -> Option<&[KlibIrSymbol]> {
-        let (tree, _) = *self.functions.get(signature)?;
+        let (tree, _) = *self
+            .functions
+            .get(signature)
+            .or_else(|| self.local_functions.get(signature))?;
         self.file_annotations
             .get(self.files[tree] as usize)
             .map(Vec::as_slice)
@@ -141,6 +144,18 @@ impl KlibIrModuleTrees {
         let tree = &self.trees[tree];
         tree.declaration
             .declares_top_level(function)
+            .then(|| (&tree.arena, tree.arena.function(function)))
+    }
+
+    /// The exact function root declared under a file-local slot. Accessor slots and nested
+    /// functions can also be file-local, but never declare a top-level host function.
+    pub(crate) fn file_private_function_root(
+        &self,
+        signature: &KlibIrSignature,
+    ) -> Option<(&KlibIrArena, &KlibIrFunction)> {
+        let (tree, function) = *self.local_functions.get(signature)?;
+        let tree = &self.trees[tree];
+        matches!(tree.declaration, KlibIrMember::Function(root) if root == function)
             .then(|| (&tree.arena, tree.arena.function(function)))
     }
 

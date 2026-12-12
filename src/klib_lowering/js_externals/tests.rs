@@ -160,3 +160,75 @@ fn an_external_class_supplies_only_its_bodyless_methods_external_status() {
         Some(mismatch),
     );
 }
+
+#[test]
+fn the_private_external_callback_joins_to_the_exact_producer_slot() {
+    let libraries = host_fixture();
+    let bodies = libraries.declaration_bodies();
+    let callees = fixture_callees(&libraries, "sendPulse");
+    let identity = crate::libraries::KlibDependencyCallable {
+        module: "host".to_owned(),
+        declaration: KlibDeclarationSignature::FileLocal { file: 1, slot: 2 },
+    };
+    assert!(callees.contains(&identity));
+    assert!(libraries
+        .external_callable_by_dependency(&identity)
+        .is_none());
+    let declaration = authenticate_file_private_global(&libraries, bodies, &identity)
+        .unwrap()
+        .expect("an exact file-private JavaScript declaration");
+    assert_eq!(
+        declaration.operation,
+        IrJsExternal {
+            operation: IrJsExternalOperation::GlobalCall {
+                name: "registerPulse".into(),
+            },
+            parameters: vec![
+                IrJsExternalType::Callback(Ty::fun(Vec::new(), Ty::Unit)),
+                IrJsExternalType::Kotlin(Ty::Int),
+            ],
+            result: IrJsExternalType::Kotlin(Ty::Int),
+        }
+    );
+
+    let wrong_module = crate::libraries::KlibDependencyCallable {
+        module: "other".to_owned(),
+        ..identity
+    };
+    assert!(
+        authenticate_file_private_global(&libraries, bodies, &wrong_module)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn a_callback_taking_a_kotlin_argument_is_rejected_at_the_declaration() {
+    let libraries = host_fixture();
+    let callees = fixture_callees(&libraries, "sendPulseWithArgument");
+    let [identity] = callees.as_slice() else {
+        panic!("one serialized external call");
+    };
+    assert_eq!(
+        authenticate_file_private_global(&libraries, libraries.declaration_bodies(), identity)
+            .err(),
+        Some(KlibBodyDeclineReason::UnsupportedOperation(
+            "a JavaScript external declaration with an unsupported Kotlin callback shape"
+        )),
+    );
+}
+
+fn fixture_callees(
+    libraries: &KlibLibraries,
+    name: &str,
+) -> Vec<crate::libraries::KlibDependencyCallable> {
+    let symbols = libraries.symbols(SymbolNamespace::Package(type_name("fixture/host")), name);
+    let [caller] = symbols.callables.functions() else {
+        panic!("one checked caller");
+    };
+    let caller = libraries
+        .external_callable(caller.callable.external_identity.unwrap())
+        .unwrap();
+    let caller = caller.klib_body_callable().unwrap();
+    crate::klib_lowering::emitted_body(libraries.declaration_bodies(), caller.identity()).callables
+}
