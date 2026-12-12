@@ -1006,6 +1006,26 @@ fn compose_result_functions_are_byte_identical_to_kotlinc() {
 }
 
 #[test]
+fn compose_result_callbacks_preserve_the_compiled_abi_and_trace_order() {
+    let stem = "resultCallbackParameters";
+    let source = krusty::conformance::prepare_test_source(
+        include_str!("fixtures/compose/resultCallbackParameters.kt"),
+        krusty::conformance::TestTarget::Jvm,
+    );
+    box_reference_classes::checked_prepared_box(&source, stem)
+        .expect("the reference compiler compiles the ABI fixture and its box() returns OK");
+    let classpath = common::classpath_jars_for(&source);
+    let jdk = common::jdk_modules();
+    let compiled = compile_box_case(&source, stem, &classpath, Some(jdk.as_path()), &|_| {})
+        .expect("krusty compiles the ABI fixture");
+    let box_class = find_box_class(&compiled.flat).expect("the fixture emits box()");
+    assert_eq!(
+        common::run_box(&compiled.flat, &box_class, &classpath).as_deref(),
+        Some("OK"),
+    );
+}
+
+#[test]
 fn compose_default_arguments_are_byte_identical_to_kotlinc() {
     assert_compose_fixture_matches_kotlinc("defaultArguments");
 }
