@@ -274,8 +274,15 @@ pub(super) fn declarations(
             continue;
         }
         if capabilities.target_imports_js_externals && !externals.contains_key(&identity) {
-            if let Some(contract) = crate::klib_lowering::js_externals::authenticate_file_private_global(platform, bodies, &identity)
-                .map_err(|reason| format!("an invalid KLIB JavaScript external declaration {identity:?}: {reason:?}"))?
+            if let Some(contract) =
+                crate::klib_lowering::js_externals::authenticate_file_private_global(
+                    platform, bodies, &identity,
+                )
+                .map_err(|reason| {
+                    format!(
+                        "an invalid KLIB JavaScript external declaration {identity:?}: {reason:?}"
+                    )
+                })?
             {
                 js_externals.insert(identity, contract);
                 continue;
