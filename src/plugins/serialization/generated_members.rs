@@ -370,6 +370,7 @@ pub(super) fn install_inherited_type_parameter_serializers(
     owner: TypeName,
     function: u32,
 ) {
+    let default = super::runtime_bindings::SerializationRuntime::of(ir).type_parameters_serializers;
     let this = ir.add_expr(IrExpr::GetValue(0));
     let inherited = ir.add_expr(IrExpr::Call {
         callee: Box::new(Callee::Super {
@@ -384,13 +385,16 @@ pub(super) fn install_inherited_type_parameter_serializers(
             interface: true,
             realization: crate::libraries::MemberRealization::Dispatch,
             descriptor: String::new(),
-            declaration: None,
+            declaration: Some(crate::ir::ResolvedFunctionOverrideTarget::External(
+                default.target,
+            )),
             defaults: Vec::new(),
             source_member: None,
         }),
         dispatch_receiver: Some(this),
         args: Vec::new(),
     });
+    ir.set_logical_type(inherited, default.ret);
     let returned = ir.add_expr(IrExpr::Return(Some(inherited)));
     let body = ir.add_expr(IrExpr::Block {
         stmts: vec![returned],
@@ -637,6 +641,7 @@ mod tests {
         let function = members.type_parameter_serializers;
         assert!(ir.open_methods.contains(&function));
         assert!(ir.bridge_methods.contains(&function));
+        crate::plugins::serialization::runtime_bindings::record_for_test(&mut ir);
         super::install_inherited_type_parameter_serializers(&mut ir, owner, function);
         let body = ir.functions[function as usize]
             .body

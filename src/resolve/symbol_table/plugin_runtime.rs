@@ -125,10 +125,19 @@ fn declared_overloads(
 }
 
 /// Whether two declarations name the same type; type-use annotations do not distinguish types.
+/// A type variable the provider declares is spelled by an identity of its own, so a required
+/// variable names the declared one by its bound alone.
 fn same_declared_type(declared: Ty, required: Ty) -> bool {
     declared == required
         || crate::types::ty_without_type_use_annotations(declared)
             == crate::types::ty_without_type_use_annotations(required)
+        || match (declared.ty_param_bound(), required.ty_param_bound()) {
+            (Some(declared_bound), Some(required_bound)) => {
+                declared.is_nullable() == required.is_nullable()
+                    && same_declared_type(declared_bound, required_bound)
+            }
+            _ => false,
+        }
 }
 
 /// The getters of the member properties `owner` declares under `name`.
