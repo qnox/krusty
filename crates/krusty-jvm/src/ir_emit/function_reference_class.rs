@@ -730,6 +730,7 @@ pub(super) struct BoundField<'a> {
     pub name: &'a str,
     pub descriptor: &'a str,
     pub ty: Ty,
+    pub box_value_class: Option<krusty::ir::DelegateBoundValueClass>,
 }
 
 pub(super) fn emit_reference_delegate(
@@ -815,8 +816,19 @@ pub(super) fn emit_reference_delegate(
 fn push_bound_field(code: &mut CodeBuilder, cw: &mut ClassWriter, field: &BoundField<'_>) {
     code.aload(0);
     let reference = cw.fieldref(field.class, field.name, field.descriptor);
-    code.getfield(reference, slot_words(jvm_value_ty(&field.ty)) as i32);
-    scalar_coercion::box_prim_free(cw, code, field.ty);
+    let carrier = jvm_value_ty(&field.ty);
+    code.getfield(reference, slot_words(carrier) as i32);
+    if let Some(boxed) = field.box_value_class {
+        super::value_class_adapters::emit_value_class_box_adapter(
+            cw,
+            code,
+            boxed.value_class,
+            carrier,
+            boxed.nullable,
+        );
+    } else {
+        scalar_coercion::box_prim_free(cw, code, field.ty);
+    }
 }
 
 /// The JVM signature a reference reflects its declaration as (`name(descriptor)result`).

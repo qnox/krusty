@@ -750,7 +750,10 @@ pub(super) fn attach_function_delegates(
                     .filter(|lambda| lambda.invoke == implementation)
             })
             .expect("a fused fun interface conversion is realized as a lambda class");
-        class.function_delegate = Some(Box::new(identity));
+        class.function_delegate = Some(Box::new(krusty::ir::IrFunctionDelegate {
+            reference: identity,
+            bound_field_boxes: Vec::new(),
+        }));
     }
 }
 

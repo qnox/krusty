@@ -11,9 +11,11 @@ const SOURCE: &str = include_str!("box_regressions/funInterfaceBoundReferenceFus
 
 #[test]
 fn a_bound_reference_converted_to_a_fun_interface_is_one_class() {
+    let source =
+        krusty::conformance::prepare_test_source(SOURCE, krusty::conformance::TestTarget::Jvm);
     common::assert_classes_identical_to_kotlinc(
         "FunInterfaceBoundReferenceFusion",
-        SOURCE,
+        &source,
         &[
             "FunInterfaceBoundReferenceFusionKt",
             "FunInterfaceBoundReferenceFusionKt$box$n1$1",
@@ -26,10 +28,21 @@ fn a_bound_reference_converted_to_a_fun_interface_is_one_class() {
             "FunInterfaceBoundReferenceFusionKt$box$o1$1",
             "FunInterfaceBoundReferenceFusionKt$box$6",
             "O",
+            "Z",
+            "S",
             "FunInterfaceBoundReferenceFusionKt$box$fused$1",
             "FunInterfaceBoundReferenceFusionKt$box$stored$1",
             "FunInterfaceBoundReferenceFusionKt$box$fusedHash$1",
             "FunInterfaceBoundReferenceFusionKt$box$storedHash$1",
+            "FunInterfaceBoundReferenceFusionKt$box$fusedZ$1",
+            "FunInterfaceBoundReferenceFusionKt$box$storedZ$1",
+            "FunInterfaceBoundReferenceFusionKt$box$7",
+            "FunInterfaceBoundReferenceFusionKt$box$fusedS$1",
+            "FunInterfaceBoundReferenceFusionKt$box$storedS$1",
+            "FunInterfaceBoundReferenceFusionKt$box$fusedSNull$1",
+            "FunInterfaceBoundReferenceFusionKt$box$storedSNull$1",
+            "FunInterfaceBoundReferenceFusionKt$box$fusedR$1",
+            "FunInterfaceBoundReferenceFusionKt$box$storedR$1",
         ],
     );
 }
@@ -38,14 +51,22 @@ fn a_bound_reference_converted_to_a_fun_interface_is_one_class() {
 /// between a lone context and the receiver hands it to the delegate as that receiver.
 #[test]
 fn a_reference_with_a_context_argument_is_one_class() {
+    let source = krusty::conformance::prepare_test_source(
+        include_str!("box_regressions/funInterfaceContextReference.kt"),
+        krusty::conformance::TestTarget::Jvm,
+    );
     common::assert_classes_identical_to_kotlinc(
         "FunInterfaceContextReference",
-        include_str!("box_regressions/funInterfaceContextReference.kt"),
+        &source,
         &[
             "FunInterfaceContextReferenceKt",
+            "Tag",
             "FunInterfaceContextReferenceKt$box$p1$1$1",
             "FunInterfaceContextReferenceKt$box$p2$1$1",
             "FunInterfaceContextReferenceKt$box$p3$1$1",
+            "FunInterfaceContextReferenceKt$box$t1$1$1",
+            "FunInterfaceContextReferenceKt$box$t2$1$stored$1",
+            "FunInterfaceContextReferenceKt$box$t3$1$1",
         ],
     );
 }

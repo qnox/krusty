@@ -8,16 +8,36 @@
 
 use super::*;
 
-pub(super) fn realize(ir: &mut IrFile, callable_under: &Under, renamed_functions: &HashSet<u32>) {
+pub(super) fn realize(
+    ir: &mut IrFile,
+    under: &Under,
+    callable_under: &Under,
+    renamed_functions: &HashSet<u32>,
+) {
     for c in &mut ir.classes {
         let owner_fq = c.fq_name();
         if let Some(lambda) = &mut c.lambda {
             complete_lambda_bridge(lambda, callable_under, renamed_functions);
             // A fun interface conversion fused with its reference reflects that reference as its
-            // delegate, which is realized as a reference class's own is.
+            // delegate, which is realized as a reference class's own is. Capture pre-erasure value-class
+            // bound fields before `c.fields` erasure replaces non-native value-class types with carriers.
             if let Some(delegate) = &mut lambda.function_delegate {
+                delegate.bound_field_boxes = c
+                    .fields
+                    .iter()
+                    .map(|field| {
+                        let occurrence =
+                            super::member_names::value_class_bound_occurrence(field.ty, under);
+                        super::bridge_parameters::carried_value_class(&occurrence, under).map(
+                            |value_class| krusty::ir::DelegateBoundValueClass {
+                                value_class,
+                                nullable: occurrence.is_nullable(),
+                            },
+                        )
+                    })
+                    .collect();
                 realize_reference(
-                    delegate,
+                    &mut delegate.reference,
                     &ir.functions,
                     &owner_fq,
                     callable_under,

@@ -19,6 +19,18 @@ fun num(f: Num): Num = f
 
 fun UInt.twice(): Int = (this + this).toInt()
 
+OPTIONAL_JVM_INLINE_ANNOTATION
+value class Z(val x: Int)
+
+fun Z.twice(): Int = x + x
+
+OPTIONAL_JVM_INLINE_ANNOTATION
+value class S(val s: String)
+
+fun S.id(): String = s
+
+fun S?.label(): String = this?.s ?: "null"
+
 object O {
     fun m(): String = "o"
 }
@@ -55,5 +67,34 @@ fun box(): String {
     val convertedHash: Num = num(storedHash)
     if (fusedHash != convertedHash) return "FAIL fused unsigned hashCode differs from a stored reference"
     if (fusedHash.hashCode() != convertedHash.hashCode()) return "FAIL fused unsigned hashCode hashes differ"
+    val z = Z(4)
+    val fusedZ = num(z::twice)
+    if (fusedZ.num() != 8) return "FAIL value Z receiver ${fusedZ.num()}"
+    val storedZ = z::twice
+    val convertedZ: Num = num(storedZ)
+    if (fusedZ != convertedZ) return "FAIL fused Z differs from a stored reference"
+    if (fusedZ.hashCode() != convertedZ.hashCode()) return "FAIL fused Z hashes differ"
+    if (fusedZ == num(Z(5)::twice)) return "FAIL different Z receivers compare equal"
+    val s = S("hi")
+    val fusedS = named(s::id)
+    if (fusedS.name() != "hi") return "FAIL value S receiver ${fusedS.name()}"
+    val storedS = s::id
+    val convertedS: Named = named(storedS)
+    if (fusedS != convertedS) return "FAIL fused S differs from a stored reference"
+    if (fusedS.hashCode() != convertedS.hashCode()) return "FAIL fused S hashes differ"
+    val sNull: S? = null
+    val fusedSNull = named(sNull::label)
+    if (fusedSNull.name() != "null") return "FAIL nullable value S receiver ${fusedSNull.name()}"
+    val storedSNull = sNull::label
+    val convertedSNull: Named = named(storedSNull)
+    if (fusedSNull != convertedSNull) return "FAIL fused nullable S differs from a stored reference"
+    if (fusedSNull.hashCode() != convertedSNull.hashCode()) return "FAIL fused nullable S hashes differ"
+    val r = Result.success(1)
+    val fusedR = num(r::hashCode)
+    if (fusedR.num() != r.hashCode()) return "FAIL Result hashCode ${fusedR.num()}"
+    val storedR = r::hashCode
+    val convertedR: Num = num(storedR)
+    if (fusedR != convertedR) return "FAIL fused Result hashCode differs from a stored reference"
+    if (fusedR.hashCode() != convertedR.hashCode()) return "FAIL fused Result hashCode hashes differ"
     return "OK"
 }
