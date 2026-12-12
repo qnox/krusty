@@ -590,22 +590,26 @@ pub(super) fn cross_owner_member_calls(
             // declaration selected by FIR. Neither path reconstructs identity from owner/name. A
             // call inlined from its callee's compiled body never invokes that member, so it needs
             // no bridge; the body's own private reads export through its class's accessors.
-            let local_target = match ir.expr(expression) {
-                _ if ir.compiled_inline_call(expression).is_some() => None,
+            let (local_target, calls_default) = match ir.expr(expression) {
+                _ if ir.compiled_inline_call(expression).is_some() => (None, false),
                 IrExpr::MethodCall {
                     class,
                     index,
                     receiver,
+                    args,
                     ..
-                } => Some((
-                    *class,
-                    ir.classes[*class as usize].methods[*index as usize],
-                    Some(*receiver),
-                )),
+                } => (
+                    Some((
+                        *class,
+                        ir.classes[*class as usize].methods[*index as usize],
+                        Some(*receiver),
+                    )),
+                    args.iter().any(Option::is_none),
+                ),
                 IrExpr::Call {
                     callee: call_callee,
                     ..
-                } if let Callee::Static { owner, .. } = &**call_callee => {
+                } if let Callee::Static { owner, .. } = &**call_callee => (
                     ir.jvm_member_targets.get(&expression).map(|&function| {
                         let class = ir.class_id_by_name(*owner);
                         (
@@ -613,13 +617,14 @@ pub(super) fn cross_owner_member_calls(
                             function,
                             None,
                         )
-                    })
-                }
+                    }),
+                    false,
+                ),
                 IrExpr::Call {
                     callee: call_callee,
                     dispatch_receiver: Some(receiver),
                     ..
-                } if let Callee::Virtual { owner, .. } = &**call_callee => {
+                } if let Callee::Virtual { owner, .. } = &**call_callee => (
                     ir.jvm_member_targets.get(&expression).map(|&function| {
                         let class = ir.class_id_by_name(*owner);
                         (
@@ -627,21 +632,28 @@ pub(super) fn cross_owner_member_calls(
                             function,
                             Some(*receiver),
                         )
-                    })
-                }
+                    }),
+                    false,
+                ),
                 IrExpr::PropertyRead {
                     owner,
                     receiver,
                     operation,
                     ..
-                } => realized_property_accessor(ir, expression, *operation, *owner, *receiver),
+                } => (
+                    realized_property_accessor(ir, expression, *operation, *owner, *receiver),
+                    false,
+                ),
                 IrExpr::PropertyWrite {
                     owner,
                     receiver,
                     operation,
                     ..
-                } => realized_property_accessor(ir, expression, *operation, *owner, *receiver),
-                _ => None,
+                } => (
+                    realized_property_accessor(ir, expression, *operation, *owner, *receiver),
+                    false,
+                ),
+                _ => (None, false),
             };
             if let Some((class, target, receiver)) = local_target {
                 let target_class = &ir.classes[class as usize];
@@ -651,7 +663,8 @@ pub(super) fn cross_owner_member_calls(
                 // private method of this same class still needs a public accessor.
                 let export_same_owner =
                     export_private && !crosses_owner && !ir.lifted_functions.contains_key(&target);
-                if (crosses_owner || export_same_owner)
+                if !calls_default
+                    && (crosses_owner || export_same_owner)
                     && (private_interface_bodies_are_members || !target_class.is_interface)
                     && visibility.is_private()
                 {
