@@ -230,21 +230,7 @@ impl Library {
         else {
             return false;
         };
-        let flags = function.base.flags;
-        let dispatch = !container.classes.is_empty() && !declaration.is_static;
-        candidate.mask() == source.mask()
-            && declaration_visibility(flags) == declaration.visibility
-            && declaration_modality(flags) == declaration.modality
-            && flags & crate::metadata::function_flags::IS_EXTERNAL == 0
-            && (declaration.is_synthesized || !function.base.generated_by_plugin())
-            && function.dispatch_receiver.is_some() == dispatch
-            && function.type_parameters.len() == declaration.formals.len()
-            && function_roles_agree(declaration, function)
-            && declaration
-                .params
-                .len()
-                .checked_sub(declaration.context_count)
-                .is_some_and(|source_values| function.regular_parameters.len() >= source_values)
+        function_header_agrees(container, declaration, source, candidate, function)
     }
 
     /// The IR functions of `declaration`'s package and name that no metadata declaration owns and
@@ -259,7 +245,7 @@ impl Library {
         self.functions_at(source)
             .iter()
             .filter(|candidate| !taken.contains(candidate))
-            .filter_map(|candidate| self.entry(container, declaration, candidate))
+            .filter_map(|candidate| self.entry(container, declaration, source, candidate))
             .collect()
     }
 
@@ -269,11 +255,15 @@ impl Library {
         &self,
         container: MetadataContainer<'_>,
         declaration: &KotlinFunction,
+        source: &KlibPublicIdSignature,
         candidate: &KlibPublicIdSignature,
     ) -> Option<CompiledEntry> {
         let (arena, function) = self
             .trees
             .function(&KlibIrSignature::Public(candidate.clone()))?;
+        if !function_header_agrees(container, declaration, source, candidate, function) {
+            return None;
+        }
         let types = compiled_types(declaration, arena, function)?;
         let signature = compiled_function_signature(container, declaration, &types.mangled).ok()?;
         (&signature == candidate).then(|| CompiledEntry {
@@ -281,6 +271,31 @@ impl Library {
             synthetic_parameters: types.appended,
         })
     }
+}
+
+fn function_header_agrees(
+    container: MetadataContainer<'_>,
+    declaration: &KotlinFunction,
+    source: &KlibPublicIdSignature,
+    candidate: &KlibPublicIdSignature,
+    function: &KlibIrFunction,
+) -> bool {
+    let flags = function.base.flags;
+    let external = flags & crate::metadata::function_flags::IS_EXTERNAL != 0;
+    let dispatch = !container.classes.is_empty() && !declaration.is_static;
+    candidate.mask() == source.mask()
+        && declaration_visibility(flags) == declaration.visibility
+        && declaration_modality(flags) == declaration.modality
+        && external == declaration.is_external
+        && (declaration.is_synthesized || !function.base.generated_by_plugin())
+        && function.dispatch_receiver.is_some() == dispatch
+        && function.type_parameters.len() == declaration.formals.len()
+        && function_roles_agree(declaration, function)
+        && declaration
+            .params
+            .len()
+            .checked_sub(declaration.context_count)
+            .is_some_and(|source_values| function.regular_parameters.len() >= source_values)
 }
 
 /// The types of an IR function paired with a metadata declaration.

@@ -201,14 +201,16 @@ fn an_ir_only_plugin_function_does_not_compete_for_a_source_declaration() {
         classes: &[],
         native_interop_library: false,
     };
-    let metadata_only = function("Plain", None, vec![KotlinType::class("kotlin/String")]);
-    let entries = compiled
-        .pair(container, &[metadata_only])
-        .ok()
-        .expect("an unrelated IR-only generated entry is not source evidence");
-    let [None] = entries.as_slice() else {
-        panic!("no compiled entry was claimed");
-    };
+    for parameter in ["kotlin/String", "kotlin/Int"] {
+        let declaration = function("Plain", None, vec![KotlinType::class(parameter)]);
+        let entries = compiled
+            .pair(container, &[declaration])
+            .ok()
+            .expect("an unrelated IR-only generated entry is not source evidence");
+        let [None] = entries.as_slice() else {
+            panic!("no compiled entry was claimed");
+        };
+    }
 }
 
 #[test]
