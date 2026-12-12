@@ -5405,8 +5405,6 @@ compiler/testData/diagnostics/tests/unexpectedSafeCall.kt
 compiler/testData/diagnostics/tests/uninferredTypeParamInArgumentLambda.kt
 compiler/testData/diagnostics/tests/uninferredTypeParamInLambdaInPCLA.kt
 compiler/testData/diagnostics/tests/uninferredTypeParamInTopLevelLambda.kt
-compiler/testData/diagnostics/tests/unitConversion/kt49394.kt
-compiler/testData/diagnostics/tests/unitConversion/unitConversionCompatibility.kt
 compiler/testData/diagnostics/tests/unitConversion/unitConversionForSubtypes.kt
 compiler/testData/diagnostics/tests/unnamedArgsInJavaAnnotations.kt
 compiler/testData/diagnostics/tests/unnamedLocalVariables/unnamedLocalVariableVsNamedUnderscore.kt
