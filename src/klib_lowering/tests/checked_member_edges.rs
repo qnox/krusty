@@ -3,6 +3,64 @@
 
 use super::*;
 
+#[test]
+fn an_ordinary_class_freezes_its_inherited_interface_default_on_dispatch() {
+    use crate::klib_libraries::{KlibLibraryInput, KlibStdlibSemantics};
+
+    let target = crate::compilation_target::CompilationTarget::WasmJs;
+    let Some(stdlib) = crate::toolchain::kotlin_stdlib_klib(target) else {
+        return;
+    };
+    // Kotlin/Wasm 2.4.21, with the fixture directory as -Xklib-relative-path-base.
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/klib_inherited_class_defaults/inheritance.klib");
+    let libraries = KlibLibraries::open(&[
+        KlibLibraryInput::platform_stdlib(stdlib, KlibStdlibSemantics::Wasm),
+        KlibLibraryInput::dependency(fixture),
+    ])
+    .expect("open the Kotlin/Wasm fixture");
+    let body = |name| {
+        let symbols = libraries.symbols(
+            SymbolNamespace::Package(type_name("fixture/inheriteddefaults")),
+            name,
+        );
+        let [function] = symbols.callables.functions() else {
+            panic!("the fixture declares one {name} function");
+        };
+        libraries
+            .external_callable(function.callable.external_identity.unwrap())
+            .unwrap()
+    };
+    let default = libraries
+        .classifier(type_name("fixture/inheriteddefaults/Defaults"))
+        .unwrap();
+    let default = libraries
+        .external_callable(
+            default.declared_callables["value"].functions()[0]
+                .callable
+                .external_identity
+                .unwrap(),
+        )
+        .unwrap();
+    let default = default.klib_body_callable().unwrap().identity();
+
+    let read = body("read");
+    let use_default = body("useDefault");
+    let check = |root: &crate::libraries::ExternalCallableRealization| {
+        crate::resolve::for_checked_klib_bodies(
+            &libraries,
+            libraries.declaration_bodies(),
+            [root.klib_body_callable().unwrap()],
+            &[],
+        )
+        .unwrap()
+    };
+    // Reading through the interface alone leaves its overriding default unreached. Constructing
+    // the inheriting class and then dispatching through that interface reaches the default.
+    assert!(!check(&read).member_edges().contains_key(default));
+    assert!(check(&use_default).member_edges().contains_key(default));
+}
+
 /// `IntRange`'s initialization emits the members dispatch reaches. One of those bodies calls
 /// `kotlin.Any.toString`. The checked graph has to freeze that edge before emission asks for it.
 #[test]
