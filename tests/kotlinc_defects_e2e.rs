@@ -362,6 +362,21 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             wasm: None,
             otherwise: &[],
         }),
+        Quirk::JvmSamLambdaBoundErasedSlotFailsToLink => Some(Defect {
+            fixed_on: &[],
+            source: include_str!("kotlinc_defects/samLambdaBoundErasedSlot.kt"),
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Answer(
+                "ERROR:BootstrapMethodError:bootstrap method initialization exception <- \
+                 LambdaConversionException:Type mismatch for lambda argument 0: interface Left is \
+                 not convertible to interface Right"
+                    .to_string(),
+            ),
+            fixed: Outcome::Answer("OK".to_string()),
+            wasm: None,
+            otherwise: &[],
+        }),
         Quirk::ContextSensitiveResolutionStopsAtClassifierWithoutValue => Some(Defect {
             fixed_on: &[],
             source: include_str!("kotlinc_defects/contextSensitiveClassifierWithoutValue.kt"),
