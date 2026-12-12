@@ -909,7 +909,7 @@ fn compile_module_units(
             match javac_first(
                 &javac_target(jdk_modules, krusty::conformance::needs_preview(src)),
                 java_files,
-                &cp,
+                &super::kotlin_diagnostics_jvm_conformance::javac_runtime_classpath(&cp),
             ) {
                 Some(JavacFirst {
                     shipped: java_classes,
