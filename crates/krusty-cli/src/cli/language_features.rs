@@ -392,4 +392,22 @@ mod tests {
             Some(refusal(feature))
         );
     }
+
+    #[test]
+    fn progressive_mode_is_fully_modeled_on_jvm_at_latest_and_previous_2_4_levels() {
+        for (release, lv) in [
+            (KotlinVersion::V2_4_21, LanguageVersion::V2_4),
+            (KotlinVersion::V2_5_0, LanguageVersion::V2_4),
+            (KotlinVersion::V2_5_0, LanguageVersion::V2_5),
+        ] {
+            let table = FeatureTable::for_version(release).unwrap();
+            let before = LangFeatures::for_release(release, lv, lv);
+            let progressive = progressive_settings(table, &[]);
+            assert_eq!(
+                unmodeled_progressive_error(&progressive, &before, CompilationTarget::Jvm),
+                None,
+                "{release} / {lv}"
+            );
+        }
+    }
 }
