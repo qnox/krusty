@@ -10,7 +10,9 @@ const NAME_LENGTH: u32 = NAME + 8;
 const VARIANCE: u32 = NAME_LENGTH + 8;
 const REIFIED: u32 = VARIANCE + 8;
 const BOUND_COUNT: u32 = REIFIED + 8;
-const BOUNDS: u32 = BOUND_COUNT + 8;
+const CONTAINER: u32 = BOUND_COUNT + 8;
+const CONTAINER_LENGTH: u32 = CONTAINER + 8;
+const BOUNDS: u32 = CONTAINER_LENGTH + 8;
 
 impl FileLowering<'_> {
     pub(super) fn type_of_parameter(
@@ -49,6 +51,12 @@ impl FileLowering<'_> {
             .ok_or_else(|| {
                 declined!("reflecting a type parameter without its declaration: {identity:?}")
             })?;
+        let container = self
+            .ir
+            .type_parameter_container(identity)
+            .map_err(|error| {
+                declined!("reflecting a type parameter's declaring container: {error}")
+            })?;
         let name = self.string_data(declaration.name.as_bytes())?;
         let mut bounds: Vec<_> = declaration.bounds.iter().map(|(bound, _)| *bound).collect();
         if bounds.is_empty() {
@@ -72,6 +80,13 @@ impl FileLowering<'_> {
             .into_iter()
             .map(|bound| self.type_of_bound_object(bound, recursive_bound_of))
             .collect::<Result<Vec<_>, _>>()?;
+        let container = container
+            .as_deref()
+            .map(|text| {
+                self.string_data(text.as_bytes())
+                    .map(|data| (text.len(), data))
+            })
+            .transpose()?;
         let mut bytes = vec![0u8; BOUNDS as usize + bounds.len() * 8];
         write_word(&mut bytes, NAME_LENGTH, declaration.name.len() as i64);
         let variance = match declaration.variance {
@@ -86,6 +101,10 @@ impl FileLowering<'_> {
             (0, self.import_data("kt_type_ktype_parameter_impl")?),
             (NAME, name),
         ];
+        if let Some((length, data)) = container {
+            write_word(&mut bytes, CONTAINER_LENGTH, length as i64);
+            addresses.push((CONTAINER, data));
+        }
         addresses.extend(
             bounds
                 .into_iter()

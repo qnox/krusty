@@ -148,15 +148,22 @@ fn publish_callable(
     let declared_receiver = index.callable_receiver(callable);
     let companion_associated = declared_receiver.is_some_and(|receiver| receiver.value().is_none());
     let extension_receiver = declared_receiver.and_then(crate::fir::DeclaredReceiver::value);
+    let mut varargs =
+        index
+            .callable_vararg_bitmap(target)
+            .ok_or(FirFileLoweringFailure::MissingCallable(
+                callable.declaration,
+            ))?;
     if let Some(receiver) = extension_receiver {
         let position = callable.shape.context_parameter_count as usize;
-        if position > parameters.len() || position > defaulted.len() {
+        if position > parameters.len() || position > defaulted.len() || position > varargs.len() {
             return Err(FirFileLoweringFailure::MissingCallable(
                 callable.declaration,
             ));
         }
         parameters.insert(position, receiver.get());
         defaulted.insert(position, false);
+        varargs.insert(position, false);
     }
     ir.referenced_module_callables.insert(
         target,
@@ -182,6 +189,7 @@ fn publish_callable(
                 callable.declaration,
             ))?,
             parameters: parameters.into_boxed_slice(),
+            vararg_parameter: varargs.iter().position(|&vararg| vararg),
             default_parameters: defaulted
                 .iter()
                 .enumerate()
@@ -263,6 +271,7 @@ fn callable_type_parameters(
             bounds: parameter.bounds.into_boxed_slice(),
             variance: parameter.variance,
             reified: parameter.reified,
+            captured_from_enclosing: parameter.captured_from_enclosing,
         })
         .collect()
 }

@@ -295,3 +295,40 @@ fn an_iterator_type_is_not_a_mutable_iterator_type() {
     }
     expect_native_box(read_only, "TypeOfIterator", expected);
 }
+
+#[test]
+fn a_type_parameter_hashes_and_prints_as_kotlin_native_does() {
+    // Two type parameters are the same when they have one name and one owner, and the hash is
+    // `owner.hashCode() * 31 + name.hashCode()` over the owner's text. Kotlin/Native writes that
+    // text as the qualified name for a class and as the full mangled name for a function or a
+    // property getter, bounds, receiver and result included, so each hash pins one owner text.
+    let source = "import kotlin.reflect.*\n\
+         fun <T> ident(x: T): T = x\n\
+         class Box<out E> {\n\
+         \x20   val stored: E? = null\n\
+         \x20   fun get(): E? = null\n\
+         \x20   fun <R> map(r: R): List<R> = listOf(r)\n\
+         \x20   class In<Q> { fun q(): Q? = null }\n\
+         }\n\
+         val <P> List<P>.firstOrNull2: P? get() = firstOrNull()\n\
+         fun <T : Number, U> two(x: T, y: U): U? = y\n\
+         fun box(): String {\n\
+         \x20   val i: KFunction1<Int, Int> = ::ident\n\
+         \x20   val g: KFunction1<Box<String>, String?> = Box<String>::get\n\
+         \x20   val v: KProperty1<Box<String>, String?> = Box<String>::stored\n\
+         \x20   val m: KFunction2<Box<String>, Int, List<Int>> = Box<String>::map\n\
+         \x20   val q: KFunction1<Box.In<Int>, Int?> = Box.In<Int>::q\n\
+         \x20   val p: KProperty1<List<Int>, Int?> = List<Int>::firstOrNull2\n\
+         \x20   val t: KFunction2<Int, String, String?> = ::two\n\
+         \x20   return listOf(i, g, v, q, p, t).joinToString(\"|\") {\n\
+         \x20       val type = it.returnType\n\
+         \x20       \"${type.classifier.hashCode()}/${type.hashCode()}/$type\"\n\
+         \x20   } + \"|${m.returnType}\"\n\
+         }\n";
+    let expected = "-1567535352/1132048892/T|2076666/1995677288/E?|2076666/1995677288/E?|\
+         1735803113/1659482007/Q?|1837135488/255646574/P?|1732331566/-1676674660/U?|kotlin.collections.List<R>";
+    if let Some(answer) = kotlin_native_box(source) {
+        assert_eq!(answer, expected, "kotlinc-native's answer");
+    }
+    expect_native_box(source, "TypeParameterHashes", expected);
+}

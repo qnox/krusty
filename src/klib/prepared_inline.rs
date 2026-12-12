@@ -5,13 +5,11 @@
 //! recorded on it. The copy's own identity is signed from the very types it writes; the
 //! declaration table still keys it by the original declaration's identity.
 
-use std::borrow::Cow;
-
 use crate::fx_hash::HashMap;
 use crate::ir::{FunId, IrFile, IrTypeParameter};
 use crate::metadata::id_signature::{
     callable_signature, CallableShape, DeclarationContainer, KlibPublicIdSignature, ManglingError,
-    Placement, SignatureType, TypeParameterShape, TypeView,
+    Placement, TypeParameterShape,
 };
 use crate::types::{Ty, TyKind, TyParamName};
 
@@ -127,49 +125,4 @@ pub(super) fn prepared_signature(
         native_interop_library: false,
     };
     Some(callable_signature(container, &shape))
-}
-
-/// A checked type as the signature mangler reads it: the type Kotlin IR writes for it.
-impl SignatureType for Ty {
-    type ParameterId = TyParamName;
-
-    fn view(&self) -> Result<TypeView<'_, Self>, ManglingError> {
-        let (inner, nullable) = match self.kind() {
-            TyKind::Nullable(inner) => (inner, true),
-            _ => (*self, false),
-        };
-        let class = |name: &str, arguments: &'static [Ty]| TypeView::Class {
-            fq_name: Cow::Owned(name.replace('/', ".")),
-            arguments: arguments.iter().collect(),
-            nullable,
-        };
-        Ok(match inner.kind() {
-            TyKind::Unit => class("kotlin/Unit", &[]),
-            TyKind::Nothing => class("kotlin/Nothing", &[]),
-            TyKind::BOOLEAN => class("kotlin/Boolean", &[]),
-            // The signature is serialized text: the name is rendered at that boundary.
-            TyKind::Obj(classifier, arguments) => class(&classifier.render(), arguments.as_slice()),
-            // A signature spells a function type by its class over every parameter, contexts and
-            // receiver included: `suspend (A) -> R` is `SuspendFunction1<A, R>`.
-            TyKind::Fun(shape) => {
-                let class_name = match shape.suspend {
-                    true => format!("kotlin.coroutines.SuspendFunction{}", shape.params.len()),
-                    false => format!("kotlin.Function{}", shape.params.len()),
-                };
-                TypeView::Class {
-                    fq_name: Cow::Owned(class_name),
-                    arguments: shape.params.iter().chain([&shape.ret]).collect(),
-                    nullable,
-                }
-            }
-            TyKind::TyParam(name, _) => TypeView::Parameter { id: name, nullable },
-            TyKind::InProjection(_) | TyKind::OutProjection(_) => match inner.interned_kind() {
-                TyKind::InProjection(projected) => TypeView::In(projected),
-                TyKind::OutProjection(projected) => TypeView::Out(projected),
-                _ => unreachable!("the kind was matched as a projection"),
-            },
-            TyKind::StarProjection(_) => TypeView::Star,
-            _ => return Err(ManglingError::new(format!("unsigned type {self:?}"))),
-        })
-    }
 }
