@@ -1414,8 +1414,6 @@ ranges/unsigned/literal/maxValueMinusTwoToMaxValue.kt
 ranges/unsigned/literal/overflowZeroToMinValue.kt
 ranges/unsigned/literal/progressionDownToMinValue.kt
 ranges/unsigned/literal/progressionMaxValueMinusTwoToMaxValue.kt
-ranges/unsigned/literal/progressionMaxValueToMinValue.kt
-ranges/unsigned/literal/progressionMinValueToMinValue.kt
 ranges/unsigned/nullableLoopParameter/progressionExpression.kt
 ranges/unsigned/nullableLoopParameter/rangeExpression.kt
 ranges/unsigned/nullableLoopParameter/rangeLiteral.kt
@@ -1732,7 +1730,6 @@ unsignedTypes/boxedUnsignedEqualsZero.kt
 unsignedTypes/forEachIndexedInListOfUInts.kt
 unsignedTypes/forInUnsignedDownTo.kt
 unsignedTypes/forInUnsignedRangeLiteral.kt
-unsignedTypes/forInUnsignedRangeWithCoercion.kt
 unsignedTypes/forInUnsignedUntil.kt
 unsignedTypes/implicitIntegerCoercionNamedArg.kt
 unsignedTypes/implicitIntegerCoercionOverloadResolutionAmbiguity.kt
