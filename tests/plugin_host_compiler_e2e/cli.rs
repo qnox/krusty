@@ -88,6 +88,13 @@ fn write_jar_from_dir(dir: &Path, jar_path: &Path) {
     zip.finish().unwrap();
 }
 
+fn strip_plugin_host_provisioning_line(stderr: &str, version: &str) -> String {
+    let provisioning = format!(
+        "info: compiling krusty's plugin host for kotlinc {version}, once; later builds reuse it\n"
+    );
+    stderr.replacen(&provisioning, "", 1)
+}
+
 #[test]
 #[ignore = "downloads kotlin-compiler-embeddable and power-assert"]
 fn krusty_cli_runs_power_assert_plugin_and_matches_kotlinc() {
@@ -241,7 +248,7 @@ class FixtureRegistrar : CompilerPluginRegistrar() {
     assert_eq!(output.status.code(), Some(3), "stderr:\n{stderr}");
     assert_eq!(stdout, "");
     assert_eq!(
-        stderr,
+        strip_plugin_host_provisioning_line(&stderr, &version),
         format!(
             concat!(
                 "info: krusty: '{}' declares a compiler plugin krusty does not implement; ",
@@ -291,7 +298,7 @@ fn krusty_cli_refuses_unsupported_ir_body_under_power_assert_with_exit_code_3_an
     assert_eq!(output.status.code(), Some(3), "stderr:\n{stderr}");
     assert_eq!(stdout, "");
     assert_eq!(
-        stderr,
+        strip_plugin_host_provisioning_line(&stderr, &version),
         format!(
             concat!(
                 "info: krusty: '{plugin}' declares a compiler plugin krusty does not implement; ",
