@@ -2,6 +2,7 @@ package krusty.pluginhost
 
 import org.jetbrains.kotlin.descriptors.DescriptorVisibilities
 import org.jetbrains.kotlin.ir.IrElement
+import org.jetbrains.kotlin.ir.IrStatement
 import org.jetbrains.kotlin.ir.declarations.IrClass
 import org.jetbrains.kotlin.ir.declarations.IrDeclarationParent
 import org.jetbrains.kotlin.ir.declarations.IrFile
@@ -11,14 +12,21 @@ import org.jetbrains.kotlin.ir.declarations.IrParameterKind
 import org.jetbrains.kotlin.ir.declarations.IrSimpleFunction
 import org.jetbrains.kotlin.ir.declarations.IrValueDeclaration
 import org.jetbrains.kotlin.ir.declarations.IrVariable
+import org.jetbrains.kotlin.ir.expressions.IrBlock
 import org.jetbrains.kotlin.ir.expressions.IrBlockBody
 import org.jetbrains.kotlin.ir.expressions.IrCall
 import org.jetbrains.kotlin.ir.expressions.IrConst
 import org.jetbrains.kotlin.ir.expressions.IrConstKind
 import org.jetbrains.kotlin.ir.expressions.IrExpression
+import org.jetbrains.kotlin.ir.expressions.IrFunctionExpression
 import org.jetbrains.kotlin.ir.expressions.IrGetValue
 import org.jetbrains.kotlin.ir.expressions.IrReturn
 import org.jetbrains.kotlin.ir.expressions.IrSetValue
+import org.jetbrains.kotlin.ir.expressions.IrStatementOrigin
+import org.jetbrains.kotlin.ir.expressions.IrStringConcatenation
+import org.jetbrains.kotlin.ir.expressions.IrThrow
+import org.jetbrains.kotlin.ir.expressions.IrTry
+import org.jetbrains.kotlin.ir.expressions.IrWhen
 import org.jetbrains.kotlin.ir.symbols.IrClassSymbol
 import org.jetbrains.kotlin.ir.symbols.IrTypeParameterSymbol
 import org.jetbrains.kotlin.ir.types.IrSimpleType
@@ -92,6 +100,16 @@ internal class ModuleWriter(
         )
         if (function.typeParameters.isNotEmpty()) throw uncovered(function, "a function with type parameters")
         if (function.annotations.isNotEmpty()) throw uncovered(function, "an annotated function")
+        checkFunctionShape(function)
+        writeParameters(function)
+        writeType(function.returnType, function)
+        val body = function.body as? IrBlockBody
+            ?: throw uncovered(function, "a function without a block body")
+        val values = function.parameters.toMutableList<IrValueDeclaration>()
+        writeBody(body, function, values)
+    }
+
+    private fun checkFunctionShape(function: IrSimpleFunction) {
         val modifiers = listOfNotNull(
             "inline".takeIf { function.isInline },
             "suspend".takeIf { function.isSuspend },
@@ -104,6 +122,9 @@ internal class ModuleWriter(
         if (modifiers.isNotEmpty()) throw uncovered(function, "a function with the ${modifiers.joinToString(" ")} modifier")
         val other = function.parameters.firstOrNull { it.kind != IrParameterKind.Regular }
         if (other != null) throw uncovered(function, "a function with a ${other.kind} parameter")
+    }
+
+    private fun DataOutputStream.writeParameters(function: IrSimpleFunction) {
         writeInt(function.parameters.size)
         for (parameter in function.parameters) {
             if (parameter.defaultValue != null) throw uncovered(parameter, "a parameter with a default value")
@@ -116,13 +137,24 @@ internal class ModuleWriter(
             writeString(parameter.name.asString())
             writeType(parameter.type, function)
         }
-        writeType(function.returnType, function)
-        val body = function.body as? IrBlockBody
-            ?: throw uncovered(function, "a function without a block body")
-        val values = function.parameters.toMutableList<IrValueDeclaration>()
+    }
+
+    private fun DataOutputStream.writeBody(
+        body: IrBlockBody,
+        function: IrSimpleFunction,
+        values: MutableList<IrValueDeclaration>,
+    ) {
         writeOffsets(body)
-        writeInt(body.statements.size)
-        for (statement in body.statements) {
+        writeStatements(body.statements, function, values)
+    }
+
+    private fun DataOutputStream.writeStatements(
+        statements: List<IrStatement>,
+        function: IrSimpleFunction,
+        values: MutableList<IrValueDeclaration>,
+    ) {
+        writeInt(statements.size)
+        for (statement in statements) {
             when (statement) {
                 is IrVariable -> {
                     writeByte(0)
@@ -134,6 +166,15 @@ internal class ModuleWriter(
                 }
                 else -> throw uncovered(statement, "a statement")
             }
+        }
+    }
+
+    private inline fun withScope(values: MutableList<IrValueDeclaration>, block: () -> Unit) {
+        val mark = values.size
+        try {
+            block()
+        } finally {
+            while (values.size > mark) values.removeAt(values.lastIndex)
         }
     }
 
@@ -155,7 +196,7 @@ internal class ModuleWriter(
     private fun DataOutputStream.writeOptionalExpression(
         expression: IrExpression?,
         function: IrSimpleFunction,
-        values: List<IrValueDeclaration>,
+        values: MutableList<IrValueDeclaration>,
     ) {
         if (expression == null) {
             writeBoolean(false)
@@ -168,7 +209,7 @@ internal class ModuleWriter(
     private fun DataOutputStream.writeExpression(
         expression: IrExpression,
         function: IrSimpleFunction,
-        values: List<IrValueDeclaration>,
+        values: MutableList<IrValueDeclaration>,
     ) {
         writeOffsets(expression)
         when (expression) {
@@ -196,8 +237,96 @@ internal class ModuleWriter(
                 writeByte(4)
                 writeCall(expression, function, values)
             }
+            is IrBlock -> {
+                writeByte(5)
+                writeType(expression.type, function)
+                withScope(values) {
+                    writeStatements(expression.statements, function, values)
+                }
+            }
+            is IrStringConcatenation -> {
+                writeByte(6)
+                writeInt(expression.arguments.size)
+                for (argument in expression.arguments) writeExpression(argument, function, values)
+            }
+            is IrFunctionExpression -> {
+                if (expression.origin != IrStatementOrigin.LAMBDA) {
+                    throw uncovered(expression, "a function expression with origin ${expression.origin}")
+                }
+                val lambda = expression.function
+                if (lambda.typeParameters.isNotEmpty()) throw uncovered(lambda, "a generic lambda")
+                if (lambda.annotations.isNotEmpty()) throw uncovered(lambda, "an annotated lambda")
+                checkFunctionShape(lambda)
+                val lambdaBody = lambda.body as? IrBlockBody
+                    ?: throw uncovered(lambda, "a lambda without a block body")
+                writeByte(7)
+                writeType(expression.type, function)
+                writeOffsets(lambda)
+                writeParameters(lambda)
+                writeType(lambda.returnType, lambda)
+                withScope(values) {
+                    values += lambda.parameters
+                    writeBody(lambdaBody, lambda, values)
+                }
+            }
+            is IrWhen -> {
+                writeByte(8)
+                writeType(expression.type, function)
+                writeByte(whenOriginTag(expression, expression.origin))
+                writeInt(expression.branches.size)
+                for (branch in expression.branches) {
+                    writeOffsets(branch)
+                    writeExpression(branch.condition, function, values)
+                    writeExpression(branch.result, function, values)
+                }
+            }
+            is IrThrow -> {
+                writeByte(9)
+                writeExpression(expression.value, function, values)
+            }
+            is IrTry -> {
+                writeByte(10)
+                writeType(expression.type, function)
+                writeExpression(expression.tryResult, function, values)
+                writeInt(expression.catches.size)
+                for (catch in expression.catches) {
+                    writeOffsets(catch)
+                    withScope(values) {
+                        writeVariable(catch.catchParameter, function, values)
+                        writeExpression(catch.result, function, values)
+                    }
+                }
+                writeOptionalExpression(expression.finallyExpression, function, values)
+            }
             else -> throw uncovered(expression, "an expression")
         }
+    }
+
+    private fun whenOriginTag(at: IrElement, origin: IrStatementOrigin?): Int = when (origin) {
+        null -> 0
+        IrStatementOrigin.IF -> 1
+        IrStatementOrigin.WHEN -> 2
+        IrStatementOrigin.ANDAND -> 3
+        IrStatementOrigin.OROR -> 4
+        else -> throw uncovered(at, "a when expression with origin $origin")
+    }
+
+    private fun callOriginTag(origin: IrStatementOrigin?): Int = when (origin) {
+        IrStatementOrigin.EQEQ -> 1
+        IrStatementOrigin.EXCLEQ -> 2
+        IrStatementOrigin.EQEQEQ -> 3
+        IrStatementOrigin.EXCLEQEQ -> 4
+        IrStatementOrigin.LT -> 5
+        IrStatementOrigin.LTEQ -> 6
+        IrStatementOrigin.GT -> 7
+        IrStatementOrigin.GTEQ -> 8
+        IrStatementOrigin.GET_PROPERTY -> 9
+        IrStatementOrigin.PLUS -> 10
+        IrStatementOrigin.MINUS -> 11
+        IrStatementOrigin.MUL -> 12
+        IrStatementOrigin.DIV -> 13
+        IrStatementOrigin.PERC -> 14
+        else -> 0
     }
 
     private fun valueId(at: IrElement, value: IrValueDeclaration, values: List<IrValueDeclaration>): Int {
@@ -231,11 +360,35 @@ internal class ModuleWriter(
                 writeByte(4)
                 writeType(constant.type, function)
             }
+            IrConstKind.Byte -> {
+                writeByte(5)
+                writeByte((constant.value as Byte).toInt())
+            }
+            IrConstKind.Short -> {
+                writeByte(6)
+                writeShort((constant.value as Short).toInt())
+            }
+            IrConstKind.Char -> {
+                writeByte(7)
+                writeShort((constant.value as Char).code)
+            }
+            IrConstKind.Float -> {
+                writeByte(8)
+                writeInt((constant.value as Float).toRawBits())
+            }
+            IrConstKind.Double -> {
+                writeByte(9)
+                writeLong((constant.value as Double).toRawBits())
+            }
             else -> throw uncovered(constant, "a ${constant.kind} constant")
         }
     }
 
-    private fun DataOutputStream.writeCall(call: IrCall, function: IrSimpleFunction, values: List<IrValueDeclaration>) {
+    private fun DataOutputStream.writeCall(
+        call: IrCall,
+        function: IrSimpleFunction,
+        values: MutableList<IrValueDeclaration>,
+    ) {
         if (call.superQualifierSymbol != null) throw uncovered(call, "a super call")
         val callee = call.symbol.owner
         val module = functions[callee]
@@ -247,6 +400,7 @@ internal class ModuleWriter(
             writeByte(1)
             writeCallable(callee, call)
         }
+        writeByte(callOriginTag(call.origin))
         writeType(call.type, function)
         writeInt(call.typeArguments.size)
         for (argument in call.typeArguments) {

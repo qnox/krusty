@@ -60,6 +60,11 @@ mod inline_returns;
 mod inlining;
 mod interface_delegation;
 mod local_callables;
+pub(crate) use local_callables::{
+    captured_value_parameter_identity, create_lambda_expression, finalize_lambda_bodies,
+    next_local_class_name_ordinal, record_lambda_origin, record_lambda_provenance, LambdaBodySpec,
+    LambdaExprSpec, LambdaOriginSpec,
+};
 mod local_delegates;
 #[cfg(test)]
 mod local_property_reference_tests;
@@ -69,6 +74,7 @@ mod loops;
 mod member_dispatch;
 mod metadata_constants;
 mod module_declarations;
+pub(crate) use module_declarations::module_callable_record;
 mod node_positions;
 mod package_declarations;
 mod properties;
@@ -92,9 +98,14 @@ use when_expressions::CheckedWhen;
 mod when_result_type_tests;
 mod with_index_loops;
 
+pub(crate) use dependency_templates::DependencyTemplateCache;
 pub use dependency_templates::{DependencyInlineTemplate, DependencyInlineTemplates};
 pub use error::*;
 pub use sink::*;
+pub(crate) use source_calls::{
+    lower_plugin_external_call, lower_plugin_external_property_access, lower_plugin_module_call,
+    DispatchOperand, ExternalCallRequest, ExternalPropertyRequest, ModuleCallRequest,
+};
 
 use crate::fir::{BodyOwnerId, FirBody, FirExprId, FirStatementId, ResolvedModuleIndex};
 use crate::fx_hash::HashMap;

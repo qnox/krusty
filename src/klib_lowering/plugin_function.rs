@@ -292,6 +292,14 @@ impl Builder<'_> {
                 ))
             }
             ExpressionKind::Call(call) => self.call(call, function),
+            ExpressionKind::Block(_)
+            | ExpressionKind::StringConcatenation(_)
+            | ExpressionKind::FunctionExpression(_)
+            | ExpressionKind::When(_)
+            | ExpressionKind::Throw(_)
+            | ExpressionKind::Try(_) => Err(
+                "krusty's KLIB plugin function lowering does not cover this expression yet".into(),
+            ),
         }
     }
 
@@ -355,8 +363,19 @@ impl Builder<'_> {
                 self.simple("kotlin/Boolean"),
                 KlibIrConstant::Boolean(*value),
             ),
+            Constant::Byte(value) => (self.simple("kotlin/Byte"), KlibIrConstant::Byte(*value)),
+            Constant::Short(value) => (self.simple("kotlin/Short"), KlibIrConstant::Short(*value)),
             Constant::Int(value) => (self.simple("kotlin/Int"), KlibIrConstant::Int(*value)),
             Constant::Long(value) => (self.simple("kotlin/Long"), KlibIrConstant::Long(*value)),
+            Constant::FloatBits(bits) => (
+                self.simple("kotlin/Float"),
+                KlibIrConstant::Float(f32::from_bits(*bits)),
+            ),
+            Constant::DoubleBits(bits) => (
+                self.simple("kotlin/Double"),
+                KlibIrConstant::Double(f64::from_bits(*bits)),
+            ),
+            Constant::Char(value) => (self.simple("kotlin/Char"), KlibIrConstant::Char(*value)),
             Constant::String(value) => (
                 self.simple("kotlin/String"),
                 KlibIrConstant::String(value.clone()),
@@ -548,6 +567,7 @@ mod tests {
                 statements: vec![StatementIr::Expression(at(ExpressionKind::Return(
                     Box::new(at(ExpressionKind::Call(Box::new(CallIr {
                         callee,
+                        origin: krusty_plugin_api::ir::CallOrigin::None,
                         ty: kotlin("Int"),
                         type_arguments: Vec::new(),
                         arguments,

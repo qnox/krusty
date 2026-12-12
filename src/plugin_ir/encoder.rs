@@ -3,7 +3,7 @@
 
 use crate::compiler::{CheckedBodyObserver, ObservedBody, ObservedModule};
 use crate::diag::Span;
-use crate::fir::{DeclarationId, DeclarationKind, SourceFileId};
+use crate::fir::{CallableId, DeclarationId, DeclarationKind, SourceFileId};
 use crate::fx_hash::HashMap;
 use krusty_plugin_api::ir::{FileIr, FunctionIr, ModuleIr};
 
@@ -13,7 +13,20 @@ use super::types::package_name;
 use super::Refusal;
 use crate::diag::kotlinc_offsets::{kotlinc_text, Utf16Offsets};
 
-pub(super) struct ModuleIrEncoder<'p> {
+/// One encoded file's source identity and its top-level callable ids in declaration order.
+pub(crate) struct EncodedFile {
+    pub(crate) source: SourceFileId,
+    pub(crate) functions: Vec<CallableId>,
+}
+
+/// The plugin [`ModuleIr`] alongside checked source/callable identities needed to apply a
+/// transformed IR back.
+pub(crate) struct EncodedModule {
+    pub(crate) ir: ModuleIr,
+    pub(crate) files: Vec<EncodedFile>,
+}
+
+pub(crate) struct ModuleIrEncoder<'p> {
     /// The path of each source input, in input order.
     paths: &'p [String],
     files: Vec<FileState>,
@@ -25,13 +38,14 @@ pub(super) struct ModuleIrEncoder<'p> {
 struct FileState {
     source: SourceFileId,
     ir: FileIr,
+    raw_text: String,
     offsets: Utf16Offsets,
-    /// Each function's name, and its IR once its body is checked, by position.
-    functions: Vec<(String, Option<FunctionIr>)>,
+    /// Each function's name, its IR once its body is checked, and its checked callable id.
+    functions: Vec<(String, Option<FunctionIr>, Option<CallableId>)>,
 }
 
 impl<'p> ModuleIrEncoder<'p> {
-    pub(super) fn new(paths: &'p [String]) -> Self {
+    pub(crate) fn new(paths: &'p [String]) -> Self {
         Self {
             paths,
             files: Vec::new(),
@@ -47,33 +61,48 @@ impl<'p> ModuleIrEncoder<'p> {
     /// The module's IR, or why the plugin IR cannot spell it: the first refusal in Pass 2's order,
     /// or a function whose body never reached Pass 2 as an ordinary body.
     pub(super) fn finish(self) -> Result<ModuleIr, Refusal> {
+        self.finish_encoded().map(|encoded| encoded.ir)
+    }
+
+    /// The module's IR paired with its checked module metadata, or why the plugin IR cannot spell it.
+    pub(crate) fn finish_encoded(self) -> Result<EncodedModule, Refusal> {
         if let Some(refusal) = self.refusal {
             return Err(refusal);
         }
-        let files = self
-            .files
-            .into_iter()
-            .map(|file| {
-                let functions = file
-                    .functions
-                    .into_iter()
-                    .map(|(name, function)| {
-                        function.ok_or_else(|| Refusal {
-                            source: file.source,
-                            span: Span::new(0, 0),
-                            what: format!(
-                                "the function `{name}`, whose body is not checked as an ordinary body"
-                            ),
-                        })
-                    })
-                    .collect::<Result<_, _>>()?;
-                Ok(FileIr {
-                    functions,
-                    ..file.ir
-                })
-            })
-            .collect::<Result<_, _>>()?;
-        Ok(ModuleIr { files })
+        let mut ir_files = Vec::with_capacity(self.files.len());
+        let mut meta_files = Vec::with_capacity(self.files.len());
+        for file in self.files {
+            let mut functions = Vec::with_capacity(file.functions.len());
+            let mut callable_ids = Vec::with_capacity(file.functions.len());
+            for (name, function, callable) in file.functions {
+                let function = function.ok_or_else(|| Refusal {
+                    source: file.source,
+                    span: Span::new(0, 0),
+                    what: format!(
+                        "the function `{name}`, whose body is not checked as an ordinary body"
+                    ),
+                })?;
+                let callable = callable.ok_or_else(|| Refusal {
+                    source: file.source,
+                    span: Span::new(0, 0),
+                    what: format!("the function `{name}`, whose callable identity is missing"),
+                })?;
+                functions.push(function);
+                callable_ids.push(callable);
+            }
+            ir_files.push(FileIr {
+                functions,
+                ..file.ir
+            });
+            meta_files.push(EncodedFile {
+                source: file.source,
+                functions: callable_ids,
+            });
+        }
+        Ok(EncodedModule {
+            ir: ModuleIr { files: ir_files },
+            files: meta_files,
+        })
     }
 }
 
@@ -90,7 +119,11 @@ impl CheckedBodyObserver for ModuleIrEncoder<'_> {
                 if anchor.kind == DeclarationKind::Function && anchor.owner.is_none() {
                     self.positions
                         .insert(declaration, (file, functions.len() as u32));
-                    functions.push((name.to_string(), None));
+                    let callable = module
+                        .index
+                        .callable_for_declaration(declaration)
+                        .map(|header| header.id);
+                    functions.push((name.to_string(), None, callable));
                 } else if anchor.owner.is_none() {
                     self.refuse(Refusal {
                         source: source.id,
@@ -112,6 +145,7 @@ impl CheckedBodyObserver for ModuleIrEncoder<'_> {
                     text: kotlinc_text(source.text),
                     functions: Vec::new(),
                 },
+                raw_text: source.text.to_string(),
                 offsets: Utf16Offsets::new(source.text),
                 functions,
             });
@@ -147,6 +181,7 @@ impl CheckedBodyObserver for ModuleIrEncoder<'_> {
         match encode_function(
             &observed,
             declaration,
+            &state.raw_text,
             &state.offsets,
             &calls,
             &self.positions,

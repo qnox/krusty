@@ -522,14 +522,6 @@ impl BodyLowering<'_> {
                 external_capture_arguments: None,
             })
         })?;
-        let previous = self
-            .ir
-            .lambda_own_params_from
-            .insert(function, own_parameters_from);
-        assert!(
-            previous.is_none_or(|previous| previous == own_parameters_from),
-            "one FIR lambda has one capture prefix"
-        );
         let source_arity = self.ir.functions[function as usize]
             .params
             .len()
@@ -556,17 +548,20 @@ impl BodyLowering<'_> {
                     external_capture_arguments: None,
                 },
             ))?;
-        Ok(self.ir.add_expr(IrExpr::Lambda {
-            impl_fn: function,
-            arity,
-            captures,
-            sam: None,
-            inline_body: Some(
-                lowered
-                    .inline
-                    .expect("source-lambda lowering retains an inline template"),
-            ),
-        }))
+        let inline_body = lowered
+            .inline
+            .expect("source-lambda lowering retains an inline template");
+        Ok(create_lambda_expression(
+            self.ir,
+            LambdaExprSpec {
+                function,
+                arity,
+                captures,
+                inline_body,
+                own_parameters_from,
+                inferred_result: None,
+            },
+        ))
     }
 
     pub(super) fn checked_local_callable_reference(
@@ -1203,53 +1198,18 @@ impl BodyLowering<'_> {
             // the diagnostic placeholder `<anonymous>` into common IR: angle-bracket names are
             // illegal JVM methods, and other targets own their own physical spelling.
             let enclosing_name = body.debug_name().unwrap_or_default().to_owned();
-            let binding_name = source_lambda.binding_name().map(str::to_owned);
             // A local binding contributes to the lambda CLASS name, not to its implementation
             // method. Inside `init { val x = { ... } }`, for example, the class is `C$x$1` while
             // the method remains in the class-initializer sequence.
             let implementation_name = body.debug_name().unwrap_or_default().to_owned();
-            let rendered_prefix = [Some(enclosing_name.as_str()), binding_name.as_deref()]
-                .into_iter()
-                .flatten()
-                .filter(|segment| !segment.is_empty())
-                .collect::<Vec<_>>()
-                .join("$");
-            let next = |select: &dyn Fn(&crate::ir::IrLambdaOrigin) -> Option<u32>| {
-                self.ir
-                    .lambda_origins
-                    .values()
-                    .filter_map(select)
-                    .max()
-                    .map_or(0, |ordinal| ordinal.saturating_add(1))
-            };
-            let identity = next(&|origin| Some(origin.identity));
-            let implementation_ordinal = next(&|origin| {
-                (origin.lexical_owner == owner && origin.implementation_name == implementation_name)
-                    .then_some(origin.implementation_ordinal)
-            });
-            let ordinal = next(&|origin| {
-                let origin_prefix = [
-                    Some(origin.enclosing_name.as_str()),
-                    origin.binding_name.as_deref(),
-                ]
-                .into_iter()
-                .flatten()
-                .filter(|segment| !segment.is_empty())
-                .collect::<Vec<_>>()
-                .join("$");
-                (origin.lexical_owner == owner && origin_prefix == rendered_prefix)
-                    .then_some(origin.ordinal)
-            });
-            let previous = self.ir.lambda_origins.insert(
+            record_lambda_origin(
+                self.ir,
                 function,
-                crate::ir::IrLambdaOrigin {
-                    identity,
+                LambdaOriginSpec {
                     lexical_owner: owner,
                     enclosing_name,
-                    binding_name,
-                    ordinal,
+                    binding_name: source_lambda.binding_name().map(str::to_owned),
                     implementation_name,
-                    implementation_ordinal,
                     receiver_parameter,
                     label: source_lambda.label().map(str::to_owned),
                     form: match source_lambda.form() {
@@ -1260,10 +1220,8 @@ impl BodyLowering<'_> {
                     },
                     explicit_suspend: source_lambda.explicit_suspend(),
                     restricted_receiver: source_lambda.restricted_receiver(),
-                    class_provenance: None,
                 },
             );
-            assert!(previous.is_none(), "one FIR lambda has one semantic origin");
         }
         Ok((function, owner))
     }
@@ -1476,26 +1434,14 @@ impl BodyLowering<'_> {
             })?
             .get();
         let inline = if retain_inline_template {
-            let inline =
-                inline_callable_body(nested.ir, &roots, result, body.has_implicit_return());
-            let (inline, _) = crate::ir::clone_expression_dag(nested.ir, inline);
-            // The clone is the call site's template. A `Unit` body reuses its source block, so
-            // reshape only the clone: the callable method keeps the block lowering built.
-            if body.has_implicit_return() && result == Ty::Unit {
-                reshape_cloned_unit_inline_block(nested.ir, inline);
-            }
-            Some(
-                super::inline_returns::prepare_inline_template(
-                    nested.ir,
-                    inline,
-                    result,
-                    true,
-                    &mut nested.next_temporary,
-                )
-                .ok_or(FirLoweringFailure::MissingBodyResult {
-                    origin: body_origin(body),
-                })?,
-            )
+            Some(build_inline_lambda_template(
+                nested.ir,
+                &roots,
+                result,
+                body.has_implicit_return(),
+                body_origin(body),
+                &mut nested.next_temporary,
+            )?)
         } else {
             None
         };
@@ -1792,14 +1738,12 @@ fn local_function_parameter_identities(
         .enumerate()
         .map(|(ordinal, capture)| {
             let declared = captured_declaration(ir, enclosing, enclosing_slots, capture)?;
-            Ok(crate::ir::IrParameterIdentity::captured_value(
+            Ok(captured_value_parameter_identity(
                 declared.name,
                 u32::try_from(ordinal).expect("too many captured parameters"),
-                crate::ir::IrValueCapture {
-                    declaration: declared.declaration,
-                    capturer,
-                    crossinline_parameter: crossinline[ordinal],
-                },
+                declared.declaration,
+                capturer,
+                crossinline[ordinal],
             ))
         })
         .collect::<Result<Vec<_>, FirLoweringFailure>>()?;
@@ -2033,4 +1977,256 @@ struct LocalReferenceValues<'a> {
     contexts: &'a [ExprId],
     captures: &'a [ExprId],
     extension_receiver: Option<ExprId>,
+}
+
+/// Shared lambda origin specification recorded for both source-checked lambdas and plugin lambdas.
+pub(crate) struct LambdaOriginSpec {
+    pub lexical_owner: Option<crate::types::TypeName>,
+    pub enclosing_name: String,
+    pub binding_name: Option<String>,
+    pub implementation_name: String,
+    pub receiver_parameter: Option<u32>,
+    pub label: Option<String>,
+    pub form: crate::ir::IrLambdaForm,
+    pub explicit_suspend: bool,
+    pub restricted_receiver: bool,
+}
+
+/// Shared inputs for finalizing one lambda's callable implementation body and inline template.
+pub(crate) struct LambdaBodySpec {
+    pub function: u32,
+    pub roots: Vec<ExprId>,
+    pub result: Ty,
+    pub implicit_return: bool,
+    pub unit_as_value: bool,
+    pub origin: crate::fir::OriginId,
+}
+
+/// Shared inputs for registering lambda-expression facts and allocating the [`IrExpr::Lambda`] node.
+pub(crate) struct LambdaExprSpec {
+    pub function: u32,
+    pub arity: u8,
+    pub captures: Vec<ExprId>,
+    pub inline_body: ExprId,
+    pub own_parameters_from: u32,
+    pub inferred_result: Option<Ty>,
+}
+
+/// Records one lambda's semantic origin with shared identity, implementation ordinal, and source
+/// ordinal numbering.
+pub(crate) fn record_lambda_origin(
+    ir: &mut crate::ir::IrFile,
+    function: u32,
+    spec: LambdaOriginSpec,
+) {
+    let LambdaOriginSpec {
+        lexical_owner,
+        enclosing_name,
+        binding_name,
+        implementation_name,
+        receiver_parameter,
+        label,
+        form,
+        explicit_suspend,
+        restricted_receiver,
+    } = spec;
+    let lambda_prefix = |enclosing: &str, binding: Option<&str>| {
+        [Some(enclosing), binding]
+            .into_iter()
+            .flatten()
+            .filter(|segment| !segment.is_empty())
+            .collect::<Vec<_>>()
+            .join("$")
+    };
+    let rendered_prefix = lambda_prefix(&enclosing_name, binding_name.as_deref());
+    let next = |select: &dyn Fn(&crate::ir::IrLambdaOrigin) -> Option<u32>| {
+        ir.lambda_origins
+            .values()
+            .filter_map(select)
+            .max()
+            .map_or(0, |ordinal| ordinal.saturating_add(1))
+    };
+    let identity = next(&|origin| Some(origin.identity));
+    let implementation_ordinal = next(&|origin| {
+        (origin.lexical_owner == lexical_owner && origin.implementation_name == implementation_name)
+            .then_some(origin.implementation_ordinal)
+    });
+    let ordinal = next(&|origin| {
+        let origin_prefix = lambda_prefix(&origin.enclosing_name, origin.binding_name.as_deref());
+        (origin.lexical_owner == lexical_owner && origin_prefix == rendered_prefix)
+            .then_some(origin.ordinal)
+    });
+    let previous = ir.lambda_origins.insert(
+        function,
+        crate::ir::IrLambdaOrigin {
+            identity,
+            lexical_owner,
+            enclosing_name,
+            binding_name,
+            ordinal,
+            implementation_name,
+            implementation_ordinal,
+            receiver_parameter,
+            label,
+            form,
+            explicit_suspend,
+            restricted_receiver,
+            class_provenance: None,
+        },
+    );
+    assert!(previous.is_none(), "one FIR lambda has one semantic origin");
+}
+
+/// Returns the next 1-based local-class-name ordinal for a generated local/lambda class under
+/// `source`, `lexical_owner`, and `segments`.
+pub(crate) fn next_local_class_name_ordinal(
+    ir: &crate::ir::IrFile,
+    source: crate::ir::IrLocalClassNameRoot,
+    lexical_owner: Option<crate::ir::IrLocalClassOwner>,
+    segments: &[String],
+) -> u32 {
+    ir.lambda_origins
+        .values()
+        .filter_map(|origin| origin.class_provenance.as_ref())
+        .chain(ir.local_class_name_provenance.values())
+        .chain(ir.callable_reference_provenance.values())
+        .filter(|provenance| {
+            provenance.source == source
+                && provenance.lexical_owner == lexical_owner
+                && provenance.segments.as_ref() == segments
+        })
+        .filter_map(|provenance| provenance.ordinal)
+        .max()
+        .map_or(1, |max| max.saturating_add(1))
+}
+
+/// Builds the [`IrParameterIdentity`] for one lambda value capture.
+pub(crate) fn captured_value_parameter_identity(
+    name: Option<String>,
+    slot: u32,
+    declaration: crate::ir::IrCapturedDeclaration,
+    capturer: crate::ir::IrCapturingCallable,
+    crossinline_parameter: Option<u32>,
+) -> crate::ir::IrParameterIdentity {
+    crate::ir::IrParameterIdentity::captured_value(
+        name,
+        slot,
+        crate::ir::IrValueCapture {
+            declaration,
+            capturer,
+            crossinline_parameter,
+        },
+    )
+}
+
+/// Builds and prepares one lambda's inline template expression before callable-body finalization.
+pub(crate) fn build_inline_lambda_template(
+    ir: &mut crate::ir::IrFile,
+    roots: &[ExprId],
+    result: Ty,
+    implicit_return: bool,
+    origin: crate::fir::OriginId,
+    next_temporary: &mut u32,
+) -> Result<ExprId, FirLoweringFailure> {
+    let inline = inline_callable_body(ir, roots, result, implicit_return);
+    let (inline, _) = crate::ir::clone_expression_dag(ir, inline);
+    // The clone is the call site's template. A `Unit` body reuses its source block, so
+    // reshape only the clone: the callable method keeps the block lowering built.
+    if implicit_return && result == Ty::Unit {
+        reshape_cloned_unit_inline_block(ir, inline);
+    }
+    super::inline_returns::prepare_inline_template(ir, inline, result, true, next_temporary)
+        .ok_or(FirLoweringFailure::MissingBodyResult { origin })
+}
+
+/// Finalizes both the callable implementation body and the prepared inline template for one lambda.
+pub(crate) fn finalize_lambda_bodies(
+    ir: &mut crate::ir::IrFile,
+    spec: LambdaBodySpec,
+) -> Result<ExprId, FirLoweringFailure> {
+    let LambdaBodySpec {
+        function,
+        roots,
+        result,
+        implicit_return,
+        unit_as_value,
+        origin,
+    } = spec;
+    let mut next_temporary = crate::inline_expansion::fresh_value_base(ir);
+    let inline_body = build_inline_lambda_template(
+        ir,
+        &roots,
+        result,
+        implicit_return,
+        origin,
+        &mut next_temporary,
+    )?;
+    let callable_body = finish_callable_body(
+        ir,
+        roots,
+        result,
+        implicit_return,
+        super::CallableBodyShape {
+            unit_as_value,
+            lambda_body: true,
+        },
+        None,
+        origin,
+    )?;
+    if super::inline_returns::reachable_checked_returns(ir, callable_body)
+        .iter()
+        .any(|(_, depth)| *depth > 0)
+    {
+        ir.inline_only_fns.insert(function);
+    }
+    ir.functions[function as usize].body = Some(callable_body);
+    Ok(inline_body)
+}
+
+/// Records reflection provenance for a source-backed lambda expression.
+pub(crate) fn record_lambda_provenance(
+    ir: &mut crate::ir::IrFile,
+    impl_fn: u32,
+    class_provenance: Option<crate::ir::IrLocalClassNameProvenance>,
+    type_parameters: Vec<crate::ir::IrTypeParameter>,
+    closure_type_parameters: Vec<crate::ir::IrTypeParameter>,
+) {
+    if let Some(origin) = ir.lambda_origins.get_mut(&impl_fn) {
+        origin.class_provenance = class_provenance;
+    }
+    ir.record_lambda_type_parameters(impl_fn, type_parameters);
+    ir.record_lambda_closure_type_parameters(impl_fn, closure_type_parameters);
+    ir.record_lambda_class_provenance(
+        impl_fn,
+        crate::ir::type_reflection::LambdaClassProvenance::SourceFunction,
+    );
+}
+
+/// Records common lambda-expression facts and constructs the [`IrExpr::Lambda`] node.
+pub(crate) fn create_lambda_expression(ir: &mut crate::ir::IrFile, spec: LambdaExprSpec) -> ExprId {
+    let LambdaExprSpec {
+        function,
+        arity,
+        captures,
+        inline_body,
+        own_parameters_from,
+        inferred_result,
+    } = spec;
+    if let Some(inferred) = inferred_result {
+        ir.lambda_inferred_results.insert(function, inferred);
+    }
+    let previous = ir
+        .lambda_own_params_from
+        .insert(function, own_parameters_from);
+    assert!(
+        previous.is_none_or(|previous| previous == own_parameters_from),
+        "one FIR lambda has one capture prefix"
+    );
+    ir.add_expr(IrExpr::Lambda {
+        impl_fn: function,
+        arity,
+        captures,
+        sam: None,
+        inline_body: Some(inline_body),
+    })
 }

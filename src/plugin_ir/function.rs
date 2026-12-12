@@ -2,17 +2,19 @@
 //! and the index, its statements and expressions from checked FIR.
 
 use krusty_plugin_api::ir::{
-    BodyIr, CallIr, CallableIdentity, CallableKind, Callee, Constant, ExpressionIr, ExpressionKind,
-    FunctionIr, ParameterIr, StatementIr, ValueId, VariableIr, Visibility,
+    BlockIr, BodyIr, BranchIr, CallIr, CallOrigin, CallableIdentity, CallableKind, Callee, CatchIr,
+    ClassName, Classifier, Constant, ExpressionIr, ExpressionKind, FunctionIr, ParameterIr,
+    StatementIr, TryIr, TypeIdentity, ValueId, VariableIr, Visibility, WhenIr, WhenOrigin,
 };
 
 use crate::ast::{AnnotationRef, File, FunBody, FunDecl, Param};
 use crate::compiler::ObservedBody;
 use crate::diag::Span;
 use crate::fir::{
-    DeclarationId, FirCall, FirCallArgument, FirCallTarget, FirConstant, FirConversion,
-    FirConversionKind, FirExprId, FirExprKind, FirJumpKind, FirPropertyDispatch, FirPropertyTarget,
-    FirStatementId, FirStatementKind, FirTypeParameterRef, LocalValueId, Origin,
+    DeclarationId, FirBinaryOperation, FirCall, FirCallArgument, FirCallTarget, FirConstant,
+    FirConversion, FirConversionKind, FirExprId, FirExprKind, FirIntrinsic, FirJumpKind,
+    FirPropertyDispatch, FirPropertyTarget, FirStatementId, FirStatementKind, FirTypeParameterRef,
+    FirUnaryOperation, LocalValueId, Origin, SyntheticOriginKind,
 };
 use crate::fx_hash::HashMap;
 use crate::libraries::ExternalCallableKind;
@@ -27,6 +29,7 @@ use crate::diag::kotlinc_offsets::Utf16Offsets;
 pub(super) fn encode_function(
     observed: &ObservedBody<'_>,
     declaration: DeclarationId,
+    raw_text: &str,
     offsets: &Utf16Offsets,
     calls: &CallSpans,
     positions: &HashMap<DeclarationId, (u32, u32)>,
@@ -91,10 +94,11 @@ pub(super) fn encode_function(
     }
     let mut encoder = BodyEncoder {
         observed,
+        raw_text,
         offsets,
         calls,
         positions,
-        values: HashMap::default(),
+        values: Vec::new(),
     };
     let mut parameters = Vec::new();
     for (parameter, written) in body.parameters().iter().zip(&syntax.params) {
@@ -104,9 +108,7 @@ pub(super) fn encode_function(
                 format!("{what} of the parameter `{}` of `{name}`", written.name),
             ));
         }
-        encoder
-            .values
-            .insert(parameter.value, encoder.values.len() as u32);
+        encoder.values.push(parameter.value);
         parameters.push(ParameterIr {
             span: plugin_span(offsets, written.span),
             name: written.name.clone(),
@@ -181,12 +183,12 @@ fn parameter_shape(parameter: &Param) -> Option<&'static str> {
 
 struct BodyEncoder<'a, 'o> {
     observed: &'a ObservedBody<'o>,
+    raw_text: &'a str,
     offsets: &'a Utf16Offsets,
     calls: &'a CallSpans,
     positions: &'a HashMap<DeclarationId, (u32, u32)>,
-    /// The plugin IR's number for each value the body reads or writes: its parameters, then its
-    /// locals in declaration order.
-    values: HashMap<LocalValueId, u32>,
+    /// Lexical stack of active value declarations: parameters, then locals in active scopes.
+    values: Vec<LocalValueId>,
 }
 
 impl BodyEncoder<'_, '_> {
@@ -207,6 +209,10 @@ impl BodyEncoder<'_, '_> {
     fn span(&self, origin: crate::fir::OriginId) -> Result<Span, Refusal> {
         match self.observed.source_map.origins().get(origin) {
             Some(Origin::Source { span, .. }) => Ok(span),
+            Some(Origin::Synthetic {
+                cause,
+                kind: SyntheticOriginKind::StringTemplateLiteral,
+            }) => self.span(cause),
             Some(Origin::Synthetic { cause, kind }) => {
                 let span = self
                     .observed
@@ -296,8 +302,7 @@ impl BodyEncoder<'_, '_> {
                     }
                     _ => None,
                 };
-                let next = self.values.len() as u32;
-                self.values.insert(*target, next);
+                self.values.push(*target);
                 Ok(StatementIr::Variable(VariableIr {
                     span: plugin_span(self.offsets, span),
                     name: name.to_string(),
@@ -321,6 +326,63 @@ impl BodyEncoder<'_, '_> {
     ) -> Result<ExpressionIr, Refusal> {
         match conversion.map(|conversion| conversion.kind) {
             None | Some(FirConversionKind::NullabilityWidening { .. }) => self.expression(value),
+            Some(FirConversionKind::NumericWidening { to }) => {
+                let inner = self.expression(value)?;
+                let from_ty = self
+                    .observed
+                    .body
+                    .expr(value)
+                    .map(|expr| self.actualized_scalar_ty(expr.ty.get()))
+                    .ok_or_else(|| self.refuse(span, "missing widened expression"))?;
+                let to_ty = self.actualized_scalar_ty(to.get());
+                if from_ty == to_ty {
+                    return Ok(inner);
+                }
+                if !from_ty.is_numeric_or_char() || !to_ty.is_numeric() {
+                    return Err(self.refuse(span, "a non-scalar numeric widening"));
+                }
+                let TypeIdentity {
+                    classifier:
+                        Classifier::Class {
+                            class: from_class, ..
+                        },
+                    ..
+                } = self.ty(from_ty, span)?
+                else {
+                    return Err(self.refuse(span, "a non-class numeric widening source"));
+                };
+                let to_identity = self.ty(to_ty, span)?;
+                let Classifier::Class {
+                    class: to_class, ..
+                } = &to_identity.classifier
+                else {
+                    return Err(self.refuse(span, "a non-class numeric widening target"));
+                };
+                let target_name = to_class
+                    .classes
+                    .last()
+                    .ok_or_else(|| self.refuse(span, "an unnamed numeric widening target"))?;
+                Ok(ExpressionIr {
+                    span: inner.span,
+                    kind: ExpressionKind::Call(Box::new(CallIr {
+                        callee: Callee::External(Box::new(CallableIdentity {
+                            kind: CallableKind::Function {
+                                name: format!("to{target_name}"),
+                            },
+                            package: from_class.package,
+                            classes: from_class.classes,
+                            type_parameters: 0,
+                            context_parameters: Vec::new(),
+                            extension_receiver: None,
+                            value_parameters: Vec::new(),
+                        })),
+                        origin: CallOrigin::None,
+                        ty: to_identity,
+                        type_arguments: Vec::new(),
+                        arguments: vec![Some(inner)],
+                    })),
+                })
+            }
             Some(other) => {
                 Err(self.refuse(span, format!("the conversion {}", conversion_kind(&other))))
             }
@@ -329,8 +391,9 @@ impl BodyEncoder<'_, '_> {
 
     fn value(&self, value: LocalValueId, span: Span) -> Result<ValueId, Refusal> {
         self.values
-            .get(&value)
-            .map(|&id| ValueId(id))
+            .iter()
+            .rposition(|&id| id == value)
+            .map(|id| ValueId(id as u32))
             .ok_or_else(|| self.refuse(span, "a value the compiler introduced"))
     }
 
@@ -443,6 +506,142 @@ impl BodyEncoder<'_, '_> {
                     kind: ExpressionKind::Call(Box::new(call)),
                 });
             }
+            FirExprKind::Block { statements, result } => {
+                let saved = self.values.len();
+                let mut block_stmts =
+                    Vec::with_capacity(statements.len() + usize::from(result.is_some()));
+                let encoded = (|| {
+                    for &statement in statements.iter() {
+                        block_stmts.push(self.statement(statement)?);
+                    }
+                    if let Some(result) = result {
+                        block_stmts.push(StatementIr::Expression(self.expression(*result)?));
+                    }
+                    Ok(ExpressionKind::Block(Box::new(BlockIr {
+                        ty: self.ty(expression.ty.get(), span)?,
+                        statements: block_stmts,
+                    })))
+                })();
+                self.values.truncate(saved);
+                encoded?
+            }
+            FirExprKind::StringTemplate(parts) => {
+                ExpressionKind::StringConcatenation(self.string_template(parts, span)?)
+            }
+            FirExprKind::Unary {
+                operation: FirUnaryOperation::BooleanNot,
+                operand,
+            } => {
+                let operand = self.expression(*operand)?;
+                ExpressionKind::Call(Box::new(self.boolean_not_call(operand, CallOrigin::None)))
+            }
+            FirExprKind::Equality {
+                operation,
+                lhs,
+                rhs,
+                ..
+            } => return self.binary_operator(*operation, *lhs, *rhs, span),
+            FirExprKind::Binary {
+                operation,
+                lhs,
+                rhs,
+                ..
+            } => return self.binary_operator(*operation, *lhs, *rhs, span),
+            FirExprKind::ComparisonCall { operation, call } => {
+                return self.comparison_call(*operation, call, span);
+            }
+            FirExprKind::Conditional {
+                condition,
+                then_branch,
+                then_conversion,
+                else_branch,
+                else_conversion,
+                deeply_exhaustive,
+            } => {
+                let cond_ir = self.expression(*condition)?;
+                let mut then_ir = self.converted(*then_branch, *then_conversion, span)?;
+                let when_ty = self.ty(expression.ty.get(), span)?;
+                if !*deeply_exhaustive {
+                    if let ExpressionKind::Block(block) = &mut then_ir.kind {
+                        block.ty = when_ty.clone();
+                    }
+                }
+                let branch_span = krusty_plugin_api::ir::Span {
+                    start: cond_ir.span.start,
+                    end: then_ir.span.end,
+                };
+                let mut branches = vec![BranchIr {
+                    span: branch_span,
+                    condition: cond_ir,
+                    result: then_ir,
+                }];
+                if *deeply_exhaustive {
+                    let else_ir = self.converted(*else_branch, *else_conversion, span)?;
+                    branches.push(BranchIr {
+                        span: else_ir.span,
+                        condition: bool_const(else_ir.span, true),
+                        result: else_ir,
+                    });
+                }
+                ExpressionKind::When(Box::new(WhenIr {
+                    ty: when_ty,
+                    origin: WhenOrigin::If,
+                    branches,
+                }))
+            }
+            FirExprKind::Throw(value) => ExpressionKind::Throw(Box::new(self.expression(*value)?)),
+            FirExprKind::Try {
+                body: try_body,
+                catches,
+                finally,
+            } => {
+                let try_result = Box::new(self.expression(*try_body)?);
+                let mut encoded_catches = Vec::with_capacity(catches.len());
+                for catch in catches.iter() {
+                    let catch_span = self.span(catch.origin)?;
+                    let param_ty = self.ty(catch.parameter_ty.get(), catch_span)?;
+                    let param_name = self
+                        .observed
+                        .body
+                        .debug_value_name(catch.parameter)
+                        .unwrap_or("_")
+                        .to_string();
+                    let saved = self.values.len();
+                    self.values.push(catch.parameter);
+                    let result = self.expression(catch.body);
+                    self.values.truncate(saved);
+                    let result = result?;
+                    let param_span = plugin_span(self.offsets, catch_span);
+                    let catch_start = self
+                        .calls
+                        .catch_keyword(catch_span)
+                        .map(|kw| plugin_span(self.offsets, kw).start)
+                        .unwrap_or(param_span.start);
+                    encoded_catches.push(CatchIr {
+                        span: krusty_plugin_api::ir::Span {
+                            start: catch_start,
+                            end: result.span.end,
+                        },
+                        parameter: VariableIr {
+                            span: param_span,
+                            name: param_name,
+                            ty: param_ty,
+                            mutable: false,
+                            initializer: None,
+                        },
+                        result,
+                    });
+                }
+                let finally = finally
+                    .map(|expr| self.expression(expr).map(Box::new))
+                    .transpose()?;
+                ExpressionKind::Try(Box::new(TryIr {
+                    ty: self.ty(expression.ty.get(), span)?,
+                    try_result,
+                    catches: encoded_catches,
+                    finally,
+                }))
+            }
             other => {
                 return Err(self.refuse(span, format!("the expression {}", expression_kind(other))))
             }
@@ -453,14 +652,458 @@ impl BodyEncoder<'_, '_> {
         })
     }
 
+    fn boolean_not_call(&self, receiver: ExpressionIr, origin: CallOrigin) -> CallIr {
+        CallIr {
+            callee: Callee::External(Box::new(CallableIdentity {
+                kind: CallableKind::Function { name: "not".into() },
+                package: "kotlin".into(),
+                classes: vec!["Boolean".into()],
+                type_parameters: 0,
+                context_parameters: Vec::new(),
+                extension_receiver: None,
+                value_parameters: Vec::new(),
+            })),
+            origin,
+            ty: bool_type(),
+            type_arguments: Vec::new(),
+            arguments: vec![Some(receiver)],
+        }
+    }
+
+    fn binary_operator(
+        &mut self,
+        operation: FirBinaryOperation,
+        lhs: FirExprId,
+        rhs: FirExprId,
+        span: Span,
+    ) -> Result<ExpressionIr, Refusal> {
+        let ir_span = plugin_span(self.offsets, span);
+        match operation {
+            FirBinaryOperation::Equal
+            | FirBinaryOperation::NotEqual
+            | FirBinaryOperation::ReferentialEqual
+            | FirBinaryOperation::ReferentialNotEqual => {
+                let lhs_ir = self.expression(lhs)?;
+                let rhs_ir = self.expression(rhs)?;
+                let (fn_name, origin, wrap_not) = match operation {
+                    FirBinaryOperation::Equal => ("EQEQ", CallOrigin::Eqeq, false),
+                    FirBinaryOperation::NotEqual => ("EQEQ", CallOrigin::Excleq, true),
+                    FirBinaryOperation::ReferentialEqual => ("EQEQEQ", CallOrigin::Eqeqeq, false),
+                    FirBinaryOperation::ReferentialNotEqual => {
+                        ("EQEQEQ", CallOrigin::Excleqeq, true)
+                    }
+                    _ => unreachable!(),
+                };
+                let eq_call = ExpressionIr {
+                    span: ir_span,
+                    kind: ExpressionKind::Call(Box::new(CallIr {
+                        callee: Callee::External(Box::new(CallableIdentity {
+                            kind: CallableKind::Function {
+                                name: fn_name.into(),
+                            },
+                            package: "kotlin.internal.ir".into(),
+                            classes: Vec::new(),
+                            type_parameters: 0,
+                            context_parameters: Vec::new(),
+                            extension_receiver: None,
+                            value_parameters: vec![any_nullable_type(), any_nullable_type()],
+                        })),
+                        origin,
+                        ty: bool_type(),
+                        type_arguments: Vec::new(),
+                        arguments: vec![Some(lhs_ir), Some(rhs_ir)],
+                    })),
+                };
+                Ok(if wrap_not {
+                    ExpressionIr {
+                        span: ir_span,
+                        kind: ExpressionKind::Call(Box::new(
+                            self.boolean_not_call(eq_call, origin),
+                        )),
+                    }
+                } else {
+                    eq_call
+                })
+            }
+            FirBinaryOperation::Less
+            | FirBinaryOperation::LessOrEqual
+            | FirBinaryOperation::Greater
+            | FirBinaryOperation::GreaterOrEqual => {
+                let lhs_ty = self
+                    .observed
+                    .body
+                    .expr(lhs)
+                    .map(|expr| expr.ty.get())
+                    .ok_or_else(|| self.refuse(span, "missing comparison operand"))?;
+                let rhs_ty = self
+                    .observed
+                    .body
+                    .expr(rhs)
+                    .map(|expr| expr.ty.get())
+                    .ok_or_else(|| self.refuse(span, "missing comparison operand"))?;
+                if lhs_ty != rhs_ty {
+                    return Err(self.refuse(span, "a comparison between differing operand types"));
+                }
+                let param_ty = self.ty(lhs_ty, span)?;
+                let lhs_ir = self.expression(lhs)?;
+                let rhs_ir = self.expression(rhs)?;
+                self.relational_ir_call(operation, param_ty, lhs_ir, rhs_ir, span)
+            }
+            FirBinaryOperation::BooleanAnd => {
+                let lhs_ir = self.expression(lhs)?;
+                let rhs_ir = self.expression(rhs)?;
+                let rhs_span = rhs_ir.span;
+                Ok(ExpressionIr {
+                    span: ir_span,
+                    kind: ExpressionKind::When(Box::new(WhenIr {
+                        ty: bool_type(),
+                        origin: WhenOrigin::AndAnd,
+                        branches: vec![
+                            BranchIr {
+                                span: ir_span,
+                                condition: lhs_ir,
+                                result: rhs_ir,
+                            },
+                            BranchIr {
+                                span: rhs_span,
+                                condition: bool_const(rhs_span, true),
+                                result: bool_const(rhs_span, false),
+                            },
+                        ],
+                    })),
+                })
+            }
+            FirBinaryOperation::BooleanOr => {
+                let lhs_ir = self.expression(lhs)?;
+                let rhs_ir = self.expression(rhs)?;
+                let lhs_span = lhs_ir.span;
+                let rhs_span = rhs_ir.span;
+                Ok(ExpressionIr {
+                    span: ir_span,
+                    kind: ExpressionKind::When(Box::new(WhenIr {
+                        ty: bool_type(),
+                        origin: WhenOrigin::OrOr,
+                        branches: vec![
+                            BranchIr {
+                                span: lhs_span,
+                                condition: lhs_ir,
+                                result: bool_const(lhs_span, true),
+                            },
+                            BranchIr {
+                                span: rhs_span,
+                                condition: bool_const(rhs_span, true),
+                                result: rhs_ir,
+                            },
+                        ],
+                    })),
+                })
+            }
+            other => Err(self.refuse(span, format!("the binary operation {other:?}"))),
+        }
+    }
+
+    fn comparison_call(
+        &mut self,
+        operation: FirBinaryOperation,
+        call: &FirCall,
+        span: Span,
+    ) -> Result<ExpressionIr, Refusal> {
+        let ir_span = plugin_span(self.offsets, span);
+        let (_, origin) = self.relational_spec(operation, span)?;
+        let compare_call = if let FirCallTarget::Intrinsic {
+            operation:
+                FirIntrinsic::PrimitiveCompare {
+                    operand,
+                    direct_relational,
+                },
+            ..
+        } = &call.target
+        {
+            let (lhs, rhs, rhs_conv, lhs_ty, rhs_ty) =
+                self.primitive_compare_operands(call, span)?;
+            if *direct_relational
+                && operand.get().is_numeric()
+                && lhs_ty != Ty::Char
+                && rhs_ty != Ty::Char
+            {
+                let param_ty = self.ty(operand.get(), span)?;
+                let lhs_ir = self.converted(lhs.value, lhs.conversion, span)?;
+                let rhs_ir = self.converted(rhs, rhs_conv, span)?;
+                return self.relational_ir_call(operation, param_ty, lhs_ir, rhs_ir, span);
+            }
+            self.primitive_compare_to_call(operand.get(), call, origin, span)?
+        } else {
+            let mut compare_call = self.call(call, Ty::Int, span)?;
+            compare_call.origin = origin;
+            compare_call
+        };
+
+        let cmp_ir = ExpressionIr {
+            span: ir_span,
+            kind: ExpressionKind::Call(Box::new(compare_call)),
+        };
+        let zero = ExpressionIr {
+            span: ir_span,
+            kind: ExpressionKind::Constant(Constant::Int(0)),
+        };
+        self.relational_ir_call(operation, int_type(), cmp_ir, zero, span)
+    }
+
+    fn primitive_compare_operands<'c>(
+        &self,
+        call: &'c FirCall,
+        span: Span,
+    ) -> Result<
+        (
+            &'c crate::fir::FirReceiver,
+            FirExprId,
+            Option<FirConversion>,
+            Ty,
+            Ty,
+        ),
+        Refusal,
+    > {
+        let Some(lhs) = &call.dispatch_receiver else {
+            return Err(self.refuse(span, "missing primitive comparison receiver"));
+        };
+        let [FirCallArgument::Expression {
+            parameter: 0,
+            value: rhs,
+            conversion: rhs_conv,
+        }] = call.arguments.as_ref()
+        else {
+            return Err(self.refuse(span, "unsupported primitive comparison arguments"));
+        };
+        let lhs_ty = self
+            .observed
+            .body
+            .expr(lhs.value)
+            .map(|expr| self.actualized_scalar_ty(expr.ty.get()))
+            .ok_or_else(|| self.refuse(span, "missing primitive comparison receiver"))?;
+        let rhs_ty = self
+            .observed
+            .body
+            .expr(*rhs)
+            .map(|expr| self.actualized_scalar_ty(expr.ty.get()))
+            .ok_or_else(|| self.refuse(span, "missing primitive comparison argument"))?;
+        Ok((lhs, *rhs, *rhs_conv, lhs_ty, rhs_ty))
+    }
+
+    fn actualized_scalar_ty(&self, ty: Ty) -> Ty {
+        let ty = ty.canonical_semantic();
+        if let TyKind::Obj(name, arguments) = ty.kind() {
+            if arguments.is_empty()
+                && self
+                    .observed
+                    .index
+                    .source_fragments()
+                    .is_aliased_expect(name)
+            {
+                if let Some(header) = self.observed.index.type_alias_by_identity(name) {
+                    return header.expansion.get().canonical_semantic();
+                }
+            }
+        }
+        ty
+    }
+
+    fn primitive_compare_to_call(
+        &mut self,
+        operand: Ty,
+        call: &FirCall,
+        origin: CallOrigin,
+        span: Span,
+    ) -> Result<CallIr, Refusal> {
+        let (lhs, rhs, rhs_conv, lhs_ty, rhs_ty) = self.primitive_compare_operands(call, span)?;
+        let (owner_ty, param_ty, lhs_ir, rhs_ir) =
+            if is_scalar_primitive(lhs_ty) && is_scalar_primitive(rhs_ty) {
+                (
+                    lhs_ty,
+                    rhs_ty,
+                    self.expression(lhs.value)?,
+                    self.expression(rhs)?,
+                )
+            } else {
+                (
+                    operand,
+                    operand,
+                    self.converted(lhs.value, lhs.conversion, span)?,
+                    self.converted(rhs, rhs_conv, span)?,
+                )
+            };
+        let TypeIdentity {
+            classifier: Classifier::Class { class, .. },
+            ..
+        } = self.ty(owner_ty, span)?
+        else {
+            return Err(self.refuse(span, "non-class primitive compareTo receiver"));
+        };
+        let param_identity = self.ty(param_ty, span)?;
+        Ok(CallIr {
+            callee: Callee::External(Box::new(CallableIdentity {
+                kind: CallableKind::Function {
+                    name: "compareTo".into(),
+                },
+                package: class.package,
+                classes: class.classes,
+                type_parameters: 0,
+                context_parameters: Vec::new(),
+                extension_receiver: None,
+                value_parameters: vec![param_identity],
+            })),
+            origin,
+            ty: int_type(),
+            type_arguments: Vec::new(),
+            arguments: vec![Some(lhs_ir), Some(rhs_ir)],
+        })
+    }
+
+    fn relational_spec(
+        &self,
+        operation: FirBinaryOperation,
+        span: Span,
+    ) -> Result<(&'static str, CallOrigin), Refusal> {
+        Ok(match operation {
+            FirBinaryOperation::Less => ("less", CallOrigin::Lt),
+            FirBinaryOperation::LessOrEqual => ("lessOrEqual", CallOrigin::Lteq),
+            FirBinaryOperation::Greater => ("greater", CallOrigin::Gt),
+            FirBinaryOperation::GreaterOrEqual => ("greaterOrEqual", CallOrigin::Gteq),
+            other => return Err(self.refuse(span, format!("the comparison operation {other:?}"))),
+        })
+    }
+
+    fn relational_ir_call(
+        &self,
+        operation: FirBinaryOperation,
+        param_ty: TypeIdentity,
+        lhs_ir: ExpressionIr,
+        rhs_ir: ExpressionIr,
+        span: Span,
+    ) -> Result<ExpressionIr, Refusal> {
+        let ir_span = plugin_span(self.offsets, span);
+        let (fn_name, origin) = self.relational_spec(operation, span)?;
+        Ok(ExpressionIr {
+            span: ir_span,
+            kind: ExpressionKind::Call(Box::new(CallIr {
+                callee: Callee::External(Box::new(CallableIdentity {
+                    kind: CallableKind::Function {
+                        name: fn_name.into(),
+                    },
+                    package: "kotlin.internal.ir".into(),
+                    classes: Vec::new(),
+                    type_parameters: 0,
+                    context_parameters: Vec::new(),
+                    extension_receiver: None,
+                    value_parameters: vec![param_ty.clone(), param_ty],
+                })),
+                origin,
+                ty: bool_type(),
+                type_arguments: Vec::new(),
+                arguments: vec![Some(lhs_ir), Some(rhs_ir)],
+            })),
+        })
+    }
+
+    fn string_template(
+        &mut self,
+        parts: &[FirExprId],
+        span: Span,
+    ) -> Result<Vec<ExpressionIr>, Refusal> {
+        let bytes = self.raw_text.as_bytes();
+        let delim = if self
+            .raw_text
+            .get(span.lo as usize..span.hi as usize)
+            .is_some_and(|s| s.starts_with("\"\"\""))
+        {
+            3u32
+        } else {
+            1u32
+        };
+        let content_lo = (span.lo + delim).min(span.hi);
+        let content_hi = span.hi.saturating_sub(delim).max(content_lo);
+        let mut token_ranges: Vec<Option<(u32, u32)>> = Vec::with_capacity(parts.len());
+        for &part_id in parts {
+            let Some(part_expr) = self.observed.body.expr(part_id) else {
+                return Err(self.refuse(span, "an expression missing from its body"));
+            };
+            let is_literal = matches!(
+                self.observed.source_map.origins().get(part_expr.origin),
+                Some(Origin::Synthetic {
+                    kind: SyntheticOriginKind::StringTemplateLiteral,
+                    ..
+                })
+            );
+            if is_literal {
+                token_ranges.push(None);
+                continue;
+            }
+            let expr_span = self.span(part_expr.origin)?;
+            let mut left = expr_span.lo as usize;
+            while left > content_lo as usize && bytes[left - 1].is_ascii_whitespace() {
+                left -= 1;
+            }
+            let range = if left >= (content_lo as usize) + 2
+                && bytes[left - 2] == b'$'
+                && bytes[left - 1] == b'{'
+            {
+                let mut right = expr_span.hi as usize;
+                while right < content_hi as usize && bytes[right].is_ascii_whitespace() {
+                    right += 1;
+                }
+                if right < content_hi as usize && bytes[right] == b'}' {
+                    ((left - 2) as u32, (right + 1) as u32)
+                } else {
+                    (expr_span.lo, expr_span.hi)
+                }
+            } else if expr_span.lo > content_lo && bytes[(expr_span.lo - 1) as usize] == b'$' {
+                (expr_span.lo - 1, expr_span.hi)
+            } else {
+                (expr_span.lo, expr_span.hi)
+            };
+            token_ranges.push(Some(range));
+        }
+
+        let mut encoded = Vec::with_capacity(parts.len());
+        let mut pos = content_lo;
+        for (idx, &part_id) in parts.iter().enumerate() {
+            if let Some((_, tok_hi)) = token_ranges[idx] {
+                encoded.push(self.expression(part_id)?);
+                pos = tok_hi;
+            } else {
+                let end = token_ranges[idx + 1..]
+                    .iter()
+                    .flatten()
+                    .next()
+                    .map_or(content_hi, |&(tok_lo, _)| tok_lo);
+                let lit_span = Span::new(pos, end.max(pos));
+                let mut expr_ir = self.expression(part_id)?;
+                expr_ir.span = plugin_span(self.offsets, lit_span);
+                encoded.push(expr_ir);
+                pos = end.max(pos);
+            }
+        }
+        Ok(encoded)
+    }
+
     fn constant(&self, constant: &FirConstant, ty: Ty, span: Span) -> Result<Constant, Refusal> {
         Ok(match constant {
             FirConstant::Boolean(value) => Constant::Boolean(*value),
+            FirConstant::Int(value) if ty == Ty::Byte => Constant::Byte(
+                i8::try_from(*value)
+                    .map_err(|_| self.refuse(span, "a Byte constant out of range"))?,
+            ),
+            FirConstant::Int(value) if ty == Ty::Short => Constant::Short(
+                i16::try_from(*value)
+                    .map_err(|_| self.refuse(span, "a Short constant out of range"))?,
+            ),
             FirConstant::Int(value) if ty == Ty::Int => Constant::Int(
                 i32::try_from(*value)
                     .map_err(|_| self.refuse(span, "an Int constant out of range"))?,
             ),
             FirConstant::Long(value) => Constant::Long(*value),
+            FirConstant::Float(value) => Constant::FloatBits(value.to_bits()),
+            FirConstant::Double(value) => Constant::DoubleBits(value.to_bits()),
+            FirConstant::Char(value) => Constant::Char(*value),
             FirConstant::String(value) => Constant::String(
                 value
                     .as_str()
@@ -483,6 +1126,16 @@ impl BodyEncoder<'_, '_> {
                     None => None,
                 };
                 self.external_callee(*declaration, receiver, span)?
+            }
+            FirCallTarget::Intrinsic {
+                operation:
+                    FirIntrinsic::PrimitiveCompare {
+                        operand,
+                        direct_relational: _,
+                    },
+                ..
+            } => {
+                return self.primitive_compare_to_call(operand.get(), call, CallOrigin::None, span);
             }
             FirCallTarget::Intrinsic { .. } => {
                 return Err(self.refuse(span, "a call to a compiler intrinsic"))
@@ -552,6 +1205,7 @@ impl BodyEncoder<'_, '_> {
             .ok_or_else(|| self.refuse(span, "a call with a type argument left uninferred"))?;
         Ok(CallIr {
             callee,
+            origin: CallOrigin::None,
             ty: self.ty(ty, span)?,
             type_arguments,
             arguments,
@@ -615,6 +1269,11 @@ impl BodyEncoder<'_, '_> {
         }
         Ok(CallIr {
             callee: Callee::External(Box::new(identity)),
+            origin: if written.is_some() {
+                CallOrigin::None
+            } else {
+                CallOrigin::GetProperty
+            },
             ty: self.ty(ty, span)?,
             type_arguments: Vec::new(),
             arguments,
@@ -696,15 +1355,16 @@ impl BodyEncoder<'_, '_> {
         if realization.callable.external_property_identity.is_some() {
             return Err(self.refuse(span, "a call to a property accessor"));
         }
-        let (identity, layout) = external_callable_identity(platform, &realization, receiver)
-            .map_err(|what| self.refuse(span, what))?;
-        Ok((Callee::External(Box::new(identity)), layout))
+        external_callable_identity(platform, &realization, receiver)
+            .map(|(identity, layout)| (Callee::External(Box::new(identity)), layout))
+            .map_err(|what| self.refuse(span, what))
     }
 }
 
-/// The dependency callable `realization`, named for a member call or accessor by `receiver`'s
-/// class, alongside its argument layout in kotlinc's parameter order.
-fn external_callable_identity(
+/// Maps `realization` (and `receiver` when it is a member) into the canonical [`CallableIdentity`]
+/// and parameter [`Layout`] used by both encoding and decoding for functions and property
+/// accessors.
+pub(crate) fn external_callable_identity(
     platform: &dyn crate::libraries::SemanticPlatform,
     realization: &crate::libraries::ExternalCallableRealization,
     receiver: Option<TypeName>,
@@ -714,6 +1374,16 @@ fn external_callable_identity(
         ExternalCallableKind::TopLevel => (false, false),
         ExternalCallableKind::Extension => (false, true),
         ExternalCallableKind::Member => (true, false),
+        ExternalCallableKind::StaticFieldRead | ExternalCallableKind::StaticFieldWrite
+            if callable.external_property_identity.is_some() =>
+        {
+            (false, false)
+        }
+        ExternalCallableKind::InstanceFieldRead | ExternalCallableKind::InstanceFieldWrite
+            if callable.external_property_identity.is_some() =>
+        {
+            (true, false)
+        }
         other => return Err(format!("a call realized as {other:?}")),
     };
     if callable.context_count != 0 {
@@ -765,31 +1435,32 @@ fn external_callable_identity(
         if !formals.is_empty() {
             return Err("a generic property accessor".into());
         }
-        let declared = callable
-            .declared_params
-            .as_deref()
-            .ok_or_else(|| "a property accessor without declared parameters".to_string())?;
-        let declared = declared
-            .iter()
-            .map(|ty| identity(*ty, parameters))
-            .collect::<Result<Vec<_>, _>>()?;
         let (kind, value_parameters) = if is_setter {
+            let declared = callable
+                .declared_params
+                .as_deref()
+                .ok_or_else(|| "a property accessor without declared parameters".to_string())?;
+            let declared = declared
+                .iter()
+                .map(|ty| identity(*ty, parameters))
+                .collect::<Result<Vec<_>, _>>()?;
             if declared.len() != 1 {
                 return Err("a setter without exactly one parameter".into());
             }
             (
                 CallableKind::PropertySetter {
-                    name: property.name.clone(),
+                    name: property.name,
                 },
                 declared,
             )
         } else {
+            let declared = callable.declared_params.as_deref().unwrap_or(&[]);
             if !declared.is_empty() {
                 return Err("a getter with unexpected parameters".into());
             }
             (
                 CallableKind::Property {
-                    name: property.name.clone(),
+                    name: property.name,
                 },
                 Vec::new(),
             )
@@ -853,11 +1524,11 @@ fn external_callable_identity(
 }
 
 /// Where a callee's arguments go in kotlinc's parameter order.
-struct Layout {
-    dispatch: bool,
-    extension: bool,
-    values: usize,
-    type_parameters: usize,
+pub(crate) struct Layout {
+    pub(crate) dispatch: bool,
+    pub(crate) extension: bool,
+    pub(crate) values: usize,
+    pub(crate) type_parameters: usize,
 }
 
 fn conversion_kind(kind: &FirConversionKind) -> &'static str {
@@ -910,4 +1581,264 @@ fn plugin_span(offsets: &Utf16Offsets, span: Span) -> krusty_plugin_api::ir::Spa
 /// A UTF-16 offset as kotlinc's IR keeps one, an `Int`.
 fn kotlinc_offset(unit: u32) -> i32 {
     i32::try_from(unit).expect("kotlinc reads no file past an Int offset")
+}
+
+fn is_scalar_primitive(ty: Ty) -> bool {
+    ty.is_numeric() || ty == Ty::Char || ty == Ty::Boolean
+}
+
+fn kotlin_simple_type(name: &str, nullable: bool) -> TypeIdentity {
+    TypeIdentity {
+        classifier: Classifier::Class {
+            class: ClassName {
+                package: "kotlin".into(),
+                classes: vec![name.into()],
+            },
+            arguments: Vec::new(),
+        },
+        nullable,
+        annotations: Vec::new(),
+    }
+}
+
+fn bool_type() -> TypeIdentity {
+    kotlin_simple_type("Boolean", false)
+}
+
+fn int_type() -> TypeIdentity {
+    kotlin_simple_type("Int", false)
+}
+
+fn any_nullable_type() -> TypeIdentity {
+    kotlin_simple_type("Any", true)
+}
+
+fn bool_const(span: krusty_plugin_api::ir::Span, value: bool) -> ExpressionIr {
+    ExpressionIr {
+        span,
+        kind: ExpressionKind::Constant(Constant::Boolean(value)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::compiler::{CheckedBodyObserver, ObservedBody, ObservedModule};
+    use crate::diag::DiagSink;
+    use crate::fir::DeclarationKind;
+    use crate::source::{SourceFragment, SourceInput};
+
+    struct RecordedFunctions<'a> {
+        texts: &'a [&'a str],
+        functions: Vec<(String, FunctionIr)>,
+        refusal: Option<String>,
+    }
+
+    impl CheckedBodyObserver for RecordedFunctions<'_> {
+        fn begin_module(&mut self, _module: ObservedModule<'_>) {}
+
+        fn observe(&mut self, observed: ObservedBody<'_>) {
+            let declaration = DeclarationId::from_raw(observed.owner.raw());
+            let Some(anchor) = observed.index.declaration_anchor(declaration) else {
+                return;
+            };
+            if anchor.kind != DeclarationKind::Function || anchor.owner.is_some() {
+                return;
+            }
+            let name = observed
+                .index
+                .declaration_name(declaration)
+                .unwrap_or("")
+                .to_string();
+            let raw_text = self.texts[observed.source.raw() as usize];
+            let offsets = Utf16Offsets::new(raw_text);
+            let calls = CallSpans::new(observed.file);
+            let positions = HashMap::default();
+            match encode_function(
+                &observed,
+                declaration,
+                raw_text,
+                &offsets,
+                &calls,
+                &positions,
+            ) {
+                Ok(function) => self.functions.push((name, function)),
+                Err(refusal) => {
+                    self.refusal.get_or_insert(refusal.what);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn encodes_actualized_expect_and_explicit_primitive_compare_as_compare_to() {
+        let (Some(stdlib), Some(jdk)) = (
+            crate::toolchain::stdlib_jar(),
+            crate::toolchain::jdk_modules(),
+        ) else {
+            return;
+        };
+        let classpath =
+            std::sync::Arc::new(crate::jvm::classpath::Classpath::new(vec![stdlib, jdk]));
+        let common = SourceFragment::new(0, []);
+        let platform = SourceFragment::new(1, [0]);
+        let sources = [
+            SourceInput::kotlin(
+                r#"// LANGUAGE: +MultiPlatformProjects
+package cmp
+expect class Reading {
+    operator fun compareTo(other: Double): Int
+}
+expect class Count {
+    operator fun compareTo(other: Int): Int
+}
+fun commonReading(value: Reading): Boolean = value < 0.0
+fun commonCount(value: Count): Boolean = value <= 0
+"#,
+            )
+            .with_file_stem("Common")
+            .common()
+            .with_fragment(common),
+            SourceInput::kotlin(
+                r#"package cmp
+actual typealias Reading = Float
+actual typealias Count = Long
+fun explicitCompare(a: Int, b: Int): Int = a.compareTo(b)
+"#,
+            )
+            .with_file_stem("Platform")
+            .with_fragment(platform),
+        ];
+        let stems = ["Common".to_string(), "Platform".to_string()];
+        let mut diagnostics = DiagSink::new();
+        let analysis = crate::frontend::analyze_source_set_in_and_prepare(
+            &sources,
+            crate::frontend::PlatformProvider::jvm(Box::new(
+                crate::jvm::jvm_libraries::JvmLibraries::new(classpath).expect("the JVM provider"),
+            )),
+            &crate::features::Session::from(
+                crate::features::LangFeatures::from_source_in_environment(sources[0].text),
+            ),
+            |files, symbols| crate::jvm::prepare_module_symbols(files, &stems, symbols),
+            &mut diagnostics,
+        );
+        let texts = [sources[0].text, sources[1].text];
+        let mut recorded = RecordedFunctions {
+            texts: &texts,
+            functions: Vec::new(),
+            refusal: None,
+        };
+        crate::compiler::lower_analyzed_observing(
+            analysis,
+            &stems,
+            &mut recorded,
+            &mut diagnostics,
+        );
+        assert!(!diagnostics.has_errors(), "{:?}", diagnostics.diags);
+        assert_eq!(recorded.refusal, None);
+
+        let by_name = |target: &str| -> &FunctionIr {
+            &recorded
+                .functions
+                .iter()
+                .find(|(name, _)| name == target)
+                .unwrap_or_else(|| panic!("missing encoded function `{target}`"))
+                .1
+        };
+
+        let assert_wrapped_compare_to =
+            |fn_ir: &FunctionIr,
+             outer_fn: &str,
+             outer_origin: CallOrigin,
+             receiver_class: &str,
+             param_class: &str| {
+                let [StatementIr::Expression(ExpressionIr {
+                    kind: ExpressionKind::Return(returned),
+                    ..
+                })] = fn_ir.body.statements.as_slice()
+                else {
+                    panic!("expected single return statement, got {:?}", fn_ir.body);
+                };
+                let ExpressionKind::Call(outer) = &returned.kind else {
+                    panic!("expected outer relational call, got {:?}", returned.kind);
+                };
+                assert_eq!(outer.origin, outer_origin);
+                let Callee::External(outer_id) = &outer.callee else {
+                    panic!("expected external relational callee");
+                };
+                assert_eq!(outer_id.package, "kotlin.internal.ir");
+                assert_eq!(
+                    outer_id.kind,
+                    CallableKind::Function {
+                        name: outer_fn.into()
+                    }
+                );
+                assert_eq!(outer_id.value_parameters, vec![int_type(), int_type()]);
+                let [Some(cmp_expr), Some(zero_expr)] = outer.arguments.as_slice() else {
+                    panic!("expected two outer comparison arguments");
+                };
+                assert!(matches!(
+                    zero_expr.kind,
+                    ExpressionKind::Constant(Constant::Int(0))
+                ));
+                let ExpressionKind::Call(cmp_call) = &cmp_expr.kind else {
+                    panic!("expected nested compareTo call, got {:?}", cmp_expr.kind);
+                };
+                assert_eq!(cmp_call.origin, outer_origin);
+                let Callee::External(cmp_id) = &cmp_call.callee else {
+                    panic!("expected external compareTo callee");
+                };
+                assert_eq!(cmp_id.package, "kotlin");
+                assert_eq!(cmp_id.classes, vec![receiver_class.to_string()]);
+                assert_eq!(
+                    cmp_id.kind,
+                    CallableKind::Function {
+                        name: "compareTo".into()
+                    }
+                );
+                assert_eq!(
+                    cmp_id.value_parameters,
+                    vec![kotlin_simple_type(param_class, false)]
+                );
+            };
+
+        assert_wrapped_compare_to(
+            by_name("commonReading"),
+            "less",
+            CallOrigin::Lt,
+            "Float",
+            "Double",
+        );
+        assert_wrapped_compare_to(
+            by_name("commonCount"),
+            "lessOrEqual",
+            CallOrigin::Lteq,
+            "Long",
+            "Int",
+        );
+
+        let [StatementIr::Expression(ExpressionIr {
+            kind: ExpressionKind::Return(returned),
+            ..
+        })] = by_name("explicitCompare").body.statements.as_slice()
+        else {
+            panic!("expected single return in explicitCompare");
+        };
+        let ExpressionKind::Call(call) = &returned.kind else {
+            panic!("expected compareTo call");
+        };
+        assert_eq!(call.origin, CallOrigin::None);
+        let Callee::External(id) = &call.callee else {
+            panic!("expected external compareTo callee");
+        };
+        assert_eq!(id.package, "kotlin");
+        assert_eq!(id.classes, vec!["Int".to_string()]);
+        assert_eq!(
+            id.kind,
+            CallableKind::Function {
+                name: "compareTo".into()
+            }
+        );
+        assert_eq!(id.value_parameters, vec![int_type()]);
+    }
 }
