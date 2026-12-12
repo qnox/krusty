@@ -674,7 +674,14 @@ public class Other {
 "#,
         ),
     ];
-    let classes = common::classes_against_kotlinc_module(&sources);
+    let settings = krusty::language_settings::LanguageSettings::for_release(
+        krusty::kotlin_version::environment_release(),
+        krusty::language_version::LanguageVersion::V2_4,
+        None,
+        &[],
+    )
+    .expect("Kotlin 2.4 language settings");
+    let classes = common::classes_against_kotlinc_module_with_settings(&sources, &settings);
     let differences = classes.differences();
     assert!(differences.is_empty(), "{}", differences.join("\n\n"));
 }
