@@ -72,17 +72,6 @@ pub(super) fn implemented_collections(
     shapes
 }
 
-/// Whether this file overrides either runtime-owned `Throwable` accessor.
-pub(super) fn overrides_a_throwable_accessor(ir: &IrFile) -> bool {
-    ir.property_overrides.values().flatten().any(|edge| {
-        matches!(
-            edge.overridden,
-            krusty::fir::ResolvedPropertyOverrideTarget::External(_)
-        ) && super::super::super::intrinsics::throwable_field(edge.overridden_owner, &edge.name)
-            .is_some()
-    })
-}
-
 /// Whether an object declared here could stand behind a `Comparable<T>` receiver.
 pub(super) fn declares_its_own_comparable(ir: &IrFile) -> bool {
     let named = |class: &krusty::ir::IrClass| {

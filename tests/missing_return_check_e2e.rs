@@ -18,11 +18,7 @@ fn assert_missing_return(src: &str) {
     if diagnostics == ["<skip: no stdlib>"] {
         return;
     }
-    assert_eq!(
-        diagnostics,
-        ["a 'return' expression required in a function with a block body ('{...}')"],
-        "source: {src}"
-    );
+    assert_eq!(diagnostics, ["missing return statement."], "source: {src}");
 }
 
 fn assert_accepts(src: &str) {

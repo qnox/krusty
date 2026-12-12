@@ -2,6 +2,9 @@
 
 use super::*;
 
+#[cfg(test)]
+mod builtin_annotation_target_tests;
+
 /// Minimal classifier signature for a mapped builtin whose physical JVM class is absent.
 pub(super) fn mapped_builtin_signature(internal: TypeName) -> Option<LibraryType> {
     // The owner is the receiver's Kotlin identity; the constant-pool boundary supplies its JVM name.
@@ -38,7 +41,7 @@ pub(super) fn mapped_builtin_signature(internal: TypeName) -> Option<LibraryType
         constructors: Vec::new(),
         hidden_member_properties: Default::default(),
         hidden_deprecated_callables: Default::default(),
-        declared_callables: crate::fx_hash::HashMap::default(),
+        declared_callables: Default::default(),
         declared_callable_order: Vec::new(),
         members,
         methods_as_declarations: false,
@@ -133,6 +136,20 @@ impl JvmLibraries {
         classifier.declaration_name = declaration_name;
         classifier.companion_object = self.cp.builtin_companion_object(internal);
         classifier.constants = crate::fx_hash::HashMap::default();
+        let annotations = self.cp.builtin_class_annotations(internal);
+        // The builtin's own annotations, as a class file's attributes would publish them: a classless
+        // `kotlin.ExperimentalStdlibApi` is an opt-in marker through its `@RequiresOptIn`.
+        classifier.annotations = annotations
+            .iter()
+            .map(crate::metadata::semantic::AnnotationApplication::to_resolved)
+            .collect();
+        if kind == crate::libraries::TypeKind::Annotation {
+            classifier.retention =
+                Some(crate::libraries::declared_retention(&annotations).to_string());
+            classifier.annotation_targets = Some(crate::libraries::declared_targets(&annotations));
+        }
+        classifier.named_parameter_lists = self.cp.builtin_constructor_parameter_lists(internal);
+        classifier.enum_entries = self.cp.builtin_enum_entries(internal);
         // The builtin's own modality, as a class file would state it: `kotlin.Throwable` stays
         // open when no JDK supplies `java/lang/Throwable`.
         classifier.inheritance = classifier_inheritance(class_access, &classifier.constructors);
@@ -186,7 +203,7 @@ pub(super) fn builtin_library_type(
         constructors,
         hidden_member_properties: Default::default(),
         hidden_deprecated_callables: Default::default(),
-        declared_callables: crate::fx_hash::HashMap::default(),
+        declared_callables: Default::default(),
         declared_callable_order: Vec::new(),
         members,
         methods_as_declarations: false,

@@ -3,6 +3,9 @@
 use super::*;
 
 #[cfg(test)]
+#[path = "numeric_class_tests.rs"]
+mod numeric_class_tests;
+#[cfg(test)]
 #[path = "vararg_default_tests.rs"]
 mod vararg_default_tests;
 use crate::resolve::ResolvedContextArgument;
@@ -572,6 +575,18 @@ impl BodyFirChecker<'_> {
             }
             return Ok(Some(conversion));
         }
+        if self
+            .info
+            .selected_numeric_class_conversions
+            .get(&expression)
+            .copied()
+            == Some(target.get())
+        {
+            return Ok(Some(FirConversion {
+                origin: cause,
+                kind: FirConversionKind::NumericClassConversion { to: target },
+            }));
+        }
         if let Some(conversion) = self.selected_argument_conversion(expression, cause)? {
             return Ok(Some(conversion));
         }
@@ -1070,6 +1085,25 @@ impl BodyFirChecker<'_> {
         parameter: Ty,
     ) -> Result<FirReceiver, BodyCheckFailure> {
         let mut checked = self.explicit_receiver(receiver)?;
+        if checked.conversion.is_none()
+            && self
+                .info
+                .selected_numeric_class_conversions
+                .get(&receiver)
+                .copied()
+                == Some(parameter)
+        {
+            let span = self
+                .file
+                .expr_span(receiver)
+                .ok_or_else(|| self.failure(None, BodyCheckFailureKind::MissingSourceSpan))?;
+            let target = self.resolved_type(span, parameter)?;
+            let cause = self.expression_origin(call)?;
+            checked.conversion = Some(FirConversion {
+                origin: cause,
+                kind: FirConversionKind::NumericClassConversion { to: target },
+            });
+        }
         if checked.conversion.is_none() && self.info.platform_narrowings.contains_key(&receiver) {
             let span = self
                 .file
@@ -1761,6 +1795,7 @@ impl BodyFirChecker<'_> {
             suspend: sam.suspend,
             source_suspend,
             requires_object_dispatch: sam.requires_object_dispatch,
+            intersection_argument: sam.intersection_argument,
             overridden_results: resolved_all(&sam.overridden_results)?,
             dispatch_methods: frames(&sam.dispatch_methods)?,
             default_methods: frames(&sam.default_methods)?,

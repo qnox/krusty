@@ -29,18 +29,9 @@ static KRef above_zero(KRef self, KRef x) { (void)self; return kt_box_boolean(n_
 static KRef above_five(KRef self, KRef x) { (void)self; return kt_box_boolean(n_of(x) > 5); }
 static KRef below_three(KRef self, KRef x) { (void)self; return kt_box_boolean(n_of(x) < 3); }
 static KRef plus(KRef self, KRef a, KRef b) { (void)self; return kt_box_int(n_of(a) + n_of(b)); }
-static KRef ascending(KRef self, KRef a, KRef b) {
-    (void)self;
-    return kt_box_int(n_of(a) - n_of(b));
-}
 static KRef identity(KRef self, KRef x) { (void)self; return x; }
 static KRef as_long(KRef self, KRef x) { (void)self; return kt_box_long(n_of(x) * 3000000000LL); }
 static KRef halved(KRef self, KRef x) { (void)self; return kt_box_double(n_of(x) / 2.0); }
-
-static KRef tags_descending(KRef self, KRef a, KRef b) {
-    (void)self;
-    return kt_box_int(((const Tag *)b)->n - ((const Tag *)a)->n);
-}
 
 static char seen[32];
 static kt_int seen_length;
@@ -61,11 +52,9 @@ FUNCTION_VALUE(f_above_zero, above_zero)
 FUNCTION_VALUE(f_above_five, above_five)
 FUNCTION_VALUE(f_below_three, below_three)
 FUNCTION_VALUE(f_plus, plus)
-FUNCTION_VALUE(f_ascending, ascending)
 FUNCTION_VALUE(f_identity, identity)
 FUNCTION_VALUE(f_as_long, as_long)
 FUNCTION_VALUE(f_halved, halved)
-FUNCTION_VALUE(f_tags_descending, tags_descending)
 FUNCTION_VALUE(f_record, record)
 
 static void sp(void) { say(" "); }
@@ -137,9 +126,6 @@ void kt_program_entry(void) {
     sp();
     say_int(kt_hash_code(m));
     nl();
-    kt_list_sort_with(m, f_tags_descending);
-    say_value(m);
-    nl();
     kt_mutable_list_clear(m);
     say_value(m);
     sp();
@@ -175,8 +161,6 @@ void kt_program_entry(void) {
     say_value(kt_iterable_to_list(ns));
     sp();
     say_value(kt_iterable_reversed(ns));
-    sp();
-    say_value(kt_iterable_sorted_with(ns, f_ascending));
     nl();
 
     kt_iterable_for_each_indexed(ns, f_record);

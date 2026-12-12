@@ -36,9 +36,14 @@ pub struct CompiledInlineOperands {
 pub(super) struct CompiledInlineCalls {
     lowering: SameModuleInlining,
     /// Which dependency classifiers the backend lays out itself.
-    target_representation: Option<std::rc::Rc<dyn Fn(crate::types::TypeName) -> bool>>,
+    target_representation:
+        Option<std::sync::Arc<dyn Fn(crate::types::TypeName) -> bool + Send + Sync>>,
     /// Each call kept for the backend → the function whose compiled body it inlines.
     calls: HashMap<ExprId, FunId>,
+    /// Each region expanded in IR from a same-module function's template → that function's module
+    /// declaration. A cross-file callee's `FunId` is the caller file's imported copy, so only the
+    /// module-wide callable names the template the same way in every file.
+    expansions: HashMap<ExprId, crate::fir::CallableId>,
 }
 
 impl IrFile {
@@ -65,7 +70,7 @@ impl IrFile {
     /// is lowered.
     pub fn set_target_representation(
         &mut self,
-        represents: std::rc::Rc<dyn Fn(crate::types::TypeName) -> bool>,
+        represents: std::sync::Arc<dyn Fn(crate::types::TypeName) -> bool + Send + Sync>,
     ) {
         self.compiled_inline_calls.target_representation = Some(represents);
     }
@@ -160,6 +165,38 @@ impl IrFile {
         }
     }
 
+    /// Record that `region` is the template of the module callable `template` expanded in IR at a
+    /// call.
+    pub fn record_inline_expansion(&mut self, region: ExprId, template: crate::fir::CallableId) {
+        self.compiled_inline_calls
+            .expansions
+            .insert(region, template);
+    }
+
+    /// The module callable whose template `region` was expanded from, if it is an expansion.
+    pub fn inline_expansion_template(&self, region: ExprId) -> Option<crate::fir::CallableId> {
+        self.compiled_inline_calls.expansions.get(&region).copied()
+    }
+
+    /// Whether any region of this file was expanded in IR from `callee`'s template.
+    pub fn inline_template_was_expanded(&self, callee: crate::fir::CallableId) -> bool {
+        self.compiled_inline_calls
+            .expansions
+            .values()
+            .any(|&expanded| expanded == callee)
+    }
+
+    /// The checked callable this file declares as `function`, if the checked frontend named one.
+    /// The imported copy of another file's inline template is not this file's declaration.
+    pub fn declared_callable(&self, function: FunId) -> Option<crate::fir::CallableId> {
+        if self.foreign_inline_templates.contains(&function) {
+            return None;
+        }
+        self.checked_callable_functions
+            .iter()
+            .find_map(|(&callable, &realized)| (realized == function).then_some(callable))
+    }
+
     /// Every call of this file inlined from a compiled body, with the function it inlines.
     pub fn compiled_inline_calls(&self) -> impl Iterator<Item = (ExprId, FunId)> + '_ {
         self.compiled_inline_calls
@@ -184,8 +221,10 @@ impl InheritedFacts for CompiledInlineCalls {
             lowering: _,
             target_representation: _,
             calls,
+            expansions,
         } = self;
         calls.inherit(source, target);
+        expansions.inherit(source, target);
     }
 
     fn relocate(&mut self, source: ExprId, target: ExprId) {
@@ -193,11 +232,14 @@ impl InheritedFacts for CompiledInlineCalls {
             lowering: _,
             target_representation: _,
             calls,
+            expansions,
         } = self;
         calls.relocate(source, target);
+        expansions.relocate(source, target);
     }
 
     fn truncate_from(&mut self, first: ExprId) {
         self.calls.truncate_from(first);
+        self.expansions.truncate_from(first);
     }
 }

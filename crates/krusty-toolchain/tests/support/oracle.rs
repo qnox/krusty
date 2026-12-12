@@ -94,6 +94,7 @@ impl Reference<'_> {
         let record = flag("KRUSTY_RECORD");
         if !record {
             if let Ok(bytes) = std::fs::read(&path) {
+                mark_used(&path);
                 return decode(&bytes)
                     .unwrap_or_else(|| panic!("{}: not a cached oracle entry", path.display()));
             }
@@ -153,6 +154,13 @@ fn without_java_tool_options(output: &[u8]) -> Vec<u8> {
         .collect()
 }
 
+/// Stamp an oracle entry as read now so incremental pruning retains active entries.
+fn mark_used(path: &Path) {
+    if let Ok(file) = std::fs::OpenOptions::new().write(true).open(path) {
+        let _ = file.set_modified(std::time::SystemTime::now());
+    }
+}
+
 fn store(path: &Path, output: &Output) {
     let mut bytes = MAGIC.to_vec();
     for part in [output.root.as_bytes(), &output.stdout, &output.stderr] {
@@ -197,4 +205,38 @@ fn decode(bytes: &[u8]) -> Option<Output> {
         stdout,
         stderr,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::mark_used;
+    use std::time::{Duration, SystemTime};
+
+    #[test]
+    fn mark_used_refreshes_entry_mtime() {
+        let dir = std::env::temp_dir().join(format!(
+            "krusty-oracle-mark-used-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let entry = dir.join("sample.oracle");
+        std::fs::write(&entry, b"oracle").unwrap();
+
+        let old = SystemTime::now() - Duration::from_secs(3 * 24 * 60 * 60);
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&entry)
+            .unwrap();
+        file.set_modified(old).unwrap();
+        drop(file);
+        let before = std::fs::metadata(&entry).unwrap().modified().unwrap();
+
+        mark_used(&entry);
+        let after = std::fs::metadata(&entry).unwrap().modified().unwrap();
+        assert!(after > before);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

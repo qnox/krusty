@@ -65,6 +65,15 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
         &file_class_names,
         &user_defined,
     );
+    let inheritance = InheritedNestedClassifiers {
+        direct_supertypes: &source_direct_supertypes,
+        interfaces: &source_interfaces,
+        visibility: &source_classifier_visibility,
+        libraries: &*libraries,
+    };
+    // Nested alias templates need this inventory: a right-hand side may name a nested classifier
+    // inherited from a supertype, which the file scope does not contain.
+    seed_nested_alias_expansions(files, &mut file_class_names, &inheritance);
     let ty_of_ref = |r: &TypeRef, classes: &ClassNames, tparams: &TParams, diags: &mut DiagSink| {
         ty_of_ref_with(r, classes, tparams, diags)
     };
@@ -1078,59 +1087,12 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                         |class_names: &mut ClassNames,
                          lexical_inheritors: &[TypeName],
                          only_if_unbound: bool| {
-                            for name in &referenced_types {
-                                if only_if_unbound && class_names.contains_binding(name) {
-                                    continue;
-                                }
-                                let mut inherited =
-                                    crate::symbol_resolver::InheritedNestedClassifier::NotFound;
-                                let inheriting_supertypes = |owner| {
-                                    source_nested_classifier_supertypes(
-                                        &source_direct_supertypes,
-                                        &source_interfaces,
-                                        &*libraries,
-                                        owner,
-                                    )
-                                };
-                                for &lexical_inheritor in lexical_inheritors {
-                                    inherited =
-                                        crate::symbol_resolver::inherited_nested_classifier_name(
-                                            name,
-                                            inheriting_supertypes(lexical_inheritor),
-                                            inheriting_supertypes,
-                                            |candidate| {
-                                                source_classifier_visibility
-                                                    .get(&candidate)
-                                                    .copied()
-                                                    .is_some_and(|visibility| {
-                                                        visibility != Visibility::Private
-                                                    })
-                                                    || crate::symbol_resolver::inherited_classifier_shape(
-                                                        &*libraries,
-                                                        candidate,
-                                                        lexical_inheritor,
-                                                    )
-                                                    .is_some()
-                                            },
-                                        );
-                                    if inherited
-                                        != crate::symbol_resolver::InheritedNestedClassifier::NotFound
-                                    {
-                                        break;
-                                    }
-                                }
-                                match inherited {
-                                    crate::symbol_resolver::InheritedNestedClassifier::Found(
-                                        inherited,
-                                    ) => {
-                                        class_names.insert_name(name.clone(), inherited);
-                                    }
-                                    crate::symbol_resolver::InheritedNestedClassifier::Ambiguous => {
-                                        class_names.mark_ambiguous(name.clone());
-                                    }
-                                    crate::symbol_resolver::InheritedNestedClassifier::NotFound => {}
-                                }
-                            }
+                            inheritance.extend(
+                                class_names,
+                                &referenced_types,
+                                lexical_inheritors,
+                                only_if_unbound,
+                            );
                         };
                     // The class being declared is not an implicit-receiver rung while its own
                     // header is resolved. Enclosing lexical receiver rungs still contribute their
@@ -3700,16 +3662,13 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                                     .iter()
                                     .map(|source| semantic_tparams.identity(source))
                                     .collect(),
-                                formal_bounds: property_header
-                                    .type_parameters
-                                    .iter()
-                                    .map(|parameter| {
-                                        semantic_tparams.declared_upper_bound(parameter)
-                                    })
-                                    .collect(),
+                                formal_bounds: semantic_tparams
+                                    .declared_upper_bounds(&property_header.type_parameters),
                                 receiver: declared_receiver,
                                 ty,
                                 is_var: property_header.mutable,
+                                is_const,
+                                compile_time_constant: None,
                                 is_companion_extension: companion_extension,
                                 is_companion_block_member: p.is_companion_block_member,
                                 getter_name: property_getter_name(&property_name),
@@ -4080,11 +4039,22 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
         if let Some(headers) = compact_headers {
             publish_compact_nested_aliases(
                 &mut table,
-                headers,
-                compact_local_contexts,
-                &file_class_names,
-                source,
+                CompactAliasFile {
+                    headers,
+                    local_contexts: compact_local_contexts,
+                    file_class_names: &file_class_names,
+                    source,
+                },
                 &visible_aliases,
+                &mut |names, owner, target| {
+                    install_nested_alias_classifier_scope(
+                        names,
+                        &files[file_index],
+                        owner,
+                        target,
+                        &inheritance,
+                    );
+                },
                 diags,
             );
             continue;
@@ -4110,11 +4080,15 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
             }));
             let mut nested_names = file_class_names[file_index].clone();
             let alias_owner = type_name(&class_internal(file, &class.name));
-            extend_lexical_nested_classifier_names(
-                file,
-                &HashMap::from_iter([(alias_owner, 0)]),
-                &mut nested_names,
-            );
+            for alias in &class.type_aliases {
+                install_nested_alias_classifier_scope(
+                    &mut nested_names,
+                    file,
+                    alias_owner,
+                    &alias.target,
+                    &inheritance,
+                );
+            }
             if file.is_local_declaration(class_declaration) {
                 // Hoisting gives a local classifier a unique runtime name (`fun.Local`) but must
                 // not erase the source binding (`Local`) used by a nested alias target. Only sibling

@@ -8,6 +8,7 @@
 use super::lambda_returns::ReturnTarget;
 use super::{Checker, CheckerScope, PlatformNarrowing};
 use crate::ast::{Expr, ExprId, FunBody, FunDecl, Stmt, StmtId};
+use crate::diag::Span;
 use crate::types::Ty;
 
 impl Checker<'_> {
@@ -47,16 +48,7 @@ impl Checker<'_> {
                 );
             }
             FunBody::Block(body) => {
-                let _ = self.expr_statement(scope, *body);
-                if !matches!(self.ret_ty, Ty::Unit | Ty::Nothing | Ty::Error)
-                    && !self.body_terminates(*body)
-                {
-                    self.diags.error(
-                        function.span,
-                        "a 'return' expression required in a function with a block body ('{...}')"
-                            .to_string(),
-                    );
-                }
+                self.check_block_body(scope, *body, self.ret_ty);
             }
             FunBody::None => {}
         }
@@ -65,6 +57,26 @@ impl Checker<'_> {
         {
             self.finish_executable_root(*body);
         }
+    }
+
+    /// Checks a function's block body, then reports a block that can reach its end where `result`
+    /// needs a value.
+    pub(super) fn check_block_body(&mut self, scope: &CheckerScope<'_>, body: ExprId, result: Ty) {
+        let _ = self.expr_statement(scope, body);
+        self.report_missing_return(result, body);
+    }
+
+    /// A block body that can reach its end where `result` needs a value: kotlinc reports it at the
+    /// body's closing brace.
+    pub(super) fn report_missing_return(&mut self, result: Ty, body: ExprId) {
+        if matches!(result, Ty::Unit | Ty::Nothing | Ty::Error) || self.body_terminates(body) {
+            return;
+        }
+        let end = self.span(body).hi;
+        self.diags.report_error(
+            Span::new(end.saturating_sub(1), end),
+            crate::diagnostic_wording::no_return_in_function_with_block_body(),
+        );
     }
 
     pub(super) fn report_inferred_nothing_return(
@@ -124,6 +136,11 @@ impl Checker<'_> {
                 self.expr_diverges(*callee)
                     || args.iter().any(|argument| self.expr_diverges(*argument))
             }
+            // A member is read on its receiver, so a receiver that never completes means the
+            // member never runs (`x!!.trim()` with a `Nothing` assertion).
+            Expr::Member { receiver, .. } => self.expr_diverges(*receiver),
+            // `operand!!` of a value known to be null is a `Nothing` assertion that always throws.
+            Expr::NotNull { .. } => self.expr_types.get(e.0 as usize).copied() == Some(Ty::Nothing),
             _ => false,
         }
     }
