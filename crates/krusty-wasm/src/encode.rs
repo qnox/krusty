@@ -63,6 +63,11 @@ pub(super) enum HeapType {
     None,
     /// `eq`: every struct, array and `i31` — the values `ref.eq` compares.
     Eq,
+    /// `any`: every internal reference, including an internalized host reference.
+    Any,
+    /// `struct` and `array`: the two kinds of GC objects Kotlin allocates.
+    Struct,
+    Array,
     /// `func`: every function reference.
     Func,
     /// `extern`: an opaque host value.
@@ -75,6 +80,9 @@ impl HeapType {
             Self::Concrete(index) => sleb(out, i64::from(index)),
             Self::None => out.push(0x71),
             Self::Eq => out.push(0x6d),
+            Self::Any => out.push(0x6e),
+            Self::Struct => out.push(0x6b),
+            Self::Array => out.push(0x6a),
             Self::Func => out.push(0x70),
             Self::Extern => out.push(0x6f),
         }
@@ -796,6 +804,14 @@ impl Code {
         self.op(0xd0);
         heap.encode(&mut self.bytes);
         self
+    }
+
+    pub(super) fn any_convert_extern(&mut self) -> &mut Self {
+        self.gc(0x1a)
+    }
+
+    pub(super) fn extern_convert_any(&mut self) -> &mut Self {
+        self.gc(0x1b)
     }
 
     pub(super) fn ref_is_null(&mut self) -> &mut Self {

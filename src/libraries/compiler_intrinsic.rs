@@ -210,6 +210,12 @@ pub enum CompilerIntrinsic {
     /// over the exact operand and result types the provider authenticated. As with
     /// [`Self::ScalarInstruction`], only the target emitter replaces its call.
     LinearMemory(super::LinearMemoryOperation),
+    /// The Wasm JS stdlib's generic conversion from a Kotlin value to a JavaScript reference.
+    JsReferenceCreate,
+    /// The Wasm JS stdlib's generic recovery of a Kotlin value from its JavaScript reference.
+    JsReferenceGet,
+    /// The Wasm JS stdlib's unchecked cast between JavaScript reference types.
+    JsUncheckedCast,
     /// Native's exact `GCUnsafeCall` floating-point predicate declaration. The provider
     /// authenticates the runtime entry and complete extension-receiver shape while it still owns
     /// the platform KLIB; target lowering consumes only this operation and scalar type.

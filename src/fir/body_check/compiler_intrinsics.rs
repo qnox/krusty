@@ -43,6 +43,9 @@ pub(super) fn binary_operation(intrinsic: CompilerIntrinsic) -> Option<FirBinary
         | CompilerIntrinsic::ReinterpretBits
         | CompilerIntrinsic::ScalarInstruction(_)
         | CompilerIntrinsic::LinearMemory(_)
+        | CompilerIntrinsic::JsReferenceCreate
+        | CompilerIntrinsic::JsReferenceGet
+        | CompilerIntrinsic::JsUncheckedCast
         | CompilerIntrinsic::FloatingIsNaN { .. }
         | CompilerIntrinsic::FloatingIsInfinite { .. }
         | CompilerIntrinsic::FloatingAdjacent { .. }

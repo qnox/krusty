@@ -1191,8 +1191,13 @@ fn realize_expressions(
             Some(krusty::libraries::CompilerIntrinsic::InterceptedContinuation) => {
                 unreachable!("a Wasm continuation intrinsic cannot reach JVM call realization")
             }
-            Some(krusty::libraries::CompilerIntrinsic::JsCode) => {
-                unreachable!("the wasm-js stdlib's `js` cannot reach JVM call realization")
+            Some(
+                krusty::libraries::CompilerIntrinsic::JsCode
+                | krusty::libraries::CompilerIntrinsic::JsReferenceCreate
+                | krusty::libraries::CompilerIntrinsic::JsReferenceGet
+                | krusty::libraries::CompilerIntrinsic::JsUncheckedCast,
+            ) => {
+                unreachable!("a Wasm JS interop intrinsic cannot reach JVM call realization")
             }
             Some(
                 krusty::libraries::CompilerIntrinsic::UnsignedDivide { .. }

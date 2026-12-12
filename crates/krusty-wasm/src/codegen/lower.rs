@@ -41,6 +41,7 @@ mod host_imports;
 mod intrinsic_operations;
 mod js_code_functions;
 mod js_externals;
+mod js_references;
 pub(super) mod library_members;
 mod linear_memory;
 mod local_delegates;
@@ -69,6 +70,7 @@ pub(super) use shared_cells::parameter_carrier;
 
 pub(super) fn is_direct_operation(operation: krusty::backend::BackendCompilerIntrinsic) -> bool {
     is_scalar_operation(operation)
+        || js_references::is_conversion(operation)
         || intrinsic_operations::member_operation(operation).is_some()
         || IrBinOp::of_primitive_operator(operation).is_some()
         || operation == krusty::backend::BackendCompilerIntrinsic::ThrowableMessage
@@ -1949,6 +1951,41 @@ impl<'a> Body<'a> {
                 && self.scalar_operation_of(*target).is_some() =>
             {
                 self.scalar_operation_call(id, *target, dispatch_receiver, params, *ret, &args)?;
+            }
+            IrExpr::Call {
+                callee: ref call_callee,
+                dispatch_receiver,
+                args,
+            } if let Callee::External {
+                target,
+                params,
+                ret,
+                defaults,
+                extension_receiver_parameter,
+                ..
+            } = &**call_callee
+                && let Some(operation) = self
+                    .callables
+                    .callable(*target)
+                    .and_then(|fact| fact.compiler_operation())
+                    .filter(|operation| js_references::is_conversion(*operation)) =>
+            {
+                // Source calls carry the extension in the receiver slot. Linked KLIB calls
+                // record the same operand in the declaration header's parameter list.
+                let receiver = match (
+                    dispatch_receiver,
+                    args.as_slice(),
+                    params.as_slice(),
+                    *extension_receiver_parameter,
+                    defaults.as_slice(),
+                ) {
+                    (Some(receiver), [], [], None, []) => receiver,
+                    (None, [receiver], [_], Some(0), []) => *receiver,
+                    _ => {
+                        return Err("a JavaScript reference conversion with malformed operands".into())
+                    }
+                };
+                self.js_reference_conversion(operation, receiver, *ret)?;
             }
             IrExpr::Call {
                 callee: ref call_callee,
