@@ -218,6 +218,8 @@ struct OwnInvokeParameters {
     spill_outer_receiver: bool,
     /// The adapter is an array classifier's constructor, which builds the array itself.
     builds_array: bool,
+    /// An adapted parameter is omitted in favor of its default value (`$default` follows).
+    has_omitted_defaults: bool,
     checks: Vec<Option<krusty::ir::IrParameterCheck>>,
 }
 
@@ -301,6 +303,12 @@ impl OwnInvokeParameters {
                     ..
                 }
             ),
+            has_omitted_defaults: reference.adaptation.as_deref().is_some_and(|adaptation| {
+                adaptation
+                    .arguments
+                    .iter()
+                    .any(|argument| matches!(argument, krusty::fir::FirAdaptedReferenceArgument::Default))
+            }),
             checks,
         })
     }
@@ -963,6 +971,7 @@ fn realize_own_invoke(
         bound,
         spill_outer_receiver,
         builds_array,
+        has_omitted_defaults,
         checks,
     } = parameters;
     let internal = ir.classes[class as usize].fq_name;
@@ -1225,8 +1234,11 @@ fn realize_own_invoke(
                 }
                 // An array factory's adapter builds the array itself: its first instruction.
                 // An empty vararg passed alongside omitted defaults enters the line on the
-                // `$default` arguments that follow instead.
-                IrExpr::Vararg { elements, .. } => !elements.is_empty() || builds_array,
+                // `$default` arguments that follow instead; an empty vararg without omitted
+                // defaults enters the line on the empty array creation itself.
+                IrExpr::Vararg { elements, .. } => {
+                    !elements.is_empty() || builds_array || !has_omitted_defaults
+                }
                 // The array constructor's loop starts at its zero index, the first instruction.
                 IrExpr::Const(_) => builds_array,
                 // Kotlin 2.4 restores the reference's line on an adapted reference's return;
