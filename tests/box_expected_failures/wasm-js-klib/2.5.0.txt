@@ -61,7 +61,6 @@ casts/wasmCastMessagesWasmJs.kt
 classDelegation/multipleModules.kt
 classes/kt2566_2.kt
 classes/nestedInitBlocksWithLambda.kt
-closures/captureInSuperConstructorCall/kt4174a.kt
 closures/closuresAsSingleton.kt
 collections/clashWithInternalMapMethod.kt
 constants/kt9532.kt
@@ -191,9 +190,6 @@ ktype/nonReified_reifiedUpperBound.kt
 lambda/lambda_kt49360_withFlow.kt
 literals/strdedup1.kt
 localClass/noPrimaryConstructor.kt
-localClasses/closureWithSelfInstantiation.kt
-localClasses/kt4174.kt
-localClasses/kt45383.kt
 multiplatform/k2/basic/expectActualIntersectionOverride2.kt
 multiplatform/k2/basic/interfaceMethodFromSuperTypeIsImplementedInOtherExpectSuperClass.kt
 multiplatform/k2/hmpp/inheritanceFromLibraryExpectClass.kt
@@ -204,7 +200,6 @@ multiplatform/k2/hmpp/propertyAlias3-3.kt
 multiplatform/k2/hmpp/propertyAliasTwoLibs.kt
 multiplatform/k2/internalOverride2.kt
 nothingValue/nothingValueException.kt
-objects/objectInLocalAnonymousObject.kt
 operatorConventions/kt44647.kt
 primitiveTypes/kt2269.kt
 primitiveTypes/kt2269NotOptimizable.kt
