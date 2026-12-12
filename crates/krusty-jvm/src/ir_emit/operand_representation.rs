@@ -508,15 +508,53 @@ impl Emitter<'_> {
         slot: Ty,
         code: &mut CodeBuilder,
     ) -> Option<Ty> {
-        if !ir_ty_to_jvm(&slot).is_reference() {
+        let slot_jvm = ir_ty_to_jvm(&slot);
+        if !slot_jvm.is_reference() {
             return None;
         }
         if let Some(boxed) = self.emit_boxed_scalar_read(expression, code) {
             return Some(boxed);
         }
+        if let Some((invoke, ret)) = self.erased_invocation_box(expression) {
+            if self.transformed_result(invoke).is_none()
+                && !matches!(ret, Ty::Unit | Ty::Nothing)
+                && (ir_ty_to_jvm(&ret).is_jvm_scalar()
+                    || (self.is_value_class_ty(&ret) && jvm_is_erased_top(slot_jvm)))
+            {
+                self.erased_results.insert(invoke);
+                self.emit_value(invoke, code);
+                self.erased_results.remove(&invoke);
+                return Some(Ty::obj("java/lang/Object"));
+            }
+        }
         let (call, erased) = self.erased_scalar_result(expression)?;
         self.emit_value(call, code);
         Some(erased)
+    }
+
+    fn erased_invocation_box(
+        &self,
+        expression: krusty::ir::ExprId,
+    ) -> Option<(krusty::ir::ExprId, Ty)> {
+        match *self.ir.expr(expression) {
+            IrExpr::InvokeFunction { ret, .. } => Some((expression, ret)),
+            IrExpr::TypeOp {
+                op: krusty::ir::IrTypeOp::ImplicitCoercion,
+                arg,
+                type_operand,
+                ..
+            } => {
+                let IrExpr::InvokeFunction { ret, .. } = *self.ir.expr(arg) else {
+                    return None;
+                };
+                let preserves_box = jvm_is_erased_top(ir_ty_to_jvm(&type_operand))
+                    || type_operand.non_null() == ret.non_null()
+                    || type_operand.non_null().is_ty_param()
+                    || ir_ty_to_jvm(&type_operand) == ir_ty_to_jvm(&ret);
+                preserves_box.then_some((arg, ret))
+            }
+            _ => None,
+        }
     }
 
     /// Whether checked primitive equality consumes an ordinary JVM wrapper retained by an exact
