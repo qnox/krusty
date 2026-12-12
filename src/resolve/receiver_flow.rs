@@ -495,7 +495,11 @@ impl Checker<'_> {
 
     /// The newest proof for `path`: a local's narrowing shadow or flow fact, else the nearest
     /// property-path narrowing.
-    fn current_path_proof(&self, scope: &CheckerScope<'_>, path: &NarrowPath) -> Option<Ty> {
+    pub(super) fn current_path_proof(
+        &self,
+        scope: &CheckerScope<'_>,
+        path: &NarrowPath,
+    ) -> Option<Ty> {
         match (&path.root, path.segments.is_empty()) {
             (PathRoot::Value(identity), true) => {
                 let (name, local) = self.visible_flow_value(scope, *identity)?;

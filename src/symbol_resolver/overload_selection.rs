@@ -1599,6 +1599,7 @@ pub(crate) fn parameter_at_least_as_specific(
         || (left == arg.ty() && arg.adapts_integer_literal_to(right))
         || semantic_arg_assignable(src, &right, &left)
         || numeric_parameter_at_least_as_specific(left, right)
+        || crate::numeric_class::is_more_specific(src, left, right)
 }
 
 /// kotlinc's non-subtype numeric specificity. `specific` and `general` are parameter types.
@@ -1896,9 +1897,7 @@ fn receiver_argument_fits(
     if arg.is_omitted_default() || arg.constructible_as(*p) {
         return true;
     }
-    let sam = p.non_null().fun_arity().is_none()
-        && (arg.is_lambda_literal() || arg.function_type().is_some())
-        && sam_arg_matches(lib, src, *p, arg.function_type().unwrap_or(arg.ty()));
+    let sam = p.non_null().fun_arity().is_none() && sam_arg_matches(src, *p, arg);
     if arg.is_lambda_literal() && arg.ty() == Ty::Error {
         return untyped_lambda_pertinent(lib, src, *p);
     }

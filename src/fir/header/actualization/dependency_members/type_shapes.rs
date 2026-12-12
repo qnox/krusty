@@ -38,7 +38,10 @@ impl<'a> DependencyTypes<'a> {
             source: expect.source,
             expect_formals,
             actual_formals: &member.constructor_class_formals,
-            declaration_shape: member.actual_target.is_some(),
+            // Constructors carry a complete declaration type shape. Function targets identify
+            // an implementation of a projected member and convey no additional type evidence.
+            declaration_shape: member.kind == DeclarationKind::Constructor
+                && member.actual_target.is_some(),
         }
     }
 

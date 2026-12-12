@@ -7,6 +7,30 @@ use crate::libraries::{
     DeclaredConstructor, DeclaredFunction, DeclaredMembers, DeclaredParameter, DeclaredProperty,
 };
 
+pub(super) struct BuiltinConstructor {
+    pub(super) params: Vec<Ty>,
+    pub(super) param_names: Vec<String>,
+    pub(super) param_defaults: Vec<bool>,
+    pub(super) vararg: Option<usize>,
+    pub(super) visibility: crate::types::Visibility,
+}
+
+pub(super) fn constructors_from_metadata(
+    constructors: Vec<super::super::metadata::BuiltinConstructor>,
+    resolve: impl Fn(&super::super::metadata::BuiltinTy) -> Ty,
+) -> Vec<BuiltinConstructor> {
+    constructors
+        .into_iter()
+        .map(|constructor| BuiltinConstructor {
+            params: constructor.params.iter().map(&resolve).collect(),
+            param_names: constructor.param_names,
+            param_defaults: constructor.param_defaults,
+            vararg: constructor.vararg,
+            visibility: constructor.visibility,
+        })
+        .collect()
+}
+
 /// What a classless builtin declares beyond its members: its own annotations, and the entries of
 /// an enum in declaration order.
 pub(super) struct BuiltinDeclaredFacts {
