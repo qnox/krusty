@@ -980,6 +980,11 @@ pub struct KlibIrFunction {
 }
 
 impl KlibIrFunction {
+    pub(crate) fn is_primary_constructor(&self) -> bool {
+        const PRIMARY: u64 = 1 << 15;
+        self.constructor && self.base.flags & PRIMARY != 0
+    }
+
     /// The synthetic body of an enum's compiler-generated member (`values`, `valueOf` or the
     /// `entries` getter): the producer's own record that the backend provides the implementation.
     pub fn enum_special_member(&self) -> Option<KlibIrSyntheticBody> {
