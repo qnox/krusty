@@ -1603,3 +1603,21 @@ fn break_continue_in_expressions_pop_live_stack() {
         }
     }
 }
+
+#[test]
+fn compound_index_folds_constant_numeric_conversion() {
+    let source =
+        "operator fun IntArray.set(index: Long, elem: Int) { this[index.toInt()] = elem }\n\
+         operator fun IntArray.get(index: Long) = this[index.toInt()]\n\n\
+         fun box(): String {\n\
+             var l = IntArray(1)\n\
+             l[0.toLong()] = 4\n\
+             l[0.toLong()] += 6\n\
+             return if (l[0.toLong()] == 10) \"OK\" else \"Fail\"\n\
+         }\n";
+    match common::byte_diff_against_kotlinc("LongAsIndex", source, "LongAsIndexKt") {
+        None => panic!("LongAsIndexKt: reference toolchain unavailable"),
+        Some(Ok(())) => {}
+        Some(Err(error)) => panic!("LongAsIndexKt: {error}"),
+    }
+}
