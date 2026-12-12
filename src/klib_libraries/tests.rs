@@ -1081,8 +1081,11 @@ fn memory_inputs_publish_their_frozen_generation_without_a_file() {
             .finish()
             .expect("finish the memory fixture")
             .into_inner();
-        KlibLibraryInput::dependency("embedded/memory-fixture.klib".into())
-            .with_archive_bytes(bytes.into())
+        KlibLibraryInput::platform_stdlib(
+            "embedded/memory-fixture.klib".into(),
+            KlibStdlibSemantics::Plain,
+        )
+        .with_archive_bytes(bytes.into())
     };
 
     let first_input = input("first");
@@ -1097,8 +1100,8 @@ fn memory_inputs_publish_their_frozen_generation_without_a_file() {
     let first = KlibLibraries::open(&[first_input]).expect("first memory KLIB opens");
     let second = KlibLibraries::open(&[second_input]).expect("second memory KLIB opens");
     assert_ne!(
-        first.dependency_body_snapshot(),
-        second.dependency_body_snapshot()
+        first.dependency_body_snapshot().expect("first snapshot"),
+        second.dependency_body_snapshot().expect("second snapshot")
     );
 }
 
