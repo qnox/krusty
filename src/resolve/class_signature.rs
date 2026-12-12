@@ -636,13 +636,10 @@ pub struct GenericMethod {
 
 pub(super) struct GenericMemberPlan {
     pub(super) method: GenericMethod,
-    pub(super) class_bindings: crate::types::TyParamBindings,
     pub(super) call_bindings: crate::types::TyParamBindings,
 }
 
 pub(super) struct GenericMemberQuery<'a> {
-    pub(super) owner: Option<TypeName>,
-    pub(super) params: Option<&'a [Ty]>,
     pub(super) partial_args: Option<&'a [Option<Ty>]>,
     pub(super) partial_arg_names: Option<&'a [Option<String>]>,
     pub(super) explicit_type_args: &'a [Ty],

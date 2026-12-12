@@ -5877,10 +5877,8 @@ impl<'a> Checker<'a> {
         let generic = member.as_ref().and_then(|member| {
             self.plan_generic_member(
                 member_receiver,
-                name,
+                member,
                 GenericMemberQuery {
-                    owner: member.owner,
-                    params: Some(&member.params),
                     partial_args: Some(partial_arg_tys),
                     partial_arg_names: argument_names.as_deref(),
                     explicit_type_args: &explicit_type_args,
@@ -6126,7 +6124,6 @@ impl<'a> Checker<'a> {
         // split. Keying by the call receiver here is wrong for `Derived().baseMethod()`: the checked
         // result belongs to the base declaration, not to `Derived`.
         self.apply_checked_source_callable_result(rt, &mut fi);
-        let physical_params = fi.params.clone();
         let receiver_bindings = self.member_receiver_type_bindings(rt, &fi);
         let expected_bindings = fi.generic_sig.as_ref().and_then(|signature| {
             // The generic signature can mention the declaring class's type parameters without
@@ -6297,37 +6294,12 @@ impl<'a> Checker<'a> {
                 crate::symbol_resolver::ty_subst_keep_unbound(result, &bindings)
             }
             None => {
-                if let Some(plan) = &self.plan_generic_member(
-                    rt,
-                    name,
-                    GenericMemberQuery {
-                        owner: fi.owner,
-                        params: Some(&physical_params),
-                        partial_args: None,
-                        partial_arg_names: None,
-                        explicit_type_args: &type_arguments,
-                        expected_result: expected,
-                    },
-                ) {
-                    let inferred = self.generic_member_ret(
-                        &plan.method,
-                        &plan.class_bindings,
-                        &logical_arg_tys,
-                    );
-                    crate::trace_compiler!(
-                        "resolve",
-                        "generic member return {name} args={logical_arg_tys:?} shape={:?} -> {inferred:?}",
-                        plan.method.signature.ret,
-                    );
-                    inferred
+                if self.has_finalized_signature(fi.stable_declaration) {
+                    fi.ret
                 } else {
-                    if self.has_finalized_signature(fi.stable_declaration) {
-                        fi.ret
-                    } else {
-                        declaration_result
-                            .or_else(|| self.inferred_member_ret(rt, name, &params))
-                            .unwrap_or(fi.ret)
-                    }
+                    declaration_result
+                        .or_else(|| self.inferred_member_ret(rt, name, &params))
+                        .unwrap_or(fi.ret)
                 }
             }
         };
@@ -20594,6 +20566,36 @@ fun use() {
             "class C {\n\
                  companion object { private fun <T> create() = C() }\n\
                  class Nested { val value = C.create<String>() }\n\
+             }",
+        );
+
+        assert!(errors.is_empty(), "{errors:?}");
+    }
+
+    #[test]
+    fn non_generic_overload_beside_generic_member_lambda() {
+        let (errors, _) = check(
+            "class Runner {\n\
+                 fun <T> execute(id: Int, block: (T) -> Unit): String = \"generic:$id\"\n\
+                 fun execute(id: Int, first: () -> String, second: () -> String): String = \"${first()}${second()}:$id\"\n\
+                 fun invokeImplicit(): String = execute(1, { \"O\" }, { \"K\" })\n\
+             }\n\
+             class Picker {\n\
+                 fun <T> pick(value: T): T = value\n\
+                 fun pick(count: Int, text: String): Boolean = text.length == count\n\
+             }\n\
+             class Box<X>(val value: X) {\n\
+                 fun <R> mapWith(tag: Int, f: (X) -> R): R = f(value)\n\
+                 fun <R> mapWith(tag: Int, prefix: String, f: (X) -> R): R = f(value)\n\
+             }\n\
+             fun use(): Boolean {\n\
+                 val r = Runner()\n\
+                 val a = r.execute(2, { \"O\" }, { \"K\" }) == \"OK:2\"\n\
+                 val b = r.invokeImplicit() == \"OK:1\"\n\
+                 val c: Boolean = Picker().pick(2, \"ok\")\n\
+                 val d = Box(\"abc\").mapWith(1) { it.length } == 3\n\
+                 val e = Box(\"abc\").mapWith(1, \"p\") { it.length } == 3\n\
+                 return a && b && c && d && e\n\
              }",
         );
 
@@ -45070,215 +45072,142 @@ impl<'a> Checker<'a> {
         )
     }
 
-    /// For a generic higher-order member call (`box.map { it.length }` where `box: Box<String>`),
-    /// produce the call's substitution plan: the recorded [`GenericMethod`] shape, the class type
-    /// parameter → receiver type argument bindings (`{T: String}`), and — per logical argument — the
-    /// lambda parameter types with that substitution applied (`[(T) -> R]` → `[[String]]`, so `it`
-    /// types as `String`). `None` when the receiver carries no such generic method.
+    /// For the already-selected generic higher-order member (`box.map { it.length }` where
+    /// `box: Box<String>`), produce its lambda-shaping plan: the member's [`GenericMethod`] shape
+    /// paired with the receiver class bindings, explicit/contextual/partial argument bindings, and
+    /// any enclosing postponed call constraints. Returns `None` when the selected member carries no
+    /// generic signature, belongs to an unreachable owner (e.g. a nested constructor), or needs no
+    /// symbolic signature inference.
     fn plan_generic_member(
         &self,
         rt: Ty,
-        name: &str,
+        member: &crate::libraries::LibraryMember,
         query: GenericMemberQuery<'_>,
     ) -> Option<GenericMemberPlan> {
         let GenericMemberQuery {
-            owner: selected_owner,
-            params: selected_params,
             partial_args,
             partial_arg_names,
             explicit_type_args,
             expected_result,
         } = query;
+        let signature = member.generic_sig.as_ref()?.clone();
+        let selected_owner = member.owner?;
         let source = self.fed_source();
-        for (owner, owner_ty, _) in crate::symbol_resolver::applied_hierarchy(&source, rt) {
-            let Some(class) = source.classifier(owner) else {
+        let (owner, owner_ty, _) = crate::symbol_resolver::applied_hierarchy(&source, rt)
+            .into_iter()
+            .find(|(owner, _, _)| *owner == selected_owner)?;
+        let class = source.classifier(owner)?;
+        let mut class_binds = crate::symbol_resolver::classifier_bindings(&class, owner_ty);
+        // A raw/projected receiver has no denotable argument in `owner_ty`. Keep the stable
+        // classifier parameter identity while contextually checking a callable that mentions
+        // it, so every declared upper bound remains available in the lambda scope. Erasing the
+        // slot to its first bound here loses the rest of an intersection before the selected
+        // SAM/function shape can consume it.
+        for (index, formal) in class.type_params().iter().enumerate() {
+            if owner_ty.type_args().get(index).is_some() {
                 continue;
-            };
-            let mut class_binds = crate::symbol_resolver::classifier_bindings(&class, owner_ty);
-            // A raw/projected receiver has no denotable argument in `owner_ty`. Keep the stable
-            // classifier parameter identity while contextually checking a callable that mentions
-            // it, so every declared upper bound remains available in the lambda scope. Erasing the
-            // slot to its first bound here loses the rest of an intersection before the selected
-            // SAM/function shape can consume it.
-            for (index, formal) in class.type_params().iter().enumerate() {
-                if owner_ty.type_args().get(index).is_some() {
-                    continue;
-                }
-                let bound = class
-                    .type_param_bounds()
-                    .get(index)
-                    .and_then(|bounds| bounds.first())
-                    .copied()
-                    .filter(|bound| *bound != Ty::Error)
-                    .unwrap_or_else(|| Ty::nullable(Ty::obj("kotlin/Any")));
-                class_binds.insert(
-                    crate::types::TyParamName::new(formal),
-                    Ty::ty_param(formal, bound),
-                );
             }
-            if selected_owner.is_none_or(|selected| selected == owner) {
-                let overloads =
-                    crate::symbol_resolver::declared_member_callables(&source, owner_ty, name)
-                        .functions()
-                        .iter()
-                        .filter(|candidate| candidate.kind == crate::libraries::FnKind::Member)
-                        .filter_map(|candidate| {
-                            let signature = candidate.generic_sig.as_ref()?;
-                            Some(GenericMethod {
-                                signature: signature.clone(),
-                                params: candidate.callable.params.clone(),
-                                param_names: candidate.call_sig.param_names.clone(),
-                            })
-                        })
-                        .collect::<Vec<_>>();
-                if !overloads.is_empty() {
-                    let gm = selected_params
-                        .and_then(|params| {
-                            overloads
-                                .iter()
-                                .find(|candidate| candidate.params == params)
-                        })
-                        .or_else(|| {
-                            let scored = overloads
-                                .iter()
-                                .filter_map(|candidate| {
-                                    let mut score = 0usize;
-                                    for (source_index, argument) in
-                                        partial_args.unwrap_or_default().iter().enumerate()
-                                    {
-                                        let Some(actual) = argument else { continue };
-                                        let parameter_index = partial_arg_names
-                                            .and_then(|names| names.get(source_index))
-                                            .and_then(|name| name.as_ref())
-                                            .and_then(|name| {
-                                                candidate
-                                                    .param_names
-                                                    .iter()
-                                                    .position(|parameter| parameter == name)
-                                            })
-                                            .unwrap_or(source_index);
-                                        let expected = *candidate.params.get(parameter_index)?;
-                                        if expected == *actual {
-                                            score += 4;
-                                        } else if arg_assignable_simple(expected, *actual)
-                                            || crate::assignable::is_assignable(
-                                                &crate::assignable::TyCtx::new(),
-                                                self,
-                                                *actual,
-                                                expected,
-                                            )
-                                        {
-                                            score += 1;
-                                        } else {
-                                            return None;
-                                        }
-                                    }
-                                    Some((score, candidate))
-                                })
-                                .collect::<Vec<_>>();
-                            let best_score = scored.iter().map(|(score, _)| *score).max()?;
-                            let mut best = scored
-                                .into_iter()
-                                .filter(|(score, _)| *score == best_score)
-                                .map(|(_, candidate)| candidate);
-                            let candidate = best.next()?;
-                            best.next().is_none().then_some(candidate)
-                        })?
-                        .clone();
-                    let has_symbolic_signature =
-                        gm.signature.params.iter().any(|parameter| {
-                            parameter.is_fun()
-                                || ty_mentions_param(*parameter, class.type_params())
-                                || ty_mentions_param(*parameter, &gm.signature.formals)
-                        }) || ty_mentions_param(gm.signature.ret, class.type_params())
-                            || ty_mentions_param(gm.signature.ret, &gm.signature.formals);
-                    crate::trace_compiler!(
-                        "expected_call",
-                        "generic member plan name={name} ret_shape={:?} method_tparams={:?} class_tparams={:?} symbolic={has_symbolic_signature} expected={expected_result:?}",
-                        gm.signature.ret,
-                        gm.signature.formals,
-                        class.type_params(),
-                    );
-                    if !has_symbolic_signature && !self.symbolic_signature_inference {
-                        continue;
-                    }
-                    let mut input_subst = class_binds.clone();
-                    for (formal, actual) in gm.signature.formals.iter().zip(explicit_type_args) {
-                        input_subst.insert(crate::types::TyParamName::new(formal), *actual);
-                    }
-                    if let Some(expected) =
-                        expected_result.filter(|expected| *expected != Ty::Error)
-                    {
-                        let contextual =
-                            crate::symbol_resolver::infer_generic_return_bindings_from_symbols(
-                                &self.fed_source(),
-                                &gm.signature,
-                                expected,
-                                |actual, bound| self.receiver_is_assignable(actual, bound),
-                            );
-                        crate::trace_compiler!(
-                            "expected_call",
-                            "generic member result shape={:?} expected={expected:?} contextual={contextual:?}",
-                            gm.signature.ret,
-                        );
-                        if let Some(bindings) = contextual {
-                            for (formal, actual) in bindings {
-                                input_subst.entry(formal).or_insert(actual);
-                            }
-                        }
-                    }
-                    for (source_index, actual) in
-                        partial_args.unwrap_or_default().iter().enumerate()
-                    {
-                        let Some(actual) = actual else { continue };
-                        let parameter_index = partial_arg_names
-                            .and_then(|names| names.get(source_index))
-                            .and_then(|name| name.as_ref())
-                            .and_then(|name| {
-                                gm.param_names
-                                    .iter()
-                                    .position(|parameter| parameter == name)
-                            })
-                            .unwrap_or(source_index);
-                        let Some(shape) = gm.signature.params.get(parameter_index) else {
-                            continue;
-                        };
-                        unify_ty_common(
-                            *shape,
-                            *actual,
-                            &gm.signature.formals,
-                            &mut input_subst,
-                            &|left, right| {
-                                if left == right {
-                                    left
-                                } else {
-                                    Ty::obj("kotlin/Any")
-                                }
-                            },
-                        );
-                    }
-                    let mut call_bindings = input_subst.clone();
-                    // The receiver may itself contain an enclosing postponed-call variable. Keep
-                    // declaration/class substitution and the enclosing call's current solution in
-                    // one semantic map so a following lambda is shaped from the accumulated
-                    // constraints rather than from the variable's erased upper bound.
-                    for constraints in &self.postponed_call_constraints {
-                        call_bindings.extend(
-                            constraints
-                                .lower
-                                .iter()
-                                .map(|(formal, actual)| (*formal, *actual)),
-                        );
-                    }
-                    return Some(GenericMemberPlan {
-                        method: gm,
-                        class_bindings: class_binds,
-                        call_bindings,
-                    });
+            let bound = class
+                .type_param_bounds()
+                .get(index)
+                .and_then(|bounds| bounds.first())
+                .copied()
+                .filter(|bound| *bound != Ty::Error)
+                .unwrap_or_else(|| Ty::nullable(Ty::obj("kotlin/Any")));
+            class_binds.insert(
+                crate::types::TyParamName::new(formal),
+                Ty::ty_param(formal, bound),
+            );
+        }
+        let gm = GenericMethod {
+            signature,
+            params: member.params.clone(),
+            param_names: member.call_sig.param_names.clone(),
+        };
+        let has_symbolic_signature = gm.signature.params.iter().any(|parameter| {
+            parameter.is_fun()
+                || ty_mentions_param(*parameter, class.type_params())
+                || ty_mentions_param(*parameter, &gm.signature.formals)
+        }) || ty_mentions_param(gm.signature.ret, class.type_params())
+            || ty_mentions_param(gm.signature.ret, &gm.signature.formals);
+        crate::trace_compiler!(
+            "expected_call",
+            "generic member plan name={} ret_shape={:?} method_tparams={:?} class_tparams={:?} symbolic={has_symbolic_signature} expected={expected_result:?}",
+            member.name,
+            gm.signature.ret,
+            gm.signature.formals,
+            class.type_params(),
+        );
+        if !has_symbolic_signature && !self.symbolic_signature_inference {
+            return None;
+        }
+        let mut input_subst = class_binds;
+        for (formal, actual) in gm.signature.formals.iter().zip(explicit_type_args) {
+            input_subst.insert(crate::types::TyParamName::new(formal), *actual);
+        }
+        if let Some(expected) = expected_result.filter(|expected| *expected != Ty::Error) {
+            let contextual = crate::symbol_resolver::infer_generic_return_bindings_from_symbols(
+                &self.fed_source(),
+                &gm.signature,
+                expected,
+                |actual, bound| self.receiver_is_assignable(actual, bound),
+            );
+            crate::trace_compiler!(
+                "expected_call",
+                "generic member result shape={:?} expected={expected:?} contextual={contextual:?}",
+                gm.signature.ret,
+            );
+            if let Some(bindings) = contextual {
+                for (formal, actual) in bindings {
+                    input_subst.entry(formal).or_insert(actual);
                 }
             }
         }
-        None
+        for (source_index, actual) in partial_args.unwrap_or_default().iter().enumerate() {
+            let Some(actual) = actual else { continue };
+            let parameter_index = partial_arg_names
+                .and_then(|names| names.get(source_index))
+                .and_then(|name| name.as_ref())
+                .and_then(|name| {
+                    gm.param_names
+                        .iter()
+                        .position(|parameter| parameter == name)
+                })
+                .unwrap_or(member.context_count + source_index);
+            let Some(shape) = gm.signature.params.get(parameter_index) else {
+                continue;
+            };
+            unify_ty_common(
+                *shape,
+                *actual,
+                &gm.signature.formals,
+                &mut input_subst,
+                &|left, right| {
+                    if left == right {
+                        left
+                    } else {
+                        Ty::obj("kotlin/Any")
+                    }
+                },
+            );
+        }
+        let mut call_bindings = input_subst;
+        // The receiver may itself contain an enclosing postponed-call variable. Keep
+        // declaration/class substitution and the enclosing call's current solution in
+        // one semantic map so a following lambda is shaped from the accumulated
+        // constraints rather than from the variable's erased upper bound.
+        for constraints in &self.postponed_call_constraints {
+            call_bindings.extend(
+                constraints
+                    .lower
+                    .iter()
+                    .map(|(formal, actual)| (*formal, *actual)),
+            );
+        }
+        Some(GenericMemberPlan {
+            method: gm,
+            call_bindings,
+        })
     }
 
     /// Bind the declaring class's type parameters from the applied receiver while leaving the
@@ -45310,40 +45239,6 @@ impl<'a> Checker<'a> {
             }
         }
         bindings
-    }
-
-    /// Infer the method's own type parameters from the typed arguments (a lambda argument is a
-    /// `Ty::Fun` whose return is the body type), then realize the declared return ref under both the
-    /// class bindings and the inferred method bindings — `fun <R> map(f: (T) -> R): R` on `Box<String>`
-    /// with `{ it.length }` yields `Int`.
-    fn generic_member_ret(
-        &self,
-        gm: &GenericMethod,
-        class_binds: &crate::types::TyParamBindings,
-        arg_tys: &[Ty],
-    ) -> Ty {
-        let mut binds = class_binds.clone();
-        for parameter in &gm.signature.formals {
-            binds.remove(parameter.as_str());
-        }
-        for (i, shape) in gm.signature.params.iter().enumerate() {
-            if let Some(a) = arg_tys.get(i) {
-                let join = |left, right| {
-                    if left == right {
-                        return left;
-                    }
-                    self.semantic_common_supertype(left, right)
-                        .unwrap_or_else(|| Ty::obj("kotlin/Any"))
-                };
-                unify_ty_common(*shape, *a, &gm.signature.formals, &mut binds, &join);
-            }
-        }
-        for (index, parameter) in gm.signature.formals.iter().enumerate() {
-            binds
-                .entry(crate::types::TyParamName::new(parameter))
-                .or_insert_with(|| gm.signature.primary_formal_bound(index));
-        }
-        crate::symbol_resolver::ty_subst(gm.signature.ret, &binds)
     }
 
     /// Commit source arguments against the declaration selected for an ordinary dependency
