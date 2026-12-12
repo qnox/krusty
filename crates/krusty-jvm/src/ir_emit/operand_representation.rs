@@ -27,6 +27,13 @@ pub(super) enum ErasedResult {
         result: krusty::ir::ExprId,
         slot: Ty,
     },
+    /// A mutable captured variable read from `Ref$ObjectRef.element`, whose JVM slot is
+    /// `Ljava/lang/Object;`. Consumers materialize it at their own type rather than eagerly
+    /// narrowing it at every `getfield`.
+    SharedCell {
+        holder: krusty::ir::ExprId,
+        elem: Ty,
+    },
 }
 
 /// How a reference value reaches a consumer's reference type.
@@ -125,7 +132,11 @@ impl Emitter<'_> {
         // and then back to `Comparable` for a function that returns the bound itself.
         let source = if matches!(
             self.erased_reference_result(expression),
-            Some(ErasedResult::Suspension | ErasedResult::CopiedSuspension { .. })
+            Some(
+                ErasedResult::Suspension
+                    | ErasedResult::CopiedSuspension { .. }
+                    | ErasedResult::SharedCell { .. }
+            )
         ) || matches!(
             self.erased_reference_result(expression),
             Some(ErasedResult::Coerced { call, slot })
@@ -254,6 +265,9 @@ impl Emitter<'_> {
                 self.erased_results.remove(&result);
                 slot
             }
+            Some(ErasedResult::SharedCell { holder, elem }) => {
+                self.emit_shared_cell_read(holder, elem, false, code)
+            }
             Some(ErasedResult::Invocation) => {
                 // Scoped to this one emission: a copy of the node emitted elsewhere (a `finally`
                 // body) narrows as usual.
@@ -299,6 +313,11 @@ impl Emitter<'_> {
         if self.ir.jvm_storage_coercions.contains(&expression) {
             return None;
         }
+        let narrows_object = |target: Ty| {
+            let jvm = ir_ty_to_jvm(&target);
+            jvm.is_reference()
+                && krusty::jvm::names::instanceof_internal_name(jvm) != "java/lang/Object"
+        };
         let narrows = |slot: Ty, target: Ty| {
             ir_ty_to_jvm(&slot).is_reference()
                 && ir_ty_to_jvm(&target).is_reference()
@@ -311,23 +330,17 @@ impl Emitter<'_> {
         // scalar or value-class result is unboxed by the point itself when it closes.
         let value = self.value_ty(expression);
         if ir_ty_to_jvm(&value).is_reference()
-            && !self.is_value_class_ty(&value)
             && self
                 .erased_suspension_point(expression)
                 .and_then(|point| self.transformed_result(point))
-                .is_some_and(|result| {
-                    ir_ty_to_jvm(&result).is_reference()
-                        && !self.is_value_class_ty(&result)
-                        && narrows(Ty::obj("java/lang/Object"), result)
-                })
+                .is_some_and(narrows_object)
         {
             return Some(ErasedResult::Suspension);
         }
-        if let Some(result) = self.copied_suspension_result(expression).filter(|_| {
-            ir_ty_to_jvm(&value).is_reference()
-                && !self.is_value_class_ty(&value)
-                && narrows(Ty::obj("java/lang/Object"), value)
-        }) {
+        if let Some(result) = self
+            .copied_suspension_result(expression)
+            .filter(|_| narrows_object(value))
+        {
             return Some(ErasedResult::CopiedSuspension { result });
         }
         match self.ir.expr(expression) {
@@ -406,6 +419,12 @@ impl Emitter<'_> {
                 (!matches!(*ret, Ty::Unit | Ty::Nothing)
                     && narrows(Ty::obj("java/lang/Object"), *ret))
                 .then_some(ErasedResult::Invocation)
+            }
+            krusty::ir::IrExpr::RefGet { holder, elem } if narrows_object(*elem) => {
+                Some(ErasedResult::SharedCell {
+                    holder: *holder,
+                    elem: *elem,
+                })
             }
             _ => None,
         }
@@ -508,15 +527,53 @@ impl Emitter<'_> {
         slot: Ty,
         code: &mut CodeBuilder,
     ) -> Option<Ty> {
-        if !ir_ty_to_jvm(&slot).is_reference() {
+        let slot_jvm = ir_ty_to_jvm(&slot);
+        if !slot_jvm.is_reference() {
             return None;
         }
         if let Some(boxed) = self.emit_boxed_scalar_read(expression, code) {
             return Some(boxed);
         }
+        if let Some((invoke, ret)) = self.erased_invocation_box(expression) {
+            if self.transformed_result(invoke).is_none()
+                && !matches!(ret, Ty::Unit | Ty::Nothing)
+                && (ir_ty_to_jvm(&ret).is_jvm_scalar()
+                    || (self.is_value_class_ty(&ret) && jvm_is_erased_top(slot_jvm)))
+            {
+                self.erased_results.insert(invoke);
+                self.emit_value(invoke, code);
+                self.erased_results.remove(&invoke);
+                return Some(Ty::obj("java/lang/Object"));
+            }
+        }
         let (call, erased) = self.erased_scalar_result(expression)?;
         self.emit_value(call, code);
         Some(erased)
+    }
+
+    fn erased_invocation_box(
+        &self,
+        expression: krusty::ir::ExprId,
+    ) -> Option<(krusty::ir::ExprId, Ty)> {
+        match *self.ir.expr(expression) {
+            IrExpr::InvokeFunction { ret, .. } => Some((expression, ret)),
+            IrExpr::TypeOp {
+                op: krusty::ir::IrTypeOp::ImplicitCoercion,
+                arg,
+                type_operand,
+                ..
+            } => {
+                let IrExpr::InvokeFunction { ret, .. } = *self.ir.expr(arg) else {
+                    return None;
+                };
+                let preserves_box = jvm_is_erased_top(ir_ty_to_jvm(&type_operand))
+                    || type_operand.non_null() == ret.non_null()
+                    || type_operand.non_null().is_ty_param()
+                    || ir_ty_to_jvm(&type_operand) == ir_ty_to_jvm(&ret);
+                preserves_box.then_some((arg, ret))
+            }
+            _ => None,
+        }
     }
 
     /// Whether checked primitive equality consumes an ordinary JVM wrapper retained by an exact
@@ -648,18 +705,19 @@ impl Emitter<'_> {
             source_jvm.non_null().obj_internal() == Some(*classifier)
                 && self.is_value_class_ty(&semantic)
         });
-        let underlying = boxed_value_class.and_then(|classifier| {
-            crate::value_classes::boxed_value_class_underlying(self.ir, classifier)
+        let carrier_ty = boxed_value_class.and_then(|classifier| {
+            crate::value_classes::boxed_value_class_carrier(self.ir, classifier)
         });
-        if let (Some(classifier), Some(underlying)) = (boxed_value_class, underlying) {
-            let carrier = jvm_declared_ty(&underlying);
+        if let (Some(classifier), Some(carrier_ty)) = (boxed_value_class, carrier_ty) {
+            let carrier = jvm_declared_ty(&carrier_ty);
             // A reference supertype/generic descriptor consumes the BOX itself. Unbox only when the
             // selected descriptor consumes this value class's actual carrier.
-            // A nullable destination over a carrier that has a null of its own is the box too.
+            // A nullable destination over a carrier that has a null of its own or a scalar carrier is the box too.
             let destination_is_concrete_value_class =
                 destination_semantic.is_none_or(|destination| {
                     destination.non_null().obj_internal() == Some(classifier)
-                        && !(destination.is_nullable() && underlying.is_nullable())
+                        && !(destination.is_nullable()
+                            && (carrier_ty.is_nullable() || carrier_ty.is_jvm_scalar()))
                 });
             // The box and the carrier of a primitive-array value class share a descriptor.
             // A physical stamp that still names the value class is the box; unboxing it deletes
