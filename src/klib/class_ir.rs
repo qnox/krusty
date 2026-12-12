@@ -947,11 +947,6 @@ fn prepared_getter_only_property(
         || property.initializer.is_some()
         || !property.context_params.is_empty()
         || !property.type_params.is_empty()
-        || property.getter.is_some_and(|getter| {
-            ir.function_annotations
-                .get(&getter)
-                .is_some_and(|annotations| annotations.declares_metadata_annotations())
-        })
         || property.needs_access_bridge
         || property.visibility != Visibility::Public
         || property.setter_visibility != property.visibility
@@ -975,14 +970,6 @@ fn prepared_getter_only_property(
             } if *owner == class.fq_name && *at as usize == index => Some(*id),
             _ => None,
         })?;
-    // A bodyless getter can have a retained use-site annotation without a realized function.
-    if ir
-        .accessor_annotations
-        .get(&id)
-        .is_some_and(|annotations| annotations.getter.declares_metadata_annotations())
-    {
-        return None;
-    }
     let ty = property.ty;
     if !supported_type(ty, scope.type_parameters) {
         return None;
@@ -1042,13 +1029,22 @@ fn prepared_getter_only_property(
         annotations: Vec::new(),
         body,
     };
-    // A getter-only property's accessor applications are not written yet.
-    if ir
-        .accessor_annotations
-        .get(&id)
-        .is_some_and(|accessors| accessors.declares_annotations())
-    {
+    // A declared getter owns its applications as a function; a default one, or one without a body,
+    // states them as its property's accessor site. The setter sites cannot land on a getter-only
+    // property.
+    let accessors = ir.accessor_annotations.get(&id);
+    if accessors.is_some_and(|accessors| {
+        accessors.setter.declares_annotations() || accessors.setter_parameter.declares_annotations()
+    }) {
         return None;
+    }
+    let getter_site = match written {
+        Some(getter) => ir.function_annotations.get(&getter),
+        None => accessors.map(|accessors| &accessors.getter),
+    };
+    let mut getter = getter;
+    if let Some(site) = getter_site {
+        getter.annotations = super::annotation_ir::prepare(site, facts)?;
     }
     let annotations = member_annotations(ir, class, property, id, false, facts)?;
     let mut prepared = getter_only_property(
