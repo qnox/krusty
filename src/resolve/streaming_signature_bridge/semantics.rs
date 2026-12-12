@@ -2618,10 +2618,15 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                 .obj_internal()
                 .is_none_or(|classifier| !self.classifier_is_singleton(classifier));
         let expects_function = expected.is_some_and(|expected| expected.get().non_null().is_fun());
-        let candidates =
-            self.value_reference_candidates(scope, receiver, unbound, expects_function, spelling);
-        let (receiver, unbound, property, mut candidates, inaccessible) = match candidates {
-            Ok(candidates) => candidates,
+        let steps = self.value_reference_candidate_steps(
+            scope,
+            receiver,
+            unbound,
+            expects_function,
+            spelling,
+        );
+        let steps = match steps {
+            Ok(steps) => steps,
             Err(_failure) if unbound => {
                 if let Some(alias) = self.applied_source_alias_expansion(scope, spelling, &[]) {
                     let module = crate::module_symbols::ModuleSymbols::for_file(
@@ -2647,209 +2652,211 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
             }
             Err(failure) => return Err(failure),
         };
-        if let Some(property) = property {
-            let result = match property.stable_declaration {
-                Some(declaration)
-                    if self
-                        .headers
-                        .stub(declaration)
-                        .is_some_and(|stub| stub.signature_inference.is_some()) =>
-                {
-                    demand(declaration)?.result.get()
+        let mut saw_inaccessible = false;
+        for (receiver, unbound, property, mut candidates, inaccessible) in steps {
+            if let Some(property) = property {
+                let stub_inferred = |d| {
+                    self.headers
+                        .stub(d)
+                        .is_some_and(|s| s.signature_inference.is_some())
+                };
+                let result = match property.stable_declaration {
+                    Some(declaration) if stub_inferred(declaration) => {
+                        demand(declaration)?.result.get()
+                    }
+                    _ => property.prop_ty,
+                };
+                let (natural_parameters, arguments) = if unbound {
+                    (vec![receiver.get()], vec![receiver.get(), result])
+                } else {
+                    (Vec::new(), vec![result])
+                };
+                let natural = self
+                    .member_property_reference_type(
+                        scope,
+                        unbound,
+                        &property,
+                        receiver.get(),
+                        &arguments,
+                    )
+                    .ok_or_else(Self::failure)?;
+                if expected.is_some_and(|expected| expected.get().non_null().is_fun()) {
+                    if let Some(contextual) = self.contextual_callable_reference_type(
+                        scope,
+                        &natural_parameters,
+                        result,
+                        expected,
+                    )? {
+                        return Ok(contextual);
+                    }
                 }
-                _ => property.prop_ty,
-            };
-            let natural_parameters = if unbound {
-                vec![receiver.get()]
-            } else {
-                Vec::new()
-            };
-            let arguments = if unbound {
-                vec![receiver.get(), result]
-            } else {
-                vec![result]
-            };
-            let natural = self
-                .member_property_reference_type(
-                    scope,
-                    unbound,
-                    &property,
-                    receiver.get(),
-                    &arguments,
-                )
-                .ok_or_else(Self::failure)?;
-            if expected.is_some_and(|expected| expected.get().non_null().is_fun()) {
-                if let Some(contextual) = self.contextual_callable_reference_type(
-                    scope,
-                    &natural_parameters,
-                    result,
-                    expected,
-                )? {
-                    return Ok(contextual);
+                if let Some(expected) = expected {
+                    use crate::{assignable, module_symbols::ModuleSymbols, symbol_resolver};
+                    let module = ModuleSymbols::for_file(self.table, scope.source.raw());
+                    let source = self.source_over(&module);
+                    let oracle = symbol_resolver::SourceOracle(&source);
+                    let ok = assignable::is_subtype(
+                        &assignable::TyCtx::new(),
+                        &oracle,
+                        natural,
+                        expected.get(),
+                    );
+                    if !ok {
+                        continue;
+                    }
+                    return Ok(expected);
                 }
+                return crate::fir::ResolvedTy::new(natural).map_err(|_| Self::failure());
+            }
+            // Visibility precedes expected callable-shape mismatch, matching kotlinc. These retained
+            // declarations are diagnostic facts only and never join the selected candidate family.
+            if candidates.is_empty() && !inaccessible.is_empty() {
+                saw_inaccessible = true;
+                continue;
             }
             if let Some(expected) = expected {
+                let TyKind::Fun(expected_function) = expected.get().non_null().kind() else {
+                    return Err(Self::failure());
+                };
+                // Member candidates occupy the earlier scope-tower rung. Select them with the same
+                // adapted-reference algorithm as checked bodies before touching extensions: an
+                // extension currently being inferred must not create a false cycle when an applicable
+                // declared member already wins (`this::contains` inside `Foo.contains(vararg ...)`).
+                let mut members = candidates
+                    .iter()
+                    .filter(|candidate| candidate.kind == crate::libraries::FnKind::Member)
+                    .cloned()
+                    .collect::<Vec<_>>();
+                for candidate in &mut members {
+                    if let Some(signature) =
+                        self.demanded_member_signature(candidate.stable_declaration, demand)?
+                    {
+                        candidate.callable.ret = signature.result.get();
+                    }
+                }
                 let module =
                     crate::module_symbols::ModuleSymbols::for_file(self.table, scope.source.raw());
                 let source = self.source_over(&module);
                 let oracle = crate::symbol_resolver::SourceOracle(&source);
-                if !crate::assignable::is_subtype(
-                    &crate::assignable::TyCtx::new(),
-                    &oracle,
-                    natural,
-                    expected.get(),
-                ) {
-                    return Err(Self::failure());
+                let context = crate::assignable::TyCtx::new();
+                let selected = reference_selection::select_adapted_instance_candidate(
+                    reference_selection::ReferenceSource::new(&source, self.table.reference()),
+                    &members,
+                    self.headers.scopes.binds_reference_contexts(scope.source),
+                    unbound.then(|| receiver.get()),
+                    expected_function,
+                    |actual, target| {
+                        crate::assignable::is_subtype(&context, &oracle, actual, target)
+                    },
+                    |left_params: &[Ty], right_params: &[Ty]| {
+                        left_params.len() == right_params.len()
+                            && left_params.iter().zip(right_params).all(|(left, right)| {
+                                crate::assignable::is_subtype(&context, &oracle, *left, *right)
+                            })
+                    },
+                );
+                if let Some((selected, argument_mapping, _type_arguments)) = selected {
+                    let (function, _) = reference_selection::realize_adapted_instance_shape(
+                        expected_function,
+                        unbound.then(|| receiver.get()),
+                        &selected.semantic_params(),
+                        selected.callable.ret,
+                        &argument_mapping,
+                    );
+                    return crate::fir::ResolvedTy::new(function).map_err(|_| Self::failure());
                 }
-                return Ok(expected);
+
+                // Only once the member rung has nothing applicable are extension results demanded.
+                if let Ok(resolved) = self.select_extension_reference_shape(
+                    scope,
+                    candidates,
+                    receiver,
+                    unbound,
+                    expected_function,
+                    demand,
+                ) {
+                    return Ok(resolved);
+                }
+                continue;
             }
-            return crate::fir::ResolvedTy::new(natural).map_err(|_| Self::failure());
+            // A natural callable-reference type still obeys the scope tower. Declared members form an
+            // earlier rung than extensions, so the presence of both must not be reported as an
+            // ambiguity merely because no expected function shape was available to filter them.
+            if candidates
+                .iter()
+                .any(|candidate| candidate.kind == crate::libraries::FnKind::Member)
+            {
+                candidates.retain(|candidate| candidate.kind == crate::libraries::FnKind::Member);
+            }
+            let selected = match candidates.as_slice() {
+                [selected] => selected.clone(),
+                [] => continue,
+                [_, _, ..] => return Err(Self::failure()),
+            };
+            let demanded =
+                match self.demanded_member_signature(selected.stable_declaration, demand)? {
+                    Some(signature) => Some(signature),
+                    None => {
+                        self.demanded_source_signature(None, selected.stable_declaration, demand)?
+                    }
+                };
+            let (parameters, result) = match demanded {
+                Some(sig) => (
+                    sig.parameters.iter().map(|p| p.get()).collect(),
+                    sig.result.get(),
+                ),
+                None => (
+                    selected.semantic_params().into_owned(),
+                    selected.callable.ret,
+                ),
+            };
+            let mut bindings = crate::symbol_resolver::GSigBinds::default();
+            if selected.kind == crate::libraries::FnKind::Member {
+                let owner = selected.callable.owner_type();
+                if let Some((_, applied, _)) = self
+                    .table
+                    .applied_hierarchy(receiver.get())
+                    .into_iter()
+                    .find(|(candidate, _, _)| *candidate == owner)
+                {
+                    if let Some(classifier) = self.table.class_by_type_name(owner) {
+                        bindings.extend(classifier.type_parameter_bindings(applied));
+                    }
+                }
+            }
+            if let Some(declared) = selected.semantic_receiver() {
+                crate::symbol_resolver::unify_inferred_ty(declared, receiver.get(), &mut bindings);
+            }
+            let subst = crate::symbol_resolver::ty_subst_keep_unbound;
+            let mut parameters: Vec<_> = parameters
+                .into_iter()
+                .map(|p| subst(p, &bindings))
+                .collect();
+            if unbound {
+                parameters.insert(0, receiver.get());
+            }
+            let function = Ty::fun_with_shape(
+                parameters,
+                subst(result, &bindings),
+                selected.context_count,
+                unbound && selected.is_extension(),
+                selected.callable.suspend,
+            );
+            let published = expected
+                .is_none()
+                .then(|| self.table.libraries.function_reference_type(function))
+                .flatten()
+                .unwrap_or(function);
+            return crate::fir::ResolvedTy::new(published).map_err(|_| Self::failure());
         }
-        // Visibility precedes expected callable-shape mismatch, matching kotlinc. These retained
-        // declarations are diagnostic facts only and never join the selected candidate family.
-        if candidates.is_empty() && !inaccessible.is_empty() {
+        if saw_inaccessible {
             return Err(self.record_source_diagnostic(
                 scope.owner,
                 origin,
                 format!("cannot access '{spelling}': it is private in its file"),
             ));
         }
-        if let Some(expected) = expected {
-            let TyKind::Fun(expected_function) = expected.get().non_null().kind() else {
-                return Err(Self::failure());
-            };
-            // Member candidates occupy the earlier scope-tower rung. Select them with the same
-            // adapted-reference algorithm as checked bodies before touching extensions: an
-            // extension currently being inferred must not create a false cycle when an applicable
-            // declared member already wins (`this::contains` inside `Foo.contains(vararg ...)`).
-            let mut members = candidates
-                .iter()
-                .filter(|candidate| candidate.kind == crate::libraries::FnKind::Member)
-                .cloned()
-                .collect::<Vec<_>>();
-            for candidate in &mut members {
-                if let Some(signature) =
-                    self.demanded_member_signature(candidate.stable_declaration, demand)?
-                {
-                    candidate.callable.ret = signature.result.get();
-                }
-            }
-            let module =
-                crate::module_symbols::ModuleSymbols::for_file(self.table, scope.source.raw());
-            let source = self.source_over(&module);
-            let oracle = crate::symbol_resolver::SourceOracle(&source);
-            let context = crate::assignable::TyCtx::new();
-            let selected = reference_selection::select_adapted_instance_candidate(
-                reference_selection::ReferenceSource::new(&source, self.table.reference()),
-                &members,
-                self.headers.scopes.binds_reference_contexts(scope.source),
-                unbound.then(|| receiver.get()),
-                expected_function,
-                |actual, target| crate::assignable::is_subtype(&context, &oracle, actual, target),
-                |left_params: &[Ty], right_params: &[Ty]| {
-                    left_params.len() == right_params.len()
-                        && left_params.iter().zip(right_params).all(|(left, right)| {
-                            crate::assignable::is_subtype(&context, &oracle, *left, *right)
-                        })
-                },
-            );
-            if let Some((selected, argument_mapping, _type_arguments)) = selected {
-                let (function, _) = reference_selection::realize_adapted_instance_shape(
-                    expected_function,
-                    unbound.then(|| receiver.get()),
-                    &selected.semantic_params(),
-                    selected.callable.ret,
-                    &argument_mapping,
-                );
-                return crate::fir::ResolvedTy::new(function).map_err(|_| Self::failure());
-            }
-
-            // Only once the member rung has nothing applicable are extension results demanded.
-            return self.select_extension_reference_shape(
-                scope,
-                candidates,
-                receiver,
-                unbound,
-                expected_function,
-                demand,
-            );
-        }
-        // A natural callable-reference type still obeys the scope tower. Declared members form an
-        // earlier rung than extensions, so the presence of both must not be reported as an
-        // ambiguity merely because no expected function shape was available to filter them.
-        if candidates
-            .iter()
-            .any(|candidate| candidate.kind == crate::libraries::FnKind::Member)
-        {
-            candidates.retain(|candidate| candidate.kind == crate::libraries::FnKind::Member);
-        }
-        let selected = match candidates.as_slice() {
-            [selected] => selected.clone(),
-            [] | [_, _, ..] => return Err(Self::failure()),
-        };
-        let demanded = match self.demanded_member_signature(selected.stable_declaration, demand)? {
-            Some(signature) => Some(signature),
-            None => self.demanded_source_signature(None, selected.stable_declaration, demand)?,
-        };
-        let (parameters, result) = demanded.map_or_else(
-            || {
-                (
-                    selected.semantic_params().into_owned(),
-                    selected.callable.ret,
-                )
-            },
-            |signature| {
-                (
-                    signature
-                        .parameters
-                        .iter()
-                        .map(|parameter| parameter.get())
-                        .collect(),
-                    signature.result.get(),
-                )
-            },
-        );
-        let mut bindings = crate::symbol_resolver::GSigBinds::default();
-        if selected.kind == crate::libraries::FnKind::Member {
-            let owner = selected.callable.owner_type();
-            if let Some((_, applied, _)) = self
-                .table
-                .applied_hierarchy(receiver.get())
-                .into_iter()
-                .find(|(candidate, _, _)| *candidate == owner)
-            {
-                if let Some(classifier) = self.table.class_by_type_name(owner) {
-                    bindings.extend(classifier.type_parameter_bindings(applied));
-                }
-            }
-        }
-        if let Some(declared) = selected.semantic_receiver() {
-            crate::symbol_resolver::unify_inferred_ty(declared, receiver.get(), &mut bindings);
-        }
-        let mut parameters = parameters
-            .into_iter()
-            .map(|parameter| crate::symbol_resolver::ty_subst_keep_unbound(parameter, &bindings))
-            .collect::<Vec<_>>();
-        if unbound {
-            parameters.insert(0, receiver.get());
-        }
-        let result = crate::symbol_resolver::ty_subst_keep_unbound(result, &bindings);
-        let function = Ty::fun_with_shape(
-            parameters,
-            result,
-            selected.context_count,
-            unbound && selected.is_extension(),
-            selected.callable.suspend,
-        );
-        let published = if expected.is_none() {
-            self.table
-                .libraries
-                .function_reference_type(function)
-                .unwrap_or(function)
-        } else {
-            function
-        };
-        crate::fir::ResolvedTy::new(published).map_err(|_| Self::failure())
+        Err(Self::failure())
     }
 
     fn select_lateinit_initialized(

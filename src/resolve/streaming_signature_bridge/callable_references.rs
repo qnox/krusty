@@ -21,66 +21,75 @@ pub(super) type ValueReferenceCandidates = (
 );
 
 impl ProductionSignatureSemantics<'_> {
-    /// The first step of a reference's member lookup that declares `spelling`, in the shared
-    /// classifier reference order.
-    pub(super) fn value_reference_candidates(
+    /// Candidate sets for a value reference's lookup steps in shared classifier-reference order.
+    pub(super) fn value_reference_candidate_steps(
         &self,
         scope: crate::fir::SignatureScope,
         receiver: crate::fir::ResolvedTy,
         unbound: bool,
         expects_function: bool,
         spelling: &str,
-    ) -> Result<ValueReferenceCandidates, crate::fir::DiagnosticId> {
+    ) -> Result<Vec<ValueReferenceCandidates>, crate::fir::DiagnosticId> {
         self.with_resolver(scope, |resolver| {
-            let level = |receiver, unbound, facets: &crate::symbol_resolver::MemberFacets| {
-                let property = facets
-                    .property_ref
-                    .clone()
-                    .or_else(|| facets.extension_property_ref());
-                let candidates = facets
+            use crate::libraries::FnKind;
+            use crate::symbol_resolver::{
+                ClassifierReferenceStep, SymRecv, Symbol, SymbolResolver,
+            };
+            let level = |receiver,
+                         unbound,
+                         facets: &crate::symbol_resolver::MemberFacets,
+                         m: bool,
+                         e: bool| {
+                let prop = (m && facets.property_ref.is_some())
+                    .then(|| facets.property_ref.clone())
+                    .flatten()
+                    .or_else(|| e.then(|| facets.extension_property_ref()).flatten());
+                let overloads = facets
                     .overloads
                     .iter()
-                    .filter(|candidate| {
-                        matches!(
-                            candidate.kind,
-                            crate::libraries::FnKind::Member | crate::libraries::FnKind::Extension
-                        )
+                    .filter(|c| {
+                        (m && c.kind == FnKind::Member) || (e && c.kind == FnKind::Extension)
                     })
                     .cloned()
                     .collect::<Vec<_>>();
-                let inaccessible = facets.inaccessible_extensions.clone();
-                (property.is_some() || !candidates.is_empty() || !inaccessible.is_empty())
-                    .then_some((receiver, unbound, property, candidates, inaccessible))
+                let inacc = if e {
+                    facets.inaccessible_extensions.clone()
+                } else {
+                    Vec::new()
+                };
+                (prop.is_some() || !overloads.is_empty() || !inacc.is_empty())
+                    .then_some((receiver, unbound, prop, overloads, inacc))
             };
             let outer = || match resolver.resolve_symbol(
-                crate::symbol_resolver::SymRecv::Value(receiver.get()),
+                SymRecv::Value(receiver.get()),
                 spelling,
                 &[],
                 &[],
             ) {
-                Some(crate::symbol_resolver::Symbol::Member(facets)) => {
-                    level(receiver, unbound, &facets)
-                }
+                Some(Symbol::Member(facets)) => level(receiver, unbound, &facets, true, true),
                 _ => None,
             };
             let Some(classifier) = unbound
                 .then(|| receiver.get().non_null().obj_internal())
                 .flatten()
             else {
-                return outer();
+                return outer().map(|step| vec![step]);
             };
             let companion = resolver.classifier_companion_reference_level(classifier, spelling);
-            crate::symbol_resolver::SymbolResolver::classifier_reference_steps(expects_function)
+            let steps: Vec<_> = SymbolResolver::classifier_reference_steps(expects_function)
                 .into_iter()
-                .find_map(|step| match step {
-                    crate::symbol_resolver::ClassifierReferenceStep::Outer => outer(),
-                    crate::symbol_resolver::ClassifierReferenceStep::CompanionMembers
-                    | crate::symbol_resolver::ClassifierReferenceStep::CompanionExtensions => {
+                .filter_map(|step| match step {
+                    ClassifierReferenceStep::Outer => outer(),
+                    ClassifierReferenceStep::CompanionMembers
+                    | ClassifierReferenceStep::CompanionExtensions => {
                         let companion = companion.as_ref()?;
                         let singleton = crate::fir::ResolvedTy::new(companion.receiver).ok()?;
-                        level(singleton, false, companion.facets.as_ref()?)
+                        let m = step == ClassifierReferenceStep::CompanionMembers;
+                        level(singleton, false, companion.facets.as_ref()?, m, !m)
                     }
                 })
+                .collect();
+            (!steps.is_empty()).then_some(steps)
         })
     }
 
