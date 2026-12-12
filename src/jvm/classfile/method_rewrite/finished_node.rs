@@ -63,7 +63,10 @@ impl ClassWriter {
                 })
             })
             .collect::<Option<_>>()?;
-        let (lines, dead_lines) = split_dead_lines(&method.lnt);
+        let (lines, dead_lines) = split_dead_lines(
+            &method.lnt,
+            (bytes == source.builder.bytes).then_some(&source.builder),
+        );
         let code = CodeAttribute {
             max_stack: method.max_stack,
             max_locals: method.max_locals,
@@ -148,7 +151,7 @@ impl ClassWriter {
         }
         nodes.extend(extra(index, true));
         node.nodes = nodes;
-        place_dead_lines(&mut node, &dead_lines);
+        place_dead_lines(&mut node, &dead_lines, &offsets);
         if bytes == source.builder.bytes && source.builder.has_copied_line_starts(&method.lnt) {
             source
                 .builder
@@ -224,18 +227,23 @@ fn open_regions_after_their_lines(
     }
 }
 
-/// A line of removed dead code: how many other entries of the table precede it, and the line.
-type DeadLineEntry = (usize, u16);
+/// A line of removed dead code: how many other entries of the table precede it, the line, and the
+/// bytecode offset where reachable code resumed (when known from the builder).
+type DeadLineEntry = (usize, u16, Option<u16>);
 
 /// `lnt` without its entries for lines of removed dead code, and those entries. The builder
 /// writes its table in offset order; such an entry stands at offset 0 after an entry at a later
 /// offset (see `line_numbers::DeadLine`).
-fn split_dead_lines(lnt: &[(u16, u16)]) -> (Vec<(u16, u16)>, Vec<DeadLineEntry>) {
+fn split_dead_lines(
+    lnt: &[(u16, u16)],
+    builder: Option<&super::super::CodeBuilder>,
+) -> (Vec<(u16, u16)>, Vec<DeadLineEntry>) {
     let mut lines = Vec::with_capacity(lnt.len());
     let mut dead = Vec::new();
-    for &(pc, line) in lnt {
+    for (index, &(pc, line)) in lnt.iter().enumerate() {
         if pc == 0 && lines.last().is_some_and(|&(last, _)| last > 0) {
-            dead.push((lines.len(), line));
+            let resume_pc = builder.and_then(|builder| builder.revived_dead_line_pc(index));
+            dead.push((lines.len(), line, resume_pc));
         } else {
             lines.push((pc, line));
         }
@@ -243,22 +251,41 @@ fn split_dead_lines(lnt: &[(u16, u16)]) -> (Vec<(u16, u16)>, Vec<DeadLineEntry>)
     (lines, dead)
 }
 
-/// Put each line of removed dead code back after the line numbers that precede it, starting at a
-/// label no instruction stands at, as kotlinc's line number keeps the label its dead-code pass
-/// removed. It is written at offset 0 in this place.
-fn place_dead_lines(node: &mut MethodNode, dead: &[DeadLineEntry]) {
-    for &(before, line) in dead.iter().rev() {
-        let mut seen = 0;
-        let at = node
-            .nodes
-            .iter()
-            .position(|entry| {
-                if matches!(entry, Node::Line { .. }) {
-                    seen += 1;
-                }
-                seen == before
-            })
-            .map_or(0, |at| at + 1);
+/// Put each line of removed dead code back where it stood in `node`, starting at a label no
+/// instruction stands at, as kotlinc's line number keeps the label its dead-code pass removed. It
+/// is written at offset 0 in this place.
+fn place_dead_lines(node: &mut MethodNode, dead: &[DeadLineEntry], offsets: &[usize]) {
+    for &(before, line, resume_pc) in dead.iter().rev() {
+        let at = if let Some(pc) = resume_pc {
+            let insn_index = offsets.partition_point(|&at| at < usize::from(pc));
+            if insn_index == 0 {
+                0
+            } else {
+                let mut seen_insns = 0;
+                node.nodes
+                    .iter()
+                    .position(|entry| {
+                        if matches!(entry, Node::Insn(_)) {
+                            seen_insns += 1;
+                            seen_insns == insn_index
+                        } else {
+                            false
+                        }
+                    })
+                    .map_or(node.nodes.len(), |pos| pos + 1)
+            }
+        } else {
+            let mut seen = 0;
+            node.nodes
+                .iter()
+                .position(|entry| {
+                    if matches!(entry, Node::Line { .. }) {
+                        seen += 1;
+                    }
+                    seen == before
+                })
+                .map_or(0, |at| at + 1)
+        };
         let start = node.new_label();
         node.nodes.insert(at, Node::Line { line, start });
     }
@@ -609,6 +636,62 @@ mod tests {
         assert_eq!(
             read.max_locals, 2,
             "expected astore_1/aload_1 preserved across dead-jump arrival"
+        );
+    }
+
+    #[test]
+    fn revived_dead_line_is_placed_at_resumption_offset_and_removed_when_resumption_dies() {
+        let mut writer = ClassWriter::new("T", "java/lang/Object");
+        let mut code = CodeBuilder::new(1);
+        let after = code.new_label();
+        let iae = writer.class_ref("java/lang/IllegalArgumentException");
+        let iae_init = writer.methodref(
+            "java/lang/IllegalArgumentException",
+            "<init>",
+            "(Ljava/lang/String;)V",
+        );
+
+        code.mark_line(7);
+        code.aload(0);
+        code.pop();
+        code.aconst_null();
+        code.ifnonnull(after);
+        code.mark_line(8);
+        code.push_string("OK", &mut writer);
+        code.areturn();
+        code.set_kept_dead_lines(true);
+        code.mark_line(10);
+        code.new_obj(iae);
+        code.dup();
+        code.push_string("boom", &mut writer);
+        code.invokespecial(iae_init, 2, 0);
+        code.athrow();
+        code.set_kept_dead_lines(false);
+        code.bind(after);
+        code.aload(0);
+        code.pop();
+        code.mark_line(9);
+        code.push_string("Fail", &mut writer);
+        code.areturn();
+        code.link();
+        writer.add_method(
+            ACC_PUBLIC | ACC_STATIC,
+            "f",
+            "(Ljava/lang/Object;)Ljava/lang/String;",
+            &code,
+        );
+
+        let bytes = writer.finish();
+        let read = crate::jvm::classreader::read_method_code(
+            &bytes,
+            "f",
+            "(Ljava/lang/Object;)Ljava/lang/String;",
+        )
+        .expect("finished method");
+        assert!(
+            !read.lines.iter().any(|&(_, line)| line == 10),
+            "expected revived dead line at killed continuation removed: {:?}",
+            read.lines
         );
     }
 }
