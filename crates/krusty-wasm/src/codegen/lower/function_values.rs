@@ -421,7 +421,11 @@ impl Body<'_> {
             FunctionEquality::Declaration {
                 kind,
                 receiver: reference.bound_receiver.map(|_| reference.captures.len()),
-                contexts: reference.bound_context_slots().len(),
+                contexts: if self.fused_reference == Some(id) {
+                    0
+                } else {
+                    reference.bound_context_slots().len()
+                },
             },
             None,
         )?;

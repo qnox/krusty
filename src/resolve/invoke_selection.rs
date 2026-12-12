@@ -943,6 +943,7 @@ impl Checker<'_> {
         let target = if extension_receiver.is_none() {
             let member = selected.member_with_return(ret);
             let access_probe = crate::symbol_resolver::ResolvedMember {
+                actualized_expect_member: false,
                 receiver: receiver_ty,
                 declaring_receiver: None,
                 physical_params: selected.callable.physical_params.clone(),
@@ -1467,6 +1468,7 @@ impl Checker<'_> {
                     let physical_params = selected.callable.physical_params.clone();
                     let member = selected.member_with_return(ret);
                     let access_probe = crate::symbol_resolver::ResolvedMember {
+                        actualized_expect_member: false,
                         receiver: receiver_ty,
                         declaring_receiver: None,
                         member: member.clone(),

@@ -1,0 +1,114 @@
+# Merges kotlinc output deltas uploaded by queue runs (`mq/**`) into master's Actions caches.
+# Runs in master's cache scope (`workflow_run` on completed `ci` runs) without modifying cache
+# pruning or any other workflow cache.
+name: kotlinc cache
+
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+    branches: ['mq/**']
+
+permissions:
+  contents: read
+  actions: write
+
+concurrency:
+  group: kotlinc-cache
+  cancel-in-progress: false
+
+jobs:
+  discover:
+    runs-on: [self-hosted, utility]
+    timeout-minutes: 5
+    outputs:
+      has_deltas: ${{ steps.classify.outputs.has_deltas }}
+      entries: ${{ steps.classify.outputs.entries }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: list triggering run artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          set -euo pipefail
+          gh api --paginate --slurp \
+            "repos/${{ github.repository }}/actions/runs/$RUN_ID/artifacts?per_page=100" \
+            > "$RUNNER_TEMP/artifacts.json"
+      - name: classify kotlinc cache deltas
+        id: classify
+        run: >-
+          python3 scripts/kotlinc-cache-delta.py classify-artifacts
+          --input "$RUNNER_TEMP/artifacts.json"
+          --github-output "$GITHUB_OUTPUT"
+
+  merge:
+    needs: [discover]
+    if: >-
+      needs.discover.outputs.has_deltas == 'true'
+      && github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: [self-hosted, utility]
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        entry: ${{ fromJson(needs.discover.outputs.entries) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: restore ${{ matrix.entry.prefix }}
+        id: restore
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ matrix.entry.path }}
+          key: ${{ matrix.entry.prefix }}${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ${{ matrix.entry.prefix }}
+      - name: download ${{ matrix.entry.artifact }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          ARTIFACT: ${{ matrix.entry.artifact }}
+        run: >-
+          gh run download "$RUN_ID"
+          -R "$REPO"
+          -n "$ARTIFACT"
+          -D "$RUNNER_TEMP/delta"
+      - name: merge delta into ${{ matrix.entry.path }}
+        id: merge
+        env:
+          ENTRY_KIND: ${{ matrix.entry.kind }}
+          ENTRY_PATH: ${{ matrix.entry.path }}
+        run: >-
+          python3 scripts/kotlinc-cache-delta.py merge
+          --kind "$ENTRY_KIND"
+          --dir "$ENTRY_PATH"
+          --delta "$RUNNER_TEMP/delta"
+          --max-age-days 7
+          --github-output "$GITHUB_OUTPUT"
+      - name: save ${{ matrix.entry.prefix }}
+        id: save
+        if: steps.merge.outputs.changed == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ matrix.entry.path }}
+          key: ${{ steps.restore.outputs.cache-primary-key }}
+      - name: delete superseded cache entry and delta artifact
+        if: >-
+          always() && steps.merge.outcome == 'success'
+          && (steps.save.outcome == 'success' || steps.save.outcome == 'skipped')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          OLD_KEY: ${{ steps.restore.outputs.cache-matched-key }}
+          NEW_KEY: ${{ steps.restore.outputs.cache-primary-key }}
+          PREFIX: ${{ matrix.entry.prefix }}
+          SAVE_OUTCOME: ${{ steps.save.outcome }}
+          ARTIFACT_ID: ${{ matrix.entry.artifact_id }}
+        run: |
+          set -euo pipefail
+          if [ "$SAVE_OUTCOME" = success ] && [ -n "$OLD_KEY" ] && [ "$OLD_KEY" != "$NEW_KEY" ] && [[ "$OLD_KEY" == "$PREFIX"* ]]; then
+            encoded=$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$OLD_KEY")
+            gh api -X DELETE "repos/$REPO/actions/caches?key=$encoded&ref=refs/heads/master" || true
+          fi
+          gh api -X DELETE "repos/$REPO/actions/artifacts/$ARTIFACT_ID" || true

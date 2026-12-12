@@ -597,7 +597,7 @@ impl Checker<'_> {
 
 #[cfg(test)]
 mod tests {
-    use std::{rc::Rc, sync::Arc};
+    use std::sync::Arc;
 
     use crate::ast::Decl;
     use crate::diag::{DiagnosticKind, Severity, Span};
@@ -663,6 +663,7 @@ mod tests {
             has_receiver: false,
             suspend: false,
             requires_object_dispatch: false,
+            intersection_argument: false,
             overridden_results: Vec::new(),
             dispatch_methods: Vec::new(),
             default_methods: Vec::new(),
@@ -729,17 +730,21 @@ mod tests {
     }
 
     impl SymbolSource for IncompleteSamPlatform {
-        fn symbols(&self, namespace: SymbolNamespace, name: &str) -> Rc<ResolvedSymbols> {
+        fn symbols(
+            &self,
+            namespace: SymbolNamespace,
+            name: &str,
+        ) -> std::sync::Arc<ResolvedSymbols> {
             if namespace == SymbolNamespace::Package(crate::types::type_name("fixture"))
                 && name == "Broken"
             {
-                Rc::new(ResolvedSymbols {
+                std::sync::Arc::new(ResolvedSymbols {
                     classifier_name: Some(self.internal),
                     classifier: Some(self.classifier.clone()),
                     ..ResolvedSymbols::default()
                 })
             } else {
-                Rc::new(ResolvedSymbols::default())
+                std::sync::Arc::new(ResolvedSymbols::default())
             }
         }
     }

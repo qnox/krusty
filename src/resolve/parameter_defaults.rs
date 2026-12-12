@@ -345,6 +345,24 @@ impl Checker<'_> {
                     });
                 }
                 self.expect_default_argument(scope, default, ty);
+                if matches!(
+                    flow,
+                    ParameterDefaultFlow::Constructor {
+                        annotation: Some(_)
+                    }
+                ) {
+                    self.check_annotation_parameter_default_constness(default);
+                    // Scalar annotation defaults are evaluated in the checked constant context.
+                    // Publish the result where checked FIR already reads folded constant roots,
+                    // before codegen or constructor-call defaults consume the same expression.
+                    if let Some(constant) = super::constant_evaluation::checked_constant_expression(
+                        self.checked_constant_context(),
+                        default,
+                        ty,
+                    ) {
+                        self.resolved_constants.insert(default, constant);
+                    }
+                }
                 self.default_parameter_checks
                     .active_versions
                     .truncate(version_depth);

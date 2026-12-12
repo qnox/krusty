@@ -17,6 +17,8 @@ pub(super) enum FunctionReferenceRealizationTarget {
     External(ExternalCallableId),
     Module(krusty::fir::CallableId),
     Adapter(krusty::ir::FunId),
+    /// kotlinc's JVM lowering fails on this reference ([`kotlinc_cannot_lower_bound_values`]).
+    KotlincLoweringFails,
     Invalid,
 }
 
@@ -332,6 +334,13 @@ fn realize_adapter_reference(
         own_invoke,
         fuse,
     } = site;
+    if kotlinc_cannot_lower_bound_values(
+        ir,
+        reference.bound_contexts as usize,
+        reference.bound_receiver.is_some(),
+    ) {
+        return Err(FunctionReferenceRealizationTarget::KotlincLoweringFails);
+    }
     // Nodes that carry one source reference's name are copies of it (an inline splice copies the
     // node and its adapter, and a lambda keeps a template beside its implementation). They are one
     // class, which each copy instantiates with its own captures. The first copy's own `invoke` may
@@ -730,6 +739,17 @@ pub(crate) fn context_uses_receiver_slot(ir: &IrFile, contexts: usize, bound: bo
         && ir
             .reference
             .has(krusty::kotlin_version::Quirk::ContextualFunctionReferenceUsesReceiverSlot)
+}
+
+/// Whether kotlinc 2.4's JVM lowering fails on a reference binding `contexts` context arguments and
+/// a receiver when `bound`: its carrier has one object slot, which holds a single context or the
+/// receiver, never both and never several contexts.
+pub(crate) fn kotlinc_cannot_lower_bound_values(ir: &IrFile, contexts: usize, bound: bool) -> bool {
+    contexts > 0
+        && contexts + usize::from(bound) > 1
+        && ir
+            .reference
+            .has(krusty::kotlin_version::Quirk::JvmContextualReferenceBindingSeveralValuesCrashes)
 }
 
 /// What instantiating a reference's carrier class takes.

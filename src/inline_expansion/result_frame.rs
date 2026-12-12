@@ -56,8 +56,8 @@ pub(crate) fn produce_sole_tail_return(
     if matches!(ir.expr(produced), IrExpr::UnitInstance) {
         ir.copy_inline_copy_mark(tail, produced);
         if !ir.source_line(produced).is_some() {
-            if let Some(line) = ir
-                .source_line(tail)
+            if let Some(line) = preceding_expression_end(ir, &chain, tail, close_line)
+                .or_else(|| ir.source_line(tail))
                 .or_else(|| ir.fallthrough_return_line(tail))
                 .or_else(|| ir.end_line(tail))
                 .or_else(|| ir.end_line(root))
@@ -93,6 +93,39 @@ pub(crate) fn produce_sole_tail_return(
         };
     }
     true
+}
+
+/// The last line of an expression-bodied `Unit` function's evaluated expression when it spans
+/// several lines. kotlinc ends the inline expansion on a `nop` there, so the `Unit` the expansion
+/// produces takes that line. A block body's implicit return belongs to its closing brace instead,
+/// which `close_line` names.
+fn expression_end_when_multiline(
+    ir: &IrFile,
+    effect: ExprId,
+    close_line: Option<u32>,
+) -> Option<u32> {
+    // An inlined lambda's result is a block of that lambda's lines, not this expression's.
+    if close_line.is_some() || matches!(ir.expr(effect), IrExpr::Block { .. }) {
+        return None;
+    }
+    let start = ir.source_line(effect)?;
+    ir.end_line(effect).filter(|&end| end != 0 && end != start)
+}
+
+/// The last line of the multi-line expression an expression-bodied `Unit` function evaluates just
+/// before its implicit return. See [`expression_end_when_multiline`].
+fn preceding_expression_end(
+    ir: &IrFile,
+    chain: &[ExprId],
+    tail: ExprId,
+    close_line: Option<u32>,
+) -> Option<u32> {
+    let IrExpr::Block { stmts, .. } = ir.expr(*chain.last()?) else {
+        return None;
+    };
+    let position = stmts.iter().position(|&stmt| stmt == tail)?;
+    let effect = *stmts.get(position.checked_sub(1)?)?;
+    expression_end_when_multiline(ir, effect, close_line)
 }
 
 /// Record the end line of a sole tail `return`'s value. kotlinc's inliner ends the expansion on a

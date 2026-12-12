@@ -17,6 +17,8 @@
 //! `LinkBindsASignatureToTheFirstLibraryDeclaringIt` (a program links each signature several of its
 //! libraries serialize to the first of them), and `WasmAtomicArrayAnswersItsSize` (an atomic
 //! array's `size`, which kotlinc's JVM and Native atomicfu transforms reject).
+//! `WasmFusedFunInterfaceReferenceIgnoresContexts` (a reference converted in place to a fun
+//! interface leaves the contexts it binds out of its equality and hash).
 //! `wasmThrowableCapturesJavaScriptHostFrames` observes JavaScript host frames on `wasm-js`.
 //! `tests/kotlinc_defects_e2e.rs` pins kotlinc's answer on every platform and krusty's on the JVM
 //! and Native, through krusty's CLI. krusty compiles Kotlin/Wasm in process only, so this owning
@@ -170,6 +172,34 @@ fn suspend_conversion_of_a_null_type_parameter_function_follows_the_release() {
     let defect = WasmDefect {
         stem: "wasmNullReceiverThroughAdapter",
         source: include_str!("kotlinc_defects/nullReceiverThroughAdapter.kt"),
+        observed,
+        targets: BOTH,
+    };
+    for &target in defect.targets {
+        reproduces(&defect, target);
+    }
+}
+
+/// A callable reference converted in place to a fun interface compares its bound contexts from Kotlin 2.5.
+#[test]
+fn fused_fun_interface_conversion_equality_follows_the_release() {
+    use krusty::kotlin_version::{environment_release, KotlinVersion, ReleaseRecords};
+
+    let observed = *ReleaseRecords::new(&[
+        (
+            KotlinVersion::V2_4_21,
+            Observed::Answer("equal=true different=true"),
+        ),
+        (
+            KotlinVersion::V2_5_0,
+            Observed::Answer("equal=true different=false"),
+        ),
+    ])
+    .get(environment_release())
+    .expect("the selected Kotlin release has a recorded Wasm fun-interface equality outcome");
+    let defect = WasmDefect {
+        stem: "wasmFunInterfaceContextConversionEquality",
+        source: include_str!("kotlinc_defects/funInterfaceContextConversionEquality.kt"),
         observed,
         targets: BOTH,
     };
@@ -387,6 +417,56 @@ fn assert_fixed_reference_hash(source: &str, stem: &str, expected: &str) {
             lane.run_artifacts(&work, stem, target.name(), &program, compiled),
             Outcome::Pass,
             "{} with the JVM-compatible reference hash",
+            target.name()
+        );
+    }
+    std::fs::remove_dir_all(work).unwrap();
+}
+
+/// `WasmFusedFunInterfaceReferenceIgnoresContexts`: with the fix a conversion compares and hashes
+/// the contexts its reference binds, as the JVM and Kotlin/Native do.
+#[test]
+fn a_fused_conversion_compares_its_contexts_with_the_fix() {
+    use krusty::features::LangFeatures;
+    use krusty::kotlin_version::{Quirk, QuirkFixes};
+
+    let stem = "wasmFunInterfaceContextConversionEqualityFix";
+    let source = include_str!("kotlinc_defects/funInterfaceContextConversionEquality.kt").replacen(
+        "fun box()",
+        "fun observed()",
+        1,
+    );
+    let program = format!(
+        "{source}\nfun box(): String {{ val seen = observed(); \
+         return if (seen == \"equal=true different=false\") \"OK\" else seen }}\n"
+    );
+    let named = format!(
+        "-Xfix-kotlinc-defects={}",
+        Quirk::WasmFusedFunInterfaceReferenceIgnoresContexts.name()
+    );
+    let fixes = QuirkFixes::from_argument(&named).unwrap().unwrap();
+    let features = LangFeatures::from_source_in_environment(&source).with_fixes(fixes);
+    let work = std::env::temp_dir().join(format!("{stem}-{}", std::process::id()));
+    std::fs::create_dir_all(&work).unwrap();
+    for &target in BOTH {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        let backend = lane.backend("").unwrap();
+        let inputs = [(stem.to_owned(), program.clone())];
+        let compiled = super::box_lane::compile_with_features(
+            &inputs,
+            &program,
+            lane.test_target(),
+            &backend,
+            "box",
+            super::DECLINE_PREFIX,
+            &features,
+        )
+        .unwrap();
+        assert_eq!(
+            lane.run_artifacts(&work, stem, target.name(), &program, compiled),
+            Outcome::Pass,
+            "{} with the contexts compared",
             target.name()
         );
     }

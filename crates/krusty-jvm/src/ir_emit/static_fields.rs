@@ -385,6 +385,7 @@ pub(super) fn emit_default_static_accessor(
                 signature: signatures.setter.as_deref(),
                 nullability: acc_ann,
                 annotations: declared.map(|declared| &declared.setter),
+                java_parameters: env.java_parameters,
                 parameter_annotations: declared.map(|declared| &declared.setter_parameter),
             },
             // The guard checks the stored value: a non-null `N` over a `String?` carrier admits
@@ -498,6 +499,7 @@ struct DefaultSetterHeader<'a> {
     signature: Option<&'a str>,
     nullability: Option<&'a str>,
     annotations: Option<&'a krusty::ir::DeclarationAnnotations>,
+    java_parameters: bool,
     parameter_annotations: Option<&'a krusty::ir::DeclarationAnnotations>,
 }
 
@@ -517,19 +519,23 @@ fn emit_default_static_setter(
         signature,
         nullability: acc_ann,
         annotations,
+        java_parameters,
         parameter_annotations,
     } = header;
     let jt = jvm_declared_ty(&s.ty);
     let field_descriptor = type_descriptor(jt);
-    cw.reserve_method_name(name);
-    cw.seed_utf8(descriptor);
-    if let Some(signature) = signature {
-        cw.seed_utf8(signature);
-    }
-    if let Some(annotations) = annotations {
-        reserve_default_accessor_pool(cw, name, descriptor, signature, None, Some(annotations));
-    }
+    let access = access | super::method_access::annotated_method_modifiers(annotations);
+    let reflected =
+        crate::method_parameters::default_property_setter(name, access, java_parameters);
     let unannotated = krusty::ir::DeclarationAnnotations::default();
+    cw.reserve_method_pool_with_annotations(
+        name,
+        descriptor,
+        signature,
+        &[],
+        annotations.unwrap_or(&unannotated),
+        reflected.as_slice(),
+    );
     let parameter_annotations = std::slice::from_ref(parameter_annotations.unwrap_or(&unannotated));
     cw.reserve_method_parameter_annotation_pool(None, parameter_annotations, &[acc_ann], true);
     let words = slot_words(jt);
@@ -573,13 +579,8 @@ fn emit_default_static_setter(
     cw.seed_utf8("<set-?>");
     st.ensure_locals(words);
     st.link();
-    cw.add_method_sig(
-        access | super::method_access::annotated_method_modifiers(annotations),
-        name,
-        descriptor,
-        &st,
-        signature,
-    );
+    cw.add_method_sig(access, name, descriptor, &st, signature);
+    cw.set_method_parameters(name, descriptor, reflected.as_slice());
     cw.set_method_nullability(name, descriptor, None, &[acc_ann]);
     cw.set_method_param_annotations(name, descriptor, parameter_annotations);
     if let Some(annotations) = annotations {
@@ -1463,9 +1464,12 @@ impl Emitter<'_> {
             let owner_name = owner.render();
             let emitted_by_owner = self.static_owner == Some(StaticOwner::Class(owner));
             // A block property's default lateinit getter owns the initialization check even
-            // inside the class. The initialization probe still reads its field.
+            // inside the class. An interface also uses the getter to read from its storage class.
+            // The initialization probe still reads the field.
             if !probe
-                && (!emitted_by_owner || is_lateinit)
+                && (!emitted_by_owner
+                    || is_lateinit
+                    || companion_blocks::in_interface_storage_class(self.ir, i))
                 && companion_blocks::getter_owned(self.ir, i)
             {
                 let m = companion_blocks::accessor_methodref(

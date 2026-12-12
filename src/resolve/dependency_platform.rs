@@ -6,7 +6,6 @@ use crate::libraries::{
 use crate::module_symbols::ModuleSymbols;
 use crate::symbol_source::{SymbolNamespace, SymbolSource};
 use crate::types::{Ty, TyKind, TypeName, Visibility};
-use std::rc::Rc;
 
 use super::SymbolTable;
 
@@ -41,8 +40,11 @@ pub(crate) struct DependencyPlatform {
     platform: Box<dyn SemanticPlatform>,
     symbols: SymbolTable,
     /// Memoized merges over the immutable platform and source symbol tables.
-    symbols_memo:
-        std::cell::RefCell<FxHashMap<SymbolNamespace, FxHashMap<String, Rc<ResolvedSymbols>>>>,
+    symbols_memo: crate::worker_cells::SharedCell<
+        FxHashMap<SymbolNamespace, FxHashMap<String, std::sync::Arc<ResolvedSymbols>>>,
+    >,
+    /// The checked body graph of the combined declarations, which the platform alone cannot share.
+    body_graph: crate::symbol_source::SharedCompilationState,
 }
 
 impl DependencyPlatform {
@@ -51,6 +53,7 @@ impl DependencyPlatform {
             platform,
             symbols,
             symbols_memo: Default::default(),
+            body_graph: Default::default(),
         }
     }
 
@@ -316,6 +319,10 @@ fn merge_type(
 }
 
 impl SymbolSource for DependencyPlatform {
+    fn checked_klib_body_graph(&self) -> Option<&crate::symbol_source::SharedCompilationState> {
+        Some(&self.body_graph)
+    }
+
     fn classifier_declaration_name(
         &self,
         declaration: crate::libraries::ClassifierDeclarationKey,
@@ -406,7 +413,7 @@ impl SymbolSource for DependencyPlatform {
         &self.symbols.annotation_conventions
     }
 
-    fn symbols(&self, namespace: SymbolNamespace, name: &str) -> Rc<ResolvedSymbols> {
+    fn symbols(&self, namespace: SymbolNamespace, name: &str) -> std::sync::Arc<ResolvedSymbols> {
         if let Some(merged) = self
             .symbols_memo
             .borrow()
@@ -429,7 +436,7 @@ impl SymbolSource for DependencyPlatform {
                     classifier.alias_target = Some(alias.target);
                     std::sync::Arc::new(classifier)
                 });
-                Rc::new(ResolvedSymbols {
+                std::sync::Arc::new(ResolvedSymbols {
                     classifier_name: Some(alias.target),
                     classifier_declaration: Some(
                         crate::libraries::ClassifierDeclaration::TypeAlias(alias.clone()),
@@ -495,7 +502,7 @@ impl SymbolSource for DependencyPlatform {
         } else {
             source.builtin_classifier
         };
-        let merged = Rc::new(ResolvedSymbols {
+        let merged = std::sync::Arc::new(ResolvedSymbols {
             classifier_name,
             classifier_declaration,
             builtin_classifier,
@@ -530,6 +537,22 @@ impl SymbolSource for DependencyPlatform {
 }
 
 impl SemanticPlatform for DependencyPlatform {
+    fn has_pending_source_constants(&self) -> bool {
+        self.platform.has_pending_source_constants()
+    }
+
+    fn advance_source_constants(
+        &self,
+        files: &[crate::libraries::SourceConstantFile<'_>],
+        classes: &[crate::libraries::SourceConstantClass<'_>],
+    ) -> bool {
+        let changed = self.platform.advance_source_constants(files, classes);
+        if changed {
+            self.symbols_memo.borrow_mut().clear();
+        }
+        changed
+    }
+
     fn klib_dependency_body_facts(&self) -> Option<crate::libraries::DependencyBodyFacts<'_>> {
         self.platform.klib_dependency_body_facts()
     }
@@ -703,12 +726,16 @@ mod tests {
     }
 
     impl SymbolSource for TypeVisibility {
-        fn symbols(&self, namespace: SymbolNamespace, name: &str) -> Rc<ResolvedSymbols> {
+        fn symbols(
+            &self,
+            namespace: SymbolNamespace,
+            name: &str,
+        ) -> std::sync::Arc<ResolvedSymbols> {
             let classifier_name = namespace.existing_classifier(name);
             let classifier = classifier_name
                 .and_then(|name| self.public.get(&name))
                 .map(|&is_public| std::sync::Arc::new(type_shape(is_public)));
-            Rc::new(ResolvedSymbols {
+            std::sync::Arc::new(ResolvedSymbols {
                 classifier_name: classifier.as_ref().and(classifier_name),
                 classifier_declaration: classifier
                     .as_ref()
@@ -771,7 +798,7 @@ mod tests {
             constructors: Vec::new(),
             hidden_member_properties: Default::default(),
             hidden_deprecated_callables: Default::default(),
-            declared_callables: HashMap::default(),
+            declared_callables: Default::default(),
             declared_callable_order: Vec::new(),
             members: Vec::new(),
             methods_as_declarations: false,
@@ -882,9 +909,28 @@ mod tests {
             "the test must exercise a positive memo entry"
         );
         assert!(
-            Rc::ptr_eq(&first, &second),
+            std::sync::Arc::ptr_eq(&first, &second),
             "repeated queries must not re-merge the namespace record"
         );
+    }
+
+    #[test]
+    fn a_record_merged_on_one_thread_serves_another() {
+        let fqn = crate::types::type_name("demo/shared");
+        let mut primary = TypeVisibility::default();
+        primary.public.insert(fqn, true);
+        let platform =
+            DependencyPlatform::new(Box::new(primary), crate::resolve::SymbolTable::default());
+        let namespace = SymbolNamespace::Package(crate::types::type_name("demo"));
+        let first = std::thread::scope(|scope| {
+            scope
+                .spawn(|| platform.symbols(namespace, "shared"))
+                .join()
+                .expect("the worker queries the platform")
+        });
+        let second = platform.symbols(namespace, "shared");
+        assert!(!first.is_empty());
+        assert!(std::sync::Arc::ptr_eq(&first, &second));
     }
 
     #[test]

@@ -945,7 +945,7 @@ fn wasm_calls_a_constructor_with_actualized_unsigned_parameters() {
         let lane = WasmLane { target };
         assert!(focused_wasm_lane_available(&lane, stem));
         let backend = lane.backend(source).expect("valid Wasm compiler options");
-        let program = box_lane::with_two_source_fragments(source, |inputs| {
+        let program = box_lane::with_source_fragments(source, |inputs| {
             box_lane::compile_source_inputs_with_features(
                 inputs,
                 source,
@@ -1114,6 +1114,13 @@ fun box(): String {{
 "#
     );
     expect_wasm_box(&program, "AnnotationFloatPayloads");
+}
+
+#[test]
+fn wasm_continuation_interceptor_lookup_in_a_suspension_runs() {
+    let source = include_str!("box_regressions/ContinuationInterceptorLookupInSuspension.kt");
+    expect_reference_box(source, "wasmContinuationInterceptorLookup");
+    expect_wasm_box(source, "wasmContinuationInterceptorLookup");
 }
 
 #[test]
@@ -2413,6 +2420,22 @@ fn wasm_links_a_library_s_interfaces_abstract_classes_and_objects_from_its_klib(
 }
 
 #[test]
+fn wasm_links_a_library_class_whose_constructor_parameters_are_not_properties_from_its_klib() {
+    expect_wasm_klib_route(
+        include_str!("box_regressions/multimodule/libraryClassConstructorParameters.kt"),
+        "wasmLibraryClassConstructorParameters",
+    );
+}
+
+#[test]
+fn wasm_links_a_library_s_generic_library_calls_from_its_klib() {
+    expect_wasm_klib_route(
+        include_str!("box_regressions/multimodule/libraryExternalGenericCalls.kt"),
+        "wasmLibraryExternalGenericCalls",
+    );
+}
+
+#[test]
 fn wasm_links_a_library_s_function_typed_property_s_class_from_its_klib() {
     expect_wasm_klib_route(
         include_str!("box_regressions/multimodule/libraryFunctionTypedProperty.kt"),
@@ -2499,6 +2522,14 @@ fn wasm_links_a_library_using_its_type_aliases_from_its_klib() {
 }
 
 #[test]
+fn wasm_links_a_library_with_annotated_declarations_from_its_klib() {
+    expect_wasm_klib_route(
+        include_str!("box_regressions/multimodule/libraryAnnotatedDeclarations.kt"),
+        "wasmLibraryAnnotatedDeclarations",
+    );
+}
+
+#[test]
 fn wasm_links_a_library_s_top_level_properties_from_its_klib() {
     expect_wasm_klib_route(
         include_str!("box_regressions/multimodule/libraryTopLevelProperties.kt"),
@@ -2519,6 +2550,14 @@ fn wasm_links_a_library_s_default_arguments_from_its_klib() {
     expect_wasm_klib_route(
         include_str!("box_regressions/multimodule/libraryDefaultArguments.kt"),
         "wasmLibraryDefaultArguments",
+    );
+}
+
+#[test]
+fn wasm_links_a_library_that_uses_a_class_the_program_redeclares_from_its_klib() {
+    expect_wasm_klib_route(
+        include_str!("box_regressions/multimodule/libraryUsesRedeclaredClass.kt"),
+        "wasmLibraryUsesRedeclaredClass",
     );
 }
 
@@ -2588,6 +2627,13 @@ fn the_kotlinc_wasm_programs_answer_for_an_owned_regression() {
     }
 }
 
+/// The Compose runtime publishes a `wasm-js` KLIB and no `wasm-wasi` one, so only the JS lane has a
+/// composition to drive.
+#[test]
+fn the_kotlinc_wasm_js_program_drives_a_compose_composition() {
+    super::box_klib_bytes::assert_reference_composes(TestTarget::WasmJs);
+}
+
 #[test]
 fn wasm_links_a_library_function_that_reads_an_object_from_its_klib() {
     expect_wasm_klib_route(
@@ -2614,4 +2660,12 @@ fn shared_strict_equality_library_bound_runs_with_both_pinned_wasm_stdlibs() {
             target.name(),
         );
     }
+}
+
+#[test]
+fn wasm_links_a_library_s_value_classes_from_its_klib() {
+    expect_wasm_klib_route(
+        include_str!("box_regressions/multimodule/libraryValueClasses.kt"),
+        "wasmLibraryValueClasses",
+    );
 }

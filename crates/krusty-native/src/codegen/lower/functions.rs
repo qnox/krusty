@@ -463,8 +463,10 @@ impl<'a> FileLowering<'a> {
             let sam_identity = {
                 sam.as_ref().and_then(|target| {
                     target.compares_wrapped_value(captures.len()).then(|| {
+                        let fused = self.fused_reference_conversion_is_distinct(target);
                         ReferenceIdentity::Local(format!(
-                            "kt_refid_sam_{}",
+                            "kt_refid_sam{}_{}",
+                            if fused { "_fused" } else { "" },
                             super::super::super::symbols::c_identifier(&target.classifier.render())
                         ))
                     })
@@ -505,22 +507,6 @@ impl<'a> FileLowering<'a> {
             let base = format!("kt_fn_{index}");
             let descriptor = self.declare_local_data(&format!("kt_type_{base}"), false)?;
             let any_type = self.import_data("kt_type_any")?;
-            // A conversion to a functional interface the RUNTIME knows changes nothing about the
-            // object: nothing but its single member is ever asked of it, and both the runtime and a
-            // call site that can see the type reach that member through the one invoke slot every
-            // function value declares. So it is built as the plain function value it already is,
-            // with no interface table and no program-wide member number.
-            let (runtime_sam, sam) = match sam {
-                Some(target)
-                    if super::super::super::intrinsics::runtime_functional_interface(
-                        target.classifier,
-                    )
-                    .is_some() =>
-                {
-                    (Some(target), None)
-                }
-                sam => (None, sam),
-            };
             match &sam {
                 // Converted to a `fun interface`: the object wears that interface's type, so its
                 // table has to be one a caller can dispatch through — full length, with the
@@ -703,14 +689,6 @@ impl<'a> FileLowering<'a> {
                         },
                     )?;
                     self.define_thunk(thunk, &base, impl_fn, &storage, arity)?;
-                    // A library body reaches the converted interface's member through the link's
-                    // record of the member's KLIB identity, not through the invoke slot. Without
-                    // the record, its call lands on another type's implementation of the member.
-                    if let Some(target) = &runtime_sam {
-                        let dependency =
-                            self.sam_dependency_implementations(target, &base, impl_fn, &storage)?;
-                        self.write_dependency_implementations(descriptor, &base, &dependency)?;
-                    }
                 }
             }
             let singleton = if captures.is_empty() {

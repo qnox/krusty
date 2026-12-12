@@ -126,8 +126,13 @@ impl Pool<'_> {
     }
 }
 
+pub(super) enum Purpose {
+    Copy,
+    Compare,
+}
+
 /// Read `bytes` as a class.
-pub(super) fn read_class(bytes: &[u8]) -> Result<ClassNode, ClassReadError> {
+pub(super) fn read_class(bytes: &[u8], purpose: Purpose) -> Result<ClassNode, ClassReadError> {
     let (cp, after_pool) = read_constant_pool(bytes).map_err(|_| Malformed("unreadable pool"))?;
     let pool = Pool(&cp);
     let mut header = Cursor { bytes, at: 4 };
@@ -175,6 +180,7 @@ pub(super) fn read_class(bytes: &[u8]) -> Result<ClassNode, ClassReadError> {
         source_debug: None,
         outer_class: None,
         inner_classes: Vec::new(),
+        permitted_subclasses: None,
         visible_annotations: Vec::new(),
         invisible_annotations: Vec::new(),
         deprecated: false,
@@ -213,6 +219,16 @@ pub(super) fn read_class(bytes: &[u8]) -> Result<ClassNode, ClassReadError> {
                         access: a.u2()?,
                     });
                 }
+            }
+            "PermittedSubclasses" if matches!(purpose, Purpose::Compare) => {
+                if class.permitted_subclasses.is_some() {
+                    return Err(Malformed("duplicate PermittedSubclasses attribute"));
+                }
+                class.permitted_subclasses = Some(
+                    (0..a.u2()?)
+                        .map(|_| a.u2().and_then(|index| pool.class(index)))
+                        .collect::<Result<Vec<_>, _>>()?,
+                );
             }
             "RuntimeVisibleAnnotations" => {
                 class.visible_annotations = read_annotations(&mut a, &pool)?
@@ -453,4 +469,50 @@ fn read_element_value(a: &mut Cursor<'_>, pool: &Pool<'_>) -> Result<ElementValu
         ),
         _ => return Err(Malformed("an unknown element-value tag")),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::jvm::classfile::ClassWriter;
+
+    #[test]
+    fn comparison_alone_reads_permitted_subclasses() {
+        let mut writer = ClassWriter::new("sample/Parent", "java/lang/Object");
+        writer.set_major(61);
+        writer.set_permitted_subclasses(vec!["sample/Child".into()]);
+        let bytes = writer.finish();
+        let expected = vec!["sample/Child".to_owned()];
+        assert_eq!(
+            ClassNode::read_for_comparison(&bytes)
+                .unwrap()
+                .permitted_subclasses,
+            Some(expected)
+        );
+        assert_eq!(
+            ClassNode::read(&bytes).unwrap_err(),
+            ClassReadError::UnsupportedAttribute("PermittedSubclasses".into())
+        );
+
+        // The generated class has one attribute with a four-byte body: count and one class index.
+        let attributes = bytes.len() - 12;
+        assert_eq!(&bytes[attributes..attributes + 2], &1u16.to_be_bytes());
+        let mut empty = bytes[..bytes.len() - 2].to_vec();
+        empty[attributes + 4..attributes + 8].copy_from_slice(&2u32.to_be_bytes());
+        empty[attributes + 8..].copy_from_slice(&0u16.to_be_bytes());
+        assert_eq!(
+            ClassNode::read_for_comparison(&empty)
+                .unwrap()
+                .permitted_subclasses,
+            Some(Vec::new())
+        );
+
+        let duplicate = empty[attributes + 2..].to_vec();
+        empty[attributes..attributes + 2].copy_from_slice(&2u16.to_be_bytes());
+        empty.extend_from_slice(&duplicate);
+        assert_eq!(
+            ClassNode::read_for_comparison(&empty).unwrap_err(),
+            Malformed("duplicate PermittedSubclasses attribute")
+        );
+    }
 }

@@ -6,6 +6,7 @@
 //! storage and initialization are [`static_fields`]'s; this module owns only what distinguishes a
 //! block member.
 
+use super::class_metadata::property_marker_signature;
 use super::*;
 use krusty::ir::IrStaticAccessor;
 use krusty::jvm::classfile::InnerClassSpec;

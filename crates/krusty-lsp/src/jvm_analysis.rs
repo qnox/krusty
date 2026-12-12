@@ -11,7 +11,7 @@ use krusty::source::{SourceInput, SourceKind};
 use crate::compiler_analysis::{self, SourceSetAnalysis};
 
 pub(crate) fn analyze_standalone_source_inputs(inputs: &[SourceInput<'_>]) -> SourceSetAnalysis {
-    let classpath = std::rc::Rc::new(krusty::jvm::classpath::Classpath::new(
+    let classpath = std::sync::Arc::new(krusty::jvm::classpath::Classpath::new(
         krusty::toolchain::jdk_modules().into_iter().collect(),
     ));
     compiler_analysis::analyze_source_inputs_with_features(

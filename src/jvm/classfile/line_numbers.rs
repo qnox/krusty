@@ -213,6 +213,14 @@ impl CodeBuilder {
         self.record_inlined_line(line, None);
     }
 
+    /// Resume the surrounding expression's line after a copied inline body. The caller's
+    /// next ordinary mark now sees that line in effect, while the copied table keeps the
+    /// explicit return-to-caller entry even when the previous line already matched.
+    pub fn restore_inlined_caller_line(&mut self, line: u16) {
+        self.lines.mark(line);
+        self.inlined_line(line);
+    }
+
     /// Keep a copied line's earlier start while visiting it at the current instruction boundary.
     pub fn copy_inlined_line(&mut self, line: u16, start: super::Label) {
         let start = self
@@ -328,6 +336,16 @@ impl CodeBuilder {
         }
     }
 
+    /// Keep the caller's dead line after an inlined bottom-valued call. A short-circuit condition
+    /// registers its line inside `line_after_inline`, before the ordinary mapper can deduplicate it.
+    pub fn line_after_inlined_bottom(&mut self, register: bool, line: u32) {
+        debug_assert!(self.dead);
+        let previous = std::mem::replace(&mut self.dead_line.kept, true);
+        self.line_after_inline(register);
+        self.mark_line(line);
+        self.dead_line.kept = previous;
+    }
+
     /// Record `line` at an offset BEHIND the current one — a spliced body's own line marks, whose
     /// positions the splice fixes and which are added once its bytes are already in place.
     ///
@@ -401,6 +419,21 @@ impl CodeBuilder {
                 && usize::from(pc) + 1 == self.bytes.len()
                 && self.bytes.last() == Some(&0x00)
         })
+    }
+
+    /// Whether the code ends on a `Unit` load that is popped again right behind a line's `nop`
+    /// anchor: an inlined expansion's closing `nop` and its discarded result. The pair is dropped
+    /// when the method is finished, which leaves the `nop` as the line's only instruction.
+    pub fn ends_on_discarded_unit_after_anchor_nop(&self) -> bool {
+        const GETSTATIC: u8 = 0xb2;
+        const POP: u8 = 0x57;
+        let len = self.bytes.len();
+        len >= 5
+            && self.bytes[len - 1] == POP
+            && self.bytes[len - 4] == GETSTATIC
+            && self.line_marks.last().is_some_and(|&(pc, _)| {
+                usize::from(pc) + 5 == len && self.bytes[usize::from(pc)] == 0x00
+            })
     }
 
     /// Place the inlined call's resumption line on the next instruction, leaving its preceding
