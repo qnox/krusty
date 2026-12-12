@@ -570,7 +570,7 @@ fn class_name(signature: &KlibIrSignature) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
+mod classifier_authentication_tests {
     use super::*;
     use crate::metadata::klib_ir::KlibIrSymbol;
 
