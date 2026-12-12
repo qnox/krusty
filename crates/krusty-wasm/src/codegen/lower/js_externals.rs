@@ -3,7 +3,7 @@
 use krusty::ir::{IrFunction, IrJsExternal, IrJsExternalOperation, IrJsExternalType};
 use krusty::types::Ty;
 
-use super::{Code, Function, Module, REFERENCE, Runtime, Unsupported, ValType, carrier};
+use super::{carrier, Code, Function, Module, Runtime, Unsupported, ValType, REFERENCE};
 use crate::js_code::{Crossing, JsFunction, JsResult, JsSource};
 use crate::js_external_reference::EXTERN_REF;
 use crate::target::WasmTarget;
@@ -78,6 +78,11 @@ pub(super) fn define(
         },
     );
     code.call(import);
+    // JavaScript returns a Wasm i32 here. Fit it to the declared signed Kotlin result before
+    // callers consume the carrier as a Byte or Short.
+    if let IrJsExternalType::Kotlin(ty @ (Ty::Byte | Ty::Short)) = external.result {
+        crate::numeric_conversions::fit(&mut code, Ty::Int, ty);
+    }
     module.define(
         index,
         Function {
