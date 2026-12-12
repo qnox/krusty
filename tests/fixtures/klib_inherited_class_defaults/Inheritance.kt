@@ -12,4 +12,6 @@ class Concrete : Defaults
 
 fun read(receiver: Protocol): Int = receiver.value()
 
-fun useDefault(): Int = read(Concrete())
+fun construct(): Protocol = Concrete()
+
+fun useDefault(): Int = read(construct())

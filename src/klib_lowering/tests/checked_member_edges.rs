@@ -9,6 +9,10 @@ fn an_ordinary_class_freezes_its_inherited_interface_default_on_dispatch() {
 
     let target = crate::compilation_target::CompilationTarget::WasmJs;
     let Some(stdlib) = crate::toolchain::kotlin_stdlib_klib(target) else {
+        assert!(
+            std::env::var_os("KRUSTY_REQUIRE_KLIB").is_none(),
+            "Wasm JS stdlib required"
+        );
         return;
     };
     // Kotlin/Wasm 2.4.21, with the fixture directory as -Xklib-relative-path-base.
@@ -45,6 +49,7 @@ fn an_ordinary_class_freezes_its_inherited_interface_default_on_dispatch() {
     let default = default.klib_body_callable().unwrap().identity();
 
     let read = body("read");
+    let construct = body("construct");
     let use_default = body("useDefault");
     let check = |root: &crate::libraries::ExternalCallableRealization| {
         crate::resolve::for_checked_klib_bodies(
@@ -55,9 +60,9 @@ fn an_ordinary_class_freezes_its_inherited_interface_default_on_dispatch() {
         )
         .unwrap()
     };
-    // Reading through the interface alone leaves its overriding default unreached. Constructing
-    // the inheriting class and then dispatching through that interface reaches the default.
+    // Both construction and dispatch are necessary to reach the class's inherited default.
     assert!(!check(&read).member_edges().contains_key(default));
+    assert!(!check(&construct).member_edges().contains_key(default));
     assert!(check(&use_default).member_edges().contains_key(default));
 }
 
