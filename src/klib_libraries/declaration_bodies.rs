@@ -37,8 +37,8 @@ pub struct KlibDeclarationBodies {
     /// Decoded trees are immutable and may be shared with other compilations over the same archive.
     libraries: Vec<std::sync::Arc<KlibIrModuleTrees>>,
     modules: HashMap<String, usize>,
-    /// Which library defines each linkable identity.
-    owners: HashMap<(String, KlibIrSignature), usize>,
+    /// Which libraries define each linkable identity.
+    owners: HashMap<KlibIrSignature, signature_links::SignatureOwners>,
     /// The producer-declared module graph. These are manifest `depends` edges, not the roles the
     /// current compilation assigned its inputs.
     dependencies: HashMap<String, Vec<String>>,
@@ -46,8 +46,7 @@ pub struct KlibDeclarationBodies {
     input_order: Vec<String>,
     /// The modules in kotlinc's library order for these inputs.
     library_order: Vec<String>,
-    /// The module every reference to each of these signatures links to, whatever module it was
-    /// bound to: set only under a link other than [`KlibSignatureLink::DeclaringModule`].
+    /// The prevailing module for signatures with several owners under the selected link policy.
     signature_links: HashMap<KlibIrSignature, String>,
     /// The program's rule for selecting linked declarations and retaining inline bodies.
     link: KlibSignatureLink,
@@ -500,12 +499,12 @@ impl KlibDeclarationBodies {
 
     /// Index decoded libraries with their producer-declared manifest dependency edges.
     ///
-    /// An empty edge set stays empty: manifests which omit `depends` provide no authority to
-    /// search every input for an equal bare signature.
+    /// An empty edge set stays empty. The selected link policy separately determines whether
+    /// ordinary calls reach an exact owner outside the producer graph.
     pub fn from_body_libraries(
         libraries: Vec<KlibBodyLibrary>,
     ) -> Result<Self, KlibDeclarationBodiesError> {
-        let mut owners = HashMap::default();
+        let mut owners = HashMap::<KlibIrSignature, signature_links::SignatureOwners>::default();
         let mut modules = HashMap::default();
         let mut duplicate_module = None;
         let mut dependencies = HashMap::<String, HashSet<String>>::default();
@@ -522,13 +521,25 @@ impl KlibDeclarationBodies {
                 .function_signatures()
                 .chain(&input.metadata_functions)
             {
-                let identity = (input.module.clone(), signature.clone());
-                if let Some(previous) = owners.insert(identity, library) {
-                    return Err(KlibDeclarationBodiesError {
-                        module: input.module.clone(),
-                        signature: Some(Box::new(signature.clone())),
-                        libraries: [previous, library],
-                    });
+                use std::collections::hash_map::Entry;
+                match owners.entry(signature.clone()) {
+                    Entry::Vacant(entry) => {
+                        entry.insert(signature_links::SignatureOwners::new(library));
+                    }
+                    Entry::Occupied(mut entry) => {
+                        if let Some(previous) = entry
+                            .get()
+                            .iter()
+                            .find(|&previous| libraries[previous].module == input.module)
+                        {
+                            return Err(KlibDeclarationBodiesError {
+                                module: input.module.clone(),
+                                signature: Some(Box::new(signature.clone())),
+                                libraries: [previous, library],
+                            });
+                        }
+                        entry.get_mut().add(library);
+                    }
                 }
             }
         }
@@ -574,17 +585,44 @@ impl KlibDeclarationBodies {
             return self;
         };
         let except_inline = link == KlibSignatureLink::FirstLibraryExceptInline;
+        let bodies = &self;
         self.signature_links = signature_links::signature_links(
             order,
             winner,
             self.owners
                 .iter()
-                .filter(|&((_, signature), &library)| {
-                    !except_inline || !self.is_inline_function(library, signature)
-                })
-                .map(|((module, signature), _)| (module.as_str(), signature)),
+                .filter(|(_, owners)| owners.unique().is_none())
+                .flat_map(|(signature, owners)| {
+                    owners
+                        .iter()
+                        .filter(move |&library| {
+                            !except_inline || !bodies.is_inline_function(library, signature)
+                        })
+                        .map(move |library| (bodies.input_order[library].as_str(), signature))
+                }),
         );
         self
+    }
+
+    fn single_program_signature_module(&self, signature: &KlibIrSignature) -> Option<&str> {
+        if !self.link.uses_whole_program_owners()
+            || !matches!(
+                signature,
+                KlibIrSignature::Public(_) | KlibIrSignature::Accessor(_)
+            )
+        {
+            return None;
+        }
+        let library = self.owners.get(signature)?.unique()?;
+        Some(&self.input_order[library])
+    }
+
+    fn declaration_owner(&self, module: &str, signature: &KlibIrSignature) -> Option<usize> {
+        let &library = self.modules.get(module)?;
+        self.owners
+            .get(signature)?
+            .iter()
+            .find(|&owner| owner == library)
     }
 
     fn signature_link_order(&self) -> Option<(&[String], signature_links::Winner)> {
@@ -627,9 +665,12 @@ impl KlibDeclarationBodies {
         {
             return identity;
         }
-        match self.signature_links.get(&signature) {
+        let linked_module = self
+            .single_program_signature_module(&signature)
+            .or_else(|| self.signature_links.get(&signature).map(String::as_str));
+        match linked_module {
             Some(module) => KlibDependencyCallable {
-                module: module.clone(),
+                module: module.to_owned(),
                 declaration: identity.declaration,
             },
             None => identity,
@@ -716,11 +757,7 @@ impl KlibDeclarationBodies {
         found == Some(true)
     }
 
-    /// Modules whose bodies the producer graph rooted at `module` can publish.
-    ///
-    /// This is the same manifest-edge closure used to resolve serialized calls. It deliberately
-    /// ignores unrelated current-compilation inputs: those archives cannot contribute a callee to
-    /// a body rooted in the selected platform stdlib.
+    /// Modules the producer manifest graph rooted at `module` declares.
     pub(crate) fn body_provider_modules(&self, module: &str) -> HashSet<String> {
         let mut pending = VecDeque::from([module.to_owned()]);
         let mut reachable = HashSet::default();
@@ -831,6 +868,12 @@ impl KlibDeclarationBodies {
                 KlibCalleeOrigin::Missing
             };
         }
+        if let Some(module) = self.single_program_signature_module(&signature) {
+            return KlibCalleeOrigin::Exact(KlibDependencyCallable {
+                module: module.to_owned(),
+                declaration: declaration.clone(),
+            });
+        }
         if let Some(module) = self.signature_links.get(&signature) {
             if self.link.preserves_inline_references() {
                 let declared = self.declared_callee_origin(body_module, declaration, &signature);
@@ -858,10 +901,7 @@ impl KlibDeclarationBodies {
         declaration: &KlibDeclarationSignature,
         signature: &KlibIrSignature,
     ) -> KlibCalleeOrigin {
-        if self
-            .owners
-            .contains_key(&(body_module.to_owned(), signature.clone()))
-        {
+        if self.declaration_owner(body_module, signature).is_some() {
             return KlibCalleeOrigin::Exact(KlibDependencyCallable {
                 module: body_module.to_owned(),
                 declaration: declaration.clone(),
@@ -881,9 +921,7 @@ impl KlibDeclarationBodies {
             if !visited.insert(module.clone()) {
                 continue;
             }
-            if self
-                .owners
-                .contains_key(&(module.clone(), signature.clone()))
+            if self.declaration_owner(&module, signature).is_some()
                 && owner.replace(module.clone()).is_some()
             {
                 return KlibCalleeOrigin::Ambiguous;
@@ -919,7 +957,7 @@ impl KlibDeclarationBodies {
     ) -> Option<KlibDependencyCallable> {
         let key = KlibIrSignature::Public(signature.clone());
         let mut matches = self.input_order.iter().filter_map(|module| {
-            let index = *self.owners.get(&(module.clone(), key.clone()))?;
+            let index = self.declaration_owner(module, &key)?;
             self.libraries[index].function(&key)?;
             let identity = KlibDependencyCallable {
                 module: module.clone(),
@@ -955,9 +993,7 @@ impl KlibDeclarationBodies {
             let (arena, function) = trees.file_private_function(&signature)?;
             return Some((trees, arena, function));
         }
-        let trees = &self.libraries[*self
-            .owners
-            .get(&(identity.module.clone(), signature.clone()))?];
+        let trees = &self.libraries[self.declaration_owner(&identity.module, &signature)?];
         let (arena, function) = trees.function(&signature)?;
         Some((trees, arena, function))
     }
@@ -1071,10 +1107,7 @@ impl KlibDeclarationBodies {
             return Ok(None);
         };
         let signature = ir_signature(&identity.declaration);
-        let Some(&library) = self
-            .owners
-            .get(&(identity.module.clone(), signature.clone()))
-        else {
+        let Some(library) = self.declaration_owner(&identity.module, &signature) else {
             return Ok(None);
         };
         let property_signature = KlibIrSignature::Public(accessor.property().clone());
@@ -1147,9 +1180,9 @@ impl KlibDeclarationBodies {
         let signature = ir_signature(&identity.declaration);
         let library = match identity.declaration {
             KlibDeclarationSignature::FileLocal { .. } => *self.modules.get(&identity.module)?,
-            KlibDeclarationSignature::Public(_) | KlibDeclarationSignature::Accessor(_) => *self
-                .owners
-                .get(&(identity.module.clone(), signature.clone()))?,
+            KlibDeclarationSignature::Public(_) | KlibDeclarationSignature::Accessor(_) => {
+                self.declaration_owner(&identity.module, &signature)?
+            }
         };
         self.libraries[library].top_level_file(&signature)
     }
@@ -1578,8 +1611,8 @@ impl KlibDeclarationBodies {
             identity.declaration,
             KlibDeclarationSignature::Public(_) | KlibDeclarationSignature::Accessor(_)
         ) && self
-            .owners
-            .contains_key(&(identity.module.clone(), ir_signature(&identity.declaration)))
+            .declaration_owner(&identity.module, &ir_signature(&identity.declaration))
+            .is_some()
             && self.function(identity).is_none()
     }
 

@@ -551,6 +551,15 @@ impl<'a> OpenedKlibLibraries<'a> {
             .map_err(KlibLibrariesOpenError::Bodies)?
             .linked_by(signature_link);
         let body_snapshot = platform_module.as_ref().map(|platform_module| {
+            if signature_link.uses_whole_program_owners() {
+                return crate::libraries::DependencyBodySnapshot::for_whole_program(
+                    body_provider_snapshots
+                        .into_iter()
+                        .map(|(_, snapshot)| snapshot)
+                        .collect(),
+                    signature_link,
+                );
+            }
             let reachable = bodies.body_provider_modules(platform_module);
             crate::libraries::DependencyBodySnapshot::new(
                 body_provider_snapshots
