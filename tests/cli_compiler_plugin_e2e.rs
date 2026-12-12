@@ -2114,13 +2114,14 @@ fn assert_compose_rejects_all(
     assert_eq!(compiled.classes, Vec::<String>::new());
 }
 
-/// An `if` branch that holds another branch needs groups of its own, which the pass does not place
-/// yet, so every composable call in the statement is declined and none is left untransformed.
+/// An `if` inside a branch's block, unlike an `else if`, needs groups of its own, which the pass
+/// does not place yet, so every composable call in the statement is declined and none is left
+/// untransformed.
 #[test]
 fn a_composable_call_in_a_nested_branch_is_declined() {
     assert_compose_rejects_all(
         "compose-nested-branch",
-        "@Composable fun Leaf() {}\n@Composable fun Screen(a: Boolean, b: Boolean) {\nif (a) {\nLeaf()\n} else if (b) {\nLeaf()\n}\n}\n",
+        "@Composable fun Leaf() {}\n@Composable fun Screen(a: Boolean, b: Boolean) {\nif (a) {\nLeaf()\n} else {\nif (b) {\nLeaf()\n}\n}\n}\n",
         &[],
         &[
             (
@@ -2129,7 +2130,7 @@ fn a_composable_call_in_a_nested_branch_is_declined() {
                 6,
             ),
             (
-                "8:1: error: krusty's Compose compiler plugin does not support a composable call \
+                "9:1: error: krusty's Compose compiler plugin does not support a composable call \
                  outside the statements of a composable body yet",
                 6,
             ),
