@@ -141,3 +141,101 @@ fn a_dependency_super_call_uses_its_frozen_nonvirtual_target() {
     assert_eq!(descriptor, &holder.descriptor);
     assert!(args.is_empty());
 }
+
+#[test]
+fn enclosing_super_accessor_publishes_dispatch_line_and_parameter_locals() {
+    struct BaseClassifier;
+    impl krusty::backend::BackendClassifierSource for BaseClassifier {
+        fn classifier(
+            &self,
+            _: krusty::types::TypeName,
+        ) -> Option<std::sync::Arc<krusty::backend::BackendClassifierFact>> {
+            None
+        }
+
+        fn classifier_declaration_name(
+            &self,
+            declaration: krusty::libraries::ClassifierDeclarationKey,
+        ) -> Option<Option<krusty::types::ClassifierDeclarationName>> {
+            (declaration
+                == krusty::libraries::ClassifierDeclarationKey::Ordinary(type_name("fixture/Base")))
+            .then(|| {
+                Some(krusty::types::ClassifierDeclarationName::TopLevel {
+                    package: type_name("fixture"),
+                    name: "Base".into(),
+                })
+            })
+        }
+    }
+
+    let mut ir = IrFile::default();
+    let owner_ty = type_name("fixture/Outer");
+    let mut owner_class = krusty::ir::IrClass::synthetic(owner_ty);
+    owner_class.decl_line = 13;
+    ir.add_class(owner_class);
+
+    let receiver = ir.add_expr(IrExpr::GetValue(0));
+    let value = ir.add_expr(IrExpr::GetValue(1));
+    let call = ir.add_expr(IrExpr::Call {
+        callee: Box::new(Callee::Super {
+            qualifier: type_name("fixture/Base"),
+            owner: type_name("fixture/Base"),
+            dispatch_owner: owner_ty,
+            enclosing_dispatch: true,
+            kind: IrSuperCallKind::PropertySetter(krusty::fir::PropertyId::from_raw(0)),
+            name: "setY".to_string(),
+            params: vec![Ty::Int],
+            ret: Ty::Unit,
+            interface: false,
+            realization: MemberRealization::Dispatch,
+            descriptor: "(I)V".to_string(),
+            declaration: None,
+            defaults: Vec::new(),
+            source_member: None,
+        }),
+        dispatch_receiver: Some(receiver),
+        args: vec![value],
+    });
+    let body = ir.add_expr(IrExpr::Block {
+        stmts: vec![call],
+        value: None,
+    });
+    ir.add_fun(krusty::ir::IrFunction {
+        name: "call".to_string(),
+        params: Vec::new(),
+        ret: Ty::Unit,
+        body: Some(body),
+        is_static: false,
+        dispatch_receiver: Some(type_name("fixture/Outer$Inner")),
+        param_checks: Vec::new(),
+    });
+
+    realize_super_calls(
+        &mut ir,
+        &BaseClassifier,
+        &CheckedBackendCallables::default(),
+        &mut PropertyRealizations::default(),
+        &mut super::SuperAccessors::default(),
+        crate::ir_emit::JvmDefaultMode::default(),
+    )
+    .expect("enclosing super call realizes cleanly");
+
+    let accessor = ir.classes[0].methods[0];
+    let publication = ir
+        .generated_function_publication(accessor)
+        .expect("enclosing super accessor publishes debug metadata");
+    assert_eq!(
+        publication.debug,
+        krusty::ir::IrGeneratedDeclarationDebug::LocalsOnly
+    );
+    assert_eq!(
+        crate::parameter_names::function_locals(&ir, accessor, &[Ty::obj_name(owner_ty), Ty::Int]),
+        Some(vec![Some("$this".to_string()), Some("<set-?>".to_string())])
+    );
+
+    let accessor_body = ir.functions[accessor as usize].body.expect("accessor body");
+    let IrExpr::Block { stmts, .. } = ir.expr(accessor_body) else {
+        panic!("expected accessor block body");
+    };
+    assert_eq!(ir.dispatch_line(stmts[0]), Some(13));
+}
