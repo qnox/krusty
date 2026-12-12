@@ -2,7 +2,7 @@
 //! member of a top-level class, whose dispatch receiver is the last value kotlinc's `$changed`
 //! tracks.
 
-use super::ParameterStability;
+use super::{default_kind, ParameterStability};
 use crate::fx_hash::HashSet;
 use crate::ir::{FunId, IrFile};
 use crate::types::{Ty, TyKind};
@@ -33,6 +33,12 @@ pub(super) struct Declaration {
     pub(super) generic: bool,
     /// Set for a member of a class.
     pub(super) member: Option<MemberOf>,
+    /// The declaration has no body: an interface member or an `abstract fun`, whose signature is
+    /// all the pass changes.
+    pub(super) bodiless: bool,
+    /// The declaration overrides another, which kotlinc groups with a replace group, a result
+    /// function that has none of its own.
+    pub(super) overrides: bool,
 }
 
 impl Declaration {
@@ -51,6 +57,8 @@ impl Declaration {
             suspend: declaration.suspend,
             generic: !declaration.type_params.is_empty(),
             member: None,
+            bodiless: false,
+            overrides: false,
         }
     }
 
@@ -59,7 +67,14 @@ impl Declaration {
     fn member(ir: &IrFile, class: &crate::ir::IrClass, function: FunId) -> Option<Self> {
         let declared = &ir.functions[function as usize];
         let receiver = declared.dispatch_receiver?;
-        if ir.extension_receiver_fns.contains(&function) || ir.open_methods.contains(&function) {
+        let bodiless = declared.body.is_none();
+        // A member with a body that a subclass may override, or an interface's default method, is
+        // not transformed yet. An `override` is open by itself, but not in a final class.
+        let overridable = class.is_open || class.is_abstract || class.is_sealed;
+        if ir.extension_receiver_fns.contains(&function)
+            || (!bodiless
+                && (class.is_interface || (overridable && ir.open_methods.contains(&function))))
+        {
             return None;
         }
         let identities = &ir.facts(function).params.as_ref()?.identities;
@@ -92,6 +107,8 @@ impl Declaration {
                 simple: class.fq_name.nested_segment_ref().to_string(),
                 receiver: Ty::obj_name(receiver),
             }),
+            bodiless,
+            overrides: overrides_a_declaration(ir, class, function),
         })
     }
 
@@ -105,7 +122,11 @@ impl Declaration {
             Some("a composable function with a context parameter")
         } else if self.has_vararg {
             Some("a composable function with a vararg parameter")
-        } else if let Some(&Err(what)) = stabilities.iter().find(|stability| stability.is_err()) {
+        } else if let Some(&Err(what)) = stabilities
+            .iter()
+            .filter(|_| !self.bodiless)
+            .find(|stability| stability.is_err())
+        {
             Some(what)
         } else if self.inline {
             Some("an inline composable function")
@@ -117,6 +138,22 @@ impl Declaration {
             None
         }
     }
+}
+
+/// Whether `function`, a member of `class`, is the implementation of an override edge.
+fn overrides_a_declaration(ir: &IrFile, class: &crate::ir::IrClass, function: FunId) -> bool {
+    ir.function_overrides
+        .get(&class.fq_name)
+        .is_some_and(|edges| {
+            edges.iter().any(|edge| {
+                edge.implementation_function == Some(function)
+                    || matches!(
+                        edge.implementation,
+                        crate::fir::ResolvedFunctionOverrideTarget::Module(callable)
+                            if ir.checked_callable_functions.get(&callable) == Some(&function)
+                    )
+            })
+        })
 }
 
 /// The composable functions of `ir` the pass transforms, in the order it records them: the
@@ -145,7 +182,8 @@ pub(super) fn composable_declarations(
 }
 
 /// A class the members of which the pass transforms: a source class of the file that is neither
-/// nested, local, generic, an object, an interface nor any other special kind.
+/// nested, local, generic, an object nor any other special kind. An interface is one, for its
+/// bodiless members.
 fn plain_top_level_class(class: &crate::ir::IrClass) -> bool {
     class.is_source_declared
         && !class.is_local_class
@@ -153,8 +191,7 @@ fn plain_top_level_class(class: &crate::ir::IrClass) -> bool {
         && class.fq_name.nested_owner().is_none()
         && class.type_params.is_empty()
         && class.captured_type_params.is_empty()
-        && !(class.is_interface
-            || class.is_object
+        && !(class.is_object
             || class.is_enum
             || class.is_enum_entry
             || class.is_annotation
@@ -307,4 +344,34 @@ pub(super) fn unsupported_group_annotation(ir: &IrFile, function: FunId) -> Opti
             .contains(&crate::types::type_name(annotation))
             .then_some(what)
     })
+}
+
+/// A default argument the pass does not apply yet: one that is neither static nor computed from a
+/// parameter, which kotlinc evaluates in a defaults group of its own when it is not static.
+pub(super) fn unsupported_defaults(
+    ir: &IrFile,
+    function: FunId,
+    frame: u32,
+) -> Option<&'static str> {
+    let defaults = ir.param_defaults(function)?;
+    // A function without a body keeps its defaults in its signature: kotlinc adds no group to assign them.
+    if ir.functions[function as usize].body.is_none() {
+        return defaults
+            .iter()
+            .any(Option::is_some)
+            .then_some("a composable function without a body with a default argument");
+    }
+    // One `$default` int holds a bit per parameter.
+    if defaults.len() > 31 {
+        return Some("a composable function with default arguments and more than 31 parameters");
+    }
+    (ir.param_defaults_stub_only(function)
+        || defaults
+            .iter()
+            .flatten()
+            .any(|&default| default_kind(ir, default, frame).is_none()))
+    .then_some(
+        "a composable function with a default argument that is neither a constant, an object, nor \
+         computed from a parameter",
+    )
 }
