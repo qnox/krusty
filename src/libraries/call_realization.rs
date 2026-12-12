@@ -32,6 +32,26 @@ pub struct DirectCFunction {
     variadic: bool,
 }
 
+/// A member accessor of a C struct class an interop library declares. The accessor reads or
+/// writes the member in place: the struct instance is the address of the C struct, and the member
+/// is `offset` bytes after it. Like [`DirectCFunction`], this is physical provider data a Native
+/// backend consumes after the checker selected the declaration.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CStructMember {
+    offset: u64,
+}
+
+impl CStructMember {
+    pub(crate) fn new(offset: u64) -> Self {
+        Self { offset }
+    }
+
+    /// The member's distance from the start of its struct, in bytes.
+    pub fn offset(&self) -> u64 {
+        self.offset
+    }
+}
+
 /// Which side of the Native boundary defines the C function, and so what may cross it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CFunctionAbi {
@@ -513,6 +533,9 @@ pub struct ExternalCallableRealization {
     /// Exact Native C entry authenticated while the provider still owned the interop archive,
     /// qualified annotation application, and declaration shape.
     pub direct_c_function: Option<DirectCFunction>,
+    /// Where an interop struct's member lives in the struct, authenticated while the provider
+    /// still owned the interop archive and the accessor's qualified `@CStruct.MemberAt`.
+    pub struct_member: Option<CStructMember>,
     /// KLIB-only serialized receiver contract for a classifier-associated companion extension.
     /// It is separate from source parameters because source lookup names the declaration through
     /// the classifier without a value receiver.

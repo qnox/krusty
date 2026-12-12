@@ -1134,7 +1134,7 @@ fn a_function_type_supertype_contributes_its_invoke_as_the_sam_method() {
 fn a_nullable_function_value_conversion_names_the_dependency_method() {
     let mut paths = crate::toolchain::classpath_jars_for("// WITH_STDLIB");
     paths.extend(crate::toolchain::jdk_modules());
-    let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(paths));
+    let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(paths));
     let (body, _) = checked_function_body_with_platform(
         "fun start(g: (() -> Unit)?): Thread = Thread(g)\n",
         "start",

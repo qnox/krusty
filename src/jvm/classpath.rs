@@ -48,6 +48,7 @@ mod method_body_cache;
 mod module_optional_annotations;
 mod multifile_part_bodies;
 mod package_facades;
+mod process_caches;
 mod property_access;
 mod property_identity;
 mod stub_overlay;
@@ -72,6 +73,9 @@ use self::metadata_indexes::{
 use self::method_body_cache::{
     global_entry_body_cache, global_entry_class_bodies_cache, BodyCache, ClassBodiesCache,
 };
+pub use self::process_caches::forget_entries;
+pub(in crate::jvm) use self::process_caches::track as track_process_cache;
+use self::process_caches::EntryCache;
 use self::property_access::*;
 use self::value_class_erasure::metadata_value_class_underlying;
 
@@ -333,7 +337,10 @@ impl Entry {
 fn global_type_cache() -> &'static std::sync::Mutex<HashMap<Vec<EntryKey>, Arc<TypeIndex>>> {
     static CACHE: std::sync::OnceLock<std::sync::Mutex<HashMap<Vec<EntryKey>, Arc<TypeIndex>>>> =
         std::sync::OnceLock::new();
-    CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::default()))
+    CACHE.get_or_init(|| {
+        process_caches::track(&CACHE);
+        std::sync::Mutex::new(HashMap::default())
+    })
 }
 
 /// Record a classpath-cache hit (`true`) or miss (`false`) for the named counter. Compiled out ENTIRELY
@@ -438,70 +445,6 @@ pub fn trace_cache_stats() {
     }
 }
 
-/// A process-global cache of a value derived from a SINGLE classpath entry (jar / dir / jimage), keyed
-/// by that entry's path. A jar's classes, extension statics, and type aliases are identical wherever the
-/// jar appears, so its contribution is built ONCE and shared by every classpath that includes it — a
-/// classpath that only adds one library reuses every other entry's cached contribution and builds just
-/// the new one. This is the composable layer UNDER the whole-classpath indexes: compose an index per cp
-/// from these per-entry parts instead of rescanning every jar when the cp differs by a single entry.
-struct EntryCache<T> {
-    map: std::sync::RwLock<HashMap<EntryKey, Arc<T>>>,
-}
-
-impl<T> EntryCache<T> {
-    fn new() -> Self {
-        EntryCache {
-            map: std::sync::RwLock::new(HashMap::default()),
-        }
-    }
-    /// The entry's cached value, built once via `build` on first request. The map lock is held across
-    /// the build so worker threads starting together build each entry exactly once, not N times (this
-    /// subsumes the ad-hoc per-index build locks).
-    fn get_or_build(&self, key: &EntryKey, build: impl FnOnce() -> T) -> Arc<T> {
-        self.get_or_build_if(key, build, |_| true)
-    }
-
-    fn get_or_build_if(
-        &self,
-        key: &EntryKey,
-        build: impl FnOnce() -> T,
-        cacheable: impl FnOnce(&T) -> bool,
-    ) -> Arc<T> {
-        if let Some(v) = self.map.read().unwrap().get(key).cloned() {
-            return v;
-        }
-        // Recheck after acquiring the exclusive build lock: another worker may have completed the
-        // same cold entry between our read miss and this write acquisition.
-        let mut map = self.map.write().unwrap();
-        if let Some(v) = map.get(key).cloned() {
-            return v;
-        }
-        let v = Arc::new(build());
-        if cacheable(&v) {
-            map.insert(key.clone(), v.clone());
-        }
-        v
-    }
-
-    /// Build transactionally: failures are returned and never published as a partial entry value.
-    fn get_or_try_build<E>(
-        &self,
-        key: &EntryKey,
-        build: impl FnOnce() -> Result<T, E>,
-    ) -> Result<Arc<T>, E> {
-        if let Some(value) = self.map.read().unwrap().get(key).cloned() {
-            return Ok(value);
-        }
-        let mut map = self.map.write().unwrap();
-        if let Some(value) = map.get(key).cloned() {
-            return Ok(value);
-        }
-        let value = Arc::new(build()?);
-        map.insert(key.clone(), value.clone());
-        Ok(value)
-    }
-}
-
 fn push_id_dedup(m: &mut HashMap<String, Vec<NameId>>, key: &str, id: NameId) {
     let v = m.entry(key.to_string()).or_default();
     if v.last().copied() != Some(id) && !v.contains(&id) {
@@ -513,14 +456,14 @@ fn push_id_dedup(m: &mut HashMap<String, Vec<NameId>>, key: &str, id: NameId) {
 /// [`Classpath::ext_parts`]'s consumers. See [`EntryCache`].
 fn global_entry_ext() -> &'static EntryCache<EntryExt> {
     static CACHE: std::sync::OnceLock<EntryCache<EntryExt>> = std::sync::OnceLock::new();
-    CACHE.get_or_init(EntryCache::new)
+    CACHE.get_or_init(|| process_caches::tracked(&CACHE))
 }
 
 /// Per-ENTRY package catalogs (one [`JarPackages`] per jar/dir), composed into the per-classpath
 /// [`PackageTree`] by [`Classpath::package_tree`]. See [`EntryCache`].
 fn global_jar_packages() -> &'static EntryCache<JarPackages> {
     static CACHE: std::sync::OnceLock<EntryCache<JarPackages>> = std::sync::OnceLock::new();
-    CACHE.get_or_init(EntryCache::new)
+    CACHE.get_or_init(|| process_caches::tracked(&CACHE))
 }
 
 /// Per-ENTRY type-alias tables (one [`TypeIndex`] per jar/dir), composed per classpath by
@@ -529,7 +472,7 @@ fn global_jar_packages() -> &'static EntryCache<JarPackages> {
 /// across every worker thread on cold start (the cost the box-conformance flamegraph flagged).
 fn global_entry_types() -> &'static EntryCache<TypeIndex> {
     static CACHE: std::sync::OnceLock<EntryCache<TypeIndex>> = std::sync::OnceLock::new();
-    CACHE.get_or_init(EntryCache::new)
+    CACHE.get_or_init(|| process_caches::tracked(&CACHE))
 }
 
 type EntryPkgTypes = Arc<TypeIndex>;
@@ -539,6 +482,7 @@ fn global_entry_pkg_types(
         std::sync::Mutex<crate::lru::LruCache<(EntryKey, TypeName), EntryPkgTypes>>,
     > = std::sync::OnceLock::new();
     CACHE.get_or_init(|| {
+        process_caches::track(&CACHE);
         std::sync::Mutex::new(crate::lru::LruCache::new_fixed(GLOBAL_ALIAS_PACKAGE_CAP))
     })
 }
@@ -593,7 +537,10 @@ fn global_jar_pkg_members(
     static CACHE: std::sync::OnceLock<
         std::sync::Mutex<HashMap<(EntryKey, TypeName), JarPkgMembers>>,
     > = std::sync::OnceLock::new();
-    CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::default()))
+    CACHE.get_or_init(|| {
+        process_caches::track(&CACHE);
+        std::sync::Mutex::new(HashMap::default())
+    })
 }
 
 /// Process-global composed package table, keyed by the classpath entry set — like [`global_type_cache`],
@@ -603,7 +550,10 @@ type PkgTreeSlot = Arc<std::sync::Mutex<Option<Arc<PackageTree>>>>;
 fn global_pkg_tree_cache() -> &'static std::sync::Mutex<HashMap<Vec<EntryKey>, PkgTreeSlot>> {
     static CACHE: std::sync::OnceLock<std::sync::Mutex<HashMap<Vec<EntryKey>, PkgTreeSlot>>> =
         std::sync::OnceLock::new();
-    CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::default()))
+    CACHE.get_or_init(|| {
+        process_caches::track(&CACHE);
+        std::sync::Mutex::new(HashMap::default())
+    })
 }
 
 /// Process-global composed trees for the FILE (jar/jimage) entries of a classpath, keyed by those
@@ -619,7 +569,10 @@ type PkgTreeBaseMap = HashMap<PkgTreeBaseKey, PkgTreeSlot>;
 fn global_pkg_tree_base_cache() -> &'static std::sync::Mutex<PkgTreeBaseMap> {
     static CACHE: std::sync::OnceLock<std::sync::Mutex<PkgTreeBaseMap>> =
         std::sync::OnceLock::new();
-    CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::default()))
+    CACHE.get_or_init(|| {
+        process_caches::track(&CACHE);
+        std::sync::Mutex::new(HashMap::default())
+    })
 }
 
 /// The rebuilt candidates for ONE method name, grouped for O(1) receiver lookup so `find_extensions`
@@ -695,7 +648,10 @@ fn global_ext_candidates(key: &[EntryKey]) -> ExtCandCache {
     static CACHE: std::sync::OnceLock<std::sync::Mutex<HashMap<Vec<EntryKey>, ExtCandCache>>> =
         std::sync::OnceLock::new();
     CACHE
-        .get_or_init(|| std::sync::Mutex::new(HashMap::default()))
+        .get_or_init(|| {
+            process_caches::track(&CACHE);
+            std::sync::Mutex::new(HashMap::default())
+        })
         .lock()
         .unwrap()
         .entry(key.to_vec())
@@ -768,7 +724,10 @@ type ClassCache = Arc<ClassCacheData>;
 fn global_entry_class_cache(key: &EntryKey) -> ClassCache {
     static CACHE: std::sync::OnceLock<std::sync::Mutex<HashMap<EntryKey, ClassCache>>> =
         std::sync::OnceLock::new();
-    let m = CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::default()));
+    let m = CACHE.get_or_init(|| {
+        process_caches::track(&CACHE);
+        std::sync::Mutex::new(HashMap::default())
+    });
     let mut g = m.lock().unwrap();
     g.entry(key.clone())
         .or_insert_with(|| Arc::new(ClassCacheData::default()))
@@ -787,7 +746,7 @@ fn global_entry_builtins_cache(key: &EntryKey) -> BuiltinsCache {
     static CACHE: std::sync::OnceLock<EntryCache<std::sync::RwLock<BuiltinsMap>>> =
         std::sync::OnceLock::new();
     CACHE
-        .get_or_init(EntryCache::new)
+        .get_or_init(|| process_caches::tracked(&CACHE))
         .get_or_build(key, Default::default)
 }
 
@@ -1068,7 +1027,7 @@ struct BuiltinClass {
     formal_bounds: Vec<Vec<Ty>>,
     formal_variances: Vec<crate::types::TypeVariance>,
     members: Vec<BuiltinMember>,
-    constructors: Vec<BuiltinConstructor>,
+    constructors: Vec<builtin_declared_members::BuiltinConstructor>,
     /// Metadata-declared companion source name and exact semantic builtin identity.
     companion_object: Option<(String, TypeName)>,
     kind: crate::libraries::TypeKind,
@@ -1077,6 +1036,7 @@ struct BuiltinClass {
     /// The builtin's own JVM class access flags, as an `InnerClasses` entry records them.
     access: u16,
     nullable_member_returns: Vec<(String, usize)>,
+    declared: builtin_declared_members::BuiltinDeclaredFacts,
 }
 
 /// The generic declaration facts decoded from one builtin classifier. They travel together so no
@@ -1087,14 +1047,6 @@ pub(super) struct BuiltinClassSignature {
     pub(super) formals: Vec<String>,
     pub(super) formal_bounds: Vec<Vec<Ty>>,
     pub(super) supertypes: Vec<Ty>,
-}
-
-struct BuiltinConstructor {
-    params: Vec<Ty>,
-    param_names: Vec<String>,
-    param_defaults: Vec<bool>,
-    vararg: Option<usize>,
-    visibility: crate::types::Visibility,
 }
 
 impl BuiltinsFile {
@@ -1174,21 +1126,10 @@ impl BuiltinsFile {
                     }
                 })
                 .collect();
-            let constructors = class
-                .constructors
-                .into_iter()
-                .map(|constructor| BuiltinConstructor {
-                    params: constructor
-                        .params
-                        .iter()
-                        .map(|parameter| builtin_ty(parameter, &class_bounds))
-                        .collect(),
-                    param_names: constructor.param_names,
-                    param_defaults: constructor.param_defaults,
-                    vararg: constructor.vararg,
-                    visibility: constructor.visibility,
-                })
-                .collect();
+            let constructors = builtin_declared_members::constructors_from_metadata(
+                class.constructors,
+                |parameter| builtin_ty(parameter, &class_bounds),
+            );
             file.classes.insert(
                 canonical,
                 BuiltinClass {
@@ -1206,6 +1147,7 @@ impl BuiltinsFile {
                     is_nested: class.is_nested,
                     access: class.access,
                     nullable_member_returns: class.nullable_member_returns,
+                    declared: (class.annotations, class.enum_entries).into(),
                 },
             );
         }
@@ -1384,7 +1326,7 @@ pub struct Classpath {
     /// symbol memos and the external declaration identities FIR carries.
     records: SharedCell<Arc<library_records::LibraryRecords>>,
     /// Process-unique identity for this `Classpath`, assigned at construction. Caches keyed by a
-    /// `Classpath` (e.g. the per-classpath library seed) MUST key on this — NOT on the `Rc<Classpath>`
+    /// `Classpath` (e.g. the per-classpath library seed) MUST key on this — NOT on the `std::sync::Arc<Classpath>`
     /// pointer address, which a freed-then-reallocated `Classpath` can reuse, yielding a false cache hit
     /// that serves a DIFFERENT classpath's data (e.g. a cross-module class going unresolved).
     id: u64,
@@ -1638,7 +1580,7 @@ impl Classpath {
     }
 
     /// Process-unique identity assigned at construction — a stable cache key for per-classpath caches
-    /// (see the `id` field). Unlike an `Rc<Classpath>` pointer, this never aliases a freed classpath.
+    /// (see the `id` field). Unlike an `std::sync::Arc<Classpath>` pointer, this never aliases a freed classpath.
     pub fn id(&self) -> u64 {
         self.id
     }
@@ -5115,7 +5057,7 @@ mod fq_tests {
     // dropped (and its heap address could be reused). Per-classpath caches (the library seed) key on this
     // id, so a freed-then-reallocated `Classpath` cannot collide with a stale entry — the regression that
     // made a cross-module class go unresolved on the *second* compile in a process (the first compile's
-    // seed, missing that module, was served via a reused `Rc<Classpath>` pointer address).
+    // seed, missing that module, was served via a reused `std::sync::Arc<Classpath>` pointer address).
     #[test]
     fn classpath_ids_are_unique_across_realloc() {
         let id_a = {
@@ -5250,10 +5192,9 @@ mod fq_tests {
         let fragment = package.join("broken.kotlin_builtins");
         std::fs::write(&fragment, [0, 0, 0, 0, 0x0a]).expect("write corrupt builtins");
 
-        let result =
-            crate::jvm::jvm_libraries::JvmLibraries::new(std::rc::Rc::new(Classpath::new(vec![
-                directory.clone(),
-            ])));
+        let result = crate::jvm::jvm_libraries::JvmLibraries::new(std::sync::Arc::new(
+            Classpath::new(vec![directory.clone()]),
+        ));
         assert_eq!(
             result.map(|_| ()),
             Err(crate::libraries::PlatformInitializationError {
@@ -5274,7 +5215,7 @@ mod fq_tests {
         std::fs::create_dir(&package).expect("create builtins package");
         let fragment = package.join("broken.kotlin_builtins");
         std::fs::write(&fragment, [0, 0, 0, 0]).expect("write indexed builtins");
-        let classpath = std::rc::Rc::new(Classpath::new(vec![directory.clone()]));
+        let classpath = std::sync::Arc::new(Classpath::new(vec![directory.clone()]));
         let _ = classpath.package_tree();
         std::fs::remove_file(&fragment).expect("make indexed builtins unreadable");
 
@@ -5741,7 +5682,7 @@ mod fq_tests {
         let Some(jar) = test_stdlib_jar() else {
             return;
         };
-        let cp = std::rc::Rc::new(Classpath::new(vec![jar]));
+        let cp = std::sync::Arc::new(Classpath::new(vec![jar]));
         let libs = crate::jvm::jvm_libraries::JvmLibraries::new(cp.clone()).expect("provider");
         let kotlin = SymbolNamespace::Package(type_name("kotlin"));
         let inline_only = libs.symbols(kotlin, "run");
@@ -5977,11 +5918,10 @@ mod fq_tests {
         };
         use crate::libraries::Callables;
         use crate::symbol_source::SymbolSource;
-        let lib =
-            crate::jvm::jvm_libraries::JvmLibraries::new(std::rc::Rc::new(Classpath::new(vec![
-                jar,
-            ])))
-            .expect("provider");
+        let lib = crate::jvm::jvm_libraries::JvmLibraries::new(std::sync::Arc::new(
+            Classpath::new(vec![jar]),
+        ))
+        .expect("provider");
         // Classifier namespace: a class fqn resolves its classifier, no callables.
         let c = lib.symbols(SymbolNamespace::Package(type_name("kotlin")), "Pair");
         assert!(c.classifier.is_some(), "kotlin/Pair is a classifier");

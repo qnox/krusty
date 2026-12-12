@@ -358,7 +358,12 @@ impl Runtime {
         let message = 2;
         let mut code = Code::default();
         code.local_get(1);
-        self.exceptions.message(&mut code);
+        self.exceptions.call_member(
+            &mut code,
+            &self.objects,
+            1,
+            krusty::backend::class_tables::ThrowableMember::Message,
+        );
         code.local_tee(message)
             .ref_is_null()
             .if_(BlockType::Value(string))

@@ -166,3 +166,9 @@ impl SymbolSource for JvmLibraries {
 
 #[cfg(test)]
 mod tests;
+
+/// The worker threads of one compilation query one provider.
+const _: fn() = || {
+    fn shared_between_threads<T: Send + Sync>() {}
+    shared_between_threads::<JvmLibraries>();
+};

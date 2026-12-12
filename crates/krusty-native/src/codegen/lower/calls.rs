@@ -58,8 +58,10 @@ impl BodyLowering<'_, '_, '_> {
         dispatch_receiver: Option<u32>,
         args: &[u32],
     ) -> Result<Option<Value>, Unsupported> {
-        let symbol =
-            super::super::super::symbols::module_function_symbol(self.file.module_name, target);
+        let symbol = super::super::super::symbols::module_function_symbol(
+            self.file.program_module_name,
+            target,
+        );
         if dispatch_receiver.is_some() {
             return Err(declined!("a cross-file call with a receiver (`{symbol}`)"));
         }
@@ -122,8 +124,10 @@ impl BodyLowering<'_, '_, '_> {
             any()
         };
         let (params, ret) = Self::module_member_abi(record, Some(receiver_ty));
-        let symbol =
-            super::super::super::symbols::module_function_symbol(self.file.module_name, target);
+        let symbol = super::super::super::symbols::module_function_symbol(
+            self.file.program_module_name,
+            target,
+        );
         let id = self.file.import(&symbol, &params, ret)?;
         let mut operands = Vec::with_capacity(args.len() + 1);
         operands.push(receiver);
@@ -255,7 +259,7 @@ impl BodyLowering<'_, '_, '_> {
             return Err("a cross-file call with no recorded source file".into());
         };
         let init = super::super::super::symbols::file_init_symbol(
-            self.file.module_name,
+            self.file.program_module_name,
             record.source.source,
         );
         let id = self.file.import(&init, &[], Ty::Unit)?;
@@ -542,13 +546,6 @@ impl BodyLowering<'_, '_, '_> {
                 .with_receiver(declared_receiver)
                 .with_context_count(realization.context_count)
                 .with_overridden(&realization.overridden_declarations);
-                // The runtime owns `lazy { … }`: the exported body of the library's own `lazy` is
-                // an intrinsic stub that throws, so the export must not win over the construction.
-                if dispatch_receiver.is_none() {
-                    if let Some(realized) = self.lazy_construction(signature, args) {
-                        return realized;
-                    }
-                }
                 let symbols = self.file.dependency_symbols;
                 // A bodyless member, an abstract interface function, has no export; a call
                 // leaving its arguments out goes through the default entry its module published.
@@ -1108,9 +1105,6 @@ impl BodyLowering<'_, '_, '_> {
                         if let Some(realized) =
                             self.map_construction(signature, packs_a_vararg, args)
                         {
-                            return realized;
-                        }
-                        if let Some(realized) = self.lazy_construction(signature, args) {
                             return realized;
                         }
                         if let Some(operation) =

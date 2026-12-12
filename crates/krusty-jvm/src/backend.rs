@@ -503,6 +503,8 @@ fn run_backend_passes_after_plugins(
     // Source lambda names are inputs to lifting. Fix them before reparenting so the lifted-name
     // pass can retain the final caller-qualified path and ordinal.
     crate::debug_local_names::realize_source_lambda_implementation_names(ir);
+    crate::debug_local_names::realize_version_wrapper_frame_names(ir);
+    crate::ir_emit::jvm_overloads::read_singleton_receivers_directly(ir);
     crate::ir_emit::mark_must_inline_lambdas(ir).map_err(|missing| {
         krusty::trace_compiler!(
             "splice",
@@ -585,10 +587,10 @@ fn jvm_plugin_type_descriptor(ty: Ty) -> Option<String> {
     Some(type_descriptor(ty))
 }
 
-/// The JVM backend holds the shared classpath (`Rc`, same instance as `JvmLibraries`) so the emitter
+/// The JVM backend holds the shared classpath (`Arc`, same instance as `JvmLibraries`) so the emitter
 /// can read inline-function bodies for the bytecode inliner.
 pub struct JvmBackend {
-    cp: std::rc::Rc<krusty::jvm::classpath::Classpath>,
+    cp: std::sync::Arc<krusty::jvm::classpath::Classpath>,
     /// Class-file major version to emit (`-jvm-target`), or `None` for krusty's default (v52).
     class_major: Option<u16>,
     /// `-Xjvm-enable-preview`.
@@ -623,7 +625,7 @@ pub struct JvmBackend {
 }
 
 impl JvmBackend {
-    pub fn new(cp: std::rc::Rc<krusty::jvm::classpath::Classpath>) -> JvmBackend {
+    pub fn new(cp: std::sync::Arc<krusty::jvm::classpath::Classpath>) -> JvmBackend {
         JvmBackend {
             cp,
             class_major: None,
@@ -761,7 +763,7 @@ pub fn shipping_emit_options(
     source_kind: krusty::frontend::SourceKind,
     module_name: &str,
     class_major: Option<u16>,
-    cp: std::rc::Rc<krusty::jvm::classpath::Classpath>,
+    cp: std::sync::Arc<krusty::jvm::classpath::Classpath>,
 ) -> crate::ir_emit::EmitOptions {
     // Module/conformance inputs may retain a source-relative prefix (`helpers/Foo`) even though the
     // CLI has already reduced its input to `Foo`. `SourceFile` is a simple filename on every JVM
@@ -818,7 +820,7 @@ pub fn shipping_emit_options(
 
 fn checked_module_inner_class_resolver(
     module: &BackendModuleFacts,
-    cp: std::rc::Rc<krusty::jvm::classpath::Classpath>,
+    cp: std::sync::Arc<krusty::jvm::classpath::Classpath>,
 ) -> krusty::jvm::classfile::InnerClassResolver {
     module_inner_class_resolver_from_shapes(
         module
@@ -940,16 +942,16 @@ fn module_inner_class_resolver_from_shapes<'a>(
             }),
         );
     }
-    std::rc::Rc::new(move |internal: &str| match source.get(internal) {
+    std::sync::Arc::new(move |internal: &str| match source.get(internal) {
         Some(details) => details.clone(),
         None => classpath(internal),
     })
 }
 
 pub fn classpath_inner_class_resolver(
-    cp: std::rc::Rc<krusty::jvm::classpath::Classpath>,
+    cp: std::sync::Arc<krusty::jvm::classpath::Classpath>,
 ) -> krusty::jvm::classfile::InnerClassResolver {
-    std::rc::Rc::new(move |internal: &str| {
+    std::sync::Arc::new(move |internal: &str| {
         // The class file first — it is authoritative whenever the nested class has one. A mapped
         // builtin whose JVM class is absent (no JDK on the classpath) still declares the same nesting
         // in its `.kotlin_builtins` entry; without this fallback the reference emits no `InnerClasses`
@@ -984,7 +986,7 @@ pub fn classpath_inner_class_resolver(
 #[derive(Default)]
 pub struct JvmState {
     /// What depends on the frozen module alone, shared by every file's state.
-    module: std::rc::Rc<ModuleMemo>,
+    module: std::sync::Arc<ModuleMemo>,
     /// package → file-facade class names, for the `.kotlin_module` mapping.
     module_packages: std::collections::BTreeMap<String, Vec<krusty::metadata::module::PackagePart>>,
     /// Metadata version derived from the module that supplied the current checked source.
@@ -993,13 +995,19 @@ pub struct JvmState {
     multifile_parts: crate::multifile_facades::MultifileParts,
 }
 
+/// Every file's worker reads the module state and hands its own back to be joined.
+const _: fn() = || {
+    fn shared_and_sent_between_threads<T: Send + Sync>() {}
+    shared_and_sent_between_threads::<JvmState>();
+};
+
 /// Facts every file of one compilation reads and none writes: each is derived from the frozen
 /// module by the first file that asks, so deriving it again per file would be quadratic.
 #[derive(Default)]
 struct ModuleMemo {
-    inner_class_resolver: std::cell::OnceCell<krusty::jvm::classfile::InnerClassResolver>,
+    inner_class_resolver: std::sync::OnceLock<krusty::jvm::classfile::InnerClassResolver>,
     /// Each source's top-level class.
-    file_classes: std::cell::OnceCell<crate::file_facades::FileClasses>,
+    file_classes: std::sync::OnceLock<crate::file_facades::FileClasses>,
 }
 
 impl JvmState {
@@ -1076,6 +1084,7 @@ impl JvmBackend {
             mut callables,
             native_plugins,
             module_name,
+            program_module_name: _,
             stems,
             ..
         } = file;
@@ -2129,10 +2138,10 @@ mod tests {
             ),
             shape(unknown, None),
         ];
-        let calls = std::rc::Rc::new(std::cell::Cell::new(0));
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let observed = calls.clone();
-        let classpath = std::rc::Rc::new(move |_: &str| {
-            observed.set(observed.get() + 1);
+        let classpath = std::sync::Arc::new(move |_: &str| {
+            observed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             Some(krusty::jvm::classfile::InnerClassDetails {
                 outer: Some("stale/Owner".into()),
                 name: Some("Stale".into()),
@@ -2149,13 +2158,13 @@ mod tests {
             (row.outer, row.name, row.access),
             (Some(literal.render()), Some("Part$Name".into()), 0x0019)
         );
-        assert_eq!(calls.get(), 0);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 0);
         let row = resolve(&type_name_child(TypeName::ROOT, "External").render()).unwrap();
         assert_eq!(
             (row.outer, row.name, row.access),
             (Some("stale/Owner".into()), Some("Stale".into()), 0x0001)
         );
-        assert_eq!(calls.get(), 1);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 1);
     }
 
     struct NoClassifierFacts;
@@ -2174,7 +2183,7 @@ mod tests {
     /// emitted `SourceFile` attributes contain the JVM-required simple filename on either path style.
     #[test]
     fn shipping_emit_options_normalize_logical_source_paths() {
-        let cp = std::rc::Rc::new(krusty::jvm::classpath::Classpath::new(Vec::new()));
+        let cp = std::sync::Arc::new(krusty::jvm::classpath::Classpath::new(Vec::new()));
         let unix = shipping_emit_options(
             "suite/nested/Foo",
             krusty::frontend::SourceKind::Kotlin,

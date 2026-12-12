@@ -1,6 +1,5 @@
 //! Authenticated Throwable realization and ordered Kotlin exception handlers.
 
-use krusty::backend::BackendCompilerIntrinsic as CompilerIntrinsic;
 use krusty::fir::ExternalCallableId;
 use krusty::ir::IrCatch;
 use krusty::types::TypeName;
@@ -512,10 +511,11 @@ impl Body<'_> {
         {
             return Some(ThrowableField::Suppressed);
         }
-        match callable.compiler_operation()? {
-            CompilerIntrinsic::ThrowableMessage => Some(ThrowableField::Message),
-            CompilerIntrinsic::ThrowableCause => Some(ThrowableField::Cause),
-            _ => None,
+        match krusty::backend::class_tables::ThrowableMember::of_declaration(callable)? {
+            krusty::backend::class_tables::ThrowableMember::Message => {
+                Some(ThrowableField::Message)
+            }
+            krusty::backend::class_tables::ThrowableMember::Cause => Some(ThrowableField::Cause),
         }
     }
 
@@ -528,10 +528,13 @@ impl Body<'_> {
             .and_then(|property| self.throwable_field(property.getter))
     }
 
-    /// Read `field` of the throwable `receiver`.
+    /// Read `field` of the throwable `receiver`: the runtime's own storage when `own`, which is
+    /// what a `super` read of the base's accessor names, and otherwise through the receiver's
+    /// table, so a class overriding the accessor answers it.
     pub(super) fn throwable_field_read(
         &mut self,
         field: ThrowableField,
+        own: bool,
         receiver: Option<u32>,
         args: &[u32],
         result: Ty,
@@ -550,15 +553,34 @@ impl Body<'_> {
             return Err("an authenticated Throwable field read of another result type".into());
         }
         self.value(receiver, throwable)?;
-        match field {
-            ThrowableField::Message => self.runtime.exceptions.message(&mut self.code),
-            ThrowableField::Cause => self.runtime.exceptions.cause(&mut self.code),
-            ThrowableField::Stack => {
+        match (own, field) {
+            (true, ThrowableField::Message) => self.runtime.exceptions.message(&mut self.code),
+            (true, ThrowableField::Cause) => self.runtime.exceptions.cause(&mut self.code),
+            (_, ThrowableField::Stack) => {
                 if !self.runtime.exceptions.stack(&mut self.code) {
                     self.string_constant("");
                 }
             }
-            ThrowableField::Suppressed => self.runtime.exceptions.suppressed(&mut self.code),
+            (_, ThrowableField::Suppressed) => self.runtime.exceptions.suppressed(&mut self.code),
+            (false, ThrowableField::Message | ThrowableField::Cause) => {
+                let member = match field {
+                    ThrowableField::Message => {
+                        krusty::backend::class_tables::ThrowableMember::Message
+                    }
+                    ThrowableField::Cause => krusty::backend::class_tables::ThrowableMember::Cause,
+                    ThrowableField::Stack | ThrowableField::Suppressed => {
+                        unreachable!("handled above")
+                    }
+                };
+                let this = self.local(REFERENCE);
+                self.code.local_tee(this);
+                self.runtime.exceptions.call_member(
+                    &mut self.code,
+                    &self.runtime.objects,
+                    this,
+                    member,
+                );
+            }
         }
         Ok(())
     }

@@ -50,9 +50,9 @@ mod tests {
         };
         write("probe/nest6044/Outer");
         write("probe/nest6044/Outer$Inner");
-        let libraries = JvmLibraries::new(std::rc::Rc::new(crate::jvm::classpath::Classpath::new(
-            vec![directory.clone()],
-        )))
+        let libraries = JvmLibraries::new(std::sync::Arc::new(
+            crate::jvm::classpath::Classpath::new(vec![directory.clone()]),
+        ))
         .expect("JVM provider initialization");
         let owner = type_name("probe/nest6044/Outer");
         let found = libraries.symbols(SymbolNamespace::Classifier(owner), "Inner");
@@ -85,7 +85,7 @@ mod tests {
             crate::jvm::classfile::ClassWriter::new("probe/half/Widget", "java/lang/Object")
                 .finish();
         std::fs::write(directory.join("probe/half/Widget.class"), bytes).expect("write class");
-        let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(vec![
+        let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(vec![
             directory.clone()
         ]));
         let libraries = JvmLibraries::new(classpath.clone()).expect("JVM provider initialization");

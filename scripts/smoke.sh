@@ -14,10 +14,12 @@
 #   1. attribution and outcome lists of the commits in base..HEAD;
 #   2. every check of CI's lint job, run on this branch merged into origin/master (what the merge
 #      queue builds), as parallel jobs beside the build of step 3: rustfmt (`just fmt-check`, which
-#      also covers `tests/*_e2e.rs`), the legacy and clippy baselines, the workflow pins, the Gradle
-#      wrappers, the pinned IntelliJ patch, the site's reading of the quirk table, and, when the
-#      change touches scripts, the justfile or workflows, the script self-tests (`just lint-tests`);
+#      also covers `tests/*_e2e.rs`), the legacy baseline, the workflow pins, the Gradle wrappers,
+#      the pinned IntelliJ patch, the site's reading of the quirk table, and, when the change
+#      touches scripts, the justfile or workflows, the script self-tests (`just lint-tests`);
 #   3. ONE cargo build of every test binary the later steps run, so the compiler is built once;
+#      then the clippy baseline, which waits for the build instead of running beside it (two rustc
+#      processes over the whole workspace exhaust a 16 GB machine);
 #   4. the lib tests of krusty and of the backend crates;
 #   5. the e2e modules (`tests/*_e2e.rs`) this change touches, and those that name a plugin whose
 #      source (`src/plugins/<name>/`) it touches, then the build-tools packaging
@@ -193,7 +195,6 @@ lint_job() {
 step "lint checks on the merge with origin/master (parallel)"
 lint_job "rustfmt" just fmt-check
 lint_job "legacy baseline" just legacy-baseline-check
-lint_job "clippy baseline" just clippy-baseline-check
 lint_job "workflow pins" scripts/check-workflow-pins.sh
 lint_job "gradle wrappers" scripts/check-gradle-wrappers.sh
 lint_job "pinned IntelliJ patch" scripts/check-intellij-patch.sh
@@ -257,7 +258,29 @@ binary() { # <target name> <target kind>
   awk -F'\t' -v n="$1" -v k="$2" '$1 == n && $2 == k { path = $3 } END { print path }' "$artifacts"
 }
 
+# The CLI (`target/gate/krusty`), built once on demand into KRUSTY_BIN. It is the same cargo
+# invocation as the test binaries (same packages, same targets, plus the CLI), not a separate
+# `cargo build -p krusty-cli`: building test targets turns on the dev-dependencies' features
+# (`test-support` on krusty, `extra_traits` on libc, `std` on once_cell), and a build without them
+# is a different compilation of every crate that depends on those, krusty's 910,000-line library
+# first among them, so a lone CLI build compiled the compiler a second time. Here every unit is
+# already fresh and only the CLI's own crates compile and link. A run that builds no test target
+# (no lane, no e2e module) has no feature set to share, and the build is then its own.
+build_cli() {
+  [ -z "${KRUSTY_BIN:-}" ] || return 0
+  step "building the CLI (beside the test binaries' units)"
+  cargo build --profile gate "${build[@]}" -p krusty-cli --bin krusty
+  export KRUSTY_BIN="${CARGO_TARGET_DIR:-$repo_root/target}/gate/krusty"
+}
+
 finish_lint
+
+# Clippy compiles the whole workspace in a target of its own, and the test binaries above were
+# compiling the same 910,000-line crate: run together, the two rustc processes took the kernel's
+# OOM kill on a 16 GB machine even with one job each. So it runs here, once the build is done and
+# its rustc is gone, not beside it.
+step "clippy baseline on the merge with origin/master (after the build, never beside it)"
+(cd "$merge_dir" && just clippy-baseline-check)
 
 step "lib tests"
 for package in "${libs[@]}"; do
@@ -269,11 +292,7 @@ done
 if [ "${#e2e_modules[@]}" -gt 0 ]; then
   step "changed e2e modules: ${e2e_modules[*]}"
   # An e2e module that spawns the CLI runs the gate build of it, as run-tests.sh passes it.
-  if [ -z "${KRUSTY_BIN:-}" ]; then
-    cargo build --profile gate -p krusty-cli --bin krusty
-    target_root="${CARGO_TARGET_DIR:-$repo_root/target}"
-    export KRUSTY_BIN="$target_root/gate/krusty"
-  fi
+  build_cli
   run_with_deadline "$KRUSTY_E2E_TIMEOUT_SECONDS" "$(binary e2e test)" "${e2e_modules[@]}"
 fi
 
@@ -281,10 +300,7 @@ fi
 # release's API can differ from the newest one's (an option constructor, a missing option), so a
 # change there runs the same packaging for each release.
 if [ -n "$(changed 'tools/krusty-build-tools/*' 'scripts/package-build-tools.sh')" ]; then
-  if [ -z "${KRUSTY_BIN:-}" ]; then
-    cargo build --profile gate -p krusty-cli --bin krusty
-    export KRUSTY_BIN="${CARGO_TARGET_DIR:-$repo_root/target}/gate/krusty"
-  fi
+  build_cli
   packaged="$(mktemp -d)"
   while IFS= read -r release; do
     step "build-tools packaging for Kotlin $release"
@@ -307,20 +323,9 @@ if [ -z "$lanes" ]; then
   exit 0
 fi
 bin="$(binary conformance test)"
-# The CLI the non-box corpus drives is the one built beside the binary, as in CI. A local build
-# puts the test binary under target/gate/deps and the CLI one level up, so there is no sibling;
-# without KRUSTY_BIN the corpus test would build the CLI itself, inside a parallel job and under a
-# different feature set, and be killed at its deadline. Build it once, here.
-sibling="$(cd "$(dirname "$bin")" && pwd)/krusty"
-if [ -z "${KRUSTY_BIN:-}" ]; then
-  if [ -x "$sibling" ]; then
-    export KRUSTY_BIN="$sibling"
-  else
-    step "building the CLI the non-box corpus drives"
-    cargo build --profile gate -p krusty-cli --bin krusty
-    export KRUSTY_BIN="${CARGO_TARGET_DIR:-$repo_root/target}/gate/krusty"
-  fi
-fi
+# The CLI the non-box corpus drives; without KRUSTY_BIN the corpus test would build it itself,
+# inside a parallel job and under a different feature set, and be killed at its deadline.
+build_cli
 
 # Every conformance entry CI runs, for the newest Kotlin version first (then the others if it fails), as parallel jobs:
 #   <v> <lane>        the sampled corpus slice, then the owned regressions (run_lane)

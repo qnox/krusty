@@ -134,6 +134,8 @@ mod tests {
                 "resolve",
                 "trace_compiler",
                 "types",
+                // The driver alone decides which of a module's files run at once.
+                "worker_pool",
             ],
         );
     }
@@ -200,6 +202,9 @@ mod tests {
         // `language_version` and `language_settings` are the public language and API version
         // surface, the same kind of boundary as `kotlin_version`. `native` is in budget as `jvm`
         // is: `krusty cinterop` builds a Native interop library through `native::cinterop`.
+        // `worker_pool` is the process's one pool of threads. A krusty process that serves
+        // requests runs them on it, so that requests and the batches inside each compilation
+        // share the same fixed threads.
         assert_allowed_external_crate_modules_in_tree(
             "crates/krusty-cli/src",
             &[
@@ -214,6 +219,7 @@ mod tests {
                 "native",
                 "plugins",
                 "source",
+                "worker_pool",
             ],
         );
     }
@@ -353,7 +359,10 @@ mod tests {
             } else {
                 assert_allowed_crate_modules_in_file
             };
-            if path.ends_with("java_stub.rs") {
+            if path.ends_with("java_stub.rs") || path.starts_with(source_path("src/jvm/java_stub"))
+            {
+                // The Java stub unit as a whole reads the Java source model it stubs, including
+                // its constant-link resolution in `java_stub/constant_links.rs`.
                 let mut allowed = allowed.to_vec();
                 allowed.push("java_source");
                 check(&path, &allowed);
@@ -885,8 +894,9 @@ mod tests {
                 assert_allowed_crate_modules_in_file(&path, &budget);
             } else if path == source_path("src/klib_libraries/shared_trees.rs")
                 || path == source_path("src/klib_libraries/shared_libraries.rs")
+                || path == source_path("src/klib_libraries/shared_signed.rs")
             {
-                // Decoded archive trees and the builds of whole input sets stay resident in the
+                // Decoded archive trees, signed archive fragments and the builds of whole input sets stay resident in the
                 // count-bounded cache the JVM classpath also uses for its per-entry facts. `lru`
                 // is a leaf container, not a layer.
                 let mut budget = provider.to_vec();

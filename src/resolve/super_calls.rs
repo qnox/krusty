@@ -470,6 +470,42 @@ impl Checker<'_> {
         })
     }
 
+    /// Source arguments are checked against the selected expect signature. Emission consumes the
+    /// exact dependency body the header matcher paired with that declaration.
+    pub(super) fn selected_super_function(
+        &self,
+        receiver: ImplicitReceiverSelection,
+        qualifier: TypeName,
+        interface: bool,
+        member: crate::libraries::LibraryMember,
+    ) -> Option<ResolvedSuperCall> {
+        let Some(actual) = member
+            .stable_declaration
+            .and_then(|declaration| self.module.actualized_alias_callable(declaration))
+        else {
+            return ResolvedSuperCall::selected(receiver, qualifier, interface, member);
+        };
+        let dispatch_owner = actual.receiver.kotlin_class_internal()?;
+        let source = self.fed_source();
+        let actual_callable = source.external_callable(actual.external)?.callable;
+        if actual_callable.external_identity != Some(actual.external) {
+            return None;
+        }
+        let actual_member = crate::symbol_resolver::ResolvedMember::from_callable(
+            actual.receiver,
+            actual_callable,
+            false,
+        );
+        let mut selected =
+            ResolvedSuperCall::selected(receiver, dispatch_owner, interface, actual_member.member)?;
+        selected.qualifier = qualifier;
+        // These are the argument and result types already checked through the expect interface.
+        // The implementation declaration and ABI remain the dependency provider's exact member.
+        selected.params = member.params;
+        selected.ret = member.ret;
+        Some(selected)
+    }
+
     pub(super) fn select_super_instance(
         &self,
         recv: Ty,

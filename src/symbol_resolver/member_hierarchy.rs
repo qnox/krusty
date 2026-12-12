@@ -26,7 +26,7 @@ use super::{
 use crate::libraries::{Callables, FnKind, FunctionInfo, FunctionSet, PropKind, PropertySet};
 use crate::symbol_source::{HierarchyMemberView, SymbolNamespace, SymbolSource};
 use crate::types::{Ty, TyKind, TypeName};
-use std::rc::Rc;
+use std::sync::Arc;
 
 /// Whether a declaration participates in a subtype's member family. Accessibility is checked at
 /// the use site; private declarations are different because they are not inherited at all.
@@ -182,6 +182,24 @@ pub(crate) fn inherited_override_inputs(inherited: &FunctionInfo) -> std::borrow
             )
         }
         _ => specialized,
+    }
+}
+
+/// The result of an inherited declaration as an override slot sees it: its receiver-specialized
+/// result, with the Java flexibility of a type variable written as a classifier argument retained.
+/// `T[] make(int)` is `Array<T!>!`, so `Array<P?>` overrides it for `T = P`.
+pub(crate) fn inherited_override_result(inherited: &FunctionInfo) -> Ty {
+    let specialized = inherited
+        .ret
+        .apply(inherited.callable.ret)
+        .canonical_semantic();
+    match inherited.source_inputs.as_deref() {
+        Some(declaration) => super::member_specialization::retain_flexible_type_arguments(
+            declaration.signature.ret,
+            specialized,
+            super::member_specialization::BoundTypeParameters::Rigid,
+        ),
+        None => specialized,
     }
 }
 
@@ -734,7 +752,7 @@ pub(crate) fn members_in_hierarchy_shared(
     source: &dyn SymbolSource,
     receiver: Ty,
     name: &str,
-) -> Rc<Callables> {
+) -> Arc<Callables> {
     hierarchy_family(source, receiver, name, HierarchyMemberView::CallCandidates)
 }
 
@@ -755,12 +773,12 @@ pub(crate) fn member_declarations_in_hierarchy_shared(
     source: &dyn SymbolSource,
     receiver: Ty,
     name: &str,
-) -> Rc<Callables> {
+) -> Arc<Callables> {
     hierarchy_family(source, receiver, name, HierarchyMemberView::Declarations)
 }
 
-fn owned_family(family: Rc<Callables>) -> Callables {
-    Rc::try_unwrap(family).unwrap_or_else(|shared| (*shared).clone())
+fn owned_family(family: Arc<Callables>) -> Callables {
+    Arc::try_unwrap(family).unwrap_or_else(|shared| (*shared).clone())
 }
 
 /// The family of `name` in `receiver`'s hierarchy: read once from a source that publishes a memo
@@ -770,7 +788,7 @@ fn hierarchy_family(
     receiver: Ty,
     name: &str,
     view: HierarchyMemberView,
-) -> Rc<Callables> {
+) -> Arc<Callables> {
     let compute = || members_in_hierarchy_for(source, receiver, name, view);
     match source.hierarchy_member_memo() {
         Some(memo) => memo.get_or_compute(
@@ -780,7 +798,7 @@ fn hierarchy_family(
             name,
             compute,
         ),
-        None => Rc::new(compute()),
+        None => Arc::new(compute()),
     }
 }
 
@@ -1006,12 +1024,18 @@ fn normalize_inherited_member_functions_with_family(
             function.flags.operator = true;
         }
     }
-    inherit_overridden_semantic_roles(source, functions, intersection_parts);
-    record_overridden_declarations(source, functions, intersection_parts);
+    // Every override edge of the family is decided once, before any pass rewrites a declaration;
+    // the role and identity passes read the same edges instead of asking each pair again.
+    let edges = OverrideEdges::of_family(source, &functions.overloads, intersection_parts);
+    inherit_overridden_semantic_roles(functions, &edges);
+    record_overridden_declarations(functions, &edges);
     result_enhancement::enhance_overriding_flexible_results(source, functions);
     parameter_enhancement::enhance_overriding_flexible_parameters(source, functions);
-    inherit_overridden_default_arguments(source, functions);
-    inherit_overridden_results(source, functions);
+    // The default and result passes read one relation of the enhanced family: the declarations
+    // whose slot each implementation occupies.
+    let inherited = InheritedDeclarations::of_family(source, &functions.overloads);
+    inherit_overridden_default_arguments(source, functions, &inherited);
+    inherit_overridden_results(functions, &inherited);
     retain_covariant_inherited_overrides(source, functions, intersection_parts);
 }
 
@@ -1021,25 +1045,19 @@ fn normalize_inherited_member_functions_with_family(
 /// the authority for override relationships, so this is where a nearer declaration inherits that
 /// role. Matching only the callable spelling would misclassify an unrelated same-named member;
 /// matching the complete override input shape keeps the role attached to one semantic slot.
-fn inherit_overridden_semantic_roles(
-    source: &dyn SymbolSource,
-    functions: &mut FunctionSet,
-    intersection_parts: Option<&[Ty]>,
-) {
-    let declarations = functions.overloads.clone();
-    for implementation in &mut functions.overloads {
+fn inherit_overridden_semantic_roles(functions: &mut FunctionSet, edges: &OverrideEdges) {
+    let roles = functions
+        .overloads
+        .iter()
+        .map(|declaration| declaration.callable.semantic_role)
+        .collect::<Vec<_>>();
+    for (implementation, overridden) in functions.overloads.iter_mut().zip(&edges.overridden_by) {
         if implementation.callable.semantic_role.is_some() {
             continue;
         }
         let mut inherited_role = None;
         let mut conflicting = false;
-        for inherited in &declarations {
-            let Some(role) = inherited.callable.semantic_role else {
-                continue;
-            };
-            if !overrides_in_family(source, inherited, implementation, intersection_parts) {
-                continue;
-            }
+        for role in overridden.iter().filter_map(|inherited| roles[*inherited]) {
             match inherited_role {
                 None => inherited_role = Some(role),
                 Some(existing) if existing == role => {}
@@ -1049,6 +1067,37 @@ fn inherit_overridden_semantic_roles(
         if !conflicting {
             implementation.callable.semantic_role = inherited_role;
         }
+    }
+}
+
+/// The override edges of one member family, each pair decided once: `overridden_by[j]` lists, in
+/// family order, the declarations `functions[j]` overrides within the family
+/// ([`overrides_in_family`]). Roles and identities are read off the same edges; neither changes
+/// what an edge depends on.
+struct OverrideEdges {
+    overridden_by: Vec<Vec<usize>>,
+}
+
+impl OverrideEdges {
+    fn of_family(
+        source: &dyn SymbolSource,
+        declarations: &[FunctionInfo],
+        intersection_parts: Option<&[Ty]>,
+    ) -> Self {
+        let overridden_by = declarations
+            .iter()
+            .map(|implementation| {
+                declarations
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, inherited)| {
+                        overrides_in_family(source, inherited, implementation, intersection_parts)
+                    })
+                    .map(|(index, _)| index)
+                    .collect()
+            })
+            .collect();
+        Self { overridden_by }
     }
 }
 
@@ -1151,21 +1200,14 @@ fn normalized_function_result(function: &FunctionInfo, result: Ty) -> Ty {
 /// still publish only direct declarations. A target that implements a language declaration
 /// specially (`kotlin/Any.toString(): String`) asks whether the selected declaration is that one
 /// or overrides it, rather than classifying a member by its spelling or shape.
-fn record_overridden_declarations(
-    source: &dyn SymbolSource,
-    functions: &mut FunctionSet,
-    intersection_parts: Option<&[Ty]>,
-) {
-    let declarations = &functions.overloads;
-    let recorded = declarations
+fn record_overridden_declarations(functions: &mut FunctionSet, edges: &OverrideEdges) {
+    let recorded = edges
+        .overridden_by
         .iter()
-        .map(|implementation| {
+        .map(|inherited| {
             let mut overridden = Vec::<crate::types::OverriddenDeclaration>::new();
-            for inherited in declarations {
-                if !overrides_in_family(source, inherited, implementation, intersection_parts) {
-                    continue;
-                }
-                let identity = function_declaration_identity(inherited);
+            for inherited in inherited {
+                let identity = function_declaration_identity(&functions.overloads[*inherited]);
                 if !overridden.contains(&identity) {
                     overridden.push(identity);
                 }
@@ -1406,42 +1448,86 @@ fn leftmost_default_supplier<'a>(
 /// derived receiver selects the override's covariant result and parameter contract, while omitted
 /// slots obtain their expressions from an overridden declaration. The provider coordinate is kept
 /// as realization data; it must never replace the selected callable during overload resolution.
-/// The declarations of one receiver-ranked member family whose slot `implementation` occupies:
-/// those it overrides, and an abstract sibling it implements as one fake override.
-fn inherited_declarations<'a>(
-    source: &dyn SymbolSource,
-    implementation: &FunctionInfo,
-    declarations: &'a [FunctionInfo],
-) -> Vec<&'a FunctionInfo> {
-    let implementation_result = implementation.ret.apply(implementation.callable.ret);
-    let implementation_parameters = implementation.semantic_params();
-    declarations
-        .iter()
-        .filter(|candidate| {
-            let owner_override = implementation.callable.owner != candidate.callable.owner
+/// The declarations of one receiver-ranked member family whose slot each implementation
+/// occupies: those it overrides, and an abstract sibling it implements as one fake override.
+/// `of_family` decides each pair once; the default-argument and suspend-result passes read it.
+struct InheritedDeclarations {
+    slot_of: Vec<Vec<usize>>,
+}
+
+impl InheritedDeclarations {
+    fn of_family(source: &dyn SymbolSource, declarations: &[FunctionInfo]) -> Self {
+        let parameters = declarations
+            .iter()
+            .map(FunctionInfo::semantic_params)
+            .collect::<Vec<_>>();
+        let slot_of = declarations
+            .iter()
+            .enumerate()
+            .map(|(implementation_index, implementation)| {
+                let implementation_result = implementation.ret.apply(implementation.callable.ret);
+                declarations
+                    .iter()
+                    .enumerate()
+                    .filter(|(candidate_index, candidate)| {
+                        // The exact parameter and context shape of the slot is the cheapest
+                        // fact and rules out almost every sibling before any subtype question.
+                        candidate.context_count == implementation.context_count
+                            && parameters[*candidate_index] == parameters[implementation_index]
+                            && Self::occupies_slot(
+                                source,
+                                implementation,
+                                implementation_result,
+                                candidate,
+                            )
+                    })
+                    .map(|(index, _)| index)
+                    .collect()
+            })
+            .collect();
+        Self { slot_of }
+    }
+
+    fn occupies_slot(
+        source: &dyn SymbolSource,
+        implementation: &FunctionInfo,
+        implementation_result: Ty,
+        candidate: &FunctionInfo,
+    ) -> bool {
+        // Unrelated inherited declarations can still contribute one fake-override slot.
+        // In particular, a concrete/delegated implementation from one interface inherits
+        // default availability declared by an abstract sibling interface.  Two unrelated
+        // concrete bodies remain a conflict and are deliberately not joined here.
+        let same_rank_fake_override = candidate.receiver_rank == implementation.receiver_rank
+            && (candidate.flags.is_abstract || implementation.flags.is_abstract);
+        let owner_override = || {
+            implementation.callable.owner != candidate.callable.owner
                 && resolution_subtype(
                     source,
                     Ty::obj_name(implementation.callable.owner),
                     Ty::obj_name(candidate.callable.owner),
-                );
-            // Unrelated inherited declarations can still contribute one fake-override slot.
-            // In particular, a concrete/delegated implementation from one interface inherits
-            // default availability declared by an abstract sibling interface.  Two unrelated
-            // concrete bodies remain a conflict and are deliberately not joined here.
-            let same_rank_fake_override = candidate.receiver_rank == implementation.receiver_rank
-                && (candidate.flags.is_abstract || implementation.flags.is_abstract);
-            (candidate.receiver_rank > implementation.receiver_rank
-                || owner_override
-                || same_rank_fake_override)
-                && candidate.context_count == implementation.context_count
-                && candidate.semantic_params() == implementation_parameters
-                && resolution_subtype(
-                    source,
-                    implementation_result,
-                    candidate.ret.apply(candidate.callable.ret),
                 )
-        })
-        .collect()
+        };
+        (candidate.receiver_rank > implementation.receiver_rank
+            || same_rank_fake_override
+            || owner_override())
+            && resolution_subtype(
+                source,
+                implementation_result,
+                candidate.ret.apply(candidate.callable.ret),
+            )
+    }
+
+    fn of<'a>(
+        &self,
+        declarations: &'a [FunctionInfo],
+        implementation: usize,
+    ) -> Vec<&'a FunctionInfo> {
+        self.slot_of[implementation]
+            .iter()
+            .map(|index| &declarations[*index])
+            .collect()
+    }
 }
 
 /// The normalizer records a non-null classifier or a declared type parameter. Anything else
@@ -1463,13 +1549,14 @@ fn expects_recorded_suspend_result(candidate: &FunctionInfo) -> bool {
 /// overrides (a current-module override's are the checked override graph's). A declared result is
 /// the overridden declaration's own, before its owner's type arguments apply: `Base<T>.value(): T`
 /// is recorded as `T` whatever the receiver binds it to.
-fn inherit_overridden_results(source: &dyn SymbolSource, functions: &mut FunctionSet) {
+fn inherit_overridden_results(functions: &mut FunctionSet, inherited: &InheritedDeclarations) {
     let declarations = functions.overloads.clone();
-    for implementation in &mut functions.overloads {
+    for (index, implementation) in functions.overloads.iter_mut().enumerate() {
         if !implementation.flags.suspend || implementation.callable.external_identity.is_none() {
             continue;
         }
-        let results = inherited_declarations(source, implementation, &declarations)
+        let results = inherited
+            .of(&declarations, index)
             .into_iter()
             .filter(|candidate| candidate.callable.owner != implementation.callable.owner)
             .filter_map(|candidate| match candidate.callable.declared_ret {
@@ -1488,10 +1575,14 @@ fn inherit_overridden_results(source: &dyn SymbolSource, functions: &mut Functio
     }
 }
 
-fn inherit_overridden_default_arguments(source: &dyn SymbolSource, functions: &mut FunctionSet) {
+fn inherit_overridden_default_arguments(
+    source: &dyn SymbolSource,
+    functions: &mut FunctionSet,
+    slots: &InheritedDeclarations,
+) {
     let declarations = functions.overloads.clone();
-    for implementation in &mut functions.overloads {
-        let inherited = inherited_declarations(source, implementation, &declarations);
+    for (index, implementation) in functions.overloads.iter_mut().enumerate() {
+        let inherited = slots.of(&declarations, index);
         if inherited.is_empty() {
             continue;
         }
@@ -1778,26 +1869,28 @@ fn retain_covariant_inherited_overrides(
                     .classifier(function.callable.owner)
                     .is_some_and(|owner| owner.is_interface())
             };
+            // Result covariance is asked only where an edge needs it: most pairs of a family
+            // occupy different slots and never reach a result comparison.
             let candidate_result_refines_existing =
-                function_result_refines(source, &candidate, existing);
+                std::cell::LazyCell::new(|| function_result_refines(source, &candidate, existing));
             let existing_result_refines_candidate =
-                function_result_refines(source, existing, &candidate);
+                std::cell::LazyCell::new(|| function_result_refines(source, existing, &candidate));
             // A provider-normalized concrete class slot implements the matching abstract interface
             // slot even when the interface is reached at a shallower receiver depth. Keep the
             // ordinary rank rule for two classes so a nearer abstract class can still re-abstract
             // a concrete superclass member.
             let candidate_class_implements_interface = same_provider_slot
-                && candidate_result_refines_existing
                 && !candidate.flags.is_abstract
                 && existing.flags.is_abstract
                 && !owner_is_interface(&candidate)
-                && owner_is_interface(existing);
+                && owner_is_interface(existing)
+                && *candidate_result_refines_existing;
             let existing_class_implements_interface = same_provider_slot
-                && existing_result_refines_candidate
                 && !existing.flags.is_abstract
                 && candidate.flags.is_abstract
                 && !owner_is_interface(existing)
-                && owner_is_interface(&candidate);
+                && owner_is_interface(&candidate)
+                && *existing_result_refines_candidate;
             if candidate_class_implements_interface {
                 shadowed.push(index);
                 continue;
@@ -1811,6 +1904,7 @@ fn retain_covariant_inherited_overrides(
             let declared_input_override =
                 |inherited: &FunctionInfo, implementation: &FunctionInfo| {
                     implementation.callable.owner != inherited.callable.owner
+                        && implementation.override_inputs.is_some()
                         && resolution_subtype(
                             source,
                             Ty::obj_name(implementation.callable.owner),
@@ -1824,8 +1918,8 @@ fn retain_covariant_inherited_overrides(
             {
                 continue;
             }
-            let candidate_is_subtype = candidate_result_refines_existing;
-            let existing_is_subtype = existing_result_refines_candidate;
+            let candidate_is_subtype = *candidate_result_refines_existing;
+            let existing_is_subtype = *existing_result_refines_candidate;
             let candidate_owner_overrides = candidate.callable.owner != existing.callable.owner
                 && resolution_subtype(
                     source,
@@ -2058,11 +2152,12 @@ mod tests {
                 member("kotlin/Any", 1, Vec::new(), Some(KotlinAnyToString)),
             ],
         };
-        inherit_overridden_semantic_roles(
+        let edges = OverrideEdges::of_family(
             &crate::libraries::EmptySymbolSource,
-            &mut functions,
+            &functions.overloads,
             None,
         );
+        inherit_overridden_semantic_roles(&mut functions, &edges);
 
         assert_eq!(
             functions.overloads[0].callable.semantic_role,
@@ -2091,7 +2186,12 @@ mod tests {
                 dependency("kotlin/Any", 2, Vec::new(), 2),
             ],
         };
-        record_overridden_declarations(&crate::libraries::EmptySymbolSource, &mut functions, None);
+        let edges = OverrideEdges::of_family(
+            &crate::libraries::EmptySymbolSource,
+            &functions.overloads,
+            None,
+        );
+        record_overridden_declarations(&mut functions, &edges);
 
         let identity = |owner: &str| crate::types::OverriddenDeclaration {
             owner: crate::types::type_name(owner),
@@ -2125,7 +2225,12 @@ mod tests {
                 dependency("kotlin/Any", 1, Vec::new(), 1),
             ],
         };
-        record_overridden_declarations(&crate::libraries::EmptySymbolSource, &mut functions, None);
+        let edges = OverrideEdges::of_family(
+            &crate::libraries::EmptySymbolSource,
+            &functions.overloads,
+            None,
+        );
+        record_overridden_declarations(&mut functions, &edges);
 
         assert!(functions.overloads[0]
             .callable
@@ -2143,11 +2248,12 @@ mod tests {
                 member("kotlin/Any", 1, Vec::new(), Some(KotlinAnyToString)),
             ],
         };
-        inherit_overridden_semantic_roles(
+        let edges = OverrideEdges::of_family(
             &crate::libraries::EmptySymbolSource,
-            &mut functions,
+            &functions.overloads,
             None,
         );
+        inherit_overridden_semantic_roles(&mut functions, &edges);
 
         assert_eq!(functions.overloads[0].callable.semantic_role, None);
     }

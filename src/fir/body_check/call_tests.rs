@@ -1183,7 +1183,7 @@ fn builtin_scalar_compare_to_publishes_its_selected_common_operand() {
         panic!("primitive compareTo must become an intrinsic checked call")
     };
     let FirCallTarget::Intrinsic {
-        operation: FirIntrinsic::PrimitiveCompare { operand },
+        operation: FirIntrinsic::PrimitiveCompare { operand, .. },
         receiver: Some(receiver),
         parameters,
         result,
@@ -1406,7 +1406,7 @@ fn builtin_scalar_relational_operator_compares_the_intrinsic_result_to_zero() {
     assert!(matches!(
         call.target,
         FirCallTarget::Intrinsic {
-            operation: FirIntrinsic::PrimitiveCompare { operand },
+            operation: FirIntrinsic::PrimitiveCompare { operand, .. },
             ..
         } if operand.get() == Ty::Int
     ));
@@ -2619,7 +2619,7 @@ fn java_static_classifier_call_keeps_external_identity_without_a_receiver() {
     let mut classpath = crate::toolchain::classpath_jars_for("");
     classpath.push(jdk);
     let platform = Box::new(
-        crate::jvm::jvm_libraries::JvmLibraries::new(std::rc::Rc::new(
+        crate::jvm::jvm_libraries::JvmLibraries::new(std::sync::Arc::new(
             crate::jvm::classpath::Classpath::new(classpath),
         ))
         .expect("JVM provider initialization"),

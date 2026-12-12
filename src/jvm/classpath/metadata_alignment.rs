@@ -363,7 +363,7 @@ mod tests {
         let Some(directory) = classpath_without_function_interfaces() else {
             return;
         };
-        let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(vec![directory]));
+        let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(vec![directory]));
         let libraries = crate::jvm::jvm_libraries::JvmLibraries::new(classpath).expect("provider");
         let symbols = libraries.symbols(SymbolNamespace::Package(type_name("kotlin")), "run");
         let visibilities: Vec<Visibility> = match &symbols.callables {
