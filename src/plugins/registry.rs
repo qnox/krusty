@@ -433,6 +433,9 @@ pub struct Resolved {
     /// The plugin jars, in request order, that declare a plugin neither reimplemented nor
     /// substituted: the driver's module-IR host loads them. Empty where the driver runs no such host.
     pub hosted_jars: Vec<HostedJar>,
+    /// Legacy `-P plugin:<id>:<key>=<value>` options destined for the hosted jars (excluding
+    /// options whose plugin id belongs to a registered native/builtin extension).
+    pub hosted_options: Vec<String>,
     pub diagnostics: Vec<PluginDiagnostic>,
 }
 
@@ -690,6 +693,7 @@ impl PluginRegistry {
                     native,
                     ksp_active: false,
                     hosted_jars: Vec::new(),
+                    hosted_options: Vec::new(),
                     diagnostics: vec![PluginDiagnostic::UnparsedOrderConstraint { message }],
                 };
             }
@@ -711,6 +715,7 @@ impl PluginRegistry {
                         native,
                         ksp_active,
                         hosted_jars: Vec::new(),
+                        hosted_options: Vec::new(),
                         diagnostics: vec![PluginDiagnostic::OrderCycle(cycle)],
                     };
                 }
@@ -833,8 +838,13 @@ impl PluginRegistry {
                 continue;
             }
             // A jar the driver's module-IR host can run is one krusty read: it declared a registrar
-            // no extension answers to. One that cannot be read has nothing for a host to load.
-            if let Some(unknown) = unknown.filter(|_| act.module_ir_host) {
+            // no extension answers to. One that cannot be read, or that carries keyless
+            // `-Xcompiler-plugin` options which the legacy `-P` host interface cannot address, stays
+            // unsupported rather than silently dropping options.
+            let has_modern_options = act.config.compiler_plugins.iter().any(|spec| {
+                !spec.options.is_empty() && spec.classpath.iter().any(|entry| entry == jar)
+            });
+            if let Some(unknown) = unknown.filter(|_| act.module_ir_host && !has_modern_options) {
                 hosted_jars.push(HostedJar {
                     jar: jar.to_string(),
                     registrars: unknown,
@@ -852,6 +862,7 @@ impl PluginRegistry {
         // ...and a plugin activated purely via `-P plugin:<id>:…` (no jar) for an UNregistered id is
         // equally unsupported — except when a module-IR host will validate options against the
         // hosted jars it loads.
+        let mut hosted_options = Vec::new();
         if !act.module_ir_host || hosted_jars.is_empty() {
             let mut flagged_ids: Vec<&str> = Vec::new();
             for opt in &act.config.options {
@@ -863,6 +874,14 @@ impl PluginRegistry {
                     });
                 }
             }
+        } else {
+            hosted_options = act
+                .config
+                .options
+                .iter()
+                .filter(|opt| !self.extensions.iter().any(|e| e.plugin_id == opt.id))
+                .map(|opt| format!("plugin:{}:{}={}", opt.id, opt.key, opt.value))
+                .collect();
         }
 
         native.enabled.sort_by_key(|enabled| {
@@ -876,6 +895,7 @@ impl PluginRegistry {
             native,
             ksp_active,
             hosted_jars,
+            hosted_options,
             diagnostics,
         }
     }
@@ -1550,10 +1570,49 @@ mod tests {
             }]
         );
         assert_eq!(
+            resolved.hosted_options,
+            vec!["plugin:org.jetbrains.kotlin.powerassert:function=kotlin.require".to_string()]
+        );
+        assert_eq!(
             resolved.diagnostics,
             vec![PluginDiagnostic::HostedModuleIr { jar }]
         );
         assert!(!resolved.has_errors());
+    }
+
+    #[test]
+    fn mixed_native_and_hosted_options_forward_only_unregistered_plugin_options_and_refuse_modern_options(
+    ) {
+        let ser_jar = plugin_jar("ser.jar", &[registrar_of(SERIALIZATION_PLUGIN_ID)]);
+        let host_jar = plugin_jar("widget-host.jar", &[WIDGET_REGISTRAR]);
+        let mixed = cfg(&[
+            &format!("-Xplugin={ser_jar},{host_jar}"),
+            "-P",
+            &format!("plugin:{SERIALIZATION_PLUGIN_ID}:disableIntrinsic=true"),
+            "-P",
+            "plugin:org.jetbrains.kotlin.powerassert:functions=kotlin.require",
+        ]);
+        let resolved = PluginRegistry::with_builtins().resolve(&Activation {
+            module_ir_host: true,
+            ..activation(&mixed, &[])
+        });
+        assert_eq!(
+            resolved.hosted_options,
+            vec!["plugin:org.jetbrains.kotlin.powerassert:functions=kotlin.require".to_string()]
+        );
+        assert!(!resolved.has_errors());
+
+        let modern = cfg(&[&format!("-Xcompiler-plugin={host_jar}=key=val")]);
+        let modern_resolved = PluginRegistry::with_builtins().resolve(&Activation {
+            module_ir_host: true,
+            ..activation(&modern, &[])
+        });
+        assert!(modern_resolved.hosted_jars.is_empty());
+        assert!(modern_resolved.hosted_options.is_empty());
+        assert_eq!(
+            modern_resolved.diagnostics,
+            vec![PluginDiagnostic::Unsupported { plugin: host_jar }]
+        );
     }
 
     #[test]

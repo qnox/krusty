@@ -1,0 +1,285 @@
+//! End-to-end checks for `krusty` CLI driving `krusty-plugin-host`.
+//! Ignored by default because tests provision `kotlin-compiler-embeddable` and `power-assert`.
+
+use std::ffi::OsStr;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use super::{power_assert_support, support};
+
+const POWER_ASSERT_ARITHMETIC_SOURCE: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/crates/krusty-plugin-host/tests/fixtures/module_ir/PowerAssertArithmetic.kt"
+);
+
+fn temp_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("krusty-cli-host-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    dir
+}
+
+fn collect_classes(root: &Path) -> Vec<(String, Vec<u8>)> {
+    fn walk(base: &Path, dir: &Path, out: &mut Vec<(String, Vec<u8>)>) {
+        if !dir.exists() {
+            return;
+        }
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                walk(base, &path, out);
+            } else if path.extension().and_then(|s| s.to_str()) == Some("class") {
+                let rel = path.strip_prefix(base).unwrap();
+                let internal = rel
+                    .with_extension("")
+                    .to_string_lossy()
+                    .replace(std::path::MAIN_SEPARATOR, "/");
+                out.push((internal, std::fs::read(&path).unwrap()));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(root, root, &mut out);
+    out
+}
+
+fn stdlib_jar(runtime: &krusty_plugin_host::HostRuntime) -> PathBuf {
+    runtime
+        .compiler_classpath
+        .iter()
+        .find(|entry| {
+            entry
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("kotlin-stdlib-"))
+        })
+        .expect("kotlin-stdlib jar in host runtime")
+        .clone()
+}
+
+fn write_jar_from_dir(dir: &Path, jar_path: &Path) {
+    let file = std::fs::File::create(jar_path).expect("create jar");
+    let mut zip = zip::ZipWriter::new(file);
+    let options =
+        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    fn add(
+        base: &Path,
+        current: &Path,
+        zip: &mut zip::ZipWriter<std::fs::File>,
+        options: zip::write::SimpleFileOptions,
+    ) {
+        for entry in std::fs::read_dir(current).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                add(base, &path, zip, options);
+            } else {
+                let rel = path
+                    .strip_prefix(base)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace(std::path::MAIN_SEPARATOR, "/");
+                zip.start_file(rel, options).unwrap();
+                zip.write_all(&std::fs::read(&path).unwrap()).unwrap();
+            }
+        }
+    }
+    add(dir, dir, &mut zip, options);
+    zip.finish().unwrap();
+}
+
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable and power-assert"]
+fn krusty_cli_runs_power_assert_plugin_and_matches_kotlinc() {
+    let (runtime, env) = support::runtime();
+    let power_assert_jar = power_assert_support::power_assert(&env);
+    let version = support::kotlin_version();
+    let root = temp_dir("power-assert");
+    let kotlinc_out = root.join("kotlinc");
+    let krusty_out = root.join("krusty");
+    std::fs::create_dir_all(&kotlinc_out).unwrap();
+    std::fs::create_dir_all(&krusty_out).unwrap();
+
+    let plugin_flag = format!("-Xplugin={power_assert_jar}");
+    let opt1 = "plugin:org.jetbrains.kotlin.powerassert:function=kotlin.require";
+    let opt2 = "plugin:org.jetbrains.kotlin.powerassert:function=powerassert.myAssert";
+    support::kotlinc(
+        &runtime,
+        &[stdlib_jar(&runtime)],
+        &kotlinc_out,
+        &[Path::new(POWER_ASSERT_ARITHMETIC_SOURCE)],
+        &[
+            OsStr::new(&plugin_flag),
+            OsStr::new("-P"),
+            OsStr::new(opt1),
+            OsStr::new("-P"),
+            OsStr::new(opt2),
+        ],
+    );
+    let expected = crate::common::run_box(
+        &collect_classes(&kotlinc_out),
+        "powerassert.PowerAssertArithmeticKt",
+        &[stdlib_jar(&runtime)],
+    )
+    .expect("kotlinc PowerAssert box() result");
+
+    let output = Command::new(crate::common::krusty_binary())
+        .args([
+            &plugin_flag,
+            "-P",
+            opt1,
+            "-P",
+            opt2,
+            &format!("-Xkotlin-reference-version={version}"),
+            "-cp",
+            &stdlib_jar(&runtime).display().to_string(),
+            "-d",
+            &krusty_out.display().to_string(),
+            POWER_ASSERT_ARITHMETIC_SOURCE,
+        ])
+        .output()
+        .expect("run krusty CLI");
+    assert!(
+        output.status.success(),
+        "krusty failed ({:?}):\nstdout:\n{}\nstderr:\n{}",
+        output.status.code(),
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let actual = crate::common::run_box(
+        &collect_classes(&krusty_out),
+        "powerassert.PowerAssertArithmeticKt",
+        &[stdlib_jar(&runtime)],
+    )
+    .expect("krusty CLI PowerAssert box() result");
+    assert_eq!(actual, expected);
+}
+
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable"]
+fn krusty_cli_refuses_hosted_fir_plugin_with_exit_code_3_and_emits_nothing() {
+    let (runtime, _env) = support::runtime();
+    let version = support::kotlin_version();
+    let root = temp_dir("fir-refusal");
+    let plugin_src = root.join("FirPlugin.kt");
+    let plugin_classes = root.join("plugin-classes");
+    let plugin_jar = root.join("fir-plugin.jar");
+    let user_src = root.join("Main.kt");
+    let out_dir = root.join("out");
+    std::fs::create_dir_all(&plugin_classes).unwrap();
+    std::fs::create_dir_all(&out_dir).unwrap();
+
+    std::fs::write(
+        &plugin_src,
+        r#"@file:OptIn(org.jetbrains.kotlin.compiler.plugin.ExperimentalCompilerApi::class)
+package fixture
+import org.jetbrains.kotlin.backend.common.extensions.IrGenerationExtension
+import org.jetbrains.kotlin.backend.common.extensions.IrPluginContext
+import org.jetbrains.kotlin.compiler.plugin.CompilerPluginRegistrar
+import org.jetbrains.kotlin.config.CompilerConfiguration
+import org.jetbrains.kotlin.fir.FirSession
+import org.jetbrains.kotlin.fir.extensions.FirDeclarationGenerationExtension
+import org.jetbrains.kotlin.fir.extensions.FirExtensionRegistrar
+import org.jetbrains.kotlin.fir.extensions.FirExtensionRegistrarAdapter
+import org.jetbrains.kotlin.ir.declarations.IrModuleFragment
+
+class FixtureIr : IrGenerationExtension {
+    override fun generate(moduleFragment: IrModuleFragment, pluginContext: IrPluginContext) {}
+}
+
+class FixtureDecl(session: FirSession) : FirDeclarationGenerationExtension(session)
+
+class FixtureFirRegistrar : FirExtensionRegistrar() {
+    override fun ExtensionRegistrarContext.configurePlugin() {
+        +::FixtureDecl
+    }
+}
+
+class FixtureRegistrar : CompilerPluginRegistrar() {
+    override val pluginId: String = "fixture.fir"
+    override val supportsK2: Boolean = true
+    override fun ExtensionStorage.registerExtensions(configuration: CompilerConfiguration) {
+        IrGenerationExtension.registerExtension(FixtureIr())
+        FirExtensionRegistrarAdapter.registerExtension(FixtureFirRegistrar())
+    }
+}
+"#,
+    )
+    .unwrap();
+
+    support::kotlinc(
+        &runtime,
+        &runtime.compiler_classpath,
+        &plugin_classes,
+        &[&plugin_src],
+        &[],
+    );
+    let services_dir = plugin_classes.join("META-INF/services");
+    std::fs::create_dir_all(&services_dir).unwrap();
+    std::fs::write(
+        services_dir.join("org.jetbrains.kotlin.compiler.plugin.CompilerPluginRegistrar"),
+        "fixture.FixtureRegistrar\n",
+    )
+    .unwrap();
+    write_jar_from_dir(&plugin_classes, &plugin_jar);
+
+    std::fs::write(&user_src, "package test\nfun box(): String = \"ok\"\n").unwrap();
+    let output = Command::new(crate::common::krusty_binary())
+        .args([
+            &format!("-Xplugin={}", plugin_jar.display()),
+            &format!("-Xkotlin-reference-version={version}"),
+            "-cp",
+            &stdlib_jar(&runtime).display().to_string(),
+            "-d",
+            &out_dir.display().to_string(),
+            &user_src.display().to_string(),
+        ])
+        .output()
+        .expect("run krusty CLI with FIR plugin");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(3), "stderr:\n{stderr}");
+    assert!(
+        stderr.contains("FirDeclarationGenerationExtension"),
+        "expected FirDeclarationGenerationExtension refusal, got:\n{stderr}"
+    );
+    assert!(collect_classes(&out_dir).is_empty());
+}
+
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable and power-assert"]
+fn krusty_cli_refuses_unsupported_ir_body_under_power_assert_with_exit_code_3_and_emits_nothing() {
+    let (runtime, env) = support::runtime();
+    let power_assert_jar = power_assert_support::power_assert(&env);
+    let version = support::kotlin_version();
+    let root = temp_dir("ir-refusal");
+    let user_src = root.join("Generic.kt");
+    let out_dir = root.join("out");
+    std::fs::create_dir_all(&out_dir).unwrap();
+    std::fs::write(
+        &user_src,
+        "package test\nfun <T> id(x: T): T = x\nfun box(): String = \"ok\"\n",
+    )
+    .unwrap();
+
+    let output = Command::new(crate::common::krusty_binary())
+        .args([
+            &format!("-Xplugin={power_assert_jar}"),
+            "-P",
+            "plugin:org.jetbrains.kotlin.powerassert:function=kotlin.require",
+            &format!("-Xkotlin-reference-version={version}"),
+            "-cp",
+            &stdlib_jar(&runtime).display().to_string(),
+            "-d",
+            &out_dir.display().to_string(),
+            &user_src.display().to_string(),
+        ])
+        .output()
+        .expect("run krusty CLI with unsupported IR");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(3), "stderr:\n{stderr}");
+    assert!(
+        stderr.contains("compiler plugins cannot run on this code yet"),
+        "expected module IR refusal, got:\n{stderr}"
+    );
+    assert!(collect_classes(&out_dir).is_empty());
+}
