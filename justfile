@@ -81,6 +81,8 @@ versioning-tests:
 # The CI runner profile's machine and contention report, against stand-in /proc and /sys trees.
 runner-profile-tests:
     bash scripts/test-runner-profile.sh
+    python3 scripts/oss-corpus/test_hotspots.py
+    python3 scripts/test-ci-hotspots.py
 
 # The test worker count bounded by memory, against stand-in /proc trees.
 memory-workers-tests:

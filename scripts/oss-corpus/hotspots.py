@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Where krusty spends its CPU time in a corpus build, from the build's sampled call stacks.
 
-usage: hotspots.py fold < perf script output > <folded stacks>
+usage: hotspots.py fold [--dso REGEX] < perf script output > <folded stacks>
 
-`fold` reads `perf script` output of the krusty processes and writes one line per distinct call
-stack, root first, frames joined by `;`, then its sample count: the format flame graph tools read.
+`fold` reads `perf script` output and writes one line per distinct call stack, root first, frames
+joined by `;`, then its sample count: the format flame graph tools read. With `--dso`, only the
+samples with a frame in a matching object (a krusty binary, as opposed to a JVM or a build tool
+sampled system-wide beside it) are kept.
 `compare.py` ranks the functions of those stacks with `rank`.
 """
 import collections
@@ -23,21 +25,26 @@ def frame_name(symbol, dso):
     return f"[{dso.rsplit('/', 1)[-1]}]" if dso else '[unknown]'
 
 
-def fold(lines):
+def fold(lines, dso=None):
     """{stack: samples} from `perf script` output: a header line per sample, then its frames leaf
-    first, then a blank line."""
+    first, then a blank line. With `dso`, a regex, only samples with a frame in a matching object."""
+    wanted = re.compile(dso) if dso else None
     stacks = collections.Counter()
     frames = []
+    matched = wanted is None
     for line in list(lines) + ['']:
         if not line.strip():
-            if frames:
+            if frames and matched:
                 stacks[';'.join(reversed(frames))] += 1
             frames = []
+            matched = wanted is None
             continue
         if line[0].isspace():
             m = FRAME.match(line.rstrip('\n'))
             if m:
                 frames.append(frame_name(*m.groups()))
+                if wanted and wanted.search(m.group(2)):
+                    matched = True
     return stacks
 
 
@@ -73,9 +80,11 @@ def rank(stacks, min_share=0.001):
 
 
 def main():
-    if sys.argv[1:] != ['fold']:
+    args = sys.argv[1:]
+    if args[:1] != ['fold'] or len(args) not in (1, 3) or (len(args) == 3 and args[1] != '--dso'):
         sys.exit(__doc__)
-    for stack, count in sorted(fold(sys.stdin).items()):
+    dso = args[2] if len(args) == 3 else None
+    for stack, count in sorted(fold(sys.stdin, dso).items()):
         print(f'{stack} {count}')
 
 
