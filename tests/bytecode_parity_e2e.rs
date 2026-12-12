@@ -1539,3 +1539,59 @@ fn extension_guard_fixture_is_byte_identical_to_kotlinc() {
         }
     }
 }
+
+#[test]
+fn inline_lambda_dead_named_long_local_reserves_two_slots_before_lvt_pruning() {
+    let source = r#"
+inline fun catchFailure(block: () -> Unit): Throwable? = try {
+    block()
+    null
+} catch (e: Throwable) {
+    e
+}
+
+fun withoutDead(): Throwable? = catchFailure {
+    throw IllegalArgumentException()
+}
+
+fun withDeadLoop(): Throwable? = catchFailure {
+    for (i in 7L downTo 1L step -1L) {}
+}
+
+fun withDeadUnsignedLoop(): Throwable? = catchFailure {
+    for (i in 7uL downTo 1uL step -1L) {}
+}
+
+fun withDeadZeroStepLoop(): Throwable? = catchFailure {
+    for (i in 7L downTo 1L step 0L) {}
+}
+
+fun withDeadUnsignedZeroStepLoop(): Throwable? = catchFailure {
+    for (i in 7uL downTo 1uL step 0L) {}
+}
+"#;
+    let Some((dir, jh)) = krusty_compile_stdlib("inline_lambda_dead_locals", source) else {
+        return;
+    };
+    let text = common::javap(&["-c", "-p", "-v", &dir.join("BKt.class").to_string_lossy()])
+        .expect("pooled JavaRunner unavailable");
+    let _ = &jh;
+    let _ = std::fs::remove_dir_all(&dir);
+    let locals_of = |name: &str| -> u16 {
+        let start = text.find(&format!(" {name}()")).expect(name);
+        let section = &text[start..];
+        let locals = section.find("locals=").expect("locals=");
+        let rest = &section[locals + "locals=".len()..];
+        let end = rest.find(',').expect("comma after locals");
+        rest[..end].trim().parse().expect("u16 locals")
+    };
+    let baseline = locals_of("withoutDead");
+    assert_eq!(locals_of("withDeadLoop"), baseline + 2);
+    assert_eq!(locals_of("withDeadUnsignedLoop"), baseline + 2);
+    assert_eq!(locals_of("withDeadZeroStepLoop"), baseline + 2);
+    assert_eq!(locals_of("withDeadUnsignedZeroStepLoop"), baseline + 2);
+    assert!(
+        !text.contains(" i "),
+        "expected dead named local entry to be pruned from LocalVariableTable:\n{text}"
+    );
+}
