@@ -67,3 +67,31 @@ fn a_generated_resume_types_its_conditional_and_try_statements() {
     }
     assert_eq!(statements, [Some(Ty::Unit), Some(Ty::Unit)]);
 }
+
+#[test]
+fn adopted_captured_type_parameters_deduplicate_by_identity_and_keep_source_names() {
+    let any = Ty::nullable(Ty::obj_name(wk::any()));
+    let bound_key = crate::types::declaration_type_parameter(99, 0, 10, 1, "B");
+    let captured_key = crate::types::declaration_type_parameter(99, 0, 10, 0, "E");
+    let bound_param = Ty::ty_param(bound_key, any);
+    let shallow_param = Ty::ty_param(captured_key, any);
+    let bounded_param = Ty::ty_param(
+        captured_key,
+        Ty::obj_args_name(type_name("sample/Pair"), &[shallow_param, bound_param]),
+    );
+    let definitely_non_null = Ty::from(crate::types::TyKind::DefinitelyNotNull(shallow_param));
+
+    let mut type_parameters = Vec::new();
+    adopt_captured_type_parameters(
+        &mut type_parameters,
+        [bounded_param, definitely_non_null, shallow_param].into_iter(),
+    );
+
+    assert_eq!(
+        type_parameters
+            .iter()
+            .map(|param| (param.name.as_str(), param.semantic_name.as_str()))
+            .collect::<Vec<_>>(),
+        vec![("E", captured_key), ("B", bound_key)]
+    );
+}
