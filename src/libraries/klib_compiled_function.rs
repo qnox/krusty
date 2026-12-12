@@ -1,6 +1,6 @@
 //! A provider's authenticated parameter list for one compiled KLIB function.
 
-use crate::ir::IrParameterIdentity;
+use crate::fir::ResolvedParameterIdentity;
 use crate::metadata::klib_ir::signature_type::KlibIrSignatureType;
 use crate::metadata::klib_ir::tree::{KlibIrArena, KlibIrFunction, KlibIrParameter};
 use crate::metadata::klib_ir::KlibIrSymbolKind;
@@ -60,9 +60,11 @@ impl KlibCompiledFunctionParameters {
         self.types.len() - self.appended_names.len()
     }
 
-    pub(crate) fn appended_identities(&self) -> impl Iterator<Item = IrParameterIdentity> + '_ {
+    pub(crate) fn appended_identities(
+        &self,
+    ) -> impl Iterator<Item = ResolvedParameterIdentity> + '_ {
         self.appended_names
             .iter()
-            .map(IrParameterIdentity::producer_value)
+            .map(|name| ResolvedParameterIdentity::ProducerValue(name.as_str().into()))
     }
 }

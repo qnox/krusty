@@ -838,16 +838,20 @@ fn publish_overrides(
                         },
                     )
                     .collect(),
-                overridden_parameter_identities: edge
-                    .declared_parameters
-                    .iter()
-                    .enumerate()
-                    .map(
-                        |(ordinal, _)| crate::fir::ResolvedParameterIdentity::Unnamed {
-                            ordinal: u32::try_from(ordinal).expect("a parameter ordinal fits u32"),
-                        },
-                    )
-                    .collect(),
+                overridden_parameter_identities: if edge.declared_parameter_identities.is_empty() {
+                    edge.declared_parameters
+                        .iter()
+                        .enumerate()
+                        .map(
+                            |(ordinal, _)| crate::fir::ResolvedParameterIdentity::Unnamed {
+                                ordinal: u32::try_from(ordinal)
+                                    .expect("a parameter ordinal fits u32"),
+                            },
+                        )
+                        .collect()
+                } else {
+                    edge.declared_parameter_identities.clone()
+                },
                 implementation_result,
                 suspend: false,
                 has_kotlin_superclass_override: false,

@@ -37,6 +37,7 @@ pub(crate) mod ir_builtins;
 mod klib_types;
 pub(crate) mod local_values;
 mod lowering_checkpoint;
+mod member_override_abi;
 mod object_instances;
 mod plugin_function;
 mod primitive_calls;

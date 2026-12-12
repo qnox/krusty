@@ -17,6 +17,8 @@ use crate::types::TypeName;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ResolvedParameterIdentity {
     Source(Box<str>),
+    /// A compiler-generated value parameter named by the serialized declaration's producer.
+    ProducerValue(Box<str>),
     /// The declaration/provider publishes no source name for this parameter. The ordinal is stable
     /// semantic position only. A target may format it on a platform surface whose contract requires
     /// a positional name; source and reflection metadata must keep it unnamed.

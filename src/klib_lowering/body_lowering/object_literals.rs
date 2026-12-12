@@ -1333,7 +1333,7 @@ impl<'a> BodyLowering<'a> {
                     applied_result: record.applied_result,
                     implementation_parameters: params.to_vec(),
                     implementation_parameter_identities: Vec::new(),
-                    overridden_parameter_identities: Vec::new(),
+                    overridden_parameter_identities: record.declared_parameter_identities,
                     implementation_result: ret,
                     suspend: false,
                     has_kotlin_superclass_override: false,
