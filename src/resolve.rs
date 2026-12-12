@@ -35505,9 +35505,13 @@ impl<'a> Checker<'a> {
         } else {
             expected
         };
-        let sam = self
-            .semantic_sam_signature(callback_target)
-            .map(|sam| sam.with_rigid_inputs(callback_declaration.unwrap_or(declared)));
+        let sam = self.semantic_sam_signature(callback_target).map(|sam| {
+            sam.with_rigid_inputs(
+                &self.fed_source(),
+                callback_declaration.unwrap_or(declared),
+                enhanced,
+            )
+        });
         crate::trace_compiler!(
             "resolve",
             "selected argument expr={argument:?} expected={expected:?} actual={actual:?} sam={:?}",
