@@ -11,8 +11,7 @@
 use super::{IrCallableTypeParameter, IrModuleCallable, IrModuleProperty};
 use crate::metadata::id_signature::{
     callable_full_name, getter_full_name, kotlin_class_path, kotlin_qualified_name, CallableShape,
-    ClassScope, DeclarationContainer, ManglingError, ManglingType, Placement, PropertyShape,
-    TypeParameterShape,
+    ClassScope, DeclarationContainer, ManglingError, Placement, PropertyShape, TypeParameterShape,
 };
 use crate::types::{Ty, TyParamName, TypeName};
 
@@ -65,7 +64,6 @@ pub fn module_callable_type_parameters(
         callable.owner,
         &callable.owner_type_parameters,
     )?;
-    let own = shapes(&callable.type_parameters)?;
     let shape = CallableShape {
         name: &callable.name,
         contexts: contexts.iter().collect(),
@@ -76,18 +74,17 @@ pub fn module_callable_type_parameters(
             let preceding = contexts.len() + usize::from(receiver.is_some());
             vararg.checked_sub(preceding)
         }),
-        type_parameters: own.shapes(),
+        type_parameters: type_parameter_shapes(&callable.type_parameters),
         expect: false,
         placement: placement(callable.placement)?,
     };
-    let result = ManglingType::of(callable.result)?;
     let classes = owner.class_scopes();
     let container = DeclarationContainer {
         package: &owner.package,
         classes: &classes,
         native_interop_library: false,
     };
-    let container = callable_full_name(container, &shape, &result)?;
+    let container = callable_full_name(container, &shape, &callable.result)?;
     Ok(reflected(
         &callable.type_parameters,
         &container,
@@ -103,37 +100,26 @@ pub fn module_property_type_parameters(
     if property.type_parameters.is_empty() && property.owner_type_parameters.is_empty() {
         return Ok(ReflectedTypeParameters::default());
     }
-    let contexts = property
-        .context_parameters
-        .iter()
-        .map(|context| ManglingType::of(*context))
-        .collect::<Result<Vec<_>, _>>()?;
-    let receiver = property
-        .extension_receiver
-        .map(ManglingType::of)
-        .transpose()?;
     let owner = Owner::of(
         property.source.package,
         property.owner,
         &property.owner_type_parameters,
     )?;
-    let own = shapes(&property.type_parameters)?;
     let shape = PropertyShape {
         name: &property.name,
-        contexts: contexts.iter().collect(),
-        receiver: receiver.as_ref(),
-        type_parameters: own.shapes(),
+        contexts: property.context_parameters.iter().collect(),
+        receiver: property.extension_receiver.as_ref(),
+        type_parameters: type_parameter_shapes(&property.type_parameters),
         expect: false,
         placement: placement(property.placement)?,
     };
-    let result = ManglingType::of(property.ty)?;
     let classes = owner.class_scopes();
     let container = DeclarationContainer {
         package: &owner.package,
         classes: &classes,
         native_interop_library: false,
     };
-    let container = getter_full_name(container, &shape, &result)?;
+    let container = getter_full_name(container, &shape, &property.ty)?;
     Ok(reflected(
         &property.type_parameters,
         &container,
@@ -144,9 +130,9 @@ pub fn module_property_type_parameters(
 
 /// The declaration's mangler inputs, split by the role each parameter plays.
 struct Parts {
-    contexts: Vec<ManglingType>,
-    receiver: Option<ManglingType>,
-    values: Vec<ManglingType>,
+    contexts: Vec<Ty>,
+    receiver: Option<Ty>,
+    values: Vec<Ty>,
 }
 
 fn split_parameters(
@@ -166,13 +152,12 @@ fn split_parameters(
                 "a declaration with fewer parameter roles than types".into(),
             )
         })?;
-        let mangled = ManglingType::of(ty)?;
         match role {
             Role::ContextValue
             | Role::AnonymousContextParameter { .. }
-            | Role::ContextReceiver { .. } => parts.contexts.push(mangled),
-            Role::ExtensionReceiver => parts.receiver = Some(mangled),
-            Role::Value => parts.values.push(mangled),
+            | Role::ContextReceiver { .. } => parts.contexts.push(ty),
+            Role::ExtensionReceiver => parts.receiver = Some(ty),
+            Role::Value => parts.values.push(ty),
             other => {
                 return Err(UnreflectableTypeParameters(format!(
                     "a declaration parameter of role {other:?}"
@@ -194,55 +179,33 @@ fn placement(
     }
 }
 
-/// A declaration's own parameters with their bounds, in the form the mangler reads.
-struct OwnShapes {
-    parameters: Vec<(TyParamName, Vec<ManglingType>)>,
-}
-
-impl OwnShapes {
-    fn shapes(&self) -> Vec<TypeParameterShape<'_, ManglingType>> {
-        self.parameters
-            .iter()
-            .map(|(id, bounds)| TypeParameterShape {
-                id: *id,
-                bounds: bounds.iter().collect(),
-            })
-            .collect()
-    }
-}
-
-fn shapes(
+fn type_parameter_shapes(
     parameters: &[IrCallableTypeParameter],
-) -> Result<OwnShapes, UnreflectableTypeParameters> {
+) -> Vec<TypeParameterShape<'_, Ty>> {
     parameters
         .iter()
-        .map(|parameter| {
-            let bounds = parameter
-                .bounds
-                .iter()
-                .map(|(bound, _)| ManglingType::of(*bound))
-                .collect::<Result<Vec<_>, _>>()?;
-            Ok((TyParamName::new(&parameter.semantic_name), bounds))
+        .map(|parameter| TypeParameterShape {
+            id: TyParamName::new(&parameter.semantic_name),
+            bounds: parameter.bounds.iter().map(|(bound, _)| bound).collect(),
         })
-        .collect::<Result<Vec<_>, UnreflectableTypeParameters>>()
-        .map(|parameters| OwnShapes { parameters })
+        .collect()
 }
 
 /// Where a declaration sits: its package and the names of the classes around it, outermost first.
-struct Owner {
+struct Owner<'a> {
     package: Vec<String>,
-    classes: Vec<String>,
+    classes: Vec<&'static str>,
     /// The declaring class's qualified name, which owns its type parameters; empty at top level.
     name: String,
     /// The declaring class's own type parameters.
-    class_parameters: OwnShapes,
+    class_parameters: &'a [IrCallableTypeParameter],
 }
 
-impl Owner {
+impl<'a> Owner<'a> {
     fn of(
         package: TypeName,
         owner: Option<TypeName>,
-        owner_parameters: &[IrCallableTypeParameter],
+        owner_parameters: &'a [IrCallableTypeParameter],
     ) -> Result<Self, UnreflectableTypeParameters> {
         if owner_parameters
             .iter()
@@ -256,37 +219,31 @@ impl Owner {
         }
         let (classes, name) = match owner {
             None => (Vec::new(), String::new()),
-            Some(owner) => (
-                kotlin_class_path(owner)
-                    .into_iter()
-                    .map(str::to_owned)
-                    .collect(),
-                kotlin_qualified_name(owner),
-            ),
+            Some(owner) => (kotlin_class_path(owner), kotlin_qualified_name(owner)),
         };
+        let mut package = std::iter::successors(Some(package), |segment| segment.parent())
+            .filter(|segment| *segment != TypeName::ROOT)
+            .map(|segment| segment.segment_ref().to_owned())
+            .collect::<Vec<_>>();
+        package.reverse();
         Ok(Self {
-            package: package
-                .render()
-                .split('/')
-                .filter(|segment| !segment.is_empty())
-                .map(str::to_owned)
-                .collect(),
+            package,
             classes,
             name,
-            class_parameters: shapes(owner_parameters)?,
+            class_parameters: owner_parameters,
         })
     }
 
     /// The classes around the declaration for the mangler: the innermost declares the parameters.
-    fn class_scopes(&self) -> Vec<ClassScope<'_, ManglingType>> {
+    fn class_scopes(&self) -> Vec<ClassScope<'_, Ty>> {
         let innermost = self.classes.len().saturating_sub(1);
         self.classes
             .iter()
             .enumerate()
-            .map(|(depth, name)| ClassScope {
+            .map(|(depth, &name)| ClassScope {
                 name,
                 type_parameters: if depth == innermost {
-                    self.class_parameters.shapes()
+                    type_parameter_shapes(self.class_parameters)
                 } else {
                     Vec::new()
                 },

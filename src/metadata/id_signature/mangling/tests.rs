@@ -1,5 +1,29 @@
 use super::*;
 
+#[test]
+fn checked_suspend_function_types_keep_context_and_receiver_arguments() {
+    use crate::types::Ty;
+
+    let ty = Ty::fun_with_shape(
+        vec![Ty::Int, Ty::String, Ty::Boolean],
+        Ty::Unit,
+        1,
+        true,
+        true,
+    );
+    let TypeView::Class {
+        fq_name,
+        arguments,
+        nullable,
+    } = ty.view().unwrap()
+    else {
+        panic!("the checked function type has a class encoding");
+    };
+    assert_eq!(fq_name, "kotlin.coroutines.SuspendFunction3");
+    assert_eq!(arguments, [&Ty::Int, &Ty::String, &Ty::Boolean, &Ty::Unit]);
+    assert!(!nullable);
+}
+
 /// A declaration model of its own, unrelated to decoded metadata. Type parameters are numbered
 /// declarations; their spelling is not part of the model at all.
 enum Model {
