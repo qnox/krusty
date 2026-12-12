@@ -743,6 +743,9 @@ impl Ty {
                     current = bound
                 }
                 TyKind::Captured(_, bounds) => current = bounds.upper,
+                TyKind::Intersection(parts) => {
+                    return parts.iter().copied().all(Ty::upper_bound_admits_null);
+                }
                 _ => return false,
             }
         }

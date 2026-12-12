@@ -971,3 +971,74 @@ fn conditional_numeric_lub_is_not_arithmetic_promotion() {
         .expect("assertEquals must remain an applicable checked call");
     assert_eq!(call.substitutions[0].value.get(), number_and_comparable());
 }
+
+#[test]
+fn when_subject_variable_keeps_captured_nullability_and_accepts_narrowed_subject() {
+    let source = r#"
+sealed interface Value<T> {
+    val unwrappedValue: T
+}
+
+fun Value<*>.asString(): String =
+    when (val value = unwrappedValue) {
+        is Value<*> -> value.asString()
+        else -> value.toString()
+    }
+
+fun inspectNarrowed(s: String): String =
+    when (val x: CharSequence? = s) {
+        is String -> x
+        else -> x.toString()
+    }
+"#;
+    let (as_string_body, _) =
+        checked_function_body_with_platform(source, "asString", jvm_stdlib_semantics());
+    let as_string_when = (0..as_string_body.expression_count())
+        .filter_map(|raw| as_string_body.expr(FirExprId::from_raw(raw as u32)))
+        .find_map(|expr| match &expr.kind {
+            FirExprKind::When {
+                subject,
+                subject_variable,
+                ..
+            } => Some((*subject, *subject_variable)),
+            _ => None,
+        })
+        .expect("checked when in asString");
+    let subject_id = as_string_when.0.expect("when subject");
+    assert!(as_string_when.1.is_some(), "expected when subject variable");
+    assert_eq!(
+        as_string_body
+            .expr(subject_id)
+            .expect("subject expr")
+            .ty
+            .get(),
+        Ty::nullable(Ty::obj("kotlin/Any"))
+    );
+
+    let (narrowed_body, _) =
+        checked_function_body_with_platform(source, "inspectNarrowed", jvm_stdlib_semantics());
+    let narrowed_when = (0..narrowed_body.expression_count())
+        .filter_map(|raw| narrowed_body.expr(FirExprId::from_raw(raw as u32)))
+        .find_map(|expr| match &expr.kind {
+            FirExprKind::When {
+                subject,
+                subject_variable,
+                ..
+            } => Some((*subject, *subject_variable)),
+            _ => None,
+        })
+        .expect("checked when in inspectNarrowed");
+    let narrowed_subject = narrowed_when.0.expect("narrowed when subject");
+    assert!(
+        narrowed_when.1.is_some(),
+        "expected narrowed when subject variable"
+    );
+    assert_eq!(
+        narrowed_body
+            .expr(narrowed_subject)
+            .expect("narrowed subject expr")
+            .ty
+            .get(),
+        Ty::obj("kotlin/CharSequence")
+    );
+}
