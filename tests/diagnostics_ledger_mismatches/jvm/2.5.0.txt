@@ -2800,10 +2800,8 @@ compiler/testData/diagnostics/tests/inference/pcla/noCompilerAssertionWithErrorT
 compiler/testData/diagnostics/tests/inference/pcla/oneParameter/oneTypeVariable/oneTypeInfoOrigin/targetTypes/FunctionWithReceiverToUnitImplicitLiteralsCase.kt
 compiler/testData/diagnostics/tests/inference/pcla/overloadResolutionByLambdaReturnType.kt
 compiler/testData/diagnostics/tests/inference/pcla/overloadResolutionWithTypeVariables.kt
-compiler/testData/diagnostics/tests/inference/pcla/propertySubstitution.kt
 compiler/testData/diagnostics/tests/inference/pcla/regresssions/exponentialErrorsInCS.kt
 compiler/testData/diagnostics/tests/inference/pcla/regresssions/exponentialErrorsInCSInitial.kt
-compiler/testData/diagnostics/tests/inference/pcla/semifixOuterVariable.kt
 compiler/testData/diagnostics/tests/inference/pcla/smartCastOnBuilderController.kt
 compiler/testData/diagnostics/tests/inference/pcla/specialCallsWithCallableReferences.kt
 compiler/testData/diagnostics/tests/inference/pcla/specialCallsWithCallableReferencesDontCareTypeInBlockExression.kt

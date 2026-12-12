@@ -146,12 +146,26 @@ pub(super) fn postponed_argument_constraint_is_satisfiable(
             );
             for bound in bounds {
                 let bound = crate::symbol_resolver::ty_subst_keep_unbound(bound, &trial.lower);
-                if bound == Ty::Error || bound.mentions_pending() || bound.mentions_ty_param() {
+                if bound == Ty::Error || bound.mentions_pending() {
                     continue;
                 }
-                if !checker.receiver_is_assignable(lower, bound) {
+                if checker.receiver_is_assignable(lower, bound) {
+                    continue;
+                }
+                let enclosing = &constraints.formals;
+                let mentions_enclosing = crate::types::ty_mentions_param(lower, enclosing)
+                    || crate::types::ty_mentions_param(bound, enclosing);
+                if mentions_enclosing {
+                    if checker.enclosing_relation_is_satisfiable(lower, bound, enclosing) {
+                        continue;
+                    }
                     return false;
                 }
+                // A callee formal that this frame does not own is not solved here.
+                if bound.mentions_ty_param() {
+                    continue;
+                }
+                return false;
             }
         }
         shadowed_formals.extend(constraints.formals.iter().cloned());
