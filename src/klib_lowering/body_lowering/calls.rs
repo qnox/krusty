@@ -195,15 +195,6 @@ impl BodyLowering<'_> {
         } else if !access.type_arguments.is_empty() {
             return Err(mismatch("a common primitive is called with type arguments"));
         }
-        // `arrayOf()` serializes its empty vararg as an omitted argument: an array of no elements.
-        if reference_literal && matches!(arguments(access).as_slice(), [None]) {
-            let size = self.ir.add_expr(IrExpr::Const(IrConst::Int(0)));
-            let array = self.ir.add_expr(IrExpr::NewArray {
-                array_type: ty,
-                size,
-            });
-            return Ok(self.typed(array, ty));
-        }
         // The packed array of a reference array literal is `Array<out E>` for the `Array<E>` the
         // call has, as the declaration's vararg parameter states it.
         let literal_params = [match ty.type_args() {
