@@ -1,0 +1,55 @@
+use super::{Entry, WasmBackend, WasmTarget, compile_program_with_provider};
+use krusty::compiler::Backend;
+use krusty::klib_libraries::{KlibLibraries, KlibLibraryInput, KlibStdlibSemantics};
+
+#[test]
+fn serialized_external_property_and_method_run_against_the_javascript_host() {
+    let target = WasmTarget::Js;
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/klib_wasm_js_external");
+    let stdlib = krusty::toolchain::kotlin_stdlib_klib_or_reason(
+        WasmBackend::new(target).compilation_target(),
+    )
+    .expect("the exact Wasm JS stdlib");
+    let provider = KlibLibraries::open(&[
+        KlibLibraryInput::platform_stdlib(stdlib, KlibStdlibSemantics::Wasm),
+        KlibLibraryInput::dependency(fixture.join("host.klib")),
+    ])
+    .expect("the Kotlin/Wasm dependency libraries");
+    let (outputs, diagnostics) = compile_program_with_provider(
+        target,
+        Entry::Main,
+        &[include_str!(
+            "../../../../../tests/fixtures/klib_wasm_js_external/Main.kt"
+        )],
+        Box::new(provider),
+    );
+    assert_eq!(diagnostics, Vec::<String>::new());
+    let output_dir = std::env::temp_dir().join(format!(
+        "krusty-dependency-js-externals-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&output_dir).unwrap();
+    for (name, bytes) in &outputs {
+        std::fs::write(output_dir.join(name), bytes).unwrap();
+    }
+    let loader = outputs
+        .iter()
+        .find(|(name, _)| name.ends_with(".mjs"))
+        .expect("a JavaScript loader");
+    let output = std::process::Command::new("node")
+        .arg("--import")
+        .arg(fixture.join("Host.mjs"))
+        .arg(output_dir.join(&loader.0))
+        .output()
+        .expect("Node runs the generated loader");
+    std::fs::remove_dir_all(&output_dir).unwrap();
+    assert!(
+        output.status.success(),
+        "the Wasm program exited with {}: {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8(output.stdout).unwrap(), "OK\n");
+    assert_eq!(output.stderr, b"");
+}

@@ -625,6 +625,7 @@ fn represents_dependency_classifier(classifier: krusty::backend::DependencyClass
 #[cfg(test)]
 mod tests {
     mod companion_declarations;
+    mod dependency_js_externals;
     mod laid_out_superclasses;
     mod reference_array_size;
 

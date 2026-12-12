@@ -46,6 +46,7 @@ impl LoweringCheckpoint {
             .map(|class| class.fq_name_id())
             .collect::<Vec<_>>();
         ir.functions.truncate(self.functions);
+        ir.js_externals.retain(|function, _| *function < first);
         ir.classes.truncate(self.classes);
         for (class, (methods, secondaries)) in ir.classes.iter_mut().zip(self.class_members) {
             class.methods.truncate(methods);
