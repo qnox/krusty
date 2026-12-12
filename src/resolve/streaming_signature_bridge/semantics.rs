@@ -2701,12 +2701,12 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                         natural,
                         expected.get(),
                     );
-                    if !ok {
-                        continue;
+                    if ok {
+                        return Ok(expected);
                     }
-                    return Ok(expected);
+                } else {
+                    return crate::fir::ResolvedTy::new(natural).map_err(|_| Self::failure());
                 }
-                return crate::fir::ResolvedTy::new(natural).map_err(|_| Self::failure());
             }
             // Visibility precedes expected callable-shape mismatch, matching kotlinc. These retained
             // declarations are diagnostic facts only and never join the selected candidate family.
@@ -2716,7 +2716,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
             }
             if let Some(expected) = expected {
                 let TyKind::Fun(expected_function) = expected.get().non_null().kind() else {
-                    return Err(Self::failure());
+                    continue;
                 };
                 // Member candidates occupy the earlier scope-tower rung. Select them with the same
                 // adapted-reference algorithm as checked bodies before touching extensions: an
