@@ -691,9 +691,10 @@ impl Emitter<'_> {
     /// The active safe-call selector may retain result coercions around its copied inline body.
     /// Follow only those transparent coercions to identify that exact body.
     fn active_safe_call_selector_contains(&self, block: u32) -> bool {
-        let Some(mut selector) = self.active_safe_call_selector else {
+        let Some(active) = &self.active_safe_call_selector else {
             return false;
         };
+        let mut selector = active.expression;
         loop {
             if selector == block {
                 return true;

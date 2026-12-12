@@ -49,6 +49,7 @@ pub(super) fn runtime_value_box(
 impl BodyLowering<'_, '_, '_> {
     /// An expression coerced to the carrier of `target`.
     pub(super) fn coerce(&mut self, arg: u32, target: Ty) -> Result<Option<Value>, Unsupported> {
+        let arg = self.smart_cast_operand(arg, target).unwrap_or(arg);
         let Some(value) = self.expression(arg)? else {
             // `Unit` is a value in Kotlin, and a position that wants a reference wants that value:
             // `val u: Any = Unit`, an argument of type `Any?`, a `Unit`-returning lambda's result.
@@ -63,6 +64,85 @@ impl BodyLowering<'_, '_, '_> {
         }
         let source = self.physical_type(arg);
         self.convert(value, source, target)
+    }
+
+    /// The reference beneath a smart cast to a primitive, when `target` is a reference again.
+    ///
+    /// A smart cast only narrows what a reference is known to hold, so a value that goes straight
+    /// back into a reference slot is that same object. Unboxing it to the primitive and boxing the
+    /// primitive again would answer a new box with another identity, which `===` can tell apart
+    /// outside the range the runtime caches. A coercion that converts a declaration's erased
+    /// result to its use-site type keeps its own conversion semantics.
+    fn smart_cast_operand(&self, arg: u32, target: Ty) -> Option<u32> {
+        if self.carrier(target) != Carrier::Ref {
+            return None;
+        }
+        // Stacked smart casts to one primitive are one narrowing of the same reference.
+        let mut primitive = None;
+        let mut operand = arg;
+        while let IrExpr::TypeOp {
+            op: IrTypeOp::ImplicitCoercion,
+            arg: inner,
+            type_operand,
+            ..
+        } = self.file.ir.expr(operand)
+        {
+            if self.file.ir.declaration_result_coercions.contains(&operand)
+                || type_operand.is_nullable()
+                || !matches!(self.carrier(*type_operand), Carrier::Scalar(..))
+                || self.file.values.unboxed(*type_operand).is_some()
+                || primitive.is_some_and(|primitive| primitive != *type_operand)
+            {
+                return None;
+            }
+            primitive = Some(*type_operand);
+            operand = *inner;
+        }
+        let primitive = primitive?;
+        if !self
+            .physical_type(operand)
+            .is_some_and(|ty| self.carrier(ty) == Carrier::Ref)
+        {
+            return None;
+        }
+        let narrowed = self
+            .file
+            .ir
+            .checked_type(operand)
+            .or_else(|| self.physical_type(operand))?;
+        let same_primitive = narrowed.non_null() == primitive;
+        let plain_reference = narrowed.non_null().boxed_ref().is_none()
+            && self.file.values.unboxed(narrowed).is_none()
+            && self.carrier(narrowed) == Carrier::Ref;
+        (same_primitive || plain_reference).then_some(operand)
+    }
+
+    /// Preserve a guarded reference carrier on a scalar inline-lambda parameter binding when
+    /// Native's safe-call box-reuse behavior applies, so subsequent reference uses keep the box.
+    pub(super) fn inline_lambda_boxed_primitive_type(
+        &self,
+        id: u32,
+        ty: Ty,
+        init: Option<u32>,
+    ) -> Option<Ty> {
+        if !self
+            .file
+            .ir
+            .reference
+            .has(krusty::kotlin_version::Quirk::NativeSmartCastReusesGuardedPrimitiveBox)
+            || !self.file.ir.call_operand_bindings.contains(&id)
+            || self.file.ir.deferred_local_types.contains_key(&id)
+            || self.file.inert_singleton_bindings.contains(&id)
+            || ty.is_nullable()
+            || !matches!(self.carrier(ty), Carrier::Scalar(..))
+            || self.file.values.unboxed(ty).is_some()
+        {
+            return None;
+        }
+        let init = init?;
+        let operand = self.smart_cast_operand(init, any()).unwrap_or(init);
+        let source = self.physical_type(operand)?;
+        (self.carrier(source) == Carrier::Ref).then(|| Ty::nullable(ty))
     }
 
     /// An expression in a position that requires a reference, boxing a scalar if necessary.
@@ -405,4 +485,100 @@ impl BodyLowering<'_, '_, '_> {
 enum ValueClassHome {
     Here(ClassId),
     Entries(ValueBoxEntries),
+}
+
+#[cfg(test)]
+mod tests {
+    use krusty::compilation_target::CompilationTarget;
+    use krusty::diag::DiagSink;
+    use krusty::features::{LangFeatures, Session};
+    use krusty::frontend::{analyze_source_set_streaming, PlatformProvider, SourceInput};
+    use krusty::klib_libraries::{KlibLibraries, KlibLibraryInput, KlibStdlibSemantics};
+    use krusty::kotlin_version::{KotlinVersion, QuirkFixes, QuirkKind};
+    use krusty::language_version::LanguageVersion;
+    use object::read::{Object, ObjectSection, ObjectSymbol, RelocationTarget};
+
+    fn emits_int_box(source: &str, fixes: QuirkFixes) -> bool {
+        let target = crate::NativeTarget::new(crate::Arch::Aarch64, crate::Os::Linux);
+        let stdlib = krusty::toolchain::kotlin_stdlib_klib_or_reason(CompilationTarget::Native)
+            .unwrap_or_else(|reason| panic!("Native stdlib must be provisioned: {reason}"));
+        let libraries = KlibLibraries::open(&[KlibLibraryInput::platform_stdlib(
+            stdlib,
+            KlibStdlibSemantics::Native,
+        )])
+        .expect("open Native stdlib");
+        let lang = LanguageVersion::default_for(KotlinVersion::V2_5_0);
+        let features =
+            LangFeatures::for_release(KotlinVersion::V2_5_0, lang, lang).with_fixes(fixes);
+        let inputs = [SourceInput::kotlin(source).with_file_stem("Sample")];
+        let platform = PlatformProvider::new(CompilationTarget::Native, Box::new(libraries));
+        let mut diags = DiagSink::new();
+        let analysis = analyze_source_set_streaming(
+            &inputs,
+            platform,
+            &Session::new(features, "sample"),
+            &mut diags,
+        );
+        assert_eq!(diags.diags.len(), 0, "{:?}", diags.diags);
+        let stems = vec!["Sample".to_string()];
+        let backend = crate::CraneliftBackend::new(target)
+            .with_entry(crate::Entry::Main)
+            .verified();
+        let artifacts = krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diags);
+        assert_eq!(diags.diags.len(), 0, "{:?}", diags.diags);
+        artifacts
+            .into_iter()
+            .filter(|(name, _)| name.ends_with(".o"))
+            .any(|(_, bytes)| {
+                let elf =
+                    object::read::elf::ElfFile64::<object::LittleEndian>::parse(bytes.as_slice())
+                        .expect("ELF object");
+                elf.sections().any(|section| {
+                    section.relocations().any(|(_, reloc)| {
+                        matches!(
+                            reloc.target(),
+                            RelocationTarget::Symbol(symbol)
+                                if elf.symbol_by_index(symbol).ok().and_then(|s| s.name().ok())
+                                    == Some("kt_box_int")
+                        )
+                    })
+                })
+            })
+    }
+
+    #[test]
+    fn native_safe_call_inline_lambda_box_reuse_follows_platform_quirk_while_erased_t_keeps_box() {
+        let same_box = r#"
+fun checkSameBox(value: Int?): Boolean {
+    val original: Any? = value
+    return value?.let {
+        val boxed: Any = it
+        boxed === original
+    } ?: false
+}
+fun main() { checkSameBox(null) }
+"#;
+        assert!(
+            !emits_int_box(same_box, QuirkFixes::NONE),
+            "default Native profile must preserve the guarded box through inline `it`"
+        );
+        assert!(
+            emits_int_box(same_box, QuirkFixes::all(QuirkKind::PlatformBehavior)),
+            "-Xjvm-platform-behavior must unbox `it` and allocate a new box at `val boxed: Any`"
+        );
+
+        let observe = r#"
+inline fun <T> T.observe(original: Any?, consume: (Boolean) -> Boolean): Boolean =
+    consume(this === original)
+fun checkObserve(value: Int?): Boolean {
+    val original: Any? = value
+    return value?.observe(original) { it } ?: false
+}
+fun main() { checkObserve(null) }
+"#;
+        assert!(
+            !emits_int_box(observe, QuirkFixes::all(QuirkKind::PlatformBehavior)),
+            "erased type-parameter target must keep the guarded box even with platform quirks disabled"
+        );
+    }
 }

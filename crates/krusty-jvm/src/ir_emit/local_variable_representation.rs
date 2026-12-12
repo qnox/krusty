@@ -636,9 +636,28 @@ impl Emitter<'_> {
             && slot_ty
                 .obj_internal()
                 .is_some_and(krusty::jvm::jvm_class_map::is_jvm_erased_top);
-        (erased_parameter || self.is_invoke_parameter(declaration))
-            .then(|| self.consumed_implicit_cast_operand(initializer))
-            .flatten()
+        if !erased_parameter && !self.is_invoke_parameter(declaration) {
+            return None;
+        }
+        self.consumed_implicit_cast_operand(initializer)
+            .or_else(|| {
+                let active = self.active_safe_call_selector.as_ref()?;
+                if !matches!(
+                    self.ir.expr(active.expression),
+                    IrExpr::Block { stmts, .. } if stmts.contains(&declaration)
+                ) || !slot_ty.is_reference()
+                {
+                    return None;
+                }
+                // The selector's copied reference parameter keeps the guarded wrapper. Its
+                // typed read can unbox it later, without a fresh box at argument binding.
+                let local = active.non_null_local?;
+                let operand = self.smart_cast_box(initializer)?;
+                let scalar = ir_ty_to_jvm(&self.value_ty(initializer));
+                (matches!(self.ir.expr(operand), IrExpr::GetValue(index) if *index == local)
+                    && self.value_ty(operand).unboxed_primitive() == Some(scalar))
+                .then_some(operand)
+            })
     }
 
     /// Preserve the descriptor's erased result in the synthetic operand slot up to the test.

@@ -2,6 +2,12 @@
 
 use super::{discard, when, CodeBuilder, Emitter, IrConst, IrExpr, IrTypeOp, Ty};
 
+/// The selector being emitted and the local its guard proved non-null on that path.
+pub(super) struct ActiveSafeCallSelector {
+    pub(super) expression: u32,
+    pub(super) non_null_local: Option<u32>,
+}
+
 impl Emitter<'_> {
     /// The JVM safe-call guard can reread a stable local directly. Reuse its slot for the
     /// guard's semantic temporary, which otherwise reserves a slot even if bytecode folding
