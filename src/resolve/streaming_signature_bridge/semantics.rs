@@ -8,6 +8,7 @@ use super::constructor_results::selected_sam_constructor_result;
 use super::top_level_call::SelectedTopLevelCall;
 use super::*;
 use crate::fir::SigCallArgumentProbe as Probe;
+use crate::resolve::classifier_capture_types::restore_captured_type_arguments as restore;
 use crate::resolve::implicit_rungs::ImplicitRung;
 use crate::resolve::selected_result_aliases::SelectionInputs;
 use crate::resolve::selected_result_publication::whole_array_arguments;
@@ -2584,19 +2585,22 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                     parameters.insert(0, receiver.get());
                 }
                 let result = Ty::obj_args_name(nested, &arguments);
-                let compat = expected_function.is_some_and(|f| {
-                    !captured.type_params.is_empty()
-                        && f.ret.non_null().obj_internal() == Some(nested)
-                        && f.ret.non_null().type_args().len() == own
-                });
-                let ret = if compat {
-                    Ty::obj_args_name(nested, &arguments[..own])
+                let compat = own > 0
+                    && expected_function.is_some_and(|f| {
+                        !captured.type_params.is_empty()
+                            && f.ret.non_null().obj_internal() == Some(nested)
+                            && f.ret.non_null().type_args().len() == own
+                    });
+                let ret_args = if compat {
+                    &arguments[..own]
                 } else {
-                    result
+                    &arguments
                 };
+                let ret = Ty::obj_args_name(nested, ret_args);
+                let rest = if compat { &arguments[own..] } else { &[] };
                 let function = self
                     .contextual_callable_reference_type(scope, &parameters, ret, expected)?
-                    .map(crate::fir::ResolvedTy::get)
+                    .map(|ty| restore(ty.get(), nested, own, rest))
                     .unwrap_or_else(|| Ty::fun(parameters, result));
                 let ty = if unbound {
                     self.table
