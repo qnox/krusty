@@ -249,7 +249,7 @@ impl Emitter<'_> {
             .filter(|&read| self.boxed_scalar_reads.insert(read))
             .collect::<Vec<_>>();
         let mut index = 0usize;
-        self.emit_operands_adapted(None, &ops, code, |this, source, code| {
+        self.emit_operands_at_slots(None, &ops, physical, code, |this, source, code| {
             let parameter_index = index;
             let target = physical[index];
             index += 1;
@@ -275,7 +275,7 @@ impl Emitter<'_> {
                     this.coerce_declared_reference(source, declared, target, code);
                 }
             }
-        });
+        })?;
         for read in boxed_reads {
             self.boxed_scalar_reads.remove(&read);
         }

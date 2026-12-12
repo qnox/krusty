@@ -1539,3 +1539,292 @@ fn extension_guard_fixture_is_byte_identical_to_kotlinc() {
         }
     }
 }
+
+#[test]
+fn erased_invoke_box_forwarding_avoids_unbox_rebox_cycles() {
+    let source = r#"
+@JvmInline value class ZI(val x: Int)
+@JvmInline value class ZS(val s: String)
+
+fun takeAny(a: Any?) {}
+fun takeIntN(x: Int?) {}
+fun takeUIntN(u: UInt?) {}
+
+fun forwardAll(
+    fi: () -> Int,
+    fu: () -> UInt,
+    fzi: () -> ZI,
+    fzs: () -> ZS,
+    consumer: (Any?) -> Any?,
+) {
+    takeAny(fi())
+    takeIntN(fi())
+    takeAny(fu())
+    takeUIntN(fu())
+    takeAny(fzi())
+    takeAny(fzs())
+    takeAny(consumer(fi()))
+}
+"#;
+    let Some((dir, jh)) = krusty_compile_stdlib("erased_invoke_boxes", source) else {
+        return;
+    };
+    let text = common::javap(&["-c", "-p", &dir.join("BKt.class").to_string_lossy()])
+        .expect("pooled JavaRunner unavailable");
+    let _ = &jh;
+    let _ = std::fs::remove_dir_all(&dir);
+    let forward = &text[text.find(" forwardAll(").expect("forwardAll method")..];
+    assert!(
+        !forward.contains("intValue") && !forward.contains("Integer.valueOf"),
+        "expected erased Function0.invoke boxes to forward without intValue/valueOf:\n{forward}"
+    );
+    assert!(
+        !forward.contains("unbox-impl") && !forward.contains("box-impl"),
+        "expected erased value-class Function0.invoke boxes to forward without unbox/box:\n{forward}"
+    );
+    assert!(
+        forward.contains("checkcast")
+            && forward.contains("java/lang/Integer")
+            && forward.contains("kotlin/UInt"),
+        "expected nullable scalar consumers to checkcast the forwarded Object directly:\n{forward}"
+    );
+}
+
+#[test]
+fn kproperty_and_kmutable_property_invoke_dispatch_uses_property_interface() {
+    let source = r#"
+import kotlin.reflect.*
+
+val topVal: Int = 1
+var topVar: Int = 2
+class Holder(val v: Int, var m: Int)
+
+fun dispatch(p: KProperty1<Holder, Int>, mp: KMutableProperty1<Holder, Int>, h: Holder): Int {
+    val f: () -> Int = ::topVal
+    val kp: KProperty0<Int> = ::topVal
+    return f() + kp() + (::topVal)() + (::topVar)() + (Holder::v)(h) + (Holder::m)(h) + p(h) + mp(h)
+}
+"#;
+    let Some((dir, jh)) = krusty_compile_stdlib("kproperty_invoke_dispatch", source) else {
+        return;
+    };
+    let text = common::javap(&["-c", "-p", &dir.join("BKt.class").to_string_lossy()])
+        .expect("pooled JavaRunner unavailable");
+    let _ = &jh;
+    let _ = std::fs::remove_dir_all(&dir);
+    let dispatch = &text[text.find(" dispatch(").expect("dispatch method")..];
+    assert_eq!(
+        dispatch
+            .matches("InterfaceMethod kotlin/jvm/functions/Function0.invoke:()Ljava/lang/Object;")
+            .count(),
+        1,
+        "only the Function0-typed variable invokes Function0.invoke:\n{dispatch}"
+    );
+    assert_eq!(
+        dispatch
+            .matches("InterfaceMethod kotlin/reflect/KProperty0.invoke:()Ljava/lang/Object;")
+            .count(),
+        2,
+        "expected kp() and (::topVal)() to dispatch KProperty0.invoke:\n{dispatch}"
+    );
+    assert_eq!(
+        dispatch
+            .matches("InterfaceMethod kotlin/reflect/KMutableProperty0.invoke:()Ljava/lang/Object;")
+            .count(),
+        1,
+        "expected (::topVar)() to dispatch KMutableProperty0.invoke:\n{dispatch}"
+    );
+    assert_eq!(
+        dispatch.matches("InterfaceMethod kotlin/reflect/KProperty1.invoke:(Ljava/lang/Object;)Ljava/lang/Object;").count(),
+        2,
+        "expected (Holder::v)(h) and p(h) to dispatch KProperty1.invoke:\n{dispatch}"
+    );
+    assert_eq!(
+        dispatch.matches("InterfaceMethod kotlin/reflect/KMutableProperty1.invoke:(Ljava/lang/Object;)Ljava/lang/Object;").count(),
+        2,
+        "expected (Holder::m)(h) and mp(h) to dispatch KMutableProperty1.invoke:\n{dispatch}"
+    );
+}
+
+#[test]
+fn inlined_let_callable_reference_matches_value_class_representation() {
+    let source = r#"
+@JvmInline value class IntVal(val x: Int)
+@JvmInline value class RefVal(val value: Any)
+@JvmInline value class AnyGeneric<T>(val value: T)
+
+object Foo {
+    fun fooInt(value: IntVal) {}
+    fun barInt(value: IntVal?) {}
+    fun barRef(value: RefVal?) {}
+    fun fooGeneric(value: AnyGeneric<String?>) {}
+    fun barGeneric(value: AnyGeneric<String?>?) {}
+}
+
+fun exercise() {
+    IntVal(42).let(Foo::fooInt)
+    IntVal(42).let(Foo::barInt)
+    null.let(Foo::barRef)
+    AnyGeneric<String?>("OK").let(Foo::fooGeneric)
+    AnyGeneric<String?>("OK").let(Foo::barGeneric)
+}
+"#;
+    let Some((dir, jh)) = krusty_compile_stdlib("let_callable_ref_vc", source) else {
+        return;
+    };
+    let text = common::javap(&["-c", "-p", &dir.join("BKt.class").to_string_lossy()])
+        .expect("pooled JavaRunner unavailable");
+    let _ = &jh;
+    let _ = std::fs::remove_dir_all(&dir);
+    let exercise = &text[text.find(" exercise(").expect("exercise method")..];
+    assert!(
+        exercise.contains("Method IntVal.\"box-impl\":(I)LIntVal;"),
+        "expected nullable IntVal.let(Foo::barInt) to box before storing:\n{exercise}"
+    );
+    assert!(
+        exercise.contains("Method AnyGeneric.\"box-impl\":(Ljava/lang/Object;)LAnyGeneric;"),
+        "expected nullable AnyGeneric.let(Foo::barGeneric) to box before storing:\n{exercise}"
+    );
+    assert!(
+        !exercise.contains("unbox-impl"),
+        "expected no checkcast+unbox-impl round-trip in let callable references:\n{exercise}"
+    );
+    assert!(
+        exercise.contains("Method Foo.\"fooInt-u6Q704M\":(I)V")
+            || exercise.contains("Method Foo.\"fooInt-"),
+        "expected IntVal.let(Foo::fooInt) to keep unboxed I:\n{exercise}"
+    );
+    assert!(
+        !exercise.contains("ifnull") && !exercise.contains("ifnonnull"),
+        "expected null.let(Foo::barRef) to fold to aconst_null without null check:\n{exercise}"
+    );
+}
+
+#[test]
+fn object_ref_shared_cell_materializes_at_consumer_type() {
+    let source = r#"
+fun capture(f: () -> Unit) { f() }
+fun consumeAny(x: Any?) {}
+
+fun retAny(): Any {
+    var s: String = "a"
+    capture { s = "b" }
+    return s
+}
+
+fun testObjectRefCasts(): String {
+    var s: String = "a"
+    var sn: String? = "b"
+    var cs: CharSequence? = "c"
+    capture { s = "x"; sn = "y"; cs = "z" }
+    consumeAny(s)
+    val a1 = sn as Any
+    val a2 = cs as String?
+    val a3 = if (cs is String) cs.length else 0
+    return "$a1$a2$a3"
+}
+"#;
+    let Some((dir, jh)) = krusty_compile_stdlib("object_ref_shared_cell", source) else {
+        return;
+    };
+    let text = common::javap(&["-c", "-p", &dir.join("BKt.class").to_string_lossy()])
+        .expect("pooled JavaRunner unavailable");
+    let _ = &jh;
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let ret_any_start = text.find(" retAny()").expect("retAny method");
+    let test_start = text
+        .find(" testObjectRefCasts()")
+        .expect("testObjectRefCasts method");
+    let ret_any = &text[ret_any_start..test_start];
+    assert!(
+        !ret_any.contains("checkcast"),
+        "expected return s in retAny(): Any not to checkcast String before returning ObjectRef.element:\n{ret_any}"
+    );
+
+    let lambda_start = text[test_start..]
+        .find("testObjectRefCasts$lambda")
+        .map(|off| test_start + off)
+        .unwrap_or(text.len());
+    let test_body = &text[test_start..lambda_start];
+    // Intrinsics.checkNotNull for `sn as Any` must precede any checkcast, and `checkcast java/lang/Object` must not appear.
+    assert!(
+        !test_body.contains("class java/lang/Object"),
+        "expected no checkcast to Object on Ref$ObjectRef.element:\n{test_body}"
+    );
+    assert!(
+        !test_body.contains("class java/lang/CharSequence"),
+        "expected no intermediate checkcast to CharSequence on cs as String? or cs is String:\n{test_body}"
+    );
+    let getfield_before_consume = test_body
+        .split("Method consumeAny")
+        .next()
+        .expect("consumeAny call");
+    assert!(
+        !getfield_before_consume.contains("class java/lang/String"),
+        "expected consumeAny(s) not to checkcast String:\n{getfield_before_consume}"
+    );
+}
+
+#[test]
+fn suspend_boxed_value_class_result_keeps_erased_object_slot() {
+    let source = r#"
+@JvmInline
+value class IC(val x: Int)
+
+suspend fun nullableIc(): IC? = IC(1)
+suspend fun unboxedIc(ic: IC): IC = ic
+suspend fun <T> genericSuspend(value: T): T = value
+
+suspend fun useNullable(): Int = nullableIc()!!.x
+
+suspend fun passToGeneric(): IC = genericSuspend(unboxedIc(IC(42)))
+"#;
+    let Some((dir, jh)) = krusty_compile_stdlib("suspend_boxed_vc_erased", source) else {
+        return;
+    };
+    let text = common::javap(&["-c", "-p", &dir.join("BKt.class").to_string_lossy()])
+        .expect("pooled JavaRunner unavailable");
+    let _ = &jh;
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let use_nullable_start = text.find(" useNullable(").expect("useNullable method");
+    let pass_start = text.find(" passToGeneric(").expect("passToGeneric method");
+    let use_nullable = &text[use_nullable_start..pass_start];
+    let after_call = use_nullable
+        .split("Method nullableIc:")
+        .nth(1)
+        .expect("nullableIc call in useNullable");
+    let check_not_null_pos = after_call
+        .find("Intrinsics.checkNotNull")
+        .expect("checkNotNull in useNullable");
+    let checkcast_pos = after_call
+        .find("checkcast")
+        .expect("checkcast IC after checkNotNull in useNullable");
+    assert!(
+        check_not_null_pos < checkcast_pos,
+        "expected Intrinsics.checkNotNull before checkcast IC:\n{use_nullable}"
+    );
+    assert!(
+        use_nullable.contains("unbox-impl"),
+        "expected unbox-impl after checkcast IC:\n{use_nullable}"
+    );
+
+    let pass_end = text[pass_start..]
+        .find("\n  private ")
+        .map(|off| pass_start + off)
+        .unwrap_or(text.len());
+    let pass_to_generic = &text[pass_start..pass_end];
+    let invoke_generic = pass_to_generic
+        .find("Method genericSuspend:")
+        .expect("call to genericSuspend");
+    let between_calls = &pass_to_generic[..invoke_generic];
+    let after_unboxed = between_calls
+        .split("Method \"unboxedIc-")
+        .nth(1)
+        .expect("unboxedIc call");
+    assert!(
+        !after_unboxed.contains("checkcast"),
+        "expected no checkcast IC before passing Object suspension result to genericSuspend:\n{pass_to_generic}"
+    );
+}

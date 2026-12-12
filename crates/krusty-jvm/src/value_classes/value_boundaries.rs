@@ -124,7 +124,16 @@ pub(super) fn record_value_boundary(
                         callee: call_callee,
                         ..
                     } if matches!(&**call_callee, Callee::Intrinsic { .. })
-                ) {
+                ) || (parameter.is_nullable()
+                    && matches!(
+                        &exprs[value as usize],
+                        IrExpr::GetValue(slot)
+                            if repr_ctx
+                                .slots
+                                .get(slot)
+                                .is_some_and(|t| t.non_null() == Ty::Nothing)
+                    ))
+                {
                     ops.push((value, BoxOp::unbox(value_class, parameter.is_nullable())));
                 }
             }
