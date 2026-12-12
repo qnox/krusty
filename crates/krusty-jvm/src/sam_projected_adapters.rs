@@ -98,6 +98,7 @@ mod tests {
                 suspend: false,
                 source_suspend: false,
                 requires_object_dispatch: false,
+                class_realization: false,
                 overridden_results: Vec::new(),
                 dispatch_methods: Vec::new(),
                 default_methods: Vec::new(),

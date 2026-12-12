@@ -360,6 +360,10 @@ fn expected(
     arena: &KlibIrArena,
     id: KlibIrTypeId,
 ) -> Option<Tree> {
+    let view = meta.view().ok()?;
+    if matches!(view, TypeView::Dynamic) {
+        return matches!(arena.ty(id), KlibIrType::Dynamic { .. }).then_some(Tree::Dynamic);
+    }
     let KlibIrType::Simple {
         classifier,
         nullability,
@@ -371,7 +375,7 @@ fn expected(
     };
     let nullable = *nullability == KlibIrNullability::MarkedNullable;
     let agrees = |declared: bool| declared == nullable || (nullable_default && !declared);
-    match (meta.view().ok()?, classifier.kind) {
+    match (view, classifier.kind) {
         (
             TypeView::Parameter {
                 id,

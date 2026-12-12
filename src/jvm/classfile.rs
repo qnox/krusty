@@ -390,6 +390,9 @@ struct MethodInfo {
     /// `Code` exception table: `(start_pc, end_pc, handler_pc, catch_type)` — `catch_type` is a
     /// constant-pool class index, or 0 for a catch-all.
     exceptions: Vec<(u16, u16, u16, u16)>,
+    /// `Exceptions` attribute: constant-pool class indices of the declared `@Throws` classes, in
+    /// source order. Empty ⇒ no attribute.
+    throws: Vec<u16>,
     /// Pre-built StackMapTable attribute body (after name+length fields). `None` if no frames.
     stackmap: Option<Vec<u8>>,
     /// `Signature` attribute: constant-pool UTF8 index of the generic signature string, or `None`.
@@ -793,6 +796,7 @@ impl ClassWriter {
             dropped_constant: false,
             rewrite_source: None,
             exceptions: Vec::new(),
+            throws: Vec::new(),
             stackmap: None,
             signature: sig,
             lnt: Vec::new(),
@@ -1146,6 +1150,11 @@ impl ClassWriter {
         if let Some(s) = signature {
             self.cp.utf8(s);
         }
+        // ASM's `MethodWriter` constructor interns the `Exceptions` classes right after the
+        // signature, before anything the body or the annotations add.
+        for class in method_annotations::throws_classes(annotations) {
+            self.cp.class(&class);
+        }
         // `MethodParameters` names sit between the header and the annotation types: ASM visits
         // `visitParameter` before `visitParameterAnnotation` and before the code, so a parameter name
         // precedes both the `@NotNull`/`@Nullable` descriptors and every constant the body introduces.
@@ -1231,6 +1240,7 @@ impl ClassWriter {
             rewrite_source: (!code.bytes.is_empty())
                 .then(|| method_rewrite::RewriteSource::new(access, name, desc, code)),
             exceptions: code.resolved_exceptions(),
+            throws: Vec::new(),
             stackmap: None,
             signature: sig,
             // `<init>`/`<clinit>` line tables are CURATED after the fact (`set_method_debug` /
@@ -1367,6 +1377,7 @@ impl ClassWriter {
         #[derive(PartialEq)]
         enum An {
             Code,
+            Exc,
             Lnt,
             Lvt,
             Dep,
@@ -1459,6 +1470,10 @@ impl ClassWriter {
             if !m.lvt.is_empty() && !seq.contains(&An::Lvt) {
                 seq.push(An::Lvt);
             }
+            // `Exceptions` follows `Code` and precedes `Signature` (ASM's `putMethodInfo`).
+            if !m.throws.is_empty() && !seq.contains(&An::Exc) {
+                seq.push(An::Exc);
+            }
             // A method's own generic `Signature` — after its Code sub-attributes, before its
             // annotations (kotlinc's per-method attribute order).
             if m.signature.is_some() && !seq.contains(&An::Sig) {
@@ -1508,9 +1523,11 @@ impl ClassWriter {
         // A method-level RIA first use dedups onto the field-level index when both are present.
         let mut invis_ann_name = field_ria;
         let mut annotation_default_attrs = HashMap::default();
+        let mut exceptions_attr_name = None;
         for k in &seq {
             match k {
                 An::Code => code_attr_name = self.cp.utf8("Code"),
+                An::Exc => exceptions_attr_name = Some(self.cp.utf8("Exceptions")),
                 An::Lnt => lnt_attr_name = Some(self.cp.utf8("LineNumberTable")),
                 An::Lvt => lvt_attr_name = Some(self.cp.utf8("LocalVariableTable")),
                 An::Ria => invis_ann_name = Some(self.cp.utf8("RuntimeInvisibleAnnotations")),
@@ -1746,7 +1763,13 @@ impl ClassWriter {
             let ripa_attr: u16 = u16::from(!invisible_params.is_empty());
             let mp_attr: u16 = u16::from(!m.method_parameters.is_empty());
             let rita_attr = u16::from(self.has_type_annotations(m.name, m.desc));
-            let ann_attr = mrva_attr + mria_attr + rvpa_attr + ripa_attr + rita_attr + mp_attr;
+            let ann_attr = mrva_attr
+                + mria_attr
+                + rvpa_attr
+                + ripa_attr
+                + rita_attr
+                + mp_attr
+                + u16::from(!m.throws.is_empty());
             let default_attr = u16::from(m.annotation_default.is_some());
             match &m.code {
                 None => u2(&mut out, sig_attr + dep_attr + ann_attr + default_attr), // abstract: optional Signature [+ Deprecated] [+ anns/default]
@@ -1827,6 +1850,15 @@ impl ClassWriter {
                             u2(&mut out, slot);
                         }
                     }
+                }
+            }
+            // `Exceptions` (after `Code`): the declared `@Throws` classes.
+            if !m.throws.is_empty() {
+                u2(&mut out, exceptions_attr_name.unwrap());
+                u4(&mut out, (2 + 2 * m.throws.len()) as u32);
+                u2(&mut out, m.throws.len() as u16);
+                for &class in &m.throws {
+                    u2(&mut out, class);
                 }
             }
             // `Signature` attribute (after `Code`): name_index, length=2, signature UTF8 index.

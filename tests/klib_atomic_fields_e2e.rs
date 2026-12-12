@@ -67,13 +67,26 @@ fun box(): String {
 
 /// Every atomic field operation the dependency support units lower, as
 /// `(class, field, operation)` in the order the units hold them.
-struct AtomicFieldProbe {
+pub(crate) struct AtomicFieldProbe {
     native: krusty_native::CraneliftBackend,
-    seen: std::sync::Mutex<Vec<(String, String, String)>>,
+    pub(crate) seen: std::sync::Mutex<Vec<(String, String, String)>>,
     /// Each unit function with a dispatch receiver, as `(class, function, a method of its class)`.
     members: std::sync::Mutex<Vec<(String, String, bool)>>,
     /// Every atomic array element operation, as `(array class, operation)`.
     elements: std::sync::Mutex<Vec<(String, String)>>,
+}
+
+impl AtomicFieldProbe {
+    /// A probe that lowers as the Native backend for `target` does and emits nothing.
+    pub(crate) fn new(target: krusty_native::NativeTarget) -> Self {
+        Self {
+            native: krusty_native::CraneliftBackend::new(target)
+                .with_entry(krusty_native::Entry::Box),
+            seen: std::sync::Mutex::default(),
+            members: std::sync::Mutex::default(),
+            elements: std::sync::Mutex::default(),
+        }
+    }
 }
 
 impl Backend for AtomicFieldProbe {
@@ -221,12 +234,7 @@ fn lowered(consumer: &str) -> Option<AtomicFieldProbe> {
         ),
         &mut diags,
     );
-    let probe = AtomicFieldProbe {
-        native: krusty_native::CraneliftBackend::new(target).with_entry(krusty_native::Entry::Box),
-        seen: std::sync::Mutex::default(),
-        members: std::sync::Mutex::default(),
-        elements: std::sync::Mutex::default(),
-    };
+    let probe = AtomicFieldProbe::new(target);
     krusty::compiler::emit_analyzed(analysis, &["Consumer".to_owned()], &probe, &mut diags);
     assert_eq!(
         diags
