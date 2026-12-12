@@ -186,7 +186,11 @@ fn copy_in_frame(
             IrExpr::GetValue(_)
             | IrExpr::SetValue { .. }
             | IrExpr::Variable { .. }
-            | IrExpr::Try { .. } => locals.push(expression),
+            | IrExpr::Try { .. }
+            | IrExpr::When {
+                origin: crate::ir::IrWhenOrigin::SafeCallGuard { .. },
+                ..
+            } => locals.push(expression),
             _ => {}
         }
         // A lambda's inline body is numbered in the lambda's own frame; only its captures belong
