@@ -125,8 +125,7 @@ impl KotlinType {
         let [result] = args.as_slice() else {
             return None;
         };
-        crate::types::type_name(internal)
-            .matches("kotlin/coroutines/Continuation")
+        (crate::types::type_name(internal) == crate::types::wk::continuation())
             .then_some((parameters, result))
     }
 
