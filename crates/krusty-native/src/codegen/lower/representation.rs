@@ -49,6 +49,7 @@ pub(super) fn runtime_value_box(
 impl BodyLowering<'_, '_, '_> {
     /// An expression coerced to the carrier of `target`.
     pub(super) fn coerce(&mut self, arg: u32, target: Ty) -> Result<Option<Value>, Unsupported> {
+        let arg = self.smart_cast_operand(arg, target).unwrap_or(arg);
         let Some(value) = self.expression(arg)? else {
             // `Unit` is a value in Kotlin, and a position that wants a reference wants that value:
             // `val u: Any = Unit`, an argument of type `Any?`, a `Unit`-returning lambda's result.
@@ -63,6 +64,151 @@ impl BodyLowering<'_, '_, '_> {
         }
         let source = self.physical_type(arg);
         self.convert(value, source, target)
+    }
+
+    /// The reference beneath a smart cast to a primitive, when `target` is a reference again.
+    ///
+    /// A smart cast only narrows what a reference is known to hold, so a value that goes straight
+    /// back into a reference slot is that same object. Unboxing it to the primitive and boxing the
+    /// primitive again would answer a new box with another identity, which `===` can tell apart
+    /// outside the range the runtime caches. A coercion that converts a declaration's erased
+    /// result to its use-site type keeps its own conversion semantics.
+    fn smart_cast_operand(&self, arg: u32, target: Ty) -> Option<u32> {
+        if self.carrier(target) != Carrier::Ref {
+            return None;
+        }
+        self.smart_cast_ref_operand_with(arg, |operand| self.physical_type(operand))
+    }
+
+    fn smart_cast_ref_operand_with(
+        &self,
+        arg: u32,
+        resolve_physical: impl Fn(u32) -> Option<Ty>,
+    ) -> Option<u32> {
+        // Stacked smart casts to one primitive are one narrowing of the same reference.
+        let mut primitive = None;
+        let mut operand = arg;
+        while let IrExpr::TypeOp {
+            op: IrTypeOp::ImplicitCoercion,
+            arg: inner,
+            type_operand,
+            ..
+        } = self.file.ir.expr(operand)
+        {
+            if self.file.ir.declaration_result_coercions.contains(&operand)
+                || type_operand.is_nullable()
+                || !matches!(self.carrier(*type_operand), Carrier::Scalar(..))
+                || self.file.values.unboxed(*type_operand).is_some()
+                || primitive.is_some_and(|primitive| primitive != *type_operand)
+            {
+                return None;
+            }
+            primitive = Some(*type_operand);
+            operand = *inner;
+        }
+        let primitive = primitive?;
+        let operand_physical = resolve_physical(operand)?;
+        if self.carrier(operand_physical) != Carrier::Ref {
+            return None;
+        }
+        let narrowed = self
+            .file
+            .ir
+            .checked_type(operand)
+            .unwrap_or(operand_physical);
+        let same_primitive = narrowed.non_null() == primitive;
+        let plain_reference = narrowed.non_null().boxed_ref().is_none()
+            && self.file.values.unboxed(narrowed).is_none()
+            && self.carrier(narrowed) == Carrier::Ref;
+        (same_primitive || plain_reference).then_some(operand)
+    }
+
+    fn pre_inventory_is_smart_cast_ref_operand(&self, arg: u32) -> bool {
+        self.smart_cast_ref_operand_with(arg, |operand| match self.file.ir.expr(operand) {
+            IrExpr::GetValue(slot) => self
+                .values
+                .get(slot)
+                .map(|&(_, ty)| ty)
+                .or_else(|| self.erased_value_types.get(slot).copied())
+                .or_else(|| self.declared_value_types.get(slot).copied())
+                .or_else(|| self.physical_type(operand)),
+            _ => self.physical_type(operand),
+        })
+        .is_some()
+    }
+
+    /// Inventory scalar inline call-operand bindings initialized directly or transitively from a
+    /// guarded reference smart cast so Native keeps the guarded box under
+    /// `Quirk::NativeSmartCastReusesGuardedPrimitiveBox` before any downstream consumer queries
+    /// `physical_type`.
+    pub(super) fn record_guarded_inline_primitive_slots(&mut self, root: u32) {
+        if !self
+            .file
+            .ir
+            .reference
+            .has(krusty::kotlin_version::Quirk::NativeSmartCastReusesGuardedPrimitiveBox)
+        {
+            return;
+        }
+        let exprs = krusty::ir::value_namespace_expressions(self.file.ir, root);
+        let reassigned: krusty::fx_hash::HashSet<u32> = exprs
+            .iter()
+            .filter_map(|&expr| match self.file.ir.expr(expr) {
+                IrExpr::SetValue { var, .. } => Some(*var),
+                _ => None,
+            })
+            .collect();
+        let mut guarded_box_slots: krusty::fx_hash::HashSet<u32> = self
+            .guarded_inline_primitive_boxes
+            .keys()
+            .copied()
+            .collect();
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for &decl in &exprs {
+                let IrExpr::Variable {
+                    index,
+                    ty,
+                    init: Some(init),
+                    ..
+                } = *self.file.ir.expr(decl)
+                else {
+                    continue;
+                };
+                if reassigned.contains(&index)
+                    || self.file.ir.deferred_local_types.contains_key(&decl)
+                    || self.file.inert_singleton_bindings.contains(&decl)
+                {
+                    continue;
+                }
+                let carries_guarded_box = self.pre_inventory_is_smart_cast_ref_operand(init)
+                    || matches!(
+                        self.file.ir.expr(init),
+                        IrExpr::GetValue(src) if guarded_box_slots.contains(src)
+                    );
+                if !carries_guarded_box {
+                    continue;
+                }
+                if self.file.ir.call_operand_bindings.contains(&decl)
+                    && !self.erased_value_types.contains_key(&index)
+                    && !ty.is_nullable()
+                    && matches!(self.carrier(ty), Carrier::Scalar(..))
+                    && self.file.values.unboxed(ty).is_none()
+                {
+                    let boxed = Ty::nullable(ty);
+                    self.erased_value_types.insert(index, boxed);
+                    self.guarded_inline_primitive_boxes.insert(index, boxed);
+                    guarded_box_slots.insert(index);
+                    changed = true;
+                } else {
+                    let stored_ty = self.erased_value_types.get(&index).copied().unwrap_or(ty);
+                    if self.carrier(stored_ty) == Carrier::Ref && guarded_box_slots.insert(index) {
+                        changed = true;
+                    }
+                }
+            }
+        }
     }
 
     /// An expression in a position that requires a reference, boxing a scalar if necessary.
@@ -405,4 +551,183 @@ impl BodyLowering<'_, '_, '_> {
 enum ValueClassHome {
     Here(ClassId),
     Entries(ValueBoxEntries),
+}
+
+#[cfg(test)]
+mod tests {
+    use krusty::compilation_target::CompilationTarget;
+    use krusty::diag::DiagSink;
+    use krusty::features::{LangFeatures, Session};
+    use krusty::frontend::{analyze_source_set_streaming, PlatformProvider, SourceInput};
+    use krusty::klib_libraries::{KlibLibraries, KlibLibraryInput, KlibStdlibSemantics};
+    use krusty::kotlin_version::{KotlinVersion, QuirkFixes, QuirkKind};
+    use krusty::language_version::LanguageVersion;
+    use object::read::{Object, ObjectSection, ObjectSymbol, RelocationTarget};
+
+    fn emits_int_box(source: &str, fixes: QuirkFixes) -> bool {
+        emits_symbol(source, fixes, "kt_box_int")
+    }
+
+    fn emits_symbol(source: &str, fixes: QuirkFixes, symbol_name: &str) -> bool {
+        let target = crate::NativeTarget::new(crate::Arch::Aarch64, crate::Os::Linux);
+        let stdlib = krusty::toolchain::kotlin_stdlib_klib_or_reason(CompilationTarget::Native)
+            .unwrap_or_else(|reason| panic!("Native stdlib must be provisioned: {reason}"));
+        let libraries = KlibLibraries::open(&[KlibLibraryInput::platform_stdlib(
+            stdlib,
+            KlibStdlibSemantics::Native,
+        )])
+        .expect("open Native stdlib");
+        let lang = LanguageVersion::default_for(KotlinVersion::V2_5_0);
+        let features =
+            LangFeatures::for_release(KotlinVersion::V2_5_0, lang, lang).with_fixes(fixes);
+        let inputs = [SourceInput::kotlin(source).with_file_stem("Sample")];
+        let platform = PlatformProvider::new(CompilationTarget::Native, Box::new(libraries));
+        let mut diags = DiagSink::new();
+        let analysis = analyze_source_set_streaming(
+            &inputs,
+            platform,
+            &Session::new(features, "sample"),
+            &mut diags,
+        );
+        assert_eq!(diags.diags.len(), 0, "{:?}", diags.diags);
+        let stems = vec!["Sample".to_string()];
+        let backend = crate::CraneliftBackend::new(target)
+            .with_entry(crate::Entry::Main)
+            .verified();
+        let artifacts = krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diags);
+        assert_eq!(diags.diags.len(), 0, "{:?}", diags.diags);
+        artifacts
+            .into_iter()
+            .filter(|(name, _)| name.ends_with(".o"))
+            .any(|(_, bytes)| {
+                let elf =
+                    object::read::elf::ElfFile64::<object::LittleEndian>::parse(bytes.as_slice())
+                        .expect("ELF object");
+                elf.sections().any(|section| {
+                    section.relocations().any(|(_, reloc)| {
+                        matches!(
+                            reloc.target(),
+                            RelocationTarget::Symbol(symbol)
+                                if elf.symbol_by_index(symbol).ok().and_then(|s| s.name().ok())
+                                    == Some(symbol_name)
+                        )
+                    })
+                })
+            })
+    }
+
+    #[test]
+    fn native_safe_call_inline_lambda_box_reuse_follows_platform_quirk_while_erased_t_keeps_box() {
+        let same_box = r#"
+fun checkSameBox(value: Int?): Boolean {
+    val original: Any? = value
+    return value?.let {
+        val boxed: Any = it
+        boxed === original
+    } ?: false
+}
+fun main() { checkSameBox(null) }
+"#;
+        assert!(
+            !emits_int_box(same_box, QuirkFixes::NONE),
+            "default Native profile must preserve the guarded box through inline `it`"
+        );
+        assert!(
+            emits_int_box(same_box, QuirkFixes::all(QuirkKind::PlatformBehavior)),
+            "-Xjvm-platform-behavior must unbox `it` and allocate a new box at `val boxed: Any`"
+        );
+
+        let observe = r#"
+inline fun <T> T.observe(original: Any?, consume: (Boolean) -> Boolean): Boolean =
+    consume(this === original)
+fun checkObserve(value: Int?): Boolean {
+    val original: Any? = value
+    return value?.observe(original) { it } ?: false
+}
+fun main() { checkObserve(null) }
+"#;
+        assert!(
+            !emits_int_box(observe, QuirkFixes::all(QuirkKind::PlatformBehavior)),
+            "erased type-parameter target must keep the guarded box even with platform quirks disabled"
+        );
+    }
+
+    #[test]
+    fn guarded_inline_primitive_slots_stay_verified_across_arithmetic_and_generic_iterators() {
+        let add_guarded_unit = r#"
+fun addGuarded(value: Int?): Int {
+    var acc = 0
+    value?.let { acc = it + 1 }
+    return acc
+}
+fun main() { addGuarded(null) }
+"#;
+        assert!(
+            !emits_int_box(add_guarded_unit, QuirkFixes::NONE),
+            "arithmetic on guarded inline parameter must unbox without re-boxing"
+        );
+
+        let add_guarded_return = r#"
+fun addGuardedReturn(value: Int?): Int = value?.let { it + 1 } ?: 0
+fun main() { addGuardedReturn(null) }
+"#;
+        // `let`'s return type parameter `R` is erased so returning `it + 1` boxes at the
+        // inline-call result boundary; verify Cranelift lowering and IR verification succeed.
+        let _ = emits_int_box(add_guarded_return, QuirkFixes::NONE);
+
+        let sum_generic = r#"
+fun sumGeneric(xs: List<Int>): Int = xs.sumOf { it }
+fun main() { sumGeneric(emptyList()) }
+"#;
+        assert!(
+            !emits_int_box(sum_generic, QuirkFixes::NONE),
+            "generic iterator element lowered through sumOf must stay unboxed"
+        );
+
+        let non_call_operand = r#"
+fun nonCallOperandUnboxesBeforeInline(value: Int?): Boolean {
+    val original: Any? = value
+    if (value == null) return false
+    val local: Int = value
+    return local.let {
+        val boxed: Any = it
+        boxed === original
+    }
+}
+fun main() { nonCallOperandUnboxesBeforeInline(null) }
+"#;
+        assert!(
+            emits_int_box(non_call_operand, QuirkFixes::NONE),
+            "ordinary local variable unboxes before entering inline lambda so subsequent boxing allocates"
+        );
+
+        let bool_when = r#"
+fun branchGuarded(value: Boolean?): String = value?.let { if (it) "bad" else "OK" } ?: "null"
+fun main() { branchGuarded(null) }
+"#;
+        assert!(
+            emits_symbol(bool_when, QuirkFixes::NONE, "kt_unbox_boolean"),
+            "branch condition on guarded inline Boolean must unbox before brif"
+        );
+        assert!(
+            !emits_symbol(bool_when, QuirkFixes::NONE, "kt_box_boolean"),
+            "branch condition on guarded inline Boolean must not re-box"
+        );
+
+        let bool_loop = r#"
+fun loopGuarded(value: Boolean?): Int = value?.let {
+    var count = 0
+    while (it) {
+        count += 1
+        break
+    }
+    count
+} ?: -1
+fun main() { loopGuarded(null) }
+"#;
+        assert!(
+            emits_symbol(bool_loop, QuirkFixes::NONE, "kt_unbox_boolean"),
+            "loop condition on guarded inline Boolean must unbox before brif"
+        );
+    }
 }
