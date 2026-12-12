@@ -735,6 +735,7 @@ pub(super) fn is_compatible(
     if (suspend && !expected.suspend) || params.len() != expected.params.len() {
         return false;
     }
+    let subst = crate::symbol_resolver::ty_subst_keep_unbound;
     let mut result_bindings = crate::symbol_resolver::GSigBinds::default();
     crate::symbol_resolver::unify_inferred_ty(expected.ret, ret, &mut result_bindings);
     expected
@@ -742,10 +743,21 @@ pub(super) fn is_compatible(
         .iter()
         .zip(params)
         .all(|(expected, actual)| {
-            let expected =
-                crate::symbol_resolver::ty_subst_keep_unbound(*expected, &result_bindings);
+            let expected = subst(*expected, &result_bindings);
             match expected.non_null().kind() {
-                TyKind::TyParam(_, bound) | TyKind::Var(_, bound) => is_assignable(*actual, bound),
+                TyKind::TyParam(name, bound) => {
+                    let bound = if bound.mentions_ty_param() {
+                        let self_bind = crate::symbol_resolver::GSigBinds::from_iter([(
+                            name,
+                            actual.non_null(),
+                        )]);
+                        subst(bound, &self_bind)
+                    } else {
+                        bound
+                    };
+                    is_assignable(*actual, bound)
+                }
+                TyKind::Var(_, bound) => is_assignable(*actual, bound),
                 _ => is_assignable(expected, *actual),
             }
         })
@@ -1580,5 +1592,24 @@ mod tests {
         };
         assert!(plan_is_identity_from(&[whole(vec![0])], 0));
         assert!(!plan_is_identity_from(&[whole(vec![1])], 0));
+    }
+
+    #[test]
+    fn f_bounded_parameter_substitutes_itself_before_checking_bound() {
+        let param_ref = Ty::ty_param("T", Ty::nullable(Ty::obj("kotlin/Any")));
+        let bounded = Ty::ty_param("T", Ty::obj_args("kotlin/Enum", &[param_ref]));
+        let TyKind::Fun(expected) = Ty::fun(vec![bounded], Ty::String).kind() else {
+            unreachable!()
+        };
+        let animal = Ty::obj("Animal");
+        let enum_animal = Ty::obj_args("kotlin/Enum", &[animal]);
+        assert!(is_compatible(
+            &[animal],
+            Ty::String,
+            false,
+            expected,
+            true,
+            |actual, target| actual == target || (actual == animal && target == enum_animal),
+        ));
     }
 }
