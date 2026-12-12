@@ -339,6 +339,7 @@ pub(super) fn sign_package_classes(
                 declaration,
                 Some(type_parameters.identities()),
                 internal_friend,
+                compiled,
             )?;
             signed.compiler_builtin_owner = compiler_builtin_owner;
             signed.module = module.map(str::to_owned);

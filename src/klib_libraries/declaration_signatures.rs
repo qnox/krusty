@@ -105,6 +105,7 @@ pub(super) struct SignedProperty {
     pub(super) getter_member: Option<crate::libraries::CStructMember>,
     /// The struct member the setter writes in place.
     pub(super) setter_member: Option<crate::libraries::CStructMember>,
+    pub(super) compiled_accessors: super::compiled_entries::CompiledPropertyAccessors,
 }
 
 /// A declaration the provider cannot publish, because its identity or its parameter identities
@@ -206,6 +207,7 @@ pub(super) fn sign_package_property(
     internal_friend: bool,
     module: Option<&str>,
     native_interop_library: bool,
+    compiled: &CompiledEntries,
 ) -> Result<SignedProperty, KlibLibraryError> {
     let path = declaration.name.clone();
     let mut signed = sign_property(
@@ -214,6 +216,7 @@ pub(super) fn sign_package_property(
         declaration,
         None,
         internal_friend,
+        compiled,
     )?;
     signed.module = module.map(str::to_owned);
     Ok(signed)
@@ -285,6 +288,7 @@ pub(super) fn sign_property(
     declaration: KotlinProperty,
     enclosing: Option<&TypeParameterIdentities>,
     internal_friend: bool,
+    compiled: &CompiledEntries,
 ) -> Result<SignedProperty, KlibLibraryError> {
     let package = container.package;
     let fail = |error: &dyn std::fmt::Display| unsignable(package, path, error);
@@ -328,10 +332,12 @@ pub(super) fn sign_property(
             )
         })
         .flatten();
+    let compiled_accessors = compiled.pair_property(&declaration, &getter, setter.as_ref());
     Ok(SignedProperty {
         compiler_builtin_owner: false,
         getter_member,
         setter_member,
+        compiled_accessors,
         declaration,
         signature,
         getter,

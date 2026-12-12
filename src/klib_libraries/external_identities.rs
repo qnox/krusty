@@ -190,7 +190,7 @@ impl ExternalIdentities {
                 module: signed.module.as_deref(),
                 body: BodyContract {
                     vararg_index: None,
-                    compiled_parameters: None,
+                    compiled_parameters: signed.compiled_accessors.getter.clone(),
                     companion_receiver: companion_receiver.clone(),
                     parameter_defaults: None,
                     declaration_modifiers: Some(KlibBodyDeclarationModifiers::accessor(
@@ -228,7 +228,7 @@ impl ExternalIdentities {
                     module: signed.module.as_deref(),
                     body: BodyContract {
                         vararg_index: None,
-                        compiled_parameters: None,
+                        compiled_parameters: signed.compiled_accessors.setter.clone(),
                         companion_receiver,
                         parameter_defaults: None,
                         declaration_modifiers: Some(KlibBodyDeclarationModifiers::accessor(
