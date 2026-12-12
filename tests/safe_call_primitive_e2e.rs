@@ -475,49 +475,37 @@ suspend fun collect(value: Int?): List<Pair<String, Int>> = buildList {
 
 #[test]
 fn suspend_safe_call_boxes_a_primitive_again_at_an_identity_observer() {
-    // PLATFORM-SPECIFIC: the assertions compare the identities of JVM primitive wrappers.
-    const SOURCE: &str = r#"
-import kotlin.coroutines.*
-
-suspend fun sameBox(value: Int?): Boolean {
-    val original: Any? = value
-    return value?.let {
-        val boxed: Any = it
-        boxed === original
-    } ?: false
-}
-
-fun box(): String {
-    var shared: Boolean? = null
-    suspend { sameBox(1000) }.startCoroutine(
-        Continuation(EmptyCoroutineContext) { shared = it.getOrThrow() }
-    )
-    return if (shared == false) "OK" else "unexpected identity: $shared"
-}
-"#;
-    common::expect_box_same_as_kotlinc(SOURCE, "SuspendSafeNumberIdentity");
+    common::expect_box_same_as_kotlinc(
+        include_str!("kotlinc_defects/nativeSmartCastReusesGuardedPrimitiveBox.kt"),
+        "NativeSmartCastReusesGuardedPrimitiveBox",
+    );
 }
 
 #[test]
 fn erased_safe_call_arguments_preserve_kotlinc_object_identity() {
-    // The JVM answer is the oracle and kotlinc-native gives the same one, so the Native
-    // cross-check stays: a smart cast must hand the guarded box on, not box its value again.
+    common::expect_box_same_as_kotlinc(
+        include_str!("box_regressions/erasedSafeCallIdentity.kt"),
+        "ErasedSafeCallIdentity",
+    );
+}
+
+#[test]
+fn erased_safe_call_result_preserves_jvm_and_native_object_identity() {
+    // PLATFORM-SPECIFIC: kotlinc-jvm and kotlinc-native preserve the boxed `Int` identity across
+    // `value?.also {}` (`returned === original` is `true`), while kotlinc-wasm re-boxes on `also`.
     const SOURCE: &str = r#"
 import kotlin.coroutines.*
 
-inline fun <T> T.observe(original: Any?, consume: (Boolean) -> Boolean): Boolean =
-    consume(this === original)
-
-fun plain(value: Int?): Pair<Boolean, Boolean> {
+fun plain(value: Int?): Boolean {
     val original: Any? = value
     val returned: Any? = value?.also {}
-    return (returned === original) to (value?.observe(original) { it } ?: false)
+    return returned === original
 }
 
-suspend fun suspended(value: Int?): Pair<Boolean, Boolean> {
+suspend fun suspended(value: Int?): Boolean {
     val original: Any? = value
     val returned: Any? = value?.also {}
-    return (returned === original) to (value?.observe(original) { it } ?: false)
+    return returned === original
 }
 
 fun box(): String {
@@ -525,9 +513,9 @@ fun box(): String {
     suspend { listOf(suspended(1000), suspended(null)) }.startCoroutine(
         Continuation(EmptyCoroutineContext) { result.addAll(it.getOrThrow()) }
     )
-    val expected = listOf(true to true, true to false, true to true, true to false)
+    val expected = listOf(true, true, true, true)
     return if (result == expected) "OK" else result.toString()
 }
 "#;
-    common::expect_box_same_as_kotlinc(SOURCE, "ErasedSafeCallIdentity");
+    common::expect_box_same_as_kotlinc(SOURCE, "ErasedSafeCallAlsoIdentity");
 }

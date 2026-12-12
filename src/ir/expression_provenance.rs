@@ -57,6 +57,9 @@ pub enum IrWhenOrigin {
     If,
     /// A source `when`.
     When,
+    /// A null-guarded selector (`receiver?.selector`) that proves `guarded_local` non-null along
+    /// its selector branch.
+    SafeCallGuard { guarded_local: u32 },
     /// A branch the compiler builds for another construct, which names no source form.
     Synthesized,
 }

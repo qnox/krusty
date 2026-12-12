@@ -159,18 +159,11 @@ impl Emitter<'_> {
                 }
             };
         let selector_boundary = super::safe_calls::safe_call_selector_boundary(self.ir, selector);
-        let non_null_local = match self.ir.expr(guard) {
-            IrExpr::PrimitiveBinOp {
-                op: IrBinOp::Eq,
-                lhs,
-                rhs,
+        let non_null_local = match self.ir.expr(expression) {
+            IrExpr::When {
+                origin: krusty::ir::IrWhenOrigin::SafeCallGuard { guarded_local },
                 ..
-            } if matches!(self.ir.expr(*rhs), IrExpr::Const(IrConst::Null)) => {
-                match self.ir.expr(*lhs) {
-                    IrExpr::GetValue(local) => Some(*local),
-                    _ => None,
-                }
-            }
+            } => Some(*guarded_local),
             _ => None,
         };
         let enclosing_safe_call_selector =

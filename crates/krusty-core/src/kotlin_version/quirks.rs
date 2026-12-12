@@ -948,6 +948,16 @@ quirks! {
         kind: Defect,
         platforms: [Native],
     }
+    /// When a safe-call receiver is narrowed by a smart cast to a primitive and then consumed in a
+    /// reference slot (`val boxed: Any = it`), kotlinc-native reuses the guarded receiver's object
+    /// box (`boxed === original` is `true`). kotlinc on the JVM and kotlinc-wasm unbox and box
+    /// again (`false`). `-Xjvm-platform-behavior` gives the JVM's answer on Native.
+    NativeSmartCastReusesGuardedPrimitiveBox {
+        since: None,
+        fixed_in: None,
+        kind: PlatformBehavior,
+        platforms: [Native],
+    }
     /// kotlinc-wasm runs no atomicfu transform, so an atomic array stays the runtime's class and
     /// its `size` answers the array's length. kotlinc's JVM and Native atomicfu transforms lower
     /// no read of an atomic array but its elements', and reject `size` ("Function invocation is

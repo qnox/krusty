@@ -74,7 +74,13 @@ impl BodyLowering<'_, '_, '_> {
     /// outside the range the runtime caches. A coercion that converts a declaration's erased
     /// result to its use-site type keeps its own conversion semantics.
     fn smart_cast_operand(&self, arg: u32, target: Ty) -> Option<u32> {
-        if self.carrier(target) != Carrier::Ref {
+        if self.carrier(target) != Carrier::Ref
+            || !self
+                .file
+                .ir
+                .reference
+                .has(krusty::kotlin_version::Quirk::NativeSmartCastReusesGuardedPrimitiveBox)
+        {
             return None;
         }
         // Stacked smart casts to one primitive are one narrowing of the same reference.
