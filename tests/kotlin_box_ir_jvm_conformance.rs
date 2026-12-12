@@ -1017,7 +1017,7 @@ fn compose_result_callbacks_preserve_the_compiled_abi_and_trace_order() {
 fn compose_result_callbacks_materialize_plain_function_values() {
     assert_compose_callback_runtime(
         "materializedResultCallbacks",
-        include_str!("fixtures/compose/materializedResultCallbacks.kt"),
+        include_str!("box_regressions/materializedResultCallbacks.kt"),
     );
 }
 
