@@ -750,6 +750,12 @@ impl Emitter<'_> {
         {
             return;
         }
+        if self
+            .inline_coercions
+            .defer_mark_after_inlined_call(expression)
+        {
+            return;
+        }
         code.line_after_inline(self.inside_condition);
     }
 
