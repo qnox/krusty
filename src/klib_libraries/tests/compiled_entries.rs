@@ -6,9 +6,9 @@ use std::path::Path;
 use super::*;
 use crate::klib::KlibArchive;
 use crate::libraries::KlibDeclarationSignature;
-use crate::metadata::id_signature::MetadataContainer;
-use crate::metadata::klib_ir::tree::KlibIrType;
-use crate::metadata::klib_ir::{read_declaration_trees, KlibIrSignature};
+use crate::metadata::id_signature::{package_function_signature, MetadataClass, MetadataContainer};
+use crate::metadata::klib_ir::tree::{KlibIrMember, KlibIrType};
+use crate::metadata::klib_ir::{read_declaration_trees, KlibIrModuleTrees, KlibIrSignature};
 use crate::metadata::semantic::{parse_package_fragment_checked, KotlinPackage};
 use crate::types::Ty;
 
@@ -99,7 +99,7 @@ fn mismatched_compiled_entry_is_a_provider_error() {
         .expect("the only serialized Plain cannot authenticate the metadata declaration");
     assert_eq!(
         error.to_string(),
-        "cannot sign KLIB declaration Plain in package `fixture.compose`: no unclaimed IR function at its declaration path matches its compiled signature"
+        "cannot sign KLIB declaration Plain in package `fixture.compose`: no unclaimed IR function of its declaration shape matches its compiled signature"
     );
 }
 
@@ -117,6 +117,98 @@ fn an_external_declaration_can_share_a_path_with_unclaimed_ir() {
     let signed = super::super::inventory::sign_packages(fragments, &mut Default::default())
         .expect("the metadata explicitly declares a target-supplied implementation");
     assert_eq!(signed.len(), 1);
+}
+
+#[test]
+fn a_private_ir_member_at_the_same_path_does_not_claim_a_public_declaration() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/klib_private_member/holder.klib");
+    let archive = KlibArchive::open(&path).expect("open the kotlinc fixture");
+    let holder = archive
+        .package_fragments()
+        .into_iter()
+        .find_map(|fragment| {
+            let bytes = archive.read(&fragment.entry).expect("read the fragment");
+            parse_package_fragment_checked(&bytes)
+                .expect("decode the fragment")
+                .classes
+                .remove("fixture/Holder")
+        })
+        .expect("read the fixture's Holder declaration");
+    let mut declaration = holder
+        .functions
+        .into_iter()
+        .find(|function| function.name == "make")
+        .expect("read its private member");
+    let package = ["fixture".to_owned()];
+    let classes = [MetadataClass {
+        name: "Holder",
+        type_params: &holder.type_params,
+        expect: holder.is_expect,
+    }];
+    let container = MetadataContainer {
+        package: &package,
+        classes: &classes,
+        native_interop_library: false,
+    };
+    let trees = read_declaration_trees(&archive).expect("decode the fixture's IR");
+    let signature = package_function_signature(container, &declaration).expect("sign private make");
+    let (_, member) = trees
+        .function(&KlibIrSignature::Public(signature))
+        .expect("the producer puts the private member in the public signature table");
+    assert_eq!(
+        crate::metadata::semantic::declaration_visibility(member.base.flags),
+        Visibility::Private
+    );
+    let compiled = super::super::compiled_entries::CompiledEntries::of(std::sync::Arc::new(trees));
+    declaration.params[0] = KotlinType::class("kotlin/String");
+    declaration.visibility = Visibility::Public;
+    let entries = compiled
+        .pair(container, &[declaration])
+        .ok()
+        .expect("a private declaration cannot compete for a public overload");
+    let [None] = entries.as_slice() else {
+        panic!("no compiled entry was claimed");
+    };
+}
+
+#[test]
+fn an_ir_only_plugin_function_does_not_compete_for_a_source_declaration() {
+    let archive = KlibArchive::open(&fixture()).expect("open the kotlinc fixture");
+    let mut trees = read_declaration_trees(&archive)
+        .expect("decode the fixture's IR")
+        .into_trees();
+    let generated = trees
+        .iter_mut()
+        .find_map(|tree| {
+            let KlibIrMember::Function(function) = &tree.declaration else {
+                return None;
+            };
+            if tree.arena.function(*function).name == "Plain" {
+                Some(tree.arena.function_mut(*function))
+            } else {
+                None
+            }
+        })
+        .expect("the fixture declares Plain");
+    generated.base.origin = "GENERATED[fixture.Plugin]".to_owned();
+    let compiled = super::super::compiled_entries::CompiledEntries::of(std::sync::Arc::new(
+        KlibIrModuleTrees::from_trees(trees).expect("index the changed IR"),
+    ));
+    let package = ["fixture".to_owned(), "compose".to_owned()];
+    let container = MetadataContainer {
+        package: &package,
+        classes: &[],
+        native_interop_library: false,
+    };
+    let metadata_only = function("Plain", None, vec![KotlinType::class("kotlin/String")]);
+    let entries = compiled
+        .pair(container, &[metadata_only])
+        .ok()
+        .expect("an unrelated IR-only generated entry is not source evidence");
+    let [None] = entries.as_slice() else {
+        panic!("no compiled entry was claimed");
+    };
 }
 
 #[test]

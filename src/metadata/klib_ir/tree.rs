@@ -855,6 +855,16 @@ pub struct KlibIrDeclarationBase {
     pub annotations: Vec<KlibIrAnnotation>,
 }
 
+impl KlibIrDeclarationBase {
+    /// The wire spelling of Kotlin's `IrDeclarationOrigin.GeneratedByPlugin`.
+    pub(crate) fn generated_by_plugin(&self) -> bool {
+        self.origin
+            .strip_prefix("GENERATED[")
+            .and_then(|origin| origin.strip_suffix(']'))
+            .is_some_and(|plugin| !plugin.is_empty())
+    }
+}
+
 /// An annotation application: a constructor call of the annotation class.
 #[derive(Clone, Debug, PartialEq)]
 pub struct KlibIrAnnotation {
