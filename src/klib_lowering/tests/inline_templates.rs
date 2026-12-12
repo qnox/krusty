@@ -390,6 +390,36 @@ fn collection_to_typed_array_uses_the_selected_array_allocation() {
 }
 
 #[test]
+fn the_stdlib_array_initializing_constructor_is_an_array_initialization() {
+    let Some(root) = distribution_root() else {
+        return;
+    };
+    let libraries = stdlib(&root);
+    let array = libraries
+        .classifier(crate::types::wk::array())
+        .expect("Array declaration");
+    let constructors = array
+        .constructors
+        .iter()
+        .filter(|constructor| constructor.params.len() == 2 && constructor.params[0] == Ty::Int)
+        .collect::<Vec<_>>();
+    let [constructor] = constructors.as_slice() else {
+        panic!("expected one Array initializing constructor");
+    };
+    let realized = libraries
+        .external_callable(constructor.external_identity.expect("constructor identity"))
+        .expect("the selected constructor is realized");
+    let declaration = crate::klib_lowering::constructor_calls::authenticate(
+        realized
+            .klib_body_callable()
+            .expect("constructor declaration"),
+        libraries.declaration_bodies(),
+    )
+    .expect("the serialized constructor agrees with the selected declaration");
+    assert!(declaration.is_reference_array_initializer());
+}
+
+#[test]
 fn unsigned_array_iteration_template_keeps_its_selected_receiver_contract() {
     extension_template(
         "kotlin/collections",
