@@ -1765,3 +1765,66 @@ fun testObjectRefCasts(): String {
         "expected consumeAny(s) not to checkcast String:\n{getfield_before_consume}"
     );
 }
+
+#[test]
+fn suspend_boxed_value_class_result_keeps_erased_object_slot() {
+    let source = r#"
+@JvmInline
+value class IC(val x: Int)
+
+suspend fun nullableIc(): IC? = IC(1)
+suspend fun unboxedIc(ic: IC): IC = ic
+suspend fun <T> genericSuspend(value: T): T = value
+
+suspend fun useNullable(): Int = nullableIc()!!.x
+
+suspend fun passToGeneric(): IC = genericSuspend(unboxedIc(IC(42)))
+"#;
+    let Some((dir, jh)) = krusty_compile_stdlib("suspend_boxed_vc_erased", source) else {
+        return;
+    };
+    let text = common::javap(&["-c", "-p", &dir.join("BKt.class").to_string_lossy()])
+        .expect("pooled JavaRunner unavailable");
+    let _ = &jh;
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let use_nullable_start = text.find(" useNullable(").expect("useNullable method");
+    let pass_start = text.find(" passToGeneric(").expect("passToGeneric method");
+    let use_nullable = &text[use_nullable_start..pass_start];
+    let after_call = use_nullable
+        .split("Method nullableIc:")
+        .nth(1)
+        .expect("nullableIc call in useNullable");
+    let check_not_null_pos = after_call
+        .find("Intrinsics.checkNotNull")
+        .expect("checkNotNull in useNullable");
+    let checkcast_pos = after_call
+        .find("checkcast")
+        .expect("checkcast IC after checkNotNull in useNullable");
+    assert!(
+        check_not_null_pos < checkcast_pos,
+        "expected Intrinsics.checkNotNull before checkcast IC:\n{use_nullable}"
+    );
+    assert!(
+        use_nullable.contains("unbox-impl"),
+        "expected unbox-impl after checkcast IC:\n{use_nullable}"
+    );
+
+    let pass_end = text[pass_start..]
+        .find("\n  private ")
+        .map(|off| pass_start + off)
+        .unwrap_or(text.len());
+    let pass_to_generic = &text[pass_start..pass_end];
+    let invoke_generic = pass_to_generic
+        .find("Method genericSuspend:")
+        .expect("call to genericSuspend");
+    let between_calls = &pass_to_generic[..invoke_generic];
+    let after_unboxed = between_calls
+        .split("Method \"unboxedIc-")
+        .nth(1)
+        .expect("unboxedIc call");
+    assert!(
+        !after_unboxed.contains("checkcast"),
+        "expected no checkcast IC before passing Object suspension result to genericSuspend:\n{pass_to_generic}"
+    );
+}
