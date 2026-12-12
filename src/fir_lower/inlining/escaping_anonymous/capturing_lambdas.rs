@@ -467,9 +467,15 @@ pub(super) fn splice_lifted_body(
         .map(<[crate::ir::IrParameterIdentity]>::to_vec);
     let temporary = ir.next_value_slot();
     let suspends = ir.suspend_funs.contains(&lambda.impl_fn);
+    let receiver_parameter = ir
+        .lambda_origins
+        .get(&lambda.impl_fn)
+        .and_then(|origin| origin.receiver_parameter);
     let mut declarations = Vec::with_capacity(args.len() + usize::from(suspends));
     for (ordinal, argument) in args.iter().copied().enumerate() {
         let position = lambda.capture_count + ordinal;
+        let is_receiver = receiver_parameter
+            .is_some_and(|receiver| usize::try_from(receiver).is_ok_and(|r| r == position));
         let source_name = identities
             .as_ref()
             .and_then(|identities| identities.get(position))
@@ -480,11 +486,20 @@ pub(super) fn splice_lifted_body(
                 + u32::try_from(ordinal).map_err(|_| malformed(class_name))?,
             ty: parameter_types[position],
             init: Some(argument),
-            named: source_name.is_some(),
+            named: is_receiver || source_name.is_some(),
         });
         ir.copy_position(invocation, declaration);
         ir.copy_inline_copy_mark(invocation, declaration);
-        if let Some(name) = source_name {
+        if is_receiver {
+            // The receiver is the lambda's `$this$<callable>$lambda$N` local, as an ordinary
+            // splice declares it.
+            ir.set_debug_local_provenance(
+                declaration,
+                crate::ir::IrDebugLocalProvenance::InlineLambdaReceiver {
+                    implementation: lambda.impl_fn,
+                },
+            );
+        } else if let Some(name) = source_name {
             ir.value_names.insert(declaration, name);
             ir.set_debug_local_provenance(
                 declaration,
@@ -534,19 +549,6 @@ pub(super) fn splice_lifted_body(
     // The closing `nop` is the lambda literal's last line (its `}`), as an ordinary splice marks.
     if let Some(end) = ir.end_line(lambda.expression) {
         ir.set_end_line(invocation, end);
-    }
-    // The call now ends an inlined body, after which kotlinc forgets the line it ran under. A
-    // suspend lambda's frame closes on its resumption line and the after-inline-suspend marker,
-    // which already restore the caller's line: there is none left to forget.
-    let origin = ir.fir_origins.get(&invocation).copied();
-    if let Some(origin) = origin.filter(|_| !suspends) {
-        ir.fir_origins.insert(
-            invocation,
-            crate::ir::IrNodeOrigin::Synthetic {
-                cause: origin.fir_origin(),
-                kind: crate::fir::SyntheticOriginKind::InlinedCall,
-            },
-        );
     }
     ir.suspend_calls.remove(&invocation);
     ir.suspend_call_overridden_results.remove(&invocation);
