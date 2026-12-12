@@ -1,7 +1,5 @@
-import kotlin.coroutines.Continuation
-import kotlin.coroutines.CoroutineContext
-import kotlin.coroutines.EmptyCoroutineContext
-import kotlin.coroutines.intrinsics.COROUTINE_SUSPENDED
+// TARGET_BACKEND: JVM_IR
+import kotlin.coroutines.*
 
 interface FlowCollector<in T> {
     suspend fun emit(value: T)
@@ -63,20 +61,9 @@ fun topLevelDefaultCtor(items: Flow<String>): Flow<WithDefault> =
 
 fun <T> runBlockingOnce(block: suspend () -> T): T {
     var outcome: Result<T>? = null
-    val starter: suspend () -> T = block
-    @Suppress("UNCHECKED_CAST")
-    val f = starter as (Continuation<T>) -> Any?
-    val cont = object : Continuation<T> {
-        override val context: CoroutineContext get() = EmptyCoroutineContext
-        override fun resumeWith(result: Result<T>) {
-            outcome = result
-        }
-    }
-    val res = f(cont)
-    if (res !== COROUTINE_SUSPENDED) {
-        @Suppress("UNCHECKED_CAST")
-        return res as T
-    }
+    block.startCoroutine(Continuation(EmptyCoroutineContext) {
+        outcome = it
+    })
     return outcome!!.getOrThrow()
 }
 
