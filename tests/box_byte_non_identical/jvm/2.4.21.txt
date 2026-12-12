@@ -1798,4 +1798,3 @@ when/noElseExhaustiveUnitExpected.kt
 when/nullableWhen.kt
 when/stringOptimization/temporaryVarInWhenByStringIsDisposedProperly.kt
 when/whenSubjectVariable/ieee754EqualityWithSmartCast.kt
-when/whenSubjectVariable/kt33641_inlineClass.kt

@@ -89,6 +89,51 @@ fn postfix_update(ir: &IrFile, block: u32) -> Option<(u32, i8)> {
 }
 
 impl Emitter<'_> {
+    /// An arm `{ x += c }` (coerced to `Unit`) that joins a value of another type. kotlinc's
+    /// `visitSetValue` leaves `iinc` as the update and the arm's value as the local itself, so
+    /// materializing it as a joined `Any` loads and boxes the updated local where every other
+    /// `Unit` arm pushes `Unit.INSTANCE`. Answers whether the arm was emitted.
+    pub(super) fn emit_local_update_as_arm_value(
+        &mut self,
+        arm: u32,
+        result_ty: Ty,
+        code: &mut CodeBuilder,
+    ) -> bool {
+        if matches!(result_ty, Ty::Unit | Ty::Nothing) || result_ty == Ty::obj("kotlin/Unit") {
+            return false;
+        }
+        // The assignment's own statement block, `{ x += c }`, wraps the update, and a `Unit`
+        // arm may add the `Unit` value the join would otherwise read.
+        let mut update = arm;
+        while let IrExpr::Block { stmts, value } = self.ir.expr(update) {
+            match value {
+                None => {}
+                Some(value) if matches!(self.ir.expr(*value), IrExpr::UnitInstance) => {}
+                Some(_) => return false,
+            }
+            let [inner] = stmts[..] else {
+                return false;
+            };
+            update = inner;
+        }
+        let arm_stmt = self.ir.expr(update).clone();
+        let IrExpr::SetValue { var, value } = arm_stmt else {
+            return false;
+        };
+        let Some(&(slot, Ty::Int)) = self.slots.get(&var) else {
+            return false;
+        };
+        if self.inline_return_frame_result_type(var).is_some()
+            || iinc_delta(self.ir, update, var, value, Ty::Int).is_none()
+        {
+            return false;
+        }
+        self.emit(update, code);
+        code.iload(slot);
+        self.adapt_physical_operand_for(arm, Ty::Int, result_ty, code);
+        true
+    }
+
     /// Emit the JVM contraction of a source postfix update after its ordinary block scope has
     /// opened. The caller still owns every block/debug close step.
     pub(super) fn emit_postfix_iinc(

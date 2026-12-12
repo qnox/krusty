@@ -408,6 +408,8 @@ impl Emitter<'_> {
         if is_stmt {
             self.emit(body, code);
             self.discarding_diverges(body)
+        } else if self.emit_local_update_as_arm_value(body, result_ty, code) {
+            self.diverges(body)
         } else {
             self.emit_value(body, code);
             self.adapt_physical_operand_for(body, self.value_ty(body), result_ty, code);
