@@ -3458,6 +3458,7 @@ pub(crate) fn lower_value_classes(
                                     field_getters: &field_getters,
                                     carrier_unboxes: &carrier_unboxes,
                                 },
+                                &mut fresh,
                             );
                         }
                         krusty::ir::IrValueClassSuspendResult::Carrier { carrier, .. } => {
@@ -3569,6 +3570,7 @@ pub(crate) fn lower_value_classes(
                     field_getters: &field_getters,
                     carrier_unboxes: &carrier_unboxes,
                 },
+                &mut fresh,
             );
         } else {
             // A lambda returning `Any`/an interface (not a value class itself) still boxes a value-class tail.
