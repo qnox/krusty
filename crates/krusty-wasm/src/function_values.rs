@@ -12,7 +12,7 @@
 
 use krusty::fx_hash::HashMap;
 
-use super::encode::{CompositeType, Module, SubType, ValType};
+use super::encode::{Code, CompositeType, Function, Module, SubType, ValType};
 use super::interface_dispatch::MemberRef;
 use super::objects::{immutable, REFERENCE};
 use super::runtime::Runtime;
@@ -29,7 +29,10 @@ pub(super) struct FunctionShape {
 #[derive(Default)]
 pub(super) struct FunctionShapes {
     by_arity: HashMap<usize, FunctionShape>,
+    unit_callback_exported: bool,
 }
+
+pub(super) const INVOKE_UNIT_CALLBACK: &str = "krusty_invoke_unit_callback";
 
 impl Runtime {
     /// The shape of a function value taking `arity` arguments, declared on first use.
@@ -63,5 +66,28 @@ impl Runtime {
         };
         self.functions.by_arity.insert(arity, shape);
         shape
+    }
+
+    /// Call a Kotlin `() -> Unit` retained by JavaScript through the ordinary function protocol.
+    pub(super) fn export_unit_callback(&mut self, module: &mut Module) {
+        if self.functions.unit_callback_exported {
+            return;
+        }
+        let protocol = self.function_shape(module, 0).protocol;
+        let invoke = self.objects.interfaces.stub(module, protocol);
+        let ty = module.func_type(vec![REFERENCE], Vec::new());
+        let callback = module.declare();
+        let mut code = Code::default();
+        code.local_get(0).call(invoke).drop_();
+        module.define(
+            callback,
+            Function {
+                ty,
+                locals: Vec::new(),
+                code,
+            },
+        );
+        module.export_function(INVOKE_UNIT_CALLBACK, callback);
+        self.functions.unit_callback_exported = true;
     }
 }

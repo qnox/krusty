@@ -3,7 +3,7 @@
 use krusty::ir::{IrFunction, IrJsExternal, IrJsExternalOperation, IrJsExternalType};
 use krusty::types::Ty;
 
-use super::{Code, Function, Module, REFERENCE, Runtime, Unsupported, ValType, carrier};
+use super::{carrier, Code, Function, Module, Runtime, Unsupported, ValType, REFERENCE};
 use crate::js_code::{Crossing, JsFunction, JsResult, JsSource};
 use crate::js_external_reference::EXTERN_REF;
 use crate::target::WasmTarget;
@@ -51,6 +51,12 @@ pub(super) fn define(
                 });
                 code.local_get(index as u32);
             }
+            IrJsExternalType::Callback(_) => {
+                runtime.export_unit_callback(module);
+                params.push(REFERENCE);
+                crossings.push(Crossing::UnitCallback);
+                code.local_get(index as u32);
+            }
         }
     }
     let result_type = crossing_type(function.ret, external.result)?;
@@ -61,6 +67,9 @@ pub(super) fn define(
         IrJsExternalType::Reference { nullable } => {
             runtime.js_external_reference.define_export(module);
             JsResult::Reference { nullable }
+        }
+        IrJsExternalType::Callback(_) => {
+            return Err("a JavaScript external returning a Kotlin callback".into());
         }
         _ => JsResult::Direct,
     };
@@ -113,6 +122,13 @@ fn crossing_type(ty: Ty, crossing: IrJsExternalType) -> Result<Option<ValType>, 
         {
             Ok(carried)
         }
+        IrJsExternalType::Callback(declared)
+            if ty == declared
+                && ty == Ty::fun(Vec::new(), Ty::Unit)
+                && carried == Some(REFERENCE) =>
+        {
+            Ok(carried)
+        }
         _ => Err(format!("the type `{ty:?}` in a JavaScript external")),
     }
 }
@@ -127,6 +143,12 @@ fn source(
                 return Err(format!("the global JavaScript binding `{name}`"));
             }
             Ok(JsSource::GlobalBinding(name.clone()))
+        }
+        IrJsExternalOperation::GlobalCall { name } => {
+            if !global_binding(name) {
+                return Err(format!("the global JavaScript binding `{name}`"));
+            }
+            Ok(JsSource::GlobalCall(name.clone()))
         }
         IrJsExternalOperation::Method { name }
             if matches!(
