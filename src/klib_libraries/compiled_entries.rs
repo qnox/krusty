@@ -1,0 +1,590 @@
+//! The compiled entry of a function a compiler plugin transformed before its library serialized it.
+//!
+//! Metadata states a declaration as the source wrote it, and its signature is mangled from that
+//! shape. A plugin that appends parameters to the compiled function (Compose's `$composer`,
+//! `$changed` and `$default`) transforms the IR before it is serialized, so the library's IR
+//! declares the function under the signature mangled from the transformed parameter list, and a
+//! call links to that one.
+//!
+//! A pairing is authenticated by mangling: the metadata declaration is mangled with the types its
+//! compiled form has (its own parameter types, widened where the plugin widened a function type,
+//! followed by the parameters the IR function takes after them) and the result must be the
+//! candidate's own signature. Candidates the library declares under a metadata declaration's own
+//! signature are never another's compiled entry, and a candidate that two declarations could both
+//! be is given to the one it is the only candidate of. A concrete declaration that cannot
+//! authenticate any of the unclaimed functions at its declaration path is a provider error.
+
+use std::borrow::Borrow;
+use std::sync::{Arc, OnceLock};
+
+use crate::fx_hash::{HashMap, HashSet};
+use crate::libraries::function_classifiers;
+use crate::metadata::id_signature::{
+    compiled_function_signature, package_function_signature, CompiledSignatureTypes,
+    KlibDeclarationPath, KlibPublicIdSignature, MetadataContainer, SignatureTree, SignatureType,
+    TypeView,
+};
+use crate::metadata::klib_ir::tree::{
+    KlibIrArena, KlibIrFunction, KlibIrNullability, KlibIrType, KlibIrTypeArgument, KlibIrTypeId,
+    KlibIrVariance,
+};
+use crate::metadata::klib_ir::{KlibIrModuleTrees, KlibIrSignature, KlibIrSymbolKind};
+use crate::metadata::semantic::{
+    declaration_modality, declaration_visibility, KotlinFunction, KotlinType, KotlinTypeParameterId,
+};
+use crate::types::{type_name, Ty};
+
+type Tree = SignatureTree<KotlinTypeParameterId>;
+
+/// The identity a function's library serialized it under, and the parameters its compiled entry
+/// takes after the function's source parameters.
+pub(super) struct CompiledEntry {
+    pub(super) signature: KlibPublicIdSignature,
+    pub(super) synthetic_parameters: Box<[Ty]>,
+}
+
+/// Why a metadata function has no compiled entry.
+pub(super) struct PairingError {
+    /// The function's position among the declarations paired together.
+    pub(super) index: usize,
+    pub(super) detail: String,
+}
+
+impl PairingError {
+    fn new(index: usize, error: impl std::fmt::Display) -> Self {
+        Self {
+            index,
+            detail: error.to_string(),
+        }
+    }
+}
+
+/// The serialized IR functions of one library, by which a metadata function finds its compiled
+/// entry. A library without IR (a metadata-only archive) pairs nothing.
+#[derive(Clone, Default)]
+pub(super) struct CompiledEntries {
+    library: Option<Arc<Library>>,
+}
+
+struct Library {
+    trees: Arc<KlibIrModuleTrees>,
+    /// The public function identities of each package and declaration path, built when the first
+    /// function whose own signature the IR lacks asks for them.
+    by_path: OnceLock<HashMap<KlibDeclarationPath, Vec<KlibPublicIdSignature>>>,
+}
+
+impl CompiledEntries {
+    /// The functions `trees` serializes.
+    pub(super) fn of(trees: Arc<KlibIrModuleTrees>) -> Self {
+        Self {
+            library: Some(Arc::new(Library {
+                trees,
+                by_path: OnceLock::new(),
+            })),
+        }
+    }
+
+    /// The compiled entry of each of `declarations`, which sit together in `container`: `None` for
+    /// a function the IR declares under the signature its metadata mangles to, which takes none of
+    /// a plugin's parameters.
+    pub(super) fn pair(
+        &self,
+        container: MetadataContainer<'_>,
+        declarations: &[impl Borrow<KotlinFunction>],
+    ) -> Result<Vec<Option<CompiledEntry>>, PairingError> {
+        let Some(library) = &self.library else {
+            return Ok(declarations.iter().map(|_| None).collect());
+        };
+        let sources = declarations
+            .iter()
+            .enumerate()
+            .map(|(index, declaration)| {
+                package_function_signature(container, declaration.borrow())
+                    .map_err(|error| PairingError::new(index, error))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut settled: Vec<bool> = sources
+            .iter()
+            .map(|source| {
+                library
+                    .trees
+                    .function(&KlibIrSignature::Public(source.clone()))
+                    .is_some()
+            })
+            .collect();
+        // What the IR declares under a metadata declaration's own signature is that declaration's.
+        let mut taken: HashSet<KlibPublicIdSignature> = sources
+            .iter()
+            .zip(&settled)
+            .filter(|(_, declared)| **declared)
+            .map(|(source, _)| source.clone())
+            .collect();
+        let mut candidates: Vec<Vec<CompiledEntry>> = declarations
+            .iter()
+            .zip(&sources)
+            .zip(&settled)
+            .map(|((declaration, source), declared)| {
+                if *declared {
+                    Vec::new()
+                } else {
+                    library.candidates(container, declaration.borrow(), source, &taken)
+                }
+            })
+            .collect();
+        let had_candidate = candidates
+            .iter()
+            .map(|entries| !entries.is_empty())
+            .collect::<Vec<_>>();
+        let mut entries: Vec<Option<CompiledEntry>> = declarations.iter().map(|_| None).collect();
+        // A candidate only one declaration can be is that declaration's; the others give it up.
+        while let Some(index) =
+            (0..candidates.len()).find(|&index| !settled[index] && candidates[index].len() == 1)
+        {
+            let entry = candidates[index].remove(0);
+            for (other, others) in candidates.iter_mut().enumerate() {
+                if other != index {
+                    others.retain(|candidate| candidate.signature != entry.signature);
+                }
+            }
+            settled[index] = true;
+            taken.insert(entry.signature.clone());
+            entries[index] = Some(entry);
+        }
+        for (index, declaration) in declarations.iter().enumerate() {
+            if settled[index] {
+                continue;
+            }
+            if had_candidate[index] {
+                let detail = match candidates[index].len() {
+                    0 => "every matching compiled entry also matches another metadata declaration"
+                        .to_owned(),
+                    count => format!(
+                        "{count} functions the library's IR declares could each be its compiled entry"
+                    ),
+                };
+                return Err(PairingError::new(index, detail));
+            }
+            let declaration = declaration.borrow();
+            if !declaration.is_expect
+                && !container.classes.iter().any(|class| class.expect)
+                && !declaration.is_external
+                && !declaration.modality.is_abstract()
+                && library
+                    .functions_at(&sources[index])
+                    .iter()
+                    .filter(|candidate| !taken.contains(candidate))
+                    .any(|candidate| {
+                        library.competing_declaration(
+                            container,
+                            declaration,
+                            &sources[index],
+                            candidate,
+                        )
+                    })
+            {
+                return Err(PairingError::new(
+                    index,
+                    "no unclaimed IR function of its declaration shape matches its compiled signature",
+                ));
+            }
+        }
+        Ok(entries)
+    }
+}
+
+impl Library {
+    fn by_path(&self) -> &HashMap<KlibDeclarationPath, Vec<KlibPublicIdSignature>> {
+        self.by_path.get_or_init(|| {
+            let mut index = HashMap::<_, Vec<_>>::default();
+            for signature in self.trees.function_signatures() {
+                if let KlibIrSignature::Public(public) = signature {
+                    index
+                        .entry(public.declaration_path())
+                        .or_default()
+                        .push(public.clone());
+                }
+            }
+            index
+        })
+    }
+
+    fn functions_at(&self, source: &KlibPublicIdSignature) -> &[KlibPublicIdSignature] {
+        self.by_path()
+            .get(&source.declaration_path())
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// A declaration with this path can compete for the source entry only when its independent
+    /// declaration facts agree. The public signature index also contains private members and
+    /// functions generated into IR by plugins, which may have no corresponding metadata.
+    fn competing_declaration(
+        &self,
+        container: MetadataContainer<'_>,
+        declaration: &KotlinFunction,
+        source: &KlibPublicIdSignature,
+        candidate: &KlibPublicIdSignature,
+    ) -> bool {
+        let Some((_, function)) = self
+            .trees
+            .function(&KlibIrSignature::Public(candidate.clone()))
+        else {
+            return false;
+        };
+        function_header_agrees(container, declaration, source, candidate, function)
+    }
+
+    /// The IR functions of `declaration`'s package and name that no metadata declaration owns and
+    /// that are its compiled entry.
+    fn candidates(
+        &self,
+        container: MetadataContainer<'_>,
+        declaration: &KotlinFunction,
+        source: &KlibPublicIdSignature,
+        taken: &HashSet<KlibPublicIdSignature>,
+    ) -> Vec<CompiledEntry> {
+        self.functions_at(source)
+            .iter()
+            .filter(|candidate| !taken.contains(candidate))
+            .filter_map(|candidate| self.entry(container, declaration, source, candidate))
+            .collect()
+    }
+
+    /// `candidate` as the compiled entry of `declaration`: the function's metadata mangled with the
+    /// types `candidate` has is `candidate`'s own identity.
+    fn entry(
+        &self,
+        container: MetadataContainer<'_>,
+        declaration: &KotlinFunction,
+        source: &KlibPublicIdSignature,
+        candidate: &KlibPublicIdSignature,
+    ) -> Option<CompiledEntry> {
+        let (arena, function) = self
+            .trees
+            .function(&KlibIrSignature::Public(candidate.clone()))?;
+        if !function_header_agrees(container, declaration, source, candidate, function) {
+            return None;
+        }
+        let types = compiled_types(declaration, arena, function)?;
+        let signature = compiled_function_signature(container, declaration, &types.mangled).ok()?;
+        (&signature == candidate).then(|| CompiledEntry {
+            signature: candidate.clone(),
+            synthetic_parameters: types.appended,
+        })
+    }
+}
+
+fn function_header_agrees(
+    container: MetadataContainer<'_>,
+    declaration: &KotlinFunction,
+    source: &KlibPublicIdSignature,
+    candidate: &KlibPublicIdSignature,
+    function: &KlibIrFunction,
+) -> bool {
+    let flags = function.base.flags;
+    let external = flags & crate::metadata::function_flags::IS_EXTERNAL != 0;
+    let dispatch = !container.classes.is_empty() && !declaration.is_static;
+    candidate.mask() == source.mask()
+        && declaration_visibility(flags) == declaration.visibility
+        && declaration_modality(flags) == declaration.modality
+        && external == declaration.is_external
+        && (declaration.is_synthesized || !function.base.generated_by_plugin())
+        && function.dispatch_receiver.is_some() == dispatch
+        && function.type_parameters.len() == declaration.formals.len()
+        && function_roles_agree(declaration, function)
+        && declaration
+            .params
+            .len()
+            .checked_sub(declaration.context_count)
+            .is_some_and(|source_values| function.regular_parameters.len() >= source_values)
+}
+
+/// The types of an IR function paired with a metadata declaration.
+struct CompiledTypes {
+    mangled: CompiledSignatureTypes,
+    /// The semantic types of the parameters after the declaration's own.
+    appended: Box<[Ty]>,
+}
+
+fn function_roles_agree(declaration: &KotlinFunction, function: &KlibIrFunction) -> bool {
+    !function.constructor
+        && function.name == declaration.name
+        && function.context_parameters.len() == declaration.context_count
+        && function.extension_receiver.is_some() == declaration.receiver.is_some()
+}
+
+/// The types `function` has, where `declaration` has a type of its own, and the ones it takes after
+/// them. `None` when `function` is not a function of `declaration`'s shape followed by any parameters
+/// the plugin appended (a function that only takes a composable callback gains none).
+fn compiled_types(
+    declaration: &KotlinFunction,
+    arena: &KlibIrArena,
+    function: &KlibIrFunction,
+) -> Option<CompiledTypes> {
+    if !function_roles_agree(declaration, function) {
+        return None;
+    }
+    let (contexts, values) = declaration.params.split_at(declaration.context_count);
+    let (own, appended) = function.regular_parameters.split_at_checked(values.len())?;
+    let receiver = match (&declaration.receiver, &function.extension_receiver) {
+        (Some(meta), Some(parameter)) => Some(expected(meta, false, arena, parameter.ty)?),
+        _ => None,
+    };
+    let declared = contexts
+        .iter()
+        .zip(&function.context_parameters)
+        .chain(values.iter().zip(own));
+    let mut parameters = Vec::with_capacity(declaration.params.len() + appended.len());
+    for (index, (meta, parameter)) in declared.enumerate() {
+        let defaulted = declaration
+            .param_defaults
+            .get(index)
+            .copied()
+            .unwrap_or(false);
+        parameters.push(expected(meta, defaulted, arena, parameter.ty)?);
+    }
+    for parameter in appended {
+        parameters.push(serialized(arena, parameter.ty)?);
+    }
+    let appended = appended
+        .iter()
+        .map(|parameter| {
+            crate::metadata::klib_ir::semantic_types::semantic_type(
+                arena,
+                &Default::default(),
+                parameter.ty,
+            )
+            .ok()
+        })
+        .collect::<Option<Vec<_>>>()?
+        .into_boxed_slice();
+    Some(CompiledTypes {
+        mangled: CompiledSignatureTypes {
+            receiver,
+            parameters,
+        },
+        appended,
+    })
+}
+
+/// The serialized type `id` as a declared type of `meta`'s shape: the same classifiers and
+/// nullability, with a function type widened by the parameters the plugin put before its result.
+/// A parameter with a default value may have become nullable. `None` where the two disagree.
+fn expected(
+    meta: &KotlinType,
+    nullable_default: bool,
+    arena: &KlibIrArena,
+    id: KlibIrTypeId,
+) -> Option<Tree> {
+    let view = meta.view().ok()?;
+    if matches!(view, TypeView::Dynamic) {
+        return matches!(arena.ty(id), KlibIrType::Dynamic { .. }).then_some(Tree::Dynamic);
+    }
+    let KlibIrType::Simple {
+        classifier,
+        nullability,
+        arguments,
+        ..
+    } = arena.ty(id)
+    else {
+        return None;
+    };
+    let nullable = *nullability == KlibIrNullability::MarkedNullable;
+    let agrees = |declared: bool| declared == nullable || (nullable_default && !declared);
+    match (view, classifier.kind) {
+        (
+            TypeView::Parameter {
+                id,
+                nullable: declared,
+            },
+            KlibIrSymbolKind::TypeParameter,
+        ) => agrees(declared).then_some(Tree::Parameter { id, nullable }),
+        (
+            TypeView::Class {
+                arguments: declared,
+                nullable: declared_nullable,
+                ..
+            },
+            KlibIrSymbolKind::Class,
+        ) => {
+            if !agrees(declared_nullable) {
+                return None;
+            }
+            let KotlinType::Class {
+                internal, shape, ..
+            } = meta
+            else {
+                return None;
+            };
+            let declared_name = type_name(internal);
+            let KlibIrSignature::Public(serialized_class) = &classifier.signature else {
+                return None;
+            };
+            let serialized_name =
+                crate::metadata::klib_ir::semantic_types::classifier_name(serialized_class).ok()?;
+            let arguments = match (
+                function_classifiers::classifier(declared_name),
+                function_classifiers::classifier(serialized_name),
+            ) {
+                (Some(declared_kind), Some(serialized_kind))
+                    if (shape.suspend || declared_kind.is_suspend())
+                        == serialized_kind.is_suspend()
+                        && declared_kind.is_reflective() == serialized_kind.is_reflective() =>
+                {
+                    function_arguments(&declared, arena, arguments)?
+                }
+                (None, None)
+                    if declared_name == serialized_name && declared.len() == arguments.len() =>
+                {
+                    declared
+                        .iter()
+                        .zip(arguments)
+                        .map(|(meta, argument)| expected_argument(meta, arena, argument))
+                        .collect::<Option<_>>()?
+                }
+                _ => return None,
+            };
+            Some(Tree::Class {
+                fq_name: class_name(&classifier.signature)?,
+                arguments,
+                nullable,
+            })
+        }
+        _ => None,
+    }
+}
+
+/// A function type's arguments after the plugin widened it: the declared parameters lead, the
+/// parameters the plugin added follow them, and the result is the declared one.
+fn function_arguments(
+    declared: &[&KotlinType],
+    arena: &KlibIrArena,
+    serialized: &[KlibIrTypeArgument],
+) -> Option<Vec<Tree>> {
+    let ([leading @ .., result], [.., serialized_result]) = (declared, serialized) else {
+        return None;
+    };
+    let added = serialized.len().checked_sub(declared.len())?;
+    let mut arguments = Vec::with_capacity(serialized.len());
+    for (meta, argument) in leading.iter().zip(serialized) {
+        arguments.push(expected_argument(meta, arena, argument)?);
+    }
+    for argument in &serialized[leading.len()..leading.len() + added] {
+        arguments.push(serialized_argument(arena, argument)?);
+    }
+    arguments.push(expected_argument(result, arena, serialized_result)?);
+    Some(arguments)
+}
+
+fn expected_argument(
+    meta: &KotlinType,
+    arena: &KlibIrArena,
+    argument: &KlibIrTypeArgument,
+) -> Option<Tree> {
+    match (meta.view().ok()?, argument) {
+        (TypeView::Star, KlibIrTypeArgument::Star) => Some(Tree::Star),
+        (
+            TypeView::In(inner),
+            KlibIrTypeArgument::Type {
+                variance: KlibIrVariance::In,
+                ty,
+            },
+        ) => Some(Tree::In(Box::new(expected(inner, false, arena, *ty)?))),
+        (
+            TypeView::Out(inner),
+            KlibIrTypeArgument::Type {
+                variance: KlibIrVariance::Out,
+                ty,
+            },
+        ) => Some(Tree::Out(Box::new(expected(inner, false, arena, *ty)?))),
+        (
+            _,
+            KlibIrTypeArgument::Type {
+                variance: KlibIrVariance::Invariant,
+                ty,
+            },
+        ) => expected(meta, false, arena, *ty),
+        _ => None,
+    }
+}
+
+/// A serialized type no metadata declares, such as a parameter a plugin appended. It cannot name
+/// a type parameter, which only a declaration's own types can.
+fn serialized(arena: &KlibIrArena, id: KlibIrTypeId) -> Option<Tree> {
+    let KlibIrType::Simple {
+        classifier,
+        nullability,
+        arguments,
+        ..
+    } = arena.ty(id)
+    else {
+        return None;
+    };
+    (classifier.kind == KlibIrSymbolKind::Class).then_some(())?;
+    Some(Tree::Class {
+        fq_name: class_name(&classifier.signature)?,
+        arguments: arguments
+            .iter()
+            .map(|argument| serialized_argument(arena, argument))
+            .collect::<Option<_>>()?,
+        nullable: *nullability == KlibIrNullability::MarkedNullable,
+    })
+}
+
+fn serialized_argument(arena: &KlibIrArena, argument: &KlibIrTypeArgument) -> Option<Tree> {
+    match argument {
+        KlibIrTypeArgument::Star => Some(Tree::Star),
+        KlibIrTypeArgument::Type { variance, ty } => {
+            let ty = serialized(arena, *ty)?;
+            Some(match variance {
+                KlibIrVariance::Invariant => ty,
+                KlibIrVariance::In => Tree::In(Box::new(ty)),
+                KlibIrVariance::Out => Tree::Out(Box::new(ty)),
+            })
+        }
+    }
+}
+
+/// The package and class names a class signature names, joined with `.` as the mangler spells a
+/// class.
+fn class_name(signature: &KlibIrSignature) -> Option<String> {
+    let KlibIrSignature::Public(class) = signature else {
+        return None;
+    };
+    let mut segments = class
+        .package()
+        .segments()
+        .iter()
+        .chain(class.declaration().segments());
+    let mut name = segments.next()?.clone();
+    for segment in segments {
+        name.push('.');
+        name.push_str(segment);
+    }
+    Some(name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::metadata::klib_ir::KlibIrSymbol;
+
+    #[test]
+    fn equal_mangled_class_spellings_do_not_identify_the_same_classifier() {
+        let mut arena = KlibIrArena::default();
+        let package_class = type_name("fixture/Outer/Inner");
+        let nested_class = KotlinType::class("fixture/Outer.Inner");
+        let serialized = arena.push_type(KlibIrType::Simple {
+            classifier: KlibIrSymbol {
+                kind: KlibIrSymbolKind::Class,
+                signature: KlibIrSignature::Public(KlibPublicIdSignature::classifier(
+                    package_class,
+                )),
+            },
+            nullability: KlibIrNullability::NotSpecified,
+            arguments: Vec::new(),
+            annotations: Vec::new(),
+            abbreviation: None,
+        });
+        assert!(expected(&nested_class, false, &arena, serialized).is_none());
+    }
+}
